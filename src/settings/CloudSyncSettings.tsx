@@ -8,6 +8,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 }
 
 type SyncProviderId = "none" | "icloud" | "nutstore" | "dropbox" | "self_hosted" | "keyline_cloud";
+type ByoProviderId = Exclude<SyncProviderId, "none" | "keyline_cloud">;
 
 interface SyncDeviceSummary {
   deviceId: string;
@@ -56,6 +57,19 @@ interface WorkspaceBackupSyncConfig {
   lastSyncMessage?: string;
 }
 
+interface SyncSetupDraft {
+  provider: ByoProviderId;
+  syncFolderPath: string;
+  nutstoreTransport: "webdav" | "folder";
+  selfHostedTransport: "webdav" | "folder" | "git";
+  webdavUrl: string;
+  webdavRemotePath: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  gitRepoDir: string;
+  gitRemoteUrl: string;
+}
+
 interface SyncProviderDetection {
   provider: SyncProviderId;
   available: boolean;
@@ -95,7 +109,7 @@ interface SyncExecutionOwnershipView {
 }
 
 const BYO_PROVIDERS: ReadonlyArray<{
-  id: Exclude<SyncProviderId, "none" | "keyline_cloud">;
+  id: ByoProviderId;
   title: string;
   subtitle: string;
   tag?: string;
@@ -193,15 +207,72 @@ function formatExecutableKindLabel(kind: SyncExecutionOwnershipView["kind"]): st
   }
 }
 
+function buildDraftForProvider(
+  provider: ByoProviderId,
+  config: WorkspaceBackupSyncConfig,
+  env: SyncEnvironmentDetection | null,
+): SyncSetupDraft {
+  const det = env?.providers[provider];
+  const reuseFolder = config.provider === provider && Boolean(config.syncFolderPath);
+  const folder = reuseFolder
+    ? (config.syncFolderPath ?? "")
+    : (det?.suggestedFolderPath ?? (provider === "self_hosted" ? (config.syncFolderPath ?? "") : ""));
+
+  const nutstoreTransport = config.nutstoreTransport || "webdav";
+  const selfHostedTransport = config.selfHostedTransport || "webdav";
+
+  let webdavUrl = "";
+  if (provider === "nutstore") {
+    webdavUrl = (config.provider === "nutstore" && config.webdavUrl)
+      ? config.webdavUrl
+      : (det?.suggestedWebdavUrl || "https://dav.jianguoyun.com/dav/");
+  } else if (provider === "self_hosted") {
+    webdavUrl = (config.webdavUrl && !config.webdavUrl.includes("jianguoyun.com")) ? config.webdavUrl : "";
+  }
+
+  return {
+    provider,
+    syncFolderPath: folder,
+    nutstoreTransport,
+    selfHostedTransport,
+    webdavUrl,
+    webdavRemotePath: config.webdavRemotePath || "KeylineSync",
+    webdavUsername: config.provider === provider ? (config.webdavUsername ?? "") : "",
+    webdavPassword: "",
+    gitRepoDir: config.gitRepoDir ?? "",
+    gitRemoteUrl: config.gitRemoteUrl ?? "",
+  };
+}
+
+function draftToConfigPatch(draft: SyncSetupDraft): Partial<WorkspaceBackupSyncConfig> {
+  return {
+    provider: draft.provider,
+    syncFolderPath: draft.syncFolderPath.trim() || undefined,
+    nutstoreTransport: draft.nutstoreTransport,
+    selfHostedTransport: draft.selfHostedTransport,
+    webdavUrl: draft.webdavUrl.trim() || undefined,
+    webdavRemotePath: draft.webdavRemotePath.trim() || "KeylineSync",
+    webdavUsername: draft.webdavUsername.trim() || undefined,
+    gitRepoDir: draft.gitRepoDir.trim() || undefined,
+    gitRemoteUrl: draft.gitRemoteUrl.trim() || undefined,
+  };
+}
+
 export function CloudSyncPreferences() {
   const [config, setConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const [env, setEnv] = useState<SyncEnvironmentDetection | null>(null);
   const [ownerships, setOwnerships] = useState<SyncExecutionOwnershipView[]>([]);
-  const [pickerExpanded, setPickerExpanded] = useState(false);
+
+  // Explicit Draft vs Active state: clicking a tile only previews/configures a draft;
+  // sync is NEVER turned on or switched until the user explicitly clicks "开启同步 / 切换".
+  const [draft, setDraft] = useState<SyncSetupDraft | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [confirmDisable, setConfirmDisable] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [showKeylineCloudNote, setShowKeylineCloudNote] = useState(false);
 
   const [busy, setBusy] = useState(false);
+  const [enabling, setEnabling] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<SyncConnectionTestResult | null>(null);
   const [notice, setNotice] = useState("");
@@ -242,46 +313,35 @@ export function CloudSyncPreferences() {
     }
   };
 
-  const handleSelectProvider = async (providerId: SyncProviderId) => {
+  const handleSelectTile = (providerId: Exclude<SyncProviderId, "none">) => {
     if (!config) return;
-    setError("");
-    setNotice("");
-    setTestResult(null);
-
     if (providerId === "keyline_cloud") {
+      setError("");
+      setNotice("");
       setShowKeylineCloudNote((prev) => !prev);
       return;
     }
-
+    if (draft?.provider === providerId) return;
+    setError("");
+    setNotice("");
+    setTestResult(null);
     setShowKeylineCloudNote(false);
-    const patch: Partial<WorkspaceBackupSyncConfig> = { provider: providerId };
-    if (providerId === "icloud") {
-      const suggested = env?.providers.icloud.suggestedFolderPath;
-      if (suggested && (!config.syncFolderPath || config.provider !== "icloud")) {
-        patch.syncFolderPath = suggested;
-      }
-    } else if (providerId === "dropbox") {
-      const suggested = env?.providers.dropbox.suggestedFolderPath;
-      if (suggested && (!config.syncFolderPath || config.provider !== "dropbox")) {
-        patch.syncFolderPath = suggested;
-      }
-    } else if (providerId === "nutstore") {
-      patch.nutstoreTransport = config.nutstoreTransport || "webdav";
-      patch.webdavUrl = env?.providers.nutstore.suggestedWebdavUrl || "https://dav.jianguoyun.com/dav/";
-      if (!config.webdavRemotePath) patch.webdavRemotePath = "KeylineSync";
-    } else if (providerId === "self_hosted") {
-      if (config.provider === "nutstore" && config.webdavUrl?.includes("jianguoyun.com")) {
-        patch.webdavUrl = "";
-      }
-    }
+    setDraft(buildDraftForProvider(providerId, config, env));
+  };
 
-    await patchConfig(patch);
-    if (providerId !== "none") {
-      setPickerExpanded(false);
+  const handlePickFolderForDraft = async (field: "syncFolderPath" | "gitRepoDir", title: string) => {
+    try {
+      const picked = await invoke<string | null>("agent_sync_pick_folder", { title });
+      if (picked) {
+        setDraft((cur) => (cur ? { ...cur, [field]: picked } : cur));
+        setTestResult(null);
+      }
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "打开文件夹选择器失败。");
     }
   };
 
-  const handlePickFolder = async (field: "syncFolderPath" | "gitRepoDir", title: string) => {
+  const handlePickFolderForActive = async (field: "syncFolderPath" | "gitRepoDir", title: string) => {
     try {
       const picked = await invoke<string | null>("agent_sync_pick_folder", { title });
       if (picked) {
@@ -289,6 +349,148 @@ export function CloudSyncPreferences() {
       }
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "打开文件夹选择器失败。");
+    }
+  };
+
+  const handleTestDraftConnection = async () => {
+    if (!config || !draft || testing) return;
+    setTesting(true);
+    setError("");
+    setTestResult(null);
+    try {
+      const merged = { ...config, ...draftToConfigPatch(draft) };
+      const inlinePassword = draft.webdavPassword.trim()
+        ? draft.webdavPassword.trim()
+        : draft.provider !== config.provider
+          ? ""
+          : undefined;
+      const res = await workspaceRpc<SyncConnectionTestResult>("workspace_sync_test_connection", {
+        config: merged,
+        ...(inlinePassword !== undefined ? { webdavPassword: inlinePassword } : {}),
+      });
+      setTestResult(res);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "连接检查失败。");
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleEnableOrSwitchFromDraft = async () => {
+    if (!config || !draft || enabling || busy) return;
+    const draftUsesWebdav =
+      (draft.provider === "nutstore" && draft.nutstoreTransport === "webdav")
+      || (draft.provider === "self_hosted" && draft.selfHostedTransport === "webdav");
+    const draftUsesFolder =
+      draft.provider === "icloud"
+      || draft.provider === "dropbox"
+      || (draft.provider === "nutstore" && draft.nutstoreTransport === "folder")
+      || (draft.provider === "self_hosted" && draft.selfHostedTransport === "folder");
+    const draftUsesGit = draft.provider === "self_hosted" && draft.selfHostedTransport === "git";
+
+    if (draftUsesFolder && !draft.syncFolderPath.trim()) {
+      setError("请先选择或填写同步文件夹路径。");
+      return;
+    }
+    if (draftUsesWebdav) {
+      if (!draft.webdavUrl.trim()) {
+        setError("请填写 WebDAV 服务器地址。");
+        return;
+      }
+      if (draft.provider === "nutstore" && !draft.webdavUsername.trim()) {
+        setError("请填写坚果云注册邮箱。");
+        return;
+      }
+      if (draft.provider === "nutstore" && !draft.webdavPassword.trim() && !(config.provider === "nutstore" && config.hasWebdavPassword)) {
+        setError("请填写坚果云应用专用密码。");
+        return;
+      }
+    }
+    if (draftUsesGit && !draft.gitRepoDir.trim()) {
+      setError("请先选择或填写本地 Git 仓库目录。");
+      return;
+    }
+
+    setEnabling(true);
+    setError("");
+    setNotice("");
+    setTestResult(null);
+    try {
+      // 1. Verify connection BEFORE committing active provider
+      const merged = { ...config, ...draftToConfigPatch(draft) };
+      const inlinePassword = draft.webdavPassword.trim()
+        ? draft.webdavPassword.trim()
+        : draft.provider !== config.provider
+          ? ""
+          : undefined;
+      const check = await workspaceRpc<SyncConnectionTestResult>("workspace_sync_test_connection", {
+        config: merged,
+        ...(inlinePassword !== undefined ? { webdavPassword: inlinePassword } : {}),
+      });
+      setTestResult(check);
+      if (!check.ok) {
+        setError(`连接校验未通过，尚未开启同步：${check.message}`);
+        return;
+      }
+
+      // 2. Update OS Keychain WebDAV password if provided (or clear stale password when switching to passwordless WebDAV)
+      if (draftUsesWebdav) {
+        if (draft.webdavPassword.trim()) {
+          await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_secret_set", {
+            kind: "webdav_password",
+            value: draft.webdavPassword.trim(),
+          });
+        } else if (draft.provider !== config.provider && config.hasWebdavPassword) {
+          await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_secret_clear", {
+            kind: "webdav_password",
+          });
+        }
+      }
+
+      // 3. Officially activate provider
+      const activated = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", {
+        config: draftToConfigPatch(draft),
+      });
+      setConfig(activated);
+      setDraft(null);
+      setSwitching(false);
+      setConfirmDisable(false);
+      setTestResult(null);
+
+      // 4. Perform initial bidirectional sync cleanly
+      const syncRes = await workspaceRpc<{ ok: boolean; message: string }>("workspace_sync_run", { action: "both" });
+      await load();
+      if (syncRes.ok) {
+        setNotice(`已开启 ${PROVIDER_TITLES[draft.provider]} 云同步：${syncRes.message}`);
+      } else {
+        setNotice(`已开启 ${PROVIDER_TITLES[draft.provider]} 云同步，首次同步提示：${syncRes.message}`);
+      }
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "开启云同步失败。");
+    } finally {
+      setEnabling(false);
+    }
+  };
+
+  const handleDisableSync = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", {
+        config: { provider: "none" },
+      });
+      setConfig(next);
+      setDraft(null);
+      setSwitching(false);
+      setConfirmDisable(false);
+      setTestResult(null);
+      setNotice("已关闭云同步（本机数据与云盘已有文件均完整保留）。");
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "关闭云同步失败。");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -340,7 +542,7 @@ export function CloudSyncPreferences() {
     }
   };
 
-  const handleTestConnection = async () => {
+  const handleTestActiveConnection = async () => {
     if (!config || testing) return;
     setTesting(true);
     setError("");
@@ -400,7 +602,7 @@ export function CloudSyncPreferences() {
   }
 
   const isActive = config.provider !== "none" && config.provider !== "keyline_cloud";
-  const showPicker = !isActive || pickerExpanded;
+  const showPicker = !isActive || switching;
   const activeIntervalLabel = INTERVAL_OPTIONS.find((o) => o.value === config.autoSyncIntervalMinutes)?.label
     ?? `每 ${config.autoSyncIntervalMinutes} 分钟`;
 
@@ -416,17 +618,33 @@ export function CloudSyncPreferences() {
     ? ownerships.filter((o) => !o.isOwnedByCurrentDevice)
     : [];
 
-  const isFolderMode =
+  const activeIsFolder =
     config.provider === "icloud"
     || config.provider === "dropbox"
     || (config.provider === "nutstore" && config.nutstoreTransport === "folder")
     || (config.provider === "self_hosted" && config.selfHostedTransport === "folder");
 
-  const isWebdavMode =
+  const activeIsWebdav =
     (config.provider === "nutstore" && config.nutstoreTransport === "webdav")
     || (config.provider === "self_hosted" && config.selfHostedTransport === "webdav");
 
-  const isGitMode = config.provider === "self_hosted" && config.selfHostedTransport === "git";
+  const activeIsGit = config.provider === "self_hosted" && config.selfHostedTransport === "git";
+
+  const draftIsFolder = Boolean(
+    draft && (
+      draft.provider === "icloud"
+      || draft.provider === "dropbox"
+      || (draft.provider === "nutstore" && draft.nutstoreTransport === "folder")
+      || (draft.provider === "self_hosted" && draft.selfHostedTransport === "folder")
+    ),
+  );
+  const draftIsWebdav = Boolean(
+    draft && (
+      (draft.provider === "nutstore" && draft.nutstoreTransport === "webdav")
+      || (draft.provider === "self_hosted" && draft.selfHostedTransport === "webdav")
+    ),
+  );
+  const draftIsGit = Boolean(draft && draft.provider === "self_hosted" && draft.selfHostedTransport === "git");
 
   return (
     <div className="settings-page sync-page">
@@ -444,17 +662,15 @@ export function CloudSyncPreferences() {
                     className={`sync-dot-pill ${
                       config.lastSyncStatus === "error"
                         ? "is-error"
-                        : config.lastSyncAt
-                          ? "is-ok"
-                          : "is-idle"
+                        : "is-ok"
                     }`}
                   >
                     <span className="sync-dot" aria-hidden="true" />
                     {config.lastSyncStatus === "error"
                       ? "同步异常"
                       : config.lastSyncAt
-                        ? `已同步 · ${formatRelativeTime(config.lastSyncAt)}`
-                        : "待首次同步"}
+                        ? `已开启 · ${formatRelativeTime(config.lastSyncAt)}同步`
+                        : "已开启"}
                   </span>
                 </div>
                 <div className="sync-hero-sub">
@@ -465,36 +681,69 @@ export function CloudSyncPreferences() {
               </div>
             </div>
             <div className="sync-hero-actions">
-              <Button variant="filled" size="small" disabled={busy} onClick={() => void handleRunSync("both")}>
+              <Button variant="filled" size="small" disabled={busy || enabling} onClick={() => void handleRunSync("both")}>
                 {busy ? "同步中…" : "立即同步"}
               </Button>
               <Button
                 variant="capsule"
                 size="small"
-                disabled={busy}
-                onClick={() => setPickerExpanded((v) => !v)}
+                disabled={busy || enabling}
+                onClick={() => {
+                  setSwitching((v) => !v);
+                  setDraft(null);
+                  setConfirmDisable(false);
+                  setTestResult(null);
+                  setError("");
+                }}
               >
-                {pickerExpanded ? "收起渠道" : "更换云盘"}
+                {switching ? "取消更换" : "更换云盘"}
+              </Button>
+              <Button
+                variant="text"
+                size="small"
+                disabled={busy || enabling}
+                onClick={() => setConfirmDisable((v) => !v)}
+              >
+                关闭
               </Button>
             </div>
           </div>
+
+          {confirmDisable && (
+            <div className="sync-confirm-bar">
+              <span>确认关闭云同步？关闭后仅停止自动同步，本机数据与云盘已有文件均完整保留。</span>
+              <div className="sync-inline-controls">
+                <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmDisable(false)}>
+                  取消
+                </Button>
+                <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleDisableSync()}>
+                  确认关闭
+                </Button>
+              </div>
+            </div>
+          )}
         </SettingsGroup>
       )}
 
       {showPicker && (
         <SettingsGroup
-          title={isActive ? "切换同步云盘" : "选择同步方式"}
+          title={isActive ? "更换同步云盘" : "选择同步云盘"}
           actions={isActive ? (
-            <Button variant="text" size="small" disabled={busy} onClick={() => setPickerExpanded(false)}>
-              取消
-            </Button>
-          ) : undefined}
+            <span className="sync-dot-pill is-idle">
+              当前仍使用 {PROVIDER_TITLES[config.provider]}，点击下方「切换」前不会中断同步
+            </span>
+          ) : (
+            <span className="sync-dot-pill is-idle">
+              <span className="sync-dot" aria-hidden="true" />
+              未开启
+            </span>
+          )}
         >
           <div className="sync-picker-body">
             <button
               type="button"
               className={`sync-featured-card${showKeylineCloudNote ? " is-expanded" : ""}`}
-              onClick={() => void handleSelectProvider("keyline_cloud")}
+              onClick={() => handleSelectTile("keyline_cloud")}
             >
               <div className="sync-glyph-well is-keyline_cloud">
                 <ProviderGlyph id="keyline_cloud" size={19} />
@@ -519,16 +768,17 @@ export function CloudSyncPreferences() {
             <div className="sync-provider-grid-2x2" role="radiogroup" aria-label="选择自带同步云盘">
               {BYO_PROVIDERS.map((item) => {
                 const det = env?.providers[item.id];
-                const selected = config.provider === item.id;
+                const isSelectedDraft = draft?.provider === item.id;
+                const isCurrentActive = isActive && config.provider === item.id;
                 const showDetected = Boolean(det?.detected && (item.id === "icloud" || item.id === "dropbox"));
                 return (
                   <button
                     key={item.id}
                     type="button"
                     role="radio"
-                    aria-checked={selected}
-                    className={`sync-provider-tile${selected ? " is-selected" : ""}`}
-                    onClick={() => void handleSelectProvider(item.id)}
+                    aria-checked={isSelectedDraft}
+                    className={`sync-provider-tile${isSelectedDraft ? " is-selected" : ""}`}
+                    onClick={() => handleSelectTile(item.id)}
                   >
                     <div className={`sync-glyph-well is-${item.id}`}>
                       <ProviderGlyph id={item.id} size={18} />
@@ -536,7 +786,9 @@ export function CloudSyncPreferences() {
                     <div className="sync-provider-tile-copy">
                       <div className="sync-provider-card-head">
                         <span className="sync-provider-card-title">{item.title}</span>
-                        {showDetected ? (
+                        {isCurrentActive ? (
+                          <span className="sync-pill is-accent">当前使用</span>
+                        ) : showDetected ? (
                           <span className="sync-pill is-green">已检测到</span>
                         ) : item.tag ? (
                           <span className="sync-pill is-warm">{item.tag}</span>
@@ -548,18 +800,244 @@ export function CloudSyncPreferences() {
                 );
               })}
             </div>
+
+            {!draft && !isActive && (
+              <div className="sync-picker-hint">
+                点击上方任意云盘查看并填写连接信息，确认无误后再点击「开启同步」。
+              </div>
+            )}
           </div>
         </SettingsGroup>
       )}
 
-      {isActive && (
-        <>
-          <SettingsGroup title="连接配置">
-            {config.provider === "nutstore" && (
-              <SettingsRow
-                label="接入方式"
-                description="推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。"
+      {/* Explicit Setup / Switch Draft Card: nothing is enabled until user clicks the primary button */}
+      {showPicker && draft && (
+        <SettingsGroup
+          title={
+            isActive
+              ? draft.provider === config.provider
+                ? `重新配置 ${PROVIDER_TITLES[draft.provider]}`
+                : `配置并切换到 ${PROVIDER_TITLES[draft.provider]}`
+              : `配置 ${PROVIDER_TITLES[draft.provider]} 同步`
+          }
+          actions={
+            <Button
+              variant="text"
+              size="small"
+              disabled={enabling}
+              onClick={() => {
+                setDraft(null);
+                setTestResult(null);
+                setError("");
+              }}
+            >
+              取消
+            </Button>
+          }
+        >
+          {draft.provider === "nutstore" && (
+            <SettingsRow label="接入方式" description="推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。">
+              <SettingsSelect
+                value={draft.nutstoreTransport}
+                selectedLabel={draft.nutstoreTransport === "webdav" ? "WebDAV 免客户端（推荐）" : "本机同步目录"}
+                onChange={(e) => {
+                  const nextTransport = e.target.value as "webdav" | "folder";
+                  setDraft((cur) => cur ? {
+                    ...cur,
+                    nutstoreTransport: nextTransport,
+                    syncFolderPath: nextTransport === "folder" && !cur.syncFolderPath
+                      ? (env?.providers.nutstore.suggestedFolderPath ?? "")
+                      : cur.syncFolderPath,
+                  } : cur);
+                  setTestResult(null);
+                }}
               >
+                <option value="webdav">WebDAV 免客户端（推荐）</option>
+                <option value="folder">本机同步目录</option>
+              </SettingsSelect>
+            </SettingsRow>
+          )}
+
+          {draft.provider === "self_hosted" && (
+            <SettingsRow label="存储协议" description="选择你的 NAS、私有网盘或代码仓库接入方式。">
+              <SettingsSelect
+                value={draft.selfHostedTransport}
+                selectedLabel={
+                  draft.selfHostedTransport === "webdav"
+                    ? "通用 WebDAV"
+                    : draft.selfHostedTransport === "git"
+                      ? "私有 Git 仓库"
+                      : "自定义本地目录"
+                }
+                onChange={(e) => {
+                  setDraft((cur) => cur ? {
+                    ...cur,
+                    selfHostedTransport: e.target.value as "webdav" | "folder" | "git",
+                  } : cur);
+                  setTestResult(null);
+                }}
+              >
+                <option value="webdav">通用 WebDAV</option>
+                <option value="folder">自定义本地目录</option>
+                <option value="git">私有 Git 仓库</option>
+              </SettingsSelect>
+            </SettingsRow>
+          )}
+
+          {draftIsFolder && (() => {
+            const det = env?.providers[draft.provider];
+            const suggestedPath = det?.suggestedFolderPath;
+            return (
+              <SettingsRow
+                label="同步文件夹"
+                description={det?.note ?? "选择本机网盘客户端对应的同步目录。"}
+              >
+                <div className="sync-inline-controls">
+                  <SettingsInput
+                    value={draft.syncFolderPath}
+                    onChange={(e) => {
+                      setDraft((cur) => (cur ? { ...cur, syncFolderPath: e.target.value } : cur));
+                      setTestResult(null);
+                    }}
+                    placeholder={suggestedPath ?? "~/KeylineSync"}
+                    className="sync-input-wide"
+                  />
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    disabled={enabling}
+                    onClick={() => void handlePickFolderForDraft("syncFolderPath", "选择云同步文件夹")}
+                  >
+                    选择…
+                  </Button>
+                </div>
+              </SettingsRow>
+            );
+          })()}
+
+          {draftIsWebdav && (
+            <>
+              {draft.provider === "self_hosted" && (
+                <SettingsRow label="服务器地址" description="填写 NAS、Nextcloud 或 Alist 的 WebDAV 根地址。">
+                  <SettingsInput
+                    type="url"
+                    value={draft.webdavUrl}
+                    onChange={(e) => {
+                      setDraft((cur) => (cur ? { ...cur, webdavUrl: e.target.value } : cur));
+                      setTestResult(null);
+                    }}
+                    placeholder="https://nas.example.com:5006/"
+                    className="sync-input-wide"
+                  />
+                </SettingsRow>
+              )}
+              <SettingsRow
+                label={draft.provider === "nutstore" ? "坚果云邮箱" : "用户名"}
+                description={draft.provider === "nutstore" ? "填写注册坚果云的账号邮箱。" : "免认证服务可留空。"}
+              >
+                <SettingsInput
+                  value={draft.webdavUsername}
+                  onChange={(e) => {
+                    setDraft((cur) => (cur ? { ...cur, webdavUsername: e.target.value } : cur));
+                    setTestResult(null);
+                  }}
+                  placeholder={draft.provider === "nutstore" ? "you@example.com" : "username"}
+                  className="sync-input-medium"
+                />
+              </SettingsRow>
+              <SettingsRow
+                label={draft.provider === "nutstore" ? "应用专用密码" : "密码"}
+                description={draft.provider === "nutstore"
+                  ? "在坚果云网页版「安全选项 → 第三方应用管理」中生成，将安全存入系统钥匙串。"
+                  : "将安全存入本机系统钥匙串。"}
+              >
+                <SettingsInput
+                  type="password"
+                  value={draft.webdavPassword}
+                  onChange={(e) => {
+                    setDraft((cur) => (cur ? { ...cur, webdavPassword: e.target.value } : cur));
+                    setTestResult(null);
+                  }}
+                  placeholder={
+                    config.provider === draft.provider && config.hasWebdavPassword
+                      ? "已存钥匙串（留空沿用）"
+                      : draft.provider === "nutstore"
+                        ? "输入坚果云应用密码"
+                        : "输入密码"
+                  }
+                  className="sync-input-medium"
+                />
+              </SettingsRow>
+            </>
+          )}
+
+          {draftIsGit && (
+            <>
+              <SettingsRow label="本地仓库目录" description="Keyline 在此保存同步快照并自动提交历史。">
+                <div className="sync-inline-controls">
+                  <SettingsInput
+                    value={draft.gitRepoDir}
+                    onChange={(e) => {
+                      setDraft((cur) => (cur ? { ...cur, gitRepoDir: e.target.value } : cur));
+                      setTestResult(null);
+                    }}
+                    placeholder="~/.keyline-sync-repo"
+                    className="sync-input-wide"
+                  />
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    disabled={enabling}
+                    onClick={() => void handlePickFolderForDraft("gitRepoDir", "选择本地 Git 同步目录")}
+                  >
+                    选择…
+                  </Button>
+                </div>
+              </SettingsRow>
+              <SettingsRow label="远端仓库地址" description="私有 GitHub / Gitee / GitLab 地址（留空仅本地提交）。">
+                <SettingsInput
+                  value={draft.gitRemoteUrl}
+                  onChange={(e) => {
+                    setDraft((cur) => (cur ? { ...cur, gitRemoteUrl: e.target.value } : cur));
+                    setTestResult(null);
+                  }}
+                  placeholder="git@github.com:you/keyline-sync.git"
+                  className="sync-input-wide"
+                />
+              </SettingsRow>
+            </>
+          )}
+
+          <SettingsRow
+            label={testResult ? (testResult.ok ? "连接校验通过" : "连接校验失败") : "确认开启"}
+            description={testResult
+              ? `${testResult.message}（${testResult.latencyMs}ms）`
+              : "点击右侧按钮会先校验读写权限，通过后再正式启用并执行首次同步。"}
+          >
+            <div className="sync-inline-controls">
+              <Button variant="capsule" size="small" disabled={enabling || testing} onClick={() => void handleTestDraftConnection()}>
+                {testing ? "检查中…" : "测试连接"}
+              </Button>
+              <Button variant="filled" size="small" disabled={enabling || testing} onClick={() => void handleEnableOrSwitchFromDraft()}>
+                {enabling
+                  ? "正在开启…"
+                  : isActive
+                    ? draft.provider === config.provider
+                      ? `更新 ${PROVIDER_TITLES[draft.provider]} 配置`
+                      : `切换到 ${PROVIDER_TITLES[draft.provider]}`
+                    : `开启 ${PROVIDER_TITLES[draft.provider]} 同步`}
+              </Button>
+            </div>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
+
+      {/* Active provider settings (only shown when sync is ON and not currently in switch picker) */}
+      {isActive && !switching && (
+        <>
+          <SettingsGroup title="当前连接">
+            {config.provider === "nutstore" && (
+              <SettingsRow label="接入方式" description="推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。">
                 <SettingsSelect
                   value={config.nutstoreTransport}
                   selectedLabel={config.nutstoreTransport === "webdav" ? "WebDAV 免客户端（推荐）" : "本机同步目录"}
@@ -577,10 +1055,7 @@ export function CloudSyncPreferences() {
             )}
 
             {config.provider === "self_hosted" && (
-              <SettingsRow
-                label="存储协议"
-                description="选择你的 NAS、私有网盘或代码仓库接入方式。"
-              >
+              <SettingsRow label="存储协议" description="选择你的 NAS、私有网盘或代码仓库接入方式。">
                 <SettingsSelect
                   value={config.selfHostedTransport}
                   selectedLabel={
@@ -601,7 +1076,7 @@ export function CloudSyncPreferences() {
               </SettingsRow>
             )}
 
-            {isFolderMode && (() => {
+            {activeIsFolder && (() => {
               const activeDet = env?.providers[config.provider as Exclude<SyncProviderId, "none">];
               const suggestedPath = activeDet?.suggestedFolderPath;
               return (
@@ -621,7 +1096,7 @@ export function CloudSyncPreferences() {
                       variant="capsule"
                       size="small"
                       disabled={busy}
-                      onClick={() => void handlePickFolder("syncFolderPath", "选择云同步文件夹")}
+                      onClick={() => void handlePickFolderForActive("syncFolderPath", "选择云同步文件夹")}
                     >
                       选择…
                     </Button>
@@ -640,13 +1115,10 @@ export function CloudSyncPreferences() {
               );
             })()}
 
-            {isWebdavMode && (
+            {activeIsWebdav && (
               <>
                 {config.provider === "self_hosted" && (
-                  <SettingsRow
-                    label="服务器地址"
-                    description="填写 NAS、Nextcloud 或 Alist 的 WebDAV 根地址。"
-                  >
+                  <SettingsRow label="服务器地址" description="填写 NAS、Nextcloud 或 Alist 的 WebDAV 根地址。">
                     <SettingsInput
                       type="url"
                       value={config.webdavUrl ?? ""}
@@ -724,7 +1196,7 @@ export function CloudSyncPreferences() {
               </>
             )}
 
-            {isGitMode && (
+            {activeIsGit && (
               <>
                 <SettingsRow label="本地仓库目录" description="Keyline 在此保存同步快照并自动提交历史。">
                   <div className="sync-inline-controls">
@@ -739,7 +1211,7 @@ export function CloudSyncPreferences() {
                       variant="capsule"
                       size="small"
                       disabled={busy}
-                      onClick={() => void handlePickFolder("gitRepoDir", "选择本地 Git 同步目录")}
+                      onClick={() => void handlePickFolderForActive("gitRepoDir", "选择本地 Git 同步目录")}
                     >
                       选择…
                     </Button>
@@ -758,10 +1230,10 @@ export function CloudSyncPreferences() {
             )}
 
             <SettingsRow
-              label="连接状态"
+              label="连接操作"
               description={testResult
                 ? `${testResult.message}（${testResult.latencyMs}ms）`
-                : "可先检查读写权限，或按需单独拉取与推送。"}
+                : "可随时检查读写状态，或按需单独拉取与推送。"}
             >
               <div className="sync-inline-controls">
                 {testResult && (
@@ -769,7 +1241,7 @@ export function CloudSyncPreferences() {
                     {testResult.ok ? "连接正常" : "连接失败"}
                   </span>
                 )}
-                <Button variant="capsule" size="small" disabled={busy || testing} onClick={() => void handleTestConnection()}>
+                <Button variant="capsule" size="small" disabled={busy || testing} onClick={() => void handleTestActiveConnection()}>
                   {testing ? "检查中…" : "测试连接"}
                 </Button>
                 <Button variant="text" size="small" disabled={busy} onClick={() => void handleRunSync("pull")}>
@@ -966,7 +1438,7 @@ export function CloudSyncPreferences() {
                   </SettingsRow>
                 )}
 
-                {isWebdavMode && (
+                {activeIsWebdav && (
                   <>
                     <SettingsRow label="远端同步目录名" description="将在 WebDAV 根目录下自动创建此文件夹。">
                       <SettingsInput
@@ -990,12 +1462,6 @@ export function CloudSyncPreferences() {
                     )}
                   </>
                 )}
-
-                <SettingsRow label="停止云同步" description="仅关闭本机同步，不会删除本地数据或云盘已有文件。">
-                  <Button variant="text" size="small" disabled={busy} onClick={() => void handleSelectProvider("none")}>
-                    关闭同步
-                  </Button>
-                </SettingsRow>
               </>
             )}
           </SettingsGroup>
