@@ -45,6 +45,13 @@
 .a2ui-row { flex-direction: row; align-items: center; }
 .a2ui-row[data-wrap="true"] { flex-wrap: wrap; }
 
+/* Multi-card rows (e.g. KPI grids): auto-fit into responsive columns instead of crushing cards into slivers */
+.a2ui-row:has(> .a2ui-card + .a2ui-card):not(:has(> :not(.a2ui-card))) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
+  align-items: stretch;
+}
+
 .a2ui-gap-none { gap: 0; }
 .a2ui-gap-xs { gap: var(--keyline-space-4); }
 .a2ui-gap-sm { gap: var(--keyline-space-8); }
@@ -75,6 +82,34 @@
 .a2ui-scroll {
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+/* Preserve natural heights of non-grow blocks inside vertical Columns/Cards so bounded containers scroll instead of crushing & overlapping siblings */
+:is(.a2ui-col, .a2ui-card-body) > :is(
+  .a2ui-row,
+  .a2ui-card,
+  .a2ui-collapsible,
+  .a2ui-callout,
+  .a2ui-kv,
+  .a2ui-kv-section,
+  .a2ui-chart-card,
+  .a2ui-progress,
+  .a2ui-timeline,
+  .a2ui-text
+):not(.a2ui-grow),
+:is(.a2ui-col, .a2ui-card-body) > .a2ui-col:not(.a2ui-grow):not(.a2ui-scroll) {
+  flex-shrink: 0;
+}
+
+/* Scrollable vertical flex containers must never shrink direct children below their natural height */
+.a2ui-col.a2ui-scroll > *,
+.a2ui-card-body.a2ui-scroll > * {
+  flex-shrink: 0;
+}
+
+.a2ui-col.a2ui-scroll > :is(.a2ui-grow, .a2ui-filedrop, .a2ui-image-stage),
+.a2ui-card-body.a2ui-scroll > :is(.a2ui-grow, .a2ui-filedrop, .a2ui-image-stage) {
+  flex: 1 0 auto;
 }
 
 /* ---------- SplitPane ---------- */
@@ -155,6 +190,7 @@
   border-radius: 12px;
   border: 1px solid var(--keyline-surface-border);
   background: var(--keyline-surface-card);
+  overflow-x: clip;
 }
 
 .a2ui-card[data-layer="raised"] {
@@ -177,10 +213,15 @@
 
 .a2ui-card-head-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 10px;
   min-width: 0;
+}
+
+.a2ui-card .a2ui-row {
+  flex-wrap: wrap;
 }
 
 .a2ui-card-head-copy {
@@ -341,16 +382,21 @@
 }
 
 .a2ui-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline-block;
+  box-sizing: border-box;
   height: 22px;
+  line-height: 20px;
+  vertical-align: middle;
+  max-width: 100%;
   padding: 0 8px;
   border-radius: var(--keyline-radius-pill);
   font-size: 11px;
   font-weight: var(--keyline-font-weight-medium);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
   border: 1px solid var(--keyline-surface-border);
   background: var(--keyline-surface-control);
   color: var(--keyline-text-secondary);
@@ -927,6 +973,18 @@
 .a2ui-tabs-wrap {
   display: inline-flex;
   align-self: flex-start;
+  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.a2ui-tabs-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.a2ui-tabs-wrap > .keyline-segmented-capsule {
   flex-shrink: 0;
 }
 
@@ -1832,6 +1890,9 @@
   flex-direction: column;
   padding: 14px 16px 16px;
   box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
 }
 
 /* Modal variant for A2UI tools inside Main Workspace */
@@ -1850,8 +1911,20 @@
   margin: -6px -4px 0;
   border: 1px solid var(--keyline-surface-border);
   border-radius: 12px;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   background: var(--keyline-surface-canvas);
+}
+
+:is(.pinned-tool-body, .a2ui-tool-modal-stage):not(:has(.a2ui-scroll, .a2ui-split, .a2ui-table-wrap[data-grow="true"], .a2ui-list, .a2ui-json-tree, .a2ui-diff, .a2ui-filedrop)) > .a2ui-root {
+  height: auto;
+  min-height: 100%;
+  flex-shrink: 0;
+}
+
+:is(.pinned-tool-body, .a2ui-tool-modal-stage):not(:has(.a2ui-scroll, .a2ui-split, .a2ui-table-wrap[data-grow="true"], .a2ui-list, .a2ui-json-tree, .a2ui-diff, .a2ui-filedrop)) > .a2ui-root :is(.a2ui-col, .a2ui-surface, .a2ui-card-body) > .a2ui-grow {
+  flex: 1 0 auto;
 }
 
 /* Native 0-Token Blind Secret Sheet inside A2UI ToolPanelHost */
@@ -2657,21 +2730,44 @@
   background: var(--pp-paper-bg, var(--keyline-surface-card));
 }
 
-.a2ui-tool-win[data-layout="split"] .a2ui-tool-win-body,
-.a2ui-tool-win[data-layout="panel"] .a2ui-tool-win-body {
+.a2ui-tool-win[data-layout="split"] .a2ui-tool-win-body {
   overflow: hidden;
+}
+
+.a2ui-tool-win[data-layout="panel"] .a2ui-tool-win-body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.a2ui-tool-win[data-layout="panel"] .a2ui-tool-win-body:not(:has(.a2ui-scroll, .a2ui-split, .a2ui-table-wrap[data-grow="true"], .a2ui-list, .a2ui-json-tree, .a2ui-diff, .a2ui-filedrop)) > .a2ui-root {
+  height: auto;
+  min-height: 100%;
+  flex-shrink: 0;
+}
+
+.a2ui-tool-win[data-layout="panel"] .a2ui-tool-win-body:not(:has(.a2ui-scroll, .a2ui-split, .a2ui-table-wrap[data-grow="true"], .a2ui-list, .a2ui-json-tree, .a2ui-diff, .a2ui-filedrop)) > .a2ui-root :is(.a2ui-col, .a2ui-surface, .a2ui-card-body) > .a2ui-grow {
+  flex: 1 0 auto;
+}
+
+.a2ui-tool-win[data-layout="compact"] .a2ui-tool-win-body {
+  max-height: calc(var(--a2ui-tool-win-max-h, 360px) + 180px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
 }
 
 .a2ui-tool-win[data-layout="compact"] .a2ui-root[data-presentation="inline"] {
   height: auto;
+  flex-shrink: 0;
 }
 
 .a2ui-tool-win[data-layout="compact"] .a2ui-root[data-presentation="inline"] .a2ui-surface {
   flex: none;
 }
 
-.a2ui-tool-win[data-layout="compact"] .a2ui-root[data-presentation="inline"] .a2ui-grow {
-  flex: 0 1 auto;
+.a2ui-tool-win[data-layout="compact"] .a2ui-root[data-presentation="inline"] :is(.a2ui-col, .a2ui-surface, .a2ui-card-body) > .a2ui-grow {
+  flex: 0 0 auto;
 }
 
 .a2ui-tool-win[data-layout="compact"] .a2ui-root[data-presentation="inline"] .a2ui-codeblock[data-grow="true"] {
