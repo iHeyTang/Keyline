@@ -4625,8 +4625,8 @@ export class AgentStore {
     const rows = this.db.prepare(`
       SELECT r.id AS runId, r.channel_id AS channelId, r.created_at AS createdAt,
              c.title AS channelTitle,
-             u.id AS userMessageId, u.text AS request,
-             a.id AS replyMessageId, a.text AS reply,
+             u.id AS userMessageId, u.text AS request, u.attachments AS userAttachments,
+             a.id AS replyMessageId, a.text AS reply, a.attachments AS replyAttachments,
              l.platform AS extPlatform, l.source_kind AS extSourceKind, l.external_title AS extTitle
       FROM runs r
       JOIN channels c ON c.id = r.channel_id
@@ -4659,26 +4659,141 @@ export class AgentStore {
       channelTitle: string;
       userMessageId: string;
       request: string;
+      userAttachments: string | null;
       replyMessageId: string | null;
       reply: string | null;
+      replyAttachments: string | null;
       extPlatform: string | null;
       extSourceKind: string | null;
       extTitle: string | null;
     }>;
 
-    return rows.map((row) => ({
-      runId: row.runId,
-      channelId: row.channelId,
-      channelTitle: row.extTitle || row.channelTitle,
-      platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook",
-      sourceKind: row.extSourceKind || "desktop",
-      createdAt: Number(row.createdAt),
-      userMessageId: row.userMessageId,
-      request: boundText(row.request, 420),
-      ...(row.replyMessageId ? { replyMessageId: row.replyMessageId } : {}),
-      ...(row.reply ? { reply: boundText(row.reply, 520) } : {}),
-      citationLink: `keyline://message/${row.userMessageId}`,
-    }));
+    const toAttachmentRefs = (raw: string | null) => {
+      if (!raw) return [];
+      try {
+        const list = unpack<Artifact[]>(raw);
+        if (!Array.isArray(list)) return [];
+        return list
+          .filter((att): att is Artifact => Boolean(att && typeof att.id === "string"))
+          .map((att) => ({
+            artifactId: att.id,
+            name: att.name,
+            mimeType: att.mimeType,
+            size: att.size,
+          }));
+      } catch {
+        return [];
+      }
+    };
+
+    return rows.map((row) => {
+      const attachments = toAttachmentRefs(row.userAttachments);
+      const replyAttachments = toAttachmentRefs(row.replyAttachments);
+      return {
+        runId: row.runId,
+        channelId: row.channelId,
+        channelTitle: row.extTitle || row.channelTitle,
+        platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook",
+        sourceKind: row.extSourceKind || "desktop",
+        createdAt: Number(row.createdAt),
+        userMessageId: row.userMessageId,
+        request: boundText(row.request, 420),
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(row.replyMessageId ? { replyMessageId: row.replyMessageId } : {}),
+        ...(row.reply ? { reply: boundText(row.reply, 520) } : {}),
+        ...(replyAttachments.length > 0 ? { replyAttachments } : {}),
+        citationLink: `keyline://message/${row.userMessageId}`,
+      };
+    });
+  }
+
+  searchObservedChannelEvents(params: {
+    allowedChannelIds: string[];
+    query?: string;
+    since?: number;
+    until?: number;
+    limit?: number;
+  }) {
+    const channelIds = [...new Set(params.allowedChannelIds.filter(Boolean))];
+    if (!channelIds.length) return [];
+    const limit = Math.max(1, Math.min(30, params.limit ?? 12));
+    const term = (params.query ?? "").trim().toLowerCase();
+    const since = params.since ?? 0;
+    const until = params.until ?? Number.MAX_SAFE_INTEGER;
+    const placeholders = channelIds.map(() => "?").join(", ");
+
+    const rows = this.db.prepare(`
+      SELECT e.id AS eventId, l.channel_id AS channelId,
+             COALESCE(l.external_title, c.title, l.channel_id) AS channelTitle,
+             l.platform AS platform, e.source_kind AS sourceKind,
+             e.sender_name AS senderName, e.text AS text,
+             e.payload_json AS payloadJson, e.created_at AS createdAt
+      FROM external_events e
+      JOIN external_channel_links l ON l.id = e.channel_link_id
+      LEFT JOIN channels c ON c.id = l.channel_id
+      WHERE l.channel_id IN (${placeholders})
+        AND e.handled_at IS NULL
+        AND e.created_at >= ?
+        AND e.created_at < ?
+        AND history_safe(e.text)
+        AND (? = '' OR instr(lower(e.text), ?) > 0 OR (e.sender_name IS NOT NULL AND instr(lower(e.sender_name), ?) > 0))
+      ORDER BY e.created_at DESC
+      LIMIT ?
+    `).all(
+      ...channelIds,
+      since,
+      until,
+      term,
+      term,
+      term,
+      limit,
+    ) as Array<{
+      eventId: string;
+      channelId: string;
+      channelTitle: string;
+      platform: string;
+      sourceKind: string;
+      senderName: string | null;
+      text: string;
+      payloadJson: string;
+      createdAt: number;
+    }>;
+
+    return rows.map((row) => {
+      let payload: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(row.payloadJson || "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          payload = parsed as Record<string, unknown>;
+        }
+      } catch {
+        payload = {};
+      }
+      const attachmentCount = Array.isArray(payload.attachments) ? payload.attachments.length : 0;
+      const externalMessageId = typeof payload.externalMessageId === "string" && payload.externalMessageId.trim()
+        ? payload.externalMessageId.trim()
+        : undefined;
+      const externalThreadId = typeof payload.externalThreadId === "string" && payload.externalThreadId.trim()
+        ? payload.externalThreadId.trim()
+        : undefined;
+      const rootMessageId = typeof payload.rootMessageId === "string" && payload.rootMessageId.trim()
+        ? payload.rootMessageId.trim()
+        : undefined;
+      return {
+        eventId: row.eventId,
+        channelId: row.channelId,
+        channelTitle: row.channelTitle,
+        platform: row.platform as ConnectorPlatform,
+        sourceKind: row.sourceKind,
+        ...(row.senderName ? { senderName: row.senderName } : {}),
+        text: boundText(row.text, 420),
+        createdAt: Number(row.createdAt),
+        ...(externalMessageId ? { externalMessageId } : {}),
+        ...(externalThreadId ? { externalThreadId } : {}),
+        ...(rootMessageId ? { rootMessageId } : {}),
+        ...(attachmentCount > 0 ? { hasAttachments: true, attachmentCount } : {}),
+      };
+    });
   }
 
   syncProjectWikiFts(project: TaskProject): void {

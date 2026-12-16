@@ -429,6 +429,32 @@ export interface OutboundAttachment {
   artifactId?: string;
 }
 
+export interface FetchedExternalMessage {
+  externalMessageId: string;
+  externalChatId?: string;
+  externalThreadId?: string;
+  rootMessageId?: string;
+  parentMessageId?: string;
+  senderOpenId?: string;
+  senderName?: string;
+  senderType?: "user" | "bot" | "app";
+  text: string;
+  attachments?: InboundAttachment[];
+  timestamp: number;
+}
+
+export interface ReferencedExternalContextMessage {
+  role: "root" | "parent" | "thread" | "recent";
+  externalMessageId: string;
+  senderName?: string;
+  text: string;
+  timestamp: number;
+  /** Names of attachments automatically downloaded from this upstream message into the current turn. */
+  downloadedAttachmentNames?: string[];
+  /** Total attachments declared on this upstream message. */
+  declaredAttachmentCount?: number;
+}
+
 export interface NormalizedInboundEvent {
   externalEventId: string;
   externalMessageId?: string;
@@ -437,6 +463,8 @@ export interface NormalizedInboundEvent {
   sourceKind: ConnectorSourceKind;
   externalChatId: string;
   externalThreadId?: string;
+  rootMessageId?: string;
+  parentMessageId?: string;
   externalTitle?: string;
   senderOpenId?: string;
   senderCanonicalId?: string;
@@ -631,6 +659,16 @@ export interface ConnectorPlugin {
     ctx: ConnectorPluginContext,
     attachment: InboundAttachment,
   ): Promise<DownloadedAttachment | null>;
+  fetchMessage?(
+    ctx: ConnectorPluginContext,
+    externalMessageId: string,
+    options?: { externalChatId?: string; sourceKind?: ConnectorSourceKind },
+  ): Promise<FetchedExternalMessage | null>;
+  fetchThreadMessages?(
+    ctx: ConnectorPluginContext,
+    externalThreadId: string,
+    options?: { externalChatId?: string; limit?: number },
+  ): Promise<FetchedExternalMessage[]>;
   listChats?(
     ctx: ConnectorPluginContext,
   ): Promise<DiscoveredExternalChat[]>;

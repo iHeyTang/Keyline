@@ -167,6 +167,7 @@ export class ConnectorStore {
       CREATE INDEX IF NOT EXISTS external_actor_aliases_canon_idx ON external_actor_aliases(platform, canonical_actor_id);
       CREATE INDEX IF NOT EXISTS external_actor_aliases_managed_idx ON external_actor_aliases(platform, managed_agent_id);
       CREATE INDEX IF NOT EXISTS external_events_digest_idx ON external_events(endpoint_id, digested_at, created_at);
+      CREATE INDEX IF NOT EXISTS external_events_channel_created_idx ON external_events(channel_link_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS group_relay_chains_lookup_idx ON group_relay_chains(platform, external_chat_id, status, expires_at);
       CREATE INDEX IF NOT EXISTS external_posted_ids_created_idx ON external_posted_ids(created_at);
     `);
@@ -1047,6 +1048,51 @@ export class ConnectorStore {
       ORDER BY created_at DESC
       LIMIT ?
     `).all(channelLinkId, safeLimit) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToEvent(r)).reverse();
+  }
+
+  findEventByExternalMessageId(endpointId: string, externalMessageId: string): ExternalEventRecord | undefined {
+    const cleanId = externalMessageId.trim();
+    if (!cleanId) return undefined;
+    const row = this.db.prepare(`
+      SELECT * FROM external_events
+      WHERE endpoint_id = ?
+        AND json_extract(payload_json, '$.externalMessageId') = ?
+      ORDER BY created_at DESC
+      LIMIT 1
+    `).get(endpointId, cleanId) as Record<string, unknown> | undefined;
+    return row ? this.rowToEvent(row) : undefined;
+  }
+
+  listEventsForThread(
+    channelLinkId: string,
+    params: { threadId?: string; rootMessageId?: string; limit?: number },
+  ): ExternalEventRecord[] {
+    const threadId = params.threadId?.trim();
+    const rootMessageId = params.rootMessageId?.trim();
+    if (!threadId && !rootMessageId) return [];
+    const safeLimit = Math.max(1, Math.min(40, params.limit ?? 15));
+    const clauses: string[] = [];
+    const args: (string | number)[] = [channelLinkId];
+    if (threadId) {
+      clauses.push("json_extract(payload_json, '$.externalThreadId') = ?");
+      args.push(threadId);
+    }
+    if (rootMessageId) {
+      clauses.push("json_extract(payload_json, '$.externalMessageId') = ?");
+      args.push(rootMessageId);
+      clauses.push("json_extract(payload_json, '$.rootMessageId') = ?");
+      args.push(rootMessageId);
+      clauses.push("json_extract(payload_json, '$.parentMessageId') = ?");
+      args.push(rootMessageId);
+    }
+    const rows = this.db.prepare(`
+      SELECT * FROM external_events
+      WHERE channel_link_id = ?
+        AND (${clauses.join(" OR ")})
+      ORDER BY created_at DESC
+      LIMIT ?
+    `).all(...args, safeLimit) as Record<string, unknown>[];
     return rows.map((r) => this.rowToEvent(r)).reverse();
   }
 

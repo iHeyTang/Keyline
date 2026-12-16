@@ -3318,4 +3318,391 @@ describe("Partner Multi-Platform Connectors", () => {
       reopened.close();
     }
   });
+
+  it("auto-hydrates Feishu thread/root/recent context and image attachments (local cache + REST fallback)", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const secrets = new Map();
+    const triggered = [];
+    const restCalls = [];
+    // Minimal 1x1 PNG bytes
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+
+    const mockServer = await startMockServer(async (req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      restCalls.push(`${req.method} ${url.pathname}${url.search}`);
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-ctx-token", expire: 7200 }));
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/open-apis/im/v1/messages" && url.searchParams.get("container_id_type") === "thread") {
+        const containerId = url.searchParams.get("container_id");
+        if (containerId === "omt_remote_2") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            code: 0,
+            data: {
+              items: [
+                {
+                  message_id: "om_root_remote",
+                  chat_id: "oc_ctx_group",
+                  thread_id: "omt_remote_2",
+                  msg_type: "post",
+                  create_time: String(Date.now() - 120_000),
+                  sender: { id: "ou_guanguan", id_type: "open_id", sender_type: "user" },
+                  body: {
+                    content: JSON.stringify({
+                      zh_cn: {
+                        content: [
+                          [{ tag: "img", image_key: "img_remote_root" }],
+                          [{ tag: "text", text: "远端根消息：应用市场封面错位了" }],
+                        ],
+                      },
+                    }),
+                  },
+                },
+                {
+                  message_id: "om_reply_remote_mid",
+                  chat_id: "oc_ctx_group",
+                  thread_id: "omt_remote_2",
+                  root_id: "om_root_remote",
+                  parent_id: "om_root_remote",
+                  msg_type: "text",
+                  create_time: String(Date.now() - 60_000),
+                  sender: { id: "ou_guanguan", id_type: "open_id", sender_type: "user" },
+                  body: { content: JSON.stringify({ text: "仔细看左右都是不对称的" }) },
+                },
+              ],
+            },
+          }));
+          return;
+        }
+      }
+      if (req.method === "GET" && /^\/open-apis\/im\/v1\/messages\/[^/]+\/resources\/[^/]+$/.test(url.pathname)) {
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(pngBytes);
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/open-apis/im/v1/chats/oc_ctx_group/members") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              { member_id: "ou_guanguan", name: "馆馆(安羽)" },
+              { member_id: "ou_dehui", name: "张德辉" },
+            ],
+          },
+        }));
+        return;
+      }
+      if (req.method === "POST" && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: "om_bot_out" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: 0, data: {} }));
+    });
+
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (k) => secrets.get(k) ?? null,
+      hostSecretSet: async (k, v) => { secrets.set(k, v); },
+      hostSecretDelete: async (k) => { secrets.delete(k); },
+      onTriggerPartnerTurn: async (payload) => {
+        triggered.push(payload);
+        return { replyText: "已看图核对完成" };
+      },
+      onRequestExternalSendApproval: async () => {},
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Feishu Ctx Org" });
+      const agent = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "Moss",
+        description: "飞书事务助理",
+      });
+      const conn = await manager.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "feishu",
+        identityKind: "bot",
+        label: "Moss 飞书机器人",
+        enabled: false,
+        externalAppId: "cli_ctx_test",
+        config: { domain: mockServer.baseUrl, ownerOpenIds: ["ou_dehui"] },
+        secrets: { appId: "cli_ctx_test", appSecret: "sec_ctx_test" },
+        modes: ["interactive"],
+        scope: { allowDm: true, dmPolicy: "open", groupPolicy: "mention_only", typingReaction: false },
+        outboundPolicy: "auto_in_allowlist",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+      store.connectors.updateEndpointIdentity(conn.endpoint.id, { externalActorId: "ou_bot_moss" });
+
+      const baseNow = Date.now();
+
+      // Case A: Local cached non-@ post message with image -> thread reply @Moss pulls root text + image
+      const rootLocal = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_moss", {
+        header: { event_id: "ev_ctx_root_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_guanguan" }, sender_type: "user" },
+          message: {
+            message_id: "om_root_local",
+            chat_id: "oc_ctx_group",
+            chat_type: "group",
+            message_type: "post",
+            create_time: String(baseNow - 60_000),
+            content: JSON.stringify({
+              zh_cn: {
+                content: [
+                  [{ tag: "img", image_key: "img_local_root" }],
+                  [{ tag: "text", text: "这里错位了 " }, { tag: "at", user_id: "ou_dehui", user_name: "张德辉" }],
+                ],
+              },
+            }),
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...rootLocal, externalTitle: "产品反馈群", senderName: "馆馆(安羽)" });
+      assert.equal(triggered.length, 0, "non-@ root message should stay silent");
+
+      const threadMention = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_moss", {
+        header: { event_id: "ev_ctx_reply_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_dehui" }, sender_type: "user" },
+          message: {
+            message_id: "om_reply_local",
+            root_id: "om_root_local",
+            parent_id: "om_root_local",
+            thread_id: "omt_local_1",
+            chat_id: "oc_ctx_group",
+            chat_type: "group",
+            message_type: "text",
+            create_time: String(baseNow - 30_000),
+            content: JSON.stringify({ text: "@_user_1 看下这个问题，是bug还是什么情况" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_moss" }, name: "Moss" }],
+          },
+        },
+      });
+      assert.equal(threadMention.rootMessageId, "om_root_local");
+      assert.equal(threadMention.parentMessageId, "om_root_local");
+      await manager.handleInboundEvent({ ...threadMention, externalTitle: "产品反馈群", senderName: "张德辉" });
+
+      assert.equal(triggered.length, 1);
+      assert.equal(triggered[0].attachments?.length, 1, "must auto-download screenshot from thread root message");
+      assert.equal(triggered[0].attachments[0].mime, "image/png");
+      const localRootCtx = triggered[0].referencedContextMessages?.find((m) => m.externalMessageId === "om_root_local");
+      assert.ok(localRootCtx, "referencedContextMessages must include local root message");
+      assert.equal(localRootCtx.role, "root");
+      assert.ok(localRootCtx.text.includes("这里错位了"));
+      assert.equal(localRootCtx.downloadedAttachmentNames?.length, 1);
+
+      // Case B: Uncached remote thread -> REST fallback fetches thread root + replies + downloads root image
+      const remoteMention = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_moss", {
+        header: { event_id: "ev_ctx_remote_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_dehui" }, sender_type: "user" },
+          message: {
+            message_id: "om_reply_remote_trigger",
+            root_id: "om_root_remote",
+            parent_id: "om_reply_remote_mid",
+            thread_id: "omt_remote_2",
+            chat_id: "oc_ctx_group",
+            chat_type: "group",
+            message_type: "text",
+            create_time: String(baseNow - 10_000),
+            content: JSON.stringify({ text: "@_user_1 帮我核对上面截图" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_moss" }, name: "Moss" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...remoteMention, externalTitle: "产品反馈群", senderName: "张德辉" });
+
+      assert.equal(triggered.length, 2);
+      assert.equal(triggered[1].attachments?.length, 1, "must download screenshot from REST-fetched thread root");
+      const remoteRootCtx = triggered[1].referencedContextMessages?.find((m) => m.externalMessageId === "om_root_remote");
+      assert.ok(remoteRootCtx, "referencedContextMessages must include REST-fetched root message");
+      assert.equal(remoteRootCtx.role, "root");
+      assert.equal(remoteRootCtx.senderName, "馆馆(安羽)");
+      assert.ok(remoteRootCtx.text.includes("远端根消息"));
+      assert.ok(triggered[1].referencedContextMessages?.some((m) => m.externalMessageId === "om_reply_remote_mid" && m.role === "parent"));
+      assert.ok(restCalls.some((c) => c.includes("container_id_type=thread&container_id=omt_remote_2")));
+
+      // Case C: Non-reply group @mention after a recent unhandled image -> picks up recent image automatically
+      const recentImg = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_moss", {
+        header: { event_id: "ev_ctx_recent_img", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_guanguan" }, sender_type: "user" },
+          message: {
+            message_id: "om_recent_img",
+            chat_id: "oc_ctx_group",
+            chat_type: "group",
+            message_type: "image",
+            create_time: String(baseNow - 5_000),
+            content: JSON.stringify({ image_key: "img_recent_ambient" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...recentImg, externalTitle: "产品反馈群", senderName: "馆馆(安羽)" });
+
+      const flatMention = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_moss", {
+        header: { event_id: "ev_ctx_flat_mention", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_dehui" }, sender_type: "user" },
+          message: {
+            message_id: "om_flat_mention",
+            chat_id: "oc_ctx_group",
+            chat_type: "group",
+            message_type: "text",
+            create_time: String(baseNow),
+            content: JSON.stringify({ text: "@_user_1 看下上面刚发的图" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_moss" }, name: "Moss" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...flatMention, externalTitle: "产品反馈群", senderName: "张德辉" });
+
+      assert.equal(triggered.length, 3);
+      assert.equal(triggered[2].attachments?.length, 1, "must pick up recent unhandled ambient image on flat group @mention");
+      assert.ok(triggered[2].referencedContextMessages?.some((m) => m.externalMessageId === "om_recent_img" && m.role === "recent"));
+    } finally {
+      manager.close();
+      await mockServer.close();
+      store.close();
+    }
+  });
+
+  it("exposes attachment artifactIds, observed group messages, and materialize hint in partner_search_channel_history", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const mcp = new LocalMcpBridge(store, {
+      delegateTask: () => { throw new Error("unused"); },
+      createMatter: () => { throw new Error("unused"); },
+      handoffTask: () => { throw new Error("unused"); },
+      requestApproval: async () => "approved",
+      reviewSubtask: () => { throw new Error("unused"); },
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "History Att Org" });
+      const agent = store.workspace.upsertAgent({ orgId: org.id, name: "飞书事务助理", description: "排查群问题" });
+      const desktopCh = store.workspace.createChannel({
+        orgId: org.id,
+        kind: "direct",
+        title: "桌面主对话",
+        primaryAgentId: agent.id,
+      });
+      const feishuCh = store.workspace.createChannel({
+        orgId: org.id,
+        kind: "direct",
+        title: "[飞书] 研发群",
+        primaryAgentId: agent.id,
+      });
+      const ep = store.connectors.upsertEndpoint({
+        platform: "feishu",
+        identityKind: "bot",
+        label: "研发群机器人",
+        credentialKey: "keyline.connector.hist_att",
+        config: {},
+      });
+      const link = store.connectors.upsertChannelLink({
+        channelId: feishuCh.id,
+        agentId: agent.id,
+        endpointId: ep.id,
+        platform: "feishu",
+        externalChatId: "oc_hist_att",
+        sourceKind: "group",
+        trustScope: "trusted_external",
+        externalTitle: "[飞书] 研发群",
+      });
+
+      const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const sub = store.begin({
+        requestId: "req_hist_img",
+        text: "@Moss\n[图片]",
+        channelId: feishuCh.id,
+        agentId: agent.id,
+        attachments: [{ name: "context-1-image.png", mimeType: "image/png", base64: pngBase64 }],
+        connection: { provider: "compatible", model: "m", baseUrl: "", apiKey: null },
+      }, "@Moss\n[图片]");
+      store.finish(sub.id, "done", "已记录截图反馈。");
+
+      // Also record an unhandled silent observed group message
+      store.connectors.recordEventIdempotent({
+        endpointId: ep.id,
+        externalEventId: "ev_obs_1",
+        channelLinkId: link.id,
+        sourceKind: "group",
+        senderName: "馆馆(安羽)",
+        text: "[图片]\n这里错位了 @张德辉",
+        payload: {
+          externalMessageId: "om_obs_1",
+          externalChatId: "oc_hist_att",
+          attachments: [{ kind: "image", externalMediaKey: "img_obs_1", messageId: "om_obs_1" }],
+        },
+        triageLevel: "P2",
+      });
+
+      const issued = await mcp.issueToken({
+        runId: "run_desktop_lookup",
+        channelId: desktopCh.id,
+        agentId: agent.id,
+        role: "leader",
+        agent,
+        taskDir: dir,
+        cwd: dir,
+        externalTrustScope: "owner",
+      });
+
+      const searchRes = await callMcp(issued.url, issued.token, "tools/call", {
+        name: "partner_search_channel_history",
+        arguments: { query: "", platform: "feishu" },
+      });
+      const parsed = JSON.parse(searchRes.result.content[0].text);
+      assert.equal(parsed.total, 1);
+      assert.equal(parsed.turns[0].attachments?.length, 1);
+      assert.equal(parsed.turns[0].attachments[0].name, "context-1-image.png");
+      assert.equal(parsed.turns[0].attachments[0].mimeType, "image/png");
+      assert.ok(parsed.attachmentHint && parsed.attachmentHint.includes("artifact_materialize"));
+      assert.equal(parsed.observedMessages?.length, 1);
+      assert.equal(parsed.observedMessages[0].senderName, "馆馆(安羽)");
+      assert.equal(parsed.observedMessages[0].hasAttachments, true);
+      assert.equal(parsed.observedMessages[0].attachmentCount, 1);
+
+      // Verify returned artifactId can be materialized directly into workspace
+      const matRes = await callMcp(issued.url, issued.token, "tools/call", {
+        name: "artifact_materialize",
+        arguments: { artifactId: parsed.turns[0].attachments[0].artifactId },
+      });
+      const matParsed = JSON.parse(matRes.result.content[0].text);
+      assert.ok(matParsed.path && matParsed.path.endsWith("context-1-image.png"));
+    } finally {
+      await mcp.close();
+      store.close();
+    }
+  });
 });
