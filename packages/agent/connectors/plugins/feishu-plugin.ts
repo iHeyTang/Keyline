@@ -59,12 +59,23 @@ function getAppCredentials(ctx: ConnectorPluginContext): { appId: string; appSec
   return { appId, appSecret, domain };
 }
 
-async function fetchTenantAccessToken(ctx: ConnectorPluginContext): Promise<string> {
+function invalidateTenantAccessToken(ctx: ConnectorPluginContext): void {
+  try {
+    const { appId, domain } = getAppCredentials(ctx);
+    tokenCache.delete(`${domain}::${appId}`);
+  } catch {
+    // Ignore missing credentials
+  }
+}
+
+async function fetchTenantAccessToken(ctx: ConnectorPluginContext, forceRefresh = false): Promise<string> {
   const { appId, appSecret, domain } = getAppCredentials(ctx);
   const cacheKey = `${domain}::${appId}`;
-  const cached = tokenCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now() + 120_000) {
-    return cached.token;
+  if (!forceRefresh) {
+    const cached = tokenCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now() + 120_000) {
+      return cached.token;
+    }
   }
   const response = await fetch(`${domain}/open-apis/auth/v3/tenant_access_token/internal`, {
     method: "POST",
@@ -81,6 +92,10 @@ async function fetchTenantAccessToken(ctx: ConnectorPluginContext): Promise<stri
     expiresAt: Date.now() + expireSec * 1000,
   });
   return data.tenant_access_token;
+}
+
+function isRetryableFeishuAuthCode(code: unknown): boolean {
+  return code === 230027 || code === 99991672 || code === 99991663 || code === 99991661;
 }
 
 function extractFeishuText(messageType: string, rawContent: string, mentions: ExternalMention[]): string {
@@ -507,6 +522,42 @@ async function fetchFeishuJsonWithTimeout(url: string, token: string, timeoutMs 
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchFeishuJsonWithTokenRetry(
+  ctx: ConnectorPluginContext,
+  url: string,
+  timeoutMs = 4_000,
+): Promise<{ data: Record<string, unknown> | null; token: string }> {
+  const callOnce = async (token: string): Promise<{ ok: boolean; data: Record<string, unknown> | null }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      const parsed = await res.json().catch(() => null) as Record<string, unknown> | null;
+      return { ok: res.ok, data: parsed };
+    } catch {
+      return { ok: false, data: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let token = await fetchTenantAccessToken(ctx);
+  let attempt = await callOnce(token);
+  if ((!attempt.ok || (attempt.data && attempt.data.code !== undefined && attempt.data.code !== 0))
+    && isRetryableFeishuAuthCode(attempt.data?.code)) {
+    invalidateTenantAccessToken(ctx);
+    token = await fetchTenantAccessToken(ctx, true);
+    attempt = await callOnce(token);
+  }
+  if (!attempt.ok && !(attempt.data && attempt.data.code === 0)) {
+    return { data: null, token };
+  }
+  return { data: attempt.data, token };
 }
 
 async function resolveFeishuChatName(
@@ -1239,17 +1290,26 @@ export const feishuPlugin: ConnectorPlugin = {
     if (!mediaKey || !messageId) return null;
     try {
       const { domain } = getAppCredentials(ctx);
-      const token = await fetchTenantAccessToken(ctx);
       const resourceType = attachment.metadata?.resourceType === "image" || attachment.kind === "image"
         ? "image"
         : "file";
-      const res = await fetch(
-        `${domain}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(mediaKey)}?type=${encodeURIComponent(resourceType)}`,
-        {
-          headers: { authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(20_000),
-        },
-      );
+      const resourceUrl = `${domain}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(mediaKey)}?type=${encodeURIComponent(resourceType)}`;
+      let token = await fetchTenantAccessToken(ctx);
+      let res = await fetch(resourceUrl, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!res.ok && (res.status === 400 || res.status === 401 || res.status === 403)) {
+        const errPayload = await res.clone().json().catch(() => null) as { code?: unknown } | null;
+        if (isRetryableFeishuAuthCode(errPayload?.code) || res.status === 401) {
+          invalidateTenantAccessToken(ctx);
+          token = await fetchTenantAccessToken(ctx, true);
+          res = await fetch(resourceUrl, {
+            headers: { authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(20_000),
+          });
+        }
+      }
       if (!res.ok) return null;
       const buf = await readBoundedResponseBuffer(res, MAX_CONNECTOR_MEDIA_BYTES);
       if (buf.byteLength === 0) return null;
@@ -1271,10 +1331,9 @@ export const feishuPlugin: ConnectorPlugin = {
     if (!cleanId) return null;
     try {
       const { domain } = getAppCredentials(ctx);
-      const token = await fetchTenantAccessToken(ctx);
-      const data = await fetchFeishuJsonWithTimeout(
+      const { data, token } = await fetchFeishuJsonWithTokenRetry(
+        ctx,
         `${domain}/open-apis/im/v1/messages/${encodeURIComponent(cleanId)}`,
-        token,
         4_000,
       );
       if (!data || (data.code !== undefined && data.code !== 0)) return null;
@@ -1306,16 +1365,15 @@ export const feishuPlugin: ConnectorPlugin = {
     const limit = Math.max(1, Math.min(30, options?.limit ?? 15));
     try {
       const { domain } = getAppCredentials(ctx);
-      const token = await fetchTenantAccessToken(ctx);
       const qs = new URLSearchParams({
         container_id_type: "thread",
         container_id: cleanThread,
         sort_type: "ByCreateTimeAsc",
         page_size: String(limit),
       });
-      const data = await fetchFeishuJsonWithTimeout(
+      const { data, token } = await fetchFeishuJsonWithTokenRetry(
+        ctx,
         `${domain}/open-apis/im/v1/messages?${qs.toString()}`,
-        token,
         4_000,
       );
       if (!data || (data.code !== undefined && data.code !== 0)) return [];

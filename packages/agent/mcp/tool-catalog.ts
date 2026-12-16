@@ -902,7 +902,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "partner_search_channel_history",
-          description: "Search this partner's chat history across its independent platform conversations when needed (returns matched turns with attachment artifactIds plus silent observed group messages when available). When a matched message contains '[图片]'/'[文件]' or attachments[].artifactId, call artifact_materialize(artifactId) to inspect the actual image/file instead of stopping at placeholder text. Cross-channel lookups from external group chats require owner approval.",
+          description: "Search this partner's chat history across its independent platform conversations when needed (returns matched turns with senderName/senderId/externalMessageId/externalThreadId/rootMessageId and attachment artifactIds, plus silent observedMessages with sender/thread metadata when available). When a matched message contains '[图片]'/'[文件]' or attachments[].artifactId, call artifact_materialize(artifactId) to inspect the actual image/file instead of stopping at placeholder text. Cross-channel lookups from external group chats require owner approval.",
           inputSchema: {
             type: "object",
             properties: {

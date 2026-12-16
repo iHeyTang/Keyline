@@ -467,20 +467,31 @@ export function classifyFeishuApiError(params: {
   const appId = params.appId?.trim();
 
   // 99991672: App itself has not enabled the required OpenAPI scope(s) in Feishu Developer Console
+  // 230027: IM service-level "Lack of necessary permissions" (e.g. missing im:message.group_msg, unpublished version,
+  //         bot vs user identity scope mismatch, or external group restriction — Feishu omits permission_violations)
   if (
     code === 99991672
+    || code === 230027
     || errKey === "invalid_scope"
     || /access denied\.?\s*one of the following scopes is required/i.test(msg)
     || /required one of these privileges/i.test(msg)
+    || /lack of necessary permissions/i.test(msg)
   ) {
-    const missingScopes = extractScopesFromErrorPayload(params.data, params.requiredScopes);
+    const isIm230027 = code === 230027 || /lack of necessary permissions/i.test(msg);
+    const fallbackScopes = params.requiredScopes.length > 0
+      ? params.requiredScopes
+      : (isIm230027 ? ["im:message:readonly", "im:message.group_msg"] : []);
+    const missingScopes = extractScopesFromErrorPayload(params.data, fallbackScopes);
     const consoleUrl = extractHelpUrlFromErrorPayload(params.data)
       ?? (appId ? buildFeishuAppAuthUrl(params.apiDomain, appId, missingScopes) : undefined);
     const scopeListText = missingScopes.join("、");
+    const canOfferUserOAuth = isIm230027 && params.identityUsed === "bot" && !params.hasUserOAuth;
     const cardSnippet = consoleUrl
       ? buildFeishuActionCardSnippet({
-          title: "为现有飞书机器人开通文档权限",
-          description: `复用当前已接入应用${appId ? `（${appId}）` : ""}，开通权限「${scopeListText}」并发布新版本即可生效，无需新建机器人。`,
+          title: isIm230027 ? "检查并开通飞书群消息读取权限" : "为现有飞书机器人开通文档权限",
+          description: isIm230027
+            ? `复用当前已接入应用${appId ? `（${appId}）` : ""}，确认「应用身份」已开通「${scopeListText}」且新版本已发布上线（如已开通用户态权限，也可直接做个人扫码授权），无需新建机器人。`
+            : `复用当前已接入应用${appId ? `（${appId}）` : ""}，开通权限「${scopeListText}」并发布新版本即可生效，无需新建机器人。`,
           badge: "权限引导",
           actions: [
             { label: "前往飞书后台一键开通权限", href: consoleUrl, tone: "primary" },
@@ -496,15 +507,25 @@ export function classifyFeishuApiError(params: {
       missingScopes,
       recommendedScopes,
       ...(consoleUrl ? { authConsoleUrl: consoleUrl } : {}),
-      canStartUserOAuth: false,
-      message: `当前已接入的飞书机器人${appId ? `（${appId}）` : ""}尚未开通以下应用权限：${scopeListText}。只需在现有应用里勾选开通并发布版本即可，无需新建机器人。`,
-      nextSteps: [
-        consoleUrl
-          ? `点击上方卡片或打开链接，在现有应用${appId ? `（${appId}）` : ""}的「权限管理」页开通：${scopeListText}。`
-          : `在飞书开放平台打开现有应用${appId ? `（${appId}）` : ""}的「权限管理」，搜索并开通：${scopeListText}。`,
-        "在「版本管理与发布」中创建并发布新版本（企业自建应用通常即时生效或由管理员审批后生效）。",
-        "权限生效后，直接告诉我继续读取即可；若需读取你个人的私有文档或知识库，届时可在对话中扫码做一次个人身份授权。",
-      ],
+      canStartUserOAuth: canOfferUserOAuth,
+      message: isIm230027
+        ? `飞书 IM 接口返回 230027（权限不足，未返回具体缺失项）。请核对现有应用${appId ? `（${appId}）` : ""}的「应用身份」是否已开通 ${scopeListText} 并发布新版本生效；若应用已开用户态权限（如 im:message.group_msg:get_as_user），可当轮发起个人身份授权改用用户态读取，同时确认目标群非受限外部群。`
+        : `当前已接入的飞书机器人${appId ? `（${appId}）` : ""}尚未开通以下应用权限：${scopeListText}。只需在现有应用里勾选开通并发布版本即可，无需新建机器人。`,
+      nextSteps: isIm230027
+        ? [
+            consoleUrl
+              ? `点击上方卡片或打开链接，在现有应用${appId ? `（${appId}）` : ""}的「应用身份权限」确认已开通：${scopeListText}，并核查「版本管理与发布」中最新权限版本已上线（敏感权限需审批通过）。`
+              : `在飞书开放平台打开现有应用${appId ? `（${appId}）` : ""}的「应用身份权限」，确认已开通 ${scopeListText} 并发布新版本。`,
+            "若仅开通了用户态权限（如 im:message.group_msg:get_as_user），可当轮调用 `feishu_oauth_begin` 或 `lark-cli auth login --no-wait --json` 完成个人授权后改用用户身份读取。",
+            "刚发布版本后请刷新 token 再试；若仍持续返回 230027，核查目标群是否为含外部租户成员的外部群。",
+          ]
+        : [
+            consoleUrl
+              ? `点击上方卡片或打开链接，在现有应用${appId ? `（${appId}）` : ""}的「权限管理」页开通：${scopeListText}。`
+              : `在飞书开放平台打开现有应用${appId ? `（${appId}）` : ""}的「权限管理」，搜索并开通：${scopeListText}。`,
+            "在「版本管理与发布」中创建并发布新版本（企业自建应用通常即时生效或由管理员审批后生效）。",
+            "权限生效后，直接告诉我继续读取即可；若需读取你个人的私有文档或知识库，届时可在对话中扫码做一次个人身份授权。",
+          ],
       ...(cardSnippet ? { cardSnippet } : {}),
     };
   }

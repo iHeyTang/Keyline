@@ -3646,22 +3646,43 @@ describe("Partner Multi-Platform Connectors", () => {
         text: "@Moss\n[图片]",
         channelId: feishuCh.id,
         agentId: agent.id,
+        externalOrigin: {
+          platform: "feishu",
+          platformLabel: "飞书",
+          sourceKind: "group",
+          chatTitle: "研发群",
+          senderName: "张德辉",
+          senderId: "ou_dehui_hist",
+          externalChatId: "oc_hist_att",
+          externalMessageId: "om_turn_1",
+          externalThreadId: "omt_hist_1",
+          rootMessageId: "om_obs_1",
+          parentMessageId: "om_obs_1",
+        },
         attachments: [{ name: "context-1-image.png", mimeType: "image/png", base64: pngBase64 }],
         connection: { provider: "compatible", model: "m", baseUrl: "", apiKey: null },
       }, "@Moss\n[图片]");
       store.finish(sub.id, "done", "已记录截图反馈。");
 
-      // Also record an unhandled silent observed group message
+      // Also record an unhandled silent observed group message linked via actor alias (legacy-compatible senderId resolution)
+      const alias = store.connectors.upsertActorAlias({
+        platform: "feishu",
+        endpointId: ep.id,
+        externalOpenId: "ou_guanguan_obs",
+        displayName: "馆馆(安羽)",
+      });
       store.connectors.recordEventIdempotent({
         endpointId: ep.id,
         externalEventId: "ev_obs_1",
         channelLinkId: link.id,
+        actorAliasId: alias.id,
         sourceKind: "group",
         senderName: "馆馆(安羽)",
         text: "[图片]\n这里错位了 @张德辉",
         payload: {
           externalMessageId: "om_obs_1",
           externalChatId: "oc_hist_att",
+          externalThreadId: "omt_hist_1",
           attachments: [{ kind: "image", externalMediaKey: "img_obs_1", messageId: "om_obs_1" }],
         },
         triageLevel: "P2",
@@ -3684,12 +3705,22 @@ describe("Partner Multi-Platform Connectors", () => {
       });
       const parsed = JSON.parse(searchRes.result.content[0].text);
       assert.equal(parsed.total, 1);
+      assert.equal(parsed.turns[0].senderName, "张德辉");
+      assert.equal(parsed.turns[0].senderId, "ou_dehui_hist");
+      assert.equal(parsed.turns[0].externalChatId, "oc_hist_att");
+      assert.equal(parsed.turns[0].externalMessageId, "om_turn_1");
+      assert.equal(parsed.turns[0].externalThreadId, "omt_hist_1");
+      assert.equal(parsed.turns[0].rootMessageId, "om_obs_1");
       assert.equal(parsed.turns[0].attachments?.length, 1);
       assert.equal(parsed.turns[0].attachments[0].name, "context-1-image.png");
       assert.equal(parsed.turns[0].attachments[0].mimeType, "image/png");
       assert.ok(parsed.attachmentHint && parsed.attachmentHint.includes("artifact_materialize"));
       assert.equal(parsed.observedMessages?.length, 1);
       assert.equal(parsed.observedMessages[0].senderName, "馆馆(安羽)");
+      assert.equal(parsed.observedMessages[0].senderId, "ou_guanguan_obs");
+      assert.equal(parsed.observedMessages[0].externalChatId, "oc_hist_att");
+      assert.equal(parsed.observedMessages[0].externalMessageId, "om_obs_1");
+      assert.equal(parsed.observedMessages[0].externalThreadId, "omt_hist_1");
       assert.equal(parsed.observedMessages[0].hasAttachments, true);
       assert.equal(parsed.observedMessages[0].attachmentCount, 1);
 
@@ -3703,6 +3734,97 @@ describe("Partner Multi-Platform Connectors", () => {
     } finally {
       await mcp.close();
       store.close();
+    }
+  });
+
+  it("invalidates stale Feishu tenant_access_token and retries once on 230027 when fetching messages/threads/attachments", async () => {
+    let tokenIssueCount = 0;
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const mockServer = await startMockServer(async (req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        tokenIssueCount += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: `tok_${tokenIssueCount}`, expire: 7200 }));
+        return;
+      }
+      const auth = req.headers.authorization || "";
+      if (url.pathname === "/open-apis/im/v1/messages/om_retry_root") {
+        if (auth === "Bearer tok_1") {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ code: 230027, msg: "Lack of necessary permissions" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          code: 0,
+          data: {
+            items: [{
+              message_id: "om_retry_root",
+              chat_id: "oc_retry_chat",
+              msg_type: "text",
+              create_time: String(Date.now()),
+              sender: { id: "ou_retry_user", id_type: "open_id", sender_type: "user" },
+              body: { content: JSON.stringify({ text: "刷新 token 后成功读取原消息" }) },
+            }],
+          },
+        }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/messages/om_retry_root/resources/img_retry_1") {
+        if (auth === "Bearer tok_2") {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ code: 230027, msg: "Lack of necessary permissions" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(pngBytes);
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: 0, data: {} }));
+    });
+
+    try {
+      const { feishuPlugin } = await import("./connectors/plugins/feishu-plugin.ts");
+      const ctx = {
+        endpoint: {
+          id: "ep_retry_230027",
+          platform: "feishu",
+          identityKind: "bot",
+          label: "Retry Bot",
+          enabled: true,
+          credentialKey: "k_retry",
+          externalAppId: "cli_retry_230027_unique",
+          config: { domain: mockServer.baseUrl },
+          status: "connected",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        secrets: { appId: "cli_retry_230027_unique", appSecret: "sec_retry" },
+        getCursor: () => null,
+        setCursor: () => {},
+      };
+      const fetched = await feishuPlugin.fetchMessage(ctx, "om_retry_root", { externalChatId: "oc_retry_chat" });
+      assert.ok(fetched, "fetchMessage must retry with fresh token after 230027");
+      assert.equal(fetched.text, "刷新 token 后成功读取原消息");
+      assert.equal(tokenIssueCount, 2, "must have invalidated tok_1 and fetched tok_2");
+
+      const downloaded = await feishuPlugin.downloadAttachment(ctx, {
+        kind: "image",
+        name: "image.png",
+        mime: "image/png",
+        externalMediaKey: "img_retry_1",
+        messageId: "om_retry_root",
+        metadata: { resourceType: "image" },
+      });
+      assert.ok(downloaded && downloaded.sizeBytes > 0, "downloadAttachment must retry with fresh token after 230027");
+      assert.equal(tokenIssueCount, 3, "must have invalidated tok_2 and fetched tok_3");
+    } finally {
+      await mockServer.close();
     }
   });
 });

@@ -1643,6 +1643,7 @@ export class ConnectorManager {
         payload: {
           externalMessageId: event.externalMessageId,
           externalChatId: event.externalChatId,
+          ...(event.senderOpenId ? { senderOpenId: event.senderOpenId } : {}),
           ...(event.externalThreadId ? { externalThreadId: event.externalThreadId } : {}),
           ...(event.rootMessageId ? { rootMessageId: event.rootMessageId } : {}),
           ...(event.parentMessageId ? { parentMessageId: event.parentMessageId } : {}),

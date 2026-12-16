@@ -830,7 +830,7 @@ test("builtin feishu-liaison skill guides agents to inspect lark-cli auth scopes
   assert.match(skillText, /https:\/\/open\.feishu\.cn\/app\/<App ID>\/auth/);
 });
 
-test("builtin feishu-liaison skill guides agents to inspect thread context and materialize image/file attachments instead of stopping at placeholders", async () => {
+test("builtin feishu-liaison skill guides agents to inspect thread context, handle 230027 proactively, and materialize image/file attachments instead of stopping at placeholders", async () => {
   const { readFileSync } = await import("node:fs");
   const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
   assert.match(skillText, /当前话题 \/ 被回复的上文消息/);
@@ -838,4 +838,29 @@ test("builtin feishu-liaison skill guides agents to inspect thread context and m
   assert.match(skillText, /attachments\[\]\.artifactId/);
   assert.match(skillText, /artifact_list/);
   assert.match(skillText, /artifact_materialize/);
+  assert.match(skillText, /230027/);
+  assert.match(skillText, /im:message\.group_msg/);
+  assert.match(skillText, /im:message\.group_msg:get_as_user/);
+  assert.match(skillText, /senderId/);
+  assert.match(skillText, /externalThreadId/);
+});
+
+test("classifyFeishuApiError handles IM 230027 with existing-app permission card and user OAuth option", async () => {
+  const { classifyFeishuApiError } = await import("./connectors/feishu-workspace.ts");
+  const guidance = classifyFeishuApiError({
+    httpStatus: 400,
+    data: { code: 230027, msg: "Lack of necessary permissions" },
+    endpointId: "ep_230027",
+    appId: "cli_existing_230027",
+    apiDomain: "https://open.feishu.cn",
+    identityUsed: "bot",
+    hasUserOAuth: false,
+    requiredScopes: [],
+  });
+  assert.equal(guidance.reason, "app_scope_missing");
+  assert.equal(guidance.code, 230027);
+  assert.equal(guidance.canStartUserOAuth, true);
+  assert.ok(guidance.missingScopes.includes("im:message.group_msg"));
+  assert.ok(guidance.authConsoleUrl?.includes("cli_existing_230027"));
+  assert.ok(guidance.cardSnippet?.includes("cli_existing_230027"));
 });
