@@ -171,6 +171,11 @@ import {
   type AbnormalExitRecoveryFailure,
 } from "./AbnormalExitRecoveryModal";
 import { formatAbnormalExitResumeWhisper } from "../shared/abnormal-exit-recovery";
+import {
+  StagedUpdateBanner,
+  formatPlannedRestartResumeWhisper,
+} from "./StagedUpdateBanner";
+import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
 import type { ProjectToolsLaunchRequest } from "./ProjectToolsView";
@@ -322,6 +327,8 @@ export function AgentWorkspaceWindow({
   const [abnormalExitRecoveryBusy, setAbnormalExitRecoveryBusy] = useState(false);
   const [abnormalExitRecoveryFailures, setAbnormalExitRecoveryFailures] = useState<AbnormalExitRecoveryFailure[]>([]);
   const [locallyHiddenRecoveryId, setLocallyHiddenRecoveryId] = useState<string | null>(null);
+  const [liveUpdateState, setLiveUpdateState] = useState<UpdateStateSnapshot | null>(null);
+  const [updateBannerBusy, setUpdateBannerBusy] = useState<"drain" | "apply" | "dismiss" | null>(null);
   const openTasksNavRef = useRef<() => void>(() => {});
   const openAutomationsNavRef = useRef<(opts?: { ruleKey?: string | null; viewMode?: AutomationStageViewMode }) => void>(() => {});
   const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
@@ -1118,6 +1125,15 @@ export function AgentWorkspaceWindow({
         if (!mounted) return;
         setError(event.payload);
         scheduleEventBundleSync(600);
+      }),
+      listen<UpdateStateSnapshot>("agent-update-state", (event) => {
+        if (!mounted) return;
+        setLiveUpdateState(event.payload ?? null);
+      }),
+      listen<PlannedRestartResumeSummary>("agent-update-resumed", (event) => {
+        if (!mounted || !event.payload) return;
+        showDotWhisper(formatPlannedRestartResumeWhisper(event.payload), 4200);
+        scheduleEventBundleSync(250);
       }),
     ]).then((list) => {
       if (mounted) unlisteners.push(...list);
@@ -3237,6 +3253,54 @@ export function AgentWorkspaceWindow({
     setSection("chat");
     await loadBundle(item.channelId, item.orgId);
   }, [activeOrgId, bundle?.abnormalExitRecovery, focusMatterById, handleSelectOrg, loadBundle, setChannelId, setSection]);
+
+  const effectiveUpdateState = liveUpdateState ?? bundle?.updateState ?? null;
+
+  useEffect(() => {
+    if (bundle?.updateState !== undefined) {
+      setLiveUpdateState(bundle.updateState ?? null);
+    }
+  }, [bundle?.updateState]);
+
+  const handleToggleUpdateDrain = useCallback(async (enabled: boolean) => {
+    if (updateBannerBusy) return;
+    setUpdateBannerBusy("drain");
+    try {
+      const next = await workspaceRpc<UpdateStateSnapshot>("update_set_drain_mode", { enabled });
+      setLiveUpdateState(next);
+      showDotWhisper(enabled ? "已开启空闲自动更新，当前任务结束后将自动切换" : "已取消等待自动更新");
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setUpdateBannerBusy(null);
+    }
+  }, [showDotWhisper, updateBannerBusy]);
+
+  const handleApplyStagedUpdateNow = useCallback(async () => {
+    if (updateBannerBusy) return;
+    setUpdateBannerBusy("apply");
+    try {
+      await workspaceRpc("update_apply_now", { mode: "auto" });
+      showDotWhisper("正在平滑切换至新版本…");
+    } catch (failure) {
+      setError(errorText(failure));
+      setUpdateBannerBusy(null);
+    }
+  }, [showDotWhisper, updateBannerBusy]);
+
+  const handleDismissStagedUpdate = useCallback(async () => {
+    if (updateBannerBusy) return;
+    setUpdateBannerBusy("dismiss");
+    try {
+      const next = await workspaceRpc<UpdateStateSnapshot>("staged_update_dismiss", {});
+      setLiveUpdateState(next);
+      setBundle((prev) => (prev ? { ...prev, updateState: next } : prev));
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setUpdateBannerBusy(null);
+    }
+  }, [updateBannerBusy]);
 
   const handleArchiveChannel = async (ch: Channel) => {
     try {
@@ -5694,6 +5758,14 @@ export function AgentWorkspaceWindow({
             )}
             <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
           </header>
+
+          <StagedUpdateBanner
+            updateState={effectiveUpdateState}
+            busyAction={updateBannerBusy}
+            onToggleDrain={(enabled) => { void handleToggleUpdateDrain(enabled); }}
+            onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
+            onDismiss={() => { void handleDismissStagedUpdate(); }}
+          />
 
           <main className="pp-main">
             <DeskHeaderProvider slot={headerSlotEl}>

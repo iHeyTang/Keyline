@@ -2263,6 +2263,89 @@ export function buildDirectChatInterruptedResumePrompt(originalUserText?: string
     : "上次回复在执行过程中意外中断了，请承接刚才的上下文与进展继续完成。";
 }
 
+export function buildDirectChatPlannedRestartResumePrompt(originalUserText?: string | null): string {
+  const cleanOriginal = (originalUserText ?? "").trim();
+  return cleanOriginal
+    ? `Keyline 刚刚完成平滑更新重启，请承接刚才已保存的上下文与进展继续完成我的问题（不要重复已完成的步骤）：${cleanOriginal}`
+    : "Keyline 刚刚完成平滑更新重启，请承接刚才已保存的上下文与进展继续完成（不要重复已完成的步骤）。";
+}
+
+export type PlannedRestartReason = "update_restart" | "manual_restart" | "drain_swap";
+
+export interface PlannedRestartCheckpoint {
+  checkpointId: string;
+  createdAt: number;
+  reason: PlannedRestartReason;
+  autoResume: boolean;
+  targetVersion?: string;
+  targetRevision?: string;
+  items: AbnormalExitRecoveryItem[];
+  preservedAsyncCommandIds?: string[];
+}
+
+export interface PlannedRestartResumeSummary {
+  checkpointId: string;
+  reason: PlannedRestartReason;
+  resumedCount: number;
+  reattachedAsyncCommandCount: number;
+  failedCount: number;
+  completedAt: number;
+}
+
+export interface StagedUpdateManifest {
+  updateId: string;
+  stagedBundlePath: string;
+  targetBundlePath: string;
+  bundleId: string;
+  version: string;
+  revision?: string;
+  agentRuntimeHash: string;
+  uiOnly: boolean;
+  stagedAt: number;
+  source: "dev_build" | "release_updater";
+  logPath?: string;
+}
+
+export interface RuntimeWorkActiveItem {
+  kind: "foreground_chat" | "matter" | "async_command" | "browser";
+  id: string;
+  title: string;
+}
+
+export interface RuntimeWorkStatus {
+  busy: boolean;
+  uiCoupledBusy: boolean;
+  activeForegroundRuns: number;
+  activeBackgroundRuns: number;
+  activeZeroTokenTasks: number;
+  runningAsyncCommands: number;
+  activeBrowserTabs: number;
+  awaitingBrowserTakeovers: number;
+  activeItems: RuntimeWorkActiveItem[];
+  drainMode: boolean;
+  drainRequestedAt?: number;
+  runtimeHash?: string;
+  daemonPid?: number;
+  stagedUpdate: StagedUpdateManifest | null;
+}
+
+export interface UpdateStateSnapshot {
+  stagedUpdate: StagedUpdateManifest | null;
+  workStatus: RuntimeWorkStatus;
+  canApplyNow: boolean;
+  readyForDrainSwap: boolean;
+}
+
+export interface DaemonManifest {
+  pid: number;
+  socketPath: string;
+  token: string;
+  runtimeHash: string;
+  version: string;
+  startedAt: number;
+  protocolVersion: number;
+}
+
 export interface SendReceipt {
   runId: string;
   topicId?: string;

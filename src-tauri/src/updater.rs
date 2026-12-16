@@ -1,0 +1,602 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::{path::BaseDirectory, AppHandle, Manager};
+use uuid::Uuid;
+
+const STAGED_UPDATE_FILENAME: &str = "staged-update.json";
+const MAX_RETAINED_RUNTIME_VERSIONS: usize = 2;
+
+#[cfg(target_os = "macos")]
+const MACOS_SWAP_SCRIPT: &str = r#"
+OLD_PID="$1"
+STAGED="$2"
+TARGET="$3"
+BACKUP="$4"
+MANIFEST="$5"
+LOG_PATH="$6"
+NO_OPEN="$7"
+
+i=0
+while [ "$i" -lt 240 ] && kill -0 "$OLD_PID" 2>/dev/null; do
+  sleep 0.05
+  i=$((i + 1))
+done
+if kill -0 "$OLD_PID" 2>/dev/null; then
+  exit 1
+fi
+if [ ! -d "$STAGED" ]; then
+  exit 1
+fi
+rm -rf "$BACKUP" 2>/dev/null || true
+if [ -d "$TARGET" ]; then
+  if ! mv "$TARGET" "$BACKUP"; then
+    exit 1
+  fi
+fi
+if ! mv "$STAGED" "$TARGET"; then
+  if [ -d "$BACKUP" ]; then
+    mv "$BACKUP" "$TARGET" 2>/dev/null || true
+  fi
+  exit 1
+fi
+rm -rf "$BACKUP" "$MANIFEST" 2>/dev/null || true
+if [ "$NO_OPEN" != "1" ]; then
+  if [ -n "$LOG_PATH" ]; then
+    /usr/bin/open -n -a "$TARGET" --stdout "$LOG_PATH" --stderr "$LOG_PATH" --args --show >/dev/null 2>&1 || true
+  else
+    /usr/bin/open -n -a "$TARGET" --args --show >/dev/null 2>&1 || true
+  fi
+fi
+"#;
+
+#[derive(Clone, Debug)]
+pub(crate) struct StagedRuntimePaths {
+    pub runtime_hash: String,
+    pub node_path: PathBuf,
+    pub runner_path: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StagedUpdateManifest {
+    pub update_id: String,
+    pub staged_bundle_path: String,
+    pub target_bundle_path: String,
+    pub bundle_id: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+    pub agent_runtime_hash: String,
+    #[serde(default)]
+    pub ui_only: bool,
+    #[serde(default)]
+    pub staged_at: u64,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub log_path: Option<String>,
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        builder.mode(0o700);
+    }
+    builder
+        .create(dir)
+        .map_err(|e| format!("无法创建私有目录 {}: {e}", dir.display()))
+}
+
+/// Computes the deterministic SHA-256 hash of the bundled Agent runtime JS files.
+/// Must stay byte-for-byte consistent with `computeRuntimeHash` in `scripts/dev-macos.mjs`.
+pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String, String> {
+    let runner_path = runtime_dir.join("agent-runner.mjs");
+    let runner_bytes = fs::read(&runner_path)
+        .map_err(|e| format!("无法读取 Agent 运行时 {}: {e}", runner_path.display()))?;
+    let bridge_path = runtime_dir.join("mcp-stdio-bridge.mjs");
+    let bridge_bytes = fs::read(&bridge_path).unwrap_or_default();
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"agent-runner.mjs\0");
+    hasher.update(&runner_bytes);
+    hasher.update(b"\0mcp-stdio-bridge.mjs\0");
+    hasher.update(&bridge_bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+#[cfg(unix)]
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    ensure_private_dir(dst)?;
+    let entries = fs::read_dir(src)
+        .map_err(|e| format!("无法读取目录 {}: {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("遍历目录失败: {e}"))?;
+        let file_type = entry.file_type().map_err(|e| format!("读取文件类型失败: {e}"))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if file_type.is_file() {
+            fs::copy(&from, &to)
+                .map_err(|e| format!("复制文件 {} 失败: {e}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn clone_or_copy_executable(src: &Path, dst: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        // On APFS, `/bin/cp -c` creates an instant copy-on-write clone using 0 extra bytes
+        // while preserving Mach-O code signatures and decoupling `process.execPath` from `.app` swaps.
+        let cloned = Command::new("/bin/cp")
+            .arg("-c")
+            .arg(src)
+            .arg(dst)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if cloned {
+            let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o755));
+            return Ok(());
+        }
+    }
+    fs::copy(src, dst)
+        .map_err(|e| format!("无法复制运行时二进制 {}: {e}", src.display()))?;
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("无法设置可执行权限 {}: {e}", dst.display()))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn prune_old_runtime_dirs(runtimes_root: &Path, active_hash: &str) {
+    let Ok(entries) = fs::read_dir(runtimes_root) else {
+        return;
+    };
+    let mut dirs: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == active_hash {
+            continue;
+        }
+        if name.starts_with(".staging-") {
+            let _ = fs::remove_dir_all(&path);
+            continue;
+        }
+        if !path.is_dir() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        dirs.push((path, mtime));
+    }
+    dirs.sort_by(|a, b| b.1.cmp(&a.1));
+    let keep_other = MAX_RETAINED_RUNTIME_VERSIONS.saturating_sub(1);
+    for (old_dir, _) in dirs.into_iter().skip(keep_other) {
+        let _ = fs::remove_dir_all(old_dir);
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn stage_runtime_into_dir(
+    runtime_src_dir: &Path,
+    node_src: &Path,
+    data_dir: &Path,
+) -> Result<StagedRuntimePaths, String> {
+    let runtime_hash = compute_runtime_hash_from_dir(runtime_src_dir)?;
+    let node_meta = fs::metadata(node_src)
+        .map_err(|e| format!("无法读取 keyline-node 元数据 {}: {e}", node_src.display()))?;
+    let expected_ready = format!("v1:{}:{}\n", runtime_hash, node_meta.len());
+
+    let runtimes_root = data_dir.join("runtimes");
+    ensure_private_dir(&runtimes_root)?;
+    let target_dir = runtimes_root.join(&runtime_hash);
+    let ready_marker = target_dir.join(".ready");
+    let target_node = target_dir.join("keyline-node");
+    let target_runner = target_dir.join("agent-runner.mjs");
+
+    if ready_marker.is_file()
+        && target_node.is_file()
+        && target_runner.is_file()
+        && fs::read_to_string(&ready_marker).ok().as_deref() == Some(expected_ready.as_str())
+    {
+        return Ok(StagedRuntimePaths {
+            runtime_hash,
+            node_path: target_node,
+            runner_path: target_runner,
+        });
+    }
+
+    let staging_dir = runtimes_root.join(format!(".staging-{}", Uuid::new_v4().simple()));
+    ensure_private_dir(&staging_dir)?;
+
+    let stage_result = (|| -> Result<(), String> {
+        fs::copy(
+            runtime_src_dir.join("agent-runner.mjs"),
+            staging_dir.join("agent-runner.mjs"),
+        )
+        .map_err(|e| format!("暂存 agent-runner.mjs 失败: {e}"))?;
+
+        let bridge_src = runtime_src_dir.join("mcp-stdio-bridge.mjs");
+        if bridge_src.is_file() {
+            fs::copy(&bridge_src, staging_dir.join("mcp-stdio-bridge.mjs"))
+                .map_err(|e| format!("暂存 mcp-stdio-bridge.mjs 失败: {e}"))?;
+        }
+
+        let skills_src = runtime_src_dir.join("builtin-skills");
+        if skills_src.is_dir() {
+            copy_dir_recursive(&skills_src, &staging_dir.join("builtin-skills"))?;
+        }
+
+        clone_or_copy_executable(node_src, &staging_dir.join("keyline-node"))?;
+        fs::write(staging_dir.join(".ready"), &expected_ready)
+            .map_err(|e| format!("写入运行时就绪标记失败: {e}"))?;
+        Ok(())
+    })();
+
+    if let Err(err) = stage_result {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
+
+    if target_dir.exists() {
+        let _ = fs::remove_dir_all(&target_dir);
+    }
+    if let Err(rename_err) = fs::rename(&staging_dir, &target_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        if !(ready_marker.is_file() && target_node.is_file() && target_runner.is_file()) {
+            return Err(format!("激活暂存运行时目录失败: {rename_err}"));
+        }
+    }
+
+    prune_old_runtime_dirs(&runtimes_root, &runtime_hash);
+
+    Ok(StagedRuntimePaths {
+        runtime_hash,
+        node_path: target_node,
+        runner_path: target_runner,
+    })
+}
+
+pub(crate) fn stage_content_addressed_runtime(app: &AppHandle) -> Result<StagedRuntimePaths, String> {
+    let runner_src = app
+        .path()
+        .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
+        .map_err(|_| "无法解析内置 Agent 运行时路径。".to_owned())?;
+    let runtime_src_dir = runner_src
+        .parent()
+        .ok_or_else(|| "无效的 Agent 运行时目录。".to_owned())?;
+    let node_src = std::env::current_exe()
+        .map_err(|_| "无法定位当前可执行文件。".to_owned())?
+        .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
+
+    #[cfg(unix)]
+    {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "无法定位应用数据目录。".to_owned())?
+            .join("agent");
+        ensure_private_dir(&data_dir)?;
+        let data_dir = data_dir.canonicalize().unwrap_or(data_dir);
+        stage_runtime_into_dir(runtime_src_dir, &node_src, &data_dir)
+    }
+
+    #[cfg(not(unix))]
+    {
+        let runtime_hash = compute_runtime_hash_from_dir(runtime_src_dir)?;
+        Ok(StagedRuntimePaths {
+            runtime_hash,
+            node_path: node_src,
+            runner_path: runner_src,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn verify_macos_staged_bundle(
+    staged: &Path,
+    target: &Path,
+    expected_bundle_id: &str,
+) -> Result<(), String> {
+    if !staged.is_dir() {
+        return Err("暂存的应用包不存在或已被移除。".into());
+    }
+    if staged.extension().and_then(|e| e.to_str()) != Some("app")
+        || target.extension().and_then(|e| e.to_str()) != Some("app")
+    {
+        return Err("更新包路径不是有效的 .app 应用包。".into());
+    }
+    let staged_parent = staged.parent().ok_or("无效的暂存包父目录。")?;
+    let target_parent = target.parent().ok_or("无效的目标包父目录。")?;
+    let staged_parent_canon = staged_parent
+        .canonicalize()
+        .map_err(|_| "无法解析暂存包目录。".to_owned())?;
+    let target_parent_canon = target_parent
+        .canonicalize()
+        .map_err(|_| "无法解析目标安装目录。".to_owned())?;
+    if staged_parent_canon != target_parent_canon {
+        return Err("安全校验失败：暂存包必须与目标应用位于同一目录。".into());
+    }
+
+    let info_plist = staged.join("Contents").join("Info.plist");
+    let plist_out = Command::new("/usr/libexec/PlistBuddy")
+        .arg("-c")
+        .arg("Print CFBundleIdentifier")
+        .arg(&info_plist)
+        .output()
+        .map_err(|e| format!("无法读取暂存包标识: {e}"))?;
+    if !plist_out.status.success() {
+        return Err("无法校验暂存包的 CFBundleIdentifier。".into());
+    }
+    let actual_bundle_id = String::from_utf8_lossy(&plist_out.stdout).trim().to_owned();
+    if actual_bundle_id != expected_bundle_id {
+        return Err(format!(
+            "安全校验失败：暂存包标识（{actual_bundle_id}）与当前应用（{expected_bundle_id}）不一致。"
+        ));
+    }
+
+    let sign_ok = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(staged)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !sign_ok {
+        return Err("安全校验失败：暂存应用包未通过 macOS 代码签名严格校验。".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_swap_helper(
+    old_pid: u32,
+    staged: &Path,
+    target: &Path,
+    backup: &Path,
+    manifest: &Path,
+    log_path: Option<&str>,
+    no_open: bool,
+) -> Result<(), String> {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(MACOS_SWAP_SCRIPT)
+        .arg("keyline-swap-helper")
+        .arg(old_pid.to_string())
+        .arg(staged)
+        .arg(target)
+        .arg(backup)
+        .arg(manifest)
+        .arg(log_path.unwrap_or(""))
+        .arg(if no_open { "1" } else { "0" })
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法启动应用包替换助手: {e}"))
+}
+
+pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, args);
+        return Err("当前平台暂不支持自动应用暂存更新，请手动重启更新。".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "无法定位应用数据目录。".to_owned())?
+            .join("agent");
+        let manifest_path = data_dir.join(STAGED_UPDATE_FILENAME);
+        let manifest: StagedUpdateManifest = if let Some(raw) = args.get("stagedUpdate") {
+            serde_json::from_value(raw.clone())
+                .map_err(|e| format!("暂存更新清单格式无效: {e}"))?
+        } else {
+            let raw = fs::read_to_string(&manifest_path)
+                .map_err(|_| "未找到暂存更新清单。".to_owned())?;
+            serde_json::from_str(&raw).map_err(|e| format!("暂存更新清单损坏: {e}"))?
+        };
+
+        let expected_bundle_id = app.config().identifier.as_str();
+        if manifest.bundle_id != expected_bundle_id {
+            return Err("暂存更新清单的包标识与当前应用不匹配。".into());
+        }
+
+        let staged_path = PathBuf::from(&manifest.staged_bundle_path);
+        let target_path = PathBuf::from(&manifest.target_bundle_path);
+        verify_macos_staged_bundle(&staged_path, &target_path, expected_bundle_id)?;
+
+        let preserve_daemon = args
+            .get("preserveDaemon")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let preserve_async_commands = args
+            .get("preserveAsyncCommands")
+            .and_then(Value::as_bool)
+            .unwrap_or(!preserve_daemon);
+
+        let parent = target_path.parent().ok_or("无效的目标安装目录。")?;
+        let backup_path = parent.join(format!(".Keyline.previous-{}.app", Uuid::new_v4().simple()));
+
+        app.state::<crate::agent::AgentState>()
+            .set_exit_behavior(preserve_daemon, preserve_async_commands);
+
+        spawn_macos_swap_helper(
+            std::process::id(),
+            &staged_path,
+            &target_path,
+            &backup_path,
+            &manifest_path,
+            manifest.log_path.as_deref(),
+            false,
+        )?;
+
+        let app_clone = app.clone();
+        thread::Builder::new()
+            .name("keyline-update-exit".into())
+            .spawn(move || {
+                thread::sleep(Duration::from_millis(80));
+                app_clone.exit(0);
+            })
+            .map_err(|e| format!("无法调度应用平滑退出: {e}"))?;
+
+        Ok(json!({
+            "ok": true,
+            "preserveDaemon": preserve_daemon,
+            "targetBundlePath": manifest.target_bundle_path,
+            "updateId": manifest.update_id,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn runtime_hash_is_deterministic_and_sensitive_to_changes() {
+        let dir = tempdir().expect("temp dir");
+        fs::write(dir.path().join("agent-runner.mjs"), b"console.log('v1');").unwrap();
+        fs::write(dir.path().join("mcp-stdio-bridge.mjs"), b"console.log('mcp1');").unwrap();
+
+        let h1 = compute_runtime_hash_from_dir(dir.path()).expect("hash 1");
+        let h2 = compute_runtime_hash_from_dir(dir.path()).expect("hash 2");
+        assert_eq!(h1, h2);
+        assert_eq!(h1.len(), 64);
+
+        fs::write(dir.path().join("agent-runner.mjs"), b"console.log('v2');").unwrap();
+        let h3 = compute_runtime_hash_from_dir(dir.path()).expect("hash 3");
+        assert_ne!(h1, h3);
+
+        fs::write(dir.path().join("agent-runner.mjs"), b"console.log('v1');").unwrap();
+        fs::write(dir.path().join("mcp-stdio-bridge.mjs"), b"console.log('mcp2');").unwrap();
+        let h4 = compute_runtime_hash_from_dir(dir.path()).expect("hash 4");
+        assert_ne!(h1, h4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stages_content_addressed_runtime_and_prunes_stale_versions() {
+        let root = tempdir().expect("temp dir");
+        let src = root.path().join("src-runtime");
+        let data = root.path().join("data");
+        let fake_node = root.path().join("keyline-node");
+        fs::create_dir_all(src.join("builtin-skills/sample")).unwrap();
+        fs::write(src.join("agent-runner.mjs"), b"export const v = 1;").unwrap();
+        fs::write(src.join("mcp-stdio-bridge.mjs"), b"export const m = 1;").unwrap();
+        fs::write(src.join("builtin-skills/sample/SKILL.md"), b"# skill").unwrap();
+        fs::write(&fake_node, b"#!/bin/sh\necho ok\n").unwrap();
+        fs::set_permissions(&fake_node, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let first = stage_runtime_into_dir(&src, &fake_node, &data).expect("stage 1");
+        assert!(first.node_path.is_file());
+        assert!(first.runner_path.is_file());
+        assert!(first.runner_path.parent().unwrap().join("builtin-skills/sample/SKILL.md").is_file());
+
+        // Staging identical runtime reuses existing directory.
+        let cached = stage_runtime_into_dir(&src, &fake_node, &data).expect("stage cached");
+        assert_eq!(cached.runtime_hash, first.runtime_hash);
+        assert_eq!(cached.runner_path, first.runner_path);
+
+        // Stage two newer versions and ensure oldest gets pruned (keeping at most 2).
+        thread::sleep(Duration::from_millis(20));
+        fs::write(src.join("agent-runner.mjs"), b"export const v = 2;").unwrap();
+        let second = stage_runtime_into_dir(&src, &fake_node, &data).expect("stage 2");
+        assert_ne!(second.runtime_hash, first.runtime_hash);
+
+        thread::sleep(Duration::from_millis(20));
+        fs::write(src.join("agent-runner.mjs"), b"export const v = 3;").unwrap();
+        let third = stage_runtime_into_dir(&src, &fake_node, &data).expect("stage 3");
+        assert_ne!(third.runtime_hash, second.runtime_hash);
+
+        let kept: Vec<_> = fs::read_dir(data.join("runtimes"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .collect();
+        assert_eq!(kept.len(), MAX_RETAINED_RUNTIME_VERSIONS);
+        assert!(third.runner_path.is_file());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_swap_helper_atomically_replaces_bundle_and_cleans_manifest() {
+        let dir = tempdir().expect("temp dir");
+        let target = dir.path().join("Keyline Dev.app");
+        let staged = dir.path().join(".Keyline Dev.staged.app");
+        let backup = dir.path().join(".Keyline.previous.app");
+        let manifest = dir.path().join("staged-update.json");
+
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("version.txt"), b"old").unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("version.txt"), b"new").unwrap();
+        fs::write(&manifest, b"{}").unwrap();
+
+        // Spawn a short-lived dummy process so swap helper waits for it to exit first.
+        let mut sleeper = Command::new("/bin/sleep").arg("0.15").spawn().unwrap();
+        let old_pid = sleeper.id();
+
+        spawn_macos_swap_helper(old_pid, &staged, &target, &backup, &manifest, None, true)
+            .expect("spawn swap helper");
+        let _ = sleeper.wait();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if fs::read_to_string(target.join("version.txt")).ok().as_deref() == Some("new")
+                && !staged.exists()
+                && !backup.exists()
+                && !manifest.exists()
+            {
+                return;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        panic!(
+            "swap helper did not finish cleanly: target={:?}, staged={}, backup={}, manifest={}",
+            fs::read_to_string(target.join("version.txt")),
+            staged.exists(),
+            backup.exists(),
+            manifest.exists()
+        );
+    }
+}

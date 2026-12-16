@@ -3,7 +3,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -12,6 +12,16 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(not(unix))]
+use std::process::Child;
+#[cfg(unix)]
+use std::net::Shutdown;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
@@ -24,9 +34,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{
     http::{header, Method, Request, Response, StatusCode},
-    path::BaseDirectory,
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
+#[cfg(not(unix))]
+use tauri::path::BaseDirectory;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
@@ -89,6 +100,8 @@ pub(crate) struct AgentState {
     submitting: Mutex<()>,
     next_id: AtomicU64,
     worker_generation: AtomicU64,
+    preserve_daemon_on_exit: AtomicBool,
+    preserve_async_on_exit: AtomicBool,
 }
 
 #[derive(Default)]
@@ -104,6 +117,11 @@ struct ContextGrant {
 }
 
 struct Worker {
+    #[cfg(unix)]
+    daemon_pid: u32,
+    #[cfg(unix)]
+    socket_shutdown: Option<UnixStream>,
+    #[cfg(not(unix))]
     child: Child,
     client: Arc<Client>,
 }
@@ -524,7 +542,16 @@ impl AgentState {
         Ok(())
     }
 
+    pub(crate) fn set_exit_behavior(&self, preserve_daemon: bool, preserve_async: bool) {
+        self.preserve_daemon_on_exit
+            .store(preserve_daemon, Ordering::Release);
+        self.preserve_async_on_exit
+            .store(preserve_async, Ordering::Release);
+    }
+
     pub(crate) fn shutdown(&self) {
+        let preserve_daemon = self.preserve_daemon_on_exit.load(Ordering::Acquire);
+        let preserve_async = self.preserve_async_on_exit.load(Ordering::Acquire);
         let scheduler = self
             .scheduler
             .lock()
@@ -536,7 +563,33 @@ impl AgentState {
             runtime.worker.take()
         };
         drop(scheduler);
-        drop(worker);
+        #[cfg(unix)]
+        if let Some(worker) = worker {
+            if preserve_daemon {
+                // UI-only hot swap: detach cleanly and keep the detached Agent daemon running.
+                drop(worker);
+            } else {
+                let daemon_pid = worker.daemon_pid;
+                if worker.client.is_live() {
+                    let _ = self.call_client(
+                        &worker.client,
+                        "daemon_shutdown",
+                        json!({
+                            "preserveAsyncCommands": preserve_async,
+                            "reason": "app_exit",
+                        }),
+                    );
+                }
+                drop(worker);
+                wait_or_terminate_daemon_pid(daemon_pid, Duration::from_millis(2_500));
+            }
+            return;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (preserve_daemon, preserve_async);
+            drop(worker);
+        }
     }
 }
 
@@ -627,7 +680,10 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "apple_mail_search"
         | "app_update_check"
         | "app_diagnostics_export"
+        | "update_apply_now"
         | "abnormal_exit_recovery_resume" => IO_RPC_TIMEOUT,
+
+        "daemon_shutdown" => Duration::from_secs(3),
 
         _ => ACK_TIMEOUT,
     }
@@ -685,6 +741,380 @@ fn data_directory(app: &AppHandle) -> Result<PathBuf, String> {
         .join("agent"))
 }
 
+#[cfg(unix)]
+const DAEMON_MANIFEST_FILENAME: &str = "agent-daemon.json";
+#[cfg(unix)]
+const DAEMON_SOCKET_FILENAME: &str = "agent-daemon.sock";
+#[cfg(unix)]
+const DAEMON_PROTOCOL_VERSION: u64 = 1;
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonManifestFile {
+    pid: u32,
+    socket_path: String,
+    token: String,
+    runtime_hash: String,
+    #[serde(default)]
+    protocol_version: u64,
+}
+
+#[cfg(unix)]
+fn is_unix_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: kill with signal 0 only checks process existence and permissions.
+        let res = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if res == 0 {
+            return true;
+        }
+        matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(code) if code == libc::EPERM
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+#[cfg(unix)]
+fn send_unix_sigterm(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: sending SIGTERM to our own daemon PID.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(unix)]
+fn wait_or_terminate_daemon_pid(pid: u32, graceful_wait: Duration) {
+    let deadline = Instant::now() + graceful_wait;
+    while Instant::now() < deadline {
+        if !is_unix_pid_alive(pid) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    if is_unix_pid_alive(pid) {
+        send_unix_sigterm(pid);
+        let term_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < term_deadline {
+            if !is_unix_pid_alive(pid) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn resolve_daemon_socket_path(data_dir: &std::path::Path) -> Result<PathBuf, String> {
+    let direct = data_dir.join(DAEMON_SOCKET_FILENAME);
+    // macOS `sockaddr_un.sun_path` is limited to 104 bytes; stay well below that cap.
+    if direct.as_os_str().len() <= 96 {
+        return Ok(direct);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(data_dir.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    let short_hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let sock_dir = std::env::temp_dir().join(format!("keyline-sock-{short_hash}"));
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    builder.mode(0o700);
+    builder.create(&sock_dir).map_err(|_| START_ERROR)?;
+    Ok(sock_dir.join("d.sock"))
+}
+
+#[cfg(unix)]
+fn read_daemon_manifest(data_dir: &std::path::Path) -> Option<DaemonManifestFile> {
+    let raw = fs::read_to_string(data_dir.join(DAEMON_MANIFEST_FILENAME)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+#[cfg(unix)]
+fn connect_and_handshake_daemon(
+    socket_path: &str,
+    token: &str,
+    client_role: &str,
+) -> Result<(UnixStream, Value), String> {
+    let mut stream = UnixStream::connect(socket_path).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let hello = json!({
+        "type": "hello",
+        "token": token,
+        "clientRole": client_role,
+    });
+    let mut line = serde_json::to_vec(&hello).map_err(|_| PROTOCOL_ERROR)?;
+    line.push(b'\n');
+    stream.write_all(&line).map_err(|e| e.to_string())?;
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut response_line = String::new();
+    let bytes = reader.read_line(&mut response_line).map_err(|e| e.to_string())?;
+    if bytes == 0 {
+        return Err("Daemon closed socket during handshake.".into());
+    }
+    let welcome: Value = serde_json::from_str(&response_line).map_err(|_| PROTOCOL_ERROR)?;
+    if welcome.get("type").and_then(Value::as_str) != Some("welcome") {
+        return Err("Daemon handshake rejected.".into());
+    }
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+    Ok((stream, welcome))
+}
+
+#[cfg(unix)]
+fn shutdown_mismatched_daemon(manifest: &DaemonManifestFile) {
+    if let Ok((mut stream, _)) =
+        connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "control")
+    {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let req = json!({
+            "id": 1,
+            "method": "daemon_shutdown",
+            "args": {
+                "preserveAsyncCommands": true,
+                "reason": "runtime_hash_mismatch",
+            }
+        });
+        if let Ok(mut buf) = serde_json::to_vec(&req) {
+            buf.push(b'\n');
+            let _ = stream.write_all(&buf);
+            let _ = stream.flush();
+        }
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    wait_or_terminate_daemon_pid(manifest.pid, Duration::from_secs(3));
+}
+
+#[cfg(unix)]
+impl Worker {
+    fn start(
+        app: &AppHandle,
+        launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
+    ) -> Result<Self, String> {
+        let data_dir = data_directory(app)?;
+        let mut directory = fs::DirBuilder::new();
+        directory.recursive(true);
+        directory.mode(0o700);
+        directory.create(&data_dir).map_err(|_| START_ERROR)?;
+        let data_dir = data_dir.canonicalize().map_err(|_| START_ERROR)?;
+
+        let staged = crate::updater::stage_content_addressed_runtime(app).map_err(|err| {
+            eprintln!("[keyline-agent] Failed to stage runtime: {err}");
+            START_ERROR.to_owned()
+        })?;
+
+        // 1. Try attaching to an already-running compatible daemon (enables 0-interruption UI hot-swaps).
+        if let Some(manifest) = read_daemon_manifest(&data_dir) {
+            if manifest.protocol_version == DAEMON_PROTOCOL_VERSION && is_unix_pid_alive(manifest.pid)
+            {
+                if manifest.runtime_hash == staged.runtime_hash {
+                    if let Ok((stream, _welcome)) =
+                        connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
+                    {
+                        return Self::from_unix_stream(app, manifest.pid, stream);
+                    }
+                } else {
+                    shutdown_mismatched_daemon(&manifest);
+                }
+            }
+        }
+
+        // 2. Spawn a fresh detached daemon running from the content-addressed runtime snapshot.
+        let socket_path = resolve_daemon_socket_path(&data_dir)?;
+        let mut command = Command::new(&staged.node_path);
+        command
+            .arg("--max-old-space-size=512")
+            .arg(&staged.runner_path)
+            .arg("--daemon")
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--runtime-hash")
+            .arg(&staged.runtime_hash)
+            .env("KEYLINE_INSTANCE_ID", &app.config().identifier)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .process_group(0);
+
+        let stderr_cfg = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(data_dir.join("daemon.log"))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        command.stderr(stderr_cfg);
+
+        if let Some(ctx) = launch_ctx {
+            command
+                .arg("--launch-session-id")
+                .arg(&ctx.launch_session_id);
+            if let Some(reason) = ctx.abnormal_exit_reason {
+                command.arg("--abnormal-exit-reason").arg(reason);
+            }
+            if let Some(prev_id) = ctx.previous_session_id.as_deref() {
+                command.arg("--previous-session-id").arg(prev_id);
+            }
+            if let Some(prev_started_at) = ctx.previous_started_at {
+                command
+                    .arg("--previous-session-started-at")
+                    .arg(prev_started_at.to_string());
+            }
+        }
+
+        let mut child = command.spawn().map_err(|_| START_ERROR)?;
+        let spawned_pid = child.id();
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut connected: Option<UnixStream> = None;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                return Err(START_ERROR.into());
+            }
+            if let Some(manifest) = read_daemon_manifest(&data_dir) {
+                if manifest.pid == spawned_pid
+                    && manifest.protocol_version == DAEMON_PROTOCOL_VERSION
+                {
+                    if let Ok((stream, _welcome)) =
+                        connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
+                    {
+                        connected = Some(stream);
+                        break;
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+
+        let Some(stream) = connected else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(START_ERROR.into());
+        };
+
+        // Reap the child cleanly if it exits while this host process is still running,
+        // without tying the daemon's lifetime to host UI exit.
+        let _ = thread::Builder::new()
+            .name("keyline-daemon-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+
+        Self::from_unix_stream(app, spawned_pid, stream)
+    }
+
+    fn from_unix_stream(app: &AppHandle, daemon_pid: u32, stream: UnixStream) -> Result<Self, String> {
+        let mut write_stream = stream.try_clone().map_err(|_| START_ERROR)?;
+        let shutdown_handle = stream.try_clone().map_err(|_| START_ERROR)?;
+        let (input, frames) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
+        let (stop, stopped) = bounded::<()>(1);
+        let worker = Self {
+            daemon_pid,
+            socket_shutdown: Some(shutdown_handle),
+            client: Arc::new(Client {
+                app: app.clone(),
+                input,
+                stop,
+                pending: Mutex::default(),
+                live: AtomicBool::new(true),
+                stopped_runs: Mutex::default(),
+                tool_count: AtomicUsize::new(0),
+            }),
+        };
+
+        let writer = worker.client.clone();
+        thread::Builder::new()
+            .name("keyline-agent-write".into())
+            .spawn(move || {
+                loop {
+                    select_biased! {
+                        recv(stopped) -> _ => break,
+                        recv(frames) -> frame => {
+                            let Ok(frame) = frame else { break };
+                            if !writer.is_live() || write_stream.write_all(&frame).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = write_stream.shutdown(Shutdown::Both);
+                writer.disconnect(true);
+            })
+            .map_err(|_| START_ERROR)?;
+
+        let reader = worker.client.clone();
+        thread::Builder::new()
+            .name("keyline-agent-read".into())
+            .spawn(move || {
+                let mut reader_buf = BufReader::new(stream);
+                while reader.is_live() {
+                    let mut line = Vec::new();
+                    let valid_size = reader_buf
+                        .by_ref()
+                        .take((MAX_RPC_LINE + 1) as u64)
+                        .read_until(b'\n', &mut line)
+                        .is_ok_and(|size| (1..=MAX_RPC_LINE).contains(&size));
+                    if !valid_size || line.last() != Some(&b'\n') {
+                        break;
+                    }
+                    let Ok(frame) = serde_json::from_slice::<Value>(&line) else {
+                        break;
+                    };
+                    if !reader.receive(frame) {
+                        break;
+                    }
+                }
+                reader.disconnect(true);
+            })
+            .map_err(|_| START_ERROR)?;
+
+        Ok(worker)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.client.disconnect(false);
+        if let Some(stream) = self.socket_shutdown.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+#[cfg(not(unix))]
 fn worker_command(
     app: &AppHandle,
     launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
@@ -696,20 +1126,12 @@ fn worker_command(
     let data_dir = data_directory(app)?;
     let mut directory = fs::DirBuilder::new();
     directory.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
     directory.create(&data_dir).map_err(|_| START_ERROR)?;
     let data_dir = data_dir.canonicalize().map_err(|_| START_ERROR)?;
     let node = std::env::current_exe()
         .map_err(|_| START_ERROR)?
         .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
     let mut command = Command::new(node);
-    // Multi-agent orchestration probes and spawns user-installed local CLIs / ACP agents
-    // and manages git worktrees, so it preserves the user environment and runs without
-    // Node's read-only --permission sandbox (extension command runners stay sandboxed).
     command
         .arg("--max-old-space-size=512")
         .arg(runner)
@@ -739,6 +1161,7 @@ fn worker_command(
     Ok(command)
 }
 
+#[cfg(not(unix))]
 impl Worker {
     fn start(
         app: &AppHandle,
@@ -813,6 +1236,7 @@ impl Worker {
     }
 }
 
+#[cfg(not(unix))]
 impl Drop for Worker {
     fn drop(&mut self) {
         self.client.disconnect(false);
@@ -983,6 +1407,22 @@ impl Client {
                         .emit_to(label.as_str(), "a2ui-session-update", payload.clone());
                 }
             }
+            return true;
+        }
+        let update_event_name: Option<&'static str> = match frame.get("event").and_then(Value::as_str)
+        {
+            Some("agent-update-state") => Some("agent-update-state"),
+            Some("agent-update-resumed") => Some("agent-update-resumed"),
+            _ => None,
+        };
+        if let Some(event_name) = update_event_name {
+            let payload = frame["payload"].take();
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                event_name,
+                payload.clone(),
+            );
+            let _ = self.app.emit_to("launcher", event_name, payload);
             return true;
         }
         let Some(host_call) = frame.get("hostCall").cloned() else {
@@ -1235,6 +1675,52 @@ impl Client {
                 .is_err()
             {
                 self.finish_host_call(backup_id, Err("无法执行内置浏览器宿主操作。".into()));
+            }
+            return;
+        }
+        if matches!(method.as_str(), "app.request_exit" | "app.apply_staged_update") {
+            let client = self.clone();
+            let backup_id = id.clone();
+            if thread::Builder::new()
+                .name("keyline-app-lifecycle-host".into())
+                .spawn(move || {
+                    let result: Reply = match method.as_str() {
+                        "app.request_exit" => {
+                            let preserve_daemon = args
+                                .get("preserveDaemon")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let preserve_async = args
+                                .get("preserveAsyncCommands")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(!preserve_daemon);
+                            client
+                                .app
+                                .state::<AgentState>()
+                                .set_exit_behavior(preserve_daemon, preserve_async);
+                            let app_clone = client.app.clone();
+                            let _ = thread::Builder::new()
+                                .name("keyline-graceful-exit".into())
+                                .spawn(move || {
+                                    thread::sleep(Duration::from_millis(60));
+                                    app_clone.exit(0);
+                                });
+                            Ok(json!({
+                                "ok": true,
+                                "preserveDaemon": preserve_daemon,
+                                "preserveAsyncCommands": preserve_async,
+                            }))
+                        }
+                        "app.apply_staged_update" => {
+                            crate::updater::apply_staged_update(&client.app, args)
+                        }
+                        _ => Err("未知应用生命周期宿主操作。".into()),
+                    };
+                    client.finish_host_call(id, result);
+                })
+                .is_err()
+            {
+                self.finish_host_call(backup_id, Err("无法执行应用生命周期宿主操作。".into()));
             }
             return;
         }
@@ -1637,6 +2123,11 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "abnormal_exit_recovery_get",
     "abnormal_exit_recovery_resume",
     "abnormal_exit_recovery_dismiss",
+    "runtime_work_status",
+    "update_state_get",
+    "staged_update_dismiss",
+    "update_set_drain_mode",
+    "update_apply_now",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
@@ -5315,7 +5806,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        let staged = state.stage_attachment_to_dir(&staged_dir, &request).unwrap();
+        let PreparedAttachment::Staged(staged) =
+            state.stage_attachment_to_dir(&staged_dir, &request).unwrap()
+        else {
+            panic!("expected staged attachment");
+        };
         assert_eq!(fs::read(&staged.staged_path).unwrap(), b"first");
         assert_eq!(staged.mime_type, "application/json");
         state.consume_attachments(std::slice::from_ref(&request));
@@ -5341,7 +5836,11 @@ mod tests {
             context_id: "big".into(),
             id: big_id,
         };
-        let big_staged = state.stage_attachment_to_dir(&staged_dir, &big_req).unwrap();
+        let PreparedAttachment::Staged(big_staged) =
+            state.stage_attachment_to_dir(&staged_dir, &big_req).unwrap()
+        else {
+            panic!("expected staged attachment");
+        };
         assert_eq!(fs::metadata(&big_staged.staged_path).unwrap().len(), 24 * 1024 * 1024);
         assert_eq!(big_staged.mime_type, "video/mp4");
     }

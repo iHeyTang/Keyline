@@ -1,8 +1,20 @@
-import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, statSync, type WriteStream } from "node:fs";
+import {
+  closeSync,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type WriteStream,
+} from "node:fs";
 import { join, resolve } from "node:path";
-import type { Readable } from "node:stream";
 import { boundText, errorMessage, type ActiveAsyncCommandSummary } from "./protocol.ts";
 import { buildEnhancedShellEnv } from "./runtime-adapter.ts";
 
@@ -53,6 +65,26 @@ export interface AsyncCommandJobSnapshot {
   wakeNote?: string;
   wakeTriggered: boolean;
   wakeAcknowledged: boolean;
+  reattached?: boolean;
+}
+
+interface PersistedAsyncCommandJob {
+  jobId: string;
+  label: string;
+  command: string;
+  cwd: string;
+  runId: string;
+  channelId: string;
+  agentId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  pid: number;
+  startedAt: number;
+  timeoutSec: number;
+  logPath: string;
+  exitPath: string;
+  wakeOnComplete: boolean;
+  wakeNote?: string;
 }
 
 interface AsyncCommandJobInternal {
@@ -74,6 +106,8 @@ interface AsyncCommandJobInternal {
   signal?: string | null;
   error?: string;
   logPath: string;
+  exitPath?: string;
+  usesDirectLogFile: boolean;
   outputBytes: number;
   tailBuffer: string;
   wakeOnComplete: boolean;
@@ -81,9 +115,11 @@ interface AsyncCommandJobInternal {
   wakeTriggered: boolean;
   wakeAcknowledged: boolean;
   suppressWakeup: boolean;
-  child?: ChildProcessByStdio<null, Readable, Readable>;
+  reattached: boolean;
+  child?: ChildProcess;
   logStream?: WriteStream;
   timer?: ReturnType<typeof setTimeout>;
+  pollTimer?: ReturnType<typeof setInterval>;
   finalized: boolean;
 }
 
@@ -96,6 +132,12 @@ export interface AsyncCommandManagerOptions {
   onJobStateChanged?: (snapshot: AsyncCommandJobSnapshot) => void;
 }
 
+export interface AsyncCommandReattachResult {
+  reattachedRunning: number;
+  finalizedOnReattach: number;
+  jobIds: string[];
+}
+
 const DEFAULT_TIMEOUT_SEC = 1_800;
 const MIN_TIMEOUT_SEC = 1;
 const MAX_TIMEOUT_SEC = 7_200;
@@ -103,8 +145,11 @@ const DEFAULT_MAX_CONCURRENT_PER_SCOPE = 8;
 const DEFAULT_MAX_CONCURRENT_GLOBAL = 24;
 const DEFAULT_MAX_HISTORY_ENTRIES = 100;
 const MAX_MEMORY_TAIL_CHARS = 32_000;
+const MAX_DISK_TAIL_BYTES = 128 * 1024;
 const DEFAULT_TAIL_CHARS = 3_000;
 const MAX_TAIL_CHARS = 12_000;
+const ACTIVE_JOBS_MANIFEST_NAME = "active-jobs.json";
+const REATTACH_POLL_INTERVAL_MS = 350;
 
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
@@ -147,7 +192,60 @@ function resolvePosixShell(): string {
   return "/bin/sh";
 }
 
-function signalTree(pid: number | undefined, child: ChildProcessByStdio<null, Readable, Readable> | undefined, signal: NodeJS.Signals): void {
+function isProcessAlive(pid: number | undefined): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EPERM";
+  }
+}
+
+function readDiskLogTail(logPath: string, maxBytes = MAX_DISK_TAIL_BYTES): { outputBytes: number; tailText: string } {
+  try {
+    const stat = statSync(logPath);
+    const size = stat.size;
+    if (size <= 0) return { outputBytes: 0, tailText: "" };
+    const readLen = Math.min(size, maxBytes);
+    const offset = Math.max(0, size - readLen);
+    const fd = openSync(logPath, "r");
+    try {
+      const buf = Buffer.allocUnsafe(readLen);
+      let totalRead = 0;
+      while (totalRead < readLen) {
+        const bytesRead = readSync(fd, buf, totalRead, readLen - totalRead, offset + totalRead);
+        if (bytesRead <= 0) break;
+        totalRead += bytesRead;
+      }
+      return {
+        outputBytes: size,
+        tailText: buf.subarray(0, totalRead).toString("utf8"),
+      };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { outputBytes: 0, tailText: "" };
+  }
+}
+
+function readExitMarker(exitPath: string | undefined): { exitCode: number; finishedAt?: number } | null {
+  if (!exitPath || !existsSync(exitPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(exitPath, "utf8")) as { exitCode?: unknown; finishedAt?: unknown };
+    if (typeof parsed.exitCode !== "number" || !Number.isFinite(parsed.exitCode)) return null;
+    const finishedAt = typeof parsed.finishedAt === "number" && Number.isFinite(parsed.finishedAt)
+      ? parsed.finishedAt
+      : undefined;
+    return { exitCode: parsed.exitCode, ...(finishedAt !== undefined ? { finishedAt } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+function signalTree(pid: number | undefined, child: ChildProcess | undefined, signal: NodeJS.Signals): void {
   if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
     try {
       execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
@@ -165,12 +263,12 @@ function signalTree(pid: number | undefined, child: ChildProcessByStdio<null, Re
   try { child?.kill(signal); } catch { /* ignore */ }
 }
 
-function terminateChildTree(child: ChildProcessByStdio<null, Readable, Readable> | undefined): void {
-  if (!child) return;
-  const pid = child.pid;
-  signalTree(pid, child, "SIGTERM");
+function terminateChildTree(pid: number | undefined, child: ChildProcess | undefined): void {
+  if (!pid && !child) return;
+  const effectivePid = pid ?? child?.pid;
+  signalTree(effectivePid, child, "SIGTERM");
   const force = setTimeout(() => {
-    signalTree(pid, child, "SIGKILL");
+    signalTree(effectivePid, child, "SIGKILL");
   }, 1_200);
   force.unref?.();
 }
@@ -225,6 +323,7 @@ export class AsyncCommandManager {
   private readonly onJobStateChanged?: (snapshot: AsyncCommandJobSnapshot) => void;
   private readonly jobs = new Map<string, AsyncCommandJobInternal>();
   private closed = false;
+  private detachedForRestart = false;
 
   constructor(options: AsyncCommandManagerOptions) {
     this.logDir = options.logDir;
@@ -233,6 +332,49 @@ export class AsyncCommandManager {
     this.maxHistoryEntries = options.maxHistoryEntries ?? DEFAULT_MAX_HISTORY_ENTRIES;
     this.onJobFinished = options.onJobFinished;
     this.onJobStateChanged = options.onJobStateChanged;
+  }
+
+  private manifestPath(): string {
+    return join(this.logDir, ACTIVE_JOBS_MANIFEST_NAME);
+  }
+
+  private persistActiveJobs(): void {
+    if (process.platform === "win32") return;
+    try {
+      const running: PersistedAsyncCommandJob[] = [];
+      for (const job of this.jobs.values()) {
+        if (job.status !== "running" || !job.usesDirectLogFile || !job.pid || !job.exitPath) continue;
+        running.push({
+          jobId: job.jobId,
+          label: job.label,
+          command: job.command,
+          cwd: job.cwd,
+          runId: job.runId,
+          channelId: job.channelId,
+          agentId: job.agentId,
+          ...(job.taskId ? { taskId: job.taskId } : {}),
+          ...(job.rootTaskId ? { rootTaskId: job.rootTaskId } : {}),
+          pid: job.pid,
+          startedAt: job.startedAt,
+          timeoutSec: job.timeoutSec,
+          logPath: job.logPath,
+          exitPath: job.exitPath,
+          wakeOnComplete: job.wakeOnComplete,
+          ...(job.wakeNote ? { wakeNote: job.wakeNote } : {}),
+        });
+      }
+      const target = this.manifestPath();
+      if (running.length === 0) {
+        if (existsSync(target)) rmSync(target, { force: true });
+        return;
+      }
+      mkdirSync(this.logDir, { recursive: true, mode: 0o700 });
+      const tmp = `${target}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
+      writeFileSync(tmp, JSON.stringify({ jobs: running }, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, target);
+    } catch {
+      // Best-effort persistence; never crash runtime on disk errors.
+    }
   }
 
   start(input: AsyncCommandStartInput): AsyncCommandJobSnapshot {
@@ -273,31 +415,48 @@ export class AsyncCommandManager {
     mkdirSync(this.logDir, { recursive: true, mode: 0o700 });
     const jobId = `acmd_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
     const logPath = join(this.logDir, `${jobId}.log`);
+    const exitPath = join(this.logDir, `${jobId}.exit.json`);
+    const exitTmpPath = join(this.logDir, `.${jobId}.exit.tmp`);
     const label = deriveLabel(command, input.label);
     const now = Date.now();
-
-    const logStream = createWriteStream(logPath, { flags: "a", mode: 0o600 });
-    logStream.on("error", () => {
-      // Never crash host engine on disk write issues.
-    });
 
     const env = buildEnhancedShellEnv({
       CI: process.env.CI ?? "1",
       KEYLINE_ASYNC_COMMAND_ID: jobId,
     });
-    const child = process.platform === "win32"
-      ? spawn(process.env.COMSPEC || "cmd.exe", ["/d", "/s", "/c", command], {
-          cwd,
-          env,
-          windowsHide: true,
-          stdio: ["ignore", "pipe", "pipe"],
-        })
-      : spawn(resolvePosixShell(), ["-c", command], {
+
+    const useDirectPosixFile = process.platform !== "win32";
+    let child: ChildProcess;
+    let logStream: WriteStream | undefined;
+
+    if (useDirectPosixFile) {
+      const shell = resolvePosixShell();
+      const logFd = openSync(logPath, "a", 0o600);
+      // Run user command in a child shell so `exit N` still lets the wrapper record the exit marker atomically,
+      // and redirect stdout/stderr directly to the log file fd so daemon restarts never trigger SIGPIPE.
+      const wrapper = `"$1" -c "$2"\n__k_ec=$?\nprintf '{"exitCode":%d,"finishedAt":%s000}\\n' "$__k_ec" "$(date +%s)" > "$3" 2>/dev/null && mv -f "$3" "$4" 2>/dev/null\nexit "$__k_ec"`;
+      try {
+        child = spawn(shell, ["-c", wrapper, "--", shell, command, exitTmpPath, exitPath], {
           cwd,
           env,
           detached: true,
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: ["ignore", logFd, logFd],
         });
+      } finally {
+        closeSync(logFd);
+      }
+    } else {
+      logStream = createWriteStream(logPath, { flags: "a", mode: 0o600 });
+      logStream.on("error", () => {
+        // Never crash host engine on disk write issues.
+      });
+      child = spawn(process.env.COMSPEC || "cmd.exe", ["/d", "/s", "/c", command], {
+        cwd,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    }
 
     const job: AsyncCommandJobInternal = {
       jobId,
@@ -314,6 +473,8 @@ export class AsyncCommandManager {
       startedAt: now,
       timeoutSec,
       logPath,
+      ...(useDirectPosixFile ? { exitPath } : {}),
+      usesDirectLogFile: useDirectPosixFile,
       outputBytes: 0,
       tailBuffer: "",
       wakeOnComplete: input.wakeOnComplete !== false,
@@ -321,46 +482,39 @@ export class AsyncCommandManager {
       wakeTriggered: false,
       wakeAcknowledged: false,
       suppressWakeup: false,
+      reattached: false,
       child,
       logStream,
       finalized: false,
     };
 
-    const appendChunk = (chunk: Buffer) => {
-      if (chunk.byteLength === 0) return;
-      job.outputBytes += chunk.byteLength;
-      try {
-        job.logStream?.write(chunk);
-      } catch { /* ignore */ }
-      const text = chunk.toString("utf8");
-      job.tailBuffer += text;
-      if (job.tailBuffer.length > MAX_MEMORY_TAIL_CHARS) {
-        job.tailBuffer = job.tailBuffer.slice(job.tailBuffer.length - MAX_MEMORY_TAIL_CHARS);
-      }
-    };
+    if (!useDirectPosixFile && child.stdout && child.stderr) {
+      const appendChunk = (chunk: Buffer) => {
+        if (chunk.byteLength === 0) return;
+        job.outputBytes += chunk.byteLength;
+        try {
+          job.logStream?.write(chunk);
+        } catch { /* ignore */ }
+        const text = chunk.toString("utf8");
+        job.tailBuffer += text;
+        if (job.tailBuffer.length > MAX_MEMORY_TAIL_CHARS) {
+          job.tailBuffer = job.tailBuffer.slice(job.tailBuffer.length - MAX_MEMORY_TAIL_CHARS);
+        }
+      };
+      child.stdout.on("data", appendChunk);
+      child.stderr.on("data", appendChunk);
+    }
 
-    child.stdout.on("data", appendChunk);
-    child.stderr.on("data", appendChunk);
-
-    job.timer = setTimeout(() => {
-      if (job.finalized || job.status !== "running") return;
-      job.status = "timed_out";
-      job.error = `命令运行超过 ${job.timeoutSec} 秒超时上限，已被 Keyline 宿主终止。`;
-      terminateChildTree(job.child);
-      // Safety net in case a stubborn child ignores signals and delays 'close'.
-      const fallbackFinalize = setTimeout(() => {
-        this.finalizeJob(job, "timed_out", null, "SIGKILL", job.error);
-      }, 2_500);
-      fallbackFinalize.unref?.();
-    }, timeoutSec * 1_000);
-    job.timer.unref?.();
+    this.armTimeoutTimer(job, timeoutSec * 1_000);
 
     child.once("error", (err) => {
+      if (this.detachedForRestart) return;
       const msg = `启动命令失败：${errorMessage(err)}`;
       this.finalizeJob(job, "failed", null, null, msg);
     });
 
     child.once("close", (code, signal) => {
+      if (this.detachedForRestart) return;
       if (job.status === "cancelled") {
         this.finalizeJob(job, "cancelled", code, signal, job.error);
         return;
@@ -375,7 +529,182 @@ export class AsyncCommandManager {
 
     this.jobs.set(jobId, job);
     this.pruneHistory();
+    this.persistActiveJobs();
     return this.toSnapshot(job, DEFAULT_TAIL_CHARS);
+  }
+
+  private armTimeoutTimer(job: AsyncCommandJobInternal, remainingMs: number): void {
+    if (job.timer) clearTimeout(job.timer);
+    job.timer = setTimeout(() => {
+      if (job.finalized || job.status !== "running" || this.detachedForRestart) return;
+      job.status = "timed_out";
+      job.error = `命令运行超过 ${job.timeoutSec} 秒超时上限，已被 Keyline 宿主终止。`;
+      terminateChildTree(job.pid, job.child);
+      // Safety net in case a stubborn child ignores signals and delays exit.
+      const fallbackFinalize = setTimeout(() => {
+        if (!this.detachedForRestart) {
+          this.finalizeJob(job, "timed_out", null, "SIGKILL", job.error);
+        }
+      }, 2_500);
+      fallbackFinalize.unref?.();
+    }, Math.max(50, remainingMs));
+    job.timer.unref?.();
+  }
+
+  /**
+   * Detaches cleanly from running POSIX async commands before a planned restart so they
+   * keep running uninterrupted across daemon/app replacement and can be reattached on boot.
+   */
+  prepareForRestart(): string[] {
+    this.detachedForRestart = true;
+    this.persistActiveJobs();
+    const preserved: string[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.status !== "running") continue;
+      if (job.timer) {
+        clearTimeout(job.timer);
+        job.timer = undefined;
+      }
+      if (job.pollTimer) {
+        clearInterval(job.pollTimer);
+        job.pollTimer = undefined;
+      }
+      if (job.usesDirectLogFile && job.pid) {
+        preserved.push(job.jobId);
+        if (job.child) {
+          job.child.removeAllListeners("close");
+          job.child.removeAllListeners("error");
+          try { job.child.unref(); } catch { /* ignore */ }
+        }
+      }
+    }
+    return preserved;
+  }
+
+  /**
+   * Reattaches to any persisted POSIX async commands that survived a planned restart
+   * (or picks up their completion result if they finished while Keyline was restarting).
+   */
+  reattachPersistedJobs(): AsyncCommandReattachResult {
+    const empty: AsyncCommandReattachResult = {
+      reattachedRunning: 0,
+      finalizedOnReattach: 0,
+      jobIds: [],
+    };
+    if (process.platform === "win32" || this.closed) return empty;
+    const manifest = this.manifestPath();
+    if (!existsSync(manifest)) return empty;
+
+    let persisted: PersistedAsyncCommandJob[] = [];
+    try {
+      const parsed = JSON.parse(readFileSync(manifest, "utf8")) as { jobs?: unknown };
+      if (Array.isArray(parsed.jobs)) {
+        persisted = parsed.jobs.filter((item): item is PersistedAsyncCommandJob => (
+          Boolean(item)
+          && typeof item === "object"
+          && typeof (item as PersistedAsyncCommandJob).jobId === "string"
+          && typeof (item as PersistedAsyncCommandJob).pid === "number"
+          && typeof (item as PersistedAsyncCommandJob).logPath === "string"
+        ));
+      }
+    } catch {
+      return empty;
+    }
+
+    let reattachedRunning = 0;
+    let finalizedOnReattach = 0;
+    const jobIds: string[] = [];
+
+    for (const entry of persisted) {
+      if (this.jobs.has(entry.jobId)) continue;
+      const job: AsyncCommandJobInternal = {
+        jobId: entry.jobId,
+        label: entry.label,
+        command: entry.command,
+        cwd: entry.cwd,
+        status: "running",
+        runId: entry.runId,
+        channelId: entry.channelId,
+        agentId: entry.agentId,
+        ...(entry.taskId ? { taskId: entry.taskId } : {}),
+        ...(entry.rootTaskId ? { rootTaskId: entry.rootTaskId } : {}),
+        pid: entry.pid,
+        startedAt: entry.startedAt,
+        timeoutSec: entry.timeoutSec,
+        logPath: entry.logPath,
+        exitPath: entry.exitPath,
+        usesDirectLogFile: true,
+        outputBytes: 0,
+        tailBuffer: "",
+        wakeOnComplete: entry.wakeOnComplete,
+        ...(entry.wakeNote ? { wakeNote: entry.wakeNote } : {}),
+        wakeTriggered: false,
+        wakeAcknowledged: false,
+        suppressWakeup: false,
+        reattached: true,
+        finalized: false,
+      };
+      this.jobs.set(job.jobId, job);
+      jobIds.push(job.jobId);
+
+      const exitMarker = readExitMarker(job.exitPath);
+      if (exitMarker) {
+        const nextStatus: AsyncCommandStatus = exitMarker.exitCode === 0 ? "completed" : "failed";
+        this.finalizeJob(job, nextStatus, exitMarker.exitCode, null, undefined, exitMarker.finishedAt);
+        finalizedOnReattach += 1;
+        continue;
+      }
+
+      if (isProcessAlive(job.pid)) {
+        const remainingMs = Math.max(1_000, entry.startedAt + entry.timeoutSec * 1_000 - Date.now());
+        this.armTimeoutTimer(job, remainingMs);
+        this.startReattachedPoller(job);
+        reattachedRunning += 1;
+        continue;
+      }
+
+      // Process exited before reattach and left no exit marker (e.g., OS reboot / SIGKILL).
+      this.finalizeJob(job, "failed", null, null, "后台命令在 Keyline 重启前已退出。");
+      finalizedOnReattach += 1;
+    }
+
+    this.persistActiveJobs();
+    return { reattachedRunning, finalizedOnReattach, jobIds };
+  }
+
+  private startReattachedPoller(job: AsyncCommandJobInternal): void {
+    let missedLivenessTicks = 0;
+    job.pollTimer = setInterval(() => {
+      if (job.finalized || job.status !== "running" || this.closed || this.detachedForRestart) {
+        if (job.pollTimer) {
+          clearInterval(job.pollTimer);
+          job.pollTimer = undefined;
+        }
+        return;
+      }
+      const exitMarker = readExitMarker(job.exitPath);
+      if (exitMarker) {
+        const nextStatus: AsyncCommandStatus = exitMarker.exitCode === 0 ? "completed" : "failed";
+        this.finalizeJob(job, nextStatus, exitMarker.exitCode, null, undefined, exitMarker.finishedAt);
+        return;
+      }
+      if (!isProcessAlive(job.pid)) {
+        missedLivenessTicks += 1;
+        // Wait 1 extra poll tick so the wrapper's atomic `mv` of exit marker is never raced.
+        if (missedLivenessTicks >= 2) {
+          const finalMarker = readExitMarker(job.exitPath);
+          if (finalMarker) {
+            const nextStatus: AsyncCommandStatus = finalMarker.exitCode === 0 ? "completed" : "failed";
+            this.finalizeJob(job, nextStatus, finalMarker.exitCode, null, undefined, finalMarker.finishedAt);
+          } else {
+            this.finalizeJob(job, "failed", null, null, "重新接管的后台命令已退出（未捕获退出码）。");
+          }
+        }
+      } else {
+        missedLivenessTicks = 0;
+      }
+    }, REATTACH_POLL_INTERVAL_MS);
+    job.pollTimer.unref?.();
   }
 
   getStatus(
@@ -444,6 +773,7 @@ export class AsyncCommandManager {
         if (job.channelId !== filter.channelId) continue;
       }
       if (filter?.agentId && job.agentId !== filter.agentId) continue;
+      const disk = job.usesDirectLogFile ? readDiskLogTail(job.logPath, 0) : null;
       active.push({
         jobId: job.jobId,
         label: job.label,
@@ -456,7 +786,7 @@ export class AsyncCommandManager {
         startedAt: job.startedAt,
         timeoutSec: job.timeoutSec,
         logPath: job.logPath,
-        outputBytes: job.outputBytes,
+        outputBytes: disk ? disk.outputBytes : job.outputBytes,
         wakeOnComplete: job.wakeOnComplete,
         ...(job.wakeNote ? { wakeNote: job.wakeNote } : {}),
       });
@@ -504,7 +834,11 @@ export class AsyncCommandManager {
       clearTimeout(job.timer);
       job.timer = undefined;
     }
-    terminateChildTree(job.child);
+    if (job.pollTimer) {
+      clearInterval(job.pollTimer);
+      job.pollTimer = undefined;
+    }
+    terminateChildTree(job.pid, job.child);
     this.finalizeJob(job, "cancelled", null, "SIGTERM", job.error);
     return { ok: true, alreadyFinished: false, job: this.toSnapshot(job, DEFAULT_TAIL_CHARS) };
   }
@@ -533,8 +867,24 @@ export class AsyncCommandManager {
     return count;
   }
 
-  close(): void {
+  close(opts?: { preserveRunning?: boolean }): void {
+    if (opts?.preserveRunning && !this.detachedForRestart) {
+      this.prepareForRestart();
+    }
     this.closed = true;
+    if (this.detachedForRestart) {
+      for (const job of this.jobs.values()) {
+        if (job.timer) {
+          clearTimeout(job.timer);
+          job.timer = undefined;
+        }
+        if (job.pollTimer) {
+          clearInterval(job.pollTimer);
+          job.pollTimer = undefined;
+        }
+      }
+      return;
+    }
     for (const job of this.jobs.values()) {
       if (job.status === "running") {
         this.cancel(job.jobId, { reason: "Keyline 正在关闭", suppressWakeup: true });
@@ -548,11 +898,12 @@ export class AsyncCommandManager {
     exitCode: number | null,
     signal: NodeJS.Signals | null,
     error?: string,
+    finishedAtOverride?: number,
   ): void {
     if (job.finalized) return;
     job.finalized = true;
     job.status = status;
-    job.finishedAt = Date.now();
+    job.finishedAt = finishedAtOverride ?? Date.now();
     job.exitCode = exitCode;
     job.signal = signal;
     if (error) job.error = error;
@@ -560,7 +911,21 @@ export class AsyncCommandManager {
       clearTimeout(job.timer);
       job.timer = undefined;
     }
+    if (job.pollTimer) {
+      clearInterval(job.pollTimer);
+      job.pollTimer = undefined;
+    }
     job.child = undefined;
+
+    if (job.usesDirectLogFile) {
+      const disk = readDiskLogTail(job.logPath);
+      job.outputBytes = disk.outputBytes;
+      job.tailBuffer = disk.tailText;
+      if (job.exitPath) {
+        try { rmSync(job.exitPath, { force: true }); } catch { /* ignore */ }
+      }
+    }
+    this.persistActiveJobs();
 
     const stream = job.logStream;
     job.logStream = undefined;
@@ -607,7 +972,14 @@ export class AsyncCommandManager {
 
   private toSnapshot(job: AsyncCommandJobInternal, rawTailChars: number): AsyncCommandJobSnapshot {
     const tailChars = Math.max(0, Math.min(MAX_TAIL_CHARS, Math.round(rawTailChars)));
-    const cleaned = stripAnsi(job.tailBuffer);
+    let outputBytes = job.outputBytes;
+    let rawTail = job.tailBuffer;
+    if (job.usesDirectLogFile && job.status === "running") {
+      const disk = readDiskLogTail(job.logPath, tailChars === 0 ? 0 : MAX_DISK_TAIL_BYTES);
+      outputBytes = disk.outputBytes;
+      rawTail = disk.tailText;
+    }
+    const cleaned = stripAnsi(rawTail);
     const tailOutput = tailChars === 0
       ? ""
       : (cleaned.length > tailChars ? cleaned.slice(cleaned.length - tailChars) : cleaned);
@@ -632,12 +1004,13 @@ export class AsyncCommandManager {
       ...(job.signal !== undefined ? { signal: job.signal } : {}),
       ...(job.error ? { error: job.error } : {}),
       logPath: job.logPath,
-      outputBytes: job.outputBytes,
+      outputBytes,
       tailOutput,
       wakeOnComplete: job.wakeOnComplete,
       ...(job.wakeNote ? { wakeNote: job.wakeNote } : {}),
       wakeTriggered: job.wakeTriggered,
       wakeAcknowledged: job.wakeAcknowledged,
+      ...(job.reattached ? { reattached: true } : {}),
     };
   }
 }
