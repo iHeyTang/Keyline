@@ -285,6 +285,18 @@ test("resolveConversationSidebarTools supports global, project, and project_boun
   assert.equal(projectTaskWithGlobal.activeTool?.id, "tool:download-stats");
   assert.equal(projectTaskWithGlobal.activeToolProject, null);
 
+  // Direct chat explicitly opens project_bound tool with explicit selectedProjectId -> honors selectedProjectId
+  const chatSharedToolExplicitProject = resolveConversationSidebarTools({
+    project: null,
+    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
+    tools: allTools,
+    selectedToolId: "tool:git-panel",
+    selectedProjectId: PROJECT_OTHER.id,
+  });
+  assert.equal(chatSharedToolExplicitProject.activeTool?.id, "tool:git-panel");
+  assert.equal(chatSharedToolExplicitProject.activeToolScope, "project_bound");
+  assert.equal(chatSharedToolExplicitProject.activeToolProject?.id, PROJECT_OTHER.id);
+
   // Project task opens another project's tool -> resolves that tool's owning project
   const projectTaskWithOtherProject = resolveConversationSidebarTools({
     project: PROJECT_KEYLINE,
@@ -299,11 +311,22 @@ test("resolveConversationSidebarTools supports global, project, and project_boun
 test("AgentWorkspaceWindow and MatterXrayView wire tool links to conversation sidebars without closing on re-open", () => {
   const workspaceSource = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
   const matterSource = readFileSync(join(import.meta.dirname, "MatterXrayView.tsx"), "utf8");
+  const extensionSource = readFileSync(join(import.meta.dirname, "ConversationToolsExtension.tsx"), "utf8");
+  const inlineToolWinSource = readFileSync(join(import.meta.dirname, "../a2ui/InlineA2UIToolWindow.tsx"), "utf8");
 
   assert.match(workspaceSource, /resolveToolInternalLinkDestination\(/);
   assert.match(workspaceSource, /openToolInPartnerSidebar\(/);
   assert.match(workspaceSource, /partnerToolsExt\s*=\s*useConversationToolsExtension\(/);
   assert.match(workspaceSource, /toggle:\s*false/);
+  assert.match(workspaceSource, /onOpenToolInSidebar=/);
   assert.match(matterSource, /onMountedMatterChange/);
   assert.match(matterSource, /const\s+requestedTool\s*=\s*tools\.find\(/);
+  assert.match(matterSource, /toolHandoff:\s*companionToolHandoff/);
+  assert.match(extensionSource, /initialInput=\{activeToolHandoff\?\.initialInput\}/);
+
+  // Inline A2UI tool mini-window opens in the right sidebar instead of a standalone pinned window
+  assert.match(inlineToolWinSource, /<span>在侧边栏打开<\/span>/);
+  assert.match(inlineToolWinSource, /workspace\.onOpenToolInSidebar/);
+  assert.doesNotMatch(inlineToolWinSource, /<span>独立窗口<\/span>/);
+  assert.doesNotMatch(inlineToolWinSource, /在独立置顶窗口中打开/);
 });

@@ -83,7 +83,7 @@ import {
 } from "./ConversationSidebar";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
-import { useConversationToolsExtension } from "./ConversationToolsExtension";
+import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -540,7 +540,13 @@ export const MatterXrayView = memo(function MatterXrayView({
   onConsumeBrowserReveal?: () => void;
   browserOccluded?: boolean;
   tools?: readonly ToolRegistryRecord[];
-  companionToolRequest?: { toolId: string; projectId?: string; toggle?: boolean; nonce: number } | null;
+  companionToolRequest?: {
+    toolId: string;
+    projectId?: string;
+    initialInput?: Record<string, unknown>;
+    toggle?: boolean;
+    nonce: number;
+  } | null;
   onConsumeCompanionToolRequest?: () => void;
   onCompanionToolStateChange?: (state: { open: boolean; toolId: string | null }) => void;
   onMountedMatterChange?: (matterId: string | null) => void;
@@ -700,6 +706,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const highlightTimerRef = useRef<number | null>(null);
   const threadStreamElRef = useRef<HTMLDivElement | null>(null);
   const [companionToolId, setCompanionToolId] = useState<string | null>(null);
+  const [companionToolHandoff, setCompanionToolHandoff] = useState<ConversationSidebarToolHandoff | null>(null);
   const [companionToolReloadSeq, setCompanionToolReloadSeq] = useState(0);
   const taskSidebar = useConversationSidebar({
     widthStorageKey: "keyline.paperclip.taskRailWidth",
@@ -775,6 +782,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     );
     if (!browserRevealRequest && !initialDocumentId && !companionToolRequest && !keepProjectCompanionTool) {
       setCompanionToolId(null);
+      setCompanionToolHandoff(null);
       taskSidebar.setOpen(false);
       taskSidebar.setActiveExtensionId("overview");
     }
@@ -1026,13 +1034,29 @@ export const MatterXrayView = memo(function MatterXrayView({
     onConsumeBrowserReveal?.();
   }, [embedded, browserRevealRequest, matterId, taskSidebar.openExtension, onConsumeBrowserReveal]);
 
+  const handleSelectCompanionTool = useCallback((
+    toolId: string,
+    handoff?: Omit<ConversationSidebarToolHandoff, "toolId">,
+  ) => {
+    setCompanionToolId(toolId);
+    const hasHandoff = Boolean(
+      (handoff?.initialInput && Object.keys(handoff.initialInput).length > 0)
+      || handoff?.projectId,
+    );
+    setCompanionToolHandoff(hasHandoff ? { toolId, ...handoff } : null);
+    if (handoff?.initialInput && Object.keys(handoff.initialInput).length > 0) {
+      setCompanionToolReloadSeq((n) => n + 1);
+    }
+  }, []);
+
   const taskToolsExt = useConversationToolsExtension({
     project: matterProject,
     projects,
     tools,
     selectedToolId: companionToolId,
+    toolHandoff: companionToolHandoff,
     reloadNonce: companionToolReloadSeq,
-    onSelectToolId: setCompanionToolId,
+    onSelectToolId: handleSelectCompanionTool,
     onOpenProjectTools,
     onOpenGlobalTools,
     onToolsChanged,
@@ -1057,7 +1081,20 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (isSameOpen) {
       taskSidebar.setOpen(false);
     } else {
+      const hasInitialInput = Boolean(
+        companionToolRequest.initialInput && Object.keys(companionToolRequest.initialInput).length > 0,
+      );
       setCompanionToolId(requestedTool.id);
+      setCompanionToolHandoff(
+        hasInitialInput || companionToolRequest.projectId
+          ? {
+              toolId: requestedTool.id,
+              ...(hasInitialInput ? { initialInput: companionToolRequest.initialInput } : {}),
+              ...(companionToolRequest.projectId ? { projectId: companionToolRequest.projectId } : {}),
+              nonce: companionToolRequest.nonce,
+            }
+          : null,
+      );
       if (!companionToolRequest.toggle) {
         setCompanionToolReloadSeq((n) => n + 1);
       }
