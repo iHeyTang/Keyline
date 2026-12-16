@@ -52,6 +52,26 @@ test("usage_analytics_summary aggregates tokens, costs, providers, agents, and p
     assert.equal(summary.byAgent[0].name, "数据分析伙伴");
     assert.equal(summary.byProject.some((p) => p.projectId === project.id && p.name === "增长实验项目"), true);
     assert.ok(summary.byDay.length >= 1);
+
+    // Insert an older record (> 48h ago) and verify days=1 excludes it and produces 24 continuous hourly buckets
+    store.workspace.recordUsageLedger({
+      rootTaskId: task.id,
+      agentId: agent.id,
+      providerId: "claude-code",
+      inputTokens: 9999,
+      outputTokens: 1111,
+      estimatedCostUsd: 0.99,
+      durationMs: 1000,
+    }, now - 48 * 60 * 60 * 1000);
+    const daySummary = await engine.handle("usage_analytics_summary", { days: 1 });
+    assert.equal(daySummary.days, 1);
+    assert.equal(daySummary.totals.runs, 2);
+    assert.equal(daySummary.totals.inputTokens, 4200);
+    assert.equal(daySummary.byHour.length, 24);
+    assert.equal(
+      daySummary.byHour.reduce((sum, h) => sum + h.runs, 0),
+      2,
+    );
   } finally {
     await engine.close();
     store.close();
