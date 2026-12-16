@@ -5,9 +5,11 @@ import {
 } from "./protocol.ts";
 import {
   buildRuntimePermissionOptions,
+  classifyDestructiveCommandRisk,
   isExternalSendShellCommand,
-  isHighRiskDestructiveCommand,
+  type DestructiveCommandRiskLevel,
 } from "./runtime-permissions.ts";
+import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 
 export type ApprovalRiskSignalTone = "neutral" | "info" | "warn" | "danger";
 
@@ -232,17 +234,7 @@ function basenameBinary(token: string): string {
 }
 
 export function unwrapOuterShellInvocation(command: string): string {
-  const trimmed = command.trim();
-  const match = trimmed.match(/^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-[a-zA-Z]*c\s+([\s\S]+)$/);
-  if (!match) return trimmed;
-  let inner = match[1]!.trim();
-  if (
-    (inner.startsWith('"') && inner.endsWith('"'))
-    || (inner.startsWith("'") && inner.endsWith("'"))
-  ) {
-    inner = inner.slice(1, -1).trim();
-  }
-  return inner || trimmed;
+  return unwrapSingleOuterShellInvocation(command);
 }
 
 function stripHeredocBodiesAndCollectSubstitutions(source: string): {
@@ -804,16 +796,49 @@ function normalizeSubcommandToken(raw?: string): string | undefined {
   return trimmed.toLowerCase();
 }
 
-function extractCommandPatternTargets(statements: readonly ParsedShellStatement[]): {
+function extractCommandPatternTargets(
+  statements: readonly ParsedShellStatement[],
+  riskLevel: DestructiveCommandRiskLevel = "none",
+): {
   targets: Array<{ key: string; label: string; buttonTarget: string }>;
   hasOpaqueOrUnsafeBin: boolean;
+  hasWorkspaceCleanupRm: boolean;
 } {
   const byKey = new Map<string, { key: string; label: string; buttonTarget: string }>();
   let hasOpaqueOrUnsafeBin = false;
+  let hasWorkspaceCleanupRm = false;
+
+  const addScopedRmTarget = () => {
+    if (riskLevel === "safe_temp") {
+      if (!byKey.has("safe_temp_rm")) {
+        byKey.set("safe_temp_rm", {
+          key: "safe_temp_rm",
+          label: "清理临时目录 (/tmp / mktemp)",
+          buttonTarget: "临时目录清理",
+        });
+      }
+      return true;
+    }
+    if (riskLevel === "workspace_cleanup") {
+      hasWorkspaceCleanupRm = true;
+      if (!byKey.has("workspace_cleanup_rm")) {
+        byKey.set("workspace_cleanup_rm", {
+          key: "workspace_cleanup_rm",
+          label: "工作区构建产物/局部文件清理",
+          buttonTarget: "工作区清理",
+        });
+      }
+      return true;
+    }
+    return false;
+  };
 
   for (const stmt of statements) {
     if (!stmt.binary || stmt.isPlumbing) continue;
     const bin = stmt.binary;
+    if (bin === "rm" && addScopedRmTarget()) {
+      continue;
+    }
     if (OPAQUE_ALWAYS_DENY_BINS.has(bin)) {
       hasOpaqueOrUnsafeBin = true;
       continue;
@@ -826,9 +851,15 @@ function extractCommandPatternTargets(statements: readonly ParsedShellStatement[
     }
   }
 
+  // If destructive rm only appeared inside `trap`, ensure the scoped target is still required.
+  if (riskLevel === "safe_temp" || riskLevel === "workspace_cleanup") {
+    addScopedRmTarget();
+  }
+
   return {
     targets: [...byKey.values()],
     hasOpaqueOrUnsafeBin,
+    hasWorkspaceCleanupRm,
   };
 }
 
@@ -909,7 +940,8 @@ export function deriveRuntimePermissionGrantRule(input: {
   const trimmedCmd = command?.trim() ?? "";
   if (!trimmedCmd) return undefined;
 
-  const highRisk = isHighRiskDestructiveCommand(trimmedCmd.toLowerCase());
+  const risk = classifyDestructiveCommandRisk(trimmedCmd);
+  const highRisk = risk.level === "high_risk";
   const { statements } = parseShellStatements(trimmedCmd);
 
   if (actionKind === "external_send") {
@@ -917,6 +949,21 @@ export function deriveRuntimePermissionGrantRule(input: {
     const extTargets = extractExternalSendTargets(statements);
     if (extTargets.length === 0 || extTargets.length > 2) {
       return undefined;
+    }
+    if (risk.level === "workspace_cleanup") {
+      const sortedKeys = [...extTargets.map((t) => t.key), "workspace_cleanup_rm"].sort();
+      const baseLabel = extTargets.length === 1
+        ? extTargets[0]!.label
+        : `${extTargets.map((t) => t.buttonTarget).join(" + ")} 外发命令`;
+      return {
+        exactKey: `cmd:external_send:${sortedKeys.join("+")}`,
+        label: `${baseLabel} + 工作区清理`,
+        buttonTarget: "此类外发",
+        requiredTargets: sortedKeys,
+        actionKind: "external_send",
+        canSession: true,
+        canAlways: false,
+      };
     }
     const sortedKeys = extTargets.map((t) => t.key).sort();
     const label = extTargets.length === 1
@@ -949,7 +996,10 @@ export function deriveRuntimePermissionGrantRule(input: {
     };
   }
 
-  const { targets, hasOpaqueOrUnsafeBin } = extractCommandPatternTargets(statements);
+  const { targets, hasOpaqueOrUnsafeBin, hasWorkspaceCleanupRm } = extractCommandPatternTargets(
+    statements,
+    risk.level,
+  );
   if (targets.length === 0 || targets.length > 2 || hasOpaqueOrUnsafeBin) {
     return undefined;
   }
@@ -965,7 +1015,7 @@ export function deriveRuntimePermissionGrantRule(input: {
     requiredTargets: sortedKeys,
     actionKind,
     canSession: true,
-    canAlways: true,
+    canAlways: !hasWorkspaceCleanupRm,
   };
 }
 
@@ -1019,7 +1069,8 @@ export function inspectRuntimePermissionRequest(input: {
     };
   }
 
-  const highRisk = isHighRiskDestructiveCommand(command.toLowerCase());
+  const risk = classifyDestructiveCommandRisk(command);
+  const highRisk = risk.level === "high_risk";
   const { statements, commentsAndEchoText, hasHeredoc } = parseShellStatements(command);
   const meaningfulStmts = statements.filter((s) => !s.isPlumbing);
   const extTargets = extractExternalSendTargets(statements);
@@ -1046,6 +1097,10 @@ export function inspectRuntimePermissionRequest(input: {
 
   if (highRisk) {
     signals.push({ label: "含高危/不可逆命令（已禁止永久自动放行）", tone: "danger" });
+  } else if (risk.level === "workspace_cleanup") {
+    signals.push({ label: "清理工作区构建产物或局部文件（仅支持本会话放行）", tone: "warn" });
+  } else if (risk.level === "safe_temp") {
+    signals.push({ label: "仅清理临时目录（/tmp 或 mktemp）", tone: "info" });
   }
 
   // API endpoints & URLs
@@ -1092,6 +1147,8 @@ export function inspectRuntimePermissionRequest(input: {
     }
   } else if (highRisk) {
     interceptionReason = "命中高危命令拦截：脚本包含强制删除、提权、强制推送或系统目录写入等不可逆动作";
+  } else if (risk.level === "workspace_cleanup") {
+    interceptionReason = "涉及清理当前工作区内的构建产物或局部文件，确认后可在本会话内放行同类清理";
   } else if (input.actionKind === "extension_write") {
     interceptionReason = "命中配置变更拦截：命令涉及安装或修改插件、扩展或应用配置";
   } else if (input.actionKind === "outside_cwd_write") {
@@ -1169,6 +1226,7 @@ export function inspectRuntimePermissionRequest(input: {
     || command.length >= 60
     || input.actionKind === "external_send"
     || highRisk
+    || risk.level === "workspace_cleanup"
     || meaningfulStmts.length >= 2;
 
   return {

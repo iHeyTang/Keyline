@@ -116,11 +116,41 @@ test("inspectRuntimePermissionRequest extracts upstream toolSummary/description 
   assert.equal(withUpstream.grantRule?.exactKey, "cmd:destructive_command:bin:npm test");
   assert.equal(withUpstream.grantRule?.canAlways, true);
 
+  // Safe temp cleanup under /tmp is NOT high-risk and supports scoped temp-cleanup grants
+  const safeTemp = inspectRuntimePermissionRequest({
+    actionKind: "destructive_command",
+    engineLabel: "Antigravity CLI",
+    command: "rm -rf /tmp/demo",
+  });
+  assert.equal(safeTemp.grantRule?.exactKey, "cmd:destructive_command:safe_temp_rm");
+  assert.equal(safeTemp.grantRule?.canSession, true);
+  assert.equal(safeTemp.grantRule?.canAlways, true);
+  assert.ok(safeTemp.signals.some((s) => s.tone === "info" && s.label.includes("临时目录")));
+  assert.deepEqual(
+    buildInspectedPermissionOptions(safeTemp, "destructive_command").map((o) => o.id),
+    ["accept", "accept_session", "accept_always", "decline"],
+  );
+
+  // Scoped workspace build cleanup (e.g. rm -rf dist) allows session grant only, never permanent grant
+  const workspaceCleanup = inspectRuntimePermissionRequest({
+    actionKind: "destructive_command",
+    engineLabel: "Antigravity CLI",
+    command: "rm -rf dist",
+  });
+  assert.equal(workspaceCleanup.grantRule?.exactKey, "cmd:destructive_command:workspace_cleanup_rm");
+  assert.equal(workspaceCleanup.grantRule?.canSession, true);
+  assert.equal(workspaceCleanup.grantRule?.canAlways, false);
+  assert.ok(workspaceCleanup.signals.some((s) => s.tone === "warn" && s.label.includes("工作区")));
+  assert.deepEqual(
+    buildInspectedPermissionOptions(workspaceCleanup, "destructive_command").map((o) => o.id),
+    ["accept", "accept_session", "decline"],
+  );
+
   // High-risk destructive command must NEVER offer session or always grant
   const highRisk = inspectRuntimePermissionRequest({
     actionKind: "destructive_command",
     engineLabel: "Antigravity CLI",
-    command: "rm -rf /tmp/demo",
+    command: "rm -rf ~/Documents",
   });
   assert.equal(highRisk.grantRule?.canSession, false);
   assert.equal(highRisk.grantRule?.canAlways, false);
@@ -132,9 +162,17 @@ test("inspectRuntimePermissionRequest extracts upstream toolSummary/description 
   // External send combined with high-risk destructive command must NEVER offer grant rule
   const combo = deriveRuntimePermissionGrantRule({
     actionKind: "external_send",
-    command: "lark-cli im +messages-send --as user && rm -rf /tmp/oops",
+    command: "lark-cli im +messages-send --as user && rm -rf ~/Documents",
   });
   assert.equal(combo, undefined);
+
+  // External send combined with workspace cleanup must never allow permanent grant or match lark-cli alone
+  const extCleanupCombo = deriveRuntimePermissionGrantRule({
+    actionKind: "external_send",
+    command: "lark-cli im +messages-send --as user && rm -rf dist",
+  });
+  assert.equal(extCleanupCombo?.canAlways, false);
+  assert.ok(extCleanupCombo?.requiredTargets.includes("workspace_cleanup_rm"));
 
   // Bare python3 inline script in destructive_command must not offer persistent always grant
   const opaquePython = inspectRuntimePermissionRequest({
@@ -342,7 +380,7 @@ rl.on("line", (line) => {
       });
     } else if (text.includes("RUN_LARK_HIGHRISK")) {
       currentMode = "highrisk";
-      const badCmd = "lark-cli im +messages-send --as user && rm -rf /tmp/bad";
+      const badCmd = "lark-cli im +messages-send --as user && rm -rf ~/Documents";
       send({
         jsonrpc: "2.0",
         id: "perm-bad",

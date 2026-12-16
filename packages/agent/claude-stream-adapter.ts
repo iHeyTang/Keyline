@@ -7,6 +7,7 @@ import {
 } from "./protocol.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
+  classifyDestructiveCommandRisk,
   classifyRuntimePermissionAction,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
@@ -307,14 +308,20 @@ export async function runClaudeStreamControl(
       networkHost,
     });
 
+    const commandRisk = command ? classifyDestructiveCommandRisk(command) : undefined;
+    const isHighRiskCmd = commandRisk?.level === "high_risk";
+    const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
+    const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
     const toolKey = classified.actionKind === "external_send"
       ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
-      : toolName.toLowerCase();
+      : (isWorkspaceCleanupCmd && inspection.grantRule?.canSession
+        ? `${classified.actionKind}:${inspection.grantRule.exactKey}`
+        : toolName.toLowerCase());
     let allow = false;
     let sessionAllow = false;
     let denyMessage = "用户在 Keyline 审批弹窗中拒绝了该操作。";
 
-    if (classified.decision === "allow" || (classified.decision === "ask" && toolKey && sessionAllowedTools.has(toolKey))) {
+    if (classified.decision === "allow" || (classified.decision === "ask" && !isHighRiskCmd && toolKey && sessionAllowedTools.has(toolKey))) {
       allow = true;
     } else if (classified.decision === "reject") {
       allow = false;
@@ -369,8 +376,9 @@ export async function runClaudeStreamControl(
         behavior: "allow",
         updatedInput: toolInput,
       };
-      // Never grant blanket child-CLI Bash permissions on external_send; Keyline enforces target-scoped grants.
-      if (sessionAllow && classified.actionKind !== "external_send" && permissionSuggestions && permissionSuggestions.length > 0) {
+      // Never grant blanket child-CLI Bash permissions on external_send or rm-bearing commands;
+      // Keyline enforces scoped grants and high-risk blocks authoritatively.
+      if (sessionAllow && classified.actionKind !== "external_send" && !hasRmCommand && permissionSuggestions && permissionSuggestions.length > 0) {
         responsePayload.updatedPermissions = permissionSuggestions;
       }
       sendFrame({

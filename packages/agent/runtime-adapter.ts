@@ -17,6 +17,7 @@ import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from 
 import {
   classifyRuntimePermissionAction,
   extractShellCommandFromInput,
+  classifyDestructiveCommandRisk,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
   isSessionApprovalChoice,
@@ -3163,9 +3164,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           cwd,
           paths,
         });
+        const commandRisk = command ? classifyDestructiveCommandRisk(command) : undefined;
+        const isHighRiskCmd = commandRisk?.level === "high_risk";
+        const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
+        const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
         const permGroupKey = classified.actionKind === "external_send"
           ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
-          : `${classified.actionKind}:${(kindRaw || rawTitle).toLowerCase().slice(0, 64)}`;
+          : (isWorkspaceCleanupCmd && inspection.grantRule?.canSession
+            ? `${classified.actionKind}:${inspection.grantRule.exactKey}`
+            : `${classified.actionKind}:${(kindRaw || rawTitle).toLowerCase().slice(0, 64)}`);
         const sessionAllowSet = entry.sessionAllowedKeys.get(sessionKey);
         const approvalTitle = inspection.suggestedTitle
           ?? formatRuntimePermissionTitle(rawTitle, {
@@ -3183,7 +3190,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               approved = true;
             } else if (classified.decision === "reject") {
               approved = false;
-            } else if (permGroupKey && sessionAllowSet?.has(permGroupKey)) {
+            } else if (!isHighRiskCmd && permGroupKey && sessionAllowSet?.has(permGroupKey)) {
               approved = true;
               sessionAllow = true;
             } else if (turn.request.onPermissionRequest) {
@@ -3237,9 +3244,9 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
           const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;
           const allowAlwaysOption = options.find((opt) => opt.kind === "allow_always")?.optionId;
-          // Security boundary: for external_send, ALWAYS return allow_once to the child runtime so Keyline
-          // remains the authoritative gate for target-scoped grants and immediate revocation.
-          const useChildAlways = sessionAllow && classified.actionKind !== "external_send";
+          // Security boundary: for external_send and any rm-bearing command, ALWAYS return allow_once
+          // to the child runtime so Keyline remains the authoritative gate for scoped grants and high-risk blocks.
+          const useChildAlways = sessionAllow && classified.actionKind !== "external_send" && !hasRmCommand;
           const allowOption = (useChildAlways ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
             ?? options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId
             ?? "allow";

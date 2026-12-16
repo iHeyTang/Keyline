@@ -106,9 +106,14 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     classifyRuntimePermissionAction("Run command", "execute", { command: "git status" }, "auto_approve").decision,
     "allow",
   );
-  // Destructive command, extension write, and external send still ask user under auto_approve
+  // Safe temp-dir cleanup under /tmp is allowed under auto_approve
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf /tmp/demo" }, "auto_approve").decision,
+    "allow",
+  );
+  // High-risk destructive command, workspace cleanup, extension write, and external send still ask user under auto_approve
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf ~/Documents" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(

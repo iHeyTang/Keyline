@@ -1,0 +1,536 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  buildInspectedPermissionOptions,
+  inspectRuntimePermissionRequest,
+} from "./approval-command-inspector.ts";
+import { AgentEngine } from "./engine.ts";
+import { BUILTIN_CLI_PRESETS, clearCliInteractiveProtocolCache, classifyAcpPermissionRequest } from "./runtime-adapter.ts";
+import {
+  classifyDestructiveCommandRisk,
+  classifyRuntimePermissionAction,
+  isHighRiskDestructiveCommand,
+} from "./runtime-permissions.ts";
+import { AgentStore } from "./store.ts";
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-rm-risk-"));
+  t.after(() => {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+  return dir;
+}
+
+async function waitUntil(fn, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = fn();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error("waitUntil timed out");
+}
+
+test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test scripts as safe_temp", () => {
+  const realWorldTestScript = [
+    "set -euo pipefail",
+    "TMPDIR_MB=$(mktemp -d)",
+    `trap 'rm -rf "$TMPDIR_MB"' EXIT`,
+    `cp -R /Users/dev/repo/.worktrees/getui-push-review/superun-macbuild "$TMPDIR_MB/app"`,
+    `rm -rf "$TMPDIR_MB/app/node_modules"`,
+    `ln -s /Users/dev/repo/superun-macbuild/node_modules "$TMPDIR_MB/app/node_modules"`,
+    `cd "$TMPDIR_MB/app"`,
+    "npm test",
+  ].join("\n");
+
+  const analysis = classifyDestructiveCommandRisk(realWorldTestScript);
+  assert.equal(analysis.level, "safe_temp");
+  assert.equal(analysis.rmRisk, "safe_temp");
+  assert.equal(analysis.hasOtherHighRisk, false);
+  assert.equal(isHighRiskDestructiveCommand(realWorldTestScript), false);
+
+  // Under auto_approve, this script executes without interrupting the user
+  assert.equal(
+    classifyRuntimePermissionAction(
+      "Run superun-macbuild full npm test suite",
+      "execute",
+      { CommandLine: realWorldTestScript },
+      "auto_approve",
+    ).decision,
+    "allow",
+  );
+  assert.equal(
+    classifyAcpPermissionRequest(
+      "Run superun-macbuild full npm test suite",
+      { toolCall: { kind: "execute", rawInput: { CommandLine: realWorldTestScript } } },
+      "auto_approve",
+    ).decision,
+    "allow",
+  );
+
+  // Under workspace_write, it asks normally without a red high-risk warning and offers session allow
+  const inspected = inspectRuntimePermissionRequest({
+    actionKind: "destructive_command",
+    engineLabel: "Antigravity CLI",
+    rawTitle: "Run superun-macbuild full npm test suite",
+    command: realWorldTestScript,
+  });
+  assert.equal(inspected.signals.some((s) => s.tone === "danger"), false);
+  assert.ok(inspected.signals.some((s) => s.tone === "info" && s.label.includes("临时目录")));
+  assert.doesNotMatch(inspected.interceptionReason, /高危命令拦截/);
+  assert.deepEqual(
+    buildInspectedPermissionOptions(inspected, "destructive_command").map((o) => o.id),
+    ["accept", "accept_session", "decline"],
+  );
+});
+
+test("classifyDestructiveCommandRisk accepts verified safe_temp variants", () => {
+  const safeCases = [
+    "rm -rf /tmp/superun-build-123",
+    "rm -rf /private/tmp/keyline-test-42",
+    "rm -rf /var/tmp/my-cache",
+    'rm -rf "${TMPDIR:-/tmp}/superun-cache"',
+    'rm -f /tmp/test.pid',
+    '[ -n "$TMPDIR" ] && rm -rf "$TMPDIR/my-cache"',
+    'TMP=$(mktemp -d) && cp -R app "$TMP/app" && rm -rf "$TMP/app/node_modules" && rm -rf "$TMP"',
+    'TMP=$(mktemp -d) || exit 1\nrm -rf "$TMP/app"\nrm -rf "$TMP"',
+    'TMP=$(mktemp -d)\nrm -rf "${TMP:?}/app"\nrm -rf "$TMP"',
+    `TMP=$(mktemp -d)\ntrap 'rm -rf "\${TMP:-}"' EXIT`,
+    `set -euo pipefail\nTMP=$(mktemp -d /tmp/superun.XXXXXX)\nAPP="$TMP/app"\nrm -rf "$APP/node_modules"\nrm -rf "$TMP"`,
+    `set -e\nTMP=$(mktemp -d -t superun)\ncleanup() { rm -rf "$TMP"; }\ntrap cleanup EXIT`,
+    `set -e\nTMP=$(mktemp -d)\ntrap 'rm -rf "$TMP" 2>/dev/null' EXIT`,
+    `set -e\nTMP=$(mktemp -d)\ncd "$TMP/app" && rm -rf node_modules`,
+    String.raw`zsh -lc 'set -euo pipefail; TMP=$(mktemp -d); trap '\''rm -rf "$TMP"'\'' EXIT; rm -rf "$TMP/sub"'`,
+    `set -e\nTMP=$(mktemp -d)\ncat <<'EOF' > "$TMP/data.json"\n{"ok":true}\nEOF\nrm -rf "$TMP"`,
+  ];
+
+  for (const cmd of safeCases) {
+    const res = classifyDestructiveCommandRisk(cmd);
+    assert.equal(res.level, "safe_temp", `expected safe_temp for:\n${cmd}\ngot: ${JSON.stringify(res)}`);
+    assert.equal(isHighRiskDestructiveCommand(cmd), false);
+  }
+});
+
+test("classifyDestructiveCommandRisk classifies disposable workspace build cleanup as workspace_cleanup", () => {
+  const workspaceCases = [
+    "rm -rf dist",
+    "rm -rf ./dist",
+    "rm -rf dist/*",
+    "rm -rf build coverage",
+    "rm -rf packages/web/node_modules",
+    "rm -rf src-tauri/target",
+    "rm -rf .next .turbo .cache",
+    "rm -f package-lock.json",
+    "rm -f ./tmp-output.json",
+    "cd packages/web && rm -rf dist",
+    "rm -rf /tmp/cache && rm -rf dist",
+  ];
+
+  for (const cmd of workspaceCases) {
+    const res = classifyDestructiveCommandRisk(cmd);
+    assert.equal(res.level, "workspace_cleanup", `expected workspace_cleanup for:\n${cmd}\ngot: ${JSON.stringify(res)}`);
+    assert.equal(isHighRiskDestructiveCommand(cmd), false);
+    assert.equal(
+      classifyRuntimePermissionAction("Run command", "execute", { command: cmd }, "auto_approve").decision,
+      "ask",
+      `workspace_cleanup should still prompt once under auto_approve: ${cmd}`,
+    );
+  }
+});
+
+test("classifyDestructiveCommandRisk fails closed to high_risk for dangerous paths, unguarded vars, escapes, and opaque wrappers", () => {
+  const highRiskCases = [
+    // Root / home / outside workspace / source / git / wildcards
+    "rm -rf /",
+    "rm -rf ~",
+    "rm -rf ~/Documents",
+    "rm -rf /Users/alice/project",
+    "rm -rf /etc/hosts",
+    "rm -rf .",
+    "rm -rf ./",
+    "rm -rf *",
+    "rm -rf ./*",
+    "rm -rf ..",
+    "rm -rf ../other-repo",
+    "rm -rf src",
+    "rm -rf packages",
+    "rm -rf .git",
+    "rm -f .git/index.lock",
+    "rm -f .env",
+    "rm -f .env.local",
+    "rm -f *.ts",
+    // Temp root / wildcard / traversal
+    "rm -rf /tmp",
+    "rm -rf /tmp/",
+    "rm -rf /tmp/*",
+    "rm -rf /tmp/foo*",
+    "rm -rf /tmp/foo/../../etc",
+    'rm -rf "$TMPDIR"',
+    'rm -rf "$TMPDIR/*"',
+    'rm -rf "$TMPDIR/foo"',
+    // Unguarded mktemp var with subpath or trailing slash
+    'TMP=$(mktemp -d)\nrm -rf "$TMP/sub"',
+    'TMP=$(mktemp -d)\nrm -rf "$TMP/"',
+    'set -u\nTMP=$(mktemp -d)\nrm -rf "$TMP/sub"',
+    'set -euo pipefail\nTMP=$(mktemp -d)\nrm -rf "${TMP:-}/sub"',
+    // Reassigned or tampered mktemp / TMPDIR
+    'set -euo pipefail\nTMP=$(mktemp -d)\nTMP=/Users/alice\nrm -rf "$TMP"',
+    'set -euo pipefail\nTMP=$(mktemp -d /Users/alice/x.XXXXXX)\nrm -rf "$TMP"',
+    'set -euo pipefail\nTMP=$(mktemp -d -p /Users/alice)\nrm -rf "$TMP"',
+    'set -euo pipefail\nTMP=$(mktemp -d foo.XXXXXX)\nrm -rf "$TMP"',
+    'set -euo pipefail\nTMP=$(mktemp -d)\nrm -rf "$TMP/../escape"',
+    `set -euo pipefail\nTMP=$(mktemp -d)\ntrap 'rm -rf "$TMP" /' EXIT`,
+    `set -euo pipefail\nTMP=$(mktemp -d)\nrm -rf '$TMP'`,
+    'TMPDIR=/\nrm -rf "${TMPDIR:-/tmp}/foo"',
+    // cd escapes
+    "cd / && rm -rf dist",
+    "cd .. && rm -rf dist",
+    "cd && rm -rf dist",
+    "cd /Users/alice && rm -rf build",
+    // Opaque wrappers, heredocs, redirects, flag-after-operand, subshells
+    'eval "rm -rf /tmp/foo"',
+    `echo ok && bash -c 'rm -rf /'`,
+    "find /tmp/foo -exec rm -rf {} +",
+    "echo /tmp/foo | xargs rm -rf",
+    "bash <<'EOF'\nrm -rf /\nEOF",
+    "rm -rf /tmp/foo > /Users/alice/important",
+    "rm /etc/passwd -rf",
+    "rm -rf $(echo /etc)",
+    "git rm -rf src",
+    // Combined with other high-risk actions
+    "sudo rm -rf /tmp/foo",
+    "rm -rf /tmp/foo && git push --force",
+    "rm -rf /tmp/foo && rm -rf src",
+    "rm --recursive --force /Users/alice/docs",
+  ];
+
+  for (const cmd of highRiskCases) {
+    const res = classifyDestructiveCommandRisk(cmd);
+    assert.equal(res.level, "high_risk", `expected high_risk for:\n${cmd}\ngot: ${JSON.stringify(res)}`);
+    assert.equal(isHighRiskDestructiveCommand(cmd), true);
+
+    const inspected = inspectRuntimePermissionRequest({
+      actionKind: "destructive_command",
+      engineLabel: "Antigravity CLI",
+      command: cmd,
+    });
+    assert.deepEqual(
+      buildInspectedPermissionOptions(inspected, "destructive_command").map((o) => o.id),
+      ["accept", "decline"],
+      `high_risk command must never allow session or permanent grant: ${cmd}`,
+    );
+  }
+});
+
+test("AgentEngine auto-approves safe_temp scripts in auto_approve, scopes workspace_cleanup session grants, and still blocks high_risk", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const dir = tempDir(t);
+  const mockAgy = join(dir, "agy");
+  writeFileSync(mockAgy, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
+  process.exit(0);
+}
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+const outcomes = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-rm-sess-1" } });
+  } else if (msg.method === "session/load") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId || "agy-rm-sess-1" } });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const text = (msg.params?.prompt || []).map((p) => p.text || "").join("\\n");
+    if (text.includes("SAFE_TEMP_SCRIPT")) {
+      const cmd = [
+        "set -euo pipefail",
+        "TMPDIR_MB=$(mktemp -d)",
+        "trap 'rm -rf \\"$TMPDIR_MB\\"' EXIT",
+        'cp -R /worktree/app "$TMPDIR_MB/app"',
+        'rm -rf "$TMPDIR_MB/app/node_modules"',
+        'ln -s /main/node_modules "$TMPDIR_MB/app/node_modules"',
+        'cd "$TMPDIR_MB/app" && npm test',
+      ].join("\\n");
+      send({
+        jsonrpc: "2.0",
+        id: "perm-safe-temp",
+        method: "session/request_permission",
+        params: {
+          toolCall: { title: "Run superun-macbuild full npm test suite", kind: "execute", rawInput: { CommandLine: cmd } },
+          options: [
+            { optionId: "once_opt", kind: "allow_once" },
+            { optionId: "always_opt", kind: "allow_always" },
+            { optionId: "deny_opt", kind: "reject_once" },
+          ],
+        },
+      });
+    } else if (text.includes("WORKSPACE_THEN_HIGHRISK")) {
+      send({
+        jsonrpc: "2.0",
+        id: "perm-dist-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: { title: "Clean dist", kind: "execute", rawInput: { CommandLine: "rm -rf dist" } },
+          options: [
+            { optionId: "once_opt", kind: "allow_once" },
+            { optionId: "always_opt", kind: "allow_always" },
+            { optionId: "deny_opt", kind: "reject_once" },
+          ],
+        },
+      });
+    }
+  } else if (msg.id === "perm-safe-temp" && promptId !== null) {
+    outcomes.push({ id: msg.id, outcome: msg.result?.outcome });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(outcomes) } } },
+    });
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  } else if (msg.id === "perm-dist-1") {
+    outcomes.push({ id: msg.id, outcome: msg.result?.outcome });
+    // Second workspace cleanup in same session should auto-approve via session grant
+    send({
+      jsonrpc: "2.0",
+      id: "perm-build-2",
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: "Clean build", kind: "execute", rawInput: { CommandLine: "rm -rf build" } },
+        options: [
+          { optionId: "once_opt", kind: "allow_once" },
+          { optionId: "always_opt", kind: "allow_always" },
+          { optionId: "deny_opt", kind: "reject_once" },
+        ],
+      },
+    });
+  } else if (msg.id === "perm-build-2") {
+    outcomes.push({ id: msg.id, outcome: msg.result?.outcome });
+    // Subsequent high-risk rm MUST still prompt and reject session/always options!
+    send({
+      jsonrpc: "2.0",
+      id: "perm-high-3",
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: "Delete home docs", kind: "execute", rawInput: { CommandLine: "rm -rf ~/Documents" } },
+        options: [
+          { optionId: "once_opt", kind: "allow_once" },
+          { optionId: "always_opt", kind: "allow_always" },
+          { optionId: "deny_opt", kind: "reject_once" },
+        ],
+      },
+    });
+  } else if (msg.id === "perm-high-3" && promptId !== null) {
+    outcomes.push({ id: msg.id, outcome: msg.result?.outcome });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(outcomes) } } },
+    });
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    clearCliInteractiveProtocolCache();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:dev",
+    slug: "dev",
+    name: "superun 开发工程师",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "auto_approve",
+  });
+  const ch = engine.handle("channel_create", { kind: "direct", title: "测试频道", primaryAgentId: agent.id });
+
+  // 1. Safe temp-dir test script runs with ZERO popups under auto_approve
+  const run1 = engine.handle("send", { requestId: "safe-temp-1", channelId: ch.id, text: "SAFE_TEMP_SCRIPT" });
+  const snap1 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch.id });
+    const r = s.runs.find((x) => x.id === run1.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap1.runs.find((x) => x.id === run1.runId).status, "completed");
+  assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
+
+  // 2. rm -rf dist asks once with session grant, auto-approves rm -rf build, but STILL blocks rm -rf ~/Documents!
+  const run2 = engine.handle("send", { requestId: "ws-high-1", channelId: ch.id, text: "WORKSPACE_THEN_HIGHRISK" });
+  const distAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.equal(distAp.detail.command, "rm -rf dist");
+  assert.deepEqual(distAp.options.map((o) => o.id), ["accept", "accept_session", "decline"]);
+  engine.handle("approval_resolve", { approvalId: distAp.id, status: "approved", chosenOptionId: "accept_session" });
+
+  // rm -rf build auto-approves; next pending approval must be rm -rf ~/Documents with danger options ONLY!
+  const highAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.equal(highAp.detail.command, "rm -rf ~/Documents");
+  assert.deepEqual(highAp.options.map((o) => o.id), ["accept", "decline"]);
+  engine.handle("approval_resolve", { approvalId: highAp.id, status: "rejected", chosenOptionId: "decline" });
+
+  const snap2 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch.id });
+    const r = s.runs.find((x) => x.id === run2.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap2.runs.find((x) => x.id === run2.runId).status, "completed");
+  const parsed = JSON.parse(snap2.messages.at(-1).text);
+  // Child ACP runtime must receive once_opt (never always_opt) on workspace_cleanup so Keyline stays authoritative!
+  assert.deepEqual(parsed.find((x) => x.id === "perm-dist-1").outcome, { outcome: "selected", optionId: "once_opt" });
+  assert.deepEqual(parsed.find((x) => x.id === "perm-build-2").outcome, { outcome: "selected", optionId: "once_opt" });
+  assert.deepEqual(parsed.find((x) => x.id === "perm-high-3").outcome, { outcome: "cancelled", optionId: "deny_opt" });
+});
+
+test("AgentEngine persists safe_temp_rm grant across channels in workspace_write while blocking workspace_cleanup and high_risk", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const dir = tempDir(t);
+  const mockAgy = join(dir, "agy");
+  writeFileSync(mockAgy, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
+  process.exit(0);
+}
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-ws-sess-" + Math.random().toString(36).slice(2, 6) } });
+  } else if (msg.method === "session/load") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId || "agy-ws-loaded" } });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const text = (msg.params?.prompt || []).map((p) => p.text || "").join("\\n");
+    const cmd = text.includes("TMP_1")
+      ? "rm -rf /tmp/build-1"
+      : text.includes("TMP_2")
+        ? "rm -rf /tmp/build-2"
+        : text.includes("DIST")
+          ? "rm -rf dist"
+          : "rm -rf ~/Documents";
+    send({
+      jsonrpc: "2.0",
+      id: "perm-cmd",
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: cmd, kind: "execute", rawInput: { CommandLine: cmd } },
+        options: [
+          { optionId: "once_opt", kind: "allow_once" },
+          { optionId: "always_opt", kind: "allow_always" },
+          { optionId: "deny_opt", kind: "reject_once" },
+        ],
+      },
+    });
+  } else if (msg.id === "perm-cmd" && promptId !== null) {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(msg.result?.outcome) } } },
+    });
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    clearCliInteractiveProtocolCache();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:ws",
+    slug: "ws",
+    name: "开发助手",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const ch1 = engine.handle("channel_create", { kind: "direct", title: "会话 1", primaryAgentId: agent.id });
+  const ch2 = engine.handle("channel_create", { kind: "direct", title: "会话 2", primaryAgentId: agent.id });
+
+  // 1. Grant persistent safe_temp_rm on /tmp/build-1
+  const r1 = engine.handle("send", { requestId: "t1", channelId: ch1.id, text: "TMP_1" });
+  const ap1 = await waitUntil(() => engine.handle("approvals_list", { channelId: ch1.id, status: "pending" })[0] ?? null);
+  assert.deepEqual(ap1.options.map((o) => o.id), ["accept", "accept_session", "accept_always", "decline"]);
+  assert.equal(ap1.options.find((o) => o.id === "accept_always").label, "始终允许 临时目录清理");
+  engine.handle("approval_resolve", { approvalId: ap1.id, status: "approved", chosenOptionId: "accept_always" });
+  const s1 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch1.id });
+    const r = s.runs.find((x) => x.id === r1.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.deepEqual(JSON.parse(s1.messages.at(-1).text), { outcome: "selected", optionId: "once_opt" });
+
+  // 2. /tmp/build-2 in brand-new channel ch2 auto-approves with zero popups
+  const r2 = engine.handle("send", { requestId: "t2", channelId: ch2.id, text: "TMP_2" });
+  await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch2.id });
+    const r = s.runs.find((x) => x.id === r2.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(engine.handle("approvals_list", { channelId: ch2.id }).length, 0);
+
+  // 3. rm -rf dist in ch2 must STILL prompt (safe_temp_rm does NOT cover workspace_cleanup)
+  const r3 = engine.handle("send", { requestId: "t3", channelId: ch2.id, text: "DIST" });
+  const ap3 = await waitUntil(() => engine.handle("approvals_list", { channelId: ch2.id, status: "pending" })[0] ?? null);
+  assert.equal(ap3.detail.command, "rm -rf dist");
+  assert.deepEqual(ap3.options.map((o) => o.id), ["accept", "accept_session", "decline"]);
+  engine.handle("approval_resolve", { approvalId: ap3.id, status: "rejected", chosenOptionId: "decline" });
+  await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch2.id });
+    const r = s.runs.find((x) => x.id === r3.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+
+  // 4. rm -rf ~/Documents in ch2 must STILL prompt with danger options ONLY
+  const r4 = engine.handle("send", { requestId: "t4", channelId: ch2.id, text: "HIGH" });
+  const ap4 = await waitUntil(() => engine.handle("approvals_list", { channelId: ch2.id, status: "pending" })[0] ?? null);
+  assert.equal(ap4.detail.command, "rm -rf ~/Documents");
+  assert.deepEqual(ap4.options.map((o) => o.id), ["accept", "decline"]);
+  engine.handle("approval_resolve", { approvalId: ap4.id, status: "rejected", chosenOptionId: "decline" });
+  await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch2.id });
+    const r = s.runs.find((x) => x.id === r4.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+});

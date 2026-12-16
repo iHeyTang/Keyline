@@ -5,6 +5,19 @@ import {
   type DecisionOption,
   type ExecutionSafetyMode,
 } from "./protocol.ts";
+import {
+  classifyDestructiveCommandRisk,
+  type DestructiveCommandRiskAnalysis,
+  type DestructiveCommandRiskLevel,
+  type ShellRmRiskLevel,
+} from "./shell-rm-risk.ts";
+
+export {
+  classifyDestructiveCommandRisk,
+  type DestructiveCommandRiskAnalysis,
+  type DestructiveCommandRiskLevel,
+  type ShellRmRiskLevel,
+};
 
 export interface RuntimePermissionRequest {
   actionKind: ApprovalActionKind;
@@ -328,15 +341,7 @@ export function matchesRuntimeCommandGrantTargets(
 }
 
 export function isHighRiskDestructiveCommand(haystack: string): boolean {
-  return (
-    /\brm\s+-[a-z]*[rf][a-z]*\b/.test(haystack)
-    || /\b(sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout))\b/.test(haystack)
-    || /\b(chmod\s+-r|chown\s+-r)\b/.test(haystack)
-    || /\bgit\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f)\b/.test(haystack)
-    || /\b(drop\s+(?:table|database)|truncate\s+table)\b/.test(haystack)
-    || /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z)?sh\b/.test(haystack)
-    || /(?:^|[\s"'=])(?:\/etc\/|\/system\/|\/library\/launch|\/usr\/local\/bin\/|~\/\.ssh\/)/.test(haystack)
-  );
+  return classifyDestructiveCommandRisk(haystack).level === "high_risk";
 }
 
 export const MAX_APPROVAL_TITLE_BYTES = 320;
@@ -687,8 +692,14 @@ export function classifyRuntimePermissionAction(
   if (safetyMode === "readonly") return { decision: "reject", actionKind };
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
   if (safetyMode === "auto_approve") {
-    const destructiveTarget = effectiveShellCommand ? effectiveShellCommand.toLowerCase() : haystack;
-    if (isExtensionWrite || isCrossChannel || isHighRiskDestructiveCommand(destructiveTarget)) {
+    const destructiveTarget = effectiveShellCommand ?? haystack;
+    const destructiveRisk = classifyDestructiveCommandRisk(destructiveTarget);
+    if (
+      isExtensionWrite
+      || isCrossChannel
+      || destructiveRisk.level === "high_risk"
+      || destructiveRisk.level === "workspace_cleanup"
+    ) {
       return { decision: "ask", actionKind };
     }
     return { decision: "allow", actionKind };
