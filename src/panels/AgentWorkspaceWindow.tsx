@@ -5720,9 +5720,16 @@ export function AgentWorkspaceWindow({
           )}
         </nav>
 
-        {/* Bottom App Controls: Background Runtime Updates + Unified Guide & Settings */}
+        {/* Bottom App Controls: Background Runtime Updates + App Staged Update Card + Unified Guide & Settings */}
         <div className="pp-sidebar-foot">
           <RuntimeBackgroundUpdateCard />
+          <StagedUpdateBanner
+            updateState={effectiveUpdateState}
+            busyAction={updateBannerBusy}
+            onToggleDrain={(enabled) => { void handleToggleUpdateDrain(enabled); }}
+            onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
+            onDismiss={() => { void handleDismissStagedUpdate(); }}
+          />
           <button
             type="button"
             className="pp-nav-item"
@@ -5771,14 +5778,6 @@ export function AgentWorkspaceWindow({
             )}
             <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
           </header>
-
-          <StagedUpdateBanner
-            updateState={effectiveUpdateState}
-            busyAction={updateBannerBusy}
-            onToggleDrain={(enabled) => { void handleToggleUpdateDrain(enabled); }}
-            onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
-            onDismiss={() => { void handleDismissStagedUpdate(); }}
-          />
 
           <main className="pp-main">
             <DeskHeaderProvider slot={headerSlotEl}>

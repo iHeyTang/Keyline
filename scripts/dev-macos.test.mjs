@@ -121,7 +121,7 @@ test("computeRuntimeHashForBundle matches Rust updater.rs SHA-256 contract byte-
   assert.equal(actual, expected);
 });
 
-test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, and auto-resume whisper accurately", () => {
+test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, and auto-resume whisper accurately", () => {
   const baseStaged = {
     updateId: "u1",
     stagedBundlePath: "/tmp/.Keyline Dev.staged.app",
@@ -154,10 +154,23 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, and auto-re
     canApplyNow: true,
     readyForDrainSwap: false,
   });
-  assert.match(busyCopy.title, /3e56058/);
-  assert.match(busyCopy.detail, /生成季度报告/);
+  assert.equal(busyCopy.visualState, "busy");
+  assert.equal(busyCopy.title, "新版本已就绪");
+  assert.match(busyCopy.detail, /1 项进行中/);
+  assert.match(busyCopy.tooltip, /3e56058/);
+  assert.match(busyCopy.tooltip, /生成季度报告/);
   assert.equal(busyCopy.showDrainButton, true);
   assert.equal(busyCopy.draining, false);
+
+  const releaseCopy = describeStagedUpdateBanner({
+    stagedUpdate: { ...baseStaged, source: "release_updater", version: "0.5.0" },
+    workStatus: { ...baseWork, busy: false, activeBackgroundRuns: 0, activeItems: [] },
+    canApplyNow: true,
+    readyForDrainSwap: true,
+  });
+  assert.equal(releaseCopy.visualState, "ready");
+  assert.equal(releaseCopy.title, "新版 v0.5.0 就绪");
+  assert.match(releaseCopy.detail, /v0\.5\.0/);
 
   const drainCopy = describeStagedUpdateBanner({
     stagedUpdate: baseStaged,
@@ -165,8 +178,9 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, and auto-re
     canApplyNow: true,
     readyForDrainSwap: false,
   });
+  assert.equal(drainCopy.visualState, "draining");
   assert.equal(drainCopy.draining, true);
-  assert.match(drainCopy.title, /等待当前 1 项工作完成/);
+  assert.match(drainCopy.detail, /等待当前 1 项完成/);
 
   const uiOnlyCopy = describeStagedUpdateBanner({
     stagedUpdate: { ...baseStaged, uiOnly: true },
@@ -174,8 +188,9 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, and auto-re
     canApplyNow: true,
     readyForDrainSwap: true,
   });
+  assert.equal(uiOnlyCopy.visualState, "ui_only");
   assert.equal(uiOnlyCopy.showDrainButton, false);
-  assert.match(uiOnlyCopy.detail, /0 中断热切界面/);
+  assert.match(uiOnlyCopy.detail, /1 项后台保持运行/);
 
   assert.equal(
     formatPlannedRestartResumeWhisper({

@@ -1,5 +1,7 @@
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 
+export type StagedUpdateCardVisualState = "ui_only" | "draining" | "busy" | "ready";
+
 export function formatPlannedRestartResumeWhisper(summary: PlannedRestartResumeSummary): string {
   const parts: string[] = [];
   if (summary.resumedCount > 0) parts.push(`已自动续跑 ${summary.resumedCount} 项任务`);
@@ -10,29 +12,39 @@ export function formatPlannedRestartResumeWhisper(summary: PlannedRestartResumeS
 }
 
 export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): {
+  visualState: StagedUpdateCardVisualState;
   title: string;
   detail: string;
   tooltip: string;
   applyLabel: string;
+  drainLabel: string;
   showDrainButton: boolean;
   draining: boolean;
 } {
   const staged = updateState.stagedUpdate!;
   const work = updateState.workStatus;
   const activeCount = work.activeItems.length;
-  const revTag = staged.revision ? staged.revision.slice(0, 7) : "";
+  const isRelease = staged.source === "release_updater";
+  const versionTag = isRelease
+    ? `v${staged.version}`
+    : (staged.revision ? staged.revision.slice(0, 7) : `v${staged.version}`);
+  const headerMeta = isRelease
+    ? `Keyline v${staged.version} 更新包已就绪`
+    : `Keyline 开发版 (${versionTag}) 已就绪`;
   const tooltip = work.activeItems.length > 0
-    ? `当前活跃项：\n${work.activeItems.map((item) => `• ${item.title}`).join("\n")}`
-    : "当前没有进行中的任务，可随时切换新版本";
+    ? `${headerMeta}\n当前活跃工作：\n${work.activeItems.map((item) => `• ${item.title}`).join("\n")}`
+    : `${headerMeta}\n当前没有进行中的任务，可随时切换新版本`;
 
   if (staged.uiOnly && !work.uiCoupledBusy) {
     return {
-      title: "新版本已就绪（仅界面更新）",
+      visualState: "ui_only",
+      title: isRelease ? `新版 ${versionTag} 就绪` : "界面更新已就绪",
       detail: activeCount > 0
-        ? `后台 ${activeCount} 项任务将保持运行，0 中断热切界面`
-        : "可直接热切界面，后台守护进程保持运行",
+        ? `${activeCount} 项后台保持运行`
+        : `${versionTag} · 0 中断热切`,
       tooltip,
       applyLabel: "热切界面",
+      drainLabel: "空闲时更新",
       showDrainButton: false,
       draining: false,
     };
@@ -43,10 +55,12 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): {
       ? work.activeBrowserTabs + work.awaitingBrowserTakeovers
       : Math.max(1, activeCount);
     return {
-      title: `等待当前 ${waitingCount} 项工作完成后自动更新…`,
-      detail: "已暂停自动派发新任务，现有工作完成后将自动平滑切换",
+      visualState: "draining",
+      title: "待空闲自动更新",
+      detail: `等待当前 ${waitingCount} 项完成…`,
       tooltip,
-      applyLabel: "不等了，立即平滑重启",
+      applyLabel: "立即重启",
+      drainLabel: "取消等待",
       showDrainButton: false,
       draining: true,
     };
@@ -54,35 +68,37 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): {
 
   if (staged.uiOnly && work.uiCoupledBusy) {
     return {
-      title: "新版本已就绪（有活跃内置浏览器会话）",
-      detail: "已暂存新包，避免中断当前浏览器操作",
+      visualState: "busy",
+      title: isRelease ? `新版 ${versionTag} 就绪` : "界面更新已就绪",
+      detail: "浏览器会话中 · 暂不打断",
       tooltip,
-      applyLabel: "立即重启更新",
+      applyLabel: "立即重启",
+      drainLabel: "空闲时更新",
       showDrainButton: true,
       draining: false,
     };
   }
 
   if (work.busy) {
-    const firstItem = work.activeItems[0]?.title;
-    const summary = activeCount === 1 && firstItem
-      ? `正在运行「${firstItem}」`
-      : `当前有 ${activeCount} 项任务进行中`;
     return {
-      title: revTag ? `新版本 (${revTag}) 已就绪` : "新版本已就绪",
-      detail: `${summary} · 不会打断，可等空闲自动切或保存断点立即续跑`,
+      visualState: "busy",
+      title: isRelease ? `新版 ${versionTag} 就绪` : "新版本已就绪",
+      detail: `${activeCount} 项进行中 · 暂不打断`,
       tooltip,
       applyLabel: "立即平滑重启",
+      drainLabel: "空闲时更新",
       showDrainButton: true,
       draining: false,
     };
   }
 
   return {
-    title: revTag ? `新版本 (${revTag}) 已就绪` : "新版本已就绪",
-    detail: "当前空闲，点击即可切换至新版本",
+    visualState: "ready",
+    title: isRelease ? `新版 ${versionTag} 就绪` : "新版本已就绪",
+    detail: `${versionTag} · 空闲可切换`,
     tooltip,
     applyLabel: "立即更新重启",
+    drainLabel: "空闲时更新",
     showDrainButton: false,
     draining: false,
   };
