@@ -550,19 +550,28 @@ test("LocalMcpBridge exposes native Feishu tools by trust scope, returns parseab
       return res.json();
     };
 
-    const ownerTools = (await callRpc(ownerGrant.token, "tools/list")).result.tools.map((t) => t.name);
+    // Default owner grant folds Feishu into on-demand `feishu` toolset; unlocking exposes all canonical Feishu tools
+    const initialOwnerTools = (await callRpc(ownerGrant.token, "tools/list")).result.tools.map((t) => t.name);
+    assert.ok(initialOwnerTools.includes("keyline_toolset_help"));
+    const feishuHelpRes = await callRpc(ownerGrant.token, "tools/call", {
+      name: "keyline_toolset_help",
+      arguments: { toolset: "feishu" },
+    });
+    const feishuHelpTools = JSON.parse(feishuHelpRes.result.content[0].text).tools.map((t) => t.name);
     for (const expected of [
       "feishu_workspace_status",
       "feishu_doc_read",
       "feishu_doc_search",
       "feishu_wiki_list",
       "feishu_drive_list",
-      "feishu_oauth_begin",
-      "feishu_oauth_poll",
+      "feishu_oauth",
       "feishu_bridge_sync",
     ]) {
-      assert.ok(ownerTools.includes(expected), `owner should see ${expected}`);
+      assert.ok(feishuHelpTools.includes(expected), `owner should see ${expected} in feishu toolset`);
     }
+    const ownerTools = (await callRpc(ownerGrant.token, "tools/list")).result.tools.map((t) => t.name);
+    assert.ok(ownerTools.includes("feishu_doc_read"));
+    assert.ok(ownerTools.includes("feishu_oauth"));
 
     // feishu_oauth_begin returns a valid connector_qr card with flow="feishu_user_oauth"
     const oauthCall = await callRpc(ownerGrant.token, "tools/call", {
@@ -830,7 +839,7 @@ test("builtin feishu-liaison skill guides agents to inspect lark-cli auth scopes
   const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
   assert.match(skillText, /lark-cli auth scopes/);
   assert.match(skillText, /lark-cli auth login --no-wait --json/);
-  assert.match(skillText, /feishu_oauth_begin/);
+  assert.match(skillText, /feishu_oauth/);
   assert.match(skillText, /https:\/\/open\.feishu\.cn\/app\/<App ID>\/auth/);
 });
 
@@ -1099,6 +1108,6 @@ test("builtin feishu-liaison skill prevents redundant feishu_bridge_sync calls a
   const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
   assert.match(skillText, /configuredForThisApp:\s*true/);
   assert.match(skillText, /严禁重复调用 `feishu_bridge_sync`/);
-  assert.match(skillText, /不要为了 `lark-cli --as user` 盲调 `feishu_oauth_begin`/);
+  assert.match(skillText, /不要为了 `lark-cli --as user` 盲调 `feishu_oauth`/);
   assert.match(skillText, /严禁联网搜索飞书 API 文档/);
 });

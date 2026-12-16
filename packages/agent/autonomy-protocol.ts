@@ -308,7 +308,7 @@ export function buildScopeGuardTurnCue(params: {
   return [
     `【任务目标边界自检】动手前先快速对照「原始任务要求」与「当前任务概览」，判断本条消息是否仍服务于当前任务目标：${sensitivityHint}`,
     "① 强相关延伸、排查中暴露的直接根因/阻塞，或 1~2 句就能答完的顺口插问：直接正常推进或简短答完拉回主线，**切勿过度打断**；",
-    `② **明显偏离当前目标的新需求/另一功能/另一项目或独立交付物，且需要多步执行、改代码、写文档或持续跟进**：**先停手不要修改当前工作区文件**（避免污染当前会话、分支与概览），也不要用 ` + "`team_escalate_to_boss`" + ` 把任务锁成红色阻塞态；改用 1~2 句话坦诚对比「当前任务目标」与「刚提的新诉求」，并在末尾附 1 张精简 ` + "```a2ui" + ` 分流卡（` + `{"type":"Card","title":"建议另开新任务处理","badge":"偏离当前目标","badgeTone":"warn","actions":[{"label":"移到新任务处理","variant":"filled","splitMatter":{"title":"简洁新任务标题","text":"帮用户整理好的完整自包含新任务描述（如有需要带上刚聊到的背景）","projectId":"可选推荐项目ID","agentId":"可选推荐伙伴ID"}},{"label":"就在本任务继续","variant":"glass","prompt":"就在当前任务里继续处理我刚才提的这件事"}]}` + `）。${extraCloseHint}${attachmentNote}`,
+    `② **明显偏离当前目标的新需求/另一功能/另一项目或独立交付物，且需要多步执行、改代码、写文档或持续跟进**：**先停手不要修改当前工作区文件**（避免污染当前会话、分支与概览），也不要用 ` + "`boss_ask_decision`" + ` 把任务锁成红色阻塞态；改用 1~2 句话坦诚对比「当前任务目标」与「刚提的新诉求」，并在末尾附 1 张精简 ` + "```a2ui" + ` 分流卡（` + `{"type":"Card","title":"建议另开新任务处理","badge":"偏离当前目标","badgeTone":"warn","actions":[{"label":"移到新任务处理","variant":"filled","splitMatter":{"title":"简洁新任务标题","text":"帮用户整理好的完整自包含新任务描述（如有需要带上刚聊到的背景）","projectId":"可选推荐项目ID","agentId":"可选推荐伙伴ID"}},{"label":"就在本任务继续","variant":"glass","prompt":"就在当前任务里继续处理我刚才提的这件事"}]}` + `）。${extraCloseHint}${attachmentNote}`,
     "③ 轻度关联、可拆可不拆的旁支探索：可先给简短结论/初步判断，再在结尾推进卡里附 1 个次按钮 `splitMatter`（如「拆成独立新任务深挖」），把决定权交给用户。",
   ].join(" ");
 }
@@ -380,7 +380,7 @@ export function buildAutonomyProtocolLines(params: {
   if (params.mode === "matter_owner" || params.mode === "matter_followup" || params.mode === "matter_recovery") {
     if (params.canEscalateMatter !== false) {
       pushRule(
-        "必须请示时遵循「判断题 > 选择题 > 问答题」：调用 `team_escalate_to_boss` 时，优先出判断题（`questionKind=\"judgment\"`，给出唯一推荐方案与一句理由），其次出带推荐项的选择题（`questionKind=\"choice\"`，2~3 个互斥选项，为唯一首选标记 `recommended=true` 与取舍说明），极少出开放问答题（`questionKind=\"input\"`）。",
+        "必须请示时遵循「判断题 > 选择题 > 问答题」：调用 `boss_ask_decision` 时，优先出判断题（`questionKind=\"judgment\"`，给出唯一推荐方案与一句理由），其次出带推荐项的选择题（`questionKind=\"choice\"`，2~3 个互斥选项，为唯一首选标记 `recommended=true` 与取舍说明），极少出开放问答题（`questionKind=\"input\"`）。",
       );
     }
     if (isExternal) {
@@ -440,7 +440,7 @@ export function buildAutonomyProtocolLines(params: {
     }
   } else if (params.mode === "subtask") {
     pushRule(
-      "专注把当前步骤做深做透，并主动发挥团队自组织协同：遇小歧义先按行业常规/上下文合理假设推进并说明边界；若发现某一步需要其他伙伴专属的通道/工具/专长，或核查发现明确需修改的问题，直接调用 `team_handoff`（默认自动唤醒进群接力）交给对应同伴；若双方经往返仍存在核心分歧无法互相说服，调 `team_escalate_to_boss` 并列呈现双方观点交由老板拍板。",
+      "专注把当前步骤做深做透，并主动发挥团队自组织协同：遇小歧义先按行业常规/上下文合理假设推进并说明边界；若发现某一步需要其他伙伴专属的通道/工具/专长，或核查发现明确需修改的问题，直接调用 `team_handoff`（默认自动唤醒进群接力）交给对应同伴；若双方经往返仍存在核心分歧无法互相说服，调 `boss_ask_decision` 并列呈现双方观点交由老板拍板。",
     );
     if (isExternal) {
       pushRule(
@@ -459,7 +459,7 @@ export function buildAutonomyProtocolLines(params: {
 
   if (params.canWriteMemory && trustScope === "owner") {
     pushRule(
-      "同类偏好只问一次：用户一旦表达了可复用的工作习惯、格式偏好或决策原则，及时调用 `memory_propose` 记住；发起可复用的决策卡时尽量附上 `preferenceKey` 与各选项的 `preferenceRule`，方便用户勾选“记住此偏好”后下次免问。",
+      "同类偏好只问一次：用户一旦表达了可复用的工作习惯、格式偏好或决策原则，及时调用 `memory_write({ action: \"save\", ... })` 记住；发起可复用的决策卡时尽量附上 `preferenceKey` 与各选项的 `preferenceRule`，方便用户勾选“记住此偏好”后下次免问。",
     );
   }
 
@@ -468,13 +468,13 @@ export function buildAutonomyProtocolLines(params: {
     && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
   ) {
     pushRule(
-      "能力缺口优先拉同伴，确需自用再当轮要权限：如果某一步需要你自身未绑定、但同空间其他伙伴已具备的外部通道/工具（如飞书/企微/钉钉群通知等），在任务内优先通过 `team_handoff` 邀请该同伴进群代为完成（默认不锁死回传，由对方自主决定办完直接向老板汇报、继续转交其他伙伴或交回给你）；仅当确实需要为你自己开通尚未开启的 Keyline 宿主能力（微工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）；当外部工具/服务（如飞书 / `lark-cli`、GitHub 等）因未登录个人态或缺少 OAuth 授权受阻且确需由你本人操作时，先核实究竟是「缺用户登录」还是「应用缺权限」，并在**当前轮直接发起授权流**（如调用 `feishu_oauth_begin`、非阻塞 `lark-cli auth login --no-wait --json` 或给出对应现有应用权限页直达按钮），绝不可只贴一段让用户手动复制执行的兜底文案就停住。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
+      "能力缺口优先拉同伴，确需自用再当轮要权限：如果某一步需要你自身未绑定、但同空间其他伙伴已具备的外部通道/工具（如飞书/企微/钉钉群通知等），在任务内优先通过 `team_handoff` 邀请该同伴进群代为完成（默认不锁死回传，由对方自主决定办完直接向老板汇报、继续转交其他伙伴或交回给你）；仅当确实需要为你自己开通尚未开启的 Keyline 宿主能力（微工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）；当外部工具/服务（如飞书 / `lark-cli`、GitHub 等）因未登录个人态或缺少 OAuth 授权受阻且确需由你本人操作时，先核实究竟是「缺用户登录」还是「应用缺权限」，并在**当前轮直接发起授权流**（如调用 `feishu_oauth({ action: \"begin\" })`、非阻塞 `lark-cli auth login --no-wait --json` 或给出对应现有应用权限页直达按钮），绝不可只贴一段让用户手动复制执行的兜底文案就停住。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
     );
     pushRule(
       "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持一次性临时使用的 `ephemeral_secret` 以及持久化目标 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`）：解锁密码、发版临时口令等仅本次使用的机密必须传 `ephemeral_secret`（由宿主写入自动销毁的临时安全文件，绝不污染系统钥匙串）；需要长期保存的密钥再传对应持久目标，全程明文绝不进入对话上下文；拿到结果后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",
     );
     pushRule(
-      "任务群聊自组织闭环（能力互补、干净上下文隔离、开放接力、分歧升级）：在多伙伴协作中，跨专长或跨外部通道的环节优先用 `team_handoff`（默认自动唤醒，跨伙伴首次交接自动采用 `contextMode: \"clean\"` 干净上下文，避免夹带他人推理噪音；默认不锁死回传，接棒伙伴可自主选择直接向老板总结交付、继续交给下一位伙伴，或按需交回前序伙伴）或 `team_plan_subtasks` 拉合适伙伴进群协助，调用后简短告知并结束本轮，不要黑盒代答。无论用户针对的是方案、文档、报告、调研、文案、数据还是代码/MR，需要客观检查、挑刺或第三方核验时，严禁在已被当前对话污染的上下文里“自己查自己”——应通过 `team_handoff(..., contextMode: \"clean\")` 或 `independent_verify`（优先指定合适的伙伴）以无污染独立上下文邀请对方进群核查并直接发言；发现实质问题可直接 `team_handoff(intent: \"revision\")` 交回实现方修改并再次核查直到双方一致，若双方往返仍无法互相说服则调用 `team_escalate_to_boss` 并列呈报双方观点请老板裁决。",
+      "任务群聊自组织闭环（能力互补、干净上下文隔离、开放接力、分歧升级）：在多伙伴协作中，跨专长或跨外部通道的环节优先用 `team_handoff`（默认自动唤醒，跨伙伴首次交接自动采用 `contextMode: \"clean\"` 干净上下文，避免夹带他人推理噪音；默认不锁死回传，接棒伙伴可自主选择直接向老板总结交付、继续交给下一位伙伴，或按需交回前序伙伴）或 `team_plan_subtasks` 拉合适伙伴进群协助，调用后简短告知并结束本轮，不要黑盒代答。无论用户针对的是方案、文档、报告、调研、文案、数据还是代码/MR，需要客观检查、挑刺或第三方核验时，严禁在已被当前对话污染的上下文里“自己查自己”——应通过 `team_handoff(..., contextMode: \"clean\")` 或 `independent_verify`（优先指定合适的伙伴）以无污染独立上下文邀请对方进群核查并直接发言；发现实质问题可直接 `team_handoff(intent: \"revision\")` 交回实现方修改并再次核查直到双方一致，若双方往返仍无法互相说服则调用 `boss_ask_decision` 并列呈报双方观点请老板裁决。",
     );
     if (!isExternal) {
       pushRule(

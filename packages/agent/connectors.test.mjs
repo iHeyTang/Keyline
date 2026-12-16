@@ -2559,10 +2559,18 @@ describe("Partner Multi-Platform Connectors", () => {
         return res.json();
       };
 
+      // Connectors live in on-demand `connectors` toolset by default, inspectable via keyline_toolset_help
       const toolsList = await mcpRpc("tools/list");
       const names = toolsList.result.tools.map((t) => t.name);
-      for (const expected of ["connector_list", "connector_qr_begin", "connector_qr_poll", "connector_upsert", "connector_test", "connector_delete"]) {
-        assert.ok(names.includes(expected), `Expected MCP tool ${expected}`);
+      assert.ok(names.includes("keyline_toolset_help"));
+      const helpRes = await mcpRpc("tools/call", {
+        name: "keyline_toolset_help",
+        arguments: { toolset: "connectors" },
+      });
+      const helpPayload = JSON.parse(helpRes.result.content[0].text);
+      const connectorToolNames = helpPayload.tools.map((t) => t.name);
+      for (const expected of ["connector_list", "connector_qr", "connector_upsert", "connector_test", "connector_delete"]) {
+        assert.ok(connectorToolNames.includes(expected), `Expected connector MCP tool ${expected}`);
       }
 
       // 1. connector_qr_begin returns a valid keyline-card snippet for WeChat

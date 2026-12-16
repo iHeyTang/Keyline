@@ -18,15 +18,25 @@ import {
   type McpRunGrant,
   type McpToolContext,
   type McpToolDescriptor,
+  type McpToolsetId,
 } from "./mcp/types.ts";
-import { buildMcpToolsForGrant } from "./mcp/tool-catalog.ts";
+import { buildMcpCatalogForGrant, type ResolvedMcpCatalog } from "./mcp/tool-catalog.ts";
+import {
+  formatToolTypeScriptSignature,
+  isReadOnlyToolInvocation,
+  isToolReadOnlyDescriptor,
+  MCP_TOOLSET_METADATA,
+  normalizeCanonicalToolInvocation,
+  resolveCanonicalToolName,
+  validateGatewayToolInput,
+} from "./mcp/toolset-registry.ts";
 import { handleTeamMcpTool } from "./mcp/handlers-team.ts";
 import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
 
-export type { McpBridgeCallbacks, McpRunGrant } from "./mcp/types.ts";
+export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
 
 const MCP_TOOL_HANDLERS = [
   handleTeamMcpTool,
@@ -60,6 +70,7 @@ export class LocalMcpBridge {
       skillTemplateVars: () => this.skillTemplateVars(),
       syncPartnerSkills: (partner) => this.syncPartnerSkills(partner),
       refreshRunGrantAgent: (runId, agent) => this.refreshRunGrantAgent(runId, agent),
+      unlockRunGrantToolsets: (runId, toolsets) => this.unlockRunGrantToolsets(runId, toolsets),
     };
   }
 
@@ -88,7 +99,11 @@ export class LocalMcpBridge {
   async issueToken(input: Omit<McpRunGrant, "token">) {
     const url = await this.ensureStarted();
     const token = randomBytes(24).toString("hex");
-    this.grants.set(token, { ...input, token });
+    const unlockedToolsets = new Set<McpToolsetId>([
+      ...(input.hotContext?.unlockedToolsets ?? []),
+      ...(input.unlockedToolsets ?? []),
+    ]);
+    this.grants.set(token, { ...input, unlockedToolsets, token });
     const bridgeScript = resolveBridgeScript();
     return {
       url,
@@ -112,6 +127,18 @@ export class LocalMcpBridge {
     for (const grant of this.grants.values()) {
       if (grant.runId === runId) {
         grant.agent = agent;
+      }
+    }
+  }
+
+  unlockRunGrantToolsets(runId: string, toolsets: readonly McpToolsetId[]) {
+    if (toolsets.length === 0) return;
+    for (const grant of this.grants.values()) {
+      if (grant.runId === runId) {
+        grant.unlockedToolsets ??= new Set<McpToolsetId>();
+        for (const ts of toolsets) {
+          grant.unlockedToolsets.add(ts);
+        }
       }
     }
   }
@@ -194,8 +221,123 @@ export class LocalMcpBridge {
     }
   }
 
+  private catalogForGrant(grant: McpRunGrant): ResolvedMcpCatalog {
+    return buildMcpCatalogForGrant(grant, this.createToolContext());
+  }
+
   private toolsForGrant(grant: McpRunGrant): McpToolDescriptor[] {
-    return buildMcpToolsForGrant(grant, this.createToolContext());
+    return this.catalogForGrant(grant).exposedTools;
+  }
+
+  private handleToolsetHelp(
+    grant: McpRunGrant,
+    catalog: ResolvedMcpCatalog,
+    args: Record<string, unknown>,
+  ) {
+    const rawToolset = String(args.toolset ?? "").trim() as McpToolsetId;
+    const toolsInSet = catalog.toolsets.get(rawToolset);
+    if (!toolsInSet || toolsInSet.length === 0) {
+      const meta = MCP_TOOLSET_METADATA[rawToolset];
+      const available = [...catalog.toolsets.keys()];
+      if (meta?.capabilityHint) {
+        throw new Error(
+          `当前伙伴无权访问工具包「${rawToolset}」（需要宿主权限 \`${meta.capabilityHint}\`，请先调用 boss_request_capability 申请开通）。当前可用工具包：${available.join(", ") || "无"}。`,
+        );
+      }
+      throw new Error(
+        `未找到或当前无权使用工具包「${rawToolset || "(空)"}」。当前可用工具包：${available.join(", ") || "无"}。`,
+      );
+    }
+
+    grant.unlockedToolsets ??= new Set<McpToolsetId>();
+    grant.unlockedToolsets.add(rawToolset);
+    this.callbacks.onToolsetUnlocked?.({
+      runId: grant.runId,
+      channelId: grant.channelId,
+      agentId: grant.agentId,
+      toolset: rawToolset,
+    });
+
+    const filterToolRaw = typeof args.tool === "string" && args.tool.trim() ? args.tool.trim() : "";
+    const filterCanonical = filterToolRaw ? resolveCanonicalToolName(filterToolRaw) : "";
+    const matched = filterCanonical
+      ? toolsInSet.filter((t) => t.name === filterCanonical)
+      : toolsInSet;
+    if (filterCanonical && matched.length === 0) {
+      throw new Error(
+        `工具包「${rawToolset}」中不存在工具「${filterToolRaw}」。可用工具：${toolsInSet.map((t) => t.name).join(", ")}。`,
+      );
+    }
+
+    const meta = MCP_TOOLSET_METADATA[rawToolset];
+    const readonlyMode = grant.agent.executionSafetyMode === "readonly";
+    return {
+      toolset: rawToolset,
+      summary: meta.summary,
+      ...(meta.skillHint ? { skillHint: meta.skillHint, skillReadHint: `如需完整操作规范，可先调用 skill_read({ id: "${meta.skillHint}" })` } : {}),
+      readonlyMode,
+      usage: readonlyMode
+        ? "当前为只读模式：请通过 keyline_toolset_read({ tool, input }) 调用只读工具。"
+        : "只读工具请用 keyline_toolset_read({ tool, input })，写/执行工具请用 keyline_toolset_exec({ tool, input })（无需重启会话）。",
+      tools: matched.map((tool) => ({
+        name: tool.name,
+        mode: isToolReadOnlyDescriptor(tool) ? "read" : "exec",
+        signature: formatToolTypeScriptSignature(tool),
+        description: tool.description,
+      })),
+    };
+  }
+
+  private async handleToolsetDispatch(
+    grant: McpRunGrant,
+    catalog: ResolvedMcpCatalog,
+    mode: "read" | "exec",
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (mode === "exec" && grant.agent.executionSafetyMode === "readonly") {
+      throw new Error("当前伙伴处于只读安全模式（readonly），禁止通过 keyline_toolset_exec 执行写操作。");
+    }
+    const rawToolName = String(args.tool ?? "").trim();
+    if (!rawToolName) {
+      throw new Error(`请提供要调用的 tool 名称（可先调用 keyline_toolset_help 查看可用工具签名）。`);
+    }
+    if (
+      rawToolName === "keyline_toolset_help"
+      || rawToolName === "keyline_toolset_read"
+      || rawToolName === "keyline_toolset_exec"
+    ) {
+      throw new Error(`不允许嵌套调用网关元工具：${rawToolName}。`);
+    }
+    const canonicalName = resolveCanonicalToolName(rawToolName);
+    const descriptor = catalog.authorizedTools.get(canonicalName);
+    if (!descriptor) {
+      throw new Error(`当前伙伴无权调用 MCP 工具：${rawToolName}`);
+    }
+
+    const rawInput = args.input === undefined
+      ? {}
+      : (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+        ? (args.input as Record<string, unknown>)
+        : undefined);
+    if (!rawInput) {
+      throw new Error(`工具 ${rawToolName} 的 input 必须是一个 JSON 对象。`);
+    }
+
+    if (rawToolName === canonicalName) {
+      const validationError = validateGatewayToolInput(descriptor, rawInput);
+      if (validationError) {
+        throw new Error(validationError);
+      }
+    }
+
+    const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, rawToolName, rawInput);
+    if (mode === "read" && !isReadOnlyToolInvocation(rawToolName, rawInput, handlerToolName)) {
+      throw new Error(
+        `工具 ${rawToolName} 属于写/执行操作，不能通过 keyline_toolset_read 调用；请改用 keyline_toolset_exec({ tool: "${canonicalName}", input: ... })。`,
+      );
+    }
+
+    return this.executeHandlerTool(grant, handlerToolName, handlerArgs);
   }
 
   private async handleRpc(grant: McpRunGrant, method: string, params: Record<string, unknown>) {
@@ -205,7 +347,7 @@ export class LocalMcpBridge {
         return {
           protocolVersion: "2025-03-26",
           capabilities: { tools: {} },
-          serverInfo: { name: "keyline-local-mcp", version: "0.4.0" },
+          serverInfo: { name: "keyline-local-mcp", version: "0.5.0" },
         };
       case "ping":
         return {};
@@ -215,14 +357,40 @@ export class LocalMcpBridge {
       case "tools/call": {
         this.callbacks.onToolActivity?.(grant.runId);
         const name = String(params.name ?? "");
-        const grantTools = this.toolsForGrant(grant);
-        const allowed = grantTools.some((tool) => tool.name === name)
-          || (name === "secretary_create_matter" && grantTools.some((tool) => tool.name === "matter_create"));
-        if (!allowed) throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
-        const args = (params.arguments && typeof params.arguments === "object"
+        const args = (params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
           ? params.arguments : {}) as Record<string, unknown>;
+        const catalog = this.catalogForGrant(grant);
+
         try {
-          const payload = await this.executeTool(grant, name, args);
+          if (name === "keyline_toolset_help") {
+            if (!catalog.authorizedTools.has("keyline_toolset_help")) {
+              throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+            }
+            const payload = this.handleToolsetHelp(grant, catalog, args);
+            return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+          }
+          if (name === "keyline_toolset_read") {
+            if (!catalog.authorizedTools.has("keyline_toolset_read")) {
+              throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+            }
+            const payload = await this.handleToolsetDispatch(grant, catalog, "read", args);
+            return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+          }
+          if (name === "keyline_toolset_exec") {
+            if (!catalog.authorizedTools.has("keyline_toolset_exec")) {
+              throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+            }
+            const payload = await this.handleToolsetDispatch(grant, catalog, "exec", args);
+            return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+          }
+
+          // Authorize direct canonical OR legacy-alias invocation against the full authorized catalog
+          const canonicalName = resolveCanonicalToolName(name);
+          if (!catalog.authorizedTools.has(canonicalName)) {
+            throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+          }
+          const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, name, args);
+          const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs);
           return { content: [{ type: "text", text: JSON.stringify(payload) }] };
         } finally {
           this.callbacks.onToolActivity?.(grant.runId);
@@ -250,7 +418,7 @@ export class LocalMcpBridge {
     });
   }
 
-  private async executeTool(grant: McpRunGrant, name: string, args: Record<string, unknown>): Promise<unknown> {
+  private async executeHandlerTool(grant: McpRunGrant, name: string, args: Record<string, unknown>): Promise<unknown> {
     const ctx = this.createToolContext();
     for (const handler of MCP_TOOL_HANDLERS) {
       const result = await handler(ctx, grant, name, args);

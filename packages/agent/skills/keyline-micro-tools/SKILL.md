@@ -38,7 +38,9 @@ metadata:
 
 ## 2. 标准 6 步开发闭环
 
-0. **前置权限检查（禁止降级替代）**：若当前工具列表中未挂载 `keyline_list_tools` / `keyline_save_micro_tool` / `keyline_import_tool_package` 等微工具接口，说明本伙伴尚未开启「Keyline 微工具与扩展」权限（属于伙伴权限开关，与桌面端或飞书主人单聊无关）。**严禁擅自降级输出独立 HTML 网页、外部脚本或源码 ZIP 压缩包**，也严禁归咎于“当前飞书会话没有接口”；必须第一时间调用 `boss_request_capability({ capability: "extensions", reason: "...", nextStep: "..." })` 弹出原生一键开通卡，主人点按开通后 Keyline 宿主会自动加载微工具接口并无缝继续完成开发与安装。
+0. **前置权限与按需工具包检查（禁止降级替代）**：
+   - 若 `keyline_list_tools` 已挂载但未见 `keyline_test_micro_tool` / `keyline_save_micro_tool` / `keyline_import_tool_package`，说明已拥有权限、开发类接口收纳在按需包中：先调用 `keyline_toolset_help({ toolset: "micro_tool_dev" })` 查看签名，再用 `keyline_toolset_read` / `keyline_toolset_exec` 当轮直接调用（无需重新申请权限）。
+   - 若当前工具列表连 `keyline_list_tools` 都未挂载（或 `keyline_toolset_help` 提示缺少 `extensions` 权限），说明本伙伴尚未开启「Keyline 微工具与扩展」权限（属于伙伴权限开关，与桌面端或飞书主人单聊无关）。**严禁擅自降级输出独立 HTML 网页、外部脚本或源码 ZIP 压缩包**，也严禁归咎于“当前飞书会话没有接口”；必须第一时间调用 `boss_request_capability({ capability: "extensions", reason: "...", nextStep: "..." })` 弹出原生一键开通卡，主人点按开通后 Keyline 宿主会自动加载微工具接口并无缝继续完成开发与安装。
 1. **查重与定位**：先调 `keyline_list_tools(includeDisabled: true)` 检查是否已有同名工具，并获取全局 `sourcesRootDir` / `dataRootDir` 及各工具当前 `sourceDir` / `dataDir`。迭代已有工具时直接在其 `sourceDir` 修改并递增 `version`。
 2. **选择形态**：
    - **单文件纯 Node 22 工具**（零外部依赖、无需 `process:exec`）：优先使用 `ui: "a2ui"` 构建极简原生交互面板（1～2 个高频主操作，禁止输出原始 HTML），简单单次转换用 `ui: "schema"`。可直接在 `{{micro_tool_sources_dir}}/<slug>/` 编写，或直接调 `keyline_test_micro_tool` + `keyline_save_micro_tool`（保存时会自动同步源码至 `{{micro_tool_sources_dir}}/<slug>/`）。

@@ -49,7 +49,7 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(chatText, /双向门先推进，单向门再请示/);
   assert.match(chatText, /判断题 > 选择题 > 问答题/);
   assert.match(chatText, /boss_ask_decision/);
-  assert.match(chatText, /memory_propose/);
+  assert.match(chatText, /memory_write/);
   assert.match(chatText, /主动识别可沉淀能力/);
   assert.match(chatText, /"type":"micro_tool"/);
   assert.match(chatText, /"type":"playbook"/);
@@ -61,7 +61,7 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
     canWriteMemory: true,
   });
   const matterText = matterLines.join("\n");
-  assert.match(matterText, /team_escalate_to_boss/);
+  assert.match(matterText, /boss_ask_decision/);
   assert.match(matterText, /```a2ui/);
   assert.equal(matterText.includes("matter_report_handoff"), false);
   assert.equal(matterText.includes("keyline-handoff"), false);
@@ -102,7 +102,7 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(chatText, /prefill[\s\S]*?填写\/补充\/回复/);
   assert.match(chatText, /prefill[\s\S]*?\\n/);
   // Proactive same-turn external OAuth / lark-cli authorization guidance for owner sessions
-  assert.match(matterText, /feishu_oauth_begin/);
+  assert.match(matterText, /feishu_oauth/);
   assert.match(matterText, /lark-cli auth login --no-wait --json/);
   assert.match(chatText, /当前轮直接发起授权流/);
 
@@ -263,8 +263,7 @@ test("direct chat boss_ask_decision pauses synchronously, persists remembered pr
     id: 3,
     method: "tools/list",
   })).json.result.tools.map((tool) => tool.name);
-  assert.ok(soloMatterTools.includes("team_escalate_to_boss"));
-  assert.equal(soloMatterTools.includes("boss_ask_decision"), false);
+  assert.ok(soloMatterTools.includes("boss_ask_decision"));
   assert.equal(soloMatterTools.includes("matter_report_handoff"), false);
 
   // 2. Call boss_ask_decision in direct chat and resolve with rememberPreference: true

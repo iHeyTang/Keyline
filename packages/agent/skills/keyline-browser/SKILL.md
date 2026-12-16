@@ -7,14 +7,14 @@ metadata:
 
 # Keyline 内置浏览器与人工接管规范
 
-当任务需要访问登录态网页、操作 JS 渲染后台、填写表单、多步点击交互或视觉核验页面时，使用 Keyline 原生内置浏览器 MCP 工具，严禁退回系统桌面操控（Computer Use、模拟鼠标键盘点击外部 Chrome/Safari、`open` 或 `osascript`）或用脚本试图绕过认证与反爬检查。
+当任务需要访问登录态网页、操作 JS 渲染后台、填写表单、多步点击交互或视觉核验页面时，使用 Keyline 原生内置浏览器 MCP 工具，严禁退回系统桌面操控（Computer Use、模拟鼠标键盘点击外部 Chrome/Safari、`open` 或 `osascript`）或用脚本试图绕过认证与反爬检查。若当前工具列表未直接挂载 `browser_*`，先调 `keyline_toolset_help({ toolset: "browser" })` 查看签名，再用 `keyline_toolset_read` / `keyline_toolset_exec` 当轮直接调用。
 
 > **飞书文档优先规则**：若目标链接为飞书 / Lark 云文档、知识库、表格或多维表格（`feishu.cn` / `larksuite.com` / `larkoffice.com`）且当前可用 `feishu_doc_read` 等原生飞书工具，**必须先走飞书原生工具及权限/OAuth 引导**，严禁跳过权限引导直接用 `browser_open` 打开；仅当资源类型不受飞书 API 支持或用户明确同意用浏览器查看时才以内置浏览器兜底。
 
 ## 1. 多步交互节奏（DOM 优先）
 
 1. **Snapshot 优先，按需截图**：每次打开、跳转或点击引起页面变化后，先调用 `browser_snapshot` 获取轻量的结构化元素树与最新 `ref` 引用，再执行 `browser_click` / `browser_type` / `browser_scroll`。仅在需要确认视觉排版、图表或向用户交付凭证时调用 `browser_screenshot`，避免每步都截图污染上下文。
-2. **明确页签隔离**：每个任务与伙伴默认持有独立页签。需要对照多页面时，通过 `browser_open(..., newTab: true)` 开新页签并显式传入 `tabId` 或 `browser_switch_tab` 切换，避免互相覆盖；任务收尾时关闭不再需要的临时页签。
+2. **明确页签隔离**：每个任务与伙伴默认持有独立页签。需要对照多页面时，通过 `browser_open(..., newTab: true)` 开新页签并显式传入 `tabId` 或用 `browser_tabs({ action: "switch", tabId })` 切换，避免互相覆盖；任务收尾时用 `browser_tabs({ action: "close", tabId })` 关闭不再需要的临时页签。
 3. **以页面回执为准**：表单提交或状态变更后，必须通过再次 `browser_snapshot` 核对目标结果文字/状态，再向用户汇报完成。
 
 ## 2. 人工接管红线（强制交由用户）

@@ -9,12 +9,14 @@ metadata:
 
 当你拥有 `partnerAdmin` 权限，且用户要求**创建、招募、编辑、升级伙伴或修改伙伴形象/配色/材质/配置**时，不要只写一段空泛提示词，应按本流程通过共享能力目录与形象规范完整装配。完整的 Mofli 色板、材质、轮廓与 46 件饰品目录见 `references/mofli-appearance.md`。
 
+> **按需工具包提示**：若当前工具列表未直接挂载 `team_upsert_agent` / `runtime_list_providers` / `mcp_server_*` / `skill_upsert`，先调用 `keyline_toolset_help({ toolset: "partner_admin" })`（技能管理用 `toolset: "skills_admin"`）查看签名，再用 `keyline_toolset_read` / `keyline_toolset_exec` 当轮直接调用，无需重启会话；若提示缺少 `partner_admin` 权限，则先调 `boss_request_capability({ capability: "partner_admin", ... })`。
+
 ## 1. 先盘点现有团队与共享能力目录
 
 调用以下只读工具摸清现状，避免重复建设与团队形象撞色：
 - `team_list_agents`：查看当前组织已有伙伴的 `id`、职责、当前引擎/模型（`runtimeProviderId` / `model` / `fallbackRuntimeProviderIds`）与 Mofli 配色/材质（`color` / `material`），编辑时定位目标 `id`，新建时规划差异化视觉辨识度。
 - `runtime_list_providers`：查看本机已安装/可用的底层执行引擎（如 `rt:codex`、`rt:claude`、`rt:gemini`、`rt:agy` 等）、健康/额度状态、当前默认模型以及各引擎实时可用的模型 ID 列表（`models[].id` 与 `displayName`）。
-- `skill_list(includeLocal: true)`：查看共享技能库及本机 `~/.agents/skills` 等可复用技能。
+- `skill_read({ includeLocal: true })`（省略 `id` 即列出共享技能库及本机 `~/.agents/skills` 等可复用技能）。
 - `mcp_server_list`：查看已注册的外部 MCP 服务。
 - `keyline_list_tools`：查看已注册的 Keyline 微工具与内置工具。
 

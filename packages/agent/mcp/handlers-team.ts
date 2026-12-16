@@ -84,6 +84,7 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import { normalizeMatterContextMode, normalizeMatterRelayIntent } from "../matter-relay.ts";
+import { capabilityToUnlockedToolsets } from "./toolset-registry.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
@@ -1107,7 +1108,7 @@ export async function handleTeamMcpTool(
             unlockedTools: [
               "team_upsert_agent",
               "connector_upsert",
-              "connector_qr_begin",
+              "connector_qr",
               "skill_upsert",
               "skill_manage",
               "mcp_server_upsert",
@@ -1126,7 +1127,7 @@ export async function handleTeamMcpTool(
           memory_write: {
             label: "长期记忆写入",
             description: "记录和更新你的工作偏好与长期记忆",
-            unlockedTools: ["memory_propose"],
+            unlockedTools: ["memory_write"],
           },
         };
 
@@ -1300,6 +1301,12 @@ export async function handleTeamMcpTool(
         });
         grant.agent = persistedAgent;
         ctx.refreshRunGrantAgent(grant.runId, persistedAgent);
+        const autoUnlockSets = capabilityToUnlockedToolsets(capability);
+        if (autoUnlockSets.length > 0) {
+          grant.unlockedToolsets ??= new Set();
+          for (const ts of autoUnlockSets) grant.unlockedToolsets.add(ts);
+          ctx.unlockRunGrantToolsets?.(grant.runId, autoUnlockSets);
+        }
         ctx.callbacks.onMatterChanged?.(grant.channelId);
 
         const needsSessionRefresh = !alreadyEnabledPolicy;
