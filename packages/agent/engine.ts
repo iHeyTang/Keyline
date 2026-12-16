@@ -46,6 +46,7 @@ import {
   type OutboundAttachment,
   type PartnerConnectorUpsertInput,
   type PlatformEndpointUpsertInput,
+  type ReferencedExternalContextMessage,
   type RelayRuntimeContext,
   type RemoteApprovalDeliverySettings,
 } from "./connectors/types.ts";
@@ -385,6 +386,7 @@ interface ExternalRunMeta {
   relayContext?: RelayRuntimeContext;
   sameGroupPeers?: SameGroupPeerInfo[];
   recentGroupEvents?: ExternalEventRecord[];
+  referencedContextMessages?: ReferencedExternalContextMessage[];
   smartJudgeReason?: string;
   senderLabel?: string;
   rootHumanMessageId?: string;
@@ -1437,6 +1439,7 @@ export class AgentEngine {
         sections.push([
           "【飞书原生联动与文档能力】",
           "- 当前为外部会话，可使用 `feishu_doc_read` 读取已明确分享给本机器人的飞书文档（严格以机器人身份访问，不会触碰主人的个人文档与授权）。",
+          "- 群聊/话题排查遇到 `[图片]` / `[文件]` 时，优先查看本轮已自动附带的上文输入附件；若检索本群历史（`partner_search_channel_history`）返回 `attachments[].artifactId`，或当前会话/事项 `artifact_list` 存在对应附件，必须先用 `artifact_materialize` 落盘查看原件，勿直接跳过或重复向用户要图。",
         ].join("\n"));
       } else if (ownFeishu.length > 0 || hasFeishuSkill) {
         const oauthState = parseStoredUserOAuthState(ep, {});
@@ -1444,6 +1447,7 @@ export class AgentEngine {
           "【飞书原生联动与文档能力】",
           `- 已复用现有飞书机器人：${ep.label}${ep.externalAppId ? `（App ID: \`${ep.externalAppId}\`）` : ""}${ep.externalActorName ? ` · @${ep.externalActorName}` : ""} · 个人身份授权（User OAuth）：${oauthState.authorizedAt ? `已授权（${oauthState.scopes.join("、") || "文档只读"}）` : "尚未授权（当前仅机器人身份）"}。`,
           "- 读取或搜索飞书 / Lark 云文档、知识库、电子表格、多维表格或云盘时，**必须优先调用 Keyline 原生工具 `feishu_doc_read` / `feishu_doc_search` / `feishu_wiki_list` / `feishu_drive_list`**，严禁未尝试飞书工具就直接用 `browser_open` 打开飞书文档。",
+          "- 检索飞书群聊/私聊历史（`partner_search_channel_history`）或核查带 `[图片]` / `[文件]` 的反馈时，**禁止停留在占位符文本或直接说没拿到原图**；必须先检查返回结果中的 `attachments[].artifactId`（以及 `observedMessages`）和 `artifact_list` 中的当前会话/任务附件，并调用 `artifact_materialize(artifactId)` 落盘查看原件。",
           "- 遇到权限不足时严格走分级引导（**绝对禁止让用户新建机器人或重复调用 `connector_qr_begin`**）：\n"
             + "  1. 返回 `app_scope_missing`（飞书 99991672）：原样输出返回的 `cardSnippet`，引导用户在**现有应用**开通对应权限并发布版本；\n"
             + "  2. 返回 `user_oauth_required` / `user_scope_missing` 或 `doc_permission_denied` 且 `canStartUserOAuth: true`：直接调用 `feishu_oauth_begin` 复用现有 App ID 生成对话内扫码授权卡片并原样输出；\n"
@@ -8650,6 +8654,7 @@ export class AgentEngine {
         relayContext: payload.relayContext,
         sameGroupPeers: payload.sameGroupPeers,
         ...(payload.recentGroupEvents?.length ? { recentGroupEvents: payload.recentGroupEvents } : {}),
+        ...(payload.referencedContextMessages?.length ? { referencedContextMessages: payload.referencedContextMessages } : {}),
         ...(payload.smartJudgeReason ? { smartJudgeReason: payload.smartJudgeReason } : {}),
         senderLabel,
         rootHumanMessageId: payload.relayContext?.rootHumanMessageId ?? payload.event.externalMessageId ?? payload.event.externalEventId,
@@ -8688,7 +8693,7 @@ export class AgentEngine {
       `【当前外部平台对话上下文】你正在通过「${platName}」外部连接在独立对话「${link.externalTitle}」(${link.sourceKind}, trustScope=${extMeta.trustScope}) 中响应消息。`,
       ...(extMeta.senderLabel ? [`- 本条消息发送者：${extMeta.senderLabel}`] : []),
       ...(extMeta.relayContext?.handoffSummary ? [`- 伙伴交接摘要：${extMeta.relayContext.handoffSummary}`] : []),
-      "- 本渠道与你的 Keyline 桌面端及其他平台对话上下文相互独立，但共享长期记忆；如需查询其他渠道的历史聊天记录，请调用 `partner_list_channel_threads` / `partner_search_channel_history`。",
+      "- 本渠道与你的 Keyline 桌面端及其他平台对话上下文相互独立，但共享长期记忆；如需查询当前或历史聊天记录，请调用 `partner_list_channel_threads` / `partner_search_channel_history`。若历史记录中包含 `[图片]` / `[文件]` 或 `attachments[].artifactId`，请先调用 `artifact_materialize`（或 `artifact_list` 核查当前会话/事项附件）加载原件查看，勿停留在占位符就直接跳过或向用户重复要图。",
       "- 外部聊天平台不渲染 Keyline 桌面端的 ```a2ui / ```keyline-card 交互块，请直接用结论先行、层次清晰的纯 Markdown/简洁文字回复，结尾用一句话明示建议下一步。",
     ];
     if (extMeta.trustScope !== "owner") {
@@ -8731,9 +8736,42 @@ export class AgentEngine {
           `- 【智能介入提示】本条群消息未直接 @ 你，但系统判断需要你参与回复（原因：${extMeta.smartJudgeReason}）。请简洁自然地回答，避免冗长打扰群聊。`,
         );
       }
+      const referenced = extMeta.referencedContextMessages ?? [];
+      const referencedIds = new Set(referenced.map((m) => m.externalMessageId));
+      if (referenced.length > 0) {
+        const roleLabelMap: Record<ReferencedExternalContextMessage["role"], string> = {
+          root: "话题根消息",
+          parent: "被回复消息",
+          thread: "同话题上文",
+          recent: "近期含附件消息",
+        };
+        const downloadedTotal = referenced.reduce((sum, m) => sum + (m.downloadedAttachmentNames?.length ?? 0), 0);
+        const refLines = referenced.map((msg) => {
+          const roleTag = roleLabelMap[msg.role];
+          const who = msg.senderName || "群成员";
+          const snippet = (msg.text || "").replace(/\s+/g, " ").trim().slice(0, 400) || "[附件]";
+          const attNote = msg.downloadedAttachmentNames?.length
+            ? `（已自动附带原件：${msg.downloadedAttachmentNames.join("、")}）`
+            : (msg.declaredAttachmentCount && msg.declaredAttachmentCount > 0
+              ? `（含 ${msg.declaredAttachmentCount} 个附件，自动拉取未成功；请先检查本轮 inputs/artifact_list 或历史附件，确认无原件再请用户补发）`
+              : "");
+          return `  · [${roleTag}] ${who}: ${snippet}${attNote}`;
+        });
+        lines.push("- 【当前话题 / 被回复的上文消息】（系统已自动关联本轮引用的上文内容，请直接结合分析）：");
+        lines.push(...refLines);
+        if (downloadedTotal > 0) {
+          lines.push(
+            `- 【已自动拉取上文附件】上述上文消息中的 ${downloadedTotal} 个原图/附件已自动附带到本轮输入（内联图片及 inputs 目录），请直接查看原图/附件分析，无需再让用户补发同一张截图。`,
+          );
+        }
+      }
       const now = Date.now();
       const ambientEvents = (extMeta.recentGroupEvents ?? [])
-        .filter((ev) => !ev.handledAt && now - ev.createdAt <= 30 * 60_000 && ev.text.trim())
+        .filter((ev) => {
+          const extMsgId = typeof ev.payload.externalMessageId === "string" ? ev.payload.externalMessageId : "";
+          if (extMsgId && referencedIds.has(extMsgId)) return false;
+          return !ev.handledAt && now - ev.createdAt <= 30 * 60_000 && ev.text.trim();
+        })
         .slice(-6);
       if (ambientEvents.length > 0) {
         const ctxLines = ambientEvents.map((ev) => {
@@ -8743,6 +8781,22 @@ export class AgentEngine {
         });
         lines.push("- 【近期群内旁听上下文】（以下为本轮前你在该群静默收到的未回复消息，仅供参考背景）：");
         lines.push(...ctxLines);
+      }
+    } else if ((extMeta.referencedContextMessages ?? []).length > 0) {
+      const referenced = extMeta.referencedContextMessages!;
+      const downloadedTotal = referenced.reduce((sum, m) => sum + (m.downloadedAttachmentNames?.length ?? 0), 0);
+      const refLines = referenced.map((msg) => {
+        const who = msg.senderName || "对方";
+        const snippet = (msg.text || "").replace(/\s+/g, " ").trim().slice(0, 400) || "[附件]";
+        const attNote = msg.downloadedAttachmentNames?.length
+          ? `（已自动附带原件：${msg.downloadedAttachmentNames.join("、")}）`
+          : "";
+        return `  · [被回复消息] ${who}: ${snippet}${attNote}`;
+      });
+      lines.push("- 【被回复的上文消息】：");
+      lines.push(...refLines);
+      if (downloadedTotal > 0) {
+        lines.push(`- 【已自动拉取上文附件】被回复消息中的 ${downloadedTotal} 个附件已自动附带到本轮输入，请直接结合查看。`);
       }
     }
     return lines;

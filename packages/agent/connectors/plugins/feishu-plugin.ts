@@ -26,6 +26,7 @@ import {
   type DiscoveredExternalChat,
   type DownloadedAttachment,
   type ExternalMention,
+  type FetchedExternalMessage,
   type InboundAttachment,
   type NormalizedInboundEvent,
   type OutboundAttachment,
@@ -311,8 +312,13 @@ export function parseFeishuReceiveEvent(
   const feishuThreadId = typeof message.thread_id === "string" && message.thread_id.trim()
     ? message.thread_id.trim()
     : undefined;
-  const threadId = feishuThreadId
-    ?? (typeof message.root_id === "string" && message.root_id.trim() ? message.root_id.trim() : undefined);
+  const rootMessageId = typeof message.root_id === "string" && message.root_id.trim()
+    ? message.root_id.trim()
+    : undefined;
+  const parentMessageId = typeof message.parent_id === "string" && message.parent_id.trim()
+    ? message.parent_id.trim()
+    : undefined;
+  const threadId = feishuThreadId ?? rootMessageId;
 
   const createTimeNum = Number(message.create_time ?? Date.now());
   const timestamp = Number.isFinite(createTimeNum) && createTimeNum > 0
@@ -327,6 +333,8 @@ export function parseFeishuReceiveEvent(
     sourceKind: chatType === "p2p" ? "peer_dm" : "group",
     externalChatId: chatId,
     ...(threadId ? { externalThreadId: threadId } : {}),
+    ...(rootMessageId ? { rootMessageId } : {}),
+    ...(parentMessageId ? { parentMessageId } : {}),
     ...(senderOpenId ? { senderOpenId } : {}),
     ...(senderUnionId ? { senderCanonicalId: senderUnionId } : {}),
     ...(senderUserId ? { senderUserId } : {}),
@@ -342,8 +350,78 @@ export function parseFeishuReceiveEvent(
       messageId,
       chatType,
       ...(threadId ? { threadId } : {}),
+      ...(rootMessageId ? { rootId: rootMessageId } : {}),
+      ...(parentMessageId ? { parentId: parentMessageId } : {}),
       ...(feishuThreadId ? { feishuThreadId, inThread: true } : {}),
     },
+    timestamp,
+  };
+}
+
+/**
+ * Parses a single message item returned by Feishu REST APIs
+ * (`GET /open-apis/im/v1/messages/:message_id` or `GET /open-apis/im/v1/messages?container_id_type=thread`).
+ */
+export function parseFeishuRestMessageItem(item: Record<string, unknown>): FetchedExternalMessage | null {
+  if (!item || item.deleted === true) return null;
+  const messageId = typeof item.message_id === "string" ? item.message_id.trim() : "";
+  if (!messageId) return null;
+
+  const msgType = String(item.msg_type ?? item.message_type ?? "text");
+  const body = (item.body && typeof item.body === "object" ? item.body : {}) as Record<string, unknown>;
+  const rawContent = typeof body.content === "string"
+    ? body.content
+    : (typeof item.content === "string" ? item.content : JSON.stringify(body.content ?? item.content ?? {}));
+
+  const rawMentions = Array.isArray(item.mentions) ? item.mentions as Record<string, unknown>[] : [];
+  const mentions: ExternalMention[] = rawMentions.map((m) => {
+    const idField = m.id;
+    const idObj = idField && typeof idField === "object" ? idField as Record<string, unknown> : undefined;
+    const openId = typeof idField === "string"
+      ? idField
+      : (typeof idObj?.open_id === "string" ? idObj.open_id : undefined);
+    const key = typeof m.key === "string" ? m.key : undefined;
+    const name = typeof m.name === "string" ? m.name : undefined;
+    const isAll = key === "@_all" || openId === "all";
+    return {
+      ...(openId ? { openId } : {}),
+      ...(name ? { name } : {}),
+      ...(key ? { key } : {}),
+      isBotSelf: false,
+      isAll,
+    };
+  });
+
+  const text = extractFeishuText(msgType, rawContent, mentions);
+  const attachments = extractFeishuAttachments(msgType, rawContent, messageId);
+
+  const sender = (item.sender && typeof item.sender === "object" ? item.sender : {}) as Record<string, unknown>;
+  const senderType = sender.sender_type === "app" ? "bot" : "user";
+  const senderIdRaw = typeof sender.id === "string" && sender.id.trim() ? sender.id.trim() : undefined;
+  const senderIdType = typeof sender.id_type === "string" ? sender.id_type : "";
+  const senderOpenId = senderIdRaw && (!senderIdType || senderIdType === "open_id") ? senderIdRaw : undefined;
+
+  const externalChatId = typeof item.chat_id === "string" && item.chat_id.trim() ? item.chat_id.trim() : undefined;
+  const feishuThreadId = typeof item.thread_id === "string" && item.thread_id.trim() ? item.thread_id.trim() : undefined;
+  const rootMessageId = typeof item.root_id === "string" && item.root_id.trim() ? item.root_id.trim() : undefined;
+  const parentMessageId = typeof item.parent_id === "string" && item.parent_id.trim() ? item.parent_id.trim() : undefined;
+  const externalThreadId = feishuThreadId ?? rootMessageId;
+
+  const createTimeNum = Number(item.create_time ?? Date.now());
+  const timestamp = Number.isFinite(createTimeNum) && createTimeNum > 0
+    ? (createTimeNum < 1e12 ? createTimeNum * 1000 : createTimeNum)
+    : Date.now();
+
+  return {
+    externalMessageId: messageId,
+    ...(externalChatId ? { externalChatId } : {}),
+    ...(externalThreadId ? { externalThreadId } : {}),
+    ...(rootMessageId ? { rootMessageId } : {}),
+    ...(parentMessageId ? { parentMessageId } : {}),
+    ...(senderOpenId ? { senderOpenId } : {}),
+    senderType,
+    text,
+    ...(attachments.length > 0 ? { attachments } : {}),
     timestamp,
   };
 }
@@ -1185,6 +1263,94 @@ export const feishuPlugin: ConnectorPlugin = {
       };
     } catch {
       return null;
+    }
+  },
+
+  async fetchMessage(ctx, externalMessageId, options) {
+    const cleanId = externalMessageId.trim();
+    if (!cleanId) return null;
+    try {
+      const { domain } = getAppCredentials(ctx);
+      const token = await fetchTenantAccessToken(ctx);
+      const data = await fetchFeishuJsonWithTimeout(
+        `${domain}/open-apis/im/v1/messages/${encodeURIComponent(cleanId)}`,
+        token,
+        4_000,
+      );
+      if (!data || (data.code !== undefined && data.code !== 0)) return null;
+      const items = (data.data as { items?: Record<string, unknown>[] } | undefined)?.items;
+      if (!Array.isArray(items) || items.length === 0) return null;
+      const parsed = parseFeishuRestMessageItem(items[0]!);
+      if (!parsed) return null;
+      const chatId = parsed.externalChatId || options?.externalChatId || "";
+      if (parsed.senderType === "user" && parsed.senderOpenId && chatId) {
+        const senderName = await resolveFeishuSenderName(
+          ctx,
+          domain,
+          token,
+          chatId,
+          options?.sourceKind ?? "group",
+          parsed.senderOpenId,
+        ).catch(() => undefined);
+        if (senderName) parsed.senderName = senderName;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  },
+
+  async fetchThreadMessages(ctx, externalThreadId, options) {
+    const cleanThread = externalThreadId.trim();
+    if (!cleanThread || !cleanThread.startsWith("omt_")) return [];
+    const limit = Math.max(1, Math.min(30, options?.limit ?? 15));
+    try {
+      const { domain } = getAppCredentials(ctx);
+      const token = await fetchTenantAccessToken(ctx);
+      const qs = new URLSearchParams({
+        container_id_type: "thread",
+        container_id: cleanThread,
+        sort_type: "ByCreateTimeAsc",
+        page_size: String(limit),
+      });
+      const data = await fetchFeishuJsonWithTimeout(
+        `${domain}/open-apis/im/v1/messages?${qs.toString()}`,
+        token,
+        4_000,
+      );
+      if (!data || (data.code !== undefined && data.code !== 0)) return [];
+      const rawItems = (data.data as { items?: Record<string, unknown>[] } | undefined)?.items;
+      if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+      const parsedItems = rawItems
+        .map((item) => parseFeishuRestMessageItem(item))
+        .filter((m): m is FetchedExternalMessage => Boolean(m));
+      const chatId = parsedItems[0]?.externalChatId || options?.externalChatId || "";
+      if (chatId) {
+        const distinctUsers = [...new Set(
+          parsedItems
+            .filter((m) => m.senderType === "user" && m.senderOpenId && !m.senderName)
+            .map((m) => m.senderOpenId!),
+        )].slice(0, 8);
+        if (distinctUsers.length > 0) {
+          const names = await Promise.all(
+            distinctUsers.map((openId) =>
+              resolveFeishuSenderName(ctx, domain, token, chatId, "group", openId).catch(() => undefined),
+            ),
+          );
+          const nameMap = new Map<string, string>();
+          distinctUsers.forEach((openId, idx) => {
+            if (names[idx]) nameMap.set(openId, names[idx]!);
+          });
+          for (const msg of parsedItems) {
+            if (msg.senderOpenId && !msg.senderName && nameMap.has(msg.senderOpenId)) {
+              msg.senderName = nameMap.get(msg.senderOpenId);
+            }
+          }
+        }
+      }
+      return parsedItems.sort((a, b) => a.timestamp - b.timestamp);
+    } catch {
+      return [];
     }
   },
 

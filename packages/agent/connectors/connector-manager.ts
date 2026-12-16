@@ -107,6 +107,7 @@ import {
   type DownloadedAttachment,
   type ExternalChannelLink,
   type ExternalEventRecord,
+  type FetchedExternalMessage,
   type InboundAttachment,
   type NormalizedInboundEvent,
   type OutboundAttachment,
@@ -118,6 +119,7 @@ import {
   type PlatformEndpoint,
   type PlatformEndpointSummary,
   type PlatformEndpointUpsertInput,
+  type ReferencedExternalContextMessage,
   type RelayRuntimeContext,
   type RemoteApprovalCandidate,
   type RemoteApprovalDeliverySettings,
@@ -147,9 +149,11 @@ export interface ConnectorTriggerPayload {
   sameGroupPeers: SameGroupPeerInfo[];
   /** Recent prior events observed in this group channel (for ambient group context). */
   recentGroupEvents?: ExternalEventRecord[];
+  /** Referenced upstream messages (quoted parent, thread root, same-thread replies, or recent attachment-bearing messages). */
+  referencedContextMessages?: ReferencedExternalContextMessage[];
   /** Optional explanation when woken via `smart_judge` group reply mode. */
   smartJudgeReason?: string;
-  /** Downloaded inbound media/file attachments from the external IM message. */
+  /** Downloaded inbound media/file attachments from the external IM message (including auto-fetched context attachments). */
   attachments?: DownloadedAttachment[];
 }
 
@@ -1639,6 +1643,10 @@ export class ConnectorManager {
         payload: {
           externalMessageId: event.externalMessageId,
           externalChatId: event.externalChatId,
+          ...(event.externalThreadId ? { externalThreadId: event.externalThreadId } : {}),
+          ...(event.rootMessageId ? { rootMessageId: event.rootMessageId } : {}),
+          ...(event.parentMessageId ? { parentMessageId: event.parentMessageId } : {}),
+          ...(event.attachments?.length ? { attachments: event.attachments } : {}),
           mentionsBotSelf: event.mentionsBotSelf,
           trustScope,
           ...(relayContext ? { relayContext } : {}),
@@ -1753,9 +1761,13 @@ export class ConnectorManager {
       await this.enqueueChannelTask(channelLink.channelId, async () => {
         try {
           if (this.closed) return;
-          const downloadedAttachments = event.attachments?.length
-            ? await this.downloadInboundAttachments(activeEndpoint, event.attachments)
-            : [];
+          const hydrated = await this.resolveReferencedContextAndAttachments(
+            activeEndpoint,
+            channelLink,
+            { ...event, sourceKind: effectiveSourceKind },
+            recentGroupEvents,
+          );
+          const downloadedAttachments = hydrated.attachments;
           const outcome = await this.deps.onTriggerPartnerTurn({
             channelId: channelLink.channelId,
             agentId: binding.agentId,
@@ -1768,6 +1780,7 @@ export class ConnectorManager {
             relayContext,
             sameGroupPeers,
             ...(recentGroupEvents.length > 0 ? { recentGroupEvents } : {}),
+            ...(hydrated.referencedContextMessages.length > 0 ? { referencedContextMessages: hydrated.referencedContextMessages } : {}),
             ...(smartJudgeReason ? { smartJudgeReason } : {}),
             ...(downloadedAttachments.length > 0 ? { attachments: downloadedAttachments } : {}),
           });
@@ -1888,6 +1901,305 @@ export class ConnectorManager {
     }
 
     return anyInserted;
+  }
+
+  private extractStoredInboundAttachments(payload: Record<string, unknown>): InboundAttachment[] {
+    const raw = payload.attachments;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const results: InboundAttachment[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const kind = rec.kind === "image" || rec.kind === "file" || rec.kind === "audio" || rec.kind === "video"
+        ? rec.kind
+        : null;
+      if (!kind) continue;
+      const externalMediaKey = typeof rec.externalMediaKey === "string" && rec.externalMediaKey.trim()
+        ? rec.externalMediaKey.trim()
+        : undefined;
+      const downloadUrl = typeof rec.downloadUrl === "string" && rec.downloadUrl.trim()
+        ? rec.downloadUrl.trim()
+        : undefined;
+      if (!externalMediaKey && !downloadUrl) continue;
+      results.push({
+        kind,
+        ...(typeof rec.name === "string" && rec.name.trim() ? { name: rec.name.trim() } : {}),
+        ...(typeof rec.mime === "string" && rec.mime.trim() ? { mime: rec.mime.trim() } : {}),
+        ...(typeof rec.sizeBytes === "number" ? { sizeBytes: rec.sizeBytes } : {}),
+        ...(externalMediaKey ? { externalMediaKey } : {}),
+        ...(typeof rec.messageId === "string" && rec.messageId.trim() ? { messageId: rec.messageId.trim() } : {}),
+        ...(downloadUrl ? { downloadUrl } : {}),
+        ...(typeof rec.aesKey === "string" && rec.aesKey.trim() ? { aesKey: rec.aesKey.trim() } : {}),
+        ...(rec.metadata && typeof rec.metadata === "object" && !Array.isArray(rec.metadata)
+          ? { metadata: rec.metadata as Record<string, unknown> }
+          : {}),
+      });
+    }
+    return results;
+  }
+
+  private async resolveReferencedContextAndAttachments(
+    endpoint: PlatformEndpoint,
+    channelLink: ExternalChannelLink,
+    event: NormalizedInboundEvent,
+    recentGroupEvents: readonly ExternalEventRecord[],
+  ): Promise<{
+    referencedContextMessages: ReferencedExternalContextMessage[];
+    attachments: DownloadedAttachment[];
+  }> {
+    type ContextCandidate = {
+      externalMessageId: string;
+      role: ReferencedExternalContextMessage["role"];
+      senderName?: string;
+      text: string;
+      timestamp: number;
+      attachments: InboundAttachment[];
+    };
+
+    const roleRank: Record<ReferencedExternalContextMessage["role"], number> = {
+      root: 4,
+      parent: 3,
+      thread: 2,
+      recent: 1,
+    };
+
+    const replyCtx = event.replyContext ?? {};
+    const rootId = (event.rootMessageId
+      || (typeof replyCtx.rootId === "string" ? replyCtx.rootId : "")).trim() || undefined;
+    const parentId = (event.parentMessageId
+      || (typeof replyCtx.parentId === "string" ? replyCtx.parentId : "")).trim() || undefined;
+    const threadId = event.externalThreadId?.trim() || undefined;
+    const inThread = isExternalMessageInThread(event);
+    const currentMessageId = event.externalMessageId?.trim() || "";
+
+    const candidates = new Map<string, ContextCandidate>();
+    const inferRole = (msgId: string, fallback: ReferencedExternalContextMessage["role"]): ReferencedExternalContextMessage["role"] => {
+      if (rootId && msgId === rootId) return "root";
+      if (parentId && msgId === parentId) return "parent";
+      return fallback;
+    };
+
+    const upsertCandidate = (incoming: ContextCandidate) => {
+      const id = incoming.externalMessageId.trim();
+      if (!id || id === currentMessageId) return;
+      const normalizedRole = inferRole(id, incoming.role);
+      const existing = candidates.get(id);
+      if (!existing) {
+        candidates.set(id, { ...incoming, externalMessageId: id, role: normalizedRole });
+        return;
+      }
+      if (roleRank[normalizedRole] > roleRank[existing.role]) {
+        existing.role = normalizedRole;
+      }
+      if (!existing.senderName && incoming.senderName) existing.senderName = incoming.senderName;
+      if (!existing.text.trim() && incoming.text.trim()) existing.text = incoming.text;
+      if (existing.attachments.length === 0 && incoming.attachments.length > 0) {
+        existing.attachments = incoming.attachments;
+      }
+    };
+
+    const upsertFromEventRecord = (ev: ExternalEventRecord, fallbackRole: ReferencedExternalContextMessage["role"]) => {
+      const msgId = typeof ev.payload.externalMessageId === "string" ? ev.payload.externalMessageId.trim() : "";
+      if (!msgId) return;
+      upsertCandidate({
+        externalMessageId: msgId,
+        role: fallbackRole,
+        ...(ev.senderName ? { senderName: ev.senderName } : {}),
+        text: ev.text,
+        timestamp: ev.createdAt,
+        attachments: this.extractStoredInboundAttachments(ev.payload),
+      });
+    };
+
+    const upsertFromFetched = (msg: FetchedExternalMessage, fallbackRole: ReferencedExternalContextMessage["role"]) => {
+      upsertCandidate({
+        externalMessageId: msg.externalMessageId,
+        role: fallbackRole,
+        ...(msg.senderName ? { senderName: msg.senderName } : {}),
+        text: msg.text,
+        timestamp: msg.timestamp,
+        attachments: msg.attachments ?? [],
+      });
+    };
+
+    // 1. Resolve referenced root / parent / same-thread messages from local store first (zero network latency)
+    if (rootId) {
+      const localRoot = this.store.findEventByExternalMessageId(endpoint.id, rootId);
+      if (localRoot) upsertFromEventRecord(localRoot, "root");
+    }
+    if (parentId && parentId !== rootId) {
+      const localParent = this.store.findEventByExternalMessageId(endpoint.id, parentId);
+      if (localParent) upsertFromEventRecord(localParent, "parent");
+    }
+    if (inThread || rootId) {
+      const localThreadEvents = this.store.listEventsForThread(channelLink.id, {
+        ...(inThread && threadId ? { threadId } : {}),
+        ...(rootId ? { rootMessageId: rootId } : {}),
+        limit: 15,
+      });
+      for (const ev of localThreadEvents) {
+        upsertFromEventRecord(ev, "thread");
+      }
+    }
+
+    // 2. Fallback to platform REST API if referenced thread/root/parent messages were not observed locally
+    const plugin = this.plugins.get(endpoint.platform);
+    const needsThreadFetch = Boolean(
+      inThread
+      && threadId
+      && plugin?.fetchThreadMessages
+      && (!rootId || !candidates.has(rootId) || candidates.size < 2),
+    );
+    const needsRootFetch = Boolean(rootId && !candidates.has(rootId) && plugin?.fetchMessage);
+    const needsParentFetch = Boolean(parentId && parentId !== rootId && !candidates.has(parentId) && plugin?.fetchMessage);
+
+    if ((needsThreadFetch || needsRootFetch || needsParentFetch) && plugin) {
+      try {
+        const ctx = await this.buildPluginContext(endpoint);
+        if (needsThreadFetch && threadId && plugin.fetchThreadMessages) {
+          const fetchedThread = await plugin.fetchThreadMessages(ctx, threadId, {
+            externalChatId: event.externalChatId,
+            limit: 15,
+          });
+          fetchedThread.forEach((msg, idx) => {
+            const isLikelyRoot = Boolean(
+              (rootId && msg.externalMessageId === rootId)
+              || (!rootId && idx === 0 && !msg.rootMessageId && !msg.parentMessageId),
+            );
+            upsertFromFetched(msg, isLikelyRoot ? "root" : "thread");
+          });
+        }
+        if (rootId && !candidates.has(rootId) && plugin.fetchMessage) {
+          const fetchedRoot = await plugin.fetchMessage(ctx, rootId, {
+            externalChatId: event.externalChatId,
+            sourceKind: event.sourceKind,
+          });
+          if (fetchedRoot) upsertFromFetched(fetchedRoot, "root");
+        }
+        if (parentId && parentId !== rootId && !candidates.has(parentId) && plugin.fetchMessage) {
+          const fetchedParent = await plugin.fetchMessage(ctx, parentId, {
+            externalChatId: event.externalChatId,
+            sourceKind: event.sourceKind,
+          });
+          if (fetchedParent) upsertFromFetched(fetchedParent, "parent");
+        }
+      } catch {
+        // Non-fatal: continue with locally cached context
+      }
+    }
+
+    // 3. For non-reply group @mentions without own attachments or referenced attachments,
+    //    auto-pick the latest 1-2 unhandled ambient messages carrying attachments within the last 5 minutes.
+    const hasOwnAttachments = Boolean(event.attachments?.length);
+    const hasReferencedAttachments = [...candidates.values()].some((c) => c.attachments.length > 0);
+    if (event.sourceKind === "group" && !hasOwnAttachments && !hasReferencedAttachments) {
+      let pickedRecent = 0;
+      for (let i = recentGroupEvents.length - 1; i >= 0 && pickedRecent < 2; i -= 1) {
+        const ev = recentGroupEvents[i]!;
+        if (ev.handledAt) break;
+        if (event.timestamp - ev.createdAt > 5 * 60_000) continue;
+        const storedAtts = this.extractStoredInboundAttachments(ev.payload);
+        if (storedAtts.length === 0) continue;
+        upsertFromEventRecord(ev, "recent");
+        pickedRecent += 1;
+      }
+    }
+
+    // 4. Download current message attachments first, then referenced context attachments within remaining cap
+    const ownDownloaded = event.attachments?.length
+      ? await this.downloadInboundAttachments(endpoint, event.attachments)
+      : [];
+    const attachments: DownloadedAttachment[] = [...ownDownloaded];
+    const usedNames = new Set(ownDownloaded.map((a) => a.name));
+    const seenAttachmentKeys = new Set<string>(
+      (event.attachments ?? []).map((att) => `${att.messageId ?? ""}:${att.externalMediaKey ?? att.downloadUrl ?? att.name ?? ""}`),
+    );
+
+    const remainingSlots = Math.max(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE - attachments.length);
+    const downloadedNamesByMsgId = new Map<string, string[]>();
+
+    if (remainingSlots > 0 && candidates.size > 0) {
+      const prioritizedCandidates = [...candidates.values()].sort((a, b) => {
+        const rankDiff = roleRank[b.role] - roleRank[a.role];
+        if (rankDiff !== 0) return rankDiff;
+        return b.timestamp - a.timestamp;
+      });
+      const queued: Array<{ msgId: string; attachment: InboundAttachment }> = [];
+      for (const cand of prioritizedCandidates) {
+        for (const att of cand.attachments) {
+          if (queued.length >= remainingSlots) break;
+          const dedupKey = `${att.messageId ?? cand.externalMessageId}:${att.externalMediaKey ?? att.downloadUrl ?? att.name ?? ""}`;
+          if (seenAttachmentKeys.has(dedupKey)) continue;
+          seenAttachmentKeys.add(dedupKey);
+          queued.push({
+            msgId: cand.externalMessageId,
+            attachment: att.messageId ? att : { ...att, messageId: cand.externalMessageId },
+          });
+        }
+        if (queued.length >= remainingSlots) break;
+      }
+
+      if (queued.length > 0 && plugin?.downloadAttachment) {
+        let totalBytes = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
+        try {
+          const ctx = await this.buildPluginContext(endpoint);
+          let contextIdx = 0;
+          for (const item of queued) {
+            if (this.closed) break;
+            try {
+              const dl = await plugin.downloadAttachment(ctx, item.attachment);
+              if (!dl || !dl.base64 || dl.sizeBytes <= 0) continue;
+              if (dl.sizeBytes > MAX_CONNECTOR_MEDIA_BYTES) continue;
+              if (totalBytes + dl.sizeBytes > 16 * 1024 * 1024) continue;
+              contextIdx += 1;
+              let finalName = dl.name;
+              if (usedNames.has(finalName) || /^image\.(?:png|jpe?g|webp|gif)$/i.test(finalName)) {
+                finalName = `context-${contextIdx}-${dl.name}`;
+              }
+              usedNames.add(finalName);
+              totalBytes += dl.sizeBytes;
+              attachments.push({ ...dl, name: finalName });
+              const list = downloadedNamesByMsgId.get(item.msgId) ?? [];
+              list.push(finalName);
+              downloadedNamesByMsgId.set(item.msgId, list);
+            } catch {
+              // Skip unreadable upstream attachment gracefully
+            }
+          }
+        } catch {
+          // Non-fatal: continue with available text context
+        }
+      }
+    }
+
+    // Build chronological referenced context list (keep up to 10, always retaining root & parent)
+    const chronological = [...candidates.values()].sort((a, b) => a.timestamp - b.timestamp);
+    let kept = chronological;
+    if (chronological.length > 10) {
+      const pinnedIds = new Set(
+        chronological.filter((c) => c.role === "root" || c.role === "parent").map((c) => c.externalMessageId),
+      );
+      const tail = chronological.filter((c) => !pinnedIds.has(c.externalMessageId)).slice(-(10 - pinnedIds.size));
+      const keepIds = new Set([...pinnedIds, ...tail.map((c) => c.externalMessageId)]);
+      kept = chronological.filter((c) => keepIds.has(c.externalMessageId));
+    }
+
+    const referencedContextMessages: ReferencedExternalContextMessage[] = kept
+      .filter((c) => c.text.trim() || c.attachments.length > 0)
+      .map((c) => {
+        const dlNames = downloadedNamesByMsgId.get(c.externalMessageId);
+        return {
+          role: c.role,
+          externalMessageId: c.externalMessageId,
+          ...(c.senderName ? { senderName: c.senderName } : {}),
+          text: c.text,
+          timestamp: c.timestamp,
+          ...(dlNames?.length ? { downloadedAttachmentNames: dlNames } : {}),
+          ...(c.attachments.length > 0 ? { declaredAttachmentCount: c.attachments.length } : {}),
+        };
+      });
+
+    return { referencedContextMessages, attachments };
   }
 
   private async downloadInboundAttachments(

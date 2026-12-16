@@ -829,3 +829,13 @@ test("builtin feishu-liaison skill guides agents to inspect lark-cli auth scopes
   assert.match(skillText, /feishu_oauth_begin/);
   assert.match(skillText, /https:\/\/open\.feishu\.cn\/app\/<App ID>\/auth/);
 });
+
+test("builtin feishu-liaison skill guides agents to inspect thread context and materialize image/file attachments instead of stopping at placeholders", async () => {
+  const { readFileSync } = await import("node:fs");
+  const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
+  assert.match(skillText, /当前话题 \/ 被回复的上文消息/);
+  assert.match(skillText, /partner_search_channel_history/);
+  assert.match(skillText, /attachments\[\]\.artifactId/);
+  assert.match(skillText, /artifact_list/);
+  assert.match(skillText, /artifact_materialize/);
+});

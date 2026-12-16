@@ -580,7 +580,25 @@ export async function handleWorkspaceMcpTool(
           query,
           limit,
         });
-        return { approved: true, trustScope, total: turns.length, turns };
+        const observedMessages = ctx.store.searchObservedChannelEvents({
+          allowedChannelIds,
+          query,
+          limit,
+        });
+        const hasTurnAttachments = turns.some((t) => Boolean(t.attachments?.length || t.replyAttachments?.length));
+        return {
+          approved: true,
+          trustScope,
+          total: turns.length,
+          turns,
+          ...(observedMessages.length > 0 ? { observedMessages } : {}),
+          ...(hasTurnAttachments
+            ? {
+                attachmentHint:
+                  "部分命中记录包含图片或文件附件（见 turns[].attachments[].artifactId / replyAttachments[].artifactId）；如需核查原图或附件内容，请直接调用 artifact_materialize(artifactId) 落盘查看，勿仅凭「[图片]」占位符跳过或向用户重复索要截图。",
+              }
+            : {}),
+        };
       }
 
       case "external_group_set_reply_mode": {
