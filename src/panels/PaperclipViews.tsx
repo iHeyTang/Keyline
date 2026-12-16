@@ -3296,7 +3296,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "sync", label: "云同步", summary: "通过 iCloud、坚果云、Dropbox 或自建云盘在多台电脑间自动同步，数据归你所有。" },
       { id: "usage", label: "用量与成本", summary: "按引擎、伙伴、项目与日期查看 Token 消耗、预估费用及 0-Token 小工具省流统计。" },
-      { id: "backup", label: "备份与外部调用", summary: "手动导出离线归档、管理本地快照、检查更新，以及 keyline:// 深度链接与终端 CLI。" },
+      { id: "backup", label: "备份与恢复", summary: "手动导出或还原本地备份、管理自动时光机，以及在遇到问题时导出排错日志。" },
     ],
   },
 ];

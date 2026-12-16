@@ -432,16 +432,12 @@ function BudgetRoutingGuardrailSection() {
 
 const DEEPLINK_EXAMPLES = [
   {
-    label: "一键派发新任务",
+    label: "通过链接派发新任务",
     cmd: "keyline://task?text=整理本周接口变更并输出发布清单",
   },
   {
-    label: "按流程 Slug 运行并传参",
+    label: "通过链接运行指定快捷指令",
     cmd: "keyline://run?playbook=daily-brief&param_topic=研发进展",
-  },
-  {
-    label: "终端 CLI 派发任务",
-    cmd: 'node scripts/keyline-cli.mjs task "帮我巡检今天的服务告警"',
   },
 ];
 
@@ -520,6 +516,7 @@ export function BackupAndDeeplinkPreferences() {
   const [snapshots, setSnapshots] = useState<LocalSnapshotSummary[]>([]);
   const [showAllSnapshots, setShowAllSnapshots] = useState(false);
   const [exportOptionsOpen, setExportOptionsOpen] = useState(false);
+  const [developerOpen, setDeveloperOpen] = useState(false);
   const [snapshotConfig, setSnapshotConfig] = useState<LocalSnapshotConfig | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [appVersion, setAppVersion] = useState("0.4.0");
@@ -757,9 +754,9 @@ export function BackupAndDeeplinkPreferences() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setNotice(`已导出零密钥脱敏诊断包：${res.filename}（${(res.sizeBytes / 1024).toFixed(1)} KB）。`);
+      setNotice(`已导出排错日志包：${res.filename}（${(res.sizeBytes / 1024).toFixed(1)} KB）。`);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出诊断包失败。");
+      setError(typeof failure === "string" ? failure : "导出排错日志失败。");
     } finally {
       setBusy(false);
     }
@@ -768,43 +765,43 @@ export function BackupAndDeeplinkPreferences() {
   const visibleSnapshots = showAllSnapshots ? snapshots.slice(0, 7) : snapshots.slice(0, 1);
 
   return (
-    <section className="settings-page">
-      <SettingsGroup title="离线归档备份与恢复">
+    <section className="settings-page sync-page">
+      <SettingsGroup title="手动备份与恢复">
         <SettingsRow
-          label="导出完整工作区归档"
-          description="打包项目、伙伴、记忆、Wiki、工具、技能与设置；默认脱敏，适合离线留档或换机迁移。"
+          label="导出本地备份"
+          description="将项目、伙伴、记忆、文档、工具与设置打包成一个文件，方便离线留档或发给新电脑。"
         >
           <div className="sync-inline-controls">
             <Button variant="text" size="small" onClick={() => setExportOptionsOpen((v) => !v)}>
-              {exportOptionsOpen ? "收起选项" : "导出选项"}
+              {exportOptionsOpen ? "收起选项" : "更多选项"}
             </Button>
             <Button variant="filled" size="small" disabled={busy} onClick={() => void handleExportV2()}>
-              {busy ? "导出中…" : "导出归档"}
+              {busy ? "导出中…" : "导出备份"}
             </Button>
           </div>
         </SettingsRow>
         {exportOptionsOpen && (
           <>
-            <SettingsRow label="包含微工具本地数据" description="打包 ≤10 MB 的微工具持久化数据目录。">
+            <SettingsRow label="一并备份微工具本地数据" description="附带不超过 10 MB 的微工具持久化数据。">
               <SettingsSwitch checked={includeToolData} onChange={(e) => setIncludeToolData(e.target.checked)} />
             </SettingsRow>
-            <SettingsRow label="包含内置浏览器书签" description="一并导出浏览器书签与常用站点。">
+            <SettingsRow label="一并备份浏览器书签" description="包含内置浏览器的书签与常用站点。">
               <SettingsSwitch checked={includeBrowserLibrary} onChange={(e) => setIncludeBrowserLibrary(e.target.checked)} />
             </SettingsRow>
-            <SettingsRow label="加密凭据口令（可选）" description="填写后使用 AES-256-GCM 加密打包钥匙串凭据；留空则完全脱敏。">
+            <SettingsRow label="备份加密密码（可选）" description="填写后将加密打包第三方连接密钥；留空则不包含任何密钥。">
               <SettingsInput
                 type="password"
                 value={exportPassphrase}
                 onChange={(e) => setExportPassphrase(e.target.value)}
-                placeholder="留空则完全脱敏"
+                placeholder="留空则不包含密钥"
                 className="sync-input-medium"
               />
             </SettingsRow>
           </>
         )}
         <SettingsRow
-          label="从本地归档恢复"
-          description="支持 .keyline-backup 与旧版 .json 备份，恢复前自动校验文件完整性。"
+          label="导入备份恢复"
+          description="选择之前导出的 .keyline-backup（或旧版 .json）文件来还原数据。"
         >
           <input
             ref={fileInputRef}
@@ -823,22 +820,22 @@ export function BackupAndDeeplinkPreferences() {
             disabled={busy}
             onClick={() => fileInputRef.current?.click()}
           >
-            选择文件…
+            选择备份文件…
           </Button>
         </SettingsRow>
         {pendingSummary && (
           <div style={{ padding: "10px 14px", borderTop: "1px solid var(--settings-separator)" }}>
             <div style={{ fontSize: 12.5, marginBottom: 8 }}>
-              已校验 {pendingSummary.format === "zip_v2" ? "完整归档" : "旧版 JSON"}（{new Date(pendingSummary.exportedAt).toLocaleString()}）：
+              已读取备份文件（导出于 {new Date(pendingSummary.exportedAt).toLocaleString()}）：
               {summarizeV2Counts(pendingSummary.counts)}
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginBottom: 8 }}>
               <SettingsSelect
                 value={restoreConflictMode}
-                selectedLabel={restoreConflictMode === "overwrite" ? "覆盖更新同名项" : "仅补充新增（保留本机）"}
+                selectedLabel={restoreConflictMode === "overwrite" ? "覆盖更新同名项" : "仅补充新增（保留本机已有）"}
                 onChange={(e) => setRestoreConflictMode(e.target.value === "overwrite" ? "overwrite" : "merge_new")}
               >
-                <option value="merge_new">仅补充新增（保留本机）</option>
+                <option value="merge_new">仅补充新增（保留本机已有）</option>
                 <option value="overwrite">覆盖更新同名项</option>
               </SettingsSelect>
               {pendingSummary.requiresPassphrase && (
@@ -846,7 +843,7 @@ export function BackupAndDeeplinkPreferences() {
                   type="password"
                   value={restorePassphrase}
                   onChange={(e) => setRestorePassphrase(e.target.value)}
-                  placeholder="解密口令（留空跳过凭据）"
+                  placeholder="备份密码（留空跳过密钥）"
                   className="sync-input-medium"
                 />
               )}
@@ -872,18 +869,18 @@ export function BackupAndDeeplinkPreferences() {
       </SettingsGroup>
 
       <SettingsGroup
-        title="定时本地快照"
+        title="自动时光机"
         actions={snapshots.length > 1 ? (
           <Button variant="text" size="small" onClick={() => setShowAllSnapshots((v) => !v)}>
-            {showAllSnapshots ? "收起历史快照" : `查看全部 ${snapshots.length} 份`}
+            {showAllSnapshots ? "收起历史" : `查看全部 ${snapshots.length} 份`}
           </Button>
         ) : undefined}
       >
         <SettingsRow
-          label="自动本地快照"
+          label="每日自动留档"
           description={snapshotConfig?.lastSnapshotAt
-            ? `每 ${snapshotConfig.autoSnapshotIntervalHours} 小时保留最近 ${snapshotConfig.autoSnapshotKeepCount} 份 · 上次：${new Date(snapshotConfig.lastSnapshotAt).toLocaleString()}`
-            : "定期自动保留本机完整快照，防误操作或数据库异常。"}
+            ? `每 ${snapshotConfig.autoSnapshotIntervalHours} 小时在本机留存 1 份（最多保留 ${snapshotConfig.autoSnapshotKeepCount} 份），误删随时可退回 · 上次：${new Date(snapshotConfig.lastSnapshotAt).toLocaleString()}`
+            : "每天自动在本机悄悄留存一份备份，手滑删错东西可以一键还原。"}
         >
           <div className="sync-inline-controls">
             <SettingsSwitch
@@ -891,7 +888,7 @@ export function BackupAndDeeplinkPreferences() {
               onChange={(e) => void patchSnapshotConfig({ autoSnapshotEnabled: e.target.checked })}
             />
             <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleCreateSnapshot()}>
-              立即快照
+              立即留档
             </Button>
           </div>
         </SettingsRow>
@@ -913,75 +910,103 @@ export function BackupAndDeeplinkPreferences() {
         ))}
       </SettingsGroup>
 
-      {notice && <p className="settings-note" role="status">{notice}</p>}
-      {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
-
-      <SettingsGroup title="版本更新与诊断">
+      <SettingsGroup title="问题排查与关于">
         <SettingsRow
-          label={`当前版本 v${appVersion}`}
-          description={cliBridgeRunning
-            ? "本地 CLI 桥接已就绪，可通过终端或更新源清单检查新版本。"
-            : "支持通过 GitHub Releases 或 Tauri latest.json 检查新版本。"}
-        >
-          <div className="sync-inline-controls">
-            <SettingsInput
-              type="url"
-              value={updateFeedUrl}
-              onChange={(e) => setUpdateFeedUrl(e.target.value)}
-              placeholder="更新源 URL（如 .../latest.json）"
-              className="sync-input-medium"
-            />
-            <Button variant="capsule" size="small" disabled={checkingUpdate} onClick={() => void handleCheckAppUpdate()}>
-              {checkingUpdate ? "检查中…" : "检查更新"}
-            </Button>
-          </div>
-        </SettingsRow>
-        {updateCheckResult && (
-          <div style={{ padding: "8px 14px", fontSize: 12, borderTop: "1px solid var(--settings-separator)" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-              <span>{updateCheckResult.message}</span>
-              {updateCheckResult.updateAvailable && updateCheckResult.downloadUrl && (
-                <Button
-                  variant="filled"
-                  size="small"
-                  onClick={() => {
-                    void invoke("agent_open_link", { url: updateCheckResult.downloadUrl }).catch(() => {});
-                  }}
-                >
-                  下载 v{updateCheckResult.latestVersion}
-                </Button>
-              )}
-            </div>
-            {updateCheckResult.releaseNotes && (
-              <pre style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 11, opacity: 0.8 }}>
-                {updateCheckResult.releaseNotes}
-              </pre>
-            )}
-          </div>
-        )}
-        <SettingsRow
-          label="导出脱敏诊断包"
-          description="打包运行环境、脱敏审计日志与最近状态，严格不含密钥、聊天正文或源码。"
+          label="导出排错日志"
+          description="遇到异常或卡顿时打包发给开发者排查，严格不含任何密码、聊天内容或项目源码。"
         >
           <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleExportDiagnostics()}>
-            导出诊断包
+            导出日志包
           </Button>
         </SettingsRow>
+        <SettingsRow
+          label="当前版本"
+          description={`Keyline v${appVersion}${cliBridgeRunning ? " · 本地桥接已就绪" : ""}`}
+        />
       </SettingsGroup>
 
-      <SettingsGroup title="外部生态与 CLI 调用">
-        <SettingsRow
-          label="深度链接与脚本入口"
-          description="可在 Apple Shortcuts、Raycast、Alfred 或终端脚本中直接唤起 Keyline 执行任务。"
-        />
-        {DEEPLINK_EXAMPLES.map((item) => (
-          <SettingsRow key={item.label} label={item.label} description={item.cmd}>
-            <Button variant="capsule" size="small" onClick={() => handleCopy(item.cmd)}>
-              {copiedCmd === item.cmd ? "已复制" : "复制"}
-            </Button>
-          </SettingsRow>
-        ))}
+      <SettingsGroup>
+        <button
+          type="button"
+          className="sync-disclosure-trigger"
+          aria-expanded={developerOpen}
+          onClick={() => setDeveloperOpen((v) => !v)}
+        >
+          <div className="sync-disclosure-copy">
+            <span className="settings-row-label">开发者与高级选项</span>
+            <span className="settings-row-description">自定义更新源检查、Apple 快捷指令与外部软件唤起链接（keyline://）</span>
+          </div>
+          <svg
+            className={`sync-chevron${developerOpen ? " is-open" : ""}`}
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m6 3.8 4.2 4.2L6 12.2" />
+          </svg>
+        </button>
+
+        {developerOpen && (
+          <>
+            <SettingsRow
+              label="检查版本更新"
+              description="填入自建更新清单地址（latest.json）以手动检测新版本。"
+            >
+              <div className="sync-inline-controls">
+                <SettingsInput
+                  type="url"
+                  value={updateFeedUrl}
+                  onChange={(e) => setUpdateFeedUrl(e.target.value)}
+                  placeholder="https://.../latest.json"
+                  className="sync-input-medium"
+                />
+                <Button variant="capsule" size="small" disabled={checkingUpdate} onClick={() => void handleCheckAppUpdate()}>
+                  {checkingUpdate ? "检查中…" : "检查更新"}
+                </Button>
+              </div>
+            </SettingsRow>
+            {updateCheckResult && (
+              <div style={{ padding: "8px 14px", fontSize: 12, borderTop: "1px solid var(--settings-separator)" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <span>{updateCheckResult.message}</span>
+                  {updateCheckResult.updateAvailable && updateCheckResult.downloadUrl && (
+                    <Button
+                      variant="filled"
+                      size="small"
+                      onClick={() => {
+                        void invoke("agent_open_link", { url: updateCheckResult.downloadUrl }).catch(() => {});
+                      }}
+                    >
+                      下载 v{updateCheckResult.latestVersion}
+                    </Button>
+                  )}
+                </div>
+                {updateCheckResult.releaseNotes && (
+                  <pre style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 11, opacity: 0.8 }}>
+                    {updateCheckResult.releaseNotes}
+                  </pre>
+                )}
+              </div>
+            )}
+            {DEEPLINK_EXAMPLES.map((item) => (
+              <SettingsRow key={item.label} label={item.label} description={item.cmd}>
+                <Button variant="capsule" size="small" onClick={() => handleCopy(item.cmd)}>
+                  {copiedCmd === item.cmd ? "已复制" : "复制"}
+                </Button>
+              </SettingsRow>
+            ))}
+          </>
+        )}
       </SettingsGroup>
+
+      {notice && <p className="settings-note" role="status">{notice}</p>}
+      {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </section>
   );
 }
