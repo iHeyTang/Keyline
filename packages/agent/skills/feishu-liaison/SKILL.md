@@ -13,16 +13,17 @@ metadata:
 2. **权限不足时的分级引导（严禁新建机器人，必须当轮主动发起授权）**：
    - 返回 `app_scope_missing`（飞书 `99991672`）：将工具返回的 `cardSnippet`（指向**当前现有应用**权限页的 `action` 卡片）原样输出给用户，说明只需在现有应用勾选开通缺失权限并发布版本即可，**不要让用户新建机器人**。
    - 返回 `user_oauth_required`、`user_scope_missing`（飞书 `99991679`）或 `doc_permission_denied` 且 `canStartUserOAuth: true`（当前仅以机器人身份尝试读取但文档未分享给机器人）：当轮直接调用 `feishu_oauth_begin`（复用现有 `endpointId` / `App ID`），并将返回的 `cardSnippet`（`connector_qr`，`flow: "feishu_user_oauth"`）原样输出在回复中，让用户在对话内扫码完成一次个人身份授权。
-   - **使用 `lark-cli` 或处理群成员 / 通讯录 / 群发消息遇权限受阻时（严禁只贴手工文案放弃）**：
-     - 遇到 `need_user_authorization`、`No user logged in` 或 `--as bot` 返回 `99991672` / `41050`（如查群成员、搜通讯录、拉群消息失败）时，**必须先执行 `lark-cli auth scopes` 核实当前现有应用已开通的用户态权限**，绝不可只凭 bot 态报错 `99991672` 就误判为「应用缺权限」并放弃。
-     - 若现有应用已开通所需用户态权限（只是本机尚未登录个人身份）：**当轮立即发起个人授权**——优先调原生 `feishu_oauth_begin`（按需传 `scopes`），或在 `lark-cli` 链路直接执行 `lark-cli auth login --no-wait --json --scope "<最小所需 scopes>"`（勿阻塞前台等待），把返回的官方授权页链接与确认码做成主推按钮放进本轮回复，让用户点一下确认即可无缝继续，**不要等用户追问再发起授权**。
-     - 只有 `lark-cli auth scopes` 确认现有应用确实未开通对应权限时，才当轮直接给出该现有 `App ID` 对应的飞书开放平台权限页链接（`https://open.feishu.cn/app/<App ID>/auth`）与精确缺失 scope，引导用户在现有应用勾选发布，严禁新建机器人。
+   - **使用 `lark-cli` 或处理群成员 / 群历史消息 / 通讯录 / 群发消息遇权限受阻时（严禁只贴手工文案放弃或先甩拍板卡让用户贴链接）**：
+     - 遇到 `need_user_authorization`、`No user logged in` 或 `--as bot` 返回 `99991672` / `41050` / **`230027`（飞书 IM 层 `Lack of necessary permissions`，不会在报错里列出缺失 scope）**时，**必须先执行 `lark-cli auth scopes` 核实当前现有应用已开通的「应用身份」与「用户身份」权限明细**，绝不可只凭 bot 态报错 `99991672` / `230027` 就直接放弃或让用户手工贴消息链接。
+     - 若现有应用已开通所需用户态权限（如读群历史已开 `im:message.group_msg:get_as_user` + `im:message:readonly`，只是本机尚未登录个人身份或未授予该 scope）：**当轮立即主动发起个人授权**——优先调原生 `feishu_oauth_begin`（按需传 `scopes`），或在 `lark-cli` 链路直接执行 `lark-cli auth login --no-wait --json --scope "<最小所需 scopes>"`（勿阻塞前台等待），把返回的官方授权页链接与确认码做成主推按钮放进本轮回复，让用户点一下确认即可切 `--as user` 无缝继续，**不要等用户追问“那你找我申请权限啊”才发起授权**。
+     - 只有 `lark-cli auth scopes` 确认现有应用确实未开通所需应用态权限（例如 bot 读群历史需同时具备应用态 `im:message:readonly` 与 `im:message.group_msg`，而非仅 `im:message.group_at_msg:readonly`）时，才当轮直接给出该现有 `App ID` 对应的飞书开放平台权限页链接（`https://open.feishu.cn/app/<App ID>/auth`）与精确缺失 scope，提醒用户**在「应用身份权限」开通并创建新版本发布上线**，严禁新建机器人。
+     - 若用户反馈「已开通」后重试仍报 **`230027`**，不要盲目重复同样请求：依次排查并明确汇报原因——① 权限是否开在了「用户身份」而非「应用身份」（如可切 `--as user` 直接走用户态）、② 新版本是否已正式发布上线/敏感权限 `im:message.group_msg` 是否仍在管理员审批中、③ 本地是否缓存了发版前的旧 `tenant_access_token`（刷新 token 再试）、④ 目标群是否为含外部成员的**外部群**（飞书限制机器人读取外部群历史时直接说明限制）。
    - 若已使用主人个人身份仍返回 `doc_permission_denied`、或资源类型属于 `unsupported_type`（如画板/思维笔记/跨企业受限页）：向用户说明具体原因，只有在用户确认后才使用内置浏览器 `browser_open` 作为兜底。
 3. **复用现有机器人联动 CLI / 官方 MCP**：当用户要求使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，先调用 `feishu_workspace_status` 查看已接入机器人，再调用 `feishu_bridge_sync(target="lark_cli" | "lark_mcp" | "both")` 直接从 Keyline 钥匙串复用现有 `App ID` / `App Secret` 完成同步。**严禁在已有飞书机器人时引导用户新建机器人、调用 `connector_qr_begin` 或执行 `lark-cli config init --new`。**
 
 ## 群聊话题上下文与图片/附件排查
 
-1. **先读上文与话题上下文，禁止未查先拒**：在飞书群聊或话题中收到依赖前文的请求（如“看下这个问题”“是不是 bug”“核对上面这张图”）时，必须先阅读提示中的「当前话题 / 被回复的上文消息」与「近期群内旁听上下文」；若仍缺背景，先调 `partner_search_channel_history` 检索当前群已留存记录（包括 `turns` 与 `observedMessages`）。
+1. **先读上文与本地留存元数据，再决定是否调飞书接口**：在飞书群聊或话题中收到依赖前文的请求（如“看下这个问题”“去 @ 提问者回复她”）时，先阅读提示中的「当前话题 / 被回复的上文消息」与「近期群内旁听上下文」；在桌面端或需核对发言人/原话题时，先调 `partner_search_channel_history` 检索当前群已留存记录——`turns` 与 `observedMessages` 均会返回 `senderName`、`senderId`、`externalChatId`、`externalMessageId`、`externalThreadId`、`rootMessageId`（以及 `attachments[].artifactId`），本地信息已足够定位发言人与话题时直接复用，无需再去拉全群历史撞权限墙。
 2. **见到 `[图片]` / `[文件]` 占位符必须追查原件（严禁跳过）**：
    - 优先检查本轮输入附件（内联图片及 `inputs/` 目录）——系统会自动拉取并附带被回复消息、话题根消息及近期群消息中的原图/附件，直接看图分析，不要再向用户索要同一张截图。
    - 当 `partner_search_channel_history` 返回的记录中出现 `[图片]`、`[文件]` 或 `attachments[].artifactId`（含 `replyAttachments`）时，**禁止只看占位符就转去查代码或直接回复“没拿到原图”**；必须立即调用 `artifact_materialize(artifactId)` 落盘并查看原图/文件内容。

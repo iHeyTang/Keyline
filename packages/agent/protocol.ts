@@ -1567,6 +1567,11 @@ export interface MessageExternalOrigin {
   senderName?: string;
   senderId?: string;
   isOwner?: boolean;
+  externalChatId?: string;
+  externalMessageId?: string;
+  externalThreadId?: string;
+  rootMessageId?: string;
+  parentMessageId?: string;
   relayFromAgentName?: string;
   relayHop?: number;
   relayMaxHops?: number;

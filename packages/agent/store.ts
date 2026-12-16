@@ -4626,8 +4626,10 @@ export class AgentStore {
       SELECT r.id AS runId, r.channel_id AS channelId, r.created_at AS createdAt,
              c.title AS channelTitle,
              u.id AS userMessageId, u.text AS request, u.attachments AS userAttachments,
+             u.external_origin_json AS externalOriginJson,
              a.id AS replyMessageId, a.text AS reply, a.attachments AS replyAttachments,
-             l.platform AS extPlatform, l.source_kind AS extSourceKind, l.external_title AS extTitle
+             l.platform AS extPlatform, l.source_kind AS extSourceKind, l.external_title AS extTitle,
+             l.external_chat_id AS extChatId
       FROM runs r
       JOIN channels c ON c.id = r.channel_id
       JOIN messages u ON u.id = r.user_id
@@ -4660,12 +4662,14 @@ export class AgentStore {
       userMessageId: string;
       request: string;
       userAttachments: string | null;
+      externalOriginJson: string | null;
       replyMessageId: string | null;
       reply: string | null;
       replyAttachments: string | null;
       extPlatform: string | null;
       extSourceKind: string | null;
       extTitle: string | null;
+      extChatId: string | null;
     }>;
 
     const toAttachmentRefs = (raw: string | null) => {
@@ -4686,15 +4690,36 @@ export class AgentStore {
       }
     };
 
+    const parseOrigin = (raw: string | null): Partial<MessageExternalOrigin> => {
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Partial<MessageExternalOrigin>)
+          : {};
+      } catch {
+        return {};
+      }
+    };
+
     return rows.map((row) => {
       const attachments = toAttachmentRefs(row.userAttachments);
       const replyAttachments = toAttachmentRefs(row.replyAttachments);
+      const origin = parseOrigin(row.externalOriginJson);
+      const externalChatId = origin.externalChatId?.trim() || row.extChatId?.trim() || undefined;
       return {
         runId: row.runId,
         channelId: row.channelId,
         channelTitle: row.extTitle || row.channelTitle,
         platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook",
         sourceKind: row.extSourceKind || "desktop",
+        ...(externalChatId ? { externalChatId } : {}),
+        ...(origin.senderName?.trim() ? { senderName: origin.senderName.trim() } : {}),
+        ...(origin.senderId?.trim() ? { senderId: origin.senderId.trim() } : {}),
+        ...(origin.externalMessageId?.trim() ? { externalMessageId: origin.externalMessageId.trim() } : {}),
+        ...(origin.externalThreadId?.trim() ? { externalThreadId: origin.externalThreadId.trim() } : {}),
+        ...(origin.rootMessageId?.trim() ? { rootMessageId: origin.rootMessageId.trim() } : {}),
+        ...(origin.parentMessageId?.trim() ? { parentMessageId: origin.parentMessageId.trim() } : {}),
         createdAt: Number(row.createdAt),
         userMessageId: row.userMessageId,
         request: boundText(row.request, 420),
@@ -4725,18 +4750,21 @@ export class AgentStore {
     const rows = this.db.prepare(`
       SELECT e.id AS eventId, l.channel_id AS channelId,
              COALESCE(l.external_title, c.title, l.channel_id) AS channelTitle,
-             l.platform AS platform, e.source_kind AS sourceKind,
-             e.sender_name AS senderName, e.text AS text,
+             l.platform AS platform, l.external_chat_id AS externalChatId, e.source_kind AS sourceKind,
+             COALESCE(e.sender_name, a.display_name) AS senderName,
+             a.external_open_id AS actorOpenId,
+             e.text AS text,
              e.payload_json AS payloadJson, e.created_at AS createdAt
       FROM external_events e
       JOIN external_channel_links l ON l.id = e.channel_link_id
       LEFT JOIN channels c ON c.id = l.channel_id
+      LEFT JOIN external_actor_aliases a ON a.id = e.actor_alias_id
       WHERE l.channel_id IN (${placeholders})
         AND e.handled_at IS NULL
         AND e.created_at >= ?
         AND e.created_at < ?
         AND history_safe(e.text)
-        AND (? = '' OR instr(lower(e.text), ?) > 0 OR (e.sender_name IS NOT NULL AND instr(lower(e.sender_name), ?) > 0))
+        AND (? = '' OR instr(lower(e.text), ?) > 0 OR (COALESCE(e.sender_name, a.display_name) IS NOT NULL AND instr(lower(COALESCE(e.sender_name, a.display_name)), ?) > 0))
       ORDER BY e.created_at DESC
       LIMIT ?
     `).all(
@@ -4752,8 +4780,10 @@ export class AgentStore {
       channelId: string;
       channelTitle: string;
       platform: string;
+      externalChatId: string | null;
       sourceKind: string;
       senderName: string | null;
+      actorOpenId: string | null;
       text: string;
       payloadJson: string;
       createdAt: number;
@@ -4779,18 +4809,27 @@ export class AgentStore {
       const rootMessageId = typeof payload.rootMessageId === "string" && payload.rootMessageId.trim()
         ? payload.rootMessageId.trim()
         : undefined;
+      const parentMessageId = typeof payload.parentMessageId === "string" && payload.parentMessageId.trim()
+        ? payload.parentMessageId.trim()
+        : undefined;
+      const senderId = (typeof payload.senderOpenId === "string" && payload.senderOpenId.trim()
+        ? payload.senderOpenId.trim()
+        : undefined) ?? (row.actorOpenId?.trim() || undefined);
       return {
         eventId: row.eventId,
         channelId: row.channelId,
         channelTitle: row.channelTitle,
         platform: row.platform as ConnectorPlatform,
         sourceKind: row.sourceKind,
+        ...(row.externalChatId?.trim() ? { externalChatId: row.externalChatId.trim() } : {}),
         ...(row.senderName ? { senderName: row.senderName } : {}),
+        ...(senderId ? { senderId } : {}),
         text: boundText(row.text, 420),
         createdAt: Number(row.createdAt),
         ...(externalMessageId ? { externalMessageId } : {}),
         ...(externalThreadId ? { externalThreadId } : {}),
         ...(rootMessageId ? { rootMessageId } : {}),
+        ...(parentMessageId ? { parentMessageId } : {}),
         ...(attachmentCount > 0 ? { hasAttachments: true, attachmentCount } : {}),
       };
     });
