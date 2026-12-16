@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,8 +7,12 @@ import { ConnectorManager } from "./connectors/connector-manager.ts";
 import {
   buildOfficialLarkMcpConfig,
   clearFeishuTenantTokenCache,
+  defaultLarkCliTokenStoreDir,
+  findExecutableOnPath,
+  inspectFeishuConnectorLarkCliSync,
   inspectLarkCliStatus,
   parseFeishuResourceRef,
+  resolveLarkCliWritableDirs,
   syncFeishuConnectorToLarkCli,
 } from "./connectors/feishu-workspace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -863,4 +867,238 @@ test("classifyFeishuApiError handles IM 230027 with existing-app permission card
   assert.ok(guidance.missingScopes.includes("im:message.group_msg"));
   assert.ok(guidance.authConsoleUrl?.includes("cli_existing_230027"));
   assert.ok(guidance.cardSnippet?.includes("cli_existing_230027"));
+});
+
+test("feishu_bridge_sync is idempotent: skips disk write and approval popup when ~/.lark-cli/config.json already matches", async () => {
+  const dir = makeTempDir("keyline-lark-cli-idem-");
+  const dataDir = makeTempDir("keyline-lark-cli-idem-db-");
+  const store = new AgentStore(dataDir);
+  let bridge = null;
+  try {
+    const configPath = join(dir, ".lark-cli", "config.json");
+    const first = syncFeishuConnectorToLarkCli({
+      appId: "cli_existing_bot",
+      appSecret: "sec_existing_secret",
+      domain: "https://open.feishu.cn",
+      profileName: "keyline",
+      configPath,
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.alreadySynced, false);
+
+    // Simulate lark-cli adding logged-in users metadata to config.json
+    const withUsers = JSON.parse(readFileSync(configPath, "utf8"));
+    withUsers.apps[0].users = [{ userOpenId: "ou_owner_1", userName: "张德辉" }];
+    writeFileSync(configPath, `${JSON.stringify(withUsers, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const rawBefore = readFileSync(configPath, "utf8");
+
+    const check = inspectFeishuConnectorLarkCliSync({
+      appId: "cli_existing_bot",
+      appSecret: "sec_existing_secret",
+      domain: "https://open.feishu.cn",
+      profileName: "keyline",
+      configPath,
+    });
+    assert.equal(check.alreadySynced, true);
+    assert.equal(JSON.stringify(check).includes("sec_existing_secret"), false, "inspect must never expose appSecret");
+
+    // Identical re-sync (both with explicit profileName and omitted profileName) is a no-op
+    const second = syncFeishuConnectorToLarkCli({
+      appId: "cli_existing_bot",
+      appSecret: "sec_existing_secret",
+      domain: "https://open.feishu.cn",
+      configPath,
+    });
+    assert.equal(second.ok, true);
+    assert.equal(second.alreadySynced, true);
+    assert.equal(second.profileName, "keyline");
+    assert.equal(readFileSync(configPath, "utf8"), rawBefore, "must not overwrite config.json when already synced");
+
+    // Different secret or different requested profileName must report alreadySynced=false
+    const diffSecret = inspectFeishuConnectorLarkCliSync({
+      appId: "cli_existing_bot",
+      appSecret: "sec_rotated_secret",
+      domain: "https://open.feishu.cn",
+      profileName: "keyline",
+      configPath,
+    });
+    assert.equal(diffSecret.alreadySynced, false);
+
+    const diffProfile = inspectFeishuConnectorLarkCliSync({
+      appId: "cli_existing_bot",
+      appSecret: "sec_existing_secret",
+      domain: "https://open.feishu.cn",
+      profileName: "another-profile",
+      configPath,
+    });
+    assert.equal(diffProfile.alreadySynced, false);
+
+    // End-to-end through LocalMcpBridge with onFeishuBridgeInspect wired
+    const org = store.workspace.upsertOrganization({ name: "Idem Org" });
+    const partner = store.workspace.upsertAgent({ orgId: org.id, name: "飞书助理", description: "feishu" });
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: () => partner.name,
+      getAgentOrgId: () => org.id,
+      ensureChannelRecord: () => {},
+      onTriggerPartnerTurn: async () => {},
+      onRequestExternalSendApproval: () => {},
+      plugins: [createSilentMockPlugin("feishu")],
+    });
+    await seedFeishuConnector(manager, partner.id);
+
+    const approvalRequests = [];
+    const bridgeConfigPath = join(dir, ".lark-cli-bridge", "config.json");
+    bridge = new LocalMcpBridge(store, {
+      hostCall: async () => ({}),
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async (req) => {
+        approvalRequests.push(req);
+        return "approved";
+      },
+      listRunningAgentCounts: () => ({}),
+      onFeishuDocRead: async () => ({ ok: true }),
+      onFeishuBridgeInspect: async (p) => manager.inspectFeishuLarkCliSync({ ...p, configPath: bridgeConfigPath }),
+      onFeishuBridgeSync: async (p) => ({
+        ok: true,
+        larkCli: await manager.syncFeishuToLarkCli({ ...p, configPath: bridgeConfigPath }),
+      }),
+    });
+
+    const grant = await bridge.issueToken({
+      runId: "run-idem",
+      channelId: "default",
+      agentId: partner.id,
+      role: "leader",
+      agent: partner,
+      taskDir: dataDir,
+      cwd: dataDir,
+      externalTrustScope: "owner",
+    });
+    const callSync = async (args) => {
+      const res = await fetch(grant.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${grant.token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "feishu_bridge_sync", arguments: args } }),
+      });
+      const json = await res.json();
+      return JSON.parse(json.result.content[0].text);
+    };
+
+    // 1st call: config does not exist yet -> prompts once and writes
+    const res1 = await callSync({ target: "lark_cli", profileName: "keyline" });
+    assert.equal(approvalRequests.length, 1);
+    assert.equal(res1.larkCli.alreadySynced, false);
+
+    // 2nd call (same profile) and 3rd call (omitted profileName): ZERO extra approval popups
+    const res2 = await callSync({ target: "lark_cli", profileName: "keyline" });
+    assert.equal(approvalRequests.length, 1, "already-synced lark_cli must not pop approval again");
+    assert.equal(res2.larkCli.alreadySynced, true);
+
+    const res3 = await callSync({ target: "lark_cli" });
+    assert.equal(approvalRequests.length, 1, "omitted profileName matching existing appId must not pop approval again");
+    assert.equal(res3.larkCli.alreadySynced, true);
+
+    // 4th call requesting a profile rename -> prompts again
+    const res4 = await callSync({ target: "lark_cli", profileName: "renamed" });
+    assert.equal(approvalRequests.length, 2, "changing profile name must still require approval");
+    assert.equal(res4.larkCli.alreadySynced, false);
+    assert.equal(res4.larkCli.profileName, "renamed");
+
+    manager.close();
+  } finally {
+    if (bridge) await bridge.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("findExecutableOnPath and inspectLarkCliStatus detect NVM-installed lark-cli sorted by semver descending", () => {
+  const fakeHome = makeTempDir("keyline-nvm-home-");
+  try {
+    const v8Bin = join(fakeHome, ".nvm", "versions", "node", "v8.9.0", "bin");
+    const v20Bin = join(fakeHome, ".nvm", "versions", "node", "v20.11.0", "bin");
+    const v22Bin = join(fakeHome, ".nvm", "versions", "node", "v22.17.0", "bin");
+    mkdirSync(v8Bin, { recursive: true });
+    mkdirSync(v20Bin, { recursive: true });
+    mkdirSync(v22Bin, { recursive: true });
+
+    const binName = process.platform === "win32" ? "lark-cli.cmd" : "lark-cli";
+    const v8Exe = join(v8Bin, binName);
+    const v22Exe = join(v22Bin, binName);
+    writeFileSync(v8Exe, "#!/bin/sh\necho old\n");
+    writeFileSync(v22Exe, "#!/bin/sh\necho new\n");
+    if (process.platform !== "win32") {
+      chmodSync(v8Exe, 0o755);
+      chmodSync(v22Exe, 0o755);
+    }
+
+    const found = findExecutableOnPath("lark-cli", { homeDir: fakeHome, pathEnv: "" });
+    assert.equal(found, v22Exe, "must prefer v22.17.0 over v8.9.0 under ~/.nvm/versions/node");
+
+    const configPath = join(fakeHome, ".lark-cli", "config.json");
+    syncFeishuConnectorToLarkCli({
+      appId: "cli_nvm_app",
+      appSecret: "sec_nvm_secret",
+      profileName: "keyline",
+      configPath,
+      homeDir: fakeHome,
+      pathEnv: "",
+    });
+    const status = inspectLarkCliStatus("cli_nvm_app", configPath, { homeDir: fakeHome, pathEnv: "" });
+    assert.equal(status.installed, true);
+    assert.equal(status.path, v22Exe);
+    assert.equal(status.configuredForThisApp, true);
+    assert.equal(status.profileName, "keyline");
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("resolveLarkCliWritableDirs exposes ~/.lark-cli and platform token store directory only when configured", () => {
+  const fakeHome = makeTempDir("keyline-lark-writable-");
+  try {
+    // Nothing configured yet -> returns empty list
+    assert.deepEqual(
+      resolveLarkCliWritableDirs({ homeDir: fakeHome, platform: "darwin", ensureTokenDir: true }),
+      [],
+    );
+
+    // Once ~/.lark-cli exists -> ensures macOS token store dir and returns both
+    const configDir = join(fakeHome, ".lark-cli");
+    mkdirSync(configDir, { recursive: true });
+    const darwinDirs = resolveLarkCliWritableDirs({ homeDir: fakeHome, platform: "darwin", ensureTokenDir: true });
+    const expectedDarwinTokenDir = defaultLarkCliTokenStoreDir({ homeDir: fakeHome, platform: "darwin" });
+    assert.equal(expectedDarwinTokenDir, join(fakeHome, "Library", "Application Support", "lark-cli"));
+    assert.equal(existsSync(expectedDarwinTokenDir), true);
+    assert.deepEqual(darwinDirs, [configDir, expectedDarwinTokenDir]);
+
+    // Linux XDG path check
+    const linuxTokenDir = defaultLarkCliTokenStoreDir({
+      homeDir: fakeHome,
+      platform: "linux",
+      xdgConfigHome: join(fakeHome, ".xdg-config"),
+    });
+    assert.equal(linuxTokenDir, join(fakeHome, ".xdg-config", "lark-cli"));
+    const linuxDirs = resolveLarkCliWritableDirs({
+      homeDir: fakeHome,
+      platform: "linux",
+      xdgConfigHome: join(fakeHome, ".xdg-config"),
+      ensureTokenDir: true,
+    });
+    assert.deepEqual(linuxDirs, [configDir, linuxTokenDir]);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("builtin feishu-liaison skill prevents redundant feishu_bridge_sync calls and blind member-lookup detours", () => {
+  const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
+  assert.match(skillText, /configuredForThisApp:\s*true/);
+  assert.match(skillText, /严禁重复调用 `feishu_bridge_sync`/);
+  assert.match(skillText, /不要为了 `lark-cli --as user` 盲调 `feishu_oauth_begin`/);
+  assert.match(skillText, /严禁联网搜索飞书 API 文档/);
 });

@@ -12,6 +12,7 @@ import {
   normalizeFeishuApiDomain,
   parseStoredUserOAuthState,
   readFeishuDocument,
+  inspectFeishuConnectorLarkCliSync,
   searchFeishuDocs,
   syncFeishuConnectorToLarkCli,
   type FeishuAuthMode,
@@ -26,6 +27,7 @@ import {
   type FeishuWikiListResponse,
   type FeishuWorkspaceContext,
   type LarkCliStatus,
+  type LarkCliSyncCheckResult,
   type LarkCliSyncResult,
 } from "./feishu-workspace.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
@@ -4102,6 +4104,30 @@ export class ConnectorManager {
       appId,
       appSecret,
       domain: apiDomain,
+    };
+  }
+
+  async inspectFeishuLarkCliSync(params: {
+    agentId?: string;
+    endpointId?: string;
+    profileName?: string;
+    configPath?: string;
+  }): Promise<(LarkCliSyncCheckResult & { endpointId: string }) | null> {
+    const creds = await this.getFeishuBridgeCredentials({
+      agentId: params.agentId,
+      endpointId: params.endpointId,
+    });
+    if (!creds) return null;
+    const check = inspectFeishuConnectorLarkCliSync({
+      appId: creds.appId,
+      appSecret: creds.appSecret,
+      domain: creds.domain,
+      profileName: params.profileName,
+      configPath: params.configPath,
+    });
+    return {
+      endpointId: creds.endpointId,
+      ...check,
     };
   }
 

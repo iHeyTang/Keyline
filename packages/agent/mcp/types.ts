@@ -352,6 +352,21 @@ export interface McpBridgeCallbacks {
     includeDefaultDocScopes?: boolean;
   }) => Promise<unknown>;
   onFeishuOAuthPoll?: (params: { sessionId: string }) => Promise<unknown>;
+  onFeishuBridgeInspect?: (params: {
+    agentId: string;
+    endpointId?: string;
+    profileName?: string;
+  }) => Promise<{
+    endpointId: string;
+    alreadySynced: boolean;
+    configPath: string;
+    profileName: string;
+    appId: string;
+    brand: "feishu" | "lark";
+    domain: string;
+    cliInstalled: boolean;
+    cliPath?: string;
+  } | null>;
   onFeishuBridgeSync?: (params: {
     agentId: string;
     target: "lark_cli" | "lark_mcp" | "both";

@@ -713,27 +713,36 @@ export async function handleConnectorsMcpTool(
           : grant.agentId;
 
         if (target === "lark_cli" || target === "both") {
-          const decision = await ctx.callbacks.requestApproval({
-            channelId: grant.channelId,
-            taskId: grant.taskId,
-            runId: grant.runId,
-            agentId: grant.agentId,
-            actionKind: "extension_write",
-            title: target === "both"
-              ? "复用现有飞书机器人同步 lark-cli 并挂载官方 MCP"
-              : "复用现有飞书机器人写入 ~/.lark-cli/config.json",
-            detail: {
-              toolName: "feishu_bridge_sync",
-              target,
-              ...(endpointId ? { endpointId } : {}),
-              ...(profileName ? { profileName } : {}),
-              bindToAgentId,
-              configPath: join(homedir(), ".lark-cli", "config.json"),
-              note: "将直接复用 Keyline 钥匙串中已有飞书机器人的 App ID / App Secret 写入仅本人可读的本地配置（0600），不新建机器人。",
-            },
-          });
-          if (decision !== "approved") {
-            throw new Error("用户已取消同步飞书配置到 lark-cli。");
+          const inspected = ctx.callbacks.onFeishuBridgeInspect
+            ? await ctx.callbacks.onFeishuBridgeInspect({
+                agentId: grant.agentId,
+                ...(endpointId ? { endpointId } : {}),
+                ...(profileName ? { profileName } : {}),
+              })
+            : undefined;
+          if (inspected === undefined || (inspected !== null && !inspected.alreadySynced)) {
+            const decision = await ctx.callbacks.requestApproval({
+              channelId: grant.channelId,
+              taskId: grant.taskId,
+              runId: grant.runId,
+              agentId: grant.agentId,
+              actionKind: "extension_write",
+              title: target === "both"
+                ? "复用现有飞书机器人同步 lark-cli 并挂载官方 MCP"
+                : "复用现有飞书机器人写入 ~/.lark-cli/config.json",
+              detail: {
+                toolName: "feishu_bridge_sync",
+                target,
+                ...(endpointId ? { endpointId } : {}),
+                ...(profileName ? { profileName } : {}),
+                bindToAgentId,
+                configPath: inspected?.configPath || join(homedir(), ".lark-cli", "config.json"),
+                note: "将直接复用 Keyline 钥匙串中已有飞书机器人的 App ID / App Secret 写入仅本人可读的本地配置（0600），不新建机器人。",
+              },
+            });
+            if (decision !== "approved") {
+              throw new Error("用户已取消同步飞书配置到 lark-cli。");
+            }
           }
         }
 

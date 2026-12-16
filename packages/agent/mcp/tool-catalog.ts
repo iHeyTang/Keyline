@@ -2020,7 +2020,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       tools.push(
         {
           name: "feishu_workspace_status",
-          description: "Inspect Keyline's existing Feishu / Lark bot connector(s), their App ID, User OAuth authorization status & scopes, and whether lark-cli or official lark-mcp is linked to the existing bot. Always call this before asking about Feishu setup; never ask the user to create a new bot if one is already connected.",
+          description: "Inspect Keyline's existing Feishu / Lark bot connector(s), their App ID, User OAuth authorization status & scopes, and whether lark-cli or official lark-mcp is linked to the existing bot (including `cli.installed`, `cli.path`, `cli.configuredForThisApp`, and `cli.profileName`). Always call this before asking about Feishu setup; if `cli.configuredForThisApp` is already true, use `lark-cli --profile <cli.profileName>` directly and do NOT call `feishu_bridge_sync` again.",
           inputSchema: {
             type: "object",
             properties: {
@@ -2139,7 +2139,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "feishu_bridge_sync",
-          description: "Reuse Keyline's EXISTING Feishu connector credentials (App ID + App Secret from Keychain, without ever exposing the secret or creating a new bot) to sync `~/.lark-cli/config.json` for official `lark-cli` and/or register & bind the official `@larksuiteoapi/lark-mcp` MCP server. Use this whenever the user asks to connect or use Feishu CLI or Feishu MCP instead of asking them to create a new bot.",
+          description: "Reuse Keyline's EXISTING Feishu connector credentials (App ID + App Secret from Keychain, without ever exposing the secret or creating a new bot) to sync `~/.lark-cli/config.json` for official `lark-cli` and/or register & bind the official `@larksuiteoapi/lark-mcp` MCP server. Only call this when `feishu_workspace_status` shows `cli.configuredForThisApp === false` (for `lark_cli`) or `larkMcp.registered === false` / unbound (for `lark_mcp`); if `cli.configuredForThisApp` is already true, skip calling this tool and use `lark-cli` directly.",
           inputSchema: {
             type: "object",
             properties: {
