@@ -58,6 +58,7 @@ import {
 import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { detectMcpHotContext } from "./mcp/toolset-registry.ts";
 import { resolveGrantPath, type McpRunGrant } from "./mcp/types.ts";
 import {
   INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS,
@@ -1441,7 +1442,11 @@ export class AgentEngine {
     const hasCustomTools = agent.mcpPolicy.extensions !== false && agent.extensionIds.length > 0;
     const toolSourcesRoot = ensureToolSourcesRoot(this.store.dataDir);
     if (enabledMcpServers.length > 0 || hasCustomTools || trustScope === "owner") {
-      const toolLines: string[] = ["【已绑定的工具与 MCP 能力】"];
+      const toolLines: string[] = [
+        "【已绑定的工具与 MCP 能力】",
+        "- Keyline MCP 通用规范：严禁操控 Keyline 桌面 UI 或直连 SQLite，工作台/伙伴/渠道/日程/工具管理一律走 Keyline MCP；阻塞型 Keyline 工具直接 await，禁止短 `yield_time_ms` 或 1s 轮询。",
+        "- 按需能力工具包（零重启解锁）：为保持上下文精简，低频后台能力（如自动化日程/监听、微工具开发打包、伙伴/外部MCP管理、连接器管理、技能安装、Apple 生态、以及未直挂时的浏览器/飞书/GitHub）收纳在 `keyline_toolset_help` 中；遇相关需求先调 `keyline_toolset_help({ toolset })` 查精简签名，再用 `keyline_toolset_read`（只读）或 `keyline_toolset_exec`（写/执行）当轮直接调用。",
+      ];
       if (hasCustomTools) {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
@@ -1504,9 +1509,9 @@ export class AgentEngine {
           "- 检索飞书群聊/私聊历史（`partner_search_channel_history`）或核查带 `[图片]` / `[文件]` 的反馈时，**禁止停留在占位符文本或直接说没拿到原图**；必须先检查返回结果中的 `attachments[].artifactId`（以及 `observedMessages`）和 `artifact_list` 中的当前会话/任务附件，并调用 `artifact_materialize(artifactId)` 落盘查看原件。",
           "- 遇到权限不足时严格走分级引导（**绝对禁止让用户新建机器人或重复调用 `connector_qr_begin`，也禁止遇 `230027` 直接放弃或让用户手工贴链接**）：\n"
             + "  1. 返回 `app_scope_missing`（飞书 `99991672` 或 IM `230027`）：原样输出返回的 `cardSnippet`，引导用户在**现有应用**确认应用身份权限并发布版本；若 `230027` 在 `lark-cli` 链路出现，先跑 `lark-cli auth scopes` 核实用户态是否已开 `im:message.group_msg:get_as_user`，已开则当轮直接发起个人授权改用 `--as user`；\n"
-            + "  2. 返回 `user_oauth_required` / `user_scope_missing` 或 `doc_permission_denied` 且 `canStartUserOAuth: true`：直接调用 `feishu_oauth_begin` 复用现有 App ID 生成对话内扫码授权卡片并原样输出；\n"
+            + "  2. 返回 `user_oauth_required` / `user_scope_missing` 或 `doc_permission_denied` 且 `canStartUserOAuth: true`：直接调用 `feishu_oauth({ action: \"begin\" })` 复用现有 App ID 生成对话内扫码授权卡片并原样输出；\n"
             + "  3. 仅当飞书资源类型不受 API 支持、或用户本人无权查看且用户明确同意时，才以内置浏览器作为兜底。",
-          "- 当需要使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，先调用 `feishu_workspace_status` 检查现状：**若返回 `cli.configuredForThisApp: true`，直接按返回的 `cli.profileName`（及 `cli.path`）调用 `lark-cli`，严禁重复调用 `feishu_bridge_sync`**；仅在尚未配置时才调用 `feishu_bridge_sync` 复用现有机器人凭证，严禁执行 `lark-cli config init --new` 或引导新建机器人。",
+          "- 当需要使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，先调用 `feishu_workspace_status` 检查现状（未直挂时经 `keyline_toolset_help({ toolset: \"feishu\" })` 查看并调用）：**若返回 `cli.configuredForThisApp: true`，直接按返回的 `cli.profileName`（及 `cli.path`）调用 `lark-cli`，严禁重复调用 `feishu_bridge_sync`**；仅在尚未配置时才调用 `feishu_bridge_sync` 复用现有机器人凭证，严禁执行 `lark-cli config init --new` 或引导新建机器人。",
         ].join("\n"));
       } else {
         sections.push(
@@ -1525,6 +1530,23 @@ export class AgentEngine {
     return sections;
   }
 
+  private extractExplicitlyInvokedSkillIds(
+    syncedSkills: readonly { id: string }[],
+    requestText: string,
+  ): string[] {
+    if (!requestText.trim() || syncedSkills.length === 0) return [];
+    const matched: string[] = [];
+    for (const skill of syncedSkills) {
+      const escapedId = skill.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const explicitPattern = new RegExp(
+        `(?:\\(\\s*skillId:\\s*${escapedId}\\s*\\)|(?:^|[\\s(（\\[【,;，；])\\$${escapedId}(?=$|[\\s)）\\]】.,;:!?，。；：！？]))`,
+        "i",
+      );
+      if (explicitPattern.test(requestText)) matched.push(skill.id);
+    }
+    return matched;
+  }
+
   private buildExplicitlyInvokedSkillsPrompt(
     syncedSkills: readonly {
       id: string;
@@ -1537,14 +1559,10 @@ export class AgentEngine {
     if (!requestText.trim() || syncedSkills.length === 0) return [];
     const MAX_EXPLICIT_SKILL_CHARS = 24_000;
     let usedChars = 0;
+    const explicitIds = new Set(this.extractExplicitlyInvokedSkillIds(syncedSkills, requestText));
     const blocks: string[] = [];
     for (const skill of syncedSkills) {
-      const escapedId = skill.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const explicitPattern = new RegExp(
-        `(?:\\(\\s*skillId:\\s*${escapedId}\\s*\\)|(?:^|[\\s(（\\[【,;，；])\\$${escapedId}(?=$|[\\s)）\\]】.,;:!?，。；：！？]))`,
-        "i",
-      );
-      if (!explicitPattern.test(requestText)) continue;
+      if (!explicitIds.has(skill.id)) continue;
       if (usedChars + skill.instructions.length <= MAX_EXPLICIT_SKILL_CHARS) {
         blocks.push(
           `【本轮显式唤起技能：${skill.name} (${skill.id})】\n<skill id="${skill.id}" path="${skill.path}">\n${skill.instructions}\n</skill>`,
@@ -9305,6 +9323,26 @@ export class AgentEngine {
         writeFileSync(join(executionWorkspace.taskDir, "brief.md"), briefLines.join("\n"), { encoding: "utf8", mode: 0o600 });
       } catch { /* non-fatal brief refresh */ }
 
+      const activeTaskProjectId = task?.projectId
+        ?? (rootTaskId && rootTaskId !== task?.id ? this.store.background.findTask(rootTaskId)?.projectId : undefined);
+      const activeTaskProject = activeTaskProjectId ? this.store.workspace.findProject(activeTaskProjectId) : undefined;
+      const explicitSkillIds = this.extractExplicitlyInvokedSkillIds(syncedSkills, request.text);
+      const hasActiveBrowserTabs = this.browser.listTabs({
+        runId,
+        channelId: channel.id,
+        agentId: agent.id,
+        ...(backgroundTaskId ? { taskId: backgroundTaskId } : {}),
+        ...(rootTaskId ? { rootTaskId } : {}),
+      }).length > 0;
+      const hotContext = detectMcpHotContext({
+        promptText: request.text,
+        externalPlatform: externalLink?.platform,
+        hasActiveBrowserTabs,
+        hasProject: Boolean(activeTaskProject),
+        projectContextUrls: activeTaskProject?.contextUrls,
+        explicitSkillIds,
+      });
+
       const issued = await this.mcp.issueToken({
         runId,
         channelId: channel.id,
@@ -9326,6 +9364,7 @@ export class AgentEngine {
         relayContext: extMeta?.relayContext,
         sameGroupPeers: extMeta?.sameGroupPeers,
         rootHumanMessageId: extMeta?.rootHumanMessageId,
+        hotContext,
       });
       mcpToken = issued.token;
 
@@ -10427,13 +10466,13 @@ export class AgentEngine {
             ? [
               "1. 【能力缺口优先拉同伴（开放接力，不绑死回传）】先看下方「当前可用伙伴列表」（含职衔、技能、外部 MCP 与已连通通道/已知群）。只要任务中某一步超出你的专长或工具/通道范围（如外部 IM 群通知/`@`人审批、专项代码/方案审查、测试验收、视觉设计、运维发布等），或用户点名了多位伙伴，严禁硬扛或让用户手工转述——直接调用 `team_handoff`（默认 `autoWake: true` 立刻拉对方进群接力）或 `team_plan_subtasks`（并行/依赖拆解）。跨伙伴首次交接默认以干净上下文（`contextMode: \"clean\"`）启动，仅带原始任务目标、共享文档/工作区、群聊公开摘要与交接简报，不夹带你的内部推理噪音；交回已参与过的伙伴时默认延续其自有上下文（`contextMode: \"continue\"`）。任何需要全新无污染视角的场景（包括交给同伴或交给自己重审），显式传 `contextMode: \"clean\"` 即可。调用 `team_handoff` 时默认**不要**强制锁死 `returnToAgentId`——把背景与目标交清楚，让接棒伙伴自主决定：办完如果整件事已可交付就直接由对方总结回复老板，若需继续转交第三位伙伴或需要你续办再由对方主动 `team_handoff`（仅当你确切还有尚未完成的本地后续工序必须亲自收尾时，才按需传入 `returnToAgentId: \"" + agentProfile.id + "\"`）；传球后简短告知并立即结束本轮。",
               "2. 【审改闭环在群内自动收敛】需要第三方客观检查/审查/挑刺时，优先调用 `team_handoff`（指定合适伙伴并设 `contextMode: \"clean\"` / `intent: \"review\"`）邀请对方以干净上下文进群核查并发言。若对方发现问题交回给你修改，你在自有上下文改完并验证后可再次 `team_handoff(..., contextMode: \"clean\")` 请对方确认，直到双方一致认可再交付用户。",
-              "3. 【分歧升级拍板，外部等待明确挂起】若与同伴往返讨论后仍存在关键分歧无法互相说服，或本轮协同接近跳数上限，立即调用 `team_escalate_to_boss` 并列呈现双方观点与推荐方案请老板拍板；若全部可自办步骤已完成、仅剩等待外部真人审批/回复，明确汇报触达对象与位置并在末尾推进卡中设置 `waitMatter`。平时可用 `team_retry_subtask` / `team_skip_subtask` 处理异常子步骤，用 `team_list_agents` 查询伙伴实时状态。",
+              "3. 【分歧升级拍板，外部等待明确挂起】若与同伴往返讨论后仍存在关键分歧无法互相说服，或本轮协同接近跳数上限，立即调用 `boss_ask_decision` 并列呈现双方观点与推荐方案请老板拍板；若全部可自办步骤已完成、仅剩等待外部真人审批/回复，明确汇报触达对象与位置并在末尾推进卡中设置 `waitMatter`。平时可用 `team_subtask_recover`（`retry`/`skip`）处理异常子步骤，用 `team_list_agents` 查询伙伴实时状态。",
             ]
             : [
               "1. 凭自身能力高效推进并交付当前任务；",
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 发起无污染独立上下文复核（任务内为非阻塞可见复核轮次，调用后简短告知用户并结束本轮，由复核视角直接在对话流中发表结论）；",
             ]),
-          `4. 重要计划或长篇逐项复核报告写入 \`matter_doc_write\`（如 docKey='plan' 或 'review.md'），避免再复制同名 \`.md\` 产物；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取；${taskProject ? "属于本项目跨任务长期复用的文档知识或正式文件（公开证书、规范 PDF、品牌素材、模板等），主动通过 `project_wiki_write` / `project_wiki_save_file` 沉淀到项目资料库，勿仅停留在一次性任务产物中；" : ""}`,
+          `4. 重要计划或长篇逐项复核报告写入 \`matter_doc_write\`（如 docKey='plan' 或 'review.md'），避免再复制同名 \`.md\` 产物；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取；${taskProject ? "属于本项目跨任务长期复用的文档知识或正式文件（公开证书、规范 PDF、品牌素材、模板等），主动通过 `project_wiki_write`（文本传 `content`，二进制/文件传 `sourcePath` 或 `artifactId`）沉淀到项目资料库，勿仅停留在一次性任务产物中；" : ""}`,
           `5. 【按受众区分回复方式${canTeam ? "（同伴交接 vs 面向老板）" : "（后台续跑 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）或启动后台异步命令等待自动续跑（`cmd_start`）：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令等待自动续跑（`cmd_start`）：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需 1~2 句简洁告知当前动作与去向，不要堆砌代码符号/编译命令，也不要附面向用户的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，需等外部审核/对方回复/稍后验收时可按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectRosterLines.length > 0

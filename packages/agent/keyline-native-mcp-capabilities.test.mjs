@@ -934,7 +934,7 @@ test("Blocking MCP tools carry anti-1s-polling guidance, readonly hides write to
       mcpPolicy: { team: false, artifacts: true, memoryRead: true, memoryWrite: false, extensions: false, partnerAdmin: false },
     });
 
-    // 1. Blocking MCP tools include await / anti-yield-polling guidance
+    // 1. Blocking MCP tools (both core and on-demand micro_tool_dev) include await / anti-yield-polling guidance
     const matterGrant = await bridge.issueToken({
       runId: "run-block-check",
       channelId: "channel:general",
@@ -946,6 +946,7 @@ test("Blocking MCP tools carry anti-1s-polling guidance, readonly hides write to
       taskDir: dir,
       cwd: dir,
       externalTrustScope: "owner",
+      hotContext: { unlockedToolsets: ["micro_tool_dev"] },
     });
     const toolsList = (await mcpRpc(matterGrant.url, matterGrant.token, "tools/list")).result.tools;
     const byName = new Map(toolsList.map((t) => [t.name, t.description]));

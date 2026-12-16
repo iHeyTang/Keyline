@@ -212,8 +212,8 @@ export function buildUnifiedMemoryPrompt(options: {
     if (supportsMcp) {
       lines.push(
         "【记忆自主沉淀规则】",
-        "- 当用户在对话中透露可长期复用的个人偏好、常用仓库/目录路径、固定工作流、身份背景，或纠正你之前的做法时，由你在本轮顺手调用 `memory_propose` 提炼写入 Keyline 统一记忆（不要只写入 `~/.codex/memories/`、`~/.claude/` 等单个 CLI 的本地私有文件）。",
-        "- 若用户要求遗忘某条记忆或某项信息已过时，请调用 `memory_forget` 删除，或用相同 `key` 调用 `memory_propose` 覆盖更新。",
+        "- 当用户在对话中透露可长期复用的个人偏好、常用仓库/目录路径、固定工作流、身份背景，或纠正你之前的做法时，由你在本轮顺手调用 `memory_write({ action: \"save\", scope, key, value })` 提炼写入 Keyline 统一记忆（不要只写入 `~/.codex/memories/`、`~/.claude/` 等单个 CLI 的本地私有文件）。",
+        "- 若用户要求遗忘某条记忆或某项信息已过时，请调用 `memory_write({ action: \"forget\", scope, key })` 删除，或用相同 `key` 调用 `memory_write({ action: \"save\", ... })` 覆盖更新。",
         `- ${scopeHint}`,
         "- 严禁将密钥、Token、密码或一次性临时闲聊写入长期记忆；写入记忆后保持回复自然，不必刻意汇报内部工具调用细节（除非用户明确要求「记住/忘记」）。",
       );

@@ -518,11 +518,21 @@ test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-g
     return body.result;
   }
 
+  // By default browser tools live in on-demand `browser` toolset; unlocking via keyline_toolset_help exposes them
+  const initialList = await callMcp(grant1, "tools/list", {});
+  assert.ok(initialList.tools.some((t) => t.name === "keyline_toolset_help"));
+  assert.equal(initialList.tools.some((t) => t.name === "browser_open"), false, "browser tools stay on-demand unless hotContext.browser is set");
+  const helpBrowser = JSON.parse((await callMcp(grant1, "tools/call", {
+    name: "keyline_toolset_help",
+    arguments: { toolset: "browser" },
+  })).content[0].text);
+  assert.ok(helpBrowser.tools.some((t) => t.name === "browser_open"));
+
   const list = await callMcp(grant1, "tools/list", {});
   const names = list.tools.map((tool) => tool.name);
   assert.ok(names.includes("browser_open"));
-  assert.ok(names.includes("browser_list_tabs"));
-  assert.ok(names.includes("browser_switch_tab"));
+  assert.ok(names.includes("browser_tabs"));
+  assert.ok(names.includes("browser_snapshot"));
   const openSchema = list.tools.find((tool) => tool.name === "browser_open").inputSchema;
   assert.equal("backend" in openSchema.properties, false, "external Chrome CDP backend param should be removed");
 

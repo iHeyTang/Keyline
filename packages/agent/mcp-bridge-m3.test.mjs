@@ -101,10 +101,11 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
   assert.equal((await mcpPost(issued.url, "", { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
   assert.equal((await mcpPost(issued.url, "deadbeef".repeat(6), { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
 
-  // 2. Worker role does NOT receive team_submit_review
+  // 2. Worker role does NOT receive team_submit_review; core tools & on-demand gateway are exposed
   const listRes = await mcpPost(issued.url, issued.token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
   const toolNames = listRes.json.result.tools.map((tool) => tool.name);
-  assert.ok(toolNames.includes("team_create_task"));
+  assert.ok(toolNames.includes("team_list_agents"));
+  assert.ok(toolNames.includes("keyline_toolset_help"));
   assert.ok(toolNames.includes("keyline_list_tools"));
   assert.ok(toolNames.includes("keyline_run_tool"));
   assert.equal(toolNames.includes("keyline_run_extension"), false);

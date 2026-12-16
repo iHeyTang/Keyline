@@ -534,13 +534,13 @@ export function sanitizeRuntimePermissionDetail(
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|artifact_list|artifact_read|artifact_materialize)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|artifact_list|artifact_read|artifact_materialize)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_COLLAB_TOOLS_RE =
-  /(?:^|__|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_DOC_MEMORY_WRITE_RE =
-  /(?:^|__|[^a-z0-9_])(matter_doc_write|memory_propose)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(matter_doc_write|memory_write|memory_propose|memory_forget)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_TOOL_WRITE_RE =
   /(?:^|__|[^a-z0-9_])(keyline_save_micro_tool|keyline_import_tool_package|keyline_manage_tool)(?:$|[^a-z0-9_])/;
@@ -549,7 +549,7 @@ const KEYLINE_MCP_AUTOMATION_WRITE_RE =
   /(?:^|__|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage|github_watcher_upsert|github_watcher_manage|web_watcher_upsert|web_watcher_manage)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_WORKSPACE_WRITE_RE =
-  /(?:^|__|[^a-z0-9_])(connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(keyline_toolset_exec|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
 
 /**
  * Shared fast-path permission classifier for Keyline's own local MCP tools

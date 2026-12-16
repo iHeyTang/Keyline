@@ -107,6 +107,32 @@ import {
 
 export const UNHANDLED_MCP_TOOL = Symbol("UNHANDLED_MCP_TOOL");
 
+export type McpToolsetId =
+  | "browser"
+  | "feishu"
+  | "github"
+  | "automation"
+  | "micro_tool_dev"
+  | "partner_admin"
+  | "connectors"
+  | "skills_admin"
+  | "project_admin"
+  | "team_advanced"
+  | "apple";
+
+export interface McpHotContextHints {
+  /** Hot-mount embedded browser tools directly in tools/list (e.g. non-Feishu/GitHub URL or open tab). */
+  browser?: boolean;
+  /** Hot-mount high-frequency Feishu doc/wiki/drive tools directly in tools/list. */
+  feishu?: boolean;
+  /** Hot-mount high-frequency GitHub repo/issue/PR tools directly in tools/list. */
+  github?: boolean;
+  /** Hot-mount Project Library write tool directly in tools/list when working inside a project. */
+  project?: boolean;
+  /** Explicit toolsets pre-unlocked for this run (e.g. explicit $skill, post-capability-grant resume, or prior unlock). */
+  unlockedToolsets?: readonly McpToolsetId[];
+}
+
 export interface McpRunGrant {
   token: string;
   runId: string;
@@ -129,6 +155,8 @@ export interface McpRunGrant {
   relayContext?: RelayRuntimeContext;
   sameGroupPeers?: SameGroupPeerInfo[];
   rootHumanMessageId?: string;
+  hotContext?: McpHotContextHints;
+  unlockedToolsets?: Set<McpToolsetId>;
 }
 
 export interface McpBridgeCallbacks {
@@ -434,6 +462,12 @@ export interface McpBridgeCallbacks {
     message: string;
   }>;
   onMcpServerDelete?: (id: string) => Promise<{ deleted: boolean }>;
+  onToolsetUnlocked?: (event: {
+    runId: string;
+    channelId: string;
+    agentId: string;
+    toolset: McpToolsetId;
+  }) => void;
 }
 
 export interface McpToolAnnotations {
@@ -451,6 +485,8 @@ export interface McpToolDescriptor {
 }
 
 export const MCP_READ_ONLY_TOOLS = new Set([
+  "keyline_toolset_help",
+  "keyline_toolset_read",
   "team_list_agents",
   "runtime_list_providers",
   "team_get_task",
@@ -478,6 +514,8 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "project_wiki_search",
   "skill_list",
   "skill_read",
+  "skill_search_remote",
+  "skill_check_updates",
   "mcp_server_list",
   "mcp_server_test",
   "connector_list",
@@ -488,6 +526,7 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "feishu_doc_search",
   "feishu_wiki_list",
   "feishu_drive_list",
+  "feishu_oauth",
   "feishu_oauth_begin",
   "feishu_oauth_poll",
   "github_connections_status",
@@ -513,6 +552,7 @@ export const MCP_OPEN_WORLD_TOOLS = new Set([
   "external_group_relay",
   "keyline_run_tool",
   "browser_open",
+  "browser_tabs",
   "browser_switch_tab",
   "browser_click",
   "browser_type",
@@ -684,4 +724,5 @@ export interface McpToolContext {
   skillTemplateVars: () => Record<string, string>;
   syncPartnerSkills: (partner: AgentProfile) => ReturnType<typeof syncAgentRuntimeSkills>;
   refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;
+  unlockRunGrantToolsets?: (runId: string, toolsets: readonly McpToolsetId[]) => void;
 }

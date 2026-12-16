@@ -80,8 +80,8 @@ test("buildUnifiedMemoryPrompt adapts to MCP vs non-MCP engines, memoryMode, and
   assert.match(codexLines, /\[伙伴私有\] repo_root: \/Users\/me\/superun/);
   assert.match(codexLines, /\[当前频道\] sprint: 本周目标 v2\.4/);
   assert.doesNotMatch(codexLines, /secret_other/);
-  assert.match(codexLines, /memory_propose/);
-  assert.match(codexLines, /memory_forget/);
+  assert.match(codexLines, /memory_write/);
+  assert.match(codexLines, /"forget"/);
   assert.doesNotMatch(codexLines, /memory-updates\.json/);
 
   // 2. Non-MCP CLI engine gets file sync path instructions
@@ -120,7 +120,7 @@ test("buildUnifiedMemoryPrompt adapts to MCP vs non-MCP engines, memoryMode, and
   assert.doesNotMatch(untrustedLines, /reply_style/);
   assert.match(untrustedLines, /repo_root/);
   assert.match(untrustedLines, /sprint/);
-  assert.doesNotMatch(untrustedLines, /memory_propose/);
+  assert.doesNotMatch(untrustedLines, /memory_write/);
   assert.match(untrustedLines, /禁止写入或修改记忆|写入\/修改记忆/);
 
   // 5. trusted_external chat (e.g. Feishu colleague group) ALSO excludes global personal memory
@@ -136,7 +136,7 @@ test("buildUnifiedMemoryPrompt adapts to MCP vs non-MCP engines, memoryMode, and
   assert.doesNotMatch(trustedExtLines, /reply_style/);
   assert.match(trustedExtLines, /repo_root/);
   assert.match(trustedExtLines, /sprint/);
-  assert.doesNotMatch(trustedExtLines, /memory_propose/);
+  assert.doesNotMatch(trustedExtLines, /memory_write/);
   assert.match(trustedExtLines, /已自动隔离主人的全局个人记忆/);
 });
 
@@ -257,13 +257,12 @@ test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scope
   const listed = await rpc(ownerIssued.token, "tools/list");
   const toolNames = listed.result.tools.map((tool) => tool.name);
   assert.ok(toolNames.includes("memory_search"));
-  assert.ok(toolNames.includes("memory_propose"));
-  assert.ok(toolNames.includes("memory_forget"));
+  assert.ok(toolNames.includes("memory_write"));
 
-  // Propose -> search -> forget
+  // Save via canonical memory_write -> search -> forget via canonical memory_write (and legacy memory_propose/forget stay compatible)
   const saveRes = await rpc(ownerIssued.token, "tools/call", {
-    name: "memory_propose",
-    arguments: { scope: "global", key: "preferred_editor", value: "Cursor + Keyline" },
+    name: "memory_write",
+    arguments: { action: "save", scope: "global", key: "preferred_editor", value: "Cursor + Keyline" },
   });
   assert.equal(saveRes.result.isError, undefined);
 
@@ -276,14 +275,14 @@ test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scope
   assert.equal(searchData.items[0].key, "preferred_editor");
 
   const forgetRes = await rpc(ownerIssued.token, "tools/call", {
-    name: "memory_forget",
-    arguments: { scope: "global", key: "preferred_editor" },
+    name: "memory_write",
+    arguments: { action: "forget", scope: "global", key: "preferred_editor" },
   });
   const forgetData = JSON.parse(forgetRes.result.content[0].text);
   assert.equal(forgetData.forgotten, true);
   assert.equal(store.listMemory().some((m) => m.key === "preferred_editor"), false);
 
-  // External non-owner session does NOT get memory_propose or memory_forget,
+  // External non-owner session does NOT get memory_write (nor legacy aliases),
   // and memory_search excludes owner global memory while keeping agent-private + channel memory.
   store.memoryUpdate("global", "owner_private_salary", "年终奖与个人财务规划", "user");
   store.memoryUpdate(`agent:${agent.id}`, "work_faq", "发版窗口为每周三晚 8 点", `agent:${agent.id}`);
@@ -301,6 +300,7 @@ test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scope
   });
   const extTools = (await rpc(extIssued.token, "tools/list")).result.tools.map((tool) => tool.name);
   assert.ok(extTools.includes("memory_search"));
+  assert.equal(extTools.includes("memory_write"), false);
   assert.equal(extTools.includes("memory_propose"), false);
   assert.equal(extTools.includes("memory_forget"), false);
 

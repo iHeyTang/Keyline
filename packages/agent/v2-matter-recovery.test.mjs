@@ -1417,6 +1417,7 @@ test("supports team_skip_subtask MCP tool, reconciles recovery completion withou
   const leaderGrant = {
     runId: recRun.id,
     taskId: recoveryTask.id,
+    rootTaskId: matter.task.id,
     channelId: matter.task.channelId,
     agentId: coder.id,
     role: "leader",
@@ -1424,10 +1425,10 @@ test("supports team_skip_subtask MCP tool, reconciles recovery completion withou
     taskDir: dir,
     cwd: dir,
   };
-  assert.ok(engine.mcp.toolsForGrant(leaderGrant).some((tool) => tool.name === "team_skip_subtask"));
+  assert.ok(engine.mcp.toolsForGrant(leaderGrant).some((tool) => tool.name === "team_subtask_recover"));
   const callRes = await engine.mcp.handleRpc(leaderGrant, "tools/call", {
-    name: "team_skip_subtask",
-    arguments: { taskId: sub1.id, reason: "已由新轮次独立复核覆盖" },
+    name: "team_subtask_recover",
+    arguments: { taskId: sub1.id, action: "skip", reason: "已由新轮次独立复核覆盖" },
   });
   const payload = JSON.parse(callRes.content[0].text);
   assert.equal(payload.skipped, true);

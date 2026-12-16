@@ -248,13 +248,15 @@ test("exposes native connector MCP tools only to partnerAdmin agents and execute
     cwd: dir,
   };
 
-  const adminTools = engine.mcp.toolsForGrant(adminGrant);
-  const workerTools = engine.mcp.toolsForGrant(workerGrant);
+  const adminCatalog = engine.mcp.catalogForGrant(adminGrant);
+  const workerCatalog = engine.mcp.catalogForGrant(workerGrant);
 
-  for (const name of ["connector_list", "connector_qr_begin", "connector_qr_poll", "connector_update_binding", "connector_list_chats"]) {
-    assert.ok(adminTools.some((t) => t.name === name), `partnerAdmin should have ${name}`);
-    assert.equal(workerTools.some((t) => t.name === name), false, `non-admin worker must not have ${name}`);
+  for (const name of ["connector_list", "connector_qr", "connector_upsert", "connector_list_chats"]) {
+    assert.ok(adminCatalog.authorizedTools.has(name), `partnerAdmin should authorize ${name}`);
+    assert.equal(workerCatalog.authorizedTools.has(name), false, `non-admin worker must not authorize ${name}`);
   }
+  assert.ok(adminCatalog.toolsets.has("connectors"));
+  assert.equal(workerCatalog.toolsets.has("connectors"), false);
 
   const listRes = await engine.mcp.handleRpc(adminGrant, "tools/call", { name: "connector_list", arguments: {} });
   assert.ok(listRes?.content?.[0]?.text);
