@@ -133,6 +133,8 @@ export interface McpRunGrant {
 
 export interface McpBridgeCallbacks {
   hostCall: (method: string, args: object) => Promise<unknown>;
+  /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
+  onToolActivity?: (runId: string) => void;
   onTaskCreated: (taskId: string, channelId: string) => void;
   onMailSent: (mailId: string, channelId: string, toAgentId?: string, autoWake?: boolean) => void;
   onMatterHandoff?: (input: {

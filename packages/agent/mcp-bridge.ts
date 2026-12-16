@@ -201,6 +201,7 @@ export class LocalMcpBridge {
   private async handleRpc(grant: McpRunGrant, method: string, params: Record<string, unknown>) {
     switch (method) {
       case "initialize":
+        this.callbacks.onToolActivity?.(grant.runId);
         return {
           protocolVersion: "2025-03-26",
           capabilities: { tools: {} },
@@ -209,8 +210,10 @@ export class LocalMcpBridge {
       case "ping":
         return {};
       case "tools/list":
+        this.callbacks.onToolActivity?.(grant.runId);
         return { tools: this.toolsForGrant(grant) };
       case "tools/call": {
+        this.callbacks.onToolActivity?.(grant.runId);
         const name = String(params.name ?? "");
         const grantTools = this.toolsForGrant(grant);
         const allowed = grantTools.some((tool) => tool.name === name)
@@ -218,8 +221,12 @@ export class LocalMcpBridge {
         if (!allowed) throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
         const args = (params.arguments && typeof params.arguments === "object"
           ? params.arguments : {}) as Record<string, unknown>;
-        const payload = await this.executeTool(grant, name, args);
-        return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+        try {
+          const payload = await this.executeTool(grant, name, args);
+          return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+        } finally {
+          this.callbacks.onToolActivity?.(grant.runId);
+        }
       }
       default:
         throw new McpMethodNotFoundError(`Unsupported MCP method: ${method}`);

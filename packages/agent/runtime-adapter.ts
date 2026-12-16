@@ -18,6 +18,7 @@ import {
   classifyRuntimePermissionAction,
   extractShellCommandFromInput,
   formatRuntimePermissionTitle,
+  formatRuntimeTimeoutError,
   isSessionApprovalChoice,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -25,6 +26,8 @@ import {
   summarizeToolInputPreview,
   type RuntimePermissionCallback,
   type RuntimePermissionRequest,
+  type RuntimeTimeoutControl,
+  type RuntimeTimeoutReason,
 } from "./runtime-permissions.ts";
 import {
   buildInspectedPermissionOptions,
@@ -35,7 +38,13 @@ import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
 import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 
-export type { RuntimePermissionCallback, RuntimePermissionRequest, ApprovalDecisionResult };
+export type {
+  RuntimePermissionCallback,
+  RuntimePermissionRequest,
+  RuntimeTimeoutControl,
+  RuntimeTimeoutReason,
+  ApprovalDecisionResult,
+};
 
 export interface RuntimeProbeResult {
   available: boolean;
@@ -94,11 +103,16 @@ export interface RuntimeLaunchRequest {
   /** Session-stable writable parent directory for sandbox policies (avoids mutating writableRoots per run). */
   stableWritableDir?: string;
   timeoutMs: number;
+  /** Optional inactivity timeout (ms) that resets whenever runtime output/progress arrives. */
+  idleTimeoutMs?: number;
+  /** Internal test hook to lower the minimum timeout floor below 5_000ms. */
+  timeoutMinFloorMs?: number;
   signal: AbortSignal;
   executionSafetyMode?: ExecutionSafetyMode;
   osSandbox?: OsSandboxSettings;
   onPermissionRequest?: RuntimePermissionCallback;
   onSteerReady?: (steer: RuntimeSteerHandler | null) => void;
+  onTimeoutControlReady?: (control: RuntimeTimeoutControl | null) => void;
 }
 
 export type RuntimeEvent =
@@ -2464,6 +2478,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let hadFatalResultError = false;
     let stderrTail = "";
     let timedOut = false;
+    let timeoutReason: RuntimeTimeoutReason | null = null;
     let bufferedThought = "";
     let triggerForceSettle = () => {};
 
@@ -2476,12 +2491,24 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     } else {
       request.signal.addEventListener("abort", onAbort, { once: true });
     }
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      killGracefully(child);
-      triggerForceSettle();
-    }, Math.max(5_000, request.timeoutMs));
-    timeout.unref();
+    const pauseableTimeout = new PauseableTimeout(
+      request.timeoutMs,
+      (reason) => {
+        timedOut = true;
+        timeoutReason = reason;
+        killGracefully(child);
+        triggerForceSettle();
+      },
+      {
+        ...(request.idleTimeoutMs ? { idleTimeoutMs: request.idleTimeoutMs } : {}),
+        ...(request.timeoutMinFloorMs ? { minTimeoutMs: request.timeoutMinFloorMs } : {}),
+      },
+    );
+    request.onTimeoutControlReady?.({
+      pause: () => pauseableTimeout.pause(),
+      resume: () => pauseableTimeout.resume(),
+      touch: () => pauseableTimeout.touch(),
+    });
 
     const bindSession = (id: unknown, model?: string) => {
       if (!sessionBound && typeof id === "string" && id.trim()) {
@@ -2595,6 +2622,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
 
     stdoutLines.on("line", (rawLine) => {
+      if (rawLine.trim()) pauseableTimeout.touch();
       const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
       emit({ type: "cli_log", stream: "stdout", line });
       if (sessionRegex) {
@@ -2617,6 +2645,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     });
 
     stderrLines.on("line", (rawLine) => {
+      if (rawLine.trim()) pauseableTimeout.touch();
       const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
       emit({ type: "cli_log", stream: "stderr", line });
       stderrTail = boundText(stderrTail + (stderrTail ? "\n" : "") + line, 2_048);
@@ -2692,7 +2721,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return;
       }
       if (timedOut) {
-        emit({ type: "failed", error: "本地 CLI 执行超时。", recoverable: true });
+        emit({
+          type: "failed",
+          error: formatRuntimeTimeoutError("本地 CLI", timeoutReason, {
+            timeoutMs: request.timeoutMs,
+            idleTimeoutMs: request.idleTimeoutMs,
+          }),
+          recoverable: true,
+        });
         return;
       }
       if (code !== 0 || (hadFatalResultError && !finalJsonResult)) {
@@ -2715,7 +2751,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     } catch (error) {
       emit({ type: "failed", error: errorMessage(error), recoverable: true });
     } finally {
-      clearTimeout(timeout);
+      request.onTimeoutControlReady?.(null);
+      pauseableTimeout.dispose();
       request.signal.removeEventListener("abort", onAbort);
       stdoutLines.close();
       stderrLines.close();
@@ -2827,6 +2864,7 @@ interface AcpActiveTurn {
   promotePreToolNarration: () => void;
   pauseTimeout: () => void;
   resumeTimeout: () => void;
+  touchTimeout: () => void;
   sessionId: () => string;
 }
 
@@ -2964,6 +3002,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     };
 
     stderrLines.on("line", (line) => {
+      if (line.trim()) entry.activeTurn?.touchTimeout();
       entry.activeTurn?.emit({ type: "cli_log", stream: "stderr", line: boundText(line, MAX_LOG_LINE_BYTES) });
     });
 
@@ -2973,6 +3012,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       try {
         frame = JSON.parse(line) as Record<string, unknown>;
       } catch {
+        entry.activeTurn?.touchTimeout();
         entry.activeTurn?.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         return;
       }
@@ -2980,6 +3020,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       if (typeof frame.id === "number" && !frame.method) {
         const waiter = entry.pending.get(frame.id);
         if (!waiter) return;
+        entry.activeTurn?.touchTimeout();
         entry.pending.delete(frame.id);
         if (frame.error && typeof frame.error === "object") {
           waiter.reject(new Error(String((frame.error as { message?: unknown }).message ?? "ACP 请求失败。")));
@@ -3001,6 +3042,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         if (typeof paramsObj.sessionId === "string" && paramsObj.sessionId && boundSid && paramsObj.sessionId !== boundSid) {
           return;
         }
+        turn.touchTimeout();
         turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const updateObj = (paramsObj.update && typeof paramsObj.update === "object" ? paramsObj.update : paramsObj) as Record<string, unknown>;
         const usage = extractAcpUsage(updateObj) ?? extractAcpUsage(paramsObj);
@@ -3058,6 +3100,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       // Incoming ACP permission request: classify accurately and enforce partner safety profile
       if (frame.method === "session/request_permission" && frame.id !== undefined) {
+        turn.touchTimeout();
         turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const rpcId = frame.id;
         const params = (frame.params && typeof frame.params === "object" ? frame.params : {}) as Record<string, unknown>;
@@ -3279,6 +3322,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
     let activeSessionId = "";
     let timedOut = false;
+    let timeoutReason: RuntimeTimeoutReason | null = null;
     let shouldEvict = false;
 
     const onAbort = () => {
@@ -3289,9 +3333,22 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       this.destroyEntry(entry);
     };
 
-    const pauseableTimeout = new PauseableTimeout(request.timeoutMs, () => {
-      timedOut = true;
-      onAbort();
+    const pauseableTimeout = new PauseableTimeout(
+      request.timeoutMs,
+      (reason) => {
+        timedOut = true;
+        timeoutReason = reason;
+        onAbort();
+      },
+      {
+        ...(request.idleTimeoutMs ? { idleTimeoutMs: request.idleTimeoutMs } : {}),
+        ...(request.timeoutMinFloorMs ? { minTimeoutMs: request.timeoutMinFloorMs } : {}),
+      },
+    );
+    request.onTimeoutControlReady?.({
+      pause: () => pauseableTimeout.pause(),
+      resume: () => pauseableTimeout.resume(),
+      touch: () => pauseableTimeout.touch(),
     });
 
     const turn: AcpActiveTurn = {
@@ -3315,6 +3372,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       },
       pauseTimeout: () => pauseableTimeout.pause(),
       resumeTimeout: () => pauseableTimeout.resume(),
+      touchTimeout: () => pauseableTimeout.touch(),
       sessionId: () => activeSessionId,
     };
     entry.activeTurn = turn;
@@ -3488,7 +3546,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       if (timedOut) {
         shouldEvict = true;
-        emit({ type: "failed", error: "ACP 执行超时。", recoverable: true });
+        emit({
+          type: "failed",
+          error: formatRuntimeTimeoutError("ACP", timeoutReason, {
+            timeoutMs: request.timeoutMs,
+            idleTimeoutMs: request.idleTimeoutMs,
+          }),
+          recoverable: true,
+        });
         return;
       }
       recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
@@ -3500,9 +3565,18 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     } catch (error) {
       shouldEvict = true;
       if (request.signal.aborted) emit({ type: "failed", error: "运行已停止。" });
-      else if (timedOut) emit({ type: "failed", error: "ACP 执行超时。", recoverable: true });
-      else emit({ type: "failed", error: errorMessage(error), recoverable: true });
+      else if (timedOut) {
+        emit({
+          type: "failed",
+          error: formatRuntimeTimeoutError("ACP", timeoutReason, {
+            timeoutMs: request.timeoutMs,
+            idleTimeoutMs: request.idleTimeoutMs,
+          }),
+          recoverable: true,
+        });
+      } else emit({ type: "failed", error: errorMessage(error), recoverable: true });
     } finally {
+      request.onTimeoutControlReady?.(null);
       pauseableTimeout.dispose();
       request.signal.removeEventListener("abort", onAbort);
       entry.activeTurn = undefined;

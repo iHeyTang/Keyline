@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentEngine } from "./engine.ts";
+import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import {
   BUILTIN_CLI_PRESETS,
@@ -14,7 +15,16 @@ import {
 } from "./runtime-adapter.ts";
 import { mapSafetyModeToCodexAppServerPolicy } from "./codex-app-server-adapter.ts";
 import { buildClaudeControlArgs } from "./claude-stream-adapter.ts";
-import { classifyRuntimePermissionAction, PauseableTimeout } from "./runtime-permissions.ts";
+import {
+  classifyRuntimePermissionAction,
+  formatRuntimeTimeoutError,
+  PauseableTimeout,
+} from "./runtime-permissions.ts";
+import {
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_TOTAL_TIMEOUT_MS,
+  LEGACY_DEFAULT_TASK_TIMEOUT_MS,
+} from "./workspace-store-mappers.ts";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-approvals-"));
@@ -1715,4 +1725,233 @@ rl.on("line", (line) => {
   assert.ok(completed, "ACP turn should still finish after cleanly rejecting failed permission callback");
   assert.deepEqual(JSON.parse(completed.finalText).outcome, { outcome: "cancelled", optionId: "reject_once" });
   assert.ok(events.some((e) => e.type === "cli_log" && e.stream === "stderr" && e.line.includes("simulated approval store error")));
+});
+
+test("PauseableTimeout supports activity-renewed idle watchdog, hard total ceiling, and nested pause/resume", async () => {
+  // 1. Touching keeps the idle watchdog alive past idleTimeoutMs
+  let reason1 = null;
+  const pt1 = new PauseableTimeout(600, (r) => { reason1 = r; }, { idleTimeoutMs: 120, minTimeoutMs: 20 });
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((r) => setTimeout(r, 55));
+    pt1.touch();
+  }
+  assert.equal(reason1, null, "active touch() calls must keep extending idleTimeoutMs");
+  pt1.dispose();
+
+  // 2. Silence past idleTimeoutMs triggers reason='idle'
+  let reason2 = null;
+  const pt2 = new PauseableTimeout(800, (r) => { reason2 = r; }, { idleTimeoutMs: 90, minTimeoutMs: 20 });
+  await waitUntil(() => reason2 !== null, 600, 15);
+  assert.equal(reason2, "idle");
+  assert.equal(pt2.getReason(), "idle");
+  pt2.dispose();
+
+  // 3. Continuous activity past total timeout still triggers reason='total'
+  let reason3 = null;
+  const pt3 = new PauseableTimeout(180, (r) => { reason3 = r; }, { idleTimeoutMs: 120, minTimeoutMs: 20 });
+  const touchLoop = setInterval(() => pt3.touch(), 35);
+  try {
+    await waitUntil(() => reason3 !== null, 700, 15);
+  } finally {
+    clearInterval(touchLoop);
+    pt3.dispose();
+  }
+  assert.equal(reason3, "total");
+  assert.equal(pt3.getReason(), "total");
+
+  // 4. Nested pause()/resume() suspends both idle and total timers
+  let reason4 = null;
+  const pt4 = new PauseableTimeout(140, (r) => { reason4 = r; }, { idleTimeoutMs: 80, minTimeoutMs: 20 });
+  pt4.pause();
+  pt4.pause();
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(reason4, null, "must not time out while doubly paused");
+  pt4.resume();
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(reason4, null, "must remain paused until all nested pauses resume");
+  pt4.resume();
+  await waitUntil(() => reason4 !== null, 500, 15);
+  assert.equal(reason4, "idle");
+  pt4.dispose();
+
+  // 5. Timeout message formatting differentiates idle vs total vs legacy
+  assert.equal(
+    formatRuntimeTimeoutError("ACP", "idle", { timeoutMs: 120 * 60_000, idleTimeoutMs: 15 * 60_000 }),
+    "ACP 执行超时（连续 15 分钟无响应）。",
+  );
+  assert.equal(
+    formatRuntimeTimeoutError("ACP", "total", { timeoutMs: 120 * 60_000, idleTimeoutMs: 15 * 60_000 }),
+    "ACP 执行超时（已达单轮最长执行上限 120 分钟）。",
+  );
+  assert.equal(
+    formatRuntimeTimeoutError("ACP", "total", { timeoutMs: 15 * 60_000 }),
+    "ACP 执行超时。",
+  );
+});
+
+test("WorkspaceStore upgrades legacy 15-minute channel guardrails while preserving explicit custom values", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const defaultCh = store.workspace.getChannel(DEFAULT_CHANNEL_ID);
+  assert.equal(defaultCh.guardrails.taskTimeoutMs, DEFAULT_TASK_TOTAL_TIMEOUT_MS);
+  assert.equal(defaultCh.guardrails.taskIdleTimeoutMs, DEFAULT_TASK_IDLE_TIMEOUT_MS);
+
+  // Simulate an older database row persisted before taskIdleTimeoutMs existed
+  const legacyCh = store.workspace.createChannel({
+    kind: "direct",
+    title: "Legacy Channel",
+  });
+  store.db
+    .prepare("UPDATE channels SET guardrails_json = ? WHERE id = ?")
+    .run(JSON.stringify({ maxReviewRounds: 3, maxHops: 12, taskTimeoutMs: LEGACY_DEFAULT_TASK_TIMEOUT_MS, maxParallelTasks: 4 }), legacyCh.id);
+
+  // Explicit custom channel (e.g. 5 min total, 2 min idle) must NOT be overwritten
+  const customCh = store.workspace.createChannel({
+    kind: "direct",
+    title: "Custom Channel",
+    guardrails: { taskTimeoutMs: 300_000, taskIdleTimeoutMs: 120_000 },
+  });
+
+  // Explicit 15-min channel created with the new schema (carries taskIdleTimeoutMs) must also stay intact
+  const explicit15m = store.workspace.createChannel({
+    kind: "direct",
+    title: "Explicit 15m",
+    guardrails: { taskTimeoutMs: LEGACY_DEFAULT_TASK_TIMEOUT_MS },
+  });
+
+  store.workspace.migrateLegacyChannelTimeouts();
+
+  const migratedLegacy = store.workspace.getChannel(legacyCh.id);
+  assert.equal(migratedLegacy.guardrails.taskTimeoutMs, DEFAULT_TASK_TOTAL_TIMEOUT_MS);
+  assert.equal(migratedLegacy.guardrails.taskIdleTimeoutMs, DEFAULT_TASK_IDLE_TIMEOUT_MS);
+  const persistedLegacyJson = JSON.parse(
+    store.db.prepare("SELECT guardrails_json FROM channels WHERE id = ?").get(legacyCh.id).guardrails_json,
+  );
+  assert.equal(persistedLegacyJson.taskTimeoutMs, DEFAULT_TASK_TOTAL_TIMEOUT_MS);
+  assert.equal(persistedLegacyJson.taskIdleTimeoutMs, DEFAULT_TASK_IDLE_TIMEOUT_MS);
+
+  const preservedCustom = store.workspace.getChannel(customCh.id);
+  assert.equal(preservedCustom.guardrails.taskTimeoutMs, 300_000);
+  assert.equal(preservedCustom.guardrails.taskIdleTimeoutMs, 120_000);
+
+  const preserved15m = store.workspace.getChannel(explicit15m.id);
+  assert.equal(preserved15m.guardrails.taskTimeoutMs, LEGACY_DEFAULT_TASK_TIMEOUT_MS);
+  assert.equal(preserved15m.guardrails.taskIdleTimeoutMs, LEGACY_DEFAULT_TASK_TIMEOUT_MS);
+});
+
+test("Engine pauses active run timeout while blocked on MCP boss_ask_decision card", async (t) => {
+  const dir = tempDir(t);
+  const mockAgy = join(dir, "mock-agy-mcp-pause.mjs");
+  writeFileSync(mockAgy, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+async function callMcp(url, token, name, args) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return res.json();
+}
+
+let mcpUrl = "";
+let mcpToken = "";
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const frame = JSON.parse(line);
+  if (frame.method === "initialize") {
+    send({ jsonrpc: "2.0", id: frame.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+  } else if (frame.method === "session/new") {
+    const keyline = (frame.params?.mcpServers ?? []).find((s) => s.name === "keyline");
+    mcpUrl = keyline?.url ?? "";
+    const authHeader = (keyline?.headers ?? []).find((h) => h.name === "Authorization")?.value ?? "";
+    mcpToken = authHeader.replace(/^Bearer\\s+/i, "");
+    send({ jsonrpc: "2.0", id: frame.id, result: { sessionId: "mcp-pause-sess" } });
+  } else if (frame.method === "session/prompt") {
+    const mcpRes = await callMcp(mcpUrl, mcpToken, "boss_ask_decision", {
+      title: "确认发布方案",
+      summary: "请选择发布策略",
+      options: [{ id: "ship", label: "立即发布" }],
+    });
+    send({ jsonrpc: "2.0", id: frame.id, result: { text: JSON.stringify(mcpRes.result ?? mcpRes.error) } });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(async () => {
+    await engine.close();
+    store.close();
+  });
+
+  const provider = store.workspace.upsertProvider({
+    id: "rt:acp-mcp-pause",
+    name: "Mock ACP Pause",
+    kind: "acp_local",
+    command: mockAgy,
+    config: { args: [] },
+    available: true,
+  });
+  const agent = store.workspace.upsertAgent({
+    name: "ACP MCP Pause Tester",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "auto_approve",
+  });
+  const channel = store.workspace.createChannel({
+    kind: "direct",
+    title: "MCP Pause Channel",
+    primaryAgentId: agent.id,
+  });
+
+  let pauseCalls = 0;
+  let resumeCalls = 0;
+  let touchCalls = 0;
+  const origRun = engine.acpAdapter.run.bind(engine.acpAdapter);
+  engine.acpAdapter.run = (req, emit) => origRun({
+    ...req,
+    onTimeoutControlReady: (ctrl) => {
+      if (!ctrl) {
+        req.onTimeoutControlReady?.(null);
+        return;
+      }
+      req.onTimeoutControlReady?.({
+        pause: () => { pauseCalls += 1; ctrl.pause(); },
+        resume: () => { resumeCalls += 1; ctrl.resume(); },
+        touch: () => { touchCalls += 1; ctrl.touch(); },
+      });
+    },
+  }, emit);
+
+  const sent = engine.handle("send", {
+    requestId: "mcp-pause-req-1",
+    channelId: channel.id,
+    text: "请发起决策",
+  });
+
+  const pendingApproval = await waitUntil(() => {
+    const list = engine.handle("approvals_list", { channelId: channel.id, status: "pending" });
+    return list.find((a) => a.title === "确认发布方案") ?? null;
+  });
+  assert.ok(pauseCalls >= 1, `expected timeout pause while waiting on boss_ask_decision, got pauseCalls=${pauseCalls}`);
+  assert.equal(resumeCalls, 0, "timeout must stay paused until Boss resolves the decision card");
+
+  engine.handle("approval_resolve", {
+    approvalId: pendingApproval.id,
+    status: "approved",
+    chosenOptionId: "ship",
+  });
+
+  const snap = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: channel.id });
+    const r = s.runs.find((x) => x.id === sent.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap.runs.find((x) => x.id === sent.runId).status, "completed");
+  assert.ok(resumeCalls >= 1, `expected timeout resume after decision resolution, got resumeCalls=${resumeCalls}`);
+  assert.ok(touchCalls >= 1, `expected MCP tool activity touch, got touchCalls=${touchCalls}`);
 });

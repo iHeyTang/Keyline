@@ -716,47 +716,162 @@ export function summarizeToolInputPreview(input: unknown, maxChars = 600): strin
   return boundText(String(input), maxChars);
 }
 
+export type RuntimeTimeoutReason = "idle" | "total";
+
+export interface RuntimeTimeoutControl {
+  pause: () => void;
+  resume: () => void;
+  touch: () => void;
+}
+
+export interface PauseableTimeoutOptions {
+  /** Max continuous silent time with no `touch()` activity before timing out. */
+  idleTimeoutMs?: number;
+  /** Optional minimum floor override for fast unit tests (defaults to 5_000 ms). */
+  minTimeoutMs?: number;
+}
+
+export function formatRuntimeTimeoutError(
+  runtimeLabel: string,
+  reason: RuntimeTimeoutReason | null,
+  opts: { timeoutMs: number; idleTimeoutMs?: number },
+): string {
+  const prefix = /[A-Za-z0-9]$/.test(runtimeLabel) ? `${runtimeLabel} ` : runtimeLabel;
+  const formatDuration = (ms: number): string => {
+    const sec = Math.max(1, Math.round(ms / 1000));
+    if (sec < 60) return `${sec} 秒`;
+    return `${Math.round(sec / 60)} 分钟`;
+  };
+  const hasDistinctIdle = Boolean(
+    opts.idleTimeoutMs
+    && Number.isFinite(opts.idleTimeoutMs)
+    && opts.idleTimeoutMs > 0
+    && opts.idleTimeoutMs < opts.timeoutMs,
+  );
+  if (reason === "idle" && hasDistinctIdle && opts.idleTimeoutMs) {
+    return `${prefix}执行超时（连续 ${formatDuration(opts.idleTimeoutMs)}无响应）。`;
+  }
+  if (reason === "total" && hasDistinctIdle) {
+    return `${prefix}执行超时（已达单轮最长执行上限 ${formatDuration(opts.timeoutMs)}）。`;
+  }
+  return `${prefix}执行超时。`;
+}
+
 /**
- * Pauseable timeout helper: pauses the countdown while waiting on human approval popups
- * so a turn never times out simply because the user took a moment to review an approval dialog.
+ * Pauseable, activity-aware timeout helper:
+ * - Tracks a cumulative total-duration ceiling (`timeoutMs`) that pauses while waiting on human
+ *   approvals / decisions / secret inputs / browser takeovers.
+ * - Optionally tracks a separate inactivity watchdog (`idleTimeoutMs`) that resets on `touch()`
+ *   using O(1) timestamp checks (no timer churn during high-frequency token streaming).
  */
 export class PauseableTimeout {
-  private remainingMs: number;
-  private startedAt: number | null = null;
-  private timer: NodeJS.Timeout | undefined;
+  private readonly floorMs: number;
+  private readonly minArmMs: number;
+  private readonly idleWindowMs: number | null;
+  private totalRemainingMs: number;
+  private totalStartedAt: number | null = null;
+  private totalTimer: NodeJS.Timeout | undefined;
+  private idleTimer: NodeJS.Timeout | undefined;
+  private lastActivityAt: number;
   private pauseCount = 0;
   private fired = false;
   private disposed = false;
-  private readonly onTimeout: () => void;
+  private firedReason: RuntimeTimeoutReason | null = null;
+  private readonly onTimeout: (reason: RuntimeTimeoutReason) => void;
 
-  constructor(timeoutMs: number, onTimeout: () => void) {
-    this.remainingMs = Math.max(5_000, timeoutMs);
+  constructor(
+    timeoutMs: number,
+    onTimeout: (reason: RuntimeTimeoutReason) => void,
+    options?: PauseableTimeoutOptions,
+  ) {
+    this.floorMs = Math.max(10, options?.minTimeoutMs ?? 5_000);
+    this.minArmMs = Math.min(1_000, this.floorMs);
+    this.totalRemainingMs = Math.max(this.floorMs, timeoutMs);
+    const rawIdle = options?.idleTimeoutMs;
+    this.idleWindowMs = typeof rawIdle === "number" && Number.isFinite(rawIdle) && rawIdle > 0
+      ? Math.max(this.floorMs, Math.min(rawIdle, this.totalRemainingMs))
+      : null;
+    this.lastActivityAt = Date.now();
     this.onTimeout = onTimeout;
     this.arm();
   }
 
+  getReason(): RuntimeTimeoutReason | null {
+    return this.firedReason;
+  }
+
+  private clearTimers() {
+    if (this.totalTimer) {
+      clearTimeout(this.totalTimer);
+      this.totalTimer = undefined;
+    }
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+
+  private fire(reason: RuntimeTimeoutReason) {
+    if (this.disposed || this.fired || this.pauseCount > 0) return;
+    this.fired = true;
+    this.firedReason = reason;
+    this.totalStartedAt = null;
+    this.clearTimers();
+    this.onTimeout(reason);
+  }
+
+  private armIdle(delayMs: number) {
+    if (this.disposed || this.fired || this.pauseCount > 0 || this.idleWindowMs === null) return;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+    const slackMs = Math.min(50, Math.max(5, Math.floor(this.floorMs / 4)));
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (this.disposed || this.fired || this.pauseCount > 0 || this.idleWindowMs === null) return;
+      const elapsed = Date.now() - this.lastActivityAt;
+      const remaining = this.idleWindowMs - elapsed;
+      if (remaining > slackMs) {
+        this.armIdle(remaining);
+        return;
+      }
+      this.fire("idle");
+    }, Math.max(this.minArmMs, delayMs));
+    this.idleTimer.unref?.();
+  }
+
   private arm() {
     if (this.disposed || this.fired || this.pauseCount > 0) return;
-    this.startedAt = Date.now();
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.startedAt = null;
-      if (this.disposed || this.pauseCount > 0) return;
-      this.fired = true;
-      this.onTimeout();
-    }, Math.max(1_000, this.remainingMs));
-    this.timer.unref?.();
+    const now = Date.now();
+    this.totalStartedAt = now;
+    this.totalTimer = setTimeout(() => {
+      this.totalTimer = undefined;
+      this.totalStartedAt = null;
+      this.fire("total");
+    }, Math.max(this.minArmMs, this.totalRemainingMs));
+    this.totalTimer.unref?.();
+    if (this.idleWindowMs !== null) {
+      this.lastActivityAt = now;
+      this.armIdle(this.idleWindowMs);
+    }
+  }
+
+  /** Record runtime progress (stdout/stderr, tool call, streaming update, MCP call) to renew the idle window. */
+  touch() {
+    if (this.disposed || this.fired) return;
+    this.lastActivityAt = Date.now();
   }
 
   pause() {
     if (this.disposed || this.fired) return;
     this.pauseCount += 1;
-    if (this.pauseCount === 1 && this.timer) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-      if (this.startedAt !== null) {
-        this.remainingMs = Math.max(5_000, this.remainingMs - (Date.now() - this.startedAt));
-        this.startedAt = null;
+    if (this.pauseCount === 1) {
+      const now = Date.now();
+      this.clearTimers();
+      if (this.totalStartedAt !== null) {
+        this.totalRemainingMs = Math.max(this.floorMs, this.totalRemainingMs - (now - this.totalStartedAt));
+        this.totalStartedAt = null;
       }
     }
   }
@@ -771,9 +886,7 @@ export class PauseableTimeout {
 
   dispose() {
     this.disposed = true;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
+    this.totalStartedAt = null;
+    this.clearTimers();
   }
 }

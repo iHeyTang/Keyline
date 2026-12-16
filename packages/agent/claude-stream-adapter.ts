@@ -9,12 +9,14 @@ import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from 
 import {
   classifyRuntimePermissionAction,
   formatRuntimePermissionTitle,
+  formatRuntimeTimeoutError,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
   sanitizeRuntimePermissionDetail,
   summarizeToolInputPreview,
+  type RuntimeTimeoutReason,
 } from "./runtime-permissions.ts";
 import {
   buildInspectedPermissionOptions,
@@ -204,11 +206,25 @@ export async function runClaudeStreamControl(
     try { child.stdin.end(); } catch { /* ignore */ }
   };
 
-  const pauseableTimeout = new PauseableTimeout(request.timeoutMs, () => {
-    timedOut = true;
-    closeStdinOnce();
-    killGracefully(child);
-    triggerForceSettle();
+  let timeoutReason: RuntimeTimeoutReason | null = null;
+  const pauseableTimeout = new PauseableTimeout(
+    request.timeoutMs,
+    (reason) => {
+      timedOut = true;
+      timeoutReason = reason;
+      closeStdinOnce();
+      killGracefully(child);
+      triggerForceSettle();
+    },
+    {
+      ...(request.idleTimeoutMs ? { idleTimeoutMs: request.idleTimeoutMs } : {}),
+      ...(request.timeoutMinFloorMs ? { minTimeoutMs: request.timeoutMinFloorMs } : {}),
+    },
+  );
+  request.onTimeoutControlReady?.({
+    pause: () => pauseableTimeout.pause(),
+    resume: () => pauseableTimeout.resume(),
+    touch: () => pauseableTimeout.touch(),
   });
 
   const onAbort = () => {
@@ -498,6 +514,7 @@ export async function runClaudeStreamControl(
   const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
 
   stdoutLines.on("line", (rawLine) => {
+    if (rawLine.trim()) pauseableTimeout.touch();
     const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
     emit({ type: "cli_log", stream: "stdout", line });
     if (sessionRegex) {
@@ -511,6 +528,7 @@ export async function runClaudeStreamControl(
   });
 
   stderrLines.on("line", (rawLine) => {
+    if (rawLine.trim()) pauseableTimeout.touch();
     const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
     emit({ type: "cli_log", stream: "stderr", line });
     stderrTail = boundText(stderrTail + (stderrTail ? "\n" : "") + line, 2_048);
@@ -587,7 +605,14 @@ export async function runClaudeStreamControl(
       return;
     }
     if (timedOut) {
-      emit({ type: "failed", error: "本地 CLI 执行超时。", recoverable: true });
+      emit({
+        type: "failed",
+        error: formatRuntimeTimeoutError("本地 CLI", timeoutReason, {
+          timeoutMs: request.timeoutMs,
+          idleTimeoutMs: request.idleTimeoutMs,
+        }),
+        recoverable: true,
+      });
       return;
     }
     if (code !== 0 || (hadFatalResultError && !finalJsonResult)) {
@@ -603,6 +628,7 @@ export async function runClaudeStreamControl(
   } catch (error) {
     emit({ type: "failed", error: errorMessage(error), recoverable: true });
   } finally {
+    request.onTimeoutControlReady?.(null);
     pauseableTimeout.dispose();
     closeStdinOnce();
     request.signal.removeEventListener("abort", onAbort);
