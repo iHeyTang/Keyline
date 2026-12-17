@@ -590,6 +590,32 @@ export class CloudWebBridge {
     };
   }
 
+  markApprovalResolved(approvalId: string): void {
+    const cleanId = approvalId.trim();
+    if (!cleanId) return;
+    const before = this.pendingApprovals.length;
+    this.pendingApprovals = this.pendingApprovals.filter(
+      (a) => String(a.approvalId || a.id || "").trim() !== cleanId,
+    );
+    if (this.pendingApprovals.length !== before) {
+      this.emitState();
+    }
+  }
+
+  private normalizePendingApproval(raw: Record<string, unknown>): Record<string, unknown> {
+    const resolvedId = String(raw.approvalId || raw.id || "").trim();
+    if (!resolvedId) return raw;
+    const detail = raw.detail && typeof raw.detail === "object" && !Array.isArray(raw.detail)
+      ? raw.detail
+      : {};
+    return {
+      ...raw,
+      id: resolvedId,
+      approvalId: resolvedId,
+      detail,
+    };
+  }
+
   async refreshDevices(): Promise<Record<string, unknown>> {
     if (!this.session) return this.buildCloudStatusSnapshot();
     try {
@@ -873,7 +899,9 @@ export class CloudWebBridge {
         }));
       }
       if (Array.isArray(msg.pendingApprovals)) {
-        this.pendingApprovals = msg.pendingApprovals as Array<Record<string, unknown>>;
+        this.pendingApprovals = (msg.pendingApprovals as Array<Record<string, unknown>>)
+          .filter((a) => Boolean(a && typeof a === "object"))
+          .map((a) => this.normalizePendingApproval(a));
       }
       this.emitState();
       this.emitEvent("cloud-workspace-updated", {
@@ -966,11 +994,12 @@ export class CloudWebBridge {
     }
 
     if (type === "approval:request") {
-      const id = String(msg.approvalId || "");
+      const normalized = this.normalizePendingApproval(msg);
+      const id = String(normalized.approvalId || "");
       if (id) {
         this.pendingApprovals = [
-          msg,
-          ...this.pendingApprovals.filter((a) => String(a.approvalId || "") !== id),
+          normalized,
+          ...this.pendingApprovals.filter((a) => String(a.approvalId || a.id || "") !== id),
         ];
         this.emitState();
         this.scheduleWorkspaceRefresh();
@@ -979,9 +1008,9 @@ export class CloudWebBridge {
     }
 
     if (type === "approval:resolved") {
-      const id = String(msg.approvalId || "");
+      const id = String(msg.approvalId || msg.id || "");
       if (id) {
-        this.pendingApprovals = this.pendingApprovals.filter((a) => String(a.approvalId || "") !== id);
+        this.pendingApprovals = this.pendingApprovals.filter((a) => String(a.approvalId || a.id || "") !== id);
         this.emitState();
         this.scheduleWorkspaceRefresh();
       }

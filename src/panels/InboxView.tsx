@@ -457,6 +457,7 @@ export function InboxView({
           onResizeWidth={listRail.setWidth}
           onResetWidth={listRail.resetWidth}
           onResizingChange={listRail.setResizing}
+          onRequestClose={() => listRail.setOpen(false)}
           ariaLabel={t("收件箱列表", "Inbox list")}
           header={(
             <div className="pp-inbox-rail-controls">

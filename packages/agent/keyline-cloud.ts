@@ -212,6 +212,9 @@ export interface CloudInboundApprovalResolve {
   status: "approved" | "rejected" | "expired";
   chosenOptionId?: string;
   note?: string;
+  overrideText?: string;
+  rememberPreference?: boolean;
+  preferenceText?: string;
   responderDeviceId: string;
   responderDeviceName: string;
   resolvedAt: number;

@@ -2535,7 +2535,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             const initialAttachments = (matter.task.attachmentIds ?? [])
               .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
               .filter((a): a is Artifact => Boolean(a));
-            const initialText = stripLegacyAttachmentDisplayText(matter.task.text, initialAttachments.length > 0);
+            const initialText = stripLegacyAttachmentDisplayText(matter.task.text ?? "", initialAttachments.length > 0);
             return (
               <article className="pp-user-msg-wrap" aria-label={tr("任务要求", "Task brief")}>
                 {initialAttachments.length > 0 && (

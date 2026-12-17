@@ -1,11 +1,11 @@
-import { cloudBridge } from "./cloud-bridge";
+import { cloudBridge } from "./cloud-bridge.ts";
 import {
   applyLocaleSnapshot,
   detectBrowserSystemLocale,
   getLocaleSnapshot,
   normalizeLocalePreference,
   tr,
-} from "../shared/i18n";
+} from "../shared/i18n.ts";
 
 export function isTauri(): boolean {
   return false;
@@ -271,6 +271,24 @@ export async function invoke<T = unknown>(
       const deviceId = typeof rpcArgs.deviceId === "string" ? rpcArgs.deviceId : "";
       if (deviceId) await cloudBridge.kickDevice(deviceId);
       return { ok: true, status: cloudBridge.buildCloudStatusSnapshot() } as T;
+    }
+    if (method === "cloud_approval_resolve" || method === "approval_resolve") {
+      const approvalId = typeof rpcArgs.approvalId === "string" && rpcArgs.approvalId.trim()
+        ? rpcArgs.approvalId.trim()
+        : (typeof rpcArgs.id === "string" ? rpcArgs.id.trim() : "");
+      const nextArgs = approvalId ? { ...rpcArgs, approvalId } : rpcArgs;
+      const result = await cloudBridge.invokeCloudWorkspaceRpc<Record<string, unknown>>(method, nextArgs);
+      if (approvalId) {
+        cloudBridge.markApprovalResolved(approvalId);
+      }
+      if (method === "cloud_approval_resolve") {
+        return {
+          ...(result && typeof result === "object" ? result : {}),
+          sent: true,
+          status: cloudBridge.buildCloudStatusSnapshot(),
+        } as T;
+      }
+      return result as T;
     }
 
     if ((method === "matter_create" || method === "matter_instruct") && rpcArgs.attachments) {

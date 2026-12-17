@@ -47,6 +47,7 @@ import {
   DeskRailSectionHeader,
   useDeskListSidebar,
 } from "./DeskListSidebar";
+import { isMobileWebViewport } from "../shared/mobile-web";
 import {
   clampTaskRailToolsMaxHeight,
   computeBottomToolsPaneDragHeight,
@@ -887,7 +888,9 @@ export const TasksView = memo(function TasksView({
   useEffect(() => {
     if (revealListSeq !== prevRevealSeqRef.current) {
       prevRevealSeqRef.current = revealListSeq;
-      taskListRail.setOpen(true);
+      if (!isMobileWebViewport()) {
+        taskListRail.setOpen(true);
+      }
     }
   }, [revealListSeq, taskListRail]);
 
@@ -1961,6 +1964,7 @@ export const TasksView = memo(function TasksView({
           onResizeWidth={taskListRail.setWidth}
           onResetWidth={taskListRail.resetWidth}
           onResizingChange={taskListRail.setResizing}
+          onRequestClose={() => taskListRail.setOpen(false)}
           ariaLabel={tr("任务分组列表", "Grouped task list")}
           bodyLayout="split"
           header={(

@@ -25,6 +25,7 @@ import {
   DeskRailSectionHeader,
   useDeskListSidebar,
 } from "./DeskListSidebar";
+import { isMobileWebViewport } from "../shared/mobile-web";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import {
   arrayBufferToBase64,
@@ -245,7 +246,9 @@ export function ToolsWorkspaceView({
   useEffect(() => {
     if (revealListSeq !== prevRevealSeqRef.current) {
       prevRevealSeqRef.current = revealListSeq;
-      rail.setOpen(true);
+      if (!isMobileWebViewport()) {
+        rail.setOpen(true);
+      }
     }
   }, [revealListSeq, rail]);
 
@@ -1018,6 +1021,7 @@ export function ToolsWorkspaceView({
           onResizeWidth={rail.setWidth}
           onResetWidth={rail.resetWidth}
           onResizingChange={rail.setResizing}
+          onRequestClose={() => rail.setOpen(false)}
           ariaLabel={tr("小工具列表", "Micro-Tools list")}
           header={(
             <div className="pp-task-rail-header">
