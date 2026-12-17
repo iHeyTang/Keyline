@@ -1,0 +1,537 @@
+import type {
+  ConnectorExtensionManifest,
+  ConnectorFieldSpec,
+  ConnectorSecretFieldSpec,
+  ConnectorSidecarInstallJob,
+  ConnectorSidecarInstallManager,
+} from "../connectors/types.ts";
+import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
+
+export const KEYLINE_PLUGIN_SCHEMA_VERSION = 1 as const;
+export const KEYLINE_PLUGIN_MANIFEST_FILE = "manifest.json";
+export const KEYLINE_PLUGIN_REGISTRY_FILE = "registry.json";
+export const KEYLINE_PLUGIN_BINDINGS_FILE = "project-bindings.json";
+export const KEYLINE_PLUGINS_DIR_NAME = "plugins";
+export const KEYLINE_PLUGINS_DATA_DIR_NAME = "plugins-data";
+
+export type KeylinePluginOs = "macos" | "windows" | "linux";
+
+export type KeylinePluginPermission =
+  | "net:localhost"
+  | "net:all"
+  | "fs:data"
+  | "fs:project"
+  | "process:sidecar"
+  | "process:exec"
+  | "pty:spawn"
+  | "workspace:hooks"
+  | "workspace:backend"
+  | "ui:webview"
+  | "storage"
+  | "secrets";
+
+export const KEYLINE_PLUGIN_ELEVATED_PERMISSIONS: readonly KeylinePluginPermission[] = [
+  "fs:project",
+  "process:sidecar",
+  "process:exec",
+  "pty:spawn",
+  "workspace:hooks",
+  "workspace:backend",
+  "ui:webview",
+];
+
+export type KeylinePluginRuntimeMode = "daemon" | "sandbox-fn";
+
+export interface KeylinePluginSidecarInstallSpec {
+  manager: ConnectorSidecarInstallManager;
+  packageName: string;
+  description?: string;
+}
+
+export interface KeylinePluginSidecarSpec {
+  /** Relative executable path inside package (e.g. `bin/keyline-pty-daemon`) or safe binary name on PATH. */
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  healthcheckUrl?: string;
+  /** Optional relative or template Unix domain socket path probed to detect a detached live sidecar. */
+  socketPath?: string;
+  /** When true, the sidecar runs detached in its own session and survives Keyline daemon restarts (e.g. PTY daemon). */
+  detached?: boolean;
+  startupTimeoutMs?: number;
+  autoStart?: boolean;
+  toggleConfigKey?: string;
+  restartPolicy?: "never" | "on-failure";
+  install?: KeylinePluginSidecarInstallSpec;
+}
+
+export interface KeylinePluginRuntimeSpec {
+  mode: KeylinePluginRuntimeMode;
+  transport: "stdio";
+  /** Relative path to entry script (e.g. `plugin.mjs` / `bridge.mjs`). */
+  entry: string;
+  permissions: KeylinePluginPermission[];
+  sidecar?: KeylinePluginSidecarSpec;
+}
+
+export type PluginWorkspacePanelSlot = "conversation.sidebar" | "conversation.bottom_drawer";
+
+export interface PluginWorkspacePanelContribution {
+  id: string;
+  title: string;
+  icon?: string;
+  slot: PluginWorkspacePanelSlot;
+  ui: "webview" | "a2ui";
+  /** Relative HTML entry path inside plugin package when `ui === "webview"`. */
+  entry?: string;
+  /** Safe deterministic `when` clause controlling organic visibility (e.g. `project.hasWorkspace || matter.hasWorktree`). */
+  when?: string;
+  /** Optional keyboard shortcut hint (e.g. `Mod+J`). */
+  shortcut?: string;
+  /** Preferred default height in pixels when rendered in `conversation.bottom_drawer`. */
+  defaultHeight?: number;
+  /** Display priority (higher appears earlier). */
+  priority?: number;
+}
+
+export type PluginContextActionSlot =
+  | "async_command.actions"
+  | "workspace_diff.actions"
+  | "run_step.actions"
+  | "desk.header";
+
+export interface PluginContextActionContribution {
+  id: string;
+  label: string;
+  icon?: string;
+  slot: PluginContextActionSlot;
+  when?: string;
+  /** Optional panel ID in the same plugin to open automatically when this action is clicked. */
+  targetPanelId?: string;
+  /** RPC method invoked on the plugin when triggered (defaults to `action.invoke`). */
+  rpcMethod?: string;
+  tone?: "default" | "accent" | "warn";
+}
+
+export interface PluginWorkspaceHookContribution {
+  events: readonly ("onPrepare" | "onTeardown")[];
+  label?: string;
+  priority?: number;
+}
+
+export interface PluginProjectSettingsContribution {
+  id: string;
+  title: string;
+  description?: string;
+  fields: readonly ConnectorFieldSpec[];
+  secretFields?: readonly ConnectorSecretFieldSpec[];
+}
+
+export interface PluginStatusBadgeContribution {
+  id: string;
+  slot: "desk.header" | "matter.header";
+  label?: string;
+  when?: string;
+}
+
+export type ExecutionIsolationStrength = "process" | "container" | "remote_vm";
+
+export interface PluginExecutionBackendContribution {
+  /** Backend sub-id inside this plugin (full backendId becomes `ext:<slug>:<id>`). */
+  id: string;
+  label: string;
+  description?: string;
+  isolationStrength: ExecutionIsolationStrength;
+  supportsPty?: boolean;
+  supportsPortForward?: boolean;
+  supportsHostTunnel?: boolean;
+  supportsMigration?: boolean;
+  configFields?: readonly ConnectorFieldSpec[];
+}
+
+export interface PluginAgentToolContribution {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  riskLevel?: "read" | "write";
+}
+
+export interface PluginMicroToolContribution {
+  slug: string;
+  title: string;
+  description: string;
+  entry: string;
+  ui?: "a2ui" | "schema";
+  scopeMode?: "global" | "project_bound";
+}
+
+export interface KeylinePluginContributes {
+  connectors?: readonly ConnectorExtensionManifest["connector"][];
+  workspaceHooks?: readonly PluginWorkspaceHookContribution[];
+  projectSettings?: readonly PluginProjectSettingsContribution[];
+  statusBadges?: readonly PluginStatusBadgeContribution[];
+  workspacePanels?: readonly PluginWorkspacePanelContribution[];
+  contextActions?: readonly PluginContextActionContribution[];
+  executionBackends?: readonly PluginExecutionBackendContribution[];
+  agentTools?: readonly PluginAgentToolContribution[];
+  microTools?: readonly PluginMicroToolContribution[];
+}
+
+export interface KeylinePluginManifest {
+  schemaVersion: 1;
+  kind: "plugin";
+  /** Original source format when normalized from a legacy `.klconn` or `.kltool` package. */
+  sourceKind?: "plugin" | "connector" | "micro_tool";
+  slug: string;
+  name: string;
+  shortName?: string;
+  version: string;
+  author?: string;
+  category: string;
+  tagline: string;
+  icon?: string;
+  os?: readonly KeylinePluginOs[];
+  engines?: { keyline?: string };
+  riskLevel: "standard" | "elevated";
+  riskNotice?: string;
+  runtime: KeylinePluginRuntimeSpec;
+  contributes: KeylinePluginContributes;
+}
+
+export interface KeylinePluginImportPreview {
+  format: "klplugin-zip-v1" | "klconn-zip-v1" | "directory";
+  slug: string;
+  name: string;
+  shortName: string;
+  version: string;
+  author?: string;
+  category: string;
+  tagline: string;
+  sourceKind: "plugin" | "connector" | "micro_tool";
+  runtimeMode: KeylinePluginRuntimeMode;
+  permissions: KeylinePluginPermission[];
+  elevatedPermissions: KeylinePluginPermission[];
+  os?: readonly KeylinePluginOs[];
+  riskLevel: "standard" | "elevated";
+  riskNotice?: string;
+  contributionSummary: {
+    connectors: number;
+    workspaceHooks: number;
+    projectSettings: number;
+    statusBadges: number;
+    workspacePanels: number;
+    contextActions: number;
+    executionBackends: number;
+    agentTools: number;
+    microTools: number;
+  };
+  supportsSidecar: boolean;
+  sidecarCommand?: string;
+  sidecarDetached?: boolean;
+  sidecarInstallManager?: ConnectorSidecarInstallManager;
+  sidecarInstallPackage?: string;
+  fileCount: number;
+  totalBytes: number;
+  hasChecksums: boolean;
+  checksumVerified: boolean;
+  iconDataUrl?: string;
+  isUpgrade: boolean;
+  existingVersion?: string;
+}
+
+export interface KeylinePluginSidecarStatus {
+  slug: string;
+  configured: boolean;
+  command?: string;
+  detached?: boolean;
+  installed: boolean;
+  running: boolean;
+  resolvedPath?: string;
+  socketPath?: string;
+  canAutoInstall: boolean;
+  installManager?: ConnectorSidecarInstallManager;
+  installPackage?: string;
+  installDescription?: string;
+  job?: ConnectorSidecarInstallJob;
+}
+
+export interface KeylinePluginRecord {
+  slug: string;
+  enabled: boolean;
+  installedAt: number;
+  updatedAt: number;
+  packageDir: string;
+  dataDir: string;
+  checksumVerified: boolean;
+  fileCount: number;
+  totalBytes: number;
+  iconDataUrl?: string;
+  manifest: KeylinePluginManifest;
+  running: boolean;
+  lastError?: string;
+  sidecar?: KeylinePluginSidecarStatus;
+}
+
+export interface WorkspaceStatusBadge {
+  id: string;
+  pluginSlug: string;
+  label: string;
+  detail?: string;
+  tone?: "neutral" | "ok" | "warn" | "accent";
+  action?:
+    | { kind: "open_browser"; url: string; title?: string }
+    | { kind: "open_panel"; pluginSlug: string; panelId: string; payload?: Record<string, unknown> }
+    | { kind: "copy"; text: string }
+    | { kind: "rpc"; pluginSlug: string; method: string; params?: Record<string, unknown> };
+}
+
+export interface WorkspaceContextSnapshot {
+  matterId?: string;
+  taskId?: string;
+  rootTaskId?: string;
+  projectId?: string;
+  projectName?: string;
+  channelId?: string;
+  cwd?: string;
+  baseCwd?: string;
+  remoteCwd?: string;
+  usedWorktree: boolean;
+  backendId: string;
+  backendIsolation?: ExecutionIsolationStrength;
+  backendHandleId?: string;
+  env: Record<string, string>;
+  metadata: Record<string, unknown>;
+  statusBadges: WorkspaceStatusBadge[];
+  activeAsyncCommands: Array<{
+    jobId: string;
+    label: string;
+    command: string;
+    cwd: string;
+    logPath?: string;
+  }>;
+  hasDiffConflicts: boolean;
+  appearance?: "light" | "dark";
+}
+
+export interface WorkspaceHookPrepareInput {
+  runId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  projectId?: string;
+  projectName?: string;
+  channelId?: string;
+  baseCwd?: string;
+  cwd: string;
+  policy: "shared" | "isolated_dir" | "git_worktree";
+  usedWorktree: boolean;
+  backendId: string;
+  backendHandleId?: string;
+  projectConfig?: Record<string, unknown>;
+}
+
+export interface WorkspaceHookPrepareResult {
+  env?: Record<string, string>;
+  extraWritableDirs?: string[];
+  promptNotes?: string[];
+  metadata?: Record<string, unknown>;
+  statusBadges?: Omit<WorkspaceStatusBadge, "pluginSlug">[];
+  warnings?: string[];
+}
+
+export interface AggregatedWorkspacePrepareResult {
+  env: Record<string, string>;
+  extraWritableDirs: string[];
+  promptNotes: string[];
+  metadata: Record<string, unknown>;
+  statusBadges: WorkspaceStatusBadge[];
+  warnings: string[];
+}
+
+export interface WorkspaceHookTeardownInput {
+  runId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  projectId?: string;
+  baseCwd?: string;
+  cwd: string;
+  usedWorktree: boolean;
+  backendId: string;
+  backendHandleId?: string;
+  metadata?: Record<string, unknown>;
+  projectConfig?: Record<string, unknown>;
+}
+
+export interface ResolvedWorkspacePanelContribution {
+  pluginSlug: string;
+  pluginName: string;
+  panelId: string;
+  title: string;
+  icon?: string;
+  slot: PluginWorkspacePanelSlot;
+  ui: "webview" | "a2ui";
+  entry?: string;
+  shortcut?: string;
+  defaultHeight?: number;
+  priority: number;
+}
+
+export interface ResolvedContextActionContribution {
+  pluginSlug: string;
+  pluginName: string;
+  actionId: string;
+  label: string;
+  icon?: string;
+  slot: PluginContextActionSlot;
+  targetPanelId?: string;
+  rpcMethod: string;
+  tone: "default" | "accent" | "warn";
+}
+
+export interface ResolvedProjectSettingsSection {
+  pluginSlug: string;
+  pluginName: string;
+  sectionId: string;
+  title: string;
+  description?: string;
+  fields: readonly ConnectorFieldSpec[];
+  values: Record<string, unknown>;
+}
+
+export interface ExecutionBackendDescriptor {
+  /** `"local"` or `"ext:<slug>:<backendId>"`. */
+  id: string;
+  pluginSlug?: string;
+  pluginName?: string;
+  backendSubId: string;
+  label: string;
+  description: string;
+  isolationStrength: ExecutionIsolationStrength;
+  supportsPty: boolean;
+  supportsPortForward: boolean;
+  supportsHostTunnel: boolean;
+  supportsMigration: boolean;
+  available: boolean;
+  availabilityMessage?: string;
+  configFields?: readonly ConnectorFieldSpec[];
+  targets?: Array<{ id: string; label: string; detail?: string }>;
+}
+
+export interface ExecutionBackendPrepareRequest {
+  runId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  projectId?: string;
+  baseCwd?: string;
+  localWorktreePath?: string;
+  policy: "shared" | "isolated_dir" | "git_worktree";
+  env?: Record<string, string>;
+  config?: Record<string, unknown>;
+}
+
+export interface ExecutionBackendPrepareResult {
+  handleId: string;
+  backendId: string;
+  cwd: string;
+  remoteCwd?: string;
+  usedWorktree: boolean;
+  isolationStrength: ExecutionIsolationStrength;
+  env?: Record<string, string>;
+  metadata?: Record<string, unknown>;
+  statusBadges?: Omit<WorkspaceStatusBadge, "pluginSlug">[];
+  promptNotes?: string[];
+  warnings?: string[];
+}
+
+export interface ExecutionBackendSpawnSpec {
+  command: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  stdin?: string;
+  timeoutMs?: number;
+}
+
+export interface ExecutionBackendSpawnResult {
+  exitCode: number | null;
+  signal?: string | null;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  durationMs: number;
+}
+
+export interface ExecutionBackendFsEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  size: number;
+  mtimeMs?: number;
+}
+
+export interface ExecutionBackendHostTunnelResult {
+  tunnelId: string;
+  localPort: number;
+  remoteHost: string;
+  remotePort: number;
+  url: string;
+}
+
+export interface ExecutionBackendPortForwardResult {
+  forwardId: string;
+  remotePort: number;
+  localHost: string;
+  localPort: number;
+  url: string;
+}
+
+export interface ExecutionBackendPtyAttachSpec {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  label?: string;
+}
+
+export interface ExecutionBackendProvider {
+  readonly id: string;
+  readonly descriptor: ExecutionBackendDescriptor;
+  probe(config?: Record<string, unknown>): Promise<{ available: boolean; message?: string; targets?: Array<{ id: string; label: string; detail?: string }> }>;
+  prepareWorkspace(req: ExecutionBackendPrepareRequest): Promise<ExecutionBackendPrepareResult>;
+  teardownWorkspace(handleId: string): Promise<void>;
+  spawnProcess(handleId: string, spec: ExecutionBackendSpawnSpec): Promise<ExecutionBackendSpawnResult>;
+  fsListDir(handleId: string, relPath?: string): Promise<ExecutionBackendFsEntry[]>;
+  fsReadFile(handleId: string, relPath: string, opts?: { maxBytes?: number }): Promise<{ content: string; encoding: "utf8" | "base64"; size: number }>;
+  fsWriteFile(handleId: string, relPath: string, content: string, encoding?: "utf8" | "base64"): Promise<{ bytes: number }>;
+  gitDiff?(handleId: string): Promise<WorkspaceDiffSummary>;
+  exposeHostEndpoint?(handleId: string, opts: { localPort: number; label?: string }): Promise<ExecutionBackendHostTunnelResult>;
+  forwardRemotePort?(handleId: string, opts: { remotePort: number; label?: string }): Promise<ExecutionBackendPortForwardResult>;
+  getPtyAttachCommand?(handleId: string, opts?: { cwd?: string }): Promise<ExecutionBackendPtyAttachSpec>;
+}
+
+export interface PluginRuntimeEvent {
+  pluginSlug: string;
+  event: string;
+  payload: unknown;
+  timestamp: number;
+}
+
+export interface ProjectExecutionBinding {
+  projectId: string;
+  backendId: string;
+  backendConfig: Record<string, unknown>;
+  updatedAt: number;
+}
+
+export interface PartnerExecutionBinding {
+  agentId: string;
+  backendId: string;
+  backendConfig: Record<string, unknown>;
+  updatedAt: number;
+}
+
+export interface WorkspacePluginContributionsResponse {
+  context: WorkspaceContextSnapshot;
+  panels: ResolvedWorkspacePanelContribution[];
+  actions: Record<PluginContextActionSlot, ResolvedContextActionContribution[]>;
+  badges: WorkspaceStatusBadge[];
+}

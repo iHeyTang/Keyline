@@ -15,6 +15,7 @@ import type {
   ToolRegistryRecord,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
+import type { ExecutionBackendDescriptor } from "../../packages/agent/plugins/types.ts";
 import {
   hasHardcodedOrgName,
   normalizeOrgNameMentionsToVariable,
@@ -599,6 +600,40 @@ export function PartnerSettingsView({
   const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [executionBackends, setExecutionBackends] = useState<ExecutionBackendDescriptor[]>([]);
+  const [partnerBackendId, setPartnerBackendId] = useState<string>("local");
+
+  useEffect(() => {
+    let cancelled = false;
+    void invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", {
+      method: "execution_backends_list",
+      args: {},
+    })
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setExecutionBackends(list);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedId || creating) {
+      setPartnerBackendId("local");
+      return;
+    }
+    let cancelled = false;
+    void invoke<{ backendId: string }>("agent_workspace_rpc", {
+      method: "execution_backend_binding_get",
+      args: { agentId: selectedId },
+    })
+      .then((res) => {
+        if (!cancelled) setPartnerBackendId(res?.backendId || "local");
+      })
+      .catch(() => {
+        if (!cancelled) setPartnerBackendId("local");
+      });
+    return () => { cancelled = true; };
+  }, [selectedId, creating]);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -1161,6 +1196,16 @@ export function PartnerSettingsView({
         },
       });
       if (saved) {
+        if (executionBackends.length > 1) {
+          await invoke("agent_workspace_rpc", {
+            method: "execution_backend_binding_set",
+            args: {
+              scope: "partner",
+              targetId: saved.id,
+              backendId: partnerBackendId || "local",
+            },
+          }).catch(() => {});
+        }
         const nextDraft = draftFromAgent(saved, defaultProviderId);
         setCreating(false);
         setSelectedId(saved.id);
@@ -2479,6 +2524,34 @@ export function PartnerSettingsView({
                         </CapsuleSelect>
                       </div>
                     </div>
+                    {executionBackends.length > 1 && (() => {
+                      const activeBackend = executionBackends.find((b) => b.id === partnerBackendId) ?? executionBackends[0];
+                      return (
+                        <div className="pp-set-row">
+                          <div className="pp-set-label-wrap">
+                            <label className="pp-set-label" htmlFor="partner-exec-backend">执行后端</label>
+                            <SettingsInfoTip content="选择该伙伴默认运行在本机，还是由已安装插件提供的 Docker 容器、Apple Container 或远程 SSH 开发机中。" />
+                          </div>
+                          <div className="pp-set-control" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <CapsuleSelect
+                              id="partner-exec-backend"
+                              className="pp-set-select"
+                              variant="compact"
+                              selectedLabel={activeBackend?.label || "本机进程（默认）"}
+                              value={partnerBackendId}
+                              onChange={(e) => setPartnerBackendId(e.target.value)}
+                            >
+                              {executionBackends.map((b) => (
+                                <option key={b.id} value={b.id}>{b.label}</option>
+                              ))}
+                            </CapsuleSelect>
+                            {activeBackend?.isolationStrength === "container" && (
+                              <span className="kl-plugin-tag" data-tone="ok">容器强隔离 · 可安心全自动</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-memory">记忆模式</label>

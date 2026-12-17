@@ -657,6 +657,16 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_extension_sidecar_install_status"
         | "connector_extension_sidecar_install_cancel"
         | "connector_extension_sidecar_install_list"
+        | "plugin_inspect"
+        | "plugin_import"
+        | "plugin_toggle"
+        | "plugin_uninstall"
+        | "plugin_sidecar_install"
+        | "plugin_sidecar_status"
+        | "plugin_rpc"
+        | "plugin_action_invoke"
+        | "execution_backend_probe"
+        | "execution_backend_port_forward"
         | "github_status"
         | "github_repos_list"
         | "github_gh_cli_inspect"
@@ -1452,6 +1462,7 @@ impl Client {
             Some("agent-update-state") => Some("agent-update-state"),
             Some("agent-update-resumed") => Some("agent-update-resumed"),
             Some("cloud-state-update") => Some("cloud-state-update"),
+            Some("plugin-event") => Some("plugin-event"),
             _ => None,
         };
         if let Some(event_name) = update_event_name {
@@ -1952,6 +1963,24 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "connector_extension_sidecar_install_status",
     "connector_extension_sidecar_install_cancel",
     "connector_extension_sidecar_install_list",
+    "plugins_list",
+    "plugin_inspect",
+    "plugin_import",
+    "plugin_toggle",
+    "plugin_uninstall",
+    "plugin_sidecar_install",
+    "plugin_sidecar_status",
+    "plugin_project_settings_list",
+    "plugin_project_settings_set",
+    "plugin_workspace_contributions",
+    "plugin_panel_html",
+    "plugin_rpc",
+    "plugin_action_invoke",
+    "execution_backends_list",
+    "execution_backend_binding_get",
+    "execution_backend_binding_set",
+    "execution_backend_probe",
+    "execution_backend_port_forward",
     "github_status",
     "github_repos_list",
     "github_gh_cli_inspect",

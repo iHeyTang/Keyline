@@ -351,6 +351,12 @@ import {
   type WorkspaceBackupSyncConfig,
 } from "./workspace-sync.ts";
 import {
+  KeylinePluginRegistry,
+  LOCAL_EXECUTION_BACKEND_ID,
+  type WorkspaceContextSnapshot,
+  type WorkspaceStatusBadge,
+} from "./plugins/index.ts";
+import {
   KeylineCloudService,
   type CloudInboundExecutionJob,
   type CloudInboundRpcRequest,
@@ -362,6 +368,7 @@ const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
   "a2ui-session-update",
   "cloud-state-update",
   "agent-runtime-error",
+  "plugin-event",
 ]);
 
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
@@ -543,6 +550,24 @@ export class AgentEngine {
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   readonly connectorExtensions: ConnectorExtensionRegistry;
+  readonly plugins: KeylinePluginRegistry;
+  private readonly workspaceSessions = new Map<string, {
+    runId: string;
+    taskId?: string;
+    rootTaskId?: string;
+    projectId?: string;
+    channelId: string;
+    cwd: string;
+    baseCwd?: string;
+    remoteCwd?: string;
+    usedWorktree: boolean;
+    backendId: string;
+    backendHandleId?: string;
+    env: Record<string, string>;
+    metadata: Record<string, unknown>;
+    statusBadges: WorkspaceStatusBadge[];
+    updatedAt: number;
+  }>();
   readonly cloudService: KeylineCloudService;
   readonly marketplaceClient: TemplateMarketplaceClient;
   private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
@@ -1021,6 +1046,24 @@ export class AgentEngine {
       connectorManager: this.connectors,
     });
     this.connectorExtensions.loadAllEnabled();
+    this.plugins = new KeylinePluginRegistry({
+      dataDir: store.dataDir,
+      onEvent: (ev) => {
+        this.emitCustomEvent?.("plugin-event", ev);
+      },
+      resolveWorkspaceBackendHandle: (query) => {
+        const session = this.findLatestWorkspaceSession(query);
+        if (!session || !session.backendHandleId || session.backendId === LOCAL_EXECUTION_BACKEND_ID) {
+          return undefined;
+        }
+        return {
+          backendId: session.backendId,
+          backendHandleId: session.backendHandleId,
+          cwd: session.remoteCwd || session.cwd,
+        };
+      },
+    });
+    this.plugins.loadInstalledPlugins();
     this.qrOnboarding.setPluginResolver((platform) => {
       const plugin = this.connectors.tryGetPlugin(platform);
       if (!plugin) return undefined;
@@ -1197,6 +1240,7 @@ export class AgentEngine {
       microToolHostBridge: this.microToolHostBridge,
       microToolTestHostBridge: this.microToolTestHostBridge,
       asyncCommands: this.asyncCommands,
+      resolveWorkspaceEnv: (runId) => this.workspaceSessions.get(runId)?.env,
       onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       asyncWakeups: this.asyncWakeups,
       onWakeupWatchChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
@@ -2679,6 +2723,159 @@ export class AgentEngine {
       }
       case "connector_extension_sidecar_install_list": {
         return this.connectorExtensions.listSidecarInstallJobs({ activeOnly: Boolean(args.activeOnly) });
+      }
+      case "plugins_list": {
+        return this.plugins.listPlugins();
+      }
+      case "plugin_inspect": {
+        return this.plugins.inspectImport({
+          ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
+            ? { archiveBase64: args.archiveBase64.trim() }
+            : {}),
+          ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
+            ? { directoryPath: args.directoryPath.trim() }
+            : {}),
+        });
+      }
+      case "plugin_import": {
+        return this.plugins.importPlugin({
+          ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
+            ? { archiveBase64: args.archiveBase64.trim() }
+            : {}),
+          ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
+            ? { directoryPath: args.directoryPath.trim() }
+            : {}),
+          ...(typeof args.enable === "boolean" ? { enable: args.enable } : {}),
+        }).then((saved) => {
+          this.publish(this.snapshot());
+          return saved;
+        });
+      }
+      case "plugin_toggle": {
+        const slug = validation(args.slug, "插件标识", 80);
+        return this.plugins.togglePlugin(slug, Boolean(args.enabled)).then((updated) => {
+          this.publish(this.snapshot());
+          return updated;
+        });
+      }
+      case "plugin_uninstall": {
+        const slug = validation(args.slug, "插件标识", 80);
+        return this.plugins.uninstallPlugin(slug, { purgeData: args.purgeData === true }).then((res) => {
+          this.publish(this.snapshot());
+          return res;
+        });
+      }
+      case "plugin_sidecar_install": {
+        const slug = validation(args.slug, "插件标识", 80);
+        return this.plugins.startSidecarInstall(slug);
+      }
+      case "plugin_sidecar_status": {
+        const slug = validation(args.slug, "插件标识", 80);
+        return this.plugins.getSidecarStatus(slug);
+      }
+      case "plugin_project_settings_list": {
+        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        return this.plugins.listProjectSettingsSections(projectId);
+      }
+      case "plugin_project_settings_set": {
+        const projectId = validation(args.projectId, "项目标识", 80);
+        const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
+        const sectionId = validation(args.sectionId, "配置区块标识", 80);
+        const values = args.values && typeof args.values === "object" && !Array.isArray(args.values)
+          ? (args.values as Record<string, unknown>)
+          : {};
+        const saved = this.plugins.setProjectPluginSettings(projectId, slug, sectionId, values);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "plugin_workspace_contributions": {
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? args.rootTaskId.trim() : undefined;
+        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
+        const hasDiffConflicts = args.hasDiffConflicts === true;
+        const snapshot = this.buildWorkspaceContextSnapshot({
+          taskId,
+          rootTaskId,
+          projectId,
+          channelId,
+          hasDiffConflicts,
+        });
+        return this.plugins.resolveWorkspaceContributions(snapshot);
+      }
+      case "plugin_panel_html": {
+        const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
+        const panelId = validation(args.panelId, "面板标识", 80);
+        return this.plugins.buildPluginPanelHtml(slug, panelId);
+      }
+      case "plugin_rpc": {
+        const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
+        const rpcMethod = validation(args.rpcMethod ?? args.methodName, "插件方法名", 120);
+        const params = args.params && typeof args.params === "object" && !Array.isArray(args.params)
+          ? (args.params as Record<string, unknown>)
+          : {};
+        const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+          ? Math.max(1_000, Math.min(120_000, Math.round(args.timeoutMs)))
+          : undefined;
+        return this.plugins.invokePluginRpc(slug, rpcMethod, params, timeoutMs);
+      }
+      case "plugin_action_invoke": {
+        const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
+        const actionId = validation(args.actionId, "动作标识", 80);
+        const payload = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+          ? (args.payload as Record<string, unknown>)
+          : {};
+        return this.plugins.invokeContextAction(slug, actionId, payload);
+      }
+      case "execution_backends_list": {
+        return this.plugins.listExecutionBackends();
+      }
+      case "execution_backend_binding_get": {
+        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        return this.plugins.getExecutionBackendBinding({ projectId, agentId });
+      }
+      case "execution_backend_binding_set": {
+        const scope = args.scope === "partner" ? "partner" : "project";
+        const targetId = validation(args.targetId ?? args.projectId ?? args.agentId, "绑定目标标识", 80);
+        const backendId = typeof args.backendId === "string" && args.backendId.trim()
+          ? args.backendId.trim()
+          : LOCAL_EXECUTION_BACKEND_ID;
+        const backendConfig = args.backendConfig && typeof args.backendConfig === "object" && !Array.isArray(args.backendConfig)
+          ? (args.backendConfig as Record<string, unknown>)
+          : {};
+        const saved = scope === "partner"
+          ? this.plugins.setPartnerExecutionBackend(targetId, backendId, backendConfig)
+          : this.plugins.setProjectExecutionBackend(targetId, backendId, backendConfig);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "execution_backend_probe": {
+        const backendId = validation(args.backendId, "执行后端标识", 120);
+        const config = args.config && typeof args.config === "object" && !Array.isArray(args.config)
+          ? (args.config as Record<string, unknown>)
+          : undefined;
+        return this.plugins.probeExecutionBackend(backendId, config);
+      }
+      case "execution_backend_port_forward": {
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? args.rootTaskId.trim() : undefined;
+        const remotePort = typeof args.remotePort === "number" && Number.isFinite(args.remotePort)
+          ? Math.round(args.remotePort)
+          : 0;
+        if (remotePort <= 0 || remotePort > 65535) throw new Error("无效的远端端口号。");
+        const session = this.findLatestWorkspaceSession({ taskId, rootTaskId });
+        if (!session?.backendHandleId || session.backendId === LOCAL_EXECUTION_BACKEND_ID) {
+          throw new Error("当前任务运行在本机环境，无需远端端口转发。");
+        }
+        const provider = this.plugins.getExecutionBackend(session.backendId);
+        if (!provider.forwardRemotePort) {
+          throw new Error(`执行后端「${provider.descriptor.label}」不支持远端端口转发。`);
+        }
+        return provider.forwardRemotePort(session.backendHandleId, {
+          remotePort,
+          label: typeof args.label === "string" ? args.label : undefined,
+        });
       }
       case "endpoint_upsert": {
         const input = args as unknown as PlatformEndpointUpsertInput;
@@ -6901,6 +7098,15 @@ export class AgentEngine {
       case "matter_workspace_diff": {
         const taskId = validation(args.taskId, "任务标识", 64);
         return (async () => {
+          const remoteSession = this.findLatestWorkspaceSession({ taskId, rootTaskId: taskId });
+          if (remoteSession?.backendHandleId && remoteSession.backendId !== LOCAL_EXECUTION_BACKEND_ID) {
+            try {
+              const provider = this.plugins.getExecutionBackend(remoteSession.backendId);
+              if (provider.gitDiff) {
+                return await provider.gitDiff(remoteSession.backendHandleId);
+              }
+            } catch { /* fall back to local diff inspection */ }
+          }
           const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
           return inspectWorkspaceDiff(workspaceDir, targetDir);
         })();
@@ -11724,6 +11930,22 @@ export class AgentEngine {
         : (rootTaskId
           ? `matter:${rootTaskId}`
           : `chat:${channel.id}:${agent.id}`);
+      const earlyProjectId = task?.projectId
+        ?? (rootTaskId && rootTaskId !== task?.id ? this.store.background.findTask(rootTaskId)?.projectId : undefined);
+      const earlyProject = earlyProjectId ? this.store.workspace.findProject(earlyProjectId) : undefined;
+      const executionBinding = this.plugins.getExecutionBackendBinding({
+        projectId: earlyProjectId,
+        agentId: agent.id,
+      });
+      let resolvedExecutionBackend;
+      if (executionBinding.backendId !== LOCAL_EXECUTION_BACKEND_ID) {
+        try {
+          resolvedExecutionBackend = this.plugins.getExecutionBackend(executionBinding.backendId);
+        } catch {
+          resolvedExecutionBackend = undefined;
+        }
+      }
+
       const executionWorkspace = await prepareExecutionWorkspace({
         stateDir: orgStateDir,
         workspaceDir: orgWorkspaceDir,
@@ -11731,13 +11953,42 @@ export class AgentEngine {
         sessionExchangeKey,
         policy,
         baseCwd,
+        taskId: backgroundTaskId,
         rootTaskId,
+        projectId: earlyProjectId,
+        projectName: earlyProject?.name,
+        channelId: channel.id,
         briefMarkdown: "",
         attachments: submission.artifacts.map((artifact) => ({
           artifact,
           sourcePath: this.store.resolveArtifactBlobPath(artifact.id).path,
         })),
+        executionBackend: resolvedExecutionBackend,
+        executionBackendConfig: executionBinding.backendConfig,
+        runPrepareHooks: (hookInput) => this.plugins.runWorkspacePrepareHooks(hookInput),
+        runTeardownHooks: (hookInput) => this.plugins.runWorkspaceTeardownHooks(hookInput),
       });
+      this.workspaceSessions.set(runId, {
+        runId,
+        taskId: backgroundTaskId,
+        rootTaskId,
+        projectId: earlyProjectId,
+        channelId: channel.id,
+        cwd: executionWorkspace.cwd,
+        baseCwd,
+        remoteCwd: executionWorkspace.remoteCwd,
+        usedWorktree: executionWorkspace.usedWorktree,
+        backendId: executionWorkspace.backendId ?? LOCAL_EXECUTION_BACKEND_ID,
+        backendHandleId: executionWorkspace.backendHandleId,
+        env: { ...(executionWorkspace.env ?? {}) },
+        metadata: { ...(executionWorkspace.pluginMetadata ?? {}) },
+        statusBadges: [...(executionWorkspace.statusBadges ?? [])],
+        updatedAt: Date.now(),
+      });
+      if (this.workspaceSessions.size > 160) {
+        const oldestKey = this.workspaceSessions.keys().next().value;
+        if (oldestKey) this.workspaceSessions.delete(oldestKey);
+      }
       workspaceCleanup = async () => {
         if (executionWorkspace.usedWorktree && await hasMeaningfulWorkspaceChanges(executionWorkspace.cwd)) {
           // Keep dirty isolated git worktree alive so the user can review Diff & apply/discard cleanly
@@ -11830,6 +12081,7 @@ export class AgentEngine {
         ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
         ...(explicitSkillBlocks.length ? [`\n## Explicitly Invoked Skills\n${explicitSkillBlocks.join("\n\n")}`] : []),
         ...(connectorGuidance.length ? [`\n## External Platform Context\n${connectorGuidance.join("\n")}`] : []),
+        ...(executionWorkspace.promptNotes?.length ? [`\n## Workspace Environment Notes\n${executionWorkspace.promptNotes.map((line) => `- ${line}`).join("\n")}`] : []),
         `\n## Request\n${request.text}`,
       ];
       try {
@@ -12339,11 +12591,38 @@ export class AgentEngine {
         }
         attemptRunCount += 1;
 
-        const runtimeExtraWritableDirs = effectiveTrustScope === "owner"
-          && effectiveSafetyMode !== "readonly"
-          && this.store.connectors.listEndpoints("feishu").length > 0
-          ? resolveLarkCliWritableDirs({ ensureTokenDir: true })
-          : [];
+        const runtimeExtraWritableDirs = [
+          ...(effectiveTrustScope === "owner"
+            && effectiveSafetyMode !== "readonly"
+            && this.store.connectors.listEndpoints("feishu").length > 0
+            ? resolveLarkCliWritableDirs({ ensureTokenDir: true })
+            : []),
+          ...(executionWorkspace.extraWritableDirs ?? []),
+        ];
+        const runtimeWorkspaceEnv: Record<string, string> = {
+          ...(executionWorkspace.env ?? {}),
+        };
+        if (
+          executionWorkspace.backendId
+          && executionWorkspace.backendId !== LOCAL_EXECUTION_BACKEND_ID
+          && executionWorkspace.backendHandleId
+          && mcpEndpoint?.url
+        ) {
+          try {
+            const parsedMcp = new URL(mcpEndpoint.url);
+            const mcpPort = Number(parsedMcp.port);
+            if (mcpPort > 0) {
+              const providerBackend = this.plugins.getExecutionBackend(executionWorkspace.backendId);
+              if (providerBackend.exposeHostEndpoint) {
+                const tunnel = await providerBackend.exposeHostEndpoint(executionWorkspace.backendHandleId, {
+                  localPort: mcpPort,
+                  label: "keyline-mcp",
+                });
+                runtimeWorkspaceEnv.KEYLINE_REMOTE_MCP_URL = tunnel.url;
+              }
+            }
+          } catch { /* non-fatal remote MCP tunnel setup */ }
+        }
 
         await attemptAdapter.run({
           runId,
@@ -12361,6 +12640,9 @@ export class AgentEngine {
             ...unifiedMemoryGuidance,
             ...autonomyGuidance,
             ...v2Guidance,
+            ...(executionWorkspace.promptNotes?.length
+              ? [`## Workspace Environment Notes\n${executionWorkspace.promptNotes.map((line) => `- ${line}`).join("\n")}`]
+              : []),
           ].filter(Boolean).join("\n\n"),
           ...(perTurnContext ? { turnContext: perTurnContext } : {}),
           attachments: submission.artifacts,
@@ -12373,6 +12655,7 @@ export class AgentEngine {
           outputsDir: executionWorkspace.outputsDir,
           ...(executionWorkspace.stableWritableDir ? { stableWritableDir: executionWorkspace.stableWritableDir } : {}),
           ...(runtimeExtraWritableDirs.length > 0 ? { extraWritableDirs: runtimeExtraWritableDirs } : {}),
+          ...(Object.keys(runtimeWorkspaceEnv).length > 0 ? { extraEnv: runtimeWorkspaceEnv } : {}),
           timeoutMs: channel.guardrails.taskTimeoutMs,
           idleTimeoutMs: channel.guardrails.taskIdleTimeoutMs ?? DEFAULT_TASK_IDLE_TIMEOUT_MS,
           signal: active.externalAbort!.signal,
@@ -15578,6 +15861,7 @@ export class AgentEngine {
     const preservedAsyncCommandIds = opts.preserveAsyncCommands
       ? this.asyncCommands.prepareForRestart()
       : [];
+    void this.plugins.stopAll({ preserveDetachedSidecars: opts.preserveAsyncCommands });
     const checkpoint = this.store.capturePlannedRestartCheckpoint({
       reason: opts.reason,
       autoResume: opts.autoResume,
@@ -15809,6 +16093,98 @@ export class AgentEngine {
     }
   }
 
+  private findLatestWorkspaceSession(query: {
+    taskId?: string;
+    rootTaskId?: string;
+    matterId?: string;
+    channelId?: string;
+    cwd?: string;
+  }) {
+    let best: ReturnType<typeof this.workspaceSessions.get> | undefined;
+    for (const session of this.workspaceSessions.values()) {
+      const matches =
+        (query.taskId && (session.taskId === query.taskId || session.rootTaskId === query.taskId))
+        || (query.rootTaskId && (session.rootTaskId === query.rootTaskId || session.taskId === query.rootTaskId))
+        || (query.matterId && (session.rootTaskId === query.matterId || session.taskId === query.matterId))
+        || (query.channelId && session.channelId === query.channelId)
+        || (query.cwd && (session.cwd === query.cwd || session.remoteCwd === query.cwd));
+      if (!matches) continue;
+      if (!best || session.updatedAt >= best.updatedAt) {
+        best = session;
+      }
+    }
+    return best;
+  }
+
+  private buildWorkspaceContextSnapshot(query: {
+    taskId?: string;
+    rootTaskId?: string;
+    projectId?: string;
+    channelId?: string;
+    hasDiffConflicts?: boolean;
+  }): WorkspaceContextSnapshot {
+    const taskRecord = query.taskId
+      ? this.store.background.findTask(query.taskId)
+      : (query.rootTaskId ? this.store.background.findTask(query.rootTaskId) : undefined);
+    const resolvedRootTaskId = query.rootTaskId ?? taskRecord?.rootTaskId ?? (taskRecord?.taskKind === "matter" ? taskRecord.id : undefined);
+    const resolvedProjectId = query.projectId ?? taskRecord?.projectId
+      ?? (resolvedRootTaskId && resolvedRootTaskId !== taskRecord?.id
+        ? this.store.background.findTask(resolvedRootTaskId)?.projectId
+        : undefined);
+    const project = resolvedProjectId ? this.store.workspace.findProject(resolvedProjectId) : undefined;
+    const session = this.findLatestWorkspaceSession({
+      taskId: query.taskId,
+      rootTaskId: resolvedRootTaskId,
+      channelId: query.channelId ?? taskRecord?.channelId,
+    });
+    const activeAsyncCommands = this.asyncCommands
+      .listActiveSummaries({
+        ...(resolvedRootTaskId ? { rootTaskId: resolvedRootTaskId } : (query.channelId ? { channelId: query.channelId } : {})),
+      })
+      .map((cmd) => ({
+        jobId: cmd.jobId,
+        label: cmd.label,
+        command: cmd.command,
+        cwd: cmd.cwd,
+        logPath: cmd.logPath,
+      }));
+    const backendBinding = this.plugins.getExecutionBackendBinding({
+      projectId: resolvedProjectId,
+      agentId: taskRecord?.assigneeAgentId ?? taskRecord?.ownerAgentId,
+    });
+    const effectiveBackendId = session?.backendId ?? backendBinding.backendId ?? LOCAL_EXECUTION_BACKEND_ID;
+    let backendIsolation: WorkspaceContextSnapshot["backendIsolation"] = "process";
+    try {
+      backendIsolation = this.plugins.getExecutionBackend(effectiveBackendId).descriptor.isolationStrength;
+    } catch { /* default process */ }
+    const cwd = session?.cwd ?? taskRecord?.workspacePath ?? project?.defaultCwd ?? undefined;
+    const baseCwd = session?.baseCwd ?? project?.defaultCwd ?? undefined;
+    const usedWorktree = Boolean(
+      session?.usedWorktree
+      || (cwd && baseCwd && cwd !== baseCwd && cwd.includes("/worktrees/")),
+    );
+
+    return {
+      ...(resolvedRootTaskId ? { matterId: resolvedRootTaskId, rootTaskId: resolvedRootTaskId } : {}),
+      ...(query.taskId ? { taskId: query.taskId } : {}),
+      ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+      ...(project?.name ? { projectName: project.name } : {}),
+      ...(query.channelId || taskRecord?.channelId ? { channelId: query.channelId ?? taskRecord?.channelId } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(baseCwd ? { baseCwd } : {}),
+      ...(session?.remoteCwd ? { remoteCwd: session.remoteCwd } : {}),
+      usedWorktree,
+      backendId: effectiveBackendId,
+      backendIsolation,
+      ...(session?.backendHandleId ? { backendHandleId: session.backendHandleId } : {}),
+      env: { ...(session?.env ?? {}) },
+      metadata: { ...(session?.metadata ?? {}) },
+      statusBadges: [...(session?.statusBadges ?? [])],
+      activeAsyncCommands,
+      hasDiffConflicts: Boolean(query.hasDiffConflicts),
+    };
+  }
+
   close(opts?: { preserveAsyncCommands?: boolean }) {
     this.closed = true;
     clearImmediate(this.memoryJob);
@@ -15879,6 +16255,7 @@ export class AgentEngine {
     this.runtimeLifecycle.shutdown();
     this.cliAdapter.dispose();
     this.acpAdapter.dispose();
+    void this.plugins.stopAll({ preserveDetachedSidecars: this.plannedRestartPrepared });
     void this.connectorExtensions.close();
     this.connectors.close();
     this.orchestrator.close();

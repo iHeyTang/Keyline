@@ -6,6 +6,7 @@ import type {
   WorkspaceDiffFile,
   WorkspaceDiffSummary,
 } from "../../packages/agent/workspace-diff.ts";
+import type { ResolvedContextActionContribution } from "../../packages/agent/plugins/types.ts";
 import type {
   WorkspaceCiChecksResult,
   WorkspaceCreatePrResult,
@@ -54,6 +55,8 @@ export function WorkspaceDiffPanel({
   defaultCollapsed = false,
   className,
   onApplied,
+  pluginActions,
+  onTriggerPluginAction,
 }: {
   taskId: string;
   refreshSeq?: number;
@@ -62,6 +65,8 @@ export function WorkspaceDiffPanel({
   defaultCollapsed?: boolean;
   className?: string;
   onApplied?: () => void;
+  pluginActions?: readonly ResolvedContextActionContribution[];
+  onTriggerPluginAction?: (action: ResolvedContextActionContribution, info: { workspacePath?: string; hasConflicts: boolean }) => void;
 }) {
   const [summary, setSummary] = useState<WorkspaceDiffSummary | null>(null);
   const [deliveryProfile, setDeliveryProfile] = useState<WorkspaceDeliveryProfile | null>(null);
@@ -532,6 +537,20 @@ export function WorkspaceDiffPanel({
                   {revealInFileManagerLabel()}
                 </button>
               )}
+              {pluginActions && pluginActions.length > 0 && onTriggerPluginAction && pluginActions.map((act) => (
+                <button
+                  key={`${act.pluginSlug}:${act.actionId}`}
+                  type="button"
+                  className="kl-plugin-ctx-btn"
+                  data-tone={act.tone}
+                  onClick={() => onTriggerPluginAction(act, {
+                    workspacePath: summary?.workspacePath || deliveryProfile?.workspacePath,
+                    hasConflicts: conflicts.length > 0,
+                  })}
+                >
+                  {act.label}
+                </button>
+              ))}
               {canOpenTerminal && (
                 <button
                   type="button"

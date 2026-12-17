@@ -36,7 +36,7 @@ export const KLPACK_FORMAT_V1 = "keyline-pack-v1" as const;
 export const KLPACK_MANIFEST_FILE = "manifest.json";
 export const TEMPLATE_REMIX_LEDGER_SETTING_KEY = "template_remix_ledger_v1";
 
-export type KlpackTemplateKind = "bundle" | "partner" | "playbook" | "tool" | "skill";
+export type KlpackTemplateKind = "bundle" | "partner" | "playbook" | "tool" | "skill" | "plugin";
 export type KlpackCategory =
   | "engineering"
   | "product"
@@ -61,15 +61,30 @@ export interface KlpackCounts {
   tools: number;
   skills: number;
   automations: number;
+  plugins?: number;
 }
 
 export interface KlpackSecuritySummary {
   hasMicroToolScripts: boolean;
   hasSkillScripts: boolean;
+  hasPluginDaemon?: boolean;
+  hasPluginSidecar?: boolean;
   elevatedToolPermissions: string[];
+  pluginPermissions?: string[];
   toolExecCommands: string[];
   sanitizationApplied: boolean;
   redactedCount: number;
+}
+
+export interface KlpackPluginRefEntry {
+  slug: string;
+  name: string;
+  tagline: string;
+  version: string;
+  archivePath?: string;
+  permissions: string[];
+  hasSidecar?: boolean;
+  contributesSummary?: string[];
 }
 
 export interface KlpackPartnerEntry {
@@ -163,6 +178,7 @@ export interface KlpackManifestV1 {
     tools: KlpackToolRefEntry[];
     skills: KlpackSkillRefEntry[];
     automations: KlpackAutomationDraftEntry[];
+    plugins?: KlpackPluginRefEntry[];
   };
 }
 

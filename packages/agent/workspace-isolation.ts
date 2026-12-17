@@ -6,6 +6,13 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 import type { AgentMcpServerConfig, Artifact, WorkspacePolicy } from "./protocol.ts";
+import type {
+  AggregatedWorkspacePrepareResult,
+  ExecutionBackendProvider,
+  WorkspaceHookPrepareInput,
+  WorkspaceHookTeardownInput,
+  WorkspaceStatusBadge,
+} from "./plugins/types.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import { formatSkillAsMarkdown, renderSkillTemplateVars, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
 
@@ -130,6 +137,22 @@ export interface PreparedWorkspace {
   mcpConfigPath: string;
   usedWorktree: boolean;
   isolationWarning?: string;
+  /** Environment variables contributed by Workspace Hook / ExecutionBackend plugins (e.g. PORT, API_PORT). */
+  env?: Record<string, string>;
+  /** Extra writable paths requested by Workspace Hook plugins. */
+  extraWritableDirs?: string[];
+  /** Concise prompt guidance lines injected into the Agent brief (e.g. allocated ports / remote context). */
+  promptNotes?: string[];
+  /** Live status badges contributed by Workspace Hook / ExecutionBackend plugins. */
+  statusBadges?: WorkspaceStatusBadge[];
+  /** Arbitrary per-plugin metadata persisted for teardown & UI context. */
+  pluginMetadata?: Record<string, unknown>;
+  /** Active ExecutionBackend identifier (`"local"` or `"ext:<slug>:<id>"`). */
+  backendId?: string;
+  /** Handle returned by the active ExecutionBackend for process/fs/diff/PTY operations. */
+  backendHandleId?: string;
+  /** Remote/container path when executed via a non-local ExecutionBackend. */
+  remoteCwd?: string;
   cleanup(): Promise<void>;
 }
 
@@ -677,10 +700,21 @@ export async function prepareExecutionWorkspace(options: {
   sessionExchangeKey?: string;
   policy: WorkspacePolicy;
   baseCwd?: string;
+  taskId?: string;
   rootTaskId?: string;
+  projectId?: string;
+  projectName?: string;
+  channelId?: string;
   briefMarkdown: string;
   attachments: { artifact: Artifact; sourcePath?: string; readBytes?: () => Buffer }[];
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">;
+  /** Optional ExecutionBackend SPI provider (defaults to local execution when omitted or `"local"`). */
+  executionBackend?: ExecutionBackendProvider;
+  /** Optional per-project / per-partner backend config passed to `executionBackend.prepareWorkspace`. */
+  executionBackendConfig?: Record<string, unknown>;
+  /** Optional plugin workspace lifecycle hooks (`onPrepare` / `onTeardown`). */
+  runPrepareHooks?: (input: WorkspaceHookPrepareInput) => Promise<AggregatedWorkspacePrepareResult>;
+  runTeardownHooks?: (input: WorkspaceHookTeardownInput) => Promise<void>;
 }): Promise<PreparedWorkspace> {
   const effectiveStateDir = options.stateDir ?? options.dataDir;
   const effectiveWorkspaceDir = options.workspaceDir ?? options.dataDir;
@@ -822,6 +856,119 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
   }
 
+  let backendId = "local";
+  let backendHandleId: string | undefined;
+  let remoteCwd: string | undefined;
+  const mergedEnv: Record<string, string> = {};
+  const extraWritableDirs: string[] = [];
+  const promptNotes: string[] = [];
+  const statusBadges: WorkspaceStatusBadge[] = [];
+  const pluginMetadata: Record<string, unknown> = {};
+  const warnings: string[] = [];
+  if (isolationWarning) warnings.push(isolationWarning);
+
+  // Stage 3: Delegate to external ExecutionBackend SPI when a non-local backend is bound.
+  const externalBackend = options.executionBackend && options.executionBackend.id !== "local"
+    ? options.executionBackend
+    : undefined;
+  const baseCleanup = cleanup;
+  if (externalBackend) {
+    try {
+      const prepared = await externalBackend.prepareWorkspace({
+        runId: options.runId,
+        taskId: options.taskId,
+        rootTaskId: options.rootTaskId,
+        projectId: options.projectId,
+        baseCwd: normalizedBase,
+        localWorktreePath: usedWorktree ? cwd : undefined,
+        policy: options.policy,
+        env: mergedEnv,
+        config: options.executionBackendConfig,
+      });
+      backendId = prepared.backendId || externalBackend.id;
+      backendHandleId = prepared.handleId;
+      remoteCwd = prepared.remoteCwd;
+      if (prepared.cwd && existsSync(prepared.cwd)) {
+        cwd = prepared.cwd;
+      }
+      if (prepared.env) Object.assign(mergedEnv, prepared.env);
+      if (prepared.promptNotes?.length) promptNotes.push(...prepared.promptNotes);
+      if (prepared.warnings?.length) warnings.push(...prepared.warnings);
+      if (prepared.metadata) pluginMetadata[backendId] = prepared.metadata;
+      if (prepared.statusBadges?.length) {
+        for (const badge of prepared.statusBadges) {
+          statusBadges.push({
+            ...badge,
+            pluginSlug: externalBackend.descriptor.pluginSlug ?? backendId,
+          });
+        }
+      }
+      cleanup = async () => {
+        try {
+          await externalBackend.teardownWorkspace(prepared.handleId);
+        } catch { /* non-fatal remote teardown */ }
+        await baseCleanup();
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`外部执行后端（${externalBackend.descriptor.label}）准备失败，已回退本机工作区：${msg}`);
+      backendId = "local";
+    }
+  }
+
+  // Stage 1: Execute registered Workspace Prepare Hooks (env copy, dependency CoW, port pool, setup script).
+  if (options.runPrepareHooks) {
+    try {
+      const hookResult = await options.runPrepareHooks({
+        runId: options.runId,
+        taskId: options.taskId,
+        rootTaskId: options.rootTaskId,
+        projectId: options.projectId,
+        projectName: options.projectName,
+        channelId: options.channelId,
+        baseCwd: normalizedBase,
+        cwd,
+        policy: options.policy,
+        usedWorktree,
+        backendId,
+        backendHandleId,
+      });
+      Object.assign(mergedEnv, hookResult.env);
+      for (const dir of hookResult.extraWritableDirs) {
+        if (!extraWritableDirs.includes(dir)) extraWritableDirs.push(dir);
+      }
+      promptNotes.push(...hookResult.promptNotes);
+      Object.assign(pluginMetadata, hookResult.metadata);
+      statusBadges.push(...hookResult.statusBadges);
+      warnings.push(...hookResult.warnings);
+    } catch (err) {
+      warnings.push(`工作区准备钩子执行异常：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const prevCleanup = cleanup;
+  if (options.runTeardownHooks) {
+    const runTeardown = options.runTeardownHooks;
+    cleanup = async () => {
+      try {
+        await runTeardown({
+          runId: options.runId,
+          taskId: options.taskId,
+          rootTaskId: options.rootTaskId,
+          projectId: options.projectId,
+          baseCwd: normalizedBase,
+          cwd,
+          usedWorktree,
+          backendId,
+          backendHandleId,
+          metadata: pluginMetadata,
+        });
+      } catch { /* non-fatal teardown hook */ }
+      await prevCleanup();
+    };
+  }
+
+  const finalWarning = warnings.length > 0 ? warnings.join(" ") : undefined;
   return {
     taskDir,
     cwd,
@@ -831,7 +978,15 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     ...(sharedDir ? { sharedDir } : {}),
     mcpConfigPath,
     usedWorktree,
-    ...(isolationWarning ? { isolationWarning } : {}),
+    ...(finalWarning ? { isolationWarning: finalWarning } : {}),
+    ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+    ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
+    ...(promptNotes.length > 0 ? { promptNotes } : {}),
+    ...(statusBadges.length > 0 ? { statusBadges } : {}),
+    ...(Object.keys(pluginMetadata).length > 0 ? { pluginMetadata } : {}),
+    backendId,
+    ...(backendHandleId ? { backendHandleId } : {}),
+    ...(remoteCwd ? { remoteCwd } : {}),
     cleanup,
   };
 }
