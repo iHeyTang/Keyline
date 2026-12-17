@@ -199,7 +199,7 @@ export interface SpawnCliInstallJobOptions<TJob extends BaseCliInstallJob> {
 
 /**
  * Shared background CLI installation runner used by both AI runtime engines and
- * `.klconn` connector extension sidecars. Provides ANSI-stripped rolling logs,
+ * `.klplugin` plugin sidecars. Provides ANSI-stripped rolling logs,
  * timeout enforcement, graceful cancellation, and post-install verification.
  */
 export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(

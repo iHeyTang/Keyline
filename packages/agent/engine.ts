@@ -39,7 +39,6 @@ import { inspectGhCliStatus, parseGitHubRepoSlug, readGhCliToken } from "./conne
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./connectors/media-utils.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
-import { ConnectorExtensionRegistry } from "./connectors/extension-registry.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import {
   isExternalMessageInThread,
@@ -550,7 +549,6 @@ export class AgentEngine {
   readonly asyncWakeups: AsyncWakeupManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
-  readonly connectorExtensions: ConnectorExtensionRegistry;
   readonly plugins: KeylinePluginRegistry;
   private readonly workspaceSessions = new Map<string, {
     runId: string;
@@ -1047,13 +1045,9 @@ export class AgentEngine {
         }
       },
     });
-    this.connectorExtensions = new ConnectorExtensionRegistry({
-      dataDir: store.dataDir,
-      connectorManager: this.connectors,
-    });
-    this.connectorExtensions.loadAllEnabled();
     this.plugins = new KeylinePluginRegistry({
       dataDir: store.dataDir,
+      connectorManager: this.connectors,
       onEvent: (ev) => {
         this.emitCustomEvent?.("plugin-event", ev);
       },
@@ -2677,62 +2671,6 @@ export class AgentEngine {
       case "connector_platforms_list": {
         return this.connectors.listPlatformCatalog();
       }
-      case "connector_extensions_list": {
-        return this.connectorExtensions.listExtensions();
-      }
-      case "connector_extension_inspect": {
-        return this.connectorExtensions.inspectImport({
-          ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
-            ? { archiveBase64: args.archiveBase64.trim() }
-            : {}),
-          ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
-            ? { directoryPath: args.directoryPath.trim() }
-            : {}),
-        });
-      }
-      case "connector_extension_import": {
-        return this.connectorExtensions.importExtension({
-          ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
-            ? { archiveBase64: args.archiveBase64.trim() }
-            : {}),
-          ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
-            ? { directoryPath: args.directoryPath.trim() }
-            : {}),
-          ...(typeof args.enable === "boolean" ? { enable: args.enable } : {}),
-        }).then((saved) => {
-          this.publish(this.snapshot());
-          return saved;
-        });
-      }
-      case "connector_extension_toggle": {
-        const slug = validation(args.slug, "扩展标识", 80);
-        return this.connectorExtensions.toggleExtension(slug, Boolean(args.enabled)).then((updated) => {
-          this.publish(this.snapshot());
-          return updated;
-        });
-      }
-      case "connector_extension_uninstall": {
-        const slug = validation(args.slug, "扩展标识", 80);
-        return this.connectorExtensions.uninstallExtension(slug, args.purgeData === true).then((res) => {
-          this.publish(this.snapshot());
-          return res;
-        });
-      }
-      case "connector_extension_sidecar_install": {
-        const slug = validation(args.slug, "扩展标识", 80);
-        return this.connectorExtensions.startSidecarInstall(slug);
-      }
-      case "connector_extension_sidecar_install_status": {
-        const slug = validation(args.slug, "扩展标识", 80);
-        return this.connectorExtensions.getSidecarInstallStatus(slug);
-      }
-      case "connector_extension_sidecar_install_cancel": {
-        const slug = validation(args.slug, "扩展标识", 80);
-        return this.connectorExtensions.cancelSidecarInstall(slug);
-      }
-      case "connector_extension_sidecar_install_list": {
-        return this.connectorExtensions.listSidecarInstallJobs({ activeOnly: Boolean(args.activeOnly) });
-      }
       case "plugins_list": {
         return this.plugins.listPlugins();
       }
@@ -2781,6 +2719,13 @@ export class AgentEngine {
       case "plugin_sidecar_status": {
         const slug = validation(args.slug, "插件标识", 80);
         return this.plugins.getSidecarStatus(slug);
+      }
+      case "plugin_sidecar_install_cancel": {
+        const slug = validation(args.slug, "插件标识", 80);
+        return this.plugins.cancelSidecarInstall(slug);
+      }
+      case "plugin_sidecar_install_list": {
+        return this.plugins.listSidecarInstallJobs({ activeOnly: Boolean(args.activeOnly) });
       }
       case "plugin_project_settings_list": {
         const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
@@ -16702,7 +16647,6 @@ export class AgentEngine {
     this.cliAdapter.dispose();
     this.acpAdapter.dispose();
     void this.plugins.stopAll({ preserveDetachedSidecars: this.plannedRestartPrepared });
-    void this.connectorExtensions.close();
     this.connectors.close();
     this.orchestrator.close();
     for (const run of this.allActiveRuns()) this.interruptRunForShutdown(run);

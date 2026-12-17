@@ -3,8 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   ConnectorEndpointStatus,
-  ConnectorExtensionImportPreview,
-  ConnectorExtensionRecord,
   ConnectorPlatform,
   ConnectorPlatformMeta,
   ConnectorVerifyResult,
@@ -15,14 +13,11 @@ import type {
 import {
   buildDefaultExternalConfig,
   CalloutAlertIcon,
-  CONNECTOR_EXTENSION_PERMISSION_LABELS,
   DynamicConnectorFields,
-  formatExtensionBytes,
   formatSidecarDetectionBadge,
   isExternalPlatformId,
   loadExternalConnectorDraft,
   ModalTitleWithClose,
-  normalizeDisplayPermissions,
   resolvePlatformDisplayLabel,
   resolvePlatformLogoSrc,
   resolvePlatformShortLabel,
@@ -31,11 +26,9 @@ import {
   serializeExternalConfigPayload,
   serializeExternalSecretsPayload,
   SidecarInstallerBanner,
-  sidecarTargetFromExtensionRecord,
   sidecarTargetFromPlatformMeta,
 } from "../shared/connector-extension-ui";
 import {
-  isSidecarQueued,
   isSidecarRunning,
   runtimeInstallManager,
 } from "./runtime-install-manager";
@@ -470,28 +463,23 @@ function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): E
 
 export function ConnectionsSettings({
   onOpenNotifications,
+  onOpenPlugins,
   pendingConnectRequest,
   onConsumePendingConnect,
 }: {
   onOpenNotifications?: () => void;
+  onOpenPlugins?: () => void;
   pendingConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
   onConsumePendingConnect?: () => void;
 }) {
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
-  const [extensions, setExtensions] = useState<ConnectorExtensionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
-  const [importPreview, setImportPreview] = useState<ConnectorExtensionImportPreview | null>(null);
-  const [pendingImportSource, setPendingImportSource] = useState<{ archiveBase64?: string; directoryPath?: string } | null>(null);
-  const [importingExt, setImportingExt] = useState(false);
-  const [confirmUninstallExt, setConfirmUninstallExt] = useState<ConnectorExtensionRecord | null>(null);
-  const [uninstallPurgeData, setUninstallPurgeData] = useState(false);
   const [skipSidecarInstall, setSkipSidecarInstall] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const installSnapshot = useSyncExternalStore(
     runtimeInstallManager.subscribe,
     runtimeInstallManager.getSnapshot,
@@ -530,12 +518,12 @@ export function ConnectionsSettings({
       builtins.push({
         platform: ext.platform,
         name: ext.name,
-        category: ext.category || "连接器扩展",
+        category: ext.category || "连接器插件",
         tagline: ext.tagline,
         capabilities: ext.capabilities,
         isExtension: true,
         riskLevel: ext.riskLevel,
-        version: ext.extensionVersion,
+        version: ext.pluginVersion,
       });
     }
     return builtins;
@@ -558,14 +546,12 @@ export function ConnectionsSettings({
   const loadSummaries = useCallback(async () => {
     setLoading(true);
     try {
-      const [list, catalog, extList] = await Promise.all([
+      const [list, catalog] = await Promise.all([
         workspaceRpc<PlatformEndpointSummary[]>("endpoints_list"),
         workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
-        workspaceRpc<ConnectorExtensionRecord[]>("connector_extensions_list").catch(() => []),
       ]);
       setSummaries(Array.isArray(list) ? list : []);
       setPlatformCatalog(Array.isArray(catalog) ? catalog : []);
-      setExtensions(Array.isArray(extList) ? extList : []);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -577,11 +563,11 @@ export function ConnectionsSettings({
     void loadSummaries();
   }, [loadSummaries]);
 
-  // Refresh extension & platform catalog automatically when any background sidecar install finishes
+  // Refresh platform catalog automatically when any background sidecar install finishes
   useEffect(() => {
     if (installSnapshot.completionSeq === installCompletionSeqRef.current) return;
     installCompletionSeqRef.current = installSnapshot.completionSeq;
-    if (installSnapshot.lastCompletedJob?.providerId?.startsWith("ext-sidecar:")) {
+    if (installSnapshot.lastCompletedJob?.providerId?.startsWith("plugin-sidecar:")) {
       void loadSummaries();
     }
   }, [installSnapshot.completionSeq, installSnapshot.lastCompletedJob?.providerId, loadSummaries]);
@@ -810,100 +796,6 @@ export function ConnectionsSettings({
     setTestResult(null);
     setModalError(null);
     setModalOpen(true);
-  };
-
-  const handlePickExtensionArchive = async (file: File | null) => {
-    if (!file) return;
-    setError("");
-    try {
-      const archiveBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = typeof reader.result === "string" ? reader.result : "";
-          const idx = result.indexOf(",");
-          resolve(idx >= 0 ? result.slice(idx + 1) : result);
-        };
-        reader.onerror = () => reject(new Error("读取 .klconn 扩展文件失败。"));
-        reader.readAsDataURL(file);
-      });
-      const preview = await workspaceRpc<ConnectorExtensionImportPreview>("connector_extension_inspect", {
-        archiveBase64,
-      });
-      setPendingImportSource({ archiveBase64 });
-      setImportPreview(preview);
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
-
-  const handlePickExtensionFolder = async () => {
-    setError("");
-    try {
-      const dirPath = await invoke<string | null>("agent_sync_pick_folder", {
-        title: "选择连接器扩展目录（含 manifest.json）",
-      });
-      if (!dirPath) return;
-      const preview = await workspaceRpc<ConnectorExtensionImportPreview>("connector_extension_inspect", {
-        directoryPath: dirPath,
-      });
-      setPendingImportSource({ directoryPath: dirPath });
-      setImportPreview(preview);
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
-
-  const handleConfirmImportExtension = async () => {
-    if (!pendingImportSource) return;
-    setImportingExt(true);
-    setError("");
-    try {
-      const installed = await workspaceRpc<ConnectorExtensionRecord>("connector_extension_import", {
-        ...pendingImportSource,
-        enable: true,
-      });
-      setImportPreview(null);
-      setPendingImportSource(null);
-      await loadSummaries();
-      showToast(`已导入连接器扩展「${installed.name}」v${installed.version}`);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setImportingExt(false);
-    }
-  };
-
-  const handleToggleExtension = async (slug: string, enabled: boolean) => {
-    setBusyId(`ext:${slug}`);
-    setError("");
-    try {
-      await workspaceRpc("connector_extension_toggle", { slug, enabled });
-      await loadSummaries();
-      showToast(enabled ? "已启用连接器扩展" : "已停用连接器扩展");
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleConfirmUninstallExtension = async () => {
-    if (!confirmUninstallExt) return;
-    const slug = confirmUninstallExt.slug;
-    const purgeData = uninstallPurgeData;
-    setConfirmUninstallExt(null);
-    setUninstallPurgeData(false);
-    setBusyId(`ext:${slug}`);
-    setError("");
-    try {
-      await workspaceRpc("connector_extension_uninstall", { slug, purgeData });
-      await loadSummaries();
-      showToast(`已卸载扩展「${confirmUninstallExt.name}」`);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusyId(null);
-    }
   };
 
   const buildPayload = (): PlatformEndpointUpsertInput => {
@@ -1399,172 +1291,22 @@ export function ConnectionsSettings({
           )}
         </div>
 
-        {/* Installed connector extensions (.klconn) */}
-        <div className="pp-set-section">
-          <div className="pp-set-section-head pp-set-section-head-bar">
-            <div className="pp-set-section-title-group">
-              <h3>连接器扩展（.klconn）</h3>
-              <span className="pp-set-count-tag">{extensions.length}</span>
-              <span className="pp-set-hint">免改源码接入第三方通道（支持独立协议与托管 Sidecar）</span>
-            </div>
-            <div className="pp-set-inline-actions" style={{ display: "flex", gap: 8 }}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".klconn,.zip"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  const file = e.target.files?.[0] ?? null;
-                  e.target.value = "";
-                  void handlePickExtensionArchive(file);
-                }}
-              />
-              <button
-                type="button"
-                className="pp-set-inline-btn"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                + 导入 .klconn 包
-              </button>
-              <button
-                type="button"
-                className="pp-set-inline-btn"
-                onClick={() => { void handlePickExtensionFolder(); }}
-              >
-                从目录导入
-              </button>
-            </div>
-          </div>
-
-          {extensions.length === 0 ? (
-            <div className="pp-set-card">
-              <div className="pp-set-row">
-                <div className="pp-set-copy">
-                  <span className="pp-set-label">暂未安装第三方连接器扩展</span>
-                  <span className="pp-set-desc">
-                    支持热导入 `.klconn` 扩展包或本地开发目录（例如 `agent-wechat` 扩展），导入后会自动出现在下方平台列表中，无需重启或修改 Keyline 源码。
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="pp-set-card pp-conn-live-card">
-              {extensions.map((ext) => {
-                const busy = busyId === `ext:${ext.slug}`;
-                const logoSrc = ext.iconDataUrl || getLogo(ext.platform);
-                const sidecarTarget = sidecarTargetFromExtensionRecord(ext);
-                const sidecarRunningInstall = isSidecarRunning(installSnapshot, ext.slug);
-                const sidecarQueuedInstall = isSidecarQueued(installSnapshot, ext.slug);
-                return (
-                  <div key={ext.slug} className="pp-conn-live-item">
-                    <div className="pp-conn-live-top">
-                      <div className="pp-conn-live-lead">
-                        <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={ext.platform}>
-                          <img className="pp-conn-brand-img" src={logoSrc} alt="" draggable={false} />
-                          <span className="pp-conn-status-dot" data-state={ext.enabled ? "ready" : "offline"} aria-hidden="true" />
-                        </span>
-                        <div className="pp-conn-live-identity">
-                          <div className="pp-conn-live-head">
-                            <span className="pp-set-label">{ext.name}</span>
-                            <span className="pp-skill-source">v{ext.version}</span>
-                            {ext.riskLevel === "elevated" && (
-                              <span className="pp-skill-source" style={{ color: "var(--keyline-status-warn, #d97706)" }}>
-                                需留意风险
-                              </span>
-                            )}
-                          </div>
-                          <div className="pp-conn-live-sub" style={{ flexWrap: "wrap", gap: 6 }}>
-                            <span className="pp-conn-live-stat">{ext.platform}</span>
-                            <span className="pp-conn-live-stat">· {ext.checksumVerified ? "SHA-256 已校验" : "本地开发包"}</span>
-                            <span className="pp-conn-live-stat">· {ext.endpointCount ?? 0} 个连接</span>
-                            {ext.sidecarStatus?.configured && (
-                              <span
-                                className="pp-conn-live-stat"
-                                style={!ext.sidecarStatus.installed && !sidecarRunningInstall ? { color: "var(--keyline-status-warn, #d97706)" } : undefined}
-                              >
-                                · Sidecar：
-                                {sidecarRunningInstall
-                                  ? `正在后台安装 ${ext.sidecarStatus.command ?? "CLI"}…`
-                                  : sidecarQueuedInstall
-                                    ? `等待安装 ${ext.sidecarStatus.command ?? "CLI"}…`
-                                    : ext.sidecarStatus.running
-                                      ? `运行中${ext.sidecarStatus.pid ? ` (PID ${ext.sidecarStatus.pid})` : ""}`
-                                      : !ext.sidecarStatus.installed
-                                        ? `未安装 ${ext.sidecarStatus.command ?? "CLI"}`
-                                        : ext.sidecarStatus.source === "managed"
-                                          ? "已就绪（内置安装）"
-                                          : ext.sidecarStatus.source === "host"
-                                            ? "已就绪（本机安装）"
-                                            : "已就绪（待机）"}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="pp-conn-live-trail">
-                        <div className="pp-conn-live-actions">
-                          {sidecarRunningInstall || sidecarQueuedInstall ? (
-                            <button
-                              type="button"
-                              className="pp-conn-act-btn pp-conn-act-btn-primary"
-                              disabled={busy}
-                              onClick={() => runtimeInstallManager.openModal()}
-                            >
-                              {sidecarRunningInstall ? "查看安装进度" : "排队安装中"}
-                            </button>
-                          ) : sidecarTarget && !ext.sidecarStatus?.installed ? (
-                            <button
-                              type="button"
-                              className="pp-conn-act-btn pp-conn-act-btn-primary"
-                              disabled={busy}
-                              onClick={() => {
-                                void runtimeInstallManager.startSidecarInstall(sidecarTarget, { openModal: true });
-                              }}
-                            >
-                              一键安装 {sidecarTarget.command}
-                            </button>
-                          ) : null}
-                          {ext.enabled && (
-                            <button
-                              type="button"
-                              className="pp-conn-act-btn pp-conn-act-btn-primary"
-                              disabled={busy}
-                              onClick={() => openCreateModal(ext.platform)}
-                            >
-                              接入
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
-                            disabled={busy}
-                            onClick={() => { setUninstallPurgeData(false); setConfirmUninstallExt(ext); }}
-                          >
-                            卸载
-                          </button>
-                        </div>
-                        <span className="pp-conn-trail-sep" aria-hidden="true" />
-                        <Switch
-                          checked={ext.enabled}
-                          disabled={busy}
-                          onChange={(e) => { void handleToggleExtension(ext.slug, e.target.checked); }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
         {/* Add new software-level platform connection */}
         <div className="pp-set-section">
-          <div className="pp-set-section-head">
+          <div className="pp-set-section-head pp-set-section-head-bar">
             <div className="pp-set-section-title-group">
               <h3>添加外部连接</h3>
               <span className="pp-set-hint">同一平台支持接入多个账号或机器人 · 密钥仅存系统钥匙串</span>
             </div>
+            {onOpenPlugins && (
+              <button
+                type="button"
+                className="pp-set-inline-btn"
+                onClick={onOpenPlugins}
+              >
+                管理连接器插件 (.klplugin) →
+              </button>
+            )}
           </div>
 
           <div className="pp-conn-grid">
@@ -1587,7 +1329,7 @@ export function ConnectionsSettings({
                         <span className="pp-conn-tile-name">{item.name}</span>
                         <span className="pp-conn-tile-cat">
                           {item.category}
-                          {item.isExtension ? ` · 扩展 v${item.version ?? ""}` : ""}
+                          {item.isExtension ? ` · 插件 v${item.version ?? ""}` : ""}
                         </span>
                       </div>
                     </div>
@@ -1628,7 +1370,7 @@ export function ConnectionsSettings({
         }}
         onCancel={handleCloseEndpointModal}
         actions={isQrFlowActive ? (
-          <div className="klconn-modal-actions">
+          <div className="klplugin-modal-actions">
             <Button variant="text" size="small" onClick={handleCloseEndpointModal}>
               关闭
             </Button>
@@ -1681,7 +1423,7 @@ export function ConnectionsSettings({
 
           {isQrFlowActive ? (
             <div className="pp-conn-qr-stage">
-              <div className="klconn-qr-form">
+              <div className="klplugin-qr-form">
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label">
                     连接别名
@@ -1726,17 +1468,17 @@ export function ConnectionsSettings({
                         </div>
                       )}
                       {sidecarField && (
-                        <div className="klconn-qr-toggle-row">
-                          <div className="klconn-qr-toggle-copy">
-                            <span className="klconn-qr-toggle-label-row">
-                              <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                        <div className="klplugin-qr-toggle-row">
+                          <div className="klplugin-qr-toggle-copy">
+                            <span className="klplugin-qr-toggle-label-row">
+                              <span className="klplugin-qr-toggle-label">{sidecarField.label}</span>
                               {sidecarBadge && (
-                                <span className="klconn-qr-toggle-badge" data-tone={sidecarBadge.tone}>
+                                <span className="klplugin-qr-toggle-badge" data-tone={sidecarBadge.tone}>
                                   {sidecarBadge.label}
                                 </span>
                               )}
                             </span>
-                            {sidecarField.help && <span className="klconn-qr-toggle-desc">{sidecarField.help}</span>}
+                            {sidecarField.help && <span className="klplugin-qr-toggle-desc">{sidecarField.help}</span>}
                           </div>
                           <Switch
                             checked={Boolean(form.extConfig[sidecarField.key])}
@@ -1833,12 +1575,12 @@ export function ConnectionsSettings({
                       onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                     />
                   )}
-                  <div className="klconn-callout" data-tone="error">
-                    <div className="klconn-callout-head">
+                  <div className="klplugin-callout" data-tone="error">
+                    <div className="klplugin-callout-head">
                       <CalloutAlertIcon tone="error" />
                       <span>获取登录二维码失败</span>
                     </div>
-                    <div className="klconn-callout-copy">{qrState.message}</div>
+                    <div className="klplugin-callout-copy">{qrState.message}</div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
                     <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>
@@ -2342,12 +2084,12 @@ export function ConnectionsSettings({
               )}
 
               {testResult && (
-                <div className="klconn-callout" data-tone={testResult.ok ? "ok" : "warn"}>
-                  <div className="klconn-callout-head">
+                <div className="klplugin-callout" data-tone={testResult.ok ? "ok" : "warn"}>
+                  <div className="klplugin-callout-head">
                     <CalloutAlertIcon tone={testResult.ok ? "ok" : "warn"} />
                     <span>{testResult.ok ? "连通性校验通过" : "连通性校验未通过"}</span>
                   </div>
-                  <div className="klconn-callout-copy">{testResult.message}</div>
+                  <div className="klplugin-callout-copy">{testResult.message}</div>
                 </div>
               )}
               {modalError && <p className="keyline-error-text">{modalError}</p>}
@@ -2367,182 +2109,6 @@ export function ConnectionsSettings({
             </div>
           )}
         </div>
-      </Modal>
-
-      {/* Import .klconn Extension Preview Modal */}
-      <Modal
-        open={Boolean(importPreview)}
-        className="agent-form-modal klconn-install-modal"
-        title={importPreview?.isUpgrade ? "升级连接器扩展" : "导入连接器扩展"}
-        onCancel={() => { if (!importingExt) { setImportPreview(null); setPendingImportSource(null); } }}
-        actions={importPreview ? (
-          <div className="klconn-modal-actions">
-            <Button
-              variant="text"
-              disabled={importingExt}
-              onClick={() => { setImportPreview(null); setPendingImportSource(null); }}
-            >
-              取消
-            </Button>
-            <Button
-              variant="filled"
-              disabled={importingExt}
-              onClick={() => { void handleConfirmImportExtension(); }}
-            >
-              {importingExt ? "正在安装…" : importPreview.isUpgrade ? "确认升级并启用" : "确认导入并启用"}
-            </Button>
-          </div>
-        ) : undefined}
-      >
-        {importPreview && (() => {
-          const displayPerms = normalizeDisplayPermissions(importPreview.permissions);
-          const formatLabel = importPreview.format === "klconn-zip-v1" ? "扩展包 (.klconn)" : "本地开发目录";
-          return (
-            <div className="klconn-review-body">
-              <div className="klconn-review-hero">
-                <img
-                  className="klconn-review-icon"
-                  src={importPreview.iconDataUrl || getLogo(importPreview.platform)}
-                  alt=""
-                  draggable={false}
-                />
-                <div className="klconn-review-head">
-                  <div className="klconn-review-title-row">
-                    <span className="klconn-review-title">{importPreview.name}</span>
-                    <span className="klconn-review-ver">
-                      {importPreview.isUpgrade
-                        ? `v${importPreview.existingVersion} → v${importPreview.version}`
-                        : `v${importPreview.version}`}
-                    </span>
-                  </div>
-                  <div className="klconn-review-meta">
-                    <span>{importPreview.platform}</span>
-                    {importPreview.author && <span>· {importPreview.author}</span>}
-                    <span>· {importPreview.fileCount} 个文件（{formatExtensionBytes(importPreview.totalBytes)}）</span>
-                  </div>
-                  <div className="klconn-review-tags">
-                    <span className="klconn-review-tag">{formatLabel}</span>
-                    <span className="klconn-review-tag">{importPreview.category}</span>
-                    {importPreview.checksumVerified && (
-                      <span className="klconn-review-tag" data-tone="ok">SHA-256 校验通过</span>
-                    )}
-                    {importPreview.riskLevel === "elevated" && (
-                      <span className="klconn-review-tag" data-tone="warn">高权限 / 非官方协议</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <p className="klconn-review-desc">{importPreview.tagline}</p>
-
-              {importPreview.isUpgrade && (
-                <div className="klconn-callout" data-tone="info">
-                  <div className="klconn-callout-head">
-                    <CalloutAlertIcon tone="info" />
-                    <span>原地升级</span>
-                  </div>
-                  <div className="klconn-callout-copy">
-                    将从 v{importPreview.existingVersion} 升级到 v{importPreview.version}。仅更新扩展代码包，既有连接配置、钥匙串密钥与隔离数据目录将完整保留。
-                  </div>
-                </div>
-              )}
-
-              {importPreview.riskNotice && (
-                <div className="klconn-callout" data-tone="warn">
-                  <div className="klconn-callout-head">
-                    <CalloutAlertIcon tone="warn" />
-                    <span>安全与风控提示</span>
-                  </div>
-                  <div className="klconn-callout-copy">{importPreview.riskNotice}</div>
-                </div>
-              )}
-
-              <div className="klconn-review-section">
-                <div className="klconn-review-section-title">申请权限</div>
-                <div className="klconn-review-perms">
-                  {displayPerms.map((perm) => {
-                    const meta = CONNECTOR_EXTENSION_PERMISSION_LABELS[perm];
-                    return (
-                      <span
-                        key={perm}
-                        className="klconn-review-perm"
-                        data-elevated={meta?.elevated || undefined}
-                      >
-                        {meta?.label ?? perm}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {importPreview.supportsSidecar && importPreview.sidecarCommand && (
-                <div className="klconn-callout" data-tone="info">
-                  <div className="klconn-callout-head">
-                    <CalloutAlertIcon tone="info" />
-                    <span>可选托管后台服务（Sidecar）</span>
-                  </div>
-                  <div className="klconn-callout-copy">
-                    该扩展支持在连接配置中按需启用 Keyline 托管后台服务，不会自动开放任意 Shell。
-                  </div>
-                  <div className="klconn-callout-code-row">
-                    <span className="klconn-review-section-title">声明命令：</span>
-                    <code className="klconn-code">{importPreview.sidecarCommand}</code>
-                    {importPreview.sidecarInstallPackage && importPreview.sidecarInstallManager && (
-                      <>
-                        <span className="klconn-review-section-title">· 支持一键安装：</span>
-                        <code className="klconn-code">
-                          {importPreview.sidecarInstallManager} · {importPreview.sidecarInstallPackage}
-                        </code>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="klconn-review-footnote">
-                扩展以独立子进程沙箱运行，持久化数据隔离托管在 <code>connector-extensions-data/{importPreview.slug}</code>，凭据仅加密写入系统钥匙串。
-              </div>
-            </div>
-          );
-        })()}
-      </Modal>
-
-      {/* Uninstall Extension Confirmation Modal */}
-      <Modal
-        open={Boolean(confirmUninstallExt)}
-        className="agent-form-modal klconn-uninstall-modal"
-        title={confirmUninstallExt ? `卸载「${confirmUninstallExt.name}」` : "卸载连接器扩展"}
-        onCancel={() => setConfirmUninstallExt(null)}
-        actions={confirmUninstallExt ? (
-          <div className="klconn-modal-actions">
-            <Button variant="text" onClick={() => setConfirmUninstallExt(null)}>
-              取消
-            </Button>
-            <Button
-              variant="filled"
-              data-destructive="true"
-              onClick={() => { void handleConfirmUninstallExtension(); }}
-            >
-              确认卸载
-            </Button>
-          </div>
-        ) : undefined}
-      >
-        {confirmUninstallExt && (
-          <div className="klconn-review-body">
-            <p className="klconn-review-desc">
-              卸载后会立即停止「{confirmUninstallExt.name}」（<code>{confirmUninstallExt.platform}</code>）正在运行的扩展子进程与托管 Sidecar。
-            </p>
-            <label className="klconn-delete-checkbox">
-              <input
-                type="checkbox"
-                checked={uninstallPurgeData}
-                onChange={(e) => setUninstallPurgeData(e.target.checked)}
-              />
-              <span>同时删除扩展私有数据目录（<code>connector-extensions-data/{confirmUninstallExt.slug}</code>）中的本地缓存</span>
-            </label>
-          </div>
-        )}
       </Modal>
 
       {/* Delete confirmation modal */}

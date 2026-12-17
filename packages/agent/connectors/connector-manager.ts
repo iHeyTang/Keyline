@@ -443,7 +443,7 @@ export class ConnectorManager {
     for (const ep of endpoints) {
       this.stopEndpoint(ep.id);
       if (ep.enabled) {
-        this.setEndpointStatus(ep.id, "error", `连接器扩展 ${platform} 已停用或卸载。`);
+        this.setEndpointStatus(ep.id, "error", `连接器插件 ${platform} 已停用或卸载。`);
       }
     }
     const existing = this.plugins.get(platform);

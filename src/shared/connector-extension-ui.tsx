@@ -2,14 +2,14 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import "./connector-extension-ui.css";
 import type {
-  ConnectorExtensionPermission,
-  ConnectorExtensionRecord,
   ConnectorFieldSpec,
   ConnectorPlatform,
   ConnectorPlatformMeta,
   ConnectorSecretFieldSpec,
   ConnectorSidecarInstallManager,
   ExternalConnectorPlatform,
+  KeylinePluginPermission,
+  KeylinePluginRecord,
 } from "../../packages/agent/protocol.ts";
 import {
   findSidecarJob,
@@ -31,11 +31,11 @@ export const SIDECAR_MANAGER_LABELS: Record<ConnectorSidecarInstallManager, stri
 };
 
 export function sidecarTargetFromPlatformMeta(meta?: ConnectorPlatformMeta): ConnectorSidecarInstallTarget | null {
-  if (!meta?.extensionSlug || !meta.sidecarInstall || !isExternalPlatformId(meta.platform)) {
+  if (!meta?.pluginSlug || !meta.sidecarInstall || !isExternalPlatformId(meta.platform)) {
     return null;
   }
   return {
-    slug: meta.extensionSlug,
+    slug: meta.pluginSlug,
     platform: meta.platform as ExternalConnectorPlatform,
     name: meta.name,
     shortName: meta.shortName || meta.name,
@@ -47,37 +47,45 @@ export function sidecarTargetFromPlatformMeta(meta?: ConnectorPlatformMeta): Con
   };
 }
 
-export function sidecarTargetFromExtensionRecord(ext: ConnectorExtensionRecord): ConnectorSidecarInstallTarget | null {
-  const status = ext.sidecarStatus;
+export function sidecarTargetFromPluginRecord(plugin: KeylinePluginRecord): ConnectorSidecarInstallTarget | null {
+  const status = plugin.sidecar;
   if (!status?.configured || !status.canAutoInstall || !status.installManager || !status.installPackage) {
     return null;
   }
   return {
-    slug: ext.slug,
-    platform: ext.platform,
-    name: ext.name,
-    shortName: ext.shortName || ext.name,
-    command: status.command || ext.slug,
+    slug: plugin.slug,
+    ...(plugin.connectorPlatforms?.[0] ? { platform: plugin.connectorPlatforms[0] } : {}),
+    name: plugin.manifest.name,
+    shortName: plugin.manifest.shortName || plugin.manifest.name,
+    command: status.command || plugin.slug,
     manager: status.installManager,
     packageName: status.installPackage,
-    ...(ext.iconDataUrl ? { iconDataUrl: ext.iconDataUrl } : {}),
+    ...(plugin.iconDataUrl ? { iconDataUrl: plugin.iconDataUrl } : {}),
     ...(status.installDescription ? { description: status.installDescription } : {}),
   };
 }
 
-export const CONNECTOR_EXTENSION_PERMISSION_LABELS: Record<
-  ConnectorExtensionPermission,
+export const KEYLINE_PLUGIN_PERMISSION_LABELS: Record<
+  KeylinePluginPermission,
   { label: string; elevated: boolean }
 > = {
   "net:localhost": { label: "本机回环网络 (127.0.0.1)", elevated: false },
   "net:all": { label: "访问本机与外部网络", elevated: false },
-  "fs:data": { label: "读写扩展私有数据目录", elevated: false },
+  "fs:data": { label: "读写插件私有数据目录", elevated: false },
+  "fs:project": { label: "读写项目工作区文件", elevated: true },
   "process:sidecar": { label: "托管后台服务进程 (Sidecar)", elevated: true },
+  "process:exec": { label: "在工作区执行系统命令", elevated: true },
+  "pty:spawn": { label: "启动交互式终端 (PTY)", elevated: true },
+  "workspace:hooks": { label: "注册 Worktree 生命周期钩子", elevated: true },
+  "workspace:backend": { label: "提供容器 / SSH 执行后端", elevated: true },
+  "ui:webview": { label: "渲染沙箱 WebView 面板", elevated: true },
+  storage: { label: "持久化键值存储", elevated: false },
+  secrets: { label: "访问安全凭据", elevated: false },
 };
 
 export function normalizeDisplayPermissions(
-  permissions: readonly ConnectorExtensionPermission[],
-): ConnectorExtensionPermission[] {
+  permissions: readonly KeylinePluginPermission[],
+): KeylinePluginPermission[] {
   const hasNetAll = permissions.includes("net:all");
   return permissions.filter((p) => !(hasNetAll && p === "net:localhost"));
 }
@@ -99,11 +107,11 @@ export function ModalTitleWithClose({
   closeLabel?: string;
 }) {
   return (
-    <span className="klconn-modal-title-row">
-      <span className="klconn-modal-title-text">{title}</span>
+    <span className="klplugin-modal-title-row">
+      <span className="klplugin-modal-title-text">{title}</span>
       <button
         type="button"
-        className="klconn-modal-close-btn"
+        className="klplugin-modal-close-btn"
         aria-label={closeLabel}
         title={closeLabel}
         onClick={onClose}
@@ -217,7 +225,7 @@ export function formatSidecarDetectionBadge(
       return { label: `已检测到本机 ${cmd}`, tone: "ok" };
     }
     if (meta.sidecarSource === "bundled") {
-      return { label: `扩展已内置 ${cmd}`, tone: "ok" };
+      return { label: `插件已内置 ${cmd}`, tone: "ok" };
     }
     return { label: `已检测到可用 ${cmd}`, tone: "ok" };
   }
@@ -367,13 +375,13 @@ export function DynamicConnectorFields({
 
   if (!meta) {
     return (
-      <div className="klconn-callout" data-tone="warn">
-        <div className="klconn-callout-head">
+      <div className="klplugin-callout" data-tone="warn">
+        <div className="klplugin-callout-head">
           <CalloutAlertIcon tone="warn" />
-          <span>扩展不可用</span>
+          <span>连接器插件不可用</span>
         </div>
-        <div className="klconn-callout-copy">
-          当前扩展尚未安装或已停用，无法读取其配置项定义；请先在「设置 → 外部连接」中重新启用扩展。
+        <div className="klplugin-callout-copy">
+          当前连接器插件尚未安装或已停用，无法读取其配置项定义；请先在「设置 → 能力插件」中安装或重新启用该插件。
         </div>
       </div>
     );
@@ -382,12 +390,12 @@ export function DynamicConnectorFields({
   return (
     <>
       {meta.riskNotice && (
-        <div className="klconn-callout" data-tone={meta.riskLevel === "elevated" ? "warn" : "info"}>
-          <div className="klconn-callout-head">
+        <div className="klplugin-callout" data-tone={meta.riskLevel === "elevated" ? "warn" : "info"}>
+          <div className="klplugin-callout-head">
             <CalloutAlertIcon tone={meta.riskLevel === "elevated" ? "warn" : "info"} />
-            <span>{meta.riskLevel === "elevated" ? "扩展安全与风控提示" : "使用说明"}</span>
+            <span>{meta.riskLevel === "elevated" ? "插件安全与风控提示" : "使用说明"}</span>
           </div>
-          <div className="klconn-callout-copy">{meta.riskNotice}</div>
+          <div className="klplugin-callout-copy">{meta.riskNotice}</div>
         </div>
       )}
 
@@ -589,8 +597,8 @@ export function SidecarInstallerBanner({
   };
 
   return (
-    <div className="klconn-callout" data-tone={tone}>
-      <div className="klconn-callout-head">
+    <div className="klplugin-callout" data-tone={tone}>
+      <div className="klplugin-callout-head">
         <CalloutAlertIcon tone={tone} />
         <span>
           {isSucceeded
@@ -608,65 +616,65 @@ export function SidecarInstallerBanner({
       </div>
 
       {!isRunning && !isQueued && (
-        <div className="klconn-callout-copy">
+        <div className="klplugin-callout-copy">
           {isSucceeded
-            ? `已安装至 Keyline 扩展隔离目录${job?.installedPath ? `（${job.installedPath}）` : ""}，现可自动托管启动后台服务。`
+            ? `已安装至 Keyline 插件隔离目录${job?.installedPath ? `（${job.installedPath}）` : ""}，现可自动托管启动后台服务。`
             : isFailed
               ? (job?.error || "安装过程出现异常，请检查网络或本机环境后重试。")
               : isCancelled
                 ? "本次安装已取消，随时可重新点击一键安装。"
-                : (target.description || `支持一键将 ${target.packageName} 安装到 Keyline 扩展隔离目录，无需手动配置终端或 sudo。`)}
+                : (target.description || `支持一键将 ${target.packageName} 安装到 Keyline 插件隔离目录，无需手动配置终端或 sudo。`)}
         </div>
       )}
 
-      <div className="klconn-install-meta-row">
+      <div className="klplugin-install-meta-row">
         <span>安装方式：{SIDECAR_MANAGER_LABELS[target.manager] ?? target.manager}</span>
         <span>·</span>
-        <code className="klconn-code">{target.packageName}</code>
+        <code className="klplugin-code">{target.packageName}</code>
       </div>
 
       {isRunning && job && (
-        <div className="klconn-install-progress">
-          <div className="klconn-install-progress-head">
-            <span className="klconn-install-stage">{stageLabel}</span>
-            <span className="klconn-install-clock">{formatElapsedClock(elapsedMs)}</span>
+        <div className="klplugin-install-progress">
+          <div className="klplugin-install-progress-head">
+            <span className="klplugin-install-stage">{stageLabel}</span>
+            <span className="klplugin-install-clock">{formatElapsedClock(elapsedMs)}</span>
           </div>
-          <div className="klconn-install-track" role="progressbar" aria-label={stageLabel}>
-            <div className="klconn-install-track-fill" />
+          <div className="klplugin-install-track" role="progressbar" aria-label={stageLabel}>
+            <div className="klplugin-install-track-fill" />
           </div>
           {latestActivity && (
-            <div className="klconn-install-live-line" title={latestActivity}>
-              <span className="klconn-install-live-dot" aria-hidden="true" />
-              <span className="klconn-install-live-text">{latestActivity}</span>
+            <div className="klplugin-install-live-line" title={latestActivity}>
+              <span className="klplugin-install-live-dot" aria-hidden="true" />
+              <span className="klplugin-install-live-text">{latestActivity}</span>
             </div>
           )}
         </div>
       )}
 
       {logsOpen && job && job.logs.length > 0 && (
-        <pre ref={logBoxRef} className="klconn-install-log" aria-live="polite">
+        <pre ref={logBoxRef} className="klplugin-install-log" aria-live="polite">
           {job.logs.join("\n")}
         </pre>
       )}
 
       {!isSucceeded && (
-        <div className="klconn-install-actions">
+        <div className="klplugin-install-actions">
           {job && job.logs.length > 0 && (
             <button
               type="button"
-              className="klconn-install-log-toggle"
+              className="klplugin-install-log-toggle"
               aria-expanded={logsOpen}
               onClick={() => setLogsOpen((prev) => !prev)}
             >
               <span>{logsOpen ? "收起输出" : "终端输出"}</span>
               {job.logs.length > 1 && (
-                <span className="klconn-install-log-count">{job.logs.length}</span>
+                <span className="klplugin-install-log-count">{job.logs.length}</span>
               )}
             </button>
           )}
           {isRunning ? (
             <>
-              <span className="klconn-install-actions-spacer" />
+              <span className="klplugin-install-actions-spacer" />
               <Button
                 variant="text"
                 size="small"
@@ -684,7 +692,7 @@ export function SidecarInstallerBanner({
             </>
           ) : isQueued ? (
             <>
-              <span className="klconn-install-actions-spacer" />
+              <span className="klplugin-install-actions-spacer" />
               <Button
                 variant="capsule"
                 size="small"

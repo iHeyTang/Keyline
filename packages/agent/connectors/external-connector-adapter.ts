@@ -6,12 +6,14 @@ import { redactSecretText } from "../micro-tool-runner.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxNetworkPolicy, type WrappedSandboxSpawn } from "../os-sandbox.ts";
 import { extendedEnv, resolveExecutable } from "../runtime-adapter.ts";
 import type {
+  KeylinePluginManifest,
+  KeylinePluginPermission,
+  KeylinePluginSidecarSpec,
+} from "../plugins/types.ts";
+import type {
   ConnectorCapabilities,
   ConnectorCardActionEvent,
   ConnectorEndpointStatus,
-  ConnectorExtensionManifest,
-  ConnectorExtensionPermission,
-  ConnectorExtensionSidecarSpec,
   ConnectorPlatform,
   ConnectorPlugin,
   ConnectorPluginContext,
@@ -32,6 +34,7 @@ import type {
   OutboundMessage,
   OutboundTarget,
   PlatformEndpointConfig,
+  PluginConnectorContribution,
 } from "./types.ts";
 
 const PROTOCOL_VERSION = 1;
@@ -56,7 +59,7 @@ function safeRelativePackagePath(raw: string): boolean {
   return parts.every((seg) => seg.length > 0 && seg !== "." && seg !== ".." && /^[a-zA-Z0-9._-]+$/.test(seg));
 }
 
-function resolveNetworkPolicy(permissions: readonly ConnectorExtensionPermission[]): OsSandboxNetworkPolicy {
+function resolveNetworkPolicy(permissions: readonly KeylinePluginPermission[]): OsSandboxNetworkPolicy {
   if (permissions.includes("net:all")) return "allow";
   if (permissions.includes("net:localhost")) return "localhost_only";
   return "deny";
@@ -66,9 +69,9 @@ function expandTemplateString(
   template: string,
   vars: { dataDir: string; packageDir: string; config?: PlatformEndpointConfig },
 ): string {
-  return template.replace(/\$\{(KEYLINE_EXT_DATA_DIR|KEYLINE_EXT_PACKAGE_DIR|config\.[a-zA-Z0-9_.-]+)\}/g, (_match, expr: string) => {
-    if (expr === "KEYLINE_EXT_DATA_DIR") return vars.dataDir;
-    if (expr === "KEYLINE_EXT_PACKAGE_DIR") return vars.packageDir;
+  return template.replace(/\$\{(KEYLINE_PLUGIN_DATA_DIR|KEYLINE_PLUGIN_DIR|config\.[a-zA-Z0-9_.-]+)\}/g, (_match, expr: string) => {
+    if (expr === "KEYLINE_PLUGIN_DATA_DIR") return vars.dataDir;
+    if (expr === "KEYLINE_PLUGIN_DIR") return vars.packageDir;
     if (expr.startsWith("config.")) {
       const key = expr.slice("config.".length);
       const val = vars.config?.[key];
@@ -137,11 +140,11 @@ function buildSanitizedExtensionEnv(params: {
   const pathParts = [managedBin, ...hostPath.split(delimiter).filter(Boolean), dirname(process.execPath)];
   env.PATH = [...new Set(pathParts)].join(delimiter);
 
-  env.KEYLINE_EXT_SLUG = params.slug;
-  env.KEYLINE_EXT_PLATFORM = params.platform;
-  env.KEYLINE_EXT_PACKAGE_DIR = params.packageDir;
-  env.KEYLINE_EXT_DATA_DIR = params.dataDir;
-  env.KEYLINE_EXT_PROTOCOL_VERSION = String(PROTOCOL_VERSION);
+  env.KEYLINE_PLUGIN_SLUG = params.slug;
+  env.KEYLINE_PLUGIN_PLATFORM = params.platform;
+  env.KEYLINE_PLUGIN_DIR = params.packageDir;
+  env.KEYLINE_PLUGIN_DATA_DIR = params.dataDir;
+  env.KEYLINE_PLUGIN_PROTOCOL_VERSION = String(PROTOCOL_VERSION);
   if (params.extraEnv) {
     for (const [k, v] of Object.entries(params.extraEnv)) {
       if (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)) {
@@ -335,13 +338,13 @@ function sanitizeInboundEvent(
 }
 
 /**
- * Supervises an optional long-running managed sidecar process declared by a connector extension
+ * Supervises an optional long-running managed sidecar process declared by a connector plugin
  * (e.g. `wx serve` for agent-wechat). Enforces OS sandboxing, healthcheck readiness,
  * exponential crash backoff, and clean shutdown on endpoint stop or Keyline exit.
  */
 export class ManagedSidecarSupervisor {
-  private readonly spec: ConnectorExtensionSidecarSpec;
-  private readonly permissions: readonly ConnectorExtensionPermission[];
+  private readonly spec: KeylinePluginSidecarSpec;
+  private readonly permissions: readonly KeylinePluginPermission[];
   private readonly slug: string;
   private readonly platform: ExternalConnectorPlatform;
   private readonly packageDir: string;
@@ -362,8 +365,8 @@ export class ManagedSidecarSupervisor {
   private adoptedExternal = false;
 
   constructor(options: {
-    spec: ConnectorExtensionSidecarSpec;
-    permissions: readonly ConnectorExtensionPermission[];
+    spec: KeylinePluginSidecarSpec;
+    permissions: readonly KeylinePluginPermission[];
     slug: string;
     platform: ExternalConnectorPlatform;
     packageDir: string;
@@ -661,7 +664,7 @@ class StdioJsonRpcWorker {
   private readonly exitListeners = new Set<(err: Error) => void>();
 
   constructor(options: {
-    manifest: ConnectorExtensionManifest;
+    manifest: KeylinePluginManifest;
     platform: ExternalConnectorPlatform;
     packageDir: string;
     dataDir: string;
@@ -907,7 +910,9 @@ interface QrSessionWorker {
 }
 
 export interface ExternalConnectorAdapterOptions {
-  manifest: ConnectorExtensionManifest;
+  manifest: KeylinePluginManifest;
+  connector: PluginConnectorContribution;
+  platform: ExternalConnectorPlatform;
   packageDir: string;
   dataDir: string;
   nodePath?: string;
@@ -917,7 +922,7 @@ export interface ExternalConnectorAdapterOptions {
 
 /**
  * Generic out-of-process ConnectorPlugin adapter.
- * Bridges any `.klconn` extension speaking NDJSON JSON-RPC 2.0 over stdio
+ * Bridges any `.klplugin` connector contribution speaking NDJSON JSON-RPC 2.0 over stdio
  * (and optional managed sidecar) into Keyline's ConnectorManager.
  */
 export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
@@ -925,7 +930,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   readonly label: string;
   readonly capabilities: ConnectorCapabilities;
 
-  private readonly manifest: ConnectorExtensionManifest;
+  private readonly manifest: KeylinePluginManifest;
   private readonly packageDir: string;
   private readonly dataDir: string;
   private readonly nodePath: string;
@@ -937,11 +942,11 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
 
   constructor(options: ExternalConnectorAdapterOptions) {
     this.manifest = options.manifest;
-    this.platform = `ext:${options.manifest.slug}` as ExternalConnectorPlatform;
+    this.platform = options.platform;
     this.label = options.manifest.name;
     this.capabilities = {
-      ...options.manifest.connector.capabilities,
-      role: options.manifest.connector.role,
+      ...options.connector.capabilities,
+      role: options.connector.role,
     };
     this.packageDir = options.packageDir;
     this.dataDir = options.dataDir;

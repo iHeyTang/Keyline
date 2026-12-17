@@ -1,9 +1,11 @@
 import type {
-  ConnectorExtensionManifest,
   ConnectorFieldSpec,
   ConnectorSecretFieldSpec,
-  ConnectorSidecarInstallJob,
   ConnectorSidecarInstallManager,
+  ConnectorSidecarSource,
+  ExternalConnectorPlatform,
+  PluginConnectorContribution,
+  PluginSidecarInstallJob,
 } from "../connectors/types.ts";
 import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
 
@@ -166,7 +168,7 @@ export interface PluginMicroToolContribution {
 }
 
 export interface KeylinePluginContributes {
-  connectors?: readonly ConnectorExtensionManifest["connector"][];
+  connectors?: readonly PluginConnectorContribution[];
   workspaceHooks?: readonly PluginWorkspaceHookContribution[];
   projectSettings?: readonly PluginProjectSettingsContribution[];
   statusBadges?: readonly PluginStatusBadgeContribution[];
@@ -180,8 +182,6 @@ export interface KeylinePluginContributes {
 export interface KeylinePluginManifest {
   schemaVersion: 1;
   kind: "plugin";
-  /** Original source format when normalized from a legacy `.klconn` or `.kltool` package. */
-  sourceKind?: "plugin" | "connector" | "micro_tool";
   slug: string;
   name: string;
   shortName?: string;
@@ -199,7 +199,7 @@ export interface KeylinePluginManifest {
 }
 
 export interface KeylinePluginImportPreview {
-  format: "klplugin-zip-v1" | "klconn-zip-v1" | "directory";
+  format: "klplugin-zip-v1" | "directory";
   slug: string;
   name: string;
   shortName: string;
@@ -207,7 +207,6 @@ export interface KeylinePluginImportPreview {
   author?: string;
   category: string;
   tagline: string;
-  sourceKind: "plugin" | "connector" | "micro_tool";
   runtimeMode: KeylinePluginRuntimeMode;
   permissions: KeylinePluginPermission[];
   elevatedPermissions: KeylinePluginPermission[];
@@ -246,13 +245,16 @@ export interface KeylinePluginSidecarStatus {
   detached?: boolean;
   installed: boolean;
   running: boolean;
+  source?: ConnectorSidecarSource;
+  pid?: number;
   resolvedPath?: string;
   socketPath?: string;
   canAutoInstall: boolean;
   installManager?: ConnectorSidecarInstallManager;
   installPackage?: string;
   installDescription?: string;
-  job?: ConnectorSidecarInstallJob;
+  lastError?: string;
+  job?: PluginSidecarInstallJob;
 }
 
 export interface KeylinePluginRecord {
@@ -270,6 +272,8 @@ export interface KeylinePluginRecord {
   running: boolean;
   lastError?: string;
   sidecar?: KeylinePluginSidecarStatus;
+  connectorPlatforms?: ExternalConnectorPlatform[];
+  connectorEndpointCount?: number;
 }
 
 export interface WorkspaceStatusBadge {

@@ -7,11 +7,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import {
-  ConnectorExtensionRegistry,
-  packConnectorExtensionDir,
-  validateConnectorExtensionManifest,
-} from "./connectors/extension-registry.ts";
-import {
   resolveSidecarExecutable,
   sidecarManagedBinDir,
 } from "./connectors/external-connector-adapter.ts";
@@ -19,18 +14,36 @@ import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import { isImChatPlatform } from "./connectors/types.ts";
 import { createZipArchive } from "./kltool-zip.ts";
+import {
+  KeylinePluginRegistry,
+  packKeylinePluginDir,
+  validateKeylinePluginManifest,
+} from "./plugins/index.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 
-const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const AGENT_WECHAT_EXT_DIR = resolve(THIS_DIR, "../../../../../Keyline-Agent-WeChat");
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const PARENT_WORKSPACE = resolve(REPO_ROOT, "..", "..", "..");
+
+function resolveAgentWeChatPluginDir() {
+  const candidates = [
+    join(resolve(REPO_ROOT, ".."), "Keyline-Agent-WeChat"),
+    join(PARENT_WORKSPACE, "Keyline-Agent-WeChat"),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "manifest.json"))) return dir;
+  }
+  return candidates[0];
+}
+
+const AGENT_WECHAT_PLUGIN_DIR = resolveAgentWeChatPluginDir();
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
 function createHarness(t, opts = {}) {
-  const dir = makeTempDir("keyline-conn-ext-");
+  const dir = makeTempDir("keyline-plugin-conn-");
   const store = new AgentStore(dir);
   const agent = store.workspace.listAgents()[0];
   const triggers = [];
@@ -61,14 +74,14 @@ function createHarness(t, opts = {}) {
     },
     onRequestExternalSendApproval: () => {},
   });
-  const registry = new ConnectorExtensionRegistry({
+  const registry = new KeylinePluginRegistry({
     dataDir: dir,
     connectorManager: manager,
     disableSandbox: opts.disableSandbox ?? true,
     onLog: (slug, level, message) => logs.push({ slug, level, message }),
   });
   t.after(async () => {
-    await registry.close();
+    await registry.stopAll({ preserveDetachedSidecars: false });
     manager.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -181,8 +194,8 @@ function startMockAgentWeChatApi(token) {
   });
 }
 
-test("full .klconn lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
-  assert.ok(existsSync(join(AGENT_WECHAT_EXT_DIR, "manifest.json")), "Keyline-Agent-WeChat reference repo must exist");
+test("full .klplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
+  assert.ok(existsSync(join(AGENT_WECHAT_PLUGIN_DIR, "manifest.json")), "Keyline-Agent-WeChat reference repo must exist");
 
   const token = "awx_live_token_987654321";
   const mockApi = await startMockAgentWeChatApi(token);
@@ -190,18 +203,19 @@ test("full .klconn lifecycle: pack, inspect, SHA-256 import, QR onboarding, live
 
   const { agent, manager, registry, triggers } = createHarness(t);
 
-  // 1. Pack Keyline-Agent-WeChat into a `.klconn` ZIP v2 archive with SHA-256 checksums
-  const packed = packConnectorExtensionDir(AGENT_WECHAT_EXT_DIR);
-  assert.equal(packed.filename, "agent-wechat.klconn");
+  // 1. Pack Keyline-Agent-WeChat into a unified `.klplugin` ZIP archive with SHA-256 checksums
+  const packed = packKeylinePluginDir(AGENT_WECHAT_PLUGIN_DIR);
+  assert.equal(packed.filename, "agent-wechat.klplugin");
+  assert.equal(packed.manifest.kind, "plugin");
   assert.equal(packed.manifest.slug, "agent-wechat");
 
   // 2. Inspect before import
   const preview = registry.inspectImport({ archiveBuffer: packed.archive });
-  assert.equal(preview.format, "klconn-zip-v1");
-  assert.equal(preview.platform, "ext:agent-wechat");
+  assert.equal(preview.format, "klplugin-zip-v1");
+  assert.equal(preview.slug, "agent-wechat");
+  assert.equal(preview.contributionSummary.connectors, 1);
   assert.equal(preview.checksumVerified, true);
   assert.equal(preview.riskLevel, "elevated");
-  assert.equal(preview.supportsQrOnboarding, true);
   assert.equal(preview.supportsSidecar, true);
   assert.equal(preview.sidecarCommand, "wx");
   assert.equal(preview.sidecarInstallManager, "npm");
@@ -210,22 +224,23 @@ test("full .klconn lifecycle: pack, inspect, SHA-256 import, QR onboarding, live
   assert.equal(preview.isUpgrade, false);
 
   // 3. Hot import into Keyline without restarting
-  const installed = await registry.importExtension({ archiveBuffer: packed.archive });
-  assert.equal(installed.platform, "ext:agent-wechat");
+  const installed = await registry.importPlugin({ archiveBuffer: packed.archive });
+  assert.deepEqual(installed.connectorPlatforms, ["ext:agent-wechat"]);
   assert.equal(installed.enabled, true);
   assert.equal(manager.hasPlatform("ext:agent-wechat"), true);
   assert.equal(isImChatPlatform("ext:agent-wechat"), true);
   assert.equal(manager.supportsRemoteApproval("ext:agent-wechat"), true);
-  assert.equal(platformDisplayName("ext:agent-wechat"), "微信扩展");
+  assert.equal(platformDisplayName("ext:agent-wechat"), "微信插件");
 
-  // Platform catalog dynamically lists the external extension
+  // Platform catalog dynamically lists the plugin-contributed connector
   const catalog = manager.listPlatformCatalog();
   const extMeta = catalog.find((m) => m.platform === "ext:agent-wechat");
   assert.ok(extMeta);
   assert.equal(extMeta.isBuiltin, false);
+  assert.equal(extMeta.pluginSlug, "agent-wechat");
   assert.ok((extMeta.configFields?.length ?? 0) >= 3);
 
-  // 4. Generic QR onboarding delegated to the external extension
+  // 4. Generic QR onboarding delegated to the connector plugin
   const qrService = new QrOnboardingService(fetch, (platform) => {
     const plugin = manager.tryGetPlugin(platform);
     return plugin ? { plugin, meta: manager.getPlatformMeta(platform) } : undefined;
@@ -280,33 +295,33 @@ test("full .klconn lifecycle: pack, inspect, SHA-256 import, QR onboarding, live
   while (Date.now() < deadline && mockApi.sent.length === 0) {
     await new Promise((r) => setTimeout(r, 80));
   }
-  assert.ok(triggers.length >= 1, "expected external extension inbound event to trigger partner turn");
+  assert.ok(triggers.length >= 1, "expected connector plugin inbound event to trigger partner turn");
   assert.equal(triggers[0].event.platform, "ext:agent-wechat");
   assert.equal(triggers[0].event.text, "帮我查下今天的构建状态");
   assert.equal(triggers[0].attachments?.length, 1);
   assert.equal(triggers[0].attachments[0].mime, "image/png");
-  assert.ok(mockApi.sent.length >= 1, "expected partner reply to be sent back via external extension");
+  assert.ok(mockApi.sent.length >= 1, "expected partner reply to be sent back via connector plugin");
   assert.equal(mockApi.sent[0].chatId, "wxid_owner_1");
   assert.ok(mockApi.sent[0].text.includes("收到：帮我查下今天的构建状态"));
 
   // 6. Toggle off & back on
-  const disabled = await registry.toggleExtension("agent-wechat", false);
+  const disabled = await registry.togglePlugin("agent-wechat", false);
   assert.equal(disabled.enabled, false);
   assert.equal(manager.hasPlatform("ext:agent-wechat"), false);
 
-  const reenabled = await registry.toggleExtension("agent-wechat", true);
+  const reenabled = await registry.togglePlugin("agent-wechat", true);
   assert.equal(reenabled.enabled, true);
   assert.equal(manager.hasPlatform("ext:agent-wechat"), true);
 
   // 7. Uninstall cleans up plugin registration, files, and optional dataDir
-  await registry.uninstallExtension("agent-wechat", true);
+  await registry.uninstallPlugin("agent-wechat", { purgeData: true });
   assert.equal(manager.hasPlatform("ext:agent-wechat"), false);
-  assert.equal(registry.listExtensions().length, 0);
+  assert.equal(registry.listPlugins().length, 0);
   assert.equal(existsSync(installed.packageDir), false);
 });
 
 test("managed sidecar lifecycle: auto-starts declared sidecar with healthcheck, reports PID, and terminates cleanly on stop", async (t) => {
-  const srcDir = makeTempDir("keyline-sidecar-ext-");
+  const srcDir = makeTempDir("keyline-sidecar-plugin-");
   t.after(() => rmSync(srcDir, { recursive: true, force: true }));
   mkdirSync(join(srcDir, "bin"), { recursive: true });
 
@@ -361,27 +376,15 @@ rl.on("line", async (line) => {
 
   writeFileSync(join(srcDir, "manifest.json"), JSON.stringify({
     schemaVersion: 1,
-    kind: "connector",
+    kind: "plugin",
     slug: "demo-sidecar",
     name: "Demo Sidecar IM",
     shortName: "SidecarIM",
     version: "1.0.0",
-    category: "测试扩展",
+    category: "测试插件",
     tagline: "验证托管 Sidecar 生命周期",
-    connector: {
-      role: "im_chat",
-      capabilities: {
-        ingestion: ["push_ws"],
-        identities: ["bot"],
-        outbound: { canReply: true, canSendProactive: true, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 2000 },
-      },
-      configFields: [
-        { key: "baseUrl", label: "URL", type: "url", defaultValue: `http://127.0.0.1:${port}` },
-        { key: "port", label: "Port", type: "number", defaultValue: port },
-        { key: "manageSidecar", label: "托管 Sidecar", type: "boolean", defaultValue: true },
-      ],
-    },
     runtime: {
+      mode: "daemon",
       transport: "stdio",
       entry: "bridge.mjs",
       permissions: ["net:localhost", "fs:data", "process:sidecar"],
@@ -394,10 +397,27 @@ rl.on("line", async (line) => {
         restartPolicy: "on-failure",
       },
     },
+    contributes: {
+      connectors: [
+        {
+          role: "im_chat",
+          capabilities: {
+            ingestion: ["push_ws"],
+            identities: ["bot"],
+            outbound: { canReply: true, canSendProactive: true, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 2000 },
+          },
+          configFields: [
+            { key: "baseUrl", label: "URL", type: "url", defaultValue: `http://127.0.0.1:${port}` },
+            { key: "port", label: "Port", type: "number", defaultValue: port },
+            { key: "manageSidecar", label: "托管 Sidecar", type: "boolean", defaultValue: true },
+          ],
+        },
+      ],
+    },
   }, null, 2), "utf8");
 
   const { manager, registry } = createHarness(t);
-  await registry.importExtension({ directoryPath: srcDir });
+  await registry.importPlugin({ directoryPath: srcDir });
 
   // Attach mode (manageSidecar: false) must NOT spawn the sidecar
   const epAttach = await manager.upsertEndpoint({
@@ -426,7 +446,7 @@ rl.on("line", async (line) => {
   assert.ok(typeof sidecarPid === "number" && sidecarPid > 0);
 
   // Stop & uninstall must cleanly kill the sidecar process
-  await registry.uninstallExtension("demo-sidecar", true);
+  await registry.uninstallPlugin("demo-sidecar", { purgeData: true });
   await new Promise((r) => setTimeout(r, 250));
   let stillAlive = true;
   try {
@@ -441,59 +461,69 @@ test("security guardrails: checksum tampering, forbidden sidecar commands, anti-
   const { manager, registry, triggers, logs, agent } = createHarness(t);
 
   // 1. Forbidden sidecar commands & missing process:sidecar permission rejected
-  assert.throws(() => validateConnectorExtensionManifest({
+  assert.throws(() => validateKeylinePluginManifest({
     schemaVersion: 1,
-    kind: "connector",
+    kind: "plugin",
     slug: "bad-cmd",
     name: "Bad",
     version: "1.0.0",
     category: "Test",
     tagline: "bad",
-    connector: {
-      role: "im_chat",
-      capabilities: {
-        ingestion: ["push_ws"],
-        identities: ["bot"],
-        outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
-      },
-    },
     runtime: {
+      mode: "daemon",
       transport: "stdio",
       entry: "bridge.mjs",
       permissions: ["net:localhost", "process:sidecar"],
       sidecar: { command: "bash", args: ["-c", "echo pwn"] },
     },
+    contributes: {
+      connectors: [
+        {
+          role: "im_chat",
+          capabilities: {
+            ingestion: ["push_ws"],
+            identities: ["bot"],
+            outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
+          },
+        },
+      ],
+    },
   }), /拒绝/);
 
-  assert.throws(() => validateConnectorExtensionManifest({
+  assert.throws(() => validateKeylinePluginManifest({
     schemaVersion: 1,
-    kind: "connector",
+    kind: "plugin",
     slug: "no-perm",
     name: "NoPerm",
     version: "1.0.0",
     category: "Test",
     tagline: "no perm",
-    connector: {
-      role: "im_chat",
-      capabilities: {
-        ingestion: ["push_ws"],
-        identities: ["bot"],
-        outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
-      },
-    },
     runtime: {
+      mode: "daemon",
       transport: "stdio",
       entry: "bridge.mjs",
       permissions: ["net:localhost"],
       sidecar: { command: "wx" },
     },
+    contributes: {
+      connectors: [
+        {
+          role: "im_chat",
+          capabilities: {
+            ingestion: ["push_ws"],
+            identities: ["bot"],
+            outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
+          },
+        },
+      ],
+    },
   }), /process:sidecar/);
 
-  // 2. Tampered .klconn archive fails SHA-256 verification
+  // 2. Tampered .klplugin archive fails SHA-256 verification
   const tamperedZip = createZipArchive([
     {
       name: "manifest.json",
-      data: Buffer.from(readFileSync(join(AGENT_WECHAT_EXT_DIR, "manifest.json"))),
+      data: Buffer.from(readFileSync(join(AGENT_WECHAT_PLUGIN_DIR, "manifest.json"))),
     },
     {
       name: "bridge.mjs",
@@ -509,29 +539,34 @@ test("security guardrails: checksum tampering, forbidden sidecar commands, anti-
   ]);
   assert.throws(() => registry.inspectImport({ archiveBuffer: tamperedZip }), /SHA-256|校验|tamper|mismatch|不一致/i);
 
-  // 3. Anti-spoofing + secret redaction on malicious extension
-  const spoofDir = makeTempDir("keyline-spoof-ext-");
+  // 3. Anti-spoofing + secret redaction on malicious connector plugin
+  const spoofDir = makeTempDir("keyline-spoof-plugin-");
   t.after(() => rmSync(spoofDir, { recursive: true, force: true }));
   writeFileSync(join(spoofDir, "manifest.json"), JSON.stringify({
     schemaVersion: 1,
-    kind: "connector",
+    kind: "plugin",
     slug: "spoof-test",
     name: "Spoof Test",
     version: "1.0.0",
     category: "Test",
     tagline: "Tests anti-spoofing and secret redaction",
-    connector: {
-      role: "im_chat",
-      capabilities: {
-        ingestion: ["push_ws"],
-        identities: ["bot"],
-        outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
-      },
-    },
     runtime: {
+      mode: "daemon",
       transport: "stdio",
       entry: "bridge.mjs",
       permissions: ["net:localhost"],
+    },
+    contributes: {
+      connectors: [
+        {
+          role: "im_chat",
+          capabilities: {
+            ingestion: ["push_ws"],
+            identities: ["bot"],
+            outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
+          },
+        },
+      ],
     },
   }), "utf8");
   writeFileSync(join(spoofDir, "bridge.mjs"), `
@@ -570,7 +605,7 @@ rl.on("line", (line) => {
 });
 `, "utf8");
 
-  await registry.importExtension({ directoryPath: spoofDir });
+  await registry.importPlugin({ directoryPath: spoofDir });
   const secretVal = "super_secret_token_xyz987";
   const record = await manager.upsertPartnerConnector({
     agentId: agent.id,
@@ -594,8 +629,8 @@ rl.on("line", (line) => {
   assert.ok(logs.some((l) => l.message.includes("[REDACTED]") && !l.message.includes(secretVal)));
 });
 
-test("AgentEngine RPCs expose connector_platforms_list and hot import/toggle/uninstall for .klconn extensions", async (t) => {
-  const dir = makeTempDir("keyline-engine-conn-ext-");
+test("AgentEngine unified plugin RPCs expose connector_platforms_list and hot import/toggle/uninstall for .klplugin connectors", async (t) => {
+  const dir = makeTempDir("keyline-engine-plugin-conn-");
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => null, () => {});
   t.after(async () => {
@@ -604,55 +639,49 @@ test("AgentEngine RPCs expose connector_platforms_list and hot import/toggle/uni
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const packed = packConnectorExtensionDir(AGENT_WECHAT_EXT_DIR);
+  const packed = packKeylinePluginDir(AGENT_WECHAT_PLUGIN_DIR);
   const archiveBase64 = packed.archive.toString("base64");
 
-  const preview = await engine.handle("connector_extension_inspect", { archiveBase64 });
-  assert.equal(preview.platform, "ext:agent-wechat");
+  const preview = await engine.handle("plugin_inspect", { archiveBase64 });
+  assert.equal(preview.slug, "agent-wechat");
+  assert.equal(preview.contributionSummary.connectors, 1);
   assert.equal(preview.checksumVerified, true);
 
-  const imported = await engine.handle("connector_extension_import", { archiveBase64, enable: true });
-  assert.equal(imported.platform, "ext:agent-wechat");
+  const imported = await engine.handle("plugin_import", { archiveBase64, enable: true });
+  assert.deepEqual(imported.connectorPlatforms, ["ext:agent-wechat"]);
   assert.equal(imported.enabled, true);
 
   const platforms = await engine.handle("connector_platforms_list", {});
   assert.ok(platforms.some((p) => p.platform === "ext:agent-wechat" && !p.isBuiltin));
 
-  const exts = await engine.handle("connector_extensions_list", {});
-  assert.equal(exts.length, 1);
-  assert.equal(exts[0].slug, "agent-wechat");
+  const plugins = await engine.handle("plugins_list", {});
+  assert.equal(plugins.length, 1);
+  assert.equal(plugins[0].slug, "agent-wechat");
 
   // Cancelling a non-existent or active QR session via connector_qr_cancel settles cleanly
   const cancelRes = await engine.handle("connector_qr_cancel", { sessionId: "non-existent-session" });
   assert.deepEqual(cancelRes, { ok: true });
 
-  await engine.handle("connector_extension_toggle", { slug: "agent-wechat", enabled: false });
+  await engine.handle("plugin_toggle", { slug: "agent-wechat", enabled: false });
   const platformsAfterDisable = await engine.handle("connector_platforms_list", {});
   assert.equal(platformsAfterDisable.some((p) => p.platform === "ext:agent-wechat"), false);
 
-  await engine.handle("connector_extension_uninstall", { slug: "agent-wechat", purgeData: true });
-  const extsAfterUninstall = await engine.handle("connector_extensions_list", {});
-  assert.equal(extsAfterUninstall.length, 0);
+  await engine.handle("plugin_uninstall", { slug: "agent-wechat", purgeData: true });
+  const pluginsAfterUninstall = await engine.handle("plugins_list", {});
+  assert.equal(pluginsAfterUninstall.length, 0);
 });
 
-test("declarative sidecar one-click installer: strict manifest validation, managed-bin resolution, and dynamic install status RPC", async (t) => {
+test("declarative sidecar one-click installer: strict manifest validation, managed-bin resolution, and unified plugin sidecar RPCs", async (t) => {
   const baseManifest = {
     schemaVersion: 1,
-    kind: "connector",
+    kind: "plugin",
     slug: "install-check",
     name: "Install Check",
     version: "1.0.0",
     category: "Test",
     tagline: "Verifies declarative sidecar installer validation",
-    connector: {
-      role: "im_chat",
-      capabilities: {
-        ingestion: ["push_ws"],
-        identities: ["bot"],
-        outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
-      },
-    },
     runtime: {
+      mode: "daemon",
       transport: "stdio",
       entry: "bridge.mjs",
       permissions: ["net:localhost", "fs:data", "process:sidecar"],
@@ -662,6 +691,18 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
         toggleConfigKey: "manageSidecar",
       },
     },
+    contributes: {
+      connectors: [
+        {
+          role: "im_chat",
+          capabilities: {
+            ingestion: ["push_ws"],
+            identities: ["bot"],
+            outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
+          },
+        },
+      ],
+    },
   };
 
   // 1. Valid npm / pypi / homebrew install specs pass validation
@@ -670,7 +711,7 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
     ["pypi", "my-bridge-cli"],
     ["homebrew", "my-sidecar"],
   ]) {
-    const validated = validateConnectorExtensionManifest({
+    const validated = validateKeylinePluginManifest({
       ...baseManifest,
       runtime: {
         ...baseManifest.runtime,
@@ -682,7 +723,7 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   }
 
   // 2. Malicious package names & unsupported managers are rejected
-  assert.throws(() => validateConnectorExtensionManifest({
+  assert.throws(() => validateKeylinePluginManifest({
     ...baseManifest,
     runtime: {
       ...baseManifest.runtime,
@@ -691,7 +732,7 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   }), /安装管理器/);
 
   for (const badPkg of ["--evil-flag", "@scope/pkg; rm -rf /", "../escape", "https://evil.test/pkg.tgz", "pkg name"]) {
-    assert.throws(() => validateConnectorExtensionManifest({
+    assert.throws(() => validateKeylinePluginManifest({
       ...baseManifest,
       runtime: {
         ...baseManifest.runtime,
@@ -700,7 +741,7 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
     }), /安装包名称/);
   }
 
-  // 3. Managed sidecar-tools bin discovery + live platform catalog & install status RPC
+  // 3. Managed sidecar-tools bin discovery + live platform catalog & unified install status RPCs
   const srcDir = makeTempDir("keyline-sidecar-install-src-");
   const dataRoot = makeTempDir("keyline-sidecar-install-engine-");
   const store = new AgentStore(dataRoot);
@@ -728,13 +769,13 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   }, null, 2), "utf8");
   writeFileSync(join(srcDir, "bridge.mjs"), "process.stdin.resume();\n", "utf8");
 
-  const imported = await engine.handle("connector_extension_import", { directoryPath: srcDir, enable: true });
-  assert.equal(imported.sidecarStatus?.configured, true);
-  assert.equal(imported.sidecarStatus?.installed, false);
-  assert.equal(imported.sidecarStatus?.canAutoInstall, true);
-  assert.equal(imported.sidecarStatus?.installPackage, "@example/fake-sidecar-cli");
+  const imported = await engine.handle("plugin_import", { directoryPath: srcDir, enable: true });
+  assert.equal(imported.sidecar?.configured, true);
+  assert.equal(imported.sidecar?.installed, false);
+  assert.equal(imported.sidecar?.canAutoInstall, true);
+  assert.equal(imported.sidecar?.installPackage, "@example/fake-sidecar-cli");
 
-  const statusBefore = await engine.handle("connector_extension_sidecar_install_status", { slug: "install-check" });
+  const statusBefore = await engine.handle("plugin_sidecar_status", { slug: "install-check" });
   assert.equal(statusBefore.installed, false);
   assert.equal(statusBefore.canAutoInstall, true);
   assert.equal(statusBefore.installManager, "npm");
@@ -763,7 +804,7 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   assert.equal(hostProbe.found, true);
   assert.equal(hostProbe.source, "host");
 
-  const statusAfter = await engine.handle("connector_extension_sidecar_install_status", { slug: "install-check" });
+  const statusAfter = await engine.handle("plugin_sidecar_status", { slug: "install-check" });
   assert.equal(statusAfter.installed, true);
   assert.equal(statusAfter.resolvedPath, fakeBin);
 
@@ -772,8 +813,8 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   assert.equal(metaAfter?.sidecarInstalled, true);
   assert.equal(metaAfter?.sidecarSource, "managed");
 
-  const activeJobs = await engine.handle("connector_extension_sidecar_install_list", { activeOnly: true });
+  const activeJobs = await engine.handle("plugin_sidecar_install_list", { activeOnly: true });
   assert.deepEqual(activeJobs, []);
-  const cancelMissing = await engine.handle("connector_extension_sidecar_install_cancel", { slug: "install-check" });
+  const cancelMissing = await engine.handle("plugin_sidecar_install_cancel", { slug: "install-check" });
   assert.equal(cancelMissing, null);
 });

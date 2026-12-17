@@ -720,29 +720,14 @@ export interface ConnectorSecretFieldSpec {
   help?: string;
 }
 
-export type ConnectorExtensionPermission =
-  | "net:localhost"
-  | "net:all"
-  | "fs:data"
-  | "process:sidecar";
-
 export type ConnectorSidecarInstallManager = "npm" | "pypi" | "homebrew";
 
-export interface ConnectorExtensionSidecarInstallSpec {
-  /** Allowed package manager for declarative one-click sidecar installation (never arbitrary shell). */
-  manager: ConnectorSidecarInstallManager;
-  /** Strictly validated package identifier (e.g. "@agent-wechat/cli"). */
-  packageName: string;
-  /** Optional short human-readable description shown in the one-click install card. */
-  description?: string;
-}
-
-export interface ConnectorSidecarInstallJob {
+export interface PluginSidecarInstallJob {
   jobId: string;
   slug: string;
-  platform: ExternalConnectorPlatform;
-  extensionName: string;
-  extensionShortName: string;
+  platform?: ExternalConnectorPlatform;
+  pluginName: string;
+  pluginShortName: string;
   iconDataUrl?: string;
   command: string;
   manager: ConnectorSidecarInstallManager;
@@ -758,34 +743,7 @@ export interface ConnectorSidecarInstallJob {
   detectedVersion?: string;
 }
 
-export interface ConnectorExtensionSidecarSpec {
-  /** Executable command on PATH (e.g. "wx") or relative path inside the extension package (e.g. "bin/wx"). */
-  command: string;
-  args?: string[];
-  /** Optional environment overrides; supports ${KEYLINE_EXT_DATA_DIR} and ${config.<key>} template tokens. */
-  env?: Record<string, string>;
-  /** Optional HTTP healthcheck URL (supports ${config.<key>} template tokens). */
-  healthcheckUrl?: string;
-  /** Startup healthcheck timeout in ms (1_000..30_000, default 10_000). */
-  startupTimeoutMs?: number;
-  /** Whether managed sidecar starts automatically when an endpoint starts (default true). */
-  autoStart?: boolean;
-  /** Optional boolean config key on the endpoint that toggles managed sidecar startup (e.g. "manageSidecar"). */
-  toggleConfigKey?: string;
-  /** Crash restart policy for the managed sidecar process. */
-  restartPolicy?: "on-failure" | "never";
-  /** Optional declarative one-click installer for missing sidecar CLIs. */
-  install?: ConnectorExtensionSidecarInstallSpec;
-}
-
-export interface ConnectorExtensionRuntimeSpec {
-  transport: "stdio";
-  entry: string;
-  permissions: ConnectorExtensionPermission[];
-  sidecar?: ConnectorExtensionSidecarSpec;
-}
-
-export interface ConnectorExtensionDefaultPolicies {
+export interface ConnectorDefaultPolicies {
   allowDm?: boolean;
   dmPolicy?: "owner_only" | "allowlist" | "open";
   groupPolicy?: ConnectorGroupPolicy;
@@ -794,29 +752,14 @@ export interface ConnectorExtensionDefaultPolicies {
   modes?: ConnectorMode[];
 }
 
-export interface ConnectorExtensionManifest {
-  schemaVersion: 1;
-  kind: "connector";
-  slug: string;
-  name: string;
-  shortName?: string;
-  version: string;
-  author?: string;
-  category: string;
-  tagline: string;
-  icon?: string;
-  os?: ("macos" | "windows" | "linux")[];
-  engines?: { keyline?: string };
-  riskLevel?: "standard" | "elevated";
-  riskNotice?: string;
-  connector: {
-    role: ConnectorPlatformRole;
-    capabilities: ConnectorCapabilities;
-    defaultPolicies?: ConnectorExtensionDefaultPolicies;
-    configFields?: ConnectorFieldSpec[];
-    secretFields?: ConnectorSecretFieldSpec[];
-  };
-  runtime: ConnectorExtensionRuntimeSpec;
+export interface PluginConnectorContribution {
+  /** Optional sub-id when a single .klplugin contributes multiple connectors. */
+  id?: string;
+  role: ConnectorPlatformRole;
+  capabilities: ConnectorCapabilities;
+  defaultPolicies?: ConnectorDefaultPolicies;
+  configFields?: ConnectorFieldSpec[];
+  secretFields?: ConnectorSecretFieldSpec[];
 }
 
 export type ConnectorSidecarSource = "managed" | "host" | "bundled";
@@ -831,7 +774,7 @@ export interface ConnectorSidecarStatus {
   installManager?: ConnectorSidecarInstallManager;
   installPackage?: string;
   installDescription?: string;
-  installJob?: ConnectorSidecarInstallJob;
+  installJob?: PluginSidecarInstallJob;
   pid?: number;
   command?: string;
   startedAt?: number;
@@ -865,70 +808,12 @@ export interface ConnectorPlatformMeta {
   };
   riskLevel?: "standard" | "elevated";
   riskNotice?: string;
-  extensionSlug?: string;
-  extensionVersion?: string;
-  extensionAuthor?: string;
+  pluginSlug?: string;
+  pluginVersion?: string;
+  pluginAuthor?: string;
   configFields?: ConnectorFieldSpec[];
   secretFields?: ConnectorSecretFieldSpec[];
-  defaultPolicies?: ConnectorExtensionDefaultPolicies;
-}
-
-export interface ConnectorExtensionRecord {
-  slug: string;
-  platform: ExternalConnectorPlatform;
-  name: string;
-  shortName: string;
-  version: string;
-  author?: string;
-  category: string;
-  tagline: string;
-  enabled: boolean;
-  riskLevel: "standard" | "elevated";
-  riskNotice?: string;
-  permissions: ConnectorExtensionPermission[];
-  role: ConnectorPlatformRole;
-  supportsQrOnboarding: boolean;
-  supportsSidecar: boolean;
-  iconDataUrl?: string;
-  installedAt: number;
-  updatedAt: number;
-  packageDir: string;
-  dataDir: string;
-  fileCount: number;
-  totalBytes: number;
-  checksumVerified: boolean;
-  sidecarStatus?: ConnectorSidecarStatus;
-  endpointCount?: number;
-  manifest: ConnectorExtensionManifest;
-}
-
-export interface ConnectorExtensionImportPreview {
-  format: "klconn-zip-v1" | "directory";
-  slug: string;
-  platform: ExternalConnectorPlatform;
-  name: string;
-  shortName: string;
-  version: string;
-  author?: string;
-  category: string;
-  tagline: string;
-  role: ConnectorPlatformRole;
-  permissions: ConnectorExtensionPermission[];
-  os?: ("macos" | "windows" | "linux")[];
-  riskLevel: "standard" | "elevated";
-  riskNotice?: string;
-  supportsQrOnboarding: boolean;
-  supportsSidecar: boolean;
-  sidecarCommand?: string;
-  sidecarInstallManager?: ConnectorSidecarInstallManager;
-  sidecarInstallPackage?: string;
-  fileCount: number;
-  totalBytes: number;
-  hasChecksums: boolean;
-  checksumVerified: boolean;
-  iconDataUrl?: string;
-  isUpgrade: boolean;
-  existingVersion?: string;
+  defaultPolicies?: ConnectorDefaultPolicies;
 }
 
 export interface ConnectorPluginQrBeginInput {

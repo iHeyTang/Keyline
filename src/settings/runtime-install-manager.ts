@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  ConnectorSidecarInstallJob,
   ConnectorSidecarInstallManager,
   ExternalConnectorPlatform,
+  PluginSidecarInstallJob,
   RuntimeInstallJob,
   RuntimePreset,
 } from "../../packages/agent/protocol.ts";
@@ -14,7 +14,7 @@ import { formatShortVersion } from "./runtime-install-presentation.ts";
 
 export interface ConnectorSidecarInstallTarget {
   slug: string;
-  platform: ExternalConnectorPlatform;
+  platform?: ExternalConnectorPlatform;
   name: string;
   shortName: string;
   command: string;
@@ -47,7 +47,7 @@ export interface RuntimeInstallNotificationPayload {
   body: string;
   target: {
     section: "settings";
-    settingsPage: "runtimes" | "connections";
+    settingsPage: "runtimes" | "connections" | "plugins";
     openRuntimeInstallModal?: boolean;
   };
 }
@@ -152,13 +152,13 @@ export function installTargetDisplayName(item: {
 }
 
 function normalizeSidecarInstallJob(
-  job: ConnectorSidecarInstallJob,
+  job: PluginSidecarInstallJob,
   fallbackTarget?: ConnectorSidecarInstallTarget,
 ): RuntimeInstallJob {
   return {
     jobId: job.jobId,
     preset: "custom",
-    providerId: `ext-sidecar:${job.slug}`,
+    providerId: `plugin-sidecar:${job.slug}`,
     name: job.command || fallbackTarget?.command || job.slug,
     action: "install",
     manager: job.manager,
@@ -174,12 +174,12 @@ function normalizeSidecarInstallJob(
   };
 }
 
-function sidecarTargetFromJob(job: ConnectorSidecarInstallJob): ConnectorSidecarInstallTarget {
+function sidecarTargetFromJob(job: PluginSidecarInstallJob): ConnectorSidecarInstallTarget {
   return {
     slug: job.slug,
-    platform: job.platform || (`ext:${job.slug}` as ExternalConnectorPlatform),
-    name: job.extensionName || job.slug,
-    shortName: job.extensionShortName || job.extensionName || job.slug,
+    ...(job.platform ? { platform: job.platform } : {}),
+    name: job.pluginName || job.slug,
+    shortName: job.pluginShortName || job.pluginName || job.slug,
     command: job.command,
     manager: job.manager,
     packageName: job.packageName,
@@ -314,9 +314,12 @@ export function buildRuntimeInstallCompletionNotification(
   const lastItem = snapshot.results[snapshot.results.length - 1]!;
   const lastJob = lastItem.job;
   const allSidecars = snapshot.results.every((item) => Boolean(item.sidecar));
+  const hasConnectorSidecar = snapshot.results.some((item) => Boolean(item.sidecar?.platform));
   const target = {
     section: "settings" as const,
-    settingsPage: allSidecars ? ("connections" as const) : ("runtimes" as const),
+    settingsPage: allSidecars
+      ? (hasConnectorSidecar ? ("connections" as const) : ("plugins" as const))
+      : ("runtimes" as const),
     openRuntimeInstallModal: true,
   };
 
@@ -337,7 +340,7 @@ export function buildRuntimeInstallCompletionNotification(
         title: isUpgrade ? `${name} 已更新` : `${name} 安装完成`,
         ...(subtitle ? { subtitle } : {}),
         body: item.sidecar
-          ? "后台安装已完成，点击继续扫码接入"
+          ? (item.sidecar.platform ? "后台安装已完成，点击继续扫码接入" : "后台安装已完成，点击查看插件状态")
           : (isUpgrade ? "后台更新已完成并就绪，点击查看详情" : "后台安装已完成，点击查看状态"),
         target,
       };
@@ -353,7 +356,7 @@ export function buildRuntimeInstallCompletionNotification(
   const names = snapshot.results.map((item) => installTargetDisplayName(item));
   const failedNames = summary.failedItems.map((item) => installTargetDisplayName(item));
   const verb = summary.allInstalls ? "安装" : "更新";
-  const noun = allSidecars ? "扩展依赖" : "执行引擎";
+  const noun = allSidecars ? "插件依赖" : "执行引擎";
 
   if (summary.failed === 0) {
     return {
@@ -368,8 +371,8 @@ export function buildRuntimeInstallCompletionNotification(
   return {
     id: `rt-batch:${lastJob.jobId}`,
     title: summary.succeeded > 0
-      ? `${allSidecars ? "扩展依赖" : "引擎"}${verb}完成（${summary.failed} 项失败）`
-      : `${summary.failed} 款${allSidecars ? "扩展依赖" : "引擎"}${verb}失败`,
+      ? `${allSidecars ? "插件依赖" : "引擎"}${verb}完成（${summary.failed} 项失败）`
+      : `${summary.failed} 款${allSidecars ? "插件依赖" : "引擎"}${verb}失败`,
     subtitle: failedNames.join("、"),
     body: "点击查看终端输出并重试失败项",
     target,
@@ -423,7 +426,7 @@ export function createRuntimeInstallManager(
       }
       pollInFlight = true;
       const pollPromise: Promise<RuntimeInstallJob | null> = sidecarTarget
-        ? rpc<{ job?: ConnectorSidecarInstallJob } | null>("connector_extension_sidecar_install_status", {
+        ? rpc<{ job?: PluginSidecarInstallJob } | null>("plugin_sidecar_status", {
           slug: sidecarTarget.slug,
         }).then((snap) => (snap?.job ? normalizeSidecarInstallJob(snap.job, sidecarTarget) : null))
         : rpc<RuntimeInstallJob | null>("runtime_install_status", { jobId });
@@ -554,13 +557,13 @@ export function createRuntimeInstallManager(
       const placeholderJob: RuntimeInstallJob = {
         jobId: `starting:sidecar:${sidecar.slug}:${token}`,
         preset: "custom",
-        providerId: `ext-sidecar:${sidecar.slug}`,
+        providerId: `plugin-sidecar:${sidecar.slug}`,
         name: sidecar.command,
         action: "install",
         manager: sidecar.manager,
         installScope: sidecar.manager === "npm" ? "managed" : undefined,
         commandLine: sidecar.manager === "npm"
-          ? `npm install --prefix <Keyline 扩展隔离目录> ${sidecar.packageName}@latest`
+          ? `npm install --prefix <Keyline 插件隔离目录> ${sidecar.packageName}@latest`
           : `${sidecar.manager} install ${sidecar.packageName}`,
         status: "running",
         logs: [],
@@ -577,14 +580,14 @@ export function createRuntimeInstallManager(
       }));
 
       try {
-        const startedRaw = await rpc<ConnectorSidecarInstallJob>("connector_extension_sidecar_install", {
+        const startedRaw = await rpc<PluginSidecarInstallJob>("plugin_sidecar_install", {
           slug: sidecar.slug,
         });
         const started = normalizeSidecarInstallJob(startedRaw, sidecar);
 
         if (cancelledStartToken === token || startToken !== token) {
           if (started.status === "running") {
-            void rpc("connector_extension_sidecar_install_cancel", { slug: sidecar.slug }).catch(() => {});
+            void rpc("plugin_sidecar_install_cancel", { slug: sidecar.slug }).catch(() => {});
           }
           return;
         }
@@ -820,7 +823,7 @@ export function createRuntimeInstallManager(
     try {
       let finalJob: RuntimeInstallJob;
       if (currentSidecar) {
-        const cancelled = await rpc<ConnectorSidecarInstallJob | null>("connector_extension_sidecar_install_cancel", {
+        const cancelled = await rpc<PluginSidecarInstallJob | null>("plugin_sidecar_install_cancel", {
           slug: currentSidecar.slug,
         });
         finalJob = cancelled
@@ -893,7 +896,7 @@ export function createRuntimeInstallManager(
     try {
       const [runtimeJobs, sidecarJobs] = await Promise.all([
         rpc<RuntimeInstallJob[]>("runtime_install_list", { activeOnly: true }),
-        rpc<ConnectorSidecarInstallJob[]>("connector_extension_sidecar_install_list", { activeOnly: true }).catch(() => []),
+        rpc<PluginSidecarInstallJob[]>("plugin_sidecar_install_list", { activeOnly: true }).catch(() => []),
       ]);
       if (getSnapshot().activeJob?.status === "running") return;
 
