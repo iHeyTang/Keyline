@@ -793,13 +793,33 @@ export function ProjectEditorModal({
                 const rawVal = vals[field.key] ?? field.defaultValue ?? "";
                 if (field.type === "boolean") {
                   return (
-                    <label key={field.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-                      <span>{field.label}</span>
-                      <Switch
-                        checked={Boolean(rawVal)}
-                        onChange={(e) => setField(field.key, e.target.checked)}
-                      />
-                    </label>
+                    <div key={field.key} className="pp-onboard-field" style={{ gap: 2 }}>
+                      <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                        <span>{field.label}</span>
+                        <Switch
+                          checked={Boolean(rawVal)}
+                          onChange={(e) => setField(field.key, e.target.checked)}
+                        />
+                      </label>
+                      {field.help && <p className="kl-project-plugin-desc">{field.help}</p>}
+                    </div>
+                  );
+                }
+                if (field.type === "select" && field.options) {
+                  return (
+                    <div key={field.key} className="pp-onboard-field">
+                      <label className="pp-onboard-label">{field.label}</label>
+                      <select
+                        className="pp-onboard-input"
+                        value={String(rawVal)}
+                        onChange={(e) => setField(field.key, e.target.value)}
+                      >
+                        {field.options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                      {field.help && <p className="kl-project-plugin-desc">{field.help}</p>}
+                    </div>
                   );
                 }
                 if (field.type === "textarea") {
@@ -813,6 +833,7 @@ export function ProjectEditorModal({
                         placeholder={field.placeholder || ""}
                         onChange={(e) => setField(field.key, e.target.value)}
                       />
+                      {field.help && <p className="kl-project-plugin-desc">{field.help}</p>}
                     </div>
                   );
                 }
@@ -822,10 +843,18 @@ export function ProjectEditorModal({
                     <input
                       type={field.type === "number" ? "number" : "text"}
                       className="pp-onboard-input"
-                      value={String(rawVal)}
+                      value={rawVal === null || rawVal === undefined ? "" : String(rawVal)}
                       placeholder={field.placeholder || ""}
-                      onChange={(e) => setField(field.key, field.type === "number" ? Number(e.target.value) : e.target.value)}
+                      onChange={(e) => {
+                        if (field.type === "number") {
+                          const raw = e.target.value.trim();
+                          setField(field.key, raw === "" ? "" : Number(raw));
+                        } else {
+                          setField(field.key, e.target.value);
+                        }
+                      }}
                     />
+                    {field.help && <p className="kl-project-plugin-desc">{field.help}</p>}
                   </div>
                 );
               })}

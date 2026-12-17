@@ -138,20 +138,24 @@ fn build_pinned_tool_window(
         .visible(false)
         .focused(false)
         .disable_drag_drop_handler();
-    #[cfg(target_os = "macos")]
-    {
-        builder
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0))
-            .transparent(false)
-            .accept_first_mouse(true)
-            .build()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        builder.decorations(true).build()
-    }
+    let window = {
+        #[cfg(target_os = "macos")]
+        {
+            builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0))
+                .transparent(false)
+                .accept_first_mouse(true)
+                .build()?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            builder.decorations(true).build()?
+        }
+    };
+    super::apply_native_theme_to_window(app, &window);
+    Ok(window)
 }
 
 pub(super) async fn open_or_toggle_tool_window(

@@ -111,6 +111,9 @@ const SecurityAuditSettings = lazy(() =>
 const PluginsSettings = lazy(() =>
   import("../settings/PluginsSettings").then(({ PluginsSettings }) => ({ default: PluginsSettings })),
 );
+const AppearanceSettings = lazy(() =>
+  import("../settings/AppearanceSettings").then(({ AppearanceSettings }) => ({ default: AppearanceSettings })),
+);
 
 export type SettingsPageId =
   | "general"
@@ -120,6 +123,7 @@ export type SettingsPageId =
   | "plugins"
   | "connections"
   | "browser"
+  | "appearance"
   | "shortcuts"
   | "context"
   | "notifications"
@@ -3366,7 +3370,7 @@ function getSettingsGroups(locale: ResolvedLocale): readonly { title: string; it
       items: [
         { id: "runtimes", label: t("执行引擎", "Runtimes"), summary: t("安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。", "Install, authenticate, and manage external CLI / ACP execution runtimes and custom commands.") },
         { id: "skills", label: t("技能", "Skills"), summary: t("启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。", "Enable built-in skills or import custom SKILL.md packages to extend partner capabilities.") },
-        { id: "plugins", label: t("能力插件", "Plugins"), summary: t("按需安装与管理 .kplugin 能力插件（交互终端、Worktree 环境与端口隔离、容器 / SSH 执行后端、外部连接器等）。", "Install and manage .kplugin capability plugins (interactive terminal, worktree environments, container/SSH backends, external connectors, etc.).") },
+        { id: "plugins", label: t("能力插件", "Plugins"), summary: t("按需安装与管理 .kplugin 能力插件（交互终端、Worktree 环境与端口隔离、外部连接器等）。", "Install and manage .kplugin capability plugins (interactive terminal, worktree environments & ports, external connectors, etc.).") },
         { id: "connections", label: t("外部连接", "Connections"), summary: t("在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。", "Manage third-party accounts and bot connections such as GitHub, Feishu, and WeChat across multiple instances.") },
         { id: "browser", label: t("浏览器", "Browser"), summary: t("统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。", "Manage the embedded browser's search engine, bookmarks bar, top sites, Chrome import, and session data.") },
       ],
@@ -3374,6 +3378,7 @@ function getSettingsGroups(locale: ResolvedLocale): readonly { title: string; it
     {
       title: t("系统交互", "System & Interaction"),
       items: [
+        { id: "appearance", label: t("外观与主题", "Appearance & Themes"), summary: t("独立切换浅色/深色外观、挑选内置配色方案，或打造并导入导出自定义主题。", "Switch light/dark appearance, pick built-in color schemes, or design and import/export custom themes.") },
         { id: "shortcuts", label: t("快捷键", "Hotkeys"), summary: t("自定义浮窗闪派与截屏闪派的系统快捷键。", "Customize global hotkeys for Launcher Dispatch and Screenshot Dispatch.") },
         { id: "context", label: t("闪派", "Quick Dispatch"), summary: t("统一管理右键、截屏、浮窗三种闪派形态、默认承接伙伴与展示内容。", "Configure Context Panel, Screenshot, and Launcher dispatch modes, default partner routing, and visible actions.") },
         { id: "notifications", label: t("通知与提醒", "Notifications"), summary: t("管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。", "Manage system banner notifications and remote mobile approval fallback channels.") },
@@ -3443,6 +3448,15 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.6" />
           <path d="M2.6 8h10.8M8 2.4c1.55 1.5 2.4 3.45 2.4 5.6S9.55 12.1 8 13.6C6.45 12.1 5.6 10.15 5.6 8S6.45 3.9 8 2.4Z" />
+        </svg>
+      );
+    case "appearance":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.6-.6 1.6-1.35 0-.42-.18-.72-.38-.96-.2-.24-.32-.5-.32-.84a1.1 1.1 0 0 1 1.1-1.1h1.25A2.55 2.55 0 0 0 13.8 7c0-2.65-2.6-4.8-5.8-4.8Z" />
+          <circle cx="5.4" cy="7.2" r="0.7" fill="currentColor" stroke="none" />
+          <circle cx="7.4" cy="5.2" r="0.7" fill="currentColor" stroke="none" />
+          <circle cx="10.2" cy="5.6" r="0.7" fill="currentColor" stroke="none" />
         </svg>
       );
     case "shortcuts":
@@ -3629,6 +3643,11 @@ export function SettingsView({
               {activePage === "browser" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取浏览器设置…", "Loading Browser Settings…")}</p>}>
                   <BrowserSettings />
+                </Suspense>
+              )}
+              {activePage === "appearance" && (
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外观与主题…", "Loading Appearance & Themes…")}</p>}>
+                  <AppearanceSettings />
                 </Suspense>
               )}
               {activePage === "shortcuts" && <ShortcutPreferences />}

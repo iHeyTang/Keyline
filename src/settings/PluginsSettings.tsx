@@ -128,16 +128,21 @@ function formatSidecarStatusLabel(
   if (!sidecar.installed) {
     return { label: tr("未安装 {cmd}", "{cmd} not installed", { cmd }), tone: "warn" };
   }
-  if (sidecar.detached) {
-    return { label: tr("后台守护就绪", "Background daemon ready"), tone: "ok" };
+  if (sidecar.lastError) {
+    return { label: tr("后台服务异常", "Background service error"), tone: "warn" };
   }
   if (sidecar.running) {
     return {
-      label: sidecar.pid
-        ? tr("后台运行中 · PID {pid}", "Running · PID {pid}", { pid: sidecar.pid })
-        : tr("后台运行中", "Running in background"),
+      label: sidecar.detached
+        ? tr("后台守护运行中", "Background daemon running")
+        : sidecar.pid
+          ? tr("后台运行中 · PID {pid}", "Running · PID {pid}", { pid: sidecar.pid })
+          : tr("后台运行中", "Running in background"),
       tone: "ok",
     };
+  }
+  if (sidecar.detached) {
+    return { label: tr("后台守护就绪（随包）", "Background daemon ready (Bundled)"), tone: "ok" };
   }
   if (sidecar.source === "managed") {
     return { label: tr("依赖已就绪（内置）", "Dependency ready (Managed)"), tone: "ok" };
@@ -151,7 +156,7 @@ function formatSidecarStatusLabel(
   return { label: tr("后台依赖就绪", "Background dependency ready"), tone: "ok" };
 }
 
-type CapabilityKind = "terminal" | "worktree" | "remote" | "connector";
+type CapabilityKind = "terminal" | "worktree" | "connector";
 
 function getCapabilityOverview(tr: TrFn): ReadonlyArray<{
   kind: CapabilityKind;
@@ -165,8 +170,8 @@ function getCapabilityOverview(tr: TrFn): ReadonlyArray<{
       title: tr("原生交互终端", "Native Interactive Terminal"),
       badge: tr("工作区面板", "Workspace Panel"),
       description: tr(
-        "在工作区底部嵌入分屏 PTY 终端，绑定当前 Worktree 与端口，一键接管后台任务与冲突现场。",
-        "Embed split PTY terminals at the bottom of your Workspace, bound to the current Worktree and ports for instant handoff on background tasks and merge conflicts.",
+        "在工作区底部嵌入原生 PTY 分屏终端，自动绑定当前 Worktree 与分配端口，一键接管后台任务与冲突现场。",
+        "Embed native split PTY terminals at the bottom of your Workspace, automatically bound to the current Worktree and assigned ports for instant handoff on background tasks and merge conflicts.",
       ),
     },
     {
@@ -174,17 +179,8 @@ function getCapabilityOverview(tr: TrFn): ReadonlyArray<{
       title: tr("Worktree 环境与端口", "Worktree Env & Ports"),
       badge: tr("环境钩子", "Env Hooks"),
       description: tr(
-        "新建隔离工作树时自动同步 .env、零拷贝复用依赖，并分配互不冲突的本地服务端口。",
-        "Automatically sync .env files, zero-copy reuse dependencies, and assign conflict-free local server ports whenever a new isolated worktree is created.",
-      ),
-    },
-    {
-      kind: "remote",
-      title: tr("容器与远程 SSH", "Containers & Remote SSH"),
-      badge: tr("执行后端", "Execution Backend"),
-      description: tr(
-        "按需接入 Docker、Apple Container 沙箱或远程 Linux / GPU 主机执行环境与端口预览。",
-        "Connect Docker, Apple Container sandboxes, or remote Linux / GPU hosts on demand for execution environments and port previews.",
+        "新建隔离工作树时自动同步 .env、APFS 零拷贝复用依赖，并分配互不冲突的本地服务端口。",
+        "Automatically sync .env files, APFS zero-copy reuse dependencies, and assign conflict-free local server ports whenever a new isolated worktree is created.",
       ),
     },
     {
@@ -217,14 +213,6 @@ function CapabilityIcon({ kind }: { kind: CapabilityKind }) {
           <circle cx="11.5" cy="6.5" r="1.5" />
           <path d="M4.5 5.5v5" />
           <path d="M4.5 9.8c0-2.1 2.2-3.3 5.5-3.3" />
-        </svg>
-      );
-    case "remote":
-      return (
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.2 13.2 5v6L8 13.8 2.8 11V5L8 2.2Z" />
-          <path d="M2.8 5 8 7.8 13.2 5" />
-          <path d="M8 7.8v6" />
         </svg>
       );
     case "connector":
@@ -508,8 +496,8 @@ export function PluginsSettings({
         id="plugins-settings-heading"
         title={tr("能力插件", "Plugins")}
         description={tr(
-          "按需安装 .kplugin 能力插件，扩展终端、Worktree 环境隔离、容器 / SSH 执行后端与外部连接器；未安装时本体保持零冗余。",
-          "Install .kplugin packages on demand to add interactive terminals, Worktree environment isolation, container/SSH execution backends, and external connectors—zero bloat when not installed.",
+          "按需安装 .kplugin 能力插件，扩展交互终端、Worktree 环境与端口隔离以及外部连接器；未安装时本体保持零冗余。",
+          "Install .kplugin packages on demand to add interactive terminals, Worktree environment & port isolation, and external connectors—zero bloat when not installed.",
         )}
       />
 
@@ -523,9 +511,9 @@ export function PluginsSettings({
 
       <p className="kplugin-page-lead">
         {isEn ? (
-          <>Extend interactive terminals, Worktree environments, container / SSH backends, and external connectors via <code>.kplugin</code> packages—zero bloat when uninstalled.</>
+          <>Extend interactive terminals, Worktree environment isolation, and external connectors via <code>.kplugin</code> packages—zero bloat when uninstalled.</>
         ) : (
-          <>通过 <code>.kplugin</code> 按需扩展交互终端、Worktree 环境、容器 / SSH 后端与外部连接器，未安装时本体零冗余。</>
+          <>通过 <code>.kplugin</code> 按需扩展交互终端、Worktree 环境隔离与外部连接器，未安装时本体零冗余。</>
         )}
       </p>
 

@@ -225,8 +225,54 @@ export class LocalMcpBridge {
     return buildMcpCatalogForGrant(grant, this.createToolContext());
   }
 
+  private pluginToolsForGrant(
+    grant: McpRunGrant,
+    builtInNames: ReadonlySet<string>,
+  ): Array<{
+    pluginSlug: string;
+    pluginName: string;
+    descriptor: McpToolDescriptor;
+    riskLevel: "read" | "write";
+  }> {
+    if ((grant.externalTrustScope ?? "owner") !== "owner") return [];
+    const listed = this.callbacks.listPluginAgentTools?.() ?? [];
+    if (listed.length === 0) return [];
+    const readonlyMode = grant.agent.executionSafetyMode === "readonly";
+    const seen = new Set<string>(builtInNames);
+    const out: Array<{
+      pluginSlug: string;
+      pluginName: string;
+      descriptor: McpToolDescriptor;
+      riskLevel: "read" | "write";
+    }> = [];
+    for (const item of listed) {
+      const toolName = item.tool.name?.trim();
+      if (!toolName || seen.has(toolName)) continue;
+      const riskLevel = item.tool.riskLevel === "write" ? "write" : "read";
+      if (readonlyMode && riskLevel === "write") continue;
+      seen.add(toolName);
+      out.push({
+        pluginSlug: item.pluginSlug,
+        pluginName: item.pluginName,
+        riskLevel,
+        descriptor: {
+          name: toolName,
+          description: `[插件：${item.pluginName}] ${item.tool.description}`,
+          inputSchema: (item.tool.inputSchema && typeof item.tool.inputSchema === "object"
+            ? item.tool.inputSchema
+            : { type: "object", properties: {} }),
+        },
+      });
+    }
+    return out;
+  }
+
   private toolsForGrant(grant: McpRunGrant): McpToolDescriptor[] {
-    return this.catalogForGrant(grant).exposedTools;
+    const catalog = this.catalogForGrant(grant);
+    const builtInNames = new Set<string>(catalog.authorizedTools.keys());
+    const pluginTools = this.pluginToolsForGrant(grant, builtInNames);
+    if (pluginTools.length === 0) return catalog.exposedTools;
+    return [...catalog.exposedTools, ...pluginTools.map((p) => p.descriptor)];
   }
 
   private handleToolsetHelp(
@@ -387,6 +433,23 @@ export class LocalMcpBridge {
           // Authorize direct canonical OR legacy-alias invocation against the full authorized catalog
           const canonicalName = resolveCanonicalToolName(name);
           if (!catalog.authorizedTools.has(canonicalName)) {
+            const pluginMatch = this.pluginToolsForGrant(grant, new Set<string>(catalog.authorizedTools.keys()))
+              .find((p) => p.descriptor.name === name);
+            if (pluginMatch && this.callbacks.callPluginAgentTool) {
+              const payload = await this.callbacks.callPluginAgentTool(
+                pluginMatch.pluginSlug,
+                pluginMatch.descriptor.name,
+                args,
+                {
+                  runId: grant.runId,
+                  channelId: grant.channelId,
+                  agentId: grant.agentId,
+                  ...(grant.taskId ? { taskId: grant.taskId } : {}),
+                  ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+                },
+              );
+              return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+            }
             throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
           }
           const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, name, args);

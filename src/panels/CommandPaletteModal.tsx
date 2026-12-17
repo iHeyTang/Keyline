@@ -25,6 +25,7 @@ import type { SettingsPageId } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
 import { useI18n } from "../shared/i18n";
+import { useThemeSettings } from "../shared/theme-runtime";
 
 interface FulltextMessageHit {
   messageId: string;
@@ -162,6 +163,7 @@ export function CommandPaletteModal({
   const listRef = useRef<HTMLDivElement>(null);
   const ime = useImeCompositionGuard();
   const caps = usePlatformCapabilities();
+  const themeState = useThemeSettings();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
   const modKey = isMac ? "⌘" : "Ctrl+";
 
@@ -411,6 +413,61 @@ export function CommandPaletteModal({
         keywords: ["connection", "connections", "connector", "github", "feishu", "wechat", "wecom", "dingtalk", "webhook", "外部连接", "渠道", "飞书", "微信"],
         onSelect: () => onNavigate("settings", "connections"),
       },
+      {
+        id: "cmd:appearance",
+        group: quickCommandsGroup,
+        title: tr("外观与主题设置", "Appearance & Theme Settings"),
+        subtitle: tr(
+          "当前：{name} · {mode}",
+          "Current: {name} · {mode}",
+          {
+            name: themeState.activeTheme.name,
+            mode: themeState.settings.appearanceMode === "system"
+              ? tr("跟随系统", "Follow System")
+              : themeState.settings.appearanceMode === "dark"
+                ? tr("深色", "Dark")
+                : tr("浅色", "Light"),
+          },
+        ),
+        keywords: ["theme", "appearance", "color", "dark", "light", "zhuti", "waiguan", "主题", "外观", "配色", "自定义主题", "皮肤"],
+        onSelect: () => onNavigate("settings", "appearance"),
+      },
+      {
+        id: "cmd:appearance-system",
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("外观模式：跟随系统", "Appearance: Follow System"),
+        subtitle: tr("自动同步操作系统的浅色或深色外观", "Automatically match your operating system's light or dark appearance"),
+        badge: themeState.settings.appearanceMode === "system" ? tr("当前", "Active") : undefined,
+        keywords: ["theme", "appearance", "system", "auto", "外观", "跟随系统", "深浅色"],
+        onSelect: () => { void themeState.setAppearanceMode("system"); },
+      },
+      {
+        id: "cmd:appearance-light",
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("外观模式：切换为浅色", "Appearance: Switch to Light"),
+        subtitle: tr("强制所有 Keyline 窗口保持浅色外观", "Keep all Keyline windows in light mode"),
+        badge: themeState.settings.appearanceMode === "light" ? tr("当前", "Active") : undefined,
+        keywords: ["theme", "appearance", "light", "day", "浅色", "亮色", "日间", "外观"],
+        onSelect: () => { void themeState.setAppearanceMode("light"); },
+      },
+      {
+        id: "cmd:appearance-dark",
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("外观模式：切换为深色", "Appearance: Switch to Dark"),
+        subtitle: tr("强制所有 Keyline 窗口保持深色外观", "Keep all Keyline windows in dark mode"),
+        badge: themeState.settings.appearanceMode === "dark" ? tr("当前", "Active") : undefined,
+        keywords: ["theme", "appearance", "dark", "night", "深色", "暗黑", "夜间", "外观"],
+        onSelect: () => { void themeState.setAppearanceMode("dark"); },
+      },
+      ...themeState.allThemes.map((t): CommandPaletteActionItem => ({
+        id: `cmd:theme:${t.id}`,
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("切换主题：{name}", "Switch Theme: {name}", { name: t.name }),
+        subtitle: t.description || (t.builtin ? tr("内置配色主题", "Built-in color theme") : tr("自定义配色主题", "Custom color theme")),
+        badge: themeState.settings.activeThemeId === t.id ? tr("使用中", "Active") : (t.tag || (t.builtin ? tr("内置", "Built-in") : tr("自定义", "Custom"))),
+        keywords: ["theme", "zhuti", "主题", "配色", "皮肤", t.id, t.name, t.tag ?? ""],
+        onSelect: () => { void themeState.setActiveThemeId(t.id); },
+      })),
       {
         id: "cmd:notifications",
         group: quickCommandsGroup,
@@ -763,6 +820,7 @@ export function CommandPaletteModal({
     onNewMicroTool,
     onNavigate,
     onTogglePet,
+    themeState,
   ]);
 
   useEffect(() => {

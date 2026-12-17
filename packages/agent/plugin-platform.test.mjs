@@ -12,6 +12,9 @@ import {
   packKeylinePluginDir,
   validateKeylinePluginManifest,
 } from "./plugins/index.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { AgentStore } from "./store.ts";
+import { hasMeaningfulWorkspaceChanges, inspectWorkspaceDiff } from "./workspace-diff.ts";
 import { prepareExecutionWorkspace } from "./workspace-isolation.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -20,6 +23,7 @@ const PARENT_WORKSPACE = resolve(REPO_ROOT, "..", "..", "..");
 function resolveSiblingPluginDir(name) {
   const candidates = [
     join(resolve(REPO_ROOT, ".."), name),
+    join(PARENT_WORKSPACE, ".worktrees", "dev", name),
     join(PARENT_WORKSPACE, name),
   ];
   for (const dir of candidates) {
@@ -53,10 +57,10 @@ test("evaluateWhenClause evaluates organic visibility expressions safely without
   assert.equal(evaluateWhenClause("project.hasWorkspace || matter.hasWorktree || task.hasAsyncCommand", emptyCtx), false);
   assert.equal(evaluateWhenClause("!backend.isRemote", emptyCtx), true);
 
-  const codeCtx = makeSnapshot({ cwd: "/tmp/repo", usedWorktree: true, backendId: "ext:keyline-remote-workspace:docker", backendIsolation: "container" });
+  const codeCtx = makeSnapshot({ cwd: "/tmp/repo", usedWorktree: true, backendId: "local" });
   assert.equal(evaluateWhenClause("project.hasWorkspace || matter.hasWorktree", codeCtx), true);
-  assert.equal(evaluateWhenClause("matter.hasWorktree && backend.isContainer", codeCtx), true);
-  assert.equal(evaluateWhenClause("backend.id == 'ext:keyline-remote-workspace:docker'", codeCtx), true);
+  assert.equal(evaluateWhenClause("matter.hasWorktree && !backend.isRemote", codeCtx), true);
+  assert.equal(evaluateWhenClause("backend.id == 'local'", codeCtx), true);
   assert.equal(evaluateWhenClause("task.hasAsyncCommand", codeCtx), false);
 
   // Invalid / malicious syntax must fail closed
@@ -109,7 +113,7 @@ test("validateKeylinePluginManifest validates unified .kplugin connector manifes
   }), /kind: "plugin"/);
 });
 
-test("Stage 1 end-to-end: Keyline-Worktree-Env plugin integrates into prepareExecutionWorkspace hooks, env propagation, project settings, and teardown", async (t) => {
+test("Stage 1 end-to-end: Keyline-Worktree-Env isolates scope, keeps copied .env out of Diff, propagates ports, and runs teardown", async (t) => {
   const pluginDir = resolveSiblingPluginDir("Keyline-Worktree-Env");
   if (!pluginDir) {
     t.skip("Keyline-Worktree-Env (.kplugin) sibling repo not available in standalone checkout");
@@ -123,8 +127,9 @@ test("Stage 1 end-to-end: Keyline-Worktree-Env plugin integrates into prepareExe
   const repoDir = join(tmp, "repo");
   mkdirSync(repoDir, { recursive: true });
   writeFileSync(join(repoDir, "README.md"), "# Test\n");
+  // Intentionally NOT gitignored to verify Diff filtering hides identical copied .env from baseCwd
   writeFileSync(join(repoDir, ".env"), "APP_MODE=isolated\n");
-  writeFileSync(join(repoDir, "keyline.env.yaml"), "ports:\n  - PORT\n  - API_PORT\nsetup: echo ready-$PORT > .hook-ready\n");
+  writeFileSync(join(repoDir, "keyline.env.yaml"), "ports:\n  - PORT\n  - API_PORT\nsetup: echo ready-$PORT > .hook-ready\nteardown: rm -f .hook-ready\n");
 
   execFileSync("git", ["init", "-q"], { cwd: repoDir });
   execFileSync("git", ["config", "user.email", "test@keyline.dev"], { cwd: repoDir });
@@ -142,6 +147,22 @@ test("Stage 1 end-to-end: Keyline-Worktree-Env plugin integrates into prepareExe
     assert.equal(preview.contributionSummary.projectSettings, 1);
 
     await registry.importPlugin({ archiveBuffer: packed.archive, enable: true });
+
+    // Non-project scratch run (no baseCwd, no worktree) must NOT allocate ports or inject badges
+    const scratchWs = await prepareExecutionWorkspace({
+      stateDir,
+      workspaceDir: wsDir,
+      runId: "run-scratch-chat",
+      policy: "isolated_dir",
+      briefMarkdown: "# Chat",
+      attachments: [],
+      runPrepareHooks: (input) => registry.runWorkspacePrepareHooks(input),
+      runTeardownHooks: (input) => registry.runWorkspaceTeardownHooks(input),
+    });
+    assert.equal(scratchWs.usedWorktree, false);
+    assert.equal(scratchWs.env, undefined);
+    assert.equal(scratchWs.statusBadges, undefined);
+    await scratchWs.cleanup();
 
     // Configure per-project basePort via Plugin projectSettings API
     const sections = registry.listProjectSettingsSections("proj-1");
@@ -185,6 +206,13 @@ test("Stage 1 end-to-end: Keyline-Worktree-Env plugin integrates into prepareExe
     assert.ok(wsA.statusBadges?.some((b) => b.action?.kind === "open_browser"));
     assert.ok(wsA.promptNotes?.some((n) => n.includes(`PORT=${wsA.env?.PORT}`)));
 
+    // Copied .env identical to baseCwd must NOT appear in WorkspaceDiffSummary!
+    const diffA = await inspectWorkspaceDiff(wsA.cwd, repoDir);
+    assert.equal(diffA.files.some((f) => f.path === ".env"), false, "Copied .env must not pollute worktree diff");
+    // Only .hook-ready (not in baseCwd) is untracked; after removing .hook-ready, worktree has zero meaningful changes
+    rmSync(join(wsA.cwd, ".hook-ready"), { force: true });
+    assert.equal(await hasMeaningfulWorkspaceChanges(wsA.cwd, repoDir), false);
+
     await wsA.cleanup();
     await wsB.cleanup();
   } finally {
@@ -193,7 +221,7 @@ test("Stage 1 end-to-end: Keyline-Worktree-Env plugin integrates into prepareExe
   }
 });
 
-test("Stage 2 end-to-end: Keyline-Terminal plugin injects organic WebView panel + context actions, streams live PTY, and survives detached restart", async (t) => {
+test("Stage 2 end-to-end: Keyline-Terminal bundles xterm.js safely, streams monotonic PTY data, survives restart, and exposes MCP agentTools", async (t) => {
   const pluginDir = resolveSiblingPluginDir("Keyline-Terminal");
   if (!pluginDir) {
     t.skip("Keyline-Terminal (.kplugin) sibling repo not available in standalone checkout");
@@ -209,6 +237,7 @@ test("Stage 2 end-to-end: Keyline-Terminal plugin injects organic WebView panel 
     onEvent: (ev) => events.push(ev),
   });
   let registry2;
+  let mcpBridge;
   try {
     const packed = packKeylinePluginDir(pluginDir);
     const preview = registry1.inspectImport({ archiveBuffer: packed.archive });
@@ -217,16 +246,17 @@ test("Stage 2 end-to-end: Keyline-Terminal plugin injects organic WebView panel 
     assert.equal(preview.sidecarDetached, true);
     assert.equal(preview.contributionSummary.workspacePanels, 1);
     assert.equal(preview.contributionSummary.contextActions, 2);
+    assert.equal(preview.contributionSummary.agentTools, 2);
 
     await registry1.importPlugin({ archiveBuffer: packed.archive, enable: true });
 
-    // Non-developer chat (no workspace, no worktree, no async command) sees ZERO terminal chrome!
+    // Non-developer chat (no workspace, no worktree, no async command) sees ZERO terminal chrome
     const nonDevContribs = registry1.resolveWorkspaceContributions(makeSnapshot());
     assert.equal(nonDevContribs.panels.length, 0);
     assert.equal(nonDevContribs.actions["async_command.actions"].length, 0);
     assert.equal(nonDevContribs.actions["workspace_diff.actions"].length, 0);
 
-    // Code task with worktree + running async command organically surfaces bottom drawer & takeover buttons!
+    // Code task with worktree + running async command organically surfaces bottom drawer & takeover buttons
     const devContribs = registry1.resolveWorkspaceContributions(makeSnapshot({
       cwd: tmp,
       usedWorktree: true,
@@ -237,10 +267,14 @@ test("Stage 2 end-to-end: Keyline-Terminal plugin injects organic WebView panel 
     assert.equal(devContribs.actions["async_command.actions"][0].actionId, "takeover_async_command");
     assert.equal(devContribs.actions["workspace_diff.actions"][0].actionId, "resolve_diff_conflict");
 
-    // Sandboxed HTML bundles CSS/JS and injects window.keylinePlugin bridge
+    // Sandboxed HTML bundles xterm.js + FitAddon + WebLinksAddon and injects window.keylinePlugin bridge with onShown
     const panelHtml = registry1.buildPluginPanelHtml("keyline-terminal", "terminal");
     assert.match(panelHtml.html, /window\.keylinePlugin/);
-    assert.match(panelHtml.html, /TerminalBuffer/);
+    assert.match(panelHtml.html, /onShown/);
+    assert.match(panelHtml.html, /FitAddon/);
+    assert.match(panelHtml.html, /WebLinksAddon/);
+    assert.doesNotMatch(panelHtml.html, /<script[^>]*src=/i, "All local plugin scripts must be inlined");
+    assert.doesNotMatch(panelHtml.html, /<link[^>]*rel=["']stylesheet["']/i, "All local plugin stylesheets must be inlined");
 
     // Spawn real interactive PTY and receive live output over plugin-event bus
     const pane = await registry1.invokePluginRpc("keyline-terminal", "terminal.createPane", {
@@ -257,7 +291,46 @@ test("Stage 2 end-to-end: Keyline-Terminal plugin injects organic WebView panel 
     await new Promise((r) => setTimeout(r, 350));
     assert.ok(events.some((e) => e.pluginSlug === "keyline-terminal" && e.event === "pty.data"));
 
-    // Simulate planned Keyline restart: detach bridge while keeping Rust PTY sidecar alive!
+    // Verify plugin agentTools are genuinely exposed & callable through LocalMcpBridge!
+    const store = new AgentStore(join(tmp, "mcp-store"));
+    const ownerAgent = store.workspace.listAgents()[0];
+    mcpBridge = new LocalMcpBridge(store, {
+      onSubmitRelay: () => ({}),
+      onSubmitReview: () => ({}),
+      requestApproval: async () => "approved",
+      listPluginAgentTools: () => registry1.listPluginAgentTools(),
+      callPluginAgentTool: (slug, toolName, args, ctx) => registry1.callPluginAgentTool(slug, toolName, args, ctx),
+    });
+    const mcpEndpoint = await mcpBridge.issueToken({
+      runId: "run-mcp-plugin",
+      channelId: "ch-1",
+      agentId: ownerAgent.id,
+      agent: ownerAgent,
+      externalTrustScope: "owner",
+    });
+    const listResp = await fetch(mcpEndpoint.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${mcpEndpoint.token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }).then((r) => r.json());
+    const toolNames = (listResp.result?.tools ?? []).map((item) => item.name);
+    assert.ok(toolNames.includes("terminal_list_panes"), "terminal_list_panes must be exposed in MCP tools/list");
+    assert.ok(toolNames.includes("terminal_read_screen"), "terminal_read_screen must be exposed in MCP tools/list");
+
+    const callResp = await fetch(mcpEndpoint.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${mcpEndpoint.token}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "terminal_read_screen", arguments: { paneId: pane.paneId } },
+      }),
+    }).then((r) => r.json());
+    const parsedMcpPayload = JSON.parse(callResp.result?.content?.[0]?.text || "{}");
+    assert.match(parsedMcpPayload.output || "", /KEYLINE_E2E_5288/);
+
+    // Simulate planned Keyline restart: detach bridge while keeping Rust PTY sidecar alive
     await registry1.stopAll({ preserveDetachedSidecars: true });
 
     registry2 = new KeylinePluginRegistry({ dataDir, disableSandbox: true });
@@ -270,54 +343,9 @@ test("Stage 2 end-to-end: Keyline-Terminal plugin injects organic WebView panel 
 
     await registry2.invokePluginRpc("keyline-terminal", "terminal.closePane", { paneId: pane.paneId });
   } finally {
+    await mcpBridge?.close?.();
     await registry1.stopAll({ preserveDetachedSidecars: false });
     if (registry2) await registry2.stopAll({ preserveDetachedSidecars: false });
-    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  }
-});
-
-test("Stage 3 end-to-end: Keyline-Remote-Workspace registers Docker/Apple Container/SSH ExecutionBackends with project/partner bindings", async (t) => {
-  const pluginDir = resolveSiblingPluginDir("Keyline-Remote-Workspace");
-  if (!pluginDir) {
-    t.skip("Keyline-Remote-Workspace (.kplugin) sibling repo not available in standalone checkout");
-    return;
-  }
-
-  const tmp = mkdtempSync(join(tmpdir(), "kl-platform-stage3-"));
-  const dataDir = join(tmp, "keyline-data");
-  const registry = new KeylinePluginRegistry({ dataDir, disableSandbox: true });
-  try {
-    // Before installing any backend plugin, only built-in "local" exists
-    assert.deepEqual(registry.listExecutionBackends().map((b) => b.id), ["local"]);
-
-    const packed = packKeylinePluginDir(pluginDir);
-    const preview = registry.inspectImport({ archiveBuffer: packed.archive });
-    assert.equal(preview.checksumVerified, true);
-    assert.equal(preview.contributionSummary.executionBackends, 3);
-
-    await registry.importPlugin({ archiveBuffer: packed.archive, enable: true });
-
-    const ids = registry.listExecutionBackends().map((b) => b.id);
-    assert.deepEqual(ids, [
-      "local",
-      "ext:keyline-remote-workspace:docker",
-      "ext:keyline-remote-workspace:apple-container",
-      "ext:keyline-remote-workspace:ssh",
-    ]);
-
-    // Verify Project > Partner > Default binding precedence
-    registry.setPartnerExecutionBackend("agent:coder", "ext:keyline-remote-workspace:docker", { image: "node:22-bookworm" });
-    assert.equal(
-      registry.getExecutionBackendBinding({ agentId: "agent:coder" }).backendId,
-      "ext:keyline-remote-workspace:docker",
-    );
-    registry.setProjectExecutionBackend("proj-gpu", "ext:keyline-remote-workspace:ssh", { host: "gpu-01", remoteRepoPath: "/srv/app" });
-    assert.equal(
-      registry.getExecutionBackendBinding({ projectId: "proj-gpu", agentId: "agent:coder" }).backendId,
-      "ext:keyline-remote-workspace:ssh",
-    );
-  } finally {
-    await registry.stopAll({ preserveDetachedSidecars: false });
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

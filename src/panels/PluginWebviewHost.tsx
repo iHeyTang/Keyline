@@ -5,6 +5,7 @@ import type { PluginRuntimeEvent, WorkspaceContextSnapshot } from "../../package
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
+import { getActiveThemeBridgePayload, subscribeThemeRuntime } from "../shared/theme-runtime";
 import "./plugin-surfaces.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -28,6 +29,7 @@ export interface PluginWebviewHostProps {
   panelId: string;
   title: string;
   context: WorkspaceContextSnapshot;
+  visible?: boolean;
   className?: string;
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onCloseDrawer?: () => void;
@@ -38,6 +40,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   panelId,
   title,
   context,
+  visible = true,
   className,
   onOpenBrowserUrl,
   onCloseDrawer,
@@ -78,14 +81,30 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
     };
   }, [pluginSlug, panelId]);
 
-  // Push reactive WorkspaceContext updates into the live iframe
+  // Push reactive WorkspaceContext + live theme updates into the live iframe
   useEffect(() => {
-    if (!readyRef.current) return;
-    postToFrame({
-      type: "context_update",
-      context: { ...context, appearance: context.appearance ?? detectAppearance() },
-    });
+    const syncContext = () => {
+      if (!readyRef.current) return;
+      const themeBridge = getActiveThemeBridgePayload();
+      postToFrame({
+        type: "context_update",
+        context: {
+          ...contextRef.current,
+          appearance: contextRef.current.appearance ?? themeBridge.appearance ?? detectAppearance(),
+          themeId: themeBridge.themeId,
+          themeCssVars: themeBridge.cssVars,
+        },
+      });
+    };
+    syncContext();
+    return subscribeThemeRuntime(syncContext);
   }, [context]);
+
+  // Notify iframe whenever visibility toggles to visible (so kept-alive panels like xterm re-fit & focus)
+  useEffect(() => {
+    if (!visible || !readyRef.current) return;
+    postToFrame({ type: "panel_shown" });
+  }, [visible]);
 
   // Handle postMessage RPC bridge & host actions from iframe
   useEffect(() => {
@@ -97,9 +116,15 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
 
       if (msg.type === "ready") {
         readyRef.current = true;
+        const themeBridge = getActiveThemeBridgePayload();
         postToFrame({
           type: "context_update",
-          context: { ...contextRef.current, appearance: contextRef.current.appearance ?? detectAppearance() },
+          context: {
+            ...contextRef.current,
+            appearance: contextRef.current.appearance ?? themeBridge.appearance ?? detectAppearance(),
+            themeId: themeBridge.themeId,
+            themeCssVars: themeBridge.cssVars,
+          },
         });
         return;
       }

@@ -1359,14 +1359,23 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .a2ui-diff-cell[data-kind="add"],
-  .a2ui-diff-uni-line[data-kind="add"] {
+  :root:not([data-keyline-appearance="light"]) .a2ui-diff-cell[data-kind="add"],
+  :root:not([data-keyline-appearance="light"]) .a2ui-diff-uni-line[data-kind="add"] {
     color: #6ee7b7;
   }
-  .a2ui-diff-cell[data-kind="del"],
-  .a2ui-diff-uni-line[data-kind="del"] {
+  :root:not([data-keyline-appearance="light"]) .a2ui-diff-cell[data-kind="del"],
+  :root:not([data-keyline-appearance="light"]) .a2ui-diff-uni-line[data-kind="del"] {
     color: #fca5a5;
   }
+}
+
+:root[data-keyline-appearance="dark"] .a2ui-diff-cell[data-kind="add"],
+:root[data-keyline-appearance="dark"] .a2ui-diff-uni-line[data-kind="add"] {
+  color: #6ee7b7;
+}
+:root[data-keyline-appearance="dark"] .a2ui-diff-cell[data-kind="del"],
+:root[data-keyline-appearance="dark"] .a2ui-diff-uni-line[data-kind="del"] {
+  color: #fca5a5;
 }
 
 /* ---------- ImageView ---------- */

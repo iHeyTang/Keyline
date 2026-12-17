@@ -120,6 +120,156 @@ struct CachedNotificationSettings(RwLock<Option<DesktopNotificationSettings>>);
 struct CachedDesktopPetSettings(RwLock<Option<DesktopPetSettings>>);
 
 #[derive(Default)]
+struct CachedThemeSettings(RwLock<Option<Value>>);
+
+const THEME_SETTINGS_MAX_BYTES: usize = 256 * 1024;
+
+fn default_theme_settings_value() -> Value {
+    serde_json::json!({
+        "version": 1,
+        "appearanceMode": "system",
+        "activeThemeId": "classic",
+        "customThemes": []
+    })
+}
+
+fn theme_settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join("theme.json"))
+}
+
+fn validate_theme_settings_value(value: &Value) -> Result<(), String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| {
+            crate::i18n::tr(
+                "主题配置必须是有效 JSON 对象。",
+                "Theme settings must be a valid JSON object.",
+            )
+            .to_owned()
+        })?;
+    if let Some(mode) = obj.get("appearanceMode") {
+        let valid = matches!(mode.as_str(), Some("system" | "light" | "dark"));
+        if !valid {
+            return Err(crate::i18n::tr(
+                "appearanceMode 必须是 system、light 或 dark。",
+                "appearanceMode must be system, light, or dark.",
+            )
+            .into());
+        }
+    }
+    if let Some(custom) = obj.get("customThemes") {
+        if !custom.is_array() {
+            return Err(crate::i18n::tr(
+                "customThemes 必须是数组。",
+                "customThemes must be an array.",
+            )
+            .into());
+        }
+        if custom.as_array().map(|arr| arr.len()).unwrap_or(0) > 48 {
+            return Err(crate::i18n::tr(
+                "自定义主题数量超过 48 个上限。",
+                "Custom themes cannot exceed the limit of 48.",
+            )
+            .into());
+        }
+    }
+    let encoded = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    if encoded.len() > THEME_SETTINGS_MAX_BYTES {
+        return Err(crate::i18n::tr(
+            "主题配置体积超过 256 KB 上限。",
+            "Theme settings exceed the 256 KB size limit.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn resolve_native_theme(value: &Value) -> Option<tauri::Theme> {
+    match value
+        .as_object()
+        .and_then(|obj| obj.get("appearanceMode"))
+        .and_then(|mode| mode.as_str())
+    {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+fn load_theme_settings(app: &AppHandle) -> Value {
+    if let Some(cache) = app.try_state::<CachedThemeSettings>() {
+        if let Ok(guard) = cache.0.read() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+    }
+    let parsed = theme_settings_path(app)
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|val| validate_theme_settings_value(val).is_ok())
+        .unwrap_or_else(default_theme_settings_value);
+    if let Some(cache) = app.try_state::<CachedThemeSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(parsed.clone());
+        }
+    }
+    parsed
+}
+
+pub(super) fn apply_native_theme_to_window(app: &AppHandle, window: &WebviewWindow) {
+    let settings = load_theme_settings(app);
+    let _ = window.set_theme(resolve_native_theme(&settings));
+}
+
+fn apply_native_theme_to_all_windows(app: &AppHandle, settings: &Value) {
+    let target_theme = resolve_native_theme(settings);
+    let handle = app.clone();
+    let apply = move || {
+        for window in handle.webview_windows().values() {
+            let _ = window.set_theme(target_theme);
+        }
+        let _ = handle.emit("system-colors-changed", ());
+    };
+    if app.run_on_main_thread(apply).is_err() {
+        for window in app.webview_windows().values() {
+            let _ = window.set_theme(target_theme);
+        }
+        let _ = app.emit("system-colors-changed", ());
+    }
+}
+
+fn store_theme_settings(app: &AppHandle, settings: Value) -> Result<Value, String> {
+    validate_theme_settings_value(&settings)?;
+    let path = theme_settings_path(app)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let serialized = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    if let Some(cache) = app.try_state::<CachedThemeSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(settings.clone());
+        }
+    }
+    apply_native_theme_to_all_windows(app, &settings);
+    let _ = app.emit("theme-settings-changed", &settings);
+    Ok(settings)
+}
+
+#[tauri::command]
+fn theme_settings_get(app: AppHandle) -> Value {
+    load_theme_settings(&app)
+}
+
+#[tauri::command]
+fn theme_settings_save(app: AppHandle, settings: Value) -> Result<Value, String> {
+    store_theme_settings(&app, settings)
+}
+
+#[derive(Default)]
 struct TrayStatusState {
     item: Option<MenuItem<tauri::Wry>>,
     coexistence_item: Option<MenuItem<tauri::Wry>>,
@@ -2318,10 +2468,15 @@ fn build_management_window(
             let _ = window.destroy();
             return Err(error);
         }
+        apply_native_theme_to_window(app, &window);
         Ok(window)
     }
     #[cfg(not(target_os = "macos"))]
-    builder.build()
+    {
+        let window = builder.build()?;
+        apply_native_theme_to_window(app, &window);
+        Ok(window)
+    }
 }
 
 fn reveal_management_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
@@ -2426,10 +2581,15 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
             let _ = window.destroy();
             return Err(error);
         }
+        apply_native_theme_to_window(app, &window);
         Ok(window)
     }
     #[cfg(not(target_os = "macos"))]
-    builder.build()
+    {
+        let window = builder.build()?;
+        apply_native_theme_to_window(app, &window);
+        Ok(window)
+    }
 }
 
 pub(crate) fn show_agent_workspace_window(app: &AppHandle, target: Option<Value>) -> tauri::Result<()> {
@@ -2516,6 +2676,7 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         let y = area.position.y + area.size.height as i32 - phys_h - margin_y;
         let _ = window.set_position(PhysicalPosition::new(x.max(area.position.x), y.max(area.position.y)));
     }
+    apply_native_theme_to_window(app, &window);
     Ok(window)
 }
 
@@ -3450,6 +3611,7 @@ pub fn run() {
         .manage(CachedNotificationSettings::default())
         .manage(CachedDesktopPetSettings::default())
         .manage(crate::i18n::CachedLocalePreference::default())
+        .manage(CachedThemeSettings::default())
         .manage(TrayLiveMenu::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedTools::default())
@@ -3503,6 +3665,8 @@ pub fn run() {
             app_catalog,
             desktop_material,
             system_colors,
+            theme_settings_get,
+            theme_settings_save,
             shortcut::shortcut_ready,
             shortcut::launcher_shortcut_settings,
             shortcut::set_launcher_shortcut,
@@ -3691,6 +3855,7 @@ pub fn run() {
                 .get_webview_window("launcher")
                 .ok_or("launcher window is missing")?;
             platform::configure_window(&window)?;
+            apply_native_theme_to_window(app.handle(), &window);
             geometry::initialize(app.handle());
             let development_app = crate::coexistence::is_dev_app(app.handle());
             if development_app {
@@ -3713,6 +3878,7 @@ pub fn run() {
                 .transparent(cfg!(target_os = "macos"))
                 .build()?;
             platform::configure_window(&context_window)?;
+            apply_native_theme_to_window(app.handle(), &context_window);
 
             let screenshot_window =
                 WebviewWindowBuilder::new(app, SCREENSHOT_WINDOW_LABEL, WebviewUrl::default())
@@ -3730,6 +3896,7 @@ pub fn run() {
                     .transparent(true)
                     .build()?;
             platform::configure_screenshot_overlay(&screenshot_window)?;
+            apply_native_theme_to_window(app.handle(), &screenshot_window);
 
             let tray_status_item = MenuItem::with_id(
                 app,
@@ -4484,5 +4651,36 @@ mod tests {
         let linux = super::platform_capabilities_for_os("linux", false, false);
         assert_eq!(linux.platform, "linux");
         assert!(!linux.embedded_browser);
+    }
+
+    #[test]
+    fn theme_settings_validation_and_native_theme_mapping() {
+        let default_val = super::default_theme_settings_value();
+        assert!(super::validate_theme_settings_value(&default_val).is_ok());
+        assert_eq!(super::resolve_native_theme(&default_val), None);
+
+        let light = serde_json::json!({
+            "version": 1,
+            "appearanceMode": "light",
+            "activeThemeId": "paper",
+            "customThemes": []
+        });
+        assert!(super::validate_theme_settings_value(&light).is_ok());
+        assert_eq!(super::resolve_native_theme(&light), Some(tauri::Theme::Light));
+
+        let dark = serde_json::json!({
+            "version": 1,
+            "appearanceMode": "dark",
+            "activeThemeId": "nord",
+            "customThemes": []
+        });
+        assert!(super::validate_theme_settings_value(&dark).is_ok());
+        assert_eq!(super::resolve_native_theme(&dark), Some(tauri::Theme::Dark));
+
+        let invalid_mode = serde_json::json!({ "appearanceMode": "sepia" });
+        assert!(super::validate_theme_settings_value(&invalid_mode).is_err());
+
+        let invalid_type = serde_json::json!("not-an-object");
+        assert!(super::validate_theme_settings_value(&invalid_type).is_err());
     }
 }

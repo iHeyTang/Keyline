@@ -261,6 +261,22 @@ export interface McpBridgeCallbacks {
   toolSecretStore?: MicroToolSecretStore;
   microToolHostBridge?: MicroToolHostApiBridge;
   microToolTestHostBridge?: MicroToolHostApiBridge;
+  listPluginAgentTools?: () => Array<{
+    pluginSlug: string;
+    pluginName: string;
+    tool: {
+      name: string;
+      description: string;
+      inputSchema: Record<string, unknown>;
+      riskLevel?: "read" | "write";
+    };
+  }>;
+  callPluginAgentTool?: (
+    pluginSlug: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    context?: Record<string, unknown>,
+  ) => Promise<unknown>;
   onEscalateToBoss?: (params: {
     rootTaskId: string;
     taskId?: string;
