@@ -1,0 +1,389 @@
+import { cloudBridge } from "./cloud-bridge";
+
+export function isTauri(): boolean {
+  return false;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType || "application/octet-stream" });
+}
+
+async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> {
+  if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return rawAttachments;
+  const out: Array<Record<string, unknown>> = [];
+  for (const item of rawAttachments.slice(0, 6)) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.artifactId === "string") {
+      out.push({ artifactId: rec.artifactId });
+      continue;
+    }
+    if (typeof rec.base64 === "string" && rec.base64.length > 0) {
+      const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "attachment";
+      const mimeType = typeof rec.mime === "string" && rec.mime.trim()
+        ? rec.mime.trim()
+        : typeof rec.mimeType === "string" && rec.mimeType.trim()
+          ? rec.mimeType.trim()
+          : "application/octet-stream";
+      // Upload attachments > 64KB via OSS presigned URL so WS RPC frames stay lightweight
+      if (rec.base64.length > 88_000) {
+        const blob = base64ToBlob(rec.base64, mimeType);
+        const uploaded = await cloudBridge.uploadRelayAttachment(blob, name, mimeType);
+        out.push({
+          cloudAttachmentId: uploaded.attachmentId,
+          name: uploaded.filename,
+          mimeType: uploaded.mimeType,
+        });
+      } else {
+        out.push({ name, mimeType, base64: rec.base64 });
+      }
+      continue;
+    }
+    out.push(rec);
+  }
+  return out;
+}
+
+async function copyTextInBrowser(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // fall through to textarea fallback
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } finally {
+    document.body.removeChild(ta);
+  }
+}
+
+function openWebLink(url: string): void {
+  const trimmed = (url || "").trim();
+  if (!trimmed) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("链接地址无效。");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:" && parsed.protocol !== "mailto:") {
+    throw new Error("网页端仅支持打开 http/https/mailto 链接。");
+  }
+  window.open(parsed.toString(), "_blank", "noopener,noreferrer");
+}
+
+function pickBrowserFiles(limit: number): Promise<Array<{
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  file: File;
+}>> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = limit > 1;
+    input.style.display = "none";
+    let settled = false;
+    const finish = (files: FileList | null) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      if (!files || files.length === 0) {
+        resolve([]);
+        return;
+      }
+      const selected = Array.from(files).slice(0, Math.max(1, limit));
+      resolve(
+        selected.map((file) => ({
+          id: `web_file_${crypto.randomUUID()}`,
+          name: file.name || "attachment",
+          type: file.type || "application/octet-stream",
+          size: file.size,
+          file,
+        })),
+      );
+    };
+    input.addEventListener("change", () => finish(input.files), { once: true });
+    input.addEventListener("cancel", () => finish(null), { once: true });
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+async function downloadArtifactInBrowser(artifactId: string): Promise<void> {
+  const meta = await cloudBridge.invokeRemoteRpc<{
+    id: string;
+    name: string;
+    mimeType?: string;
+    size?: number;
+  }>("artifact_get", { id: artifactId });
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  for (let i = 0; i < 64; i += 1) {
+    const slice = await cloudBridge.invokeRemoteRpc<{
+      base64: string;
+      nextOffset: number | null;
+    }>("artifact_read", { id: artifactId, offset, length: 512 * 1024 });
+    if (slice.base64) {
+      const bin = atob(slice.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let j = 0; j < bin.length; j += 1) bytes[j] = bin.charCodeAt(j);
+      chunks.push(bytes);
+    }
+    if (slice.nextOffset === null || slice.nextOffset <= offset) break;
+    offset = slice.nextOffset;
+  }
+  const blob = new Blob(chunks as BlobPart[], { type: meta?.mimeType || "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = meta?.name || `artifact-${artifactId}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
+}
+
+const DIRECT_ENGINE_COMMAND_MAP: Record<string, string> = {
+  agent_snapshot: "snapshot",
+  agent_history_anchor: "history_anchor",
+  agent_restart: "restart",
+  agent_tool_output: "tool_output",
+  agent_stop: "stop",
+  agent_task_list: "background_snapshot",
+  agent_task_detail: "background_detail",
+  agent_task_create_topic: "topic_create",
+  agent_task_move: "background_move",
+  agent_task_stop: "background_stop",
+  agent_task_retry: "background_retry",
+  agent_schedule_create: "schedule_create",
+  agent_schedule_update: "schedule_update",
+  agent_schedule_set_enabled: "schedule_set_enabled",
+  agent_schedule_delete: "schedule_delete",
+  agent_skills_list: "skills_list",
+  agent_skill_set_enabled: "skill_set_enabled",
+  agent_skill_import: "skill_import",
+  agent_skill_remove: "skill_remove",
+  agent_skill_import_dir: "skill_import_dir",
+  agent_skills_discover_local: "skills_discover_local",
+  agent_skills_reload: "skills_reload",
+  agent_skills_remote_browse: "skills_remote_browse",
+  agent_skill_install_remote: "skill_install_remote",
+  agent_skills_check_updates: "skills_check_updates",
+  agent_skill_sync_upstream: "skill_sync_upstream",
+  agent_skills_sync_all_upstream: "skills_sync_all_upstream",
+  agent_skill_read_file: "skill_read_file",
+  agent_skill_scaffold: "skill_scaffold",
+  agent_memory_list: "memory_list",
+  agent_memory_graph: "memory_graph",
+  agent_memory_graph_versions: "memory_graph_versions",
+  agent_memory_update: "memory_update",
+  agent_memory_delete: "memory_delete",
+  agent_artifact_get: "artifact_get",
+  agent_artifact_read: "artifact_read",
+};
+
+const DESKTOP_ONLY_ERROR = "该操作依赖本机桌面环境，请在电脑上的 Keyline 桌面客户端执行。";
+
+export async function invoke<T = unknown>(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const payload = args && typeof args === "object" ? args : {};
+
+  if (cmd === "platform_capabilities") {
+    return {
+      platform: "web",
+      embeddedBrowser: false,
+      screenshotOverlay: false,
+      voiceDictation: false,
+      replaceSelection: false,
+      nativeNotifications: typeof Notification !== "undefined" && Notification.permission === "granted",
+      isDev: false,
+      yieldingToRelease: false,
+    } as T;
+  }
+
+  if (cmd === "agent_workspace_rpc") {
+    const method = typeof payload.method === "string" ? payload.method : "";
+    const rpcArgs = payload.args && typeof payload.args === "object"
+      ? { ...(payload.args as Record<string, unknown>) }
+      : {};
+    if ((method === "matter_create" || method === "matter_instruct") && rpcArgs.attachments) {
+      rpcArgs.attachments = await prepareWebAttachments(rpcArgs.attachments);
+    }
+    return cloudBridge.invokeRemoteRpc<T>(method, rpcArgs);
+  }
+
+  if (cmd === "agent_send") {
+    const req = payload.request && typeof payload.request === "object"
+      ? { ...(payload.request as Record<string, unknown>) }
+      : { ...payload };
+    if (req.attachments) {
+      req.attachments = await prepareWebAttachments(req.attachments);
+    }
+    return cloudBridge.invokeRemoteRpc<T>("send", req);
+  }
+
+  if (cmd === "agent_task_submit") {
+    const req = payload.request && typeof payload.request === "object"
+      ? { ...(payload.request as Record<string, unknown>) }
+      : { ...payload };
+    const message = req.message && typeof req.message === "object"
+      ? (req.message as Record<string, unknown>)
+      : req;
+    const attachments = message.attachments ? await prepareWebAttachments(message.attachments) : [];
+    return cloudBridge.invokeRemoteRpc<T>("background_submit", {
+      requestId: message.requestId || crypto.randomUUID(),
+      text: message.text || "",
+      attachments,
+      ...(req.title ? { title: req.title } : {}),
+      ...(message.channelId ? { channelId: message.channelId } : {}),
+      ...(req.assigneeAgentId || message.agentId ? { assigneeAgentId: req.assigneeAgentId || message.agentId } : {}),
+      ...(req.reviewerAgentId ? { reviewerAgentId: req.reviewerAgentId } : {}),
+    });
+  }
+
+  const mappedMethod = DIRECT_ENGINE_COMMAND_MAP[cmd];
+  if (mappedMethod) {
+    return cloudBridge.invokeRemoteRpc<T>(mappedMethod, payload);
+  }
+
+  if (cmd === "copy_text") {
+    await copyTextInBrowser(typeof payload.text === "string" ? payload.text : "");
+    return undefined as T;
+  }
+
+  if (cmd === "agent_open_link" || cmd === "agent_runtime_open_url") {
+    openWebLink(typeof payload.url === "string" ? payload.url : "");
+    return undefined as T;
+  }
+
+  if (cmd === "agent_pick_files") {
+    const limit = typeof payload.limit === "number" ? payload.limit : 6;
+    return (await pickBrowserFiles(limit)) as T;
+  }
+
+  if (cmd === "agent_artifact_save" || cmd === "agent_artifact_open") {
+    const id = typeof payload.id === "string" ? payload.id : "";
+    if (!id) throw new Error("产物标识无效。");
+    await downloadArtifactInBrowser(id);
+    return undefined as T;
+  }
+
+  if (cmd === "desktop_notify") {
+    if (
+      typeof Notification !== "undefined"
+      && Notification.permission === "granted"
+      && document.hidden
+    ) {
+      const title = typeof payload.title === "string" ? payload.title : "Keyline";
+      const body = typeof payload.body === "string" ? payload.body : "";
+      try {
+        new Notification(title, { body, icon: "/icon-192.png" });
+      } catch {
+        // ignore browser notification error
+      }
+    }
+    return undefined as T;
+  }
+
+  if (cmd === "agent_secret_approval_submit") {
+    throw new Error("机密信息仅允许在发起审批的本机桌面端安全录入，禁止跨设备提交。");
+  }
+
+  if (
+    cmd === "agent_open_terminal_dir"
+    || cmd === "agent_open_org_dir"
+    || cmd === "agent_workspace_reveal"
+    || cmd === "agent_workspace_open_file"
+    || cmd === "agent_pick_directory"
+    || cmd === "agent_sync_pick_folder"
+    || cmd === "agent_skill_pick"
+    || cmd === "agent_skill_pick_folder"
+    || cmd === "agent_skill_reveal"
+    || cmd === "agent_tool_data_reveal"
+    || cmd === "agent_tool_source_reveal"
+    || cmd === "agent_runtime_pick_executable"
+    || cmd === "agent_runtime_open_terminal_login"
+    || cmd === "agent_project_wiki_import_files"
+  ) {
+    throw new Error(DESKTOP_ONLY_ERROR);
+  }
+
+  // Benign desktop-shell queries/no-ops so Settings & Workspace render cleanly in Web mode
+  if (
+    cmd === "agent_workspace_take_target"
+    || cmd === "take_pending_deep_link"
+    || cmd === "take_pending_screenshot"
+    || cmd === "take_pinned_tool"
+    || cmd === "system_colors"
+  ) {
+    return null as T;
+  }
+
+  if (cmd === "desktop_material") {
+    return "opaque" as T;
+  }
+
+  if (
+    cmd === "desktop_pet_dismiss_bubbles"
+    || cmd === "desktop_pet_hide"
+    || cmd === "desktop_pet_show"
+    || cmd === "desktop_pet_toggle"
+    || cmd === "desktop_pet_resize"
+    || cmd === "tray_update_status"
+    || cmd === "agent_workspace_open"
+    || cmd === "browser_viewport_sync"
+    || cmd === "agent_html_preview_release"
+  ) {
+    return undefined as T;
+  }
+
+  if (cmd === "desktop_pet_is_visible") {
+    return false as T;
+  }
+
+  if (cmd === "browser_favicons_resolve") {
+    return {} as T;
+  }
+
+  if (cmd === "desktop_notification_settings") {
+    return { enabled: typeof Notification !== "undefined" && Notification.permission === "granted" } as T;
+  }
+
+  if (cmd === "autostart_status") {
+    return { enabled: false, supported: false } as T;
+  }
+
+  if (cmd === "system_permissions_status") {
+    return { items: [], platform: "web" } as T;
+  }
+
+  if (
+    cmd === "desktop_pet_settings"
+    || cmd === "launcher_shortcut_settings"
+    || cmd === "clipboard_shortcut_settings"
+    || cmd === "screenshot_shortcut_settings"
+    || cmd === "ptt_shortcut_settings"
+  ) {
+    return {} as T;
+  }
+
+  return null as T;
+}

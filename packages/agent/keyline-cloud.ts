@@ -80,6 +80,7 @@ export interface KeylineCloudDeviceCapabilities {
   agents?: KeylineCloudAgentCapability[];
   projects: Array<{ id: string; name: string; hasLocalCwd: boolean }>;
   supportsWorkstation: boolean;
+  supportsRpcTunnel?: boolean;
   appVersion: string;
   [key: string]: unknown;
 }
@@ -210,6 +211,14 @@ export interface CloudInboundLeaseRevoked {
   leaseEpoch: number;
 }
 
+export interface CloudInboundRpcRequest {
+  reqId: string;
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  method: string;
+  args: Record<string, unknown>;
+}
+
 export interface KeylineCloudCallbacks {
   onStateChanged?: (status: KeylineCloudStatusSnapshot) => void;
   onSyncPoke?: (poke: { latestSeq: number; sourceDeviceId: string; paths: string[] }) => void;
@@ -217,6 +226,7 @@ export interface KeylineCloudCallbacks {
   onWorkstationStop?: (stop: { dispatchId: string; sourceDeviceId: string; taskId?: string; runId?: string }) => void;
   onRemoteApprovalResolve?: (resolve: CloudInboundApprovalResolve) => Promise<void> | void;
   onLeaseRevoked?: (revoked: CloudInboundLeaseRevoked) => Promise<void> | void;
+  onRpcRequest?: (req: CloudInboundRpcRequest) => Promise<unknown> | unknown;
   onDeviceKicked?: (reason: string) => void;
 }
 
@@ -318,6 +328,7 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
       hasLocalCwd: Boolean(proj.defaultCwd?.trim()),
     })),
     supportsWorkstation: true,
+    supportsRpcTunnel: true,
     appVersion: KEYLINE_APP_VERSION,
   };
 }
@@ -353,6 +364,9 @@ export class KeylineCloudService {
   private closed = false;
 
   private devices: KeylineCloudDevice[] = [];
+  private rpcWatcherCount = 0;
+  private pendingSnapshotTimer?: ReturnType<typeof setTimeout>;
+  private pendingSnapshotPayload: unknown = null;
   private remotePendingApprovals = new Map<string, CloudRemoteApprovalItem>();
   private activeRemoteRuns = new Map<string, CloudRemoteWorkstationRun>();
   private oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }> = [];
@@ -1149,6 +1163,7 @@ export class KeylineCloudService {
         this.ws = null;
       }
       this.stopWsHeartbeat();
+      this.resetRpcTunnelState();
       if (this.closed || !this.state.user) {
         this.wsStatus = "disconnected";
         this.emitState();
@@ -1169,6 +1184,7 @@ export class KeylineCloudService {
       this.wsReconnectTimer = undefined;
     }
     this.stopWsHeartbeat();
+    this.resetRpcTunnelState();
     if (this.ws) {
       const sock = this.ws;
       this.ws = null;
@@ -1406,8 +1422,168 @@ export class KeylineCloudService {
       return;
     }
 
+    if (type === "rpc:watchers") {
+      this.rpcWatcherCount = Math.max(0, Number(msg.count) || 0);
+      if (this.rpcWatcherCount === 0) {
+        this.clearPendingSnapshotTimer();
+      }
+      return;
+    }
+
+    if (type === "rpc:request") {
+      const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
+      const method = typeof msg.method === "string" ? msg.method : "";
+      if (!reqId || !method) return;
+      const sourceDeviceId = typeof msg.sourceDeviceId === "string" ? msg.sourceDeviceId : "";
+      const sourceDeviceName = typeof msg.sourceDeviceName === "string" ? msg.sourceDeviceName : sourceDeviceId;
+      const args = msg.args && typeof msg.args === "object" && !Array.isArray(msg.args)
+        ? (msg.args as Record<string, unknown>)
+        : {};
+      if (!this.callbacks.onRpcRequest) {
+        this.sendRpcResponse(reqId, {
+          ok: false,
+          code: "RPC_UNAVAILABLE",
+          error: "当前桌面端尚未启用远程工作台隧道。",
+        });
+        return;
+      }
+      void Promise.resolve(
+        this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
+      ).then(
+        (result) => {
+          this.sendRpcResponse(reqId, { ok: true, result });
+        },
+        (err: unknown) => {
+          this.sendRpcResponse(reqId, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        },
+      );
+      return;
+    }
+
     if (type === "device:kicked") {
       await this.handleLocalSessionInvalidated(String(msg.reason || "该设备已被踢出下线。"));
+    }
+  }
+
+  private clearPendingSnapshotTimer(): void {
+    if (this.pendingSnapshotTimer) {
+      clearTimeout(this.pendingSnapshotTimer);
+      this.pendingSnapshotTimer = undefined;
+    }
+    this.pendingSnapshotPayload = null;
+  }
+
+  private resetRpcTunnelState(): void {
+    this.rpcWatcherCount = 0;
+    this.clearPendingSnapshotTimer();
+  }
+
+  hasRpcWatchers(): boolean {
+    return !this.closed && this.rpcWatcherCount > 0 && this.ws?.readyState === 1;
+  }
+
+  publishTunnelEvent(event: string, payload: unknown): void {
+    if (!this.hasRpcWatchers()) return;
+    if (event === "agent-event") {
+      this.pendingSnapshotPayload = payload;
+      if (this.pendingSnapshotTimer) return;
+      this.pendingSnapshotTimer = setTimeout(() => {
+        const latest = this.pendingSnapshotPayload;
+        this.pendingSnapshotTimer = undefined;
+        this.pendingSnapshotPayload = null;
+        if (latest !== null && this.hasRpcWatchers()) {
+          this.sendTunnelEventNow("agent-event", latest);
+        }
+      }, 120);
+      this.pendingSnapshotTimer.unref?.();
+      return;
+    }
+    this.sendTunnelEventNow(event, payload);
+  }
+
+  private sendTunnelEventNow(event: string, payload: unknown): void {
+    if (!this.ws || this.ws.readyState !== 1) return;
+    let bodyJson: string;
+    try {
+      bodyJson = JSON.stringify({ event, payload });
+    } catch {
+      return;
+    }
+    if (Buffer.byteLength(bodyJson, "utf8") <= 96_000) {
+      this.sendWsFrame({ type: "rpc:event", event, payload });
+      return;
+    }
+    this.sendChunkedPayload({ kind: "rpc:event", event, bodyJson });
+  }
+
+  private sendRpcResponse(
+    reqId: string,
+    body: { ok: boolean; result?: unknown; error?: string; code?: string },
+  ): void {
+    if (!this.ws || this.ws.readyState !== 1) return;
+    let bodyJson: string;
+    try {
+      bodyJson = JSON.stringify(body);
+    } catch (err) {
+      this.sendWsFrame({
+        type: "rpc:response",
+        reqId,
+        ok: false,
+        error: `响应序列化失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+      return;
+    }
+    if (Buffer.byteLength(bodyJson, "utf8") <= 96_000) {
+      this.sendWsFrame({
+        type: "rpc:response",
+        reqId,
+        ok: body.ok,
+        ...(body.result !== undefined ? { result: body.result } : {}),
+        ...(body.error !== undefined ? { error: body.error } : {}),
+        ...(body.code !== undefined ? { code: body.code } : {}),
+      });
+      return;
+    }
+    this.sendChunkedPayload({ kind: "rpc:response", reqId, bodyJson });
+  }
+
+  private sendChunkedPayload(params: {
+    kind: "rpc:response" | "rpc:event";
+    reqId?: string;
+    event?: string;
+    bodyJson: string;
+  }): void {
+    // 32,000 UTF-16 code units <= 96,000 UTF-8 bytes even for 100% 3-byte CJK
+    const CHUNK_CHARS = 32_000;
+    const totalChunks = Math.ceil(params.bodyJson.length / CHUNK_CHARS);
+    if (totalChunks > 200) {
+      if (params.kind === "rpc:response" && params.reqId) {
+        this.sendWsFrame({
+          type: "rpc:response",
+          reqId: params.reqId,
+          ok: false,
+          code: "PAYLOAD_TOO_LARGE",
+          error: "返回数据过大，超出远程工作台单次传输上限。",
+        });
+      }
+      return;
+    }
+    const transferId = `tr_${randomUUID()}`;
+    for (let i = 0; i < totalChunks; i += 1) {
+      const slice = params.bodyJson.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS);
+      this.sendWsFrame({
+        type: "rpc:chunk",
+        transferId,
+        kind: params.kind,
+        ...(params.reqId ? { reqId: params.reqId } : {}),
+        ...(params.event ? { event: params.event } : {}),
+        chunkIndex: i,
+        totalChunks,
+        data: slice,
+      });
     }
   }
 
