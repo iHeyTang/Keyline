@@ -77,7 +77,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
             gap: 12,
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 600 }}>界面渲染遇到异常</div>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>页面显示遇到一点问题</div>
           <div
             style={{
               fontSize: 12.5,
@@ -117,7 +117,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
                 cursor: "pointer",
               }}
             >
-              重试渲染
+              重试
             </button>
             <button
               type="button"

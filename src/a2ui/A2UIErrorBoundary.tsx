@@ -63,8 +63,8 @@ export class A2UIErrorBoundary extends Component<A2UIErrorBoundaryProps, A2UIErr
     return (
       <div className="a2ui-callout" data-tone="warn" role="status">
         <div className="a2ui-callout-copy">
-          <div className="a2ui-callout-title">交互卡片渲染异常，已安全降级</div>
-          <div>{error.message || "该卡片包含不兼容的数据结构。"}</div>
+          <div className="a2ui-callout-title">这段内容暂时无法正常显示</div>
+          <div>{error.message || "卡片格式不太兼容，不影响继续对话。"}</div>
         </div>
       </div>
     );

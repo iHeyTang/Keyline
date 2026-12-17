@@ -23,6 +23,7 @@ import {
   shouldAutoFormatCode,
 } from "../../packages/agent/code-syntax.ts";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
+import { pendingInlineBlockLabel } from "./agent-markdown-pending";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
 import { splitMarkdownDisclosures } from "./markdown-disclosure";
@@ -197,7 +198,7 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     if (unclosed) {
       return (
         <p className="agent-visual-pending" role="status">
-          {isToolFence ? "正在加载工具小窗…" : "正在渲染交互回执…"}
+          {pendingInlineBlockLabel(isToolFence ? "tool" : "a2ui", source)}
         </p>
       );
     }
@@ -231,7 +232,11 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   // 1. Keyline Custom Interactive Snippet Cards (```keyline-card / ```keyline-snippet / ```keyline)
   if (languages.some(isSnippetFenceLanguage)) {
     if (unclosed) {
-      return <p className="agent-visual-pending" role="status">正在渲染交互卡片…</p>;
+      return (
+        <p className="agent-visual-pending" role="status">
+          {pendingInlineBlockLabel("card", source)}
+        </p>
+      );
     }
     const cards = parseAgentSnippetBlock(source);
     if (cards && onOpenLink) {
@@ -252,7 +257,11 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const kind = languages.map((lang) => visualKind(lang)).find(Boolean);
   if (kind) {
     if (unclosed) {
-      return <p className="agent-visual-pending" role="status">正在生成图表…</p>;
+      return (
+        <p className="agent-visual-pending" role="status">
+          {pendingInlineBlockLabel("visual", source)}
+        </p>
+      );
     }
     return (
       <A2UIErrorBoundary

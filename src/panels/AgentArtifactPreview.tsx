@@ -2844,7 +2844,7 @@ function FilePreviewCore({
         ) : effectivePreview.kind === "unsupported" ? (
           <div className="agent-file-empty-stage">
             <FileMark file={file} />
-            <p role="status">{effectivePreview.message || "当前格式暂不支持内置渲染，可直接用系统应用打开或保存到电脑查看。"}</p>
+            <p role="status">{effectivePreview.message || "当前格式暂不支持直接预览，可直接用系统应用打开或保存到电脑查看。"}</p>
           </div>
         ) : effectivePreview.kind === "error" ? (
           <div className="agent-file-notice" role="alert">

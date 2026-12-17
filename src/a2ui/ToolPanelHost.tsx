@@ -470,7 +470,7 @@ export function ToolPanelHost({
       <div className="a2ui-root" data-presentation={presentation}>
         {showLoadingHint && (
           <div className="a2ui-empty">
-            <div className="a2ui-empty-desc">正在启动 0-Token 微工具面板…</div>
+            <div className="a2ui-empty-desc">正在打开工具…</div>
           </div>
         )}
       </div>
@@ -481,7 +481,7 @@ export function ToolPanelHost({
     return (
       <div className="a2ui-root" data-presentation={presentation}>
         <div className="a2ui-empty">
-          <div className="a2ui-empty-title">无法加载微工具</div>
+          <div className="a2ui-empty-title">暂时无法打开工具</div>
           <div className="a2ui-empty-desc">{error}</div>
           <Button variant="capsule" size="small" onClick={() => setRetryNonce((n) => n + 1)}>重试</Button>
         </div>
@@ -497,8 +497,8 @@ export function ToolPanelHost({
           contextLabel={`ToolPanel:${toolId}`}
           fallback={(err, reset) => (
             <div className="a2ui-empty">
-              <div className="a2ui-empty-title">微工具界面渲染异常</div>
-              <div className="a2ui-empty-desc">{err.message || "该工具返回了不兼容的界面数据。"}</div>
+              <div className="a2ui-empty-title">工具界面暂时无法显示</div>
+              <div className="a2ui-empty-desc">{err.message || "工具返回的内容格式不太兼容，可以尝试重新加载。"}</div>
               <Button variant="capsule" size="small" onClick={() => { reset(); setRetryNonce((n) => n + 1); }}>重新加载</Button>
             </div>
           )}

@@ -97,7 +97,7 @@ export function PinnedToolWindow() {
           />
         ) : (
           <div className="a2ui-empty">
-            <div className="a2ui-empty-desc">正在初始化工具…</div>
+            <div className="a2ui-empty-desc">正在打开工具…</div>
           </div>
         )}
       </main>

@@ -340,7 +340,7 @@ export function RichDocumentView({
       {renderedBlocks.length > 0 ? (
         renderedBlocks
       ) : (
-        <p className="agent-file-notice">文档内容为空，或仅包含暂不支持渲染的复杂排版对象，可点击右上角用系统应用打开。</p>
+        <p className="agent-file-notice">文档内容为空，或仅包含暂不支持直接预览的复杂排版，可点击右上角用系统应用打开。</p>
       )}
       {doc.footnotes.length > 0 && (
         <footer className="agent-rich-footnotes" aria-label="脚注">
