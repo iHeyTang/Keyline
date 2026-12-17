@@ -701,6 +701,7 @@ function collectPluginDirectoryEntries(dirPath: string): ZipReadEntry[] {
       if (
         item.name === ".DS_Store"
         || item.name === ".git"
+        || item.name === ".gitignore"
         || item.name === "node_modules"
         || item.name === "target"
         || item.name === "dist"
@@ -961,6 +962,7 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
   var pending = new Map();
   var contextListeners = new Set();
   var eventListeners = new Set();
+  var shownListeners = new Set();
   var currentContext = null;
 
   function postHost(payload) {
@@ -984,6 +986,8 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
       contextListeners.forEach(function(fn){ try { fn(currentContext); } catch (e) {} });
     } else if (msg.type === "plugin_event") {
       eventListeners.forEach(function(fn){ try { fn(msg.event, msg.payload); } catch (e) {} });
+    } else if (msg.type === "panel_shown") {
+      shownListeners.forEach(function(fn){ try { fn(); } catch (e) {} });
     }
   });
 
@@ -999,6 +1003,10 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
     onEvent: function(fn) {
       eventListeners.add(fn);
       return function() { eventListeners.delete(fn); };
+    },
+    onShown: function(fn) {
+      shownListeners.add(fn);
+      return function() { shownListeners.delete(fn); };
     },
     rpc: function(method, params) {
       var id = seq++;
@@ -1655,7 +1663,9 @@ export class KeylinePluginRegistry {
         installPackage: spec.install.packageName,
         ...(spec.install.description ? { installDescription: spec.install.description } : {}),
       } : {}),
-      ...(connectorSidecar?.lastError ? { lastError: connectorSidecar.lastError } : {}),
+      ...(connectorSidecar?.lastError || host?.getLastError()
+        ? { lastError: connectorSidecar?.lastError ?? host?.getLastError() }
+        : {}),
       ...(jobHandle ? { job: jobHandle.snapshot() } : {}),
     };
   }
@@ -1981,7 +1991,7 @@ export class KeylinePluginRegistry {
             projectConfig,
             accumulatedEnv: { ...aggregated.env },
           },
-          45_000,
+          90_000,
         );
         if (!res || typeof res !== "object") continue;
         if (res.env && isPlainObject(res.env)) {
@@ -2154,11 +2164,11 @@ export class KeylinePluginRegistry {
 
     html = html.replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi, (match, href: string) => {
       const css = readSafeLocalAsset(href);
-      return css !== null ? `<style>\n${css}\n</style>` : match;
+      return css !== null ? `<style>\n${css.replace(/<\/style/gi, "<\\/style")}\n</style>` : match;
     });
     html = html.replace(/<script\b[^>]*src=["']([^"']+)["'][^>]*>\s*<\/script>/gi, (match, src: string) => {
       const js = readSafeLocalAsset(src);
-      return js !== null ? `<script>\n${js}\n</script>` : match;
+      return js !== null ? `<script>\n${js.replace(/<\/script/gi, "<\\/script")}\n</script>` : match;
     });
 
     const bridgeTag = buildWebviewBridgeScript(slug, panelId);

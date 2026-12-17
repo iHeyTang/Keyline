@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type {
+  PluginRuntimeEvent,
   ResolvedContextActionContribution,
   ResolvedWorkspacePanelContribution,
   WorkspaceContextSnapshot,
@@ -10,6 +12,15 @@ import type {
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import "./plugin-surfaces.css";
+
+function formatShortcutBadge(shortcut?: string): string {
+  if (!shortcut) return "";
+  const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+  return shortcut
+    .replace(/Mod\+/gi, isMac ? "⌘" : "Ctrl+")
+    .replace(/Shift\+/gi, isMac ? "⇧" : "Shift+")
+    .replace(/Alt\+/gi, isMac ? "⌥" : "Alt+");
+}
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -54,6 +65,36 @@ export function useWorkspacePluginContributions({
   useEffect(() => {
     void reload();
   }, [reload, refreshSeq]);
+
+  // Immediately refresh workspace badges / env / panels when a run prepares or tears down a workspace
+  useEffect(() => {
+    let active = true;
+    let unlisten: UnlistenFn | undefined;
+    void listen<PluginRuntimeEvent>("plugin-event", ({ payload }) => {
+      if (!active || !payload || payload.pluginSlug !== "__host__" || payload.event !== "workspace.contextChanged") {
+        return;
+      }
+      const meta = (payload.payload && typeof payload.payload === "object"
+        ? (payload.payload as Record<string, unknown>)
+        : null);
+      if (
+        !meta
+        || (taskId && (meta.taskId === taskId || meta.rootTaskId === taskId))
+        || (rootTaskId && (meta.rootTaskId === rootTaskId || meta.taskId === rootTaskId))
+        || (channelId && meta.channelId === channelId)
+        || (projectId && meta.projectId === projectId)
+      ) {
+        void reload();
+      }
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [reload, taskId, rootTaskId, channelId, projectId]);
 
   const bottomPanels = useMemo(
     () => (data?.panels ?? []).filter((p) => p.slot === "conversation.bottom_drawer"),
@@ -218,12 +259,27 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
   onOpenBrowserUrl,
 }: WorkspaceBottomDrawerProps) {
   const [height, setHeight] = useState<number>(() => panels[0]?.defaultHeight ?? 290);
+  const [mountedKeys, setMountedKeys] = useState<string[]>([]);
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
 
-  if (panels.length === 0 || !context) return null;
+  const activePanel = panels.find((p) => `${p.pluginSlug}:${p.panelId}` === activePanelKey) ?? panels[0] ?? null;
+  const resolvedKey = activePanel ? `${activePanel.pluginSlug}:${activePanel.panelId}` : null;
 
-  const activePanel = panels.find((p) => `${p.pluginSlug}:${p.panelId}` === activePanelKey) ?? panels[0]!;
-  const resolvedKey = `${activePanel.pluginSlug}:${activePanel.panelId}`;
+  useEffect(() => {
+    if (!open || !resolvedKey) return;
+    setMountedKeys((prev) => (prev.includes(resolvedKey) ? prev : [...prev, resolvedKey]));
+  }, [open, resolvedKey]);
+
+  // Prune mounted panel keys that are no longer contributed
+  useEffect(() => {
+    const valid = new Set(panels.map((p) => `${p.pluginSlug}:${p.panelId}`));
+    setMountedKeys((prev) => {
+      const next = prev.filter((k) => valid.has(k));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [panels]);
+
+  if (panels.length === 0 || !context || !activePanel || !resolvedKey) return null;
 
   const handleResizeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -278,7 +334,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
                 }}
               >
                 <span>{panel.title}</span>
-                {panel.shortcut && <span className="kl-bottom-drawer-kbd">⌘J</span>}
+                {panel.shortcut && <span className="kl-bottom-drawer-kbd">{formatShortcutBadge(panel.shortcut)}</span>}
               </button>
             );
           })}
@@ -291,17 +347,33 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
           {open ? "收起" : "展开"}
         </button>
       </div>
-      {open && (
-        <div className="kl-bottom-drawer-body" style={{ height: `${height}px` }}>
-          <PluginWebviewHost
-            key={resolvedKey}
-            pluginSlug={activePanel.pluginSlug}
-            panelId={activePanel.panelId}
-            title={activePanel.title}
-            context={context}
-            onOpenBrowserUrl={onOpenBrowserUrl}
-            onCloseDrawer={() => onToggleOpen(false)}
-          />
+      {mountedKeys.length > 0 && (
+        <div
+          className="kl-bottom-drawer-body"
+          style={{ height: open ? `${height}px` : "0px", display: open ? "block" : "none" }}
+          aria-hidden={!open}
+        >
+          {panels.map((panel) => {
+            const key = `${panel.pluginSlug}:${panel.panelId}`;
+            if (!mountedKeys.includes(key)) return null;
+            const isVisible = open && key === resolvedKey;
+            return (
+              <div
+                key={key}
+                style={{ width: "100%", height: "100%", display: isVisible ? "block" : "none" }}
+              >
+                <PluginWebviewHost
+                  pluginSlug={panel.pluginSlug}
+                  panelId={panel.panelId}
+                  title={panel.title}
+                  context={context}
+                  visible={isVisible}
+                  onOpenBrowserUrl={onOpenBrowserUrl}
+                  onCloseDrawer={() => onToggleOpen(false)}
+                />
+              </div>
+            );
+          })}
         </div>
       )}
     </section>

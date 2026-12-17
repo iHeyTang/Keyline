@@ -54,6 +54,9 @@ const UNTRACKED_RUNTIME_NOISE_DIRS = new Set([
   ".turbo",
   ".parcel-cache",
   ".eslintcache",
+  "node_modules",
+  ".venv",
+  "venv",
 ]);
 
 export function isManagedKeylinePath(relPath: string): boolean {
@@ -256,16 +259,43 @@ function parseGitStatusPorcelainZ(raw: string): ParsedGitStatusEntry[] {
   return entries;
 }
 
-export async function hasMeaningfulWorkspaceChanges(workspaceDir: string): Promise<boolean> {
+function isUntrackedIdenticalToTarget(
+  resolvedWs: string,
+  resolvedTarget: string | undefined,
+  relPath: string,
+): boolean {
+  if (!resolvedTarget || resolvedTarget === resolvedWs) return false;
+  try {
+    const wsPath = join(resolvedWs, relPath);
+    const targetPath = join(resolvedTarget, relPath);
+    if (!existsSync(wsPath) || !existsSync(targetPath)) return false;
+    const wsStat = lstatSync(wsPath);
+    const targetStat = lstatSync(targetPath);
+    if (wsStat.isSymbolicLink() || targetStat.isSymbolicLink()) return false;
+    if (!wsStat.isFile() || !targetStat.isFile()) return false;
+    if (wsStat.size !== targetStat.size) return false;
+    if (wsStat.size > MAX_READ_BYTES_PER_FILE) return false;
+    return readFileSync(wsPath).equals(readFileSync(targetPath));
+  } catch {
+    return false;
+  }
+}
+
+export async function hasMeaningfulWorkspaceChanges(workspaceDir: string, targetDir?: string): Promise<boolean> {
   if (!workspaceDir || !existsSync(workspaceDir)) return false;
   if (!(await isGitWorkingDir(workspaceDir))) return false;
   try {
-    const { stdout } = await execFileAsync("git", ["-C", workspaceDir, "status", "--porcelain=v1", "-uall", "-z"], {
+    const resolvedWs = realpathSafe(workspaceDir);
+    const resolvedTarget = targetDir && existsSync(targetDir) ? realpathSafe(targetDir) : undefined;
+    const { stdout } = await execFileAsync("git", ["-C", resolvedWs, "status", "--porcelain=v1", "-uall", "-z"], {
       timeout: 6_000,
       encoding: "utf8",
       maxBuffer: 4 * 1024 * 1024,
     });
-    return parseGitStatusPorcelainZ(stdout).length > 0;
+    const entries = parseGitStatusPorcelainZ(stdout).filter(
+      (entry) => !(entry.untracked && isUntrackedIdenticalToTarget(resolvedWs, resolvedTarget, entry.path)),
+    );
+    return entries.length > 0;
   } catch {
     return false;
   }
@@ -382,7 +412,9 @@ export async function inspectWorkspaceDiff(
     rawStatus = "";
   }
 
-  const entries = parseGitStatusPorcelainZ(rawStatus).slice(0, MAX_FILES_PER_INSPECT);
+  const entries = parseGitStatusPorcelainZ(rawStatus)
+    .filter((entry) => !(entry.untracked && isUntrackedIdenticalToTarget(resolvedWs, resolvedTarget, entry.path)))
+    .slice(0, MAX_FILES_PER_INSPECT);
   const files: WorkspaceDiffFile[] = new Array(entries.length);
   let nextIdx = 0;
   const workerCount = Math.min(DIFF_CONCURRENCY, entries.length);

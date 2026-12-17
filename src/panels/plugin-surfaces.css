@@ -489,14 +489,14 @@ button.kl-plugin-badge:hover {
   background: var(--pp-primary-hover, #2d3038);
 }
 
-/* Capability Overview Grid (2x2 in empty state) */
+/* Capability Overview Grid (3-column balanced in empty state) */
 .kplugin-cap-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 720px) {
   .kplugin-cap-grid {
     grid-template-columns: 1fr;
   }

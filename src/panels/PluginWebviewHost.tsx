@@ -27,6 +27,7 @@ export interface PluginWebviewHostProps {
   panelId: string;
   title: string;
   context: WorkspaceContextSnapshot;
+  visible?: boolean;
   className?: string;
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onCloseDrawer?: () => void;
@@ -37,6 +38,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   panelId,
   title,
   context,
+  visible = true,
   className,
   onOpenBrowserUrl,
   onCloseDrawer,
@@ -84,6 +86,35 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
       context: { ...context, appearance: context.appearance ?? detectAppearance() },
     });
   }, [context]);
+
+  // Notify iframe whenever visibility toggles to visible (so kept-alive panels like xterm re-fit & focus)
+  useEffect(() => {
+    if (!visible || !readyRef.current) return;
+    postToFrame({ type: "panel_shown" });
+  }, [visible]);
+
+  // Observe live Light / Dark appearance switches on documentElement & OS prefers-color-scheme
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const pushTheme = () => {
+      if (!readyRef.current) return;
+      postToFrame({
+        type: "context_update",
+        context: { ...contextRef.current, appearance: contextRef.current.appearance ?? detectAppearance() },
+      });
+    };
+    const observer = new MutationObserver(pushTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-keyline-appearance", "data-theme"],
+    });
+    const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
+    mq?.addEventListener?.("change", pushTheme);
+    return () => {
+      observer.disconnect();
+      mq?.removeEventListener?.("change", pushTheme);
+    };
+  }, []);
 
   // Handle postMessage RPC bridge & host actions from iframe
   useEffect(() => {
