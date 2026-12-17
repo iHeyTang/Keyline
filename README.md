@@ -127,3 +127,10 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple-darwin 
 # Windows NSIS 安装包
 npm run tauri -- build --bundles nsis
 ```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源。
+
