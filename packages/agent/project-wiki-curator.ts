@@ -159,10 +159,22 @@ export type ProjectWikiCuratorCompleter = (
   signal?: AbortSignal,
 ) => Promise<string | null>;
 
+export interface ProjectWikiStagedProposal {
+  projectId: string;
+  relativePath: string;
+  content: string;
+  reason: string;
+  baseSeq: number;
+  unifiedDiff: string;
+  conflictedHeadings: string[];
+  matterId?: string;
+}
+
 export interface ProjectWikiApplyResult {
   changed: boolean;
   writtenPaths: string[];
   createdPaths: string[];
+  stagedPaths?: string[];
   skippedOperations: number;
   revision?: WikiRevisionRecord;
 }
@@ -173,6 +185,7 @@ export interface ProjectWikiCurationRunResult {
   reason?: string;
   writtenPaths: string[];
   createdPaths: string[];
+  stagedPaths?: string[];
   evidenceHash: string;
   revision?: WikiRevisionRecord;
 }
@@ -1227,6 +1240,7 @@ export function applyProjectWikiCuratorOperations(params: {
   resolveArtifactSource?: (artifactId: string) => { path: string; name: string; mimeType?: string; size?: number } | null;
   versionStore?: ProjectWikiVersionStore;
   provenance?: Partial<WikiMutationProvenance>;
+  stageProposal?: (proposal: ProjectWikiStagedProposal) => void;
 }): ProjectWikiApplyResult {
   if (params.operations.length === 0) {
     return { changed: false, writtenPaths: [], createdPaths: [], skippedOperations: 0 };
@@ -1242,6 +1256,7 @@ export function applyProjectWikiCuratorOperations(params: {
 
   const writtenSet = new Set<string>();
   const createdSet = new Set<string>();
+  const stagedSet = new Set<string>();
   const createdLinks: Array<{ relativePath: string; title: string }> = [];
   const plannedMutations: WikiPlannedMutation[] = [];
   const pendingContentByPath = new Map<string, string>();
@@ -1374,15 +1389,40 @@ export function applyProjectWikiCuratorOperations(params: {
 
   let revision: WikiRevisionRecord | undefined;
   if (params.versionStore) {
+    const effectiveTrustLevel = params.provenance?.trustLevel ?? 1;
     for (const [relPath, content] of pendingContentByPath.entries()) {
-      plannedMutations.push({ op: "write_text", relativePath: relPath, content });
+      const candidate: WikiPlannedMutation = { op: "write_text", relativePath: relPath, content };
+      const trustConflicts = params.versionStore.detectTrustProtectionConflicts({
+        orgWorkspaceDir: params.orgWorkspaceDir,
+        project: params.project,
+        mutations: [candidate],
+        trustLevel: effectiveTrustLevel,
+      });
+      if (trustConflicts.length > 0 && params.stageProposal) {
+        const conflict = trustConflicts[0]!;
+        params.stageProposal({
+          projectId: params.project.id,
+          relativePath: relPath,
+          content,
+          reason: params.provenance?.reason?.trim() || conflict.reason,
+          baseSeq: conflict.currentSeq,
+          unifiedDiff: conflict.unifiedDiff,
+          conflictedHeadings: conflict.conflictedHeadings,
+          ...(params.provenance?.matterId ? { matterId: params.provenance.matterId } : {}),
+        });
+        writtenSet.delete(relPath);
+        createdSet.delete(relPath);
+        stagedSet.add(relPath);
+        continue;
+      }
+      plannedMutations.push(candidate);
     }
     if (createdLinks.length > 0 && existsSync(agentsPath)) {
       try {
         let nextAgents = readFileSync(agentsPath, "utf8");
         let agentsChanged = false;
         for (const link of createdLinks) {
-          if (nextAgents.includes(link.relativePath)) continue;
+          if (stagedSet.has(link.relativePath) || nextAgents.includes(link.relativePath)) continue;
           const bullet = `- [[${link.relativePath}|${link.title}]]`;
           const headingMatch = nextAgents.match(/(^##\s+Wiki\s*目录[^\n]*\n)/m);
           if (headingMatch && headingMatch.index !== undefined) {
@@ -1409,7 +1449,7 @@ export function applyProjectWikiCuratorOperations(params: {
         provenance: {
           actorType: "curator",
           actorId: "system:project_wiki_curator",
-          trustLevel: 1,
+          trustLevel: effectiveTrustLevel,
           ...params.provenance,
         },
       });
@@ -1421,6 +1461,7 @@ export function applyProjectWikiCuratorOperations(params: {
     changed: writtenSet.size > 0,
     writtenPaths: [...writtenSet],
     createdPaths: [...createdSet],
+    ...(stagedSet.size > 0 ? { stagedPaths: [...stagedSet] } : {}),
     skippedOperations,
     ...(revision ? { revision } : {}),
   };
@@ -1439,6 +1480,7 @@ export async function curateProjectWikiWithCompleter(
     signal?: AbortSignal;
     versionStore?: ProjectWikiVersionStore;
     provenance?: Partial<WikiMutationProvenance>;
+    stageProposal?: (proposal: ProjectWikiStagedProposal) => void;
   },
 ): Promise<ProjectWikiCurationRunResult> {
   const candidateArtifacts = (params.candidateArtifacts ?? []).filter((a) => isCuratorArchivableArtifact(a));
@@ -1546,14 +1588,16 @@ export async function curateProjectWikiWithCompleter(
       ...(plan.reason ? { reason: plan.reason } : {}),
       ...params.provenance,
     },
+    stageProposal: params.stageProposal,
   });
 
   return {
     ok: true,
-    skipped: !applied.changed,
+    skipped: !applied.changed && !(applied.stagedPaths && applied.stagedPaths.length > 0),
     reason: plan.reason,
     writtenPaths: applied.writtenPaths,
     createdPaths: applied.createdPaths,
+    ...(applied.stagedPaths && applied.stagedPaths.length > 0 ? { stagedPaths: applied.stagedPaths } : {}),
     evidenceHash,
     ...(applied.revision ? { revision: applied.revision } : {}),
   };

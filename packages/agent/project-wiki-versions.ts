@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   classifyProjectWikiFileKind,
+  collectWikiFilesFlat,
   deleteProjectWikiEntry,
   ensureProjectWikiScaffold,
   extractMarkdownTitle,
@@ -28,9 +29,11 @@ import {
   type WikiFileChangeOp,
   type WikiFileChangeRecord,
   type WikiFileHeadRecord,
+  type WikiHealthAuditReport,
   type WikiMutationProvenance,
   type WikiRevisionRecord,
   type WikiTraceHit,
+  type WikiTrustConflict,
   type WikiTrustLevel,
 } from "./protocol.ts";
 import { computeTextDiff, type DiffSideRow, type DiffStats } from "./text-diff.ts";
@@ -1679,5 +1682,360 @@ export class ProjectWikiVersionStore {
       rolledBackPaths,
       skippedAssetPaths,
     };
+  }
+
+  /**
+   * Detects trust-tier violations before writing: low-trust automated writers (L1: curator / signal_flow)
+   * must NOT silently overwrite or delete high-trust user/boss-locked files or H2 sections (L3).
+   */
+  detectTrustProtectionConflicts(params: {
+    orgWorkspaceDir: string;
+    project: TaskProject;
+    mutations: readonly WikiPlannedMutation[];
+    trustLevel: WikiTrustLevel;
+  }): WikiTrustConflict[] {
+    if (params.trustLevel >= 2) return [];
+    const { path: wikiRootPath } = resolveProjectWikiRoot(params.orgWorkspaceDir, params.project);
+    const conflicts: WikiTrustConflict[] = [];
+
+    for (const m of params.mutations) {
+      if (m.op === "delete") {
+        const norm = normalizeWikiRelativePath(m.relativePath);
+        const head = this.getFileHead(params.project.id, norm);
+        if (head && !head.deleted && head.trustLevel >= 3) {
+          conflicts.push({
+            relativePath: norm,
+            currentSeq: head.latestSeq,
+            currentTrustLevel: head.trustLevel,
+            attemptedTrustLevel: params.trustLevel,
+            conflictedHeadings: head.lockedHeadings,
+            reason: `自动任务（L1）不能静默删除人工/老板确认的文档（L3）：${norm}`,
+            unifiedDiff: `--- ${norm} (v${head.latestSeq})\n+++ /dev/null\n`,
+          });
+        }
+        continue;
+      }
+      if (m.op === "rename") {
+        const norm = normalizeWikiRelativePath(m.fromPath);
+        const head = this.getFileHead(params.project.id, norm);
+        if (head && !head.deleted && head.trustLevel >= 3) {
+          conflicts.push({
+            relativePath: norm,
+            currentSeq: head.latestSeq,
+            currentTrustLevel: head.trustLevel,
+            attemptedTrustLevel: params.trustLevel,
+            conflictedHeadings: head.lockedHeadings,
+            reason: `自动任务（L1）不能静默重命名人工/老板确认的文档（L3）：${norm}`,
+            unifiedDiff: `rename ${norm} -> ${m.toPath}`,
+          });
+        }
+        continue;
+      }
+      if (m.op !== "write_text") continue;
+      const norm = normalizeWikiRelativePath(m.relativePath);
+      this.ensureExternalBaseline(params.orgWorkspaceDir, params.project, [norm]);
+      const head = this.getFileHead(params.project.id, norm);
+      if (!head || head.deleted || head.trustLevel < 3) continue;
+
+      const beforeDisk = this.inspectDiskFile(wikiRootPath, norm);
+      const beforeText = beforeDisk.exists && beforeDisk.isTextBlob ? (beforeDisk.text ?? "") : "";
+      if (beforeText === m.content) continue;
+
+      const fileKind = classifyProjectWikiFileKind(basename(norm));
+      if (fileKind === "markdown" && head.lockedHeadings.length > 0) {
+        const beforeSections = new Map(extractMarkdownH2Sections(beforeText).map((s) => [s.key, s]));
+        const afterSections = new Map(extractMarkdownH2Sections(m.content).map((s) => [s.key, s]));
+        const conflictedHeadings: string[] = [];
+        for (const locked of head.lockedHeadings) {
+          const key = normalizeHeadingKey(locked);
+          const prev = beforeSections.get(key);
+          if (!prev) continue;
+          const next = afterSections.get(key);
+          if (!next || next.body !== prev.body) {
+            conflictedHeadings.push(locked);
+          }
+        }
+        if (conflictedHeadings.length === 0) {
+          // Appending brand-new unlocked sections to an L3 doc is safe and allowed!
+          continue;
+        }
+        const diff = computeTextDiff(beforeText, m.content, {
+          beforeLabel: `${norm} (v${head.latestSeq} · L3)`,
+          afterLabel: `${norm} (待审修订提案)`,
+        });
+        conflicts.push({
+          relativePath: norm,
+          currentSeq: head.latestSeq,
+          currentTrustLevel: head.trustLevel,
+          attemptedTrustLevel: params.trustLevel,
+          conflictedHeadings,
+          reason: `自动修订触及人工/老板锁定的小节（${conflictedHeadings.join("、")}），已转为待审提案`,
+          unifiedDiff: boundText(diff.unified, 12_000),
+        });
+      } else {
+        const diff = computeTextDiff(beforeText, m.content, {
+          beforeLabel: `${norm} (v${head.latestSeq} · L3)`,
+          afterLabel: `${norm} (待审修订提案)`,
+        });
+        conflicts.push({
+          relativePath: norm,
+          currentSeq: head.latestSeq,
+          currentTrustLevel: head.trustLevel,
+          attemptedTrustLevel: params.trustLevel,
+          conflictedHeadings: [],
+          reason: `自动修订尝试覆写人工/老板维护的文档（${norm}），已转为待审提案`,
+          unifiedDiff: boundText(diff.unified, 12_000),
+        });
+      }
+    }
+
+    return conflicts;
+  }
+
+  /**
+   * Pure deterministic 0-token Project Library health auditor ("Wiki Gardening"):
+   * checks revisions since last gardening pass, broken [[wikilinks]], duplicate H2 headings, and stale docs.
+   */
+  auditWikiHealth(
+    orgWorkspaceDir: string,
+    project: TaskProject,
+    options?: { now?: number; staleDays?: number },
+  ): WikiHealthAuditReport {
+    const now = options?.now ?? Date.now();
+    const staleDays = Math.max(7, options?.staleDays ?? 60);
+    const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
+    const latestSeq = this.getLatestProjectSeq(project.id);
+    const lastGardeningRow = this.db
+      .prepare("SELECT MAX(seq) AS max_seq FROM wiki_revisions WHERE project_id = ? AND actor_type = 'gardening'")
+      .get(project.id) as { max_seq: number | null } | undefined;
+    const lastGardeningSeq = lastGardeningRow?.max_seq != null ? Number(lastGardeningRow.max_seq) : 0;
+    const revisionsSinceLastGardening = Math.max(0, latestSeq - lastGardeningSeq);
+
+    const heads = this.listFileHeads(project.id);
+    const headByPath = new Map(heads.map((h) => [h.relativePath, h]));
+    const lockedL3Docs = heads.filter((h) => h.trustLevel >= 3).length;
+    const lockedL3Headings = heads.reduce((acc, h) => acc + h.lockedHeadings.length, 0);
+
+    const diskFiles = existsSync(wikiRootPath) ? collectWikiFilesFlat(wikiRootPath) : [];
+    const brokenLinks: Array<{ sourcePath: string; targetRef: string }> = [];
+    const headingMap = new Map<string, { display: string; paths: Set<string> }>();
+    const staleDocs: Array<{ relativePath: string; lastSeq: number; updatedAt: number; ageDays: number }> = [];
+
+    for (const file of diskFiles) {
+      let raw = "";
+      try {
+        raw = readFileSync(file.absolutePath, "utf8");
+      } catch {
+        continue;
+      }
+
+      // 1. Check [[...]] links
+      const body = stripYamlFrontmatter(raw);
+      let inFence = false;
+      for (const line of body.split(/\r?\n/)) {
+        if (/^\s*(`{3,}|~{3,})/.test(line)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        for (const match of line.matchAll(/\[\[([^[\]|]+?)(?:\|[^[\]]+?)?\]\]/g)) {
+          const ref = match[1]?.trim();
+          if (!ref || /^[a-z]+:/i.test(ref)) continue;
+          const cleanRef = ref.replace(/^\.\//, "");
+          const directAbs = join(wikiRootPath, ...cleanRef.split("/"));
+          const withMdAbs = cleanRef.endsWith(".md") ? directAbs : `${directAbs}.md`;
+          const underWikiAbs = join(wikiRootPath, "wiki", ...cleanRef.split("/"));
+          const underWikiMdAbs = cleanRef.endsWith(".md") ? underWikiAbs : `${underWikiAbs}.md`;
+          if (
+            !existsSync(directAbs)
+            && !existsSync(withMdAbs)
+            && !existsSync(underWikiAbs)
+            && !existsSync(underWikiMdAbs)
+          ) {
+            if (brokenLinks.length < 30) {
+              brokenLinks.push({ sourcePath: file.relativePath, targetRef: ref });
+            }
+          }
+        }
+      }
+
+      // 2. Collect H2 headings (excluding AGENTS.md structural headings)
+      if (file.relativePath !== PROJECT_AGENTS_FILENAME && classifyProjectWikiFileKind(file.relativePath) === "markdown") {
+        for (const sec of extractMarkdownH2Sections(raw)) {
+          if (!sec.key || sec.key.length < 2) continue;
+          const bucket = headingMap.get(sec.key) ?? { display: sec.heading, paths: new Set<string>() };
+          bucket.paths.add(file.relativePath);
+          headingMap.set(sec.key, bucket);
+        }
+      }
+
+      // 3. Stale doc check
+      if (file.relativePath !== PROJECT_AGENTS_FILENAME) {
+        const head = headByPath.get(file.relativePath);
+        const updatedAt = head?.updatedAt ?? file.updatedAt;
+        const ageDays = Math.floor(Math.max(0, now - updatedAt) / 86_400_000);
+        const lastSeq = head?.latestSeq ?? 0;
+        if (ageDays >= staleDays && (latestSeq - lastSeq) >= 15) {
+          staleDocs.push({ relativePath: file.relativePath, lastSeq, updatedAt, ageDays });
+        }
+      }
+    }
+
+    const duplicateHeadings = [...headingMap.values()]
+      .filter((b) => b.paths.size >= 2)
+      .map((b) => ({ heading: b.display, paths: [...b.paths].sort() }))
+      .slice(0, 20);
+
+    const recommendations: string[] = [];
+    if (brokenLinks.length > 0) {
+      recommendations.push(`发现 ${brokenLinks.length} 处失效资料库双链（[[...]]），建议补齐或清理。`);
+    }
+    if (duplicateHeadings.length > 0) {
+      recommendations.push(`发现 ${duplicateHeadings.length} 个重复主题小节分散在多个文档中，建议合并收敛以减少冲突。`);
+    }
+    if (staleDocs.length > 0) {
+      recommendations.push(`发现 ${staleDocs.length} 篇长期未更新的文档，建议核对是否已被新决策替代。`);
+    }
+    if (revisionsSinceLastGardening >= 20) {
+      recommendations.push(`资料库自上次整理以来已累计 ${revisionsSinceLastGardening} 个修订版本，建议发起一次周期整理（Wiki Gardening）。`);
+    }
+
+    return {
+      projectId: project.id,
+      latestSeq,
+      totalTrackedDocs: diskFiles.length,
+      revisionsSinceLastGardening,
+      lockedL3Docs,
+      lockedL3Headings,
+      brokenLinks,
+      duplicateHeadings,
+      staleDocs,
+      recommendations,
+    };
+  }
+
+  /**
+   * Exports compact portable revision history (metadata + UTF-8 text snapshots, omitting binary blobs)
+   * for multi-device sync shards (`wiki-history/<slug>.ndjson.gz`).
+   */
+  exportRevisionLog(projectId: string, limit = 100): Array<{
+    revision: WikiRevisionRecord;
+    blobs: Record<string, { encoding: "gzip" | "meta_only"; text?: string; byteSize: number }>;
+  }> {
+    const revisions = this.listRevisions({ projectId, limit }).sort((a, b) => a.seq - b.seq);
+    const out: Array<{
+      revision: WikiRevisionRecord;
+      blobs: Record<string, { encoding: "gzip" | "meta_only"; text?: string; byteSize: number }>;
+    }> = [];
+    const seenBlobs = new Set<string>();
+    for (const rev of revisions) {
+      const blobs: Record<string, { encoding: "gzip" | "meta_only"; text?: string; byteSize: number }> = {};
+      for (const ch of rev.changes) {
+        for (const hash of [ch.prevBlobHash, ch.nextBlobHash]) {
+          if (!hash || seenBlobs.has(hash)) continue;
+          seenBlobs.add(hash);
+          const blob = this.getBlobText(hash);
+          if (!blob.found) continue;
+          blobs[hash] = blob.isMetaOnly
+            ? { encoding: "meta_only", byteSize: blob.byteSize }
+            : { encoding: "gzip", text: blob.text ?? "", byteSize: blob.byteSize };
+        }
+      }
+      out.push({ revision: rev, blobs });
+    }
+    return out;
+  }
+
+  /**
+   * Idempotently imports portable revision history from another synced device without colliding on local seq.
+   */
+  importRevisionLog(
+    projectId: string,
+    entries: ReadonlyArray<{
+      revision: WikiRevisionRecord;
+      blobs?: Record<string, { encoding: "gzip" | "meta_only"; text?: string; byteSize: number }>;
+    }>,
+  ): { importedRevisions: number; skippedExisting: number } {
+    if (entries.length === 0) return { importedRevisions: 0, skippedExisting: 0 };
+    let importedRevisions = 0;
+    let skippedExisting = 0;
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const item of entries) {
+        const rev = item.revision;
+        if (!rev?.id) continue;
+        const exists = this.db.prepare("SELECT 1 FROM wiki_revisions WHERE id = ?").get(rev.id);
+        if (exists) {
+          skippedExisting += 1;
+          continue;
+        }
+        if (item.blobs) {
+          for (const [hash, b] of Object.entries(item.blobs)) {
+            this.storeBlob(hash, b.encoding === "gzip" ? (b.text ?? "") : null, b.byteSize, rev.createdAt);
+          }
+        }
+        const nextSeq = this.getLatestProjectSeq(projectId) + 1;
+        this.db
+          .prepare(
+            `INSERT INTO wiki_revisions (
+               id, project_id, seq, actor_type, actor_id, trust_level,
+               matter_id, task_id, run_id, approval_id, rollback_of_seq, reason, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            rev.id,
+            projectId,
+            nextSeq,
+            rev.actorType,
+            rev.actorId ?? null,
+            rev.trustLevel,
+            rev.matterId ?? null,
+            rev.taskId ?? null,
+            rev.runId ?? null,
+            rev.approvalId ?? null,
+            rev.rollbackOfSeq ?? null,
+            rev.reason ?? "",
+            rev.createdAt,
+          );
+        for (const ch of rev.changes ?? []) {
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO wiki_file_changes (
+                 id, revision_id, project_id, seq, relative_path, old_path, op, file_kind,
+                 prev_blob_hash, next_blob_hash, affected_headings_json, lines_added, lines_removed, byte_size, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              ch.id || `wchg:${randomUUID()}`,
+              rev.id,
+              projectId,
+              nextSeq,
+              ch.relativePath,
+              ch.oldPath ?? null,
+              ch.op,
+              ch.fileKind,
+              ch.prevBlobHash ?? null,
+              ch.nextBlobHash ?? null,
+              JSON.stringify(ch.affectedHeadings ?? []),
+              ch.linesAdded ?? 0,
+              ch.linesRemoved ?? 0,
+              ch.byteSize ?? 0,
+              ch.createdAt ?? rev.createdAt,
+            );
+        }
+        importedRevisions += 1;
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    }
+
+    return { importedRevisions, skippedExisting };
   }
 }

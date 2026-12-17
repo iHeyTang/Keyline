@@ -60,6 +60,8 @@ export interface StagedActionExecutorDeps {
     projectId: string;
     relativePath: string;
     content: string;
+    reason?: string;
+    matterId?: string;
   }) => Promise<{ ok: boolean; path?: string; error?: string }>;
   runMicroTool: (params: {
     toolId: string;
@@ -368,10 +370,18 @@ export class StagedActionExecutor {
         const projectId = asString(params.projectId);
         const relativePath = asString(params.relativePath) || asString(params.path);
         const content = typeof params.content === "string" ? params.content : "";
+        const reason = asString(params.reason) || action.summary || action.title;
+        const matterId = asString(params.matterId) || action.matterId;
         if (!projectId || !relativePath) {
           throw new Error("写入项目 Wiki 需要 projectId 和 relativePath。");
         }
-        const res = await this.deps.writeProjectWiki({ projectId, relativePath, content });
+        const res = await this.deps.writeProjectWiki({
+          projectId,
+          relativePath,
+          content,
+          ...(reason ? { reason } : {}),
+          ...(matterId ? { matterId } : {}),
+        });
         if (!res.ok) throw new Error(res.error || "写入项目 Wiki 失败。");
         return { ok: true, ...(res.path ? { path: res.path } : {}) };
       }

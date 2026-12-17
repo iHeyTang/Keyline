@@ -96,6 +96,7 @@ import {
   WorkspacePluginBadges,
 } from "./WorkspaceBottomDrawer";
 import { StagedActionsPanel } from "./StagedActionsPanel";
+import { MatterWikiReceiptBar } from "./MatterWikiReceiptBar";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -3506,6 +3507,16 @@ export const MatterXrayView = memo(function MatterXrayView({
 
       {/* Pinned Thread Composer */}
       <div className="pp-task-thread-composer">
+        <MatterWikiReceiptBar
+          projectId={matter.task.projectId}
+          matterId={matter.task.id}
+          refreshSeq={workspaceRefreshSeq}
+          onOpenLink={onOpenLink}
+          onChanged={() => {
+            setWorkspaceRefreshSeq((n) => n + 1);
+            onRefresh(matter.task.id);
+          }}
+        />
         <StagedActionsPanel
           className="pp-matter-staged-panel"
           matterId={matter.task.id}

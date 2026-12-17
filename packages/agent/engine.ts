@@ -1711,7 +1711,7 @@ export class AgentEngine {
         });
         return { ok: true, htmlUrl: res.htmlUrl };
       },
-      writeProjectWiki: async ({ projectId, relativePath, content }) => {
+      writeProjectWiki: async ({ projectId, relativePath, content, reason, matterId }) => {
         const project = this.store.workspace.getProject(projectId);
         const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
         const committed = this.store.wikiVersions.applyChangeset({
@@ -1721,7 +1721,8 @@ export class AgentEngine {
           provenance: {
             actorType: "user",
             trustLevel: 3,
-            reason: `批准执行待审资料库写入：${relativePath}`,
+            ...(matterId ? { matterId } : {}),
+            reason: reason?.trim() || `批准执行待审资料库写入：${relativePath}`,
           },
         });
         const doc = committed.writtenDocs[0] ?? readProjectWikiFile(orgWsDir, project, "wiki", relativePath);
@@ -1862,6 +1863,37 @@ export class AgentEngine {
           const relPath = wikiPath?.trim() || `notes/${safeSlug}.md`;
           const content = `# ${signal.title || flow.title}\n\n${signal.url ? `> 来源：${signal.url}\n\n` : ""}${signal.summary || JSON.stringify(signal.payload, null, 2)}`;
           const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+          const trustConflicts = this.store.wikiVersions.detectTrustProtectionConflicts({
+            orgWorkspaceDir: orgWsDir,
+            project,
+            mutations: [{ op: "write_text", relativePath: relPath, content }],
+            trustLevel: 1,
+          });
+          if (trustConflicts.length > 0) {
+            const conflict = trustConflicts[0]!;
+            const staged = this.store.stagedActions.create({
+              ...(orgId ? { orgId } : {}),
+              flowId: flow.id,
+              signalSourceId: flow.id,
+              signalEntityKey: signal.entityKey,
+              ...(agentId ? { agentId } : {}),
+              actionType: "project_wiki_write",
+              title: `资料库修订提案：${relPath}`,
+              summary: boundText(`连线流「${flow.title}」触及人工维护文档（L3），待确认合入`, 180),
+              params: {
+                projectId,
+                relativePath: relPath,
+                content,
+                reason: `连线流「${flow.title}」自动沉淀：${signal.title || signal.entityKey}`,
+                baseSeq: conflict.currentSeq,
+                unifiedDiff: conflict.unifiedDiff,
+                conflictedHeadings: conflict.conflictedHeadings,
+                source: "wiki_trust_guard",
+              },
+              ...(signal.url ? { originUrl: signal.url } : {}),
+            });
+            return { targetId: staged.id, summary: `目标文档受 L3 保护，已转为待审提案「${relPath}」` };
+          }
           const committed = this.store.wikiVersions.applyChangeset({
             orgWorkspaceDir: orgWsDir,
             project,
@@ -3534,6 +3566,123 @@ export class AgentEngine {
         this.store.syncProjectWikiFts(project);
         this.markProjectWikiMutated(project.id);
         return promoted;
+      }
+      case "project_wiki_history": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        const relativePath = typeof args.relativePath === "string" && args.relativePath.trim()
+          ? args.relativePath.trim()
+          : undefined;
+        const matterId = typeof args.matterId === "string" && args.matterId.trim()
+          ? args.matterId.trim()
+          : undefined;
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? Math.max(1, Math.min(100, Math.floor(args.limit)))
+          : 30;
+        if (relativePath) {
+          try {
+            this.store.wikiVersions.ensureExternalBaseline(orgWsDir, project, [relativePath]);
+          } catch {
+            // Ignore missing/invalid path during baseline check
+          }
+        }
+        const revisions = this.store.wikiVersions.listRevisions({
+          projectId: project.id,
+          ...(relativePath ? { relativePath } : {}),
+          ...(matterId ? { matterId } : {}),
+          limit,
+        });
+        const pendingProposals = this.store.stagedActions
+          .list({ orgId: project.orgId, status: "staged", limit: 40 })
+          .filter((item) => {
+            if (item.actionType !== "project_wiki_write") return false;
+            const p = item.params ?? {};
+            if (p.projectId !== project.id) return false;
+            if (relativePath && p.relativePath !== relativePath) return false;
+            if (matterId && item.matterId !== matterId && p.matterId !== matterId) return false;
+            return true;
+          });
+        return {
+          projectId: project.id,
+          latestSeq: this.store.wikiVersions.getLatestProjectSeq(project.id),
+          revisions,
+          pendingProposals,
+        };
+      }
+      case "project_wiki_diff": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const relativePath = validation(args.relativePath, "文档路径", 2_048);
+        const fromRevision = typeof args.fromRevision === "number" && Number.isInteger(args.fromRevision) && args.fromRevision >= 0
+          ? args.fromRevision
+          : undefined;
+        const toRevision = typeof args.toRevision === "number" && Number.isInteger(args.toRevision) && args.toRevision > 0
+          ? args.toRevision
+          : undefined;
+        return this.store.wikiVersions.diffRevisions({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          relativePath,
+          ...(fromRevision !== undefined ? { fromRevision } : {}),
+          ...(toRevision !== undefined ? { toRevision } : {}),
+        });
+      }
+      case "project_wiki_rollback": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const relativePath = validation(args.relativePath, "文档路径", 2_048);
+        const targetSeq = typeof args.targetSeq === "number" && Number.isInteger(args.targetSeq) && args.targetSeq > 0
+          ? args.targetSeq
+          : 0;
+        if (!targetSeq) throw new Error("请提供有效的目标版本号（targetSeq）。");
+        const reason = typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : undefined;
+        const res = this.store.wikiVersions.rollbackFile({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          relativePath,
+          targetSeq,
+          ...(reason ? { provenance: { reason } } : {}),
+        });
+        this.store.syncProjectWikiFts(project);
+        this.markProjectWikiMutated(project.id);
+        this.markWorkspaceSyncDirty();
+        return res;
+      }
+      case "project_wiki_rollback_matter": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const matterId = validation(args.matterId, "任务标识", 128);
+        const force = args.force === true;
+        const res = this.store.wikiVersions.rollbackMatter({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          matterId,
+          force,
+        });
+        if (res.ok && res.rolledBackPaths.length > 0) {
+          this.store.syncProjectWikiFts(project);
+          this.markProjectWikiMutated(project.id);
+          this.markWorkspaceSyncDirty();
+        }
+        return res;
+      }
+      case "project_wiki_audit": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        return this.store.wikiVersions.auditWikiHealth(this.store.orgWorkspaceRoot(project.orgId), project);
+      }
+      case "project_wiki_resolve_proposal": {
+        const actionId = validation(args.actionId, "提案标识", 128);
+        const decision = args.decision === "reject" ? "reject" : "approve";
+        const existing = this.store.stagedActions.get(actionId);
+        if (!existing || existing.actionType !== "project_wiki_write") {
+          throw new Error("找不到对应的资料库修订提案。");
+        }
+        if (decision === "reject") {
+          const cancelled = this.store.stagedActions.cancel(actionId);
+          this.publish(this.snapshot());
+          return { ok: true, decision: "reject", action: cancelled };
+        }
+        return this.stagedActionExecutor.executeSingle(actionId).then((executed) => {
+          this.publish(this.snapshot());
+          return { ok: executed.ok, decision: "approve", result: executed };
+        });
       }
       case "project_set_archived": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
@@ -9424,6 +9573,26 @@ export class AgentEngine {
           previousEvidenceHash: prevState.lastEvidenceHash,
           signal: controller.signal,
           versionStore: this.store.wikiVersions,
+          stageProposal: (proposal) => {
+            this.store.stagedActions.create({
+              ...(project.orgId ? { orgId: project.orgId } : {}),
+              ...(proposal.matterId ? { matterId: proposal.matterId } : {}),
+              actionType: "project_wiki_write",
+              title: `资料库修订提案：${proposal.relativePath}`,
+              summary: boundText(proposal.reason, 180),
+              params: {
+                projectId: proposal.projectId,
+                relativePath: proposal.relativePath,
+                content: proposal.content,
+                reason: proposal.reason,
+                baseSeq: proposal.baseSeq,
+                unifiedDiff: proposal.unifiedDiff,
+                conflictedHeadings: proposal.conflictedHeadings,
+                ...(proposal.matterId ? { matterId: proposal.matterId } : {}),
+                source: "wiki_trust_guard",
+              },
+            });
+          },
         },
       );
       if (this.closed || controller.signal.aborted) return;
@@ -9438,6 +9607,10 @@ export class AgentEngine {
           matters: nextMatters,
         };
         this.saveProjectWikiCuratorState(project.id, nextState);
+
+        if ((result.stagedPaths?.length ?? 0) > 0) {
+          this.markProjectWikiMutated(project.id, { publish: false });
+        }
 
         if (result.writtenPaths.length > 0) {
           try {

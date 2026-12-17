@@ -6,8 +6,14 @@ import type {
   ProjectWikiNode,
   ProjectWikiSavedFile,
   ProjectWikiTreeResult,
+  StagedActionRecord,
   TaskProject,
 } from "../../packages/agent/protocol.ts";
+import {
+  ProjectWikiHistoryDrawer,
+  UnifiedDiffView,
+  type WikiHistoryRpcResponse,
+} from "./ProjectWikiHistoryDrawer";
 import { WorkspaceFilePreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
@@ -346,6 +352,11 @@ export function ProjectWikiView({
   >(null);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [promotingDocId, setPromotingDocId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [pendingProposals, setPendingProposals] = useState<StagedActionRecord[]>([]);
+  const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null);
+  const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const lastSeenWikiRevisionRef = useRef<number | undefined>(project.wikiRevision);
@@ -369,6 +380,58 @@ export function ProjectWikiView({
       setTreeLoading(false);
     }
   }, [project.id, tr]);
+
+  const loadPendingProposals = useCallback(async () => {
+    try {
+      const res = await invoke<WikiHistoryRpcResponse>("agent_workspace_rpc", {
+        method: "project_wiki_history",
+        args: { projectId: project.id, limit: 1 },
+      });
+      setPendingProposals(res.pendingProposals ?? []);
+    } catch {
+      // Non-fatal
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    void loadPendingProposals();
+  }, [loadPendingProposals, historyRefreshKey, project.wikiRevision]);
+
+  const activeDocProposals = useMemo(() => {
+    const targetPath = doc?.relativePath;
+    if (!targetPath) return [];
+    return pendingProposals.filter((p) => p.params?.relativePath === targetPath);
+  }, [doc?.relativePath, pendingProposals]);
+
+  const handleResolveProposal = useCallback(async (actionId: string, decision: "approve" | "reject") => {
+    setResolvingProposalId(actionId);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "project_wiki_resolve_proposal",
+        args: { actionId, decision },
+      });
+      setHistoryRefreshKey((n) => n + 1);
+      await loadTree();
+      if (doc && !doc.readonly) {
+        const refreshed = await invoke<ProjectWikiDocument>("agent_workspace_rpc", {
+          method: "project_wiki_read",
+          args: { projectId: project.id, rootKey: doc.rootKey, relativePath: doc.relativePath },
+        });
+        setDoc(refreshed);
+        setDraftContent(refreshed.content);
+      }
+      setStatusNote({
+        tone: "ok",
+        text: decision === "approve"
+          ? tr("已批准并合入该资料库修订提案", "Approved and merged revision proposal")
+          : tr("已驳回该资料库修订提案", "Rejected revision proposal"),
+      });
+    } catch (err) {
+      setStatusNote({ tone: "err", text: errorText(err, tr("处理提案失败", "Failed to resolve proposal")) });
+    } finally {
+      setResolvingProposalId(null);
+    }
+  }, [doc, loadTree, project.id, tr]);
 
   const loadEntry = useCallback(async (
     rootKey: string,
@@ -1225,6 +1288,18 @@ export function ProjectWikiView({
               </span>
             )}
             {isDirty && <span className="pw-dirty-pill">{tr("未保存", "Unsaved")}</span>}
+            {!activeAsset && doc && !doc.readonly && doc.currentRevision && (
+              <button
+                type="button"
+                className="pw-ver-pill"
+                data-active={historyOpen || undefined}
+                title={tr("查看版本历史与演进溯源", "Inspect version history & provenance")}
+                onClick={() => setHistoryOpen((v) => !v)}
+              >
+                <span>v{doc.currentRevision}</span>
+                {doc.trustLevel === 3 && <span className="pw-ver-lock">L3</span>}
+              </button>
+            )}
           </div>
 
           <div className="pw-doc-bar-right">
@@ -1312,6 +1387,25 @@ export function ProjectWikiView({
               </Button>
             )}
 
+            {!activeAsset && doc && !doc.readonly && (
+              <Tooltip content={tr("版本历史与健康巡检", "Version History & Health Audit")} placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pw-head-icon-btn"
+                  data-active={historyOpen || undefined}
+                  aria-label={tr("版本历史与健康巡检", "Version History & Health Audit")}
+                  onClick={() => setHistoryOpen((v) => !v)}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4" />
+                    <path d="M3.2 3.2v2.4h2.4" />
+                    <path d="M8 5.2V8l2 1.2" />
+                  </svg>
+                </button>
+              )} />
+            )}
+
             {!activeAsset && doc && (
               <Tooltip content={tr("在外部编辑器打开", "Open in External Editor")} placement="down" renderAnchor={(props) => (
                 <button
@@ -1396,6 +1490,54 @@ export function ProjectWikiView({
             </div>
           </div>
         )}
+
+        {activeDocProposals.map((prop) => {
+          const isOpen = expandedProposalId === prop.id;
+          const unified = typeof prop.params?.unifiedDiff === "string" ? prop.params.unifiedDiff : "";
+          const busy = resolvingProposalId === prop.id;
+          return (
+            <div key={prop.id} className="pw-proposal-banner" role="alert">
+              <div className="pw-proposal-banner-top">
+                <span className="pw-rev-trust">L3</span>
+                <span className="pw-proposal-text">
+                  {prop.summary || tr("有一条触及 L3 保护规范的待审修订提案", "Pending revision proposal touching L3 protected content")}
+                </span>
+                <div className="pw-banner-actions">
+                  {unified && (
+                    <button
+                      type="button"
+                      className="pw-banner-btn"
+                      onClick={() => setExpandedProposalId(isOpen ? null : prop.id)}
+                    >
+                      {isOpen ? tr("收起差异", "Hide Diff") : tr("查看差异", "View Diff")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="pw-banner-btn"
+                    disabled={busy}
+                    onClick={() => { void handleResolveProposal(prop.id, "approve"); }}
+                  >
+                    {busy ? tr("处理中…", "Working…") : tr("批准合入", "Approve")}
+                  </button>
+                  <button
+                    type="button"
+                    className="pw-banner-btn"
+                    disabled={busy}
+                    onClick={() => { void handleResolveProposal(prop.id, "reject"); }}
+                  >
+                    {tr("驳回", "Reject")}
+                  </button>
+                </div>
+              </div>
+              {isOpen && unified && (
+                <div className="pw-diff-box">
+                  <UnifiedDiffView unified={unified} />
+                </div>
+              )}
+            </div>
+          );
+        })}
 
         <div className="pw-doc-body" data-mode={activeAsset ? "asset" : viewMode}>
           {activeAsset ? (
@@ -1485,6 +1627,24 @@ export function ProjectWikiView({
           )}
         </div>
       </section>
+
+      {historyOpen && (
+        <ProjectWikiHistoryDrawer
+          project={project}
+          activeRelativePath={!activeAsset && doc && !doc.readonly ? doc.relativePath : undefined}
+          refreshKey={historyRefreshKey + (project.wikiRevision ?? 0)}
+          onClose={() => setHistoryOpen(false)}
+          onOpenLink={onOpenLink}
+          onSelectFile={(relPath) => { void loadEntry("wiki", relPath); }}
+          onRestored={() => {
+            setHistoryRefreshKey((n) => n + 1);
+            void loadTree();
+            if (doc && !doc.readonly) {
+              void loadEntry(doc.rootKey, doc.relativePath);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
