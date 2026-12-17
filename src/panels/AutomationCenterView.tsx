@@ -89,6 +89,15 @@ function ChevronRightGlyph() {
   );
 }
 
+function EmptyTasksGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.5" y="2.8" width="11" height="10.4" rx="2.2" />
+      <path d="M5.5 6.4h5M5.5 9.4h3.2" />
+    </svg>
+  );
+}
+
 function getRuleTitle(rule: UnifiedAutomationRule): string {
   if (rule.kind === "schedule") return rule.schedule.title;
   if (rule.kind === "watcher") return rule.watcher.title;
@@ -517,48 +526,60 @@ export function AutomationCenterView({
         ]
       : [];
 
+    const focusedRuleTitle = focusedRule ? getRuleTitle(focusedRule) : "";
+    const focusedFocusSubText = focusedRule && focusedSummary
+      ? [
+          focusedRule.enabled
+            ? focusedSummary.subText
+            : focusedSummary.subText.replace(/\s*·\s*已暂停$/, ""),
+          focusedSummary.notifyLabel ? `推送至 ${focusedSummary.notifyLabel}` : "",
+        ].filter(Boolean).join(" · ")
+      : "";
+
     return (
       <div className="pp-scroll">
         <div className="pp-scroll-centered pp-automation-stack pp-auto-clean-stack">
           {focusedRule && focusedSummary && (
             <section
-              className="pp-section-card pp-auto-focus-card"
+              className="pp-auto-focus-card"
               data-paused={!focusedRule.enabled || undefined}
               aria-label="当前自动化规则摘要"
             >
               <div className="pp-auto-focus-lead">
                 <span
-                  className="pp-auto-rule-icon"
+                  className="pp-auto-rule-icon pp-auto-focus-icon"
                   data-kind={focusedSummary.iconKind}
                   data-active={focusedRule.enabled || undefined}
                 >
                   {focusedSummary.icon}
                 </span>
                 <div className="pp-auto-focus-copy">
-                  <div className="pp-auto-focus-badges">
-                    <span className="pp-auto-badge">{formatAutomationRuleKindLabel(focusedRule.kind)}</span>
-                    {!focusedRule.enabled && (
-                      <span className="pp-auto-badge pp-auto-badge-paused">已暂停</span>
-                    )}
-                    {focusedSummary.ghEndpointLabel && (
-                      <span className="pp-auto-badge">{focusedSummary.ghEndpointLabel}</span>
-                    )}
-                    {focusedSummary.linkedProject && effectiveProjectFilter === "all" && (
-                      <span className="pp-auto-badge pp-auto-badge-project">
-                        <span
-                          className="pp-project-dot-xs"
-                          style={{ background: focusedSummary.linkedProject.color }}
-                          aria-hidden="true"
-                        />
-                        {focusedSummary.linkedProject.name}
-                      </span>
-                    )}
-                    {focusedSummary.notifyLabel && (
-                      <span className="pp-auto-badge">推送 · {focusedSummary.notifyLabel}</span>
-                    )}
+                  <div className="pp-auto-focus-head">
+                    <h2 className="pp-auto-focus-title" title={focusedRuleTitle}>
+                      {focusedRuleTitle}
+                    </h2>
+                    <div className="pp-auto-focus-badges">
+                      <span className="pp-auto-badge">{formatAutomationRuleKindLabel(focusedRule.kind)}</span>
+                      {!focusedRule.enabled && (
+                        <span className="pp-auto-badge pp-auto-badge-paused">已暂停</span>
+                      )}
+                      {focusedSummary.ghEndpointLabel && (
+                        <span className="pp-auto-badge">{focusedSummary.ghEndpointLabel}</span>
+                      )}
+                      {focusedSummary.linkedProject && effectiveProjectFilter === "all" && (
+                        <span className="pp-auto-badge pp-auto-badge-project">
+                          <span
+                            className="pp-project-dot-xs"
+                            style={{ background: focusedSummary.linkedProject.color }}
+                            aria-hidden="true"
+                          />
+                          {focusedSummary.linkedProject.name}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="pp-auto-focus-sub" title={focusedSummary.subTitle ?? focusedSummary.subText}>
-                    {focusedSummary.subText}
+                  <div className="pp-auto-focus-sub" title={focusedSummary.subTitle ?? focusedFocusSubText}>
+                    {focusedFocusSubText}
                   </div>
                 </div>
               </div>
@@ -579,10 +600,13 @@ export function AutomationCenterView({
                     编辑
                   </Button>
                 )}
+                {(focusedSummary.runAction || focusedSummary.onEdit) && (focusedSummary.onToggle || focusedMenuGroups.length > 0) && (
+                  <span className="pp-auto-focus-divider" aria-hidden="true" />
+                )}
                 {focusedSummary.onToggle && (
                   <Switch
                     checked={focusedRule.enabled}
-                    aria-label={`启停 ${getRuleTitle(focusedRule)}`}
+                    aria-label={`启停 ${focusedRuleTitle}`}
                     onChange={(e) => focusedSummary.onToggle?.(e.target.checked)}
                   />
                 )}
@@ -590,7 +614,7 @@ export function AutomationCenterView({
                   <Menu
                     open={openMenuId === `focus:${focusedRule.id}`}
                     onOpenChange={(next) => setOpenMenuId(next ? `focus:${focusedRule.id}` : null)}
-                    label={`${getRuleTitle(focusedRule)} 更多操作`}
+                    label={`${focusedRuleTitle} 更多操作`}
                     placement="down"
                     align="end"
                     contentClassName="pp-auto-row-menu"
@@ -599,7 +623,7 @@ export function AutomationCenterView({
                       <button
                         {...props}
                         className="pp-auto-more-btn"
-                        aria-label={`${getRuleTitle(focusedRule)} 更多操作`}
+                        aria-label={`${focusedRuleTitle} 更多操作`}
                       >
                         <MoreDotsGlyph />
                       </button>
@@ -647,23 +671,27 @@ export function AutomationCenterView({
 
           <section className="pp-automation-section" aria-label="自动化拉起的任务">
             <div className="pp-auto-section-bar">
-              <span className="pp-auto-section-label">
-                {focusedRule
-                  ? "自动拉起的任务"
-                  : selectedProject
-                    ? `${selectedProject.name} 自动拉起的任务`
-                    : "自动拉起的任务"}
-              </span>
-              <div className="pp-auto-section-trail">
+              <div className="pp-auto-section-head">
+                <span className="pp-auto-section-label">
+                  {focusedRule
+                    ? "自动拉起的任务"
+                    : selectedProject
+                      ? `${selectedProject.name} 自动拉起的任务`
+                      : "自动拉起的任务"}
+                </span>
                 {loadingTriggeredMatters && triggeredMatters.length === 0 ? (
-                  <span className="pp-auto-section-meta">读取记录中…</span>
-                ) : triggeredMatters.length > 0 ? (
-                  <span className="pp-auto-section-meta">
-                    {activeTriggeredCount > 0
-                      ? `进行中 ${activeTriggeredCount} · 共 ${triggeredMatters.length} 条`
-                      : `共 ${triggeredMatters.length} 条`}
+                  <span className="pp-auto-section-meta">读取中…</span>
+                ) : (
+                  <span className="pp-auto-section-count">
+                    {triggeredMatters.length === 0
+                      ? "0 条"
+                      : activeTriggeredCount > 0
+                        ? `进行中 ${activeTriggeredCount} · 共 ${triggeredMatters.length} 条`
+                        : `共 ${triggeredMatters.length} 条`}
                   </span>
-                ) : null}
+                )}
+              </div>
+              <div className="pp-auto-section-trail">
                 {focusedRule && unifiedRules.length > 1 && (
                   <button
                     type="button"
@@ -686,56 +714,76 @@ export function AutomationCenterView({
             </div>
 
             {triggeredMatters.length > 0 ? (
-              <div className="pp-section-card pp-auto-task-list">
+              <div className="pp-auto-task-list">
                 {triggeredMatters.map(renderTriggeredTaskRow)}
               </div>
             ) : loadingTriggeredMatters ? (
-              <div className="pp-section-card pp-auto-empty-card">
+              <div className="pp-auto-empty-card" data-compact="true">
                 <div className="pp-auto-empty-desc">正在加载自动化拉起的任务…</div>
               </div>
             ) : hasFilter ? (
-              <div className="pp-empty-note">
-                {normalizedQuery ? (
-                  <>
-                    <span>没有找到包含「{normalizedQuery}」的自动化任务。</span>
-                    <button type="button" className="pp-text-link pp-empty-note-action" onClick={onClearSearch}>
+              <div className="pp-auto-empty-card" data-compact="true">
+                <span className="pp-auto-empty-glyph" aria-hidden="true">
+                  <EmptyTasksGlyph />
+                </span>
+                <div className="pp-auto-empty-title">
+                  {normalizedQuery
+                    ? `没有找到包含「${normalizedQuery}」的自动化任务`
+                    : activeFilterAgent
+                      ? `「${activeFilterAgent.name}」暂无自动化拉起的任务`
+                      : "暂无匹配的自动化任务"}
+                </div>
+                <div className="pp-auto-empty-actions">
+                  {normalizedQuery ? (
+                    <Button variant="glass" size="small" onClick={onClearSearch}>
                       清空搜索
-                    </button>
-                  </>
-                ) : activeFilterAgent ? (
-                  <>
-                    <span>「{activeFilterAgent.name}」暂无自动化拉起的任务。</span>
-                    <button type="button" className="pp-text-link pp-empty-note-action" onClick={onClearAgentFilter}>
+                    </Button>
+                  ) : activeFilterAgent ? (
+                    <Button variant="glass" size="small" onClick={onClearAgentFilter}>
                       查看全部伙伴
-                    </button>
-                  </>
-                ) : null}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : focusedRule && focusedSummary ? (
-              <div className="pp-section-card pp-auto-empty-card">
-                <div className="pp-auto-empty-title">「{getRuleTitle(focusedRule)}」还没有拉起过任务</div>
+              <div className="pp-auto-empty-card">
+                <span className="pp-auto-empty-glyph" aria-hidden="true">
+                  {focusedSummary.icon}
+                </span>
+                <div className="pp-auto-empty-title">还没有拉起过任务</div>
                 <p className="pp-auto-empty-desc">
-                  {focusedRule.kind === "schedule"
-                    ? "到点自动触发或手动运行后，每次拉起的任务与执行结果都会按时间汇总在这里。"
-                    : focusedRule.kind === "watcher"
-                      ? "监听文件夹出现符合条件的新文件后，自动拉起的任务与处理结果会汇总在这里。"
-                      : "监听仓库出现新的 Issue 或 PR 动态后，自动拉起的任务与分析结果会汇总在这里。"}
+                  {!focusedRule.enabled
+                    ? "规则当前已暂停，开启后到点或命中事件会自动触发；也可以先手动试跑一次。"
+                    : focusedRule.kind === "schedule"
+                      ? "到点自动触发或手动运行后，每次拉起的任务与执行结果都会按时间汇总在这里。"
+                      : focusedRule.kind === "watcher"
+                        ? "监听文件夹出现符合条件的新文件后，自动拉起的任务与处理结果会汇总在这里。"
+                        : "监听仓库出现新的 Issue 或 PR 动态后，自动拉起的任务与分析结果会汇总在这里。"}
                 </p>
                 <div className="pp-auto-empty-actions">
-                  {focusedSummary.runAction && !focusedSummary.runAction.disabled && (
+                  {!focusedRule.enabled && focusedSummary.onToggle ? (
+                    <>
+                      <Button variant="glass" size="small" onClick={() => focusedSummary.onToggle?.(true)}>
+                        开启规则
+                      </Button>
+                      {focusedSummary.runAction && !focusedSummary.runAction.disabled && (
+                        <Button variant="text" size="small" onClick={focusedSummary.runAction.run}>
+                          {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : "试跑一次"}
+                        </Button>
+                      )}
+                    </>
+                  ) : focusedSummary.runAction && !focusedSummary.runAction.disabled ? (
                     <Button variant="glass" size="small" onClick={focusedSummary.runAction.run}>
                       {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : `${focusedSummary.runAction.label}一次`}
                     </Button>
-                  )}
-                  {focusedSummary.onEdit && (
-                    <Button variant="text" size="small" onClick={focusedSummary.onEdit}>
-                      编辑规则配置
-                    </Button>
-                  )}
+                  ) : null}
                 </div>
               </div>
             ) : unifiedRules.length === 0 ? (
-              <div className="pp-section-card pp-auto-empty-card">
+              <div className="pp-auto-empty-card">
+                <span className="pp-auto-empty-glyph" aria-hidden="true">
+                  <EmptyTasksGlyph />
+                </span>
                 <div className="pp-auto-empty-title">还没有配置自动化规则</div>
                 <p className="pp-auto-empty-desc">
                   配置定时执行、文件夹或 GitHub 监听后，伙伴会自动拉起任务并将全部运行记录汇总在这里。
@@ -747,7 +795,10 @@ export function AutomationCenterView({
                 </div>
               </div>
             ) : (
-              <div className="pp-section-card pp-auto-empty-card">
+              <div className="pp-auto-empty-card">
+                <span className="pp-auto-empty-glyph" aria-hidden="true">
+                  <EmptyTasksGlyph />
+                </span>
                 <div className="pp-auto-empty-title">还没有自动化拉起的任务</div>
                 <p className="pp-auto-empty-desc">
                   规则到点或监听到新事件后，自动拉起的任务会按时间展示在这里；也可以前往规则配置页手动试跑。
