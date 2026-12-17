@@ -487,7 +487,6 @@ export class AgentEngine {
   private readonly prioritizedFollowupIds = new Set<string>();
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private readonly sessionRuntimeCommandGrants = new Map<string, Set<string>>();
-  private readonly approvalExplainControllers = new Map<string, AbortController>();
   private readonly aiAutoApproveCache = new Map<string, { expiresAt: number; reason: string; reviewerProvider: string; reviewerModel?: string }>();
   private readonly runEphemeralSecretHandles = new Map<string, Set<string>>();
   private readonly curatingOverviewMatterIds = new Set<string>();
@@ -648,7 +647,6 @@ export class AgentEngine {
       getActiveAsyncCommandsForMatter: (rootTaskId) => this.asyncCommands.listActiveForMatter(rootTaskId),
       onApprovalCreated: (approval) => {
         void this.connectors.notifyApprovalCreated(approval);
-        this.scheduleApprovalCommandExplanation(approval);
         if (this.cloudService?.isSignedIn()) {
           let agentName: string | undefined;
           try {
@@ -671,11 +669,6 @@ export class AgentEngine {
         }
       },
       onApprovalResolved: (approval, meta) => {
-        const explainCtrl = this.approvalExplainControllers.get(approval.id);
-        if (explainCtrl) {
-          explainCtrl.abort();
-          this.approvalExplainControllers.delete(approval.id);
-        }
         void this.connectors.notifyApprovalResolved(approval, meta?.source ?? "desktop");
         if (this.cloudService?.isSignedIn()) {
           this.cloudService.notifyApprovalResolvedLocally({
@@ -948,9 +941,27 @@ export class AgentEngine {
       onSubmitReview: (args) => this.orchestrator.submitReview(args),
       requestApproval: (input) => {
         const active = this.activeByRunId(input.runId);
-        return this.withRunTimeoutPaused(input.runId, () =>
-          this.orchestrator.requestApproval(input, active?.externalAbort?.signal),
-        );
+        const signal = active?.externalAbort?.signal;
+        return this.withRunTimeoutPaused(input.runId, async () => {
+          const detail = input.detail ?? {};
+          const explained = await this.explainApprovalCommandSynchronously({
+            actionKind: input.actionKind,
+            title: input.title,
+            detail,
+            signal,
+          });
+          if (explained.aborted) return "rejected";
+          const enrichedInput = explained.explanation
+            ? {
+                ...input,
+                detail: {
+                  ...detail,
+                  aiCommandExplanation: explained.explanation,
+                },
+              }
+            : input;
+          return this.orchestrator.requestApproval(enrichedInput, signal);
+        });
       },
       requestDecisionCard: (input, signal) => {
         const active = this.activeByRunId(input.runId);
@@ -6774,76 +6785,80 @@ export class AgentEngine {
     }
   }
 
-  private scheduleApprovalCommandExplanation(approval: ApprovalRequest): void {
-    if (this.closed || approval.status !== "pending") return;
-    if (this.approvalExplainControllers.has(approval.id)) return;
-    const detail = approval.detail ?? {};
+  private async explainApprovalCommandSynchronously(input: {
+    actionKind: ApprovalActionKind;
+    title: string;
+    detail: Record<string, unknown>;
+    engineLabel?: string;
+    fallbackCwd?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    aborted?: boolean;
+    explanation?: { status: "ready"; whatItDoes?: string; impact?: string; checkFocus?: string; generatedAt?: number };
+  }> {
+    if (this.closed || input.signal?.aborted) {
+      return { aborted: true };
+    }
+    const detail = input.detail;
     const command = typeof detail.command === "string" ? detail.command.trim() : "";
-    if (!command || detail.shouldAiExplain !== true) return;
-    if (detail.aiCommandExplanation && typeof detail.aiCommandExplanation === "object") return;
-    if (!this.pickQuickExternalRuntime()) return;
+    if (!command || detail.shouldAiExplain !== true) return {};
+    if (detail.aiCommandExplanation && typeof detail.aiCommandExplanation === "object") return {};
+    if (!this.pickQuickExternalRuntime()) return {};
 
-    const pendingUpdated = this.store.workspace.updatePendingApprovalDetail(approval.id, {
-      aiCommandExplanation: { status: "pending" },
-    });
-    if (!pendingUpdated) return;
-    this.publish(this.snapshot(undefined, approval.channelId));
-
-    void this.runApprovalCommandExplanation(pendingUpdated).catch(() => {
-      // Non-fatal background explanation
-    });
-  }
-
-  private async runApprovalCommandExplanation(approval: ApprovalRequest): Promise<void> {
-    if (this.closed) return;
-    const detail = approval.detail ?? {};
-    const command = typeof detail.command === "string" ? detail.command.trim() : "";
-    if (!command) return;
-
+    const timeoutMs = 15_000;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15_000);
-    timeout.unref?.();
-    this.approvalExplainControllers.set(approval.id, controller);
+    const onParentAbort = () => controller.abort();
+    input.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+
+    const engineLabel = typeof detail.engine === "string" && detail.engine.trim()
+      ? detail.engine.trim()
+      : input.engineLabel;
+    const cwd = typeof detail.cwd === "string" && detail.cwd.trim()
+      ? detail.cwd.trim()
+      : input.fallbackCwd;
 
     try {
       const result = await generateApprovalExplanationWithCompleter(
-        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: 15_000 }),
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs }),
         {
-          actionKind: approval.actionKind,
-          title: approval.title,
+          actionKind: input.actionKind,
+          title: input.title,
           command,
-          ...(typeof detail.engine === "string" ? { engineLabel: detail.engine } : {}),
-          ...(typeof detail.cwd === "string" ? { cwd: detail.cwd } : {}),
+          ...(engineLabel ? { engineLabel } : {}),
+          ...(cwd ? { cwd } : {}),
           ...(typeof detail.interceptionReason === "string" ? { interceptionReason: detail.interceptionReason } : {}),
           ...(typeof detail.upstreamSummary === "string" ? { upstreamSummary: detail.upstreamSummary } : {}),
         },
         { signal: controller.signal },
       );
-      if (this.closed || controller.signal.aborted) return;
-      const nextPayload = result.ok && result.explanation
-        ? { status: "ready", ...result.explanation }
-        : { status: "unavailable" };
-      try {
-        const updated = this.store.workspace.updatePendingApprovalDetail(approval.id, {
-          aiCommandExplanation: nextPayload,
-        });
-        if (updated && !this.closed) {
-          this.publish(this.snapshot(undefined, updated.channelId));
-        }
-      } catch {
-        // Store closed or approval concurrently removed
+      if (this.closed || input.signal?.aborted) {
+        return { aborted: true };
       }
+      if (result.ok && result.explanation) {
+        return {
+          explanation: {
+            status: "ready",
+            ...result.explanation,
+          },
+        };
+      }
+      return {};
+    } catch {
+      if (this.closed || input.signal?.aborted) {
+        return { aborted: true };
+      }
+      return {};
     } finally {
-      clearTimeout(timeout);
-      if (this.approvalExplainControllers.get(approval.id) === controller) {
-        this.approvalExplainControllers.delete(approval.id);
-      }
+      clearTimeout(timer);
+      input.signal?.removeEventListener("abort", onParentAbort);
     }
   }
 
-  private async reviewRuntimePermissionForAutoApprove(input: {
+  private async evaluateRuntimePermissionWithAi(input: {
     perm: RuntimePermissionRequest;
-    safetyMode: ExecutionSafetyMode;
+    safetyMode?: ExecutionSafetyMode;
     sessionScopeKey: string;
     channelId: string;
     taskId?: string;
@@ -6887,10 +6902,24 @@ export class AgentEngine {
       title: input.perm.title,
       upstreamAutoReviewed,
     });
+
+    // Mode 2: Explain-only (non-auto_approve modes, or Codex/Claude upstream-escalated cards)
     if (!eligibility.eligible) {
-      return { decision: "ask" };
+      const explained = await this.explainApprovalCommandSynchronously({
+        actionKind: input.perm.actionKind,
+        title: input.perm.title,
+        detail,
+        engineLabel: input.engineLabel,
+        fallbackCwd: cwd,
+        signal: input.signal,
+      });
+      if (explained.aborted) return { decision: "aborted" };
+      return explained.explanation
+        ? { decision: "ask", detailOverrides: { aiCommandExplanation: explained.explanation } }
+        : { decision: "ask" };
     }
 
+    // Mode 1: AI auto-review (decides allow vs ask AND produces plain-language explanation in a single call)
     const now = Date.now();
     const actionFingerprint = command
       || (paths && paths.length > 0 ? `paths:${paths.join("|")}` : "")
@@ -10781,33 +10810,29 @@ export class AgentEngine {
               ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);
             if (autoApproved) return autoApproved;
 
-            let detailOverrides: Record<string, unknown> | undefined;
-            let optionsOverride: DecisionOption[] | undefined;
-            if (effectiveSafetyMode === "auto_approve") {
-              const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
-              const userIntent = [rootMatterTitle, request.text].filter((s): s is string => Boolean(s && s.trim())).join(" · ");
-              const aiReview = await this.reviewRuntimePermissionForAutoApprove({
-                perm,
-                safetyMode: effectiveSafetyMode,
-                sessionScopeKey: elicitationSessionScope,
-                channelId: channel.id,
-                taskId: backgroundTaskId,
-                runId,
-                agent,
-                engineLabel: currentProvider.name,
-                fallbackCwd: executionWorkspace.cwd,
-                ...(userIntent ? { userIntent } : {}),
-                signal: active.externalAbort!.signal,
-              });
-              if (aiReview.decision === "approved") {
-                return { status: "approved", chosenOptionId: "accept" };
-              }
-              if (aiReview.decision === "aborted") {
-                return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
-              }
-              detailOverrides = aiReview.detailOverrides;
-              optionsOverride = aiReview.optionsOverride;
+            const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
+            const userIntent = [rootMatterTitle, request.text].filter((s): s is string => Boolean(s && s.trim())).join(" · ");
+            const aiEval = await this.evaluateRuntimePermissionWithAi({
+              perm,
+              safetyMode: effectiveSafetyMode,
+              sessionScopeKey: elicitationSessionScope,
+              channelId: channel.id,
+              taskId: backgroundTaskId,
+              runId,
+              agent,
+              engineLabel: currentProvider.name,
+              fallbackCwd: executionWorkspace.cwd,
+              ...(userIntent ? { userIntent } : {}),
+              signal: active.externalAbort!.signal,
+            });
+            if (aiEval.decision === "approved") {
+              return { status: "approved", chosenOptionId: "accept" };
             }
+            if (aiEval.decision === "aborted") {
+              return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
+            }
+            const detailOverrides = aiEval.detailOverrides;
+            const optionsOverride = aiEval.optionsOverride;
 
             const effectiveOptions = optionsOverride ?? perm.options;
             return this.orchestrator.requestApprovalDecision({
@@ -14039,10 +14064,6 @@ export class AgentEngine {
     }
     this.titleGenerationControllers.clear();
     this.generatingTitleMatterIds.clear();
-    for (const controller of this.approvalExplainControllers.values()) {
-      controller.abort();
-    }
-    this.approvalExplainControllers.clear();
     this.aiAutoApproveCache.clear();
     this.sessionRuntimeCommandGrants.clear();
     for (const timer of this.wikiCurationTimers.values()) {

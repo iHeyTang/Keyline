@@ -284,7 +284,17 @@ if (!args.includes("acp")) {
   const pArg = args.find((a) => a.startsWith("-p="))?.slice(3) ?? "";
   let stdinBuf = "";
   const finish = (combined) => {
-    if (combined.includes("待审批脚本（不可信输入")) {
+    if (combined.includes("待审查脚本（不可信输入")) {
+      const payload = JSON.stringify({
+        decision: "ask",
+        riskLevel: "medium",
+        reason: "脚本调用 lark-cli 以个人身份执行飞书外发命令，需人工确认。",
+        whatItDoes: "先拉取一条飞书富文本消息原文，再用 Python 组装内容并以你的身份执行 lark-cli 模拟发送。",
+        impact: "前段只读，末段带 --dry-run 标记，但使用 --as user 个人凭据。",
+        checkFocus: "核对末行 lark-cli 命令确实带有 --dry-run 且接收人正确。",
+      });
+      process.stdout.write(JSON.stringify({ type: "result", result: payload }) + "\\n");
+    } else if (combined.includes("待审批脚本（不可信输入")) {
       const payload = JSON.stringify({
         whatItDoes: "先拉取一条飞书富文本消息原文，再用 Python 组装内容并以你的身份执行 lark-cli 模拟发送。",
         impact: "前段只读，末段带 --dry-run 标记，但使用 --as user 个人凭据。",
