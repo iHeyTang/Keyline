@@ -450,3 +450,27 @@ test("automations is promoted to primary sidebar nav (Cmd+4) with dedicated work
   assert.match(viewsSrc, /工具与自动化/);
   assert.match(viewsSrc, /if \(automationsActive && selectedProject\) return \{ kind: "automations" \};/);
 });
+
+test("AutomationCenterView focus header and empty state use framed horizontal layout without inheriting column pp-section-card or duplicate edit actions", () => {
+  const autoSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationCenterView.tsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-workbench-and-rail.css"), "utf8");
+
+  // Focused rule header renders explicit title and does NOT mix in column-oriented pp-section-card
+  assert.doesNotMatch(autoSrc, /className="pp-section-card pp-auto-focus-card"/);
+  assert.match(autoSrc, /className="pp-auto-focus-card"/);
+  assert.match(autoSrc, /className="pp-auto-focus-title"/);
+
+  // Task list and empty state use dedicated framed containers instead of transparent pp-section-card
+  assert.doesNotMatch(autoSrc, /className="pp-section-card pp-auto-empty-card"/);
+  assert.doesNotMatch(autoSrc, /className="pp-section-card pp-auto-task-list"/);
+  assert.match(autoSrc, /className="pp-auto-empty-glyph"/);
+
+  // Focused empty state avoids duplicating the header's Edit button and guides paused rules clearly
+  assert.doesNotMatch(autoSrc, /编辑规则配置/);
+  assert.match(autoSrc, /开启规则/);
+
+  // CSS guarantees horizontal focus card and visible borders on focus card, task list, and empty card
+  assert.match(cssSrc, /\.pp-auto-focus-card\s*\{[^}]*flex-direction:\s*row;[^}]*border:\s*1px solid/s);
+  assert.match(cssSrc, /\.pp-auto-task-list\s*\{[^}]*border:\s*1px solid/s);
+  assert.match(cssSrc, /\.pp-auto-empty-card\s*\{[^}]*border:\s*1px dashed/s);
+});
