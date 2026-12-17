@@ -194,6 +194,7 @@ export function normalizeCanonicalToolInvocation(
             ...(args.scope !== undefined ? { scope: args.scope } : {}),
             key: args.key,
             value: args.value,
+            ...(args.scopeIntent !== undefined ? { scopeIntent: args.scopeIntent } : {}),
           },
         };
       }

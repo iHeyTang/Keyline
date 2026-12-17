@@ -115,6 +115,7 @@ import {
   resolveReadableMemoryScopes,
   resolveWritableMemoryScope,
 } from "../unified-memory.ts";
+import { evaluateMemoryWriteInProjectContext } from "../memory-write-guard.ts";
 import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
@@ -400,6 +401,33 @@ export async function handleWorkspaceMcpTool(
           grant.externalTrustScope ?? "owner",
         );
         if (!target.allowed) throw new Error(target.reason);
+        const taskProjectId = grant.rootTaskId
+          ? ctx.store.background.findTask(grant.rootTaskId)?.projectId
+          : undefined;
+        const taskProject = taskProjectId ? ws.findProject(taskProjectId) : undefined;
+        if (taskProject) {
+          const guard = evaluateMemoryWriteInProjectContext({
+            project: taskProject,
+            orgWorkspaceDir: ctx.store.orgWorkspaceRoot(taskProject.orgId),
+            scope: target.scope,
+            key,
+            value,
+            scopeIntent: typeof args.scopeIntent === "string" ? args.scopeIntent : undefined,
+          });
+          if (guard.blocked) {
+            return {
+              saved: false,
+              blocked: true,
+              reason: guard.reason,
+              matchedSignal: guard.matchedSignal,
+              redirectTool: guard.redirectTool,
+              suggestedParams: {
+                projectId: guard.suggestedProjectId,
+                relativePath: guard.suggestedPath,
+              },
+            };
+          }
+        }
         const saved = ctx.store.memoryUpdate(target.scope, key, boundText(value, 900), `agent:${grant.agentId}`);
         return {
           ...saved.record,
@@ -434,7 +462,9 @@ export async function handleWorkspaceMcpTool(
           grant.externalTrustScope ?? "owner",
         );
         const staleDays = typeof args.staleDays === "number" && args.staleDays > 0 ? args.staleDays : 30;
-        return auditMemoryHealth(ctx.store.listMemory(), { staleDays, allowedScopes });
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        const projects = ws.listProjects(true, orgId);
+        return auditMemoryHealth(ctx.store.listMemory(), { staleDays, allowedScopes, projects });
       }
 
       case "memory_consolidate": {
@@ -1140,6 +1170,9 @@ export async function handleWorkspaceMcpTool(
           ctx.store.wikiVersions.ensureExternalBaseline(orgWorkspaceDir, project, [meta.relativePath]);
         }
         const head = rootKey === "wiki" ? ctx.store.wikiVersions.getFileHead(project.id, meta.relativePath) : undefined;
+        if (rootKey === "wiki" && grant.rootTaskId && head) {
+          ctx.store.wikiVersions.recordTaskWikiRead(grant.rootTaskId, project.id, meta.relativePath, head.latestSeq);
+        }
         if (meta.fileKind === "asset") {
           return {
             ...meta,
@@ -1186,6 +1219,9 @@ export async function handleWorkspaceMcpTool(
             ...(fromRevision !== undefined ? { fromRevision } : {}),
             ...(toRevision !== undefined ? { toRevision } : {}),
           });
+          if (grant.rootTaskId && diff.toSeq > 0) {
+            ctx.store.wikiVersions.recordTaskWikiRead(grant.rootTaskId, project.id, diff.relativePath, diff.toSeq);
+          }
           return {
             action: "diff",
             projectId: diff.projectId,
@@ -1338,6 +1374,9 @@ export async function handleWorkspaceMcpTool(
           };
         }
         const savedDoc = committed.writtenDocs[0] ?? readProjectWikiFile(orgWorkspaceDir, project, "wiki", relativePath);
+        if (grant.rootTaskId && committed.revision) {
+          ctx.store.wikiVersions.recordTaskWikiRead(grant.rootTaskId, project.id, savedDoc.relativePath, committed.revision.seq);
+        }
         ctx.store.syncProjectWikiFts(project);
         ctx.callbacks.onProjectWikiWritten?.({
           projectId: project.id,

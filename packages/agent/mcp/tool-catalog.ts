@@ -396,6 +396,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             scope: { type: "string", enum: ["agent", "channel", "global"] },
             key: { type: "string" },
             value: { type: "string", description: "Required when action='save'." },
+            scopeIntent: { type: "string", enum: ["cross_project_preference", "role_methodology", "personal_context"] },
           },
           required: ["action", "key"],
           additionalProperties: false,
