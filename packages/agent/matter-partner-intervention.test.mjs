@@ -110,14 +110,20 @@ test("matter_instruct routes @mentioned partner directly to intervene inside the
   const devRun2 = startRunForTask(store, devFollowup, dev.id, matter.task.channelId);
   store.finish(devRun2.id, "completed");
 
-  // 3. Mentioning multiple partners keeps task owner so owner can coordinate both
+  // 3. Mentioning multiple partners triggers zero-hop parallel fan-out directly to each mentioned partner
   engine.handle("matter_instruct", {
     taskId: matter.task.id,
     instruction: "请 @superun 运维工程师 和 @测试专家 一起复核上线状态",
   });
   const followups3 = store.listFollowupsForMatter(matter.task.id, false);
-  assert.equal(followups3.length, 3);
-  assert.equal(followups3[2].assigneeAgentId, dev.id, "multi-partner mention stays with owner to coordinate");
+  assert.equal(followups3.length, 2, "zero-hop multi-mention fan-out should not wait on a lead-owner followup hop");
+  const fanoutSubtasks = store.listSubtasksForMatter(matter.task.id, false);
+  assert.equal(fanoutSubtasks.length, 2);
+  assert.deepEqual(
+    fanoutSubtasks.map((s) => s.assigneeAgentId).sort(),
+    [ops.id, qa.id].sort(),
+    "both @mentioned partners receive direct parallel fan-out subtasks",
+  );
   assert.ok(qa.id);
 });
 

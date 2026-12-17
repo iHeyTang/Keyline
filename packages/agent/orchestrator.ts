@@ -18,6 +18,7 @@ import {
   computeMatterRelayWaveState,
   findRelayInfoForTask,
   formatRelayHopGuidance,
+  isDirectMentionFanoutRequestId,
   isRelayTaskRequestId,
   MATTER_RELAY_INTENT_LABELS,
   resolveMatterRelayContextMode,
@@ -883,6 +884,159 @@ export class TeamOrchestrator {
     return this.store.getMatterXray(rootId);
   }
 
+  /**
+   * Zero-hop parallel fan-out when the user explicitly @mentions 2+ partners in a Matter
+   * (either in the initial `matter_create` prompt or in a follow-up `matter_instruct`).
+   * Launches independent concurrent `subtask` turns for every mentioned partner without
+   * waiting for the lead owner to decompose steps first, and returns control cleanly
+   * once all mentioned partners finish (without spawning an extra synthesis turn).
+   */
+  dispatchDirectMentionFanout(params: {
+    rootTaskId: string;
+    mentionedAgentIds: readonly string[];
+    rawUserText: string;
+    attachments?: Send["attachments"];
+    deliveryMode?: MatterInstructionDeliveryMode;
+    triggerMeta?: Record<string, unknown>;
+    isInitialMatterCreate?: boolean;
+    deferTick?: boolean;
+  }): { xray: MatterXray; fanoutBatchId: string; tasks: BackgroundTask[] } {
+    const target = this.store.background.task(params.rootTaskId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const matter = this.store.backgroundDetail(rootId, false).task;
+    const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
+    const cleanText = params.rawUserText.trim();
+    const safeAttachments = Array.isArray(params.attachments) ? params.attachments : [];
+    const attachmentNames = safeAttachments
+      .map((att) => (typeof att === "string" ? att : "artifactId" in att ? att.artifactId : att.name))
+      .filter(Boolean);
+    const displayBody = cleanText
+      || (attachmentNames.length > 0 ? `附上 ${attachmentNames.join("、")}，请各位结合这些文件并行给出判断。` : "请并行给出各自视角的判断。");
+
+    const uniqueIds = [...new Set(params.mentionedAgentIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return { xray: this.store.getMatterXray(rootId), fanoutBatchId: "", tasks: [] };
+    }
+
+    this.addMatterCollaborators(rootId, ...uniqueIds);
+    const fanoutBatchId = randomUUID().slice(0, 8);
+    const priorDisposition = matter.disposition;
+    const partnerProfiles = uniqueIds
+      .map((id) => this.store.workspace.findAgent(id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+    const partnerNamesLabel = partnerProfiles.map((p) => `「${p.name}」`).join("、");
+    const previousConclusion = params.isInitialMatterCreate ? "" : this.buildRecentGroupTurnsDigest(rootId, matter);
+    const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
+    const now = Date.now();
+
+    const priorSubtasks = params.isInitialMatterCreate ? [] : this.store.listSubtasksForMatter(rootId, false);
+    const priorFollowups = params.isInitialMatterCreate ? [] : this.store.listFollowupsForMatter(rootId, false);
+    const createdTasks: BackgroundTask[] = [];
+    for (let idx = 0; idx < uniqueIds.length; idx += 1) {
+      const agentId = uniqueIds[idx]!;
+      const profile = this.store.workspace.findAgent(agentId);
+      const partnerName = profile?.name ?? agentId;
+      const peerLabels = partnerProfiles
+        .filter((p) => p.id !== agentId)
+        .map((p) => `「${p.name}」`)
+        .join("、");
+      const hasPriorRun = !params.isInitialMatterCreate && Boolean(
+        this.store.workspace.getActiveSession(channelId, agentId, rootId)
+        || matter.assigneeAgentId === agentId
+        || priorSubtasks.some((s) => s.assigneeAgentId === agentId)
+        || priorFollowups.some((f) => f.assigneeAgentId === agentId),
+      );
+      const contextMode: MatterContextMode = hasPriorRun ? "continue" : "clean";
+
+      const promptSections = [
+        `用户在本任务「${matter.title}」（rootTaskId: ${rootId}）中同时点名了 ${partnerNamesLabel} 并行作答，请你作为「${partnerName}」直接发表你的独立视角：`,
+        displayBody,
+        ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
+        ...(peerLabels
+          ? [`【并行协同说明】同批被点名的伙伴还有：${peerLabels}，他们正在与你同步并行作答。请专注从你自身的岗位专长与项目资料库出发，独立给出清晰、有深度的判断、风险提示或方案；无需代替同伴发言，也无需对已同批点名的同伴重复调用 \`team_plan_subtasks\` 或 \`team_handoff\`。`]
+          : []),
+        `---`,
+        ...(!params.isInitialMatterCreate ? [`原始任务要求：\n${boundText(matter.text, 2_000)}`] : []),
+        ...(previousConclusion
+          ? [`近期讨论与交付摘要：\n${boundText(previousConclusion, 3_200)}`]
+          : []),
+        ...(docs.length > 0
+          ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+          : []),
+      ];
+
+      const sub = this.store.createBackgroundTask({
+        ...(matter.orgId ? { orgId: matter.orgId } : {}),
+        ...(matter.projectId ? { projectId: matter.projectId } : {}),
+        requestId: `fanout:${fanoutBatchId}:${contextMode}:${agentId}`,
+        title: `${partnerName}并行视角：${boundText(matter.title, 48)}`,
+        text: promptSections.join("\n\n"),
+        ...(idx === 0 && safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
+        channelId,
+        assigneeAgentId: agentId,
+        parentTaskId: rootId,
+        rootTaskId: rootId,
+        taskKind: "subtask",
+        workspaceMode: matter.workspaceMode ?? "isolated_dir",
+        ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+        priority: (matter.priority ?? 0) + 6,
+      });
+      createdTasks.push(sub);
+    }
+
+    if (!params.isInitialMatterCreate) {
+      const firstAttachments = createdTasks[0]?.attachmentIds ?? [];
+      const mailBody = firstAttachments.length > 0
+        ? (cleanText || displayBody)
+        : (attachmentNames.length > 0 && cleanText
+          ? `${cleanText}\n\n[附件：${attachmentNames.join("、")}]`
+          : displayBody);
+      this.store.workspace.sendMail({
+        channelId,
+        taskId: rootId,
+        rootTaskId: rootId,
+        kind: "boss_instruction",
+        subject: `并行征询（${partnerNamesLabel}）：${matter.title}`,
+        body: mailBody,
+        ...(firstAttachments.length > 0 ? { artifactIds: firstAttachments } : {}),
+        metadata: {
+          ...(params.triggerMeta ?? {}),
+          directMentionFanout: true,
+          fanoutBatchId,
+          mentionedAgentIds: uniqueIds,
+          fanoutTaskIds: createdTasks.map((t) => t.id),
+          ...(priorDisposition === "closed" || priorDisposition === "waiting" ? { priorDisposition } : {}),
+          ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
+          ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+        },
+      }, now);
+    }
+
+    const supersedeRoot = Boolean(params.isInitialMatterCreate)
+      || matter.status === "interrupted"
+      || matter.status === "failed"
+      || matter.status === "stopped";
+    this.store.recomputeMatterProgress(rootId);
+    this.store.updateMatterMeta(rootId, {
+      ...(supersedeRoot ? { status: "completed" as const, error: null, finishedAt: matter.finishedAt ?? now } : {}),
+      matterPhase: "running",
+      disposition: "in_progress",
+      waitingMeta: null,
+      closedAt: null,
+      bossSummary: `已并行唤醒 ${partnerNamesLabel} 各自作答`,
+    });
+
+    if (!params.deferTick) {
+      this.callbacks.onStateChange(channelId);
+      this.callbacks.scheduleTick();
+    }
+    return {
+      xray: this.store.getMatterXray(rootId),
+      fanoutBatchId,
+      tasks: createdTasks,
+    };
+  }
+
   private cancelOrStopRecoveries(
     rootTaskId: string,
     reason: string,
@@ -1655,9 +1809,10 @@ export class TeamOrchestrator {
     ) {
       this.cancelOrStopRecoveries(rootTaskId, "全部子步骤已完成，取消冗余排查");
       const waveState = this.getMatterRelayWaveState(rootTaskId);
-      const plannedSubtasks = subtasks.filter(
-        (s) => !isRelayTaskRequestId(this.store.background.getTaskRequestId(s.id)),
-      );
+      const plannedSubtasks = subtasks.filter((s) => {
+        const reqId = this.store.background.getTaskRequestId(s.id);
+        return !isRelayTaskRequestId(reqId) && !isDirectMentionFanoutRequestId(reqId);
+      });
       const wavePlannedSubtasks = plannedSubtasks.filter((s) => s.createdAt >= waveState.waveStartedAt - 1_000);
       const synthesisSubtasks = wavePlannedSubtasks.length > 0 ? wavePlannedSubtasks : plannedSubtasks;
       const finalizeRequestId = waveState.waveId === rootTaskId

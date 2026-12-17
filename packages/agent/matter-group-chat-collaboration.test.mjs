@@ -203,19 +203,24 @@ test("/review inside a Matter directly invites a reviewer partner into the group
   assert.equal(reviewTasks2.length, 2);
   assert.equal(reviewTasks2[1].assigneeAgentId, ops.id);
 
-  // 3. Multi-@ keeps lead owner to coordinate (per A2) and injects group coordination hint
+  // 3. Multi-@ triggers zero-hop parallel fan-out directly to each mentioned partner
   const devRunF1 = startRunForTask(store, followups[0], dev.id, matter.task.channelId);
   store.finish(devRunF1.id, "completed");
   engine.handle("matter_instruct", {
     taskId: matter.task.id,
     instruction: `@${ops.name} @${qa.name} 一起确认下发布前准备`,
   });
-  const followupsAfterMulti = store.listFollowupsForMatter(matter.task.id, false);
-  const multiFollowup = followupsAfterMulti.at(-1);
-  assert.equal(multiFollowup?.assigneeAgentId, dev.id, "multi-@ stays with lead owner to coordinate");
-  assert.match(multiFollowup?.text ?? "", /群聊协同提示/);
-  assert.match(multiFollowup?.text ?? "", /superun 运维工程师/);
-  assert.match(multiFollowup?.text ?? "", /代码审校官/);
+  const subtasksAfterMulti = store.listSubtasksForMatter(matter.task.id, false).filter((task) => task.taskKind === "subtask");
+  assert.equal(subtasksAfterMulti.length, 2, "multi-@ spawns parallel fan-out subtasks for both mentioned partners");
+  assert.deepEqual(
+    subtasksAfterMulti.map((t) => t.assigneeAgentId).sort(),
+    [ops.id, qa.id].sort(),
+  );
+  for (const sub of subtasksAfterMulti) {
+    assert.match(sub.text, /并行协同说明/);
+    assert.match(sub.text, /superun 运维工程师/);
+    assert.match(sub.text, /代码审校官/);
+  }
 });
 
 test("Keyline native collaboration and review MCP tools are auto-allowed without spurious permission prompts", () => {
