@@ -30,7 +30,6 @@ async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> 
         : typeof rec.mimeType === "string" && rec.mimeType.trim()
           ? rec.mimeType.trim()
           : "application/octet-stream";
-      // Upload attachments > 64KB via OSS presigned URL so WS RPC frames stay lightweight
       if (rec.base64.length > 88_000) {
         const blob = base64ToBlob(rec.base64, mimeType);
         const uploaded = await cloudBridge.uploadRelayAttachment(blob, name, mimeType);
@@ -55,7 +54,7 @@ async function copyTextInBrowser(text: string): Promise<void> {
       await navigator.clipboard.writeText(text);
       return;
     } catch {
-      // fall through to textarea fallback
+      // fallback below
     }
   }
   const ta = document.createElement("textarea");
@@ -126,26 +125,25 @@ function pickBrowserFiles(limit: number): Promise<Array<{
 }
 
 async function downloadArtifactInBrowser(artifactId: string): Promise<void> {
-  const meta = await cloudBridge.invokeRemoteRpc<{
+  const meta = await cloudBridge.invokeCloudWorkspaceRpc<{
     id: string;
     name: string;
     mimeType?: string;
-    size?: number;
   }>("artifact_get", { id: artifactId });
   const chunks: Uint8Array[] = [];
   let offset = 0;
   for (let i = 0; i < 64; i += 1) {
-    const slice = await cloudBridge.invokeRemoteRpc<{
+    const slice = await cloudBridge.invokeCloudWorkspaceRpc<{
       base64: string;
       nextOffset: number | null;
     }>("artifact_read", { id: artifactId, offset, length: 512 * 1024 });
-    if (slice.base64) {
+    if (slice?.base64) {
       const bin = atob(slice.base64);
       const bytes = new Uint8Array(bin.length);
       for (let j = 0; j < bin.length; j += 1) bytes[j] = bin.charCodeAt(j);
       chunks.push(bytes);
     }
-    if (slice.nextOffset === null || slice.nextOffset <= offset) break;
+    if (!slice || slice.nextOffset === null || slice.nextOffset <= offset) break;
     offset = slice.nextOffset;
   }
   const blob = new Blob(chunks as BlobPart[], { type: meta?.mimeType || "application/octet-stream" });
@@ -159,7 +157,7 @@ async function downloadArtifactInBrowser(artifactId: string): Promise<void> {
   window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
-const DIRECT_ENGINE_COMMAND_MAP: Record<string, string> = {
+const DIRECT_WORKSPACE_COMMAND_MAP: Record<string, string> = {
   agent_snapshot: "snapshot",
   agent_history_anchor: "history_anchor",
   agent_restart: "restart",
@@ -224,10 +222,29 @@ export async function invoke<T = unknown>(
     const rpcArgs = payload.args && typeof payload.args === "object"
       ? { ...(payload.args as Record<string, unknown>) }
       : {};
+
+    // Handle web account/device controls natively inside the browser session
+    if (method === "cloud_status_get") {
+      return cloudBridge.buildCloudStatusSnapshot() as T;
+    }
+    if (method === "cloud_devices_refresh") {
+      const status = await cloudBridge.refreshDevices();
+      return { ok: true, status } as T;
+    }
+    if (method === "cloud_auth_logout") {
+      await cloudBridge.logout();
+      return cloudBridge.buildCloudStatusSnapshot() as T;
+    }
+    if (method === "cloud_device_kick") {
+      const deviceId = typeof rpcArgs.deviceId === "string" ? rpcArgs.deviceId : "";
+      if (deviceId) await cloudBridge.kickDevice(deviceId);
+      return { ok: true, status: cloudBridge.buildCloudStatusSnapshot() } as T;
+    }
+
     if ((method === "matter_create" || method === "matter_instruct") && rpcArgs.attachments) {
       rpcArgs.attachments = await prepareWebAttachments(rpcArgs.attachments);
     }
-    return cloudBridge.invokeRemoteRpc<T>(method, rpcArgs);
+    return cloudBridge.invokeCloudWorkspaceRpc<T>(method, rpcArgs);
   }
 
   if (cmd === "agent_send") {
@@ -237,7 +254,7 @@ export async function invoke<T = unknown>(
     if (req.attachments) {
       req.attachments = await prepareWebAttachments(req.attachments);
     }
-    return cloudBridge.invokeRemoteRpc<T>("send", req);
+    return cloudBridge.invokeCloudWorkspaceRpc<T>("send", req);
   }
 
   if (cmd === "agent_task_submit") {
@@ -248,20 +265,19 @@ export async function invoke<T = unknown>(
       ? (req.message as Record<string, unknown>)
       : req;
     const attachments = message.attachments ? await prepareWebAttachments(message.attachments) : [];
-    return cloudBridge.invokeRemoteRpc<T>("background_submit", {
+    return cloudBridge.invokeCloudWorkspaceRpc<T>("matter_create", {
       requestId: message.requestId || crypto.randomUUID(),
       text: message.text || "",
       attachments,
       ...(req.title ? { title: req.title } : {}),
       ...(message.channelId ? { channelId: message.channelId } : {}),
-      ...(req.assigneeAgentId || message.agentId ? { assigneeAgentId: req.assigneeAgentId || message.agentId } : {}),
-      ...(req.reviewerAgentId ? { reviewerAgentId: req.reviewerAgentId } : {}),
+      ...(req.assigneeAgentId || message.agentId ? { ownerAgentId: req.assigneeAgentId || message.agentId } : {}),
     });
   }
 
-  const mappedMethod = DIRECT_ENGINE_COMMAND_MAP[cmd];
+  const mappedMethod = DIRECT_WORKSPACE_COMMAND_MAP[cmd];
   if (mappedMethod) {
-    return cloudBridge.invokeRemoteRpc<T>(mappedMethod, payload);
+    return cloudBridge.invokeCloudWorkspaceRpc<T>(mappedMethod, payload);
   }
 
   if (cmd === "copy_text") {
@@ -297,7 +313,7 @@ export async function invoke<T = unknown>(
       try {
         new Notification(title, { body, icon: "/icon-192.png" });
       } catch {
-        // ignore browser notification error
+        // ignore
       }
     }
     return undefined as T;
@@ -326,7 +342,6 @@ export async function invoke<T = unknown>(
     throw new Error(DESKTOP_ONLY_ERROR);
   }
 
-  // Benign desktop-shell queries/no-ops so Settings & Workspace render cleanly in Web mode
   if (
     cmd === "agent_workspace_take_target"
     || cmd === "take_pending_deep_link"

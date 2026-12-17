@@ -352,6 +352,7 @@ import {
 } from "./workspace-sync.ts";
 import {
   KeylineCloudService,
+  type CloudInboundExecutionJob,
   type CloudInboundRpcRequest,
   type CloudInboundWorkstationDispatch,
 } from "./keyline-cloud.ts";
@@ -546,6 +547,12 @@ export class AgentEngine {
   readonly marketplaceClient: TemplateMarketplaceClient;
   private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
   private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
+  private cloudProjectionTimer?: ReturnType<typeof setTimeout>;
+  private cloudProjectionInFlight = false;
+  private cloudJobsDrainInFlight = false;
+  private readonly cloudProjectionEntityHashes = new Map<string, string>();
+  private readonly cloudProjectionMsgHashes = new Map<string, string>();
+  private readonly cloudProjectionXrayHashes = new Map<string, string>();
   private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly runtimeQuota: RuntimeQuotaService;
   private readonly qrOnboarding = new QrOnboardingService();
@@ -614,6 +621,7 @@ export class AgentEngine {
     this.publish = (snapshot) => {
       publish(snapshot);
       this.cloudService?.publishTunnelEvent("agent-event", snapshot);
+      this.scheduleCloudWorkspaceProjectionSync(1500);
       if (this.stagedUpdate) {
         this.emitUpdateStateIfChanged();
         this.maybeTriggerDrainSwap();
@@ -1944,6 +1952,16 @@ export class AgentEngine {
           }
         },
         onRpcRequest: (req) => this.handleInboundCloudRpc(req),
+        onWorkspaceConnected: () => {
+          this.cloudProjectionEntityHashes.clear();
+          this.cloudProjectionMsgHashes.clear();
+          this.cloudProjectionXrayHashes.clear();
+          this.scheduleCloudWorkspaceProjectionSync(250);
+          void this.drainCloudExecutionJobs();
+        },
+        onWorkspaceJob: () => {
+          void this.drainCloudExecutionJobs();
+        },
       },
     });
     this.marketplaceClient = new TemplateMarketplaceClient(this.cloudService);
@@ -9959,6 +9977,306 @@ export class AgentEngine {
     };
   }
 
+  private scheduleCloudWorkspaceProjectionSync(delayMs = 1500): void {
+    if (this.closed || !this.cloudService?.isSignedIn() || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") {
+      return;
+    }
+    if (this.cloudProjectionTimer) {
+      clearTimeout(this.cloudProjectionTimer);
+    }
+    this.cloudProjectionTimer = setTimeout(() => {
+      this.cloudProjectionTimer = undefined;
+      void this.pushCloudWorkspaceProjectionNow().catch(() => {});
+    }, delayMs);
+    this.cloudProjectionTimer.unref?.();
+  }
+
+  private async pushCloudWorkspaceProjectionNow(): Promise<void> {
+    if (this.closed || this.cloudProjectionInFlight || !this.cloudService?.isSignedIn()) return;
+    this.cloudProjectionInFlight = true;
+    try {
+      const organizations = this.store.workspace.listOrganizations(false);
+      const activeOrgId = this.store.workspace.getActiveOrganizationId();
+      const secretary = this.store.workspace.findSecretaryAgent(activeOrgId ?? undefined);
+      const entities: Array<{
+        entityType: string;
+        entityId: string;
+        orgId?: string | null;
+        parentId?: string | null;
+        title?: string;
+        status?: string | null;
+        payload: Record<string, unknown>;
+        updatedAt?: number;
+      }> = [];
+      const messages: Array<{
+        messageId: string;
+        channelId: string;
+        orgId?: string | null;
+        taskId?: string | null;
+        runId?: string | null;
+        role: string;
+        authorAgentId?: string | null;
+        authorName?: string | null;
+        text?: string;
+        payload: Record<string, unknown>;
+        createdAt?: number;
+        updatedAt?: number;
+      }> = [];
+      const matterXrays: Array<{
+        taskId: string;
+        orgId?: string | null;
+        payload: Record<string, unknown>;
+        updatedAt?: number;
+      }> = [];
+
+      const hashStr = (input: string) => createHash("sha256").update(input, "utf8").digest("hex");
+      const labelOf = (obj: unknown): string => {
+        if (!obj || typeof obj !== "object") return "";
+        const rec = obj as Record<string, unknown>;
+        return String(rec.title ?? rec.name ?? rec.label ?? rec.slug ?? "");
+      };
+
+      const pushIfChanged = (
+        entityType: string,
+        entityId: string,
+        payload: Record<string, unknown>,
+        meta: { orgId?: string | null; parentId?: string | null; title?: string; status?: string | null; updatedAt?: number },
+      ) => {
+        const key = `${entityType}:${entityId}`;
+        const hash = hashStr(JSON.stringify(payload));
+        if (this.cloudProjectionEntityHashes.get(key) === hash) return;
+        this.cloudProjectionEntityHashes.set(key, hash);
+        entities.push({
+          entityType,
+          entityId,
+          orgId: meta.orgId ?? null,
+          parentId: meta.parentId ?? null,
+          title: meta.title ?? "",
+          status: meta.status ?? null,
+          payload,
+          updatedAt: meta.updatedAt ?? Date.now(),
+        });
+      };
+
+      for (const org of organizations) {
+        pushIfChanged("organization", org.id, org as unknown as Record<string, unknown>, {
+          orgId: org.id,
+          title: org.name,
+          updatedAt: org.updatedAt,
+        });
+      }
+
+      const orgScopes: Array<string | undefined> = organizations.length > 0
+        ? organizations.map((o) => o.id)
+        : [undefined];
+
+      for (const orgScope of orgScopes) {
+        for (const proj of this.store.workspace.listProjects(true, orgScope)) {
+          const decorated = this.decorateProjectWithRuntimeMeta(proj);
+          pushIfChanged("project", proj.id, decorated as unknown as Record<string, unknown>, {
+            orgId: proj.orgId ?? orgScope ?? null,
+            title: proj.name,
+            status: proj.archived ? "archived" : "active",
+            updatedAt: proj.updatedAt,
+          });
+        }
+        for (const ag of this.store.workspace.listAgents(false, orgScope)) {
+          pushIfChanged("agent", ag.id, ag as unknown as Record<string, unknown>, {
+            orgId: ag.orgId ?? orgScope ?? null,
+            title: ag.name,
+            updatedAt: ag.updatedAt,
+          });
+        }
+        const channels = this.store.workspace.listChannels(false, orgScope);
+        for (const ch of channels) {
+          pushIfChanged("channel", ch.id, ch as unknown as Record<string, unknown>, {
+            orgId: ch.orgId ?? orgScope ?? null,
+            title: labelOf(ch),
+            updatedAt: ch.updatedAt,
+          });
+          // Project recent messages of top channels for offline web browsing
+          const snap = this.snapshot(undefined, ch.id);
+          for (const msg of snap.messages.slice(-30)) {
+            const msgRec = msg as unknown as Record<string, unknown>;
+            const msgHash = hashStr(JSON.stringify({ t: msg.text, r: msg.role }));
+            if (this.cloudProjectionMsgHashes.get(msg.id) === msgHash) continue;
+            this.cloudProjectionMsgHashes.set(msg.id, msgHash);
+            messages.push({
+              messageId: msg.id,
+              channelId: ch.id,
+              orgId: ch.orgId ?? orgScope ?? null,
+              role: msg.role,
+              authorAgentId: typeof msgRec.agentId === "string" ? msgRec.agentId : (typeof msgRec.authorAgentId === "string" ? msgRec.authorAgentId : null),
+              authorName: typeof msgRec.agentName === "string" ? msgRec.agentName : (typeof msgRec.authorName === "string" ? msgRec.authorName : null),
+              text: msg.text ?? "",
+              payload: msgRec,
+              createdAt: msg.createdAt,
+              updatedAt: msg.createdAt,
+            });
+          }
+        }
+        const matters = this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 });
+        for (let idx = 0; idx < matters.length; idx += 1) {
+          const m = matters[idx]!;
+          pushIfChanged("matter", m.task.id, m as unknown as Record<string, unknown>, {
+            orgId: m.task.orgId ?? orgScope ?? null,
+            parentId: m.task.projectId ?? null,
+            title: m.task.title,
+            status: m.task.matterPhase ?? m.task.status,
+            updatedAt: m.task.updatedAt,
+          });
+          if (idx < 30) {
+            try {
+              const xray = this.getMatterXrayWithLiveState(m.task.id);
+              const xrayJson = JSON.stringify(xray);
+              // Skip extremely huge xrays (> 600KB) in background push; on-demand RPC still serves them
+              if (xrayJson.length <= 600_000) {
+                const xrayHash = hashStr(xrayJson);
+                if (this.cloudProjectionXrayHashes.get(m.task.id) !== xrayHash) {
+                  this.cloudProjectionXrayHashes.set(m.task.id, xrayHash);
+                  matterXrays.push({
+                    taskId: m.task.id,
+                    orgId: m.task.orgId ?? orgScope ?? null,
+                    payload: xray as unknown as Record<string, unknown>,
+                    updatedAt: m.task.updatedAt,
+                  });
+                }
+              }
+            } catch {
+              // ignore individual xray projection failure
+            }
+          }
+        }
+        for (const doc of this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), limit: 60 })) {
+          pushIfChanged("document", doc.id, doc as unknown as Record<string, unknown>, {
+            orgId: doc.orgId ?? orgScope ?? null,
+            parentId: doc.rootTaskId ?? doc.channelId ?? null,
+            title: doc.title,
+            status: doc.status,
+            updatedAt: doc.updatedAt,
+          });
+        }
+        for (const sched of this.store.listTaskSchedules(undefined, orgScope)) {
+          pushIfChanged("schedule", sched.id, sched as unknown as Record<string, unknown>, {
+            orgId: sched.orgId ?? orgScope ?? null,
+            title: sched.title,
+            status: sched.enabled ? "enabled" : "disabled",
+            updatedAt: sched.updatedAt,
+          });
+        }
+        for (const w of this.store.background.listWatchers(orgScope)) {
+          pushIfChanged("watcher", w.id, w as unknown as Record<string, unknown>, {
+            orgId: w.orgId ?? orgScope ?? null,
+            title: labelOf(w),
+            status: w.enabled ? "enabled" : "disabled",
+            updatedAt: w.updatedAt,
+          });
+        }
+        for (const gw of this.store.background.listGitHubWatchers(orgScope)) {
+          pushIfChanged("github_watcher", gw.id, gw as unknown as Record<string, unknown>, {
+            orgId: gw.orgId ?? orgScope ?? null,
+            title: labelOf(gw),
+            status: gw.enabled ? "enabled" : "disabled",
+            updatedAt: gw.updatedAt,
+          });
+        }
+        for (const flow of this.store.signalFlows.listFlows({ orgId: orgScope })) {
+          pushIfChanged("signal_flow", flow.id, flow as unknown as Record<string, unknown>, {
+            orgId: flow.orgId ?? orgScope ?? null,
+            title: labelOf(flow),
+            status: flow.enabled ? "enabled" : "disabled",
+            updatedAt: flow.updatedAt,
+          });
+        }
+      }
+
+      for (const tool of this.store.workspace.listTools().slice(0, 80)) {
+        pushIfChanged("tool", tool.id, tool as unknown as Record<string, unknown>, {
+          title: labelOf(tool),
+          updatedAt: tool.updatedAt,
+        });
+      }
+      for (const qa of this.store.workspace.listQuickActions().slice(0, 60)) {
+        pushIfChanged("quick_action", qa.id, qa as unknown as Record<string, unknown>, {
+          title: labelOf(qa),
+          updatedAt: qa.updatedAt,
+        });
+      }
+
+      if (entities.length === 0 && messages.length === 0 && matterXrays.length === 0) {
+        return;
+      }
+
+      const res = await this.cloudService.pushWorkspaceProjection({
+        activeOrgId,
+        ...(secretary ? { secretaryAgentId: secretary.id } : {}),
+        providers: this.listExternalProviders() as unknown as Array<Record<string, unknown>>,
+        ...(entities.length > 0 ? { entities: entities.slice(0, 500) } : {}),
+        ...(messages.length > 0 ? { messages: messages.slice(0, 400) } : {}),
+        ...(matterXrays.length > 0 ? { matterXrays: matterXrays.slice(0, 50) } : {}),
+      });
+      if (res.pendingJobCount > 0) {
+        void this.drainCloudExecutionJobs();
+      }
+    } finally {
+      this.cloudProjectionInFlight = false;
+    }
+  }
+
+  private async drainCloudExecutionJobs(): Promise<void> {
+    if (this.closed || this.cloudJobsDrainInFlight || !this.cloudService?.isSignedIn()) return;
+    this.cloudJobsDrainInFlight = true;
+    try {
+      const jobs = await this.cloudService.claimWorkspaceExecutionJobs(10);
+      for (const job of jobs) {
+        if (this.closed) break;
+        await this.executeClaimedCloudJob(job);
+      }
+    } catch {
+      // ignore transient network error; next reconnect or push retries
+    } finally {
+      this.cloudJobsDrainInFlight = false;
+    }
+  }
+
+  private async executeClaimedCloudJob(job: CloudInboundExecutionJob): Promise<void> {
+    try {
+      let result: unknown = null;
+      if (job.kind === "entity_mutation") {
+        const method = typeof job.requestPayload?.method === "string" ? job.requestPayload.method.trim() : "";
+        const args = job.requestPayload?.args && typeof job.requestPayload.args === "object"
+          ? (job.requestPayload.args as Record<string, unknown>)
+          : {};
+        if (method && !REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
+          result = await this.handle(method, args);
+        }
+      } else if (
+        job.kind === "matter_create"
+        || job.kind === "matter_instruct"
+        || job.kind === "send"
+        || job.kind === "background_submit"
+      ) {
+        result = await this.handleInboundCloudRpc({
+          reqId: job.id,
+          sourceDeviceId: job.sourceDeviceId,
+          sourceDeviceName: "Keyline Cloud",
+          method: job.kind,
+          args: job.requestPayload ?? {},
+        });
+      }
+      await this.cloudService.completeWorkspaceExecutionJob(job.id, {
+        ok: true,
+        ...(result && typeof result === "object" ? { result: result as Record<string, unknown> } : {}),
+      });
+      this.scheduleCloudWorkspaceProjectionSync(400);
+    } catch (err) {
+      await this.cloudService.completeWorkspaceExecutionJob(job.id, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      }).catch(() => {});
+    }
+  }
+
   private async handleInboundCloudRpc(req: CloudInboundRpcRequest): Promise<unknown> {
     if (this.closed) {
       throw new Error("桌面端 Agent 引擎已关闭。");
@@ -15548,6 +15866,10 @@ export class AgentEngine {
     if (this.syncPullDebounceTimer) {
       clearTimeout(this.syncPullDebounceTimer);
       this.syncPullDebounceTimer = undefined;
+    }
+    if (this.cloudProjectionTimer) {
+      clearTimeout(this.cloudProjectionTimer);
+      this.cloudProjectionTimer = undefined;
     }
     this.closeLocalSyncFolderWatcher();
     this.cloudService.close();
