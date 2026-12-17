@@ -2871,6 +2871,12 @@ interface AcpActiveTurn {
   fallbackLastText: string;
   thoughtBuffer: string;
   acceptingPromptUpdates: boolean;
+  openToolCallIds: Set<string>;
+  rejectedToolCallIds: Set<string>;
+  rejectedWithoutFollowup: boolean;
+  lastUserRejectedTitle?: string;
+  lastPolicyRejectedTitle?: string;
+  permissionCallbackError?: string;
   flushThought: () => void;
   promotePreToolNarration: () => void;
   pauseTimeout: () => void;
@@ -3063,6 +3069,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           switch (action.type) {
             case "text_delta":
               turn.flushThought();
+              turn.rejectedWithoutFollowup = false;
               turn.collectedText = boundText(turn.collectedText + action.text, MAX_OUTPUT_BYTES);
               turn.emit({ type: "text_delta", text: action.text });
               break;
@@ -3072,6 +3079,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             case "tool_start":
               turn.flushThought();
               turn.promotePreToolNarration();
+              turn.openToolCallIds.add(action.id);
               turn.emit({
                 type: "tool_start",
                 id: action.id,
@@ -3083,6 +3091,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             case "tool_end":
               turn.flushThought();
               turn.promotePreToolNarration();
+              turn.openToolCallIds.delete(action.id);
               turn.emit({
                 type: "tool_end",
                 id: action.id,
@@ -3184,12 +3193,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         void (async () => {
           let approved = false;
           let sessionAllow = false;
+          let rejectedByUser = false;
+          let rejectedByPolicy = false;
+          let detachedDecision = false;
+          let callbackError: string | undefined;
 
           try {
             if (classified.decision === "allow") {
               approved = true;
             } else if (classified.decision === "reject") {
               approved = false;
+              rejectedByPolicy = true;
             } else if (!isHighRiskCmd && permGroupKey && sessionAllowSet?.has(permGroupKey)) {
               approved = true;
               sessionAllow = true;
@@ -3219,6 +3233,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 );
                 approved = decision.status === "approved";
                 sessionAllow = isSessionApprovalChoice(decision);
+                detachedDecision = Boolean(decision.detached);
+                if (!approved && !detachedDecision && !turn.request.signal.aborted) {
+                  rejectedByUser = true;
+                }
                 if (approved && sessionAllow && permGroupKey && inspection.grantRule?.canSession !== false) {
                   let set = entry.sessionAllowedKeys.get(sessionKey);
                   if (!set) {
@@ -3235,11 +3253,31 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             }
           } catch (err) {
             approved = false;
+            callbackError = errorMessage(err);
             turn.emit({
               type: "cli_log",
               stream: "stderr",
-              line: boundText(`[acp-permission] 审批回调异常，已自动拒绝本次请求：${errorMessage(err)}`, MAX_LOG_LINE_BYTES),
+              line: boundText(`[acp-permission] 审批回调异常，已自动拒绝本次请求：${callbackError}`, MAX_LOG_LINE_BYTES),
             });
+          }
+
+          if (approved) {
+            turn.rejectedWithoutFollowup = false;
+          } else {
+            // Clear stale pre-tool narration so a rejected action is never presented as completed
+            // if the ACP agent ends/cancels the turn without producing a post-rejection reply.
+            turn.fallbackLastText = "";
+            turn.rejectedWithoutFollowup = true;
+            if (toolCallId) {
+              turn.rejectedToolCallIds.add(toolCallId);
+            }
+            if (rejectedByUser) {
+              turn.lastUserRejectedTitle = approvalTitle;
+            } else if (rejectedByPolicy) {
+              turn.lastPolicyRejectedTitle = approvalTitle;
+            } else if (callbackError) {
+              turn.permissionCallbackError = callbackError;
+            }
           }
 
           const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;
@@ -3250,14 +3288,22 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const allowOption = (useChildAlways ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
             ?? options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId
             ?? "allow";
-          const rejectOption = options.find((opt) => opt.kind === "reject_once" || opt.kind === "reject_always")?.optionId ?? "reject";
+          // Per ACP spec, selecting a reject_once/reject_always option MUST use outcome: "selected"
+          // so the agent treats it as a single tool denial and can adjust or reply. Only return
+          // outcome: "cancelled" (without optionId) when the turn was aborted/detached or no reject option exists.
+          const rejectOnceOption = options.find((opt) => opt.kind === "reject_once")?.optionId;
+          const rejectAlwaysOption = options.find((opt) => opt.kind === "reject_always")?.optionId;
+          const rejectOption = rejectOnceOption ?? rejectAlwaysOption;
+          const permissionOutcome = approved
+            ? { outcome: "selected", optionId: allowOption }
+            : (turn.request.signal.aborted || detachedDecision || !rejectOption)
+              ? { outcome: "cancelled" }
+              : { outcome: "selected", optionId: rejectOption };
           this.sendFrame(entry, {
             jsonrpc: "2.0",
             id: rpcId,
             result: {
-              outcome: approved
-                ? { outcome: "selected", optionId: allowOption }
-                : { outcome: "cancelled", optionId: rejectOption },
+              outcome: permissionOutcome,
             },
           });
         })();
@@ -3375,6 +3421,9 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       fallbackLastText: "",
       thoughtBuffer: "",
       acceptingPromptUpdates: false,
+      openToolCallIds: new Set(),
+      rejectedToolCallIds: new Set(),
+      rejectedWithoutFollowup: false,
       flushThought: () => {
         const clean = turn.thoughtBuffer.trim();
         turn.thoughtBuffer = "";
@@ -3553,6 +3602,18 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       turn.flushThought();
 
+      for (const rejectedId of turn.rejectedToolCallIds) {
+        if (turn.openToolCallIds.has(rejectedId)) {
+          turn.openToolCallIds.delete(rejectedId);
+          emit({
+            type: "tool_end",
+            id: rejectedId,
+            status: "failed",
+            error: "操作已被拒绝",
+          });
+        }
+      }
+
       const resultUsage = extractAcpUsage(result);
       if (resultUsage) emit({ type: "usage", usage: resultUsage });
 
@@ -3573,11 +3634,90 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         });
         return;
       }
-      recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
-      const finalText = (typeof result?.text === "string" && result.text.trim())
+
+      const rawStopReason = typeof result?.stopReason === "string"
+        ? result.stopReason
+        : (typeof result?.stop_reason === "string" ? result.stop_reason : "");
+      const stopReason = rawStopReason.trim().toLowerCase();
+      const directReplyText = (typeof result?.text === "string" && result.text.trim())
         || turn.collectedText.trim()
-        || turn.fallbackLastText.trim()
-        || "ACP 任务已完成。";
+        || "";
+      const engineLabel = request.provider.name || "执行引擎";
+
+      if (stopReason === "cancelled" || stopReason === "canceled") {
+        if (directReplyText) {
+          recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+          emit({ type: "completed", finalText: directReplyText });
+          return;
+        }
+        if (turn.lastUserRejectedTitle) {
+          recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+          emit({
+            type: "completed",
+            finalText: `已拒绝「${boundText(turn.lastUserRejectedTitle, 90)}」，当前执行已停止。如需调整方案，请直接告诉我。`,
+          });
+          return;
+        }
+        if (turn.lastPolicyRejectedTitle) {
+          recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+          emit({
+            type: "completed",
+            finalText: `当前安全策略已拒绝「${boundText(turn.lastPolicyRejectedTitle, 90)}」，本次执行已停止。`,
+          });
+          return;
+        }
+        if (turn.permissionCallbackError) {
+          emit({
+            type: "failed",
+            error: `审批处理失败，本次运行已中止：${turn.permissionCallbackError}`,
+            recoverable: true,
+          });
+          return;
+        }
+        emit({ type: "failed", error: "运行已中断。", recoverable: true });
+        return;
+      }
+
+      recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+
+      if (directReplyText) {
+        emit({ type: "completed", finalText: directReplyText });
+        return;
+      }
+      if (turn.rejectedWithoutFollowup && turn.lastUserRejectedTitle) {
+        emit({
+          type: "completed",
+          finalText: `已拒绝「${boundText(turn.lastUserRejectedTitle, 90)}」，当前执行已停止。如需调整方案，请直接告诉我。`,
+        });
+        return;
+      }
+      if (turn.rejectedWithoutFollowup && turn.lastPolicyRejectedTitle) {
+        emit({
+          type: "completed",
+          finalText: `当前安全策略已拒绝「${boundText(turn.lastPolicyRejectedTitle, 90)}」，本次执行已停止。`,
+        });
+        return;
+      }
+      if (turn.rejectedWithoutFollowup && turn.permissionCallbackError) {
+        emit({
+          type: "failed",
+          error: `审批处理失败，本次运行已中止：${turn.permissionCallbackError}`,
+          recoverable: true,
+        });
+        return;
+      }
+      if (stopReason === "refusal") {
+        emit({ type: "completed", finalText: "模型拒绝继续处理当前请求。" });
+        return;
+      }
+      if (stopReason === "max_tokens" || stopReason === "max_turn_requests") {
+        emit({
+          type: "completed",
+          finalText: turn.fallbackLastText.trim() || "达到单轮输出或步骤上限，当前执行已停止。",
+        });
+        return;
+      }
+      const finalText = turn.fallbackLastText.trim() || `${engineLabel} 已完成执行。`;
       emit({ type: "completed", finalText });
     } catch (error) {
       shouldEvict = true;

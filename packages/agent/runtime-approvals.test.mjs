@@ -1687,7 +1687,7 @@ rl.on("line", (line) => {
   assert.deepEqual(JSON.parse(snapAuto.messages.at(-1).text).outcome, { outcome: "selected", optionId: "allow_once" });
 
   // 3. Direct AcpLocalAdapter test: if onPermissionRequest rejects/throws, adapter catches it cleanly,
-  //    sends a cancelled response back to ACP child, and NEVER produces an unhandledRejection.
+  //    sends a selected reject_once response back to ACP child, and NEVER produces an unhandledRejection.
   const { AcpLocalAdapter } = await import("./runtime-adapter.ts");
   const adapter = new AcpLocalAdapter();
   t.after(() => adapter.dispose());
@@ -1728,7 +1728,7 @@ rl.on("line", (line) => {
   assert.equal(unhandledCount, 0, "onPermissionRequest rejection must not leak as unhandledRejection");
   const completed = events.find((e) => e.type === "completed");
   assert.ok(completed, "ACP turn should still finish after cleanly rejecting failed permission callback");
-  assert.deepEqual(JSON.parse(completed.finalText).outcome, { outcome: "cancelled", optionId: "reject_once" });
+  assert.deepEqual(JSON.parse(completed.finalText).outcome, { outcome: "selected", optionId: "reject_once" });
   assert.ok(events.some((e) => e.type === "cli_log" && e.stream === "stderr" && e.line.includes("simulated approval store error")));
 });
 
@@ -1959,4 +1959,237 @@ rl.on("line", async (line) => {
   assert.equal(snap.runs.find((x) => x.id === sent.runId).status, "completed");
   assert.ok(resumeCalls >= 1, `expected timeout resume after decision resolution, got resumeCalls=${resumeCalls}`);
   assert.ok(touchCalls >= 1, `expected MCP tool activity touch, got touchCalls=${touchCalls}`);
+});
+
+test("AcpLocalAdapter uses ACP-compliant selected reject_once, handles cancelled stopReason without bogus completion, and closes orphaned rejected tools", async (t) => {
+  const dir = tempDir(t);
+  const mockAcp = join(dir, "mock-acp-reject.mjs");
+  writeFileSync(mockAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+let scenario = "";
+let sessCounter = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    sessCounter += 1;
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-rej-" + sessCounter } });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const text = String(msg.params?.prompt?.[0]?.text ?? "");
+    if (text.includes("SCENARIO_CONTINUE_ON_REJECT")) {
+      scenario = "continue";
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-cont-1",
+            kind: "execute",
+            title: "deploy-prod --force",
+            rawInput: { command: "deploy-prod --force" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "perm-cont-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-cont-1", title: "deploy-prod --force", kind: "execute", rawInput: { command: "deploy-prod --force" } },
+          // Put reject_always before reject_once to verify reject_once is preferred!
+          options: [
+            { optionId: "allow_1", kind: "allow_once" },
+            { optionId: "reject_all", kind: "reject_always" },
+            { optionId: "reject_1", kind: "reject_once" },
+          ],
+        },
+      });
+    } else if (text.includes("SCENARIO_CANCEL_AFTER_REJECT")) {
+      scenario = "cancel_after_reject";
+      // Stale pre-tool narration before tool_call + permission request
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，我现在就执行清理部署。" } } },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-orphan-1",
+            kind: "execute",
+            title: "opscli purge-cache",
+            rawInput: { command: "opscli purge-cache" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "perm-cancel-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-orphan-1", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [
+            { optionId: "allow_1", kind: "allow_once" },
+            { optionId: "reject_1", kind: "reject_once" },
+          ],
+        },
+      });
+    } else if (text.includes("SCENARIO_NO_REJECT_OPTION")) {
+      scenario = "no_reject_option";
+      send({
+        jsonrpc: "2.0",
+        id: "perm-norej-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-norej-1", title: "opscli restart", kind: "execute", rawInput: { command: "opscli restart" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_UNPROMPTED_CANCEL")) {
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+    } else if (text.includes("SCENARIO_EMPTY_END_TURN")) {
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    }
+  } else if (msg.id === "perm-cont-1" && promptId !== null) {
+    const out = msg.result?.outcome;
+    if (out?.outcome === "cancelled") {
+      // Simulate real ACP server behavior: cancelled aborts the whole turn immediately with no reply.
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+    } else {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { update: { sessionUpdate: "tool_call_update", toolCallId: "tc-cont-1", status: "cancelled" } },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "已收到拒绝:" + JSON.stringify(out) },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    }
+  } else if (msg.id === "perm-cancel-1" && promptId !== null) {
+    // Even after receiving selected reject_once, some servers still return stopReason: "cancelled" with no text or tool_call_update.
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+  } else if (msg.id === "perm-norej-1" && promptId !== null) {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: JSON.stringify(msg.result?.outcome) },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const { AcpLocalAdapter } = await import("./runtime-adapter.ts");
+  const adapter = new AcpLocalAdapter();
+  t.after(() => adapter.dispose());
+
+  const makeReq = (runId, prompt, onPermissionRequest) => ({
+    runId,
+    channelId: "ch-acp-rej",
+    provider: {
+      id: "rt:mock-acp-rej",
+      name: "Antigravity CLI",
+      kind: "acp_local",
+      preset: "agy",
+      command: process.execPath,
+      config: { args: [mockAcp] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    agent: {
+      id: "agent:acp-rej",
+      slug: "acp-rej",
+      name: "superun 开发工程师",
+      runtimeProviderId: "rt:mock-acp-rej",
+      executionSafetyMode: "workspace_write",
+    },
+    executionSafetyMode: "workspace_write",
+    prompt,
+    systemContext: "",
+    attachments: [],
+    cwd: dir,
+    taskDir: dir,
+    timeoutMs: 15_000,
+    signal: new AbortController().signal,
+    ...(onPermissionRequest ? { onPermissionRequest } : {}),
+  });
+
+  // 1. User rejects -> ACP receives { outcome: "selected", optionId: "reject_1" } (NOT cancelled, NOT reject_always),
+  //    server continues turn and replies cleanly, and tool_call_update status: "cancelled" emits tool_end failed.
+  const events1 = [];
+  await adapter.run(
+    makeReq("r1", "SCENARIO_CONTINUE_ON_REJECT", async () => ({ status: "rejected", chosenOptionId: "decline" })),
+    (ev) => events1.push(ev),
+  );
+  const completed1 = events1.find((e) => e.type === "completed");
+  assert.ok(completed1, "agent should continue and complete cleanly after selected reject_once");
+  assert.equal(completed1.finalText, '已收到拒绝:{"outcome":"selected","optionId":"reject_1"}');
+  const toolEnd1 = events1.find((e) => e.type === "tool_end" && e.id === "tc-cont-1");
+  assert.ok(toolEnd1, "tool_call_update with status cancelled must close the tool call");
+  assert.equal(toolEnd1.status, "failed");
+
+  // 2. Server still returns stopReason: "cancelled" with empty reply after user rejection:
+  //    must NOT emit "ACP 任务已完成。" or stale pre-tool narration, and must close orphaned rejected tool.
+  const events2 = [];
+  await adapter.run(
+    makeReq("r2", "SCENARIO_CANCEL_AFTER_REJECT", async () => ({ status: "rejected", chosenOptionId: "decline" })),
+    (ev) => events2.push(ev),
+  );
+  const completed2 = events2.find((e) => e.type === "completed");
+  assert.ok(completed2);
+  assert.doesNotMatch(completed2.finalText, /ACP 任务已完成/);
+  assert.doesNotMatch(completed2.finalText, /我现在就执行清理部署/);
+  assert.match(completed2.finalText, /已拒绝「.*」，当前执行已停止/);
+  const orphanToolEnd = events2.find((e) => e.type === "tool_end" && e.id === "tc-orphan-1");
+  assert.ok(orphanToolEnd, "orphaned rejected tool must be closed as failed");
+  assert.equal(orphanToolEnd.status, "failed");
+
+  // 3. Server offers no reject option -> falls back to spec-compliant { outcome: "cancelled" } without optionId.
+  const events3 = [];
+  await adapter.run(
+    makeReq("r3", "SCENARIO_NO_REJECT_OPTION", async () => ({ status: "rejected", chosenOptionId: "decline" })),
+    (ev) => events3.push(ev),
+  );
+  const completed3 = events3.find((e) => e.type === "completed");
+  assert.ok(completed3);
+  assert.deepEqual(JSON.parse(completed3.finalText), { outcome: "cancelled" });
+
+  // 4. Unprompted stopReason: "cancelled" with no user rejection -> emits failed ("运行已中断。"), never fake completion.
+  const events4 = [];
+  await adapter.run(makeReq("r4", "SCENARIO_UNPROMPTED_CANCEL"), (ev) => events4.push(ev));
+  assert.equal(events4.find((e) => e.type === "completed"), undefined);
+  const failed4 = events4.find((e) => e.type === "failed");
+  assert.ok(failed4);
+  assert.equal(failed4.error, "运行已中断。");
+
+  // 5. Empty normal end_turn uses provider name instead of raw "ACP 任务已完成。" jargon.
+  const events5 = [];
+  await adapter.run(makeReq("r5", "SCENARIO_EMPTY_END_TURN"), (ev) => events5.push(ev));
+  const completed5 = events5.find((e) => e.type === "completed");
+  assert.ok(completed5);
+  assert.equal(completed5.finalText, "Antigravity CLI 已完成执行。");
 });

@@ -45,6 +45,7 @@ export function normalizePermissionDecision(
     status: raw.status === "approved" ? "approved" : "rejected",
     ...(raw.chosenOptionId ? { chosenOptionId: raw.chosenOptionId } : {}),
     ...(raw.note ? { note: raw.note } : {}),
+    ...(raw.detached ? { detached: true } : {}),
   };
 }
 
