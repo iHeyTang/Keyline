@@ -587,6 +587,21 @@ export function SkillsManagerPanel({
           )}
         </button>
         <div className="skm-row-controls">
+          {!isSystemBuiltin && (
+            <button
+              type="button"
+              className="skm-btn skm-btn-ghost"
+              style={{ padding: "2px 8px", fontSize: 11.5 }}
+              title="将此技能打包为 .klpack 或发布到模板广场"
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent("keyline:open-template-share", {
+                  detail: { skillIds: [skill.id] },
+                }));
+              }}
+            >
+              分享
+            </button>
+          )}
           {upstream?.updateAvailable && (
             <button
               type="button"

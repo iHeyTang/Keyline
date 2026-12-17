@@ -44,7 +44,7 @@ import redditLogoUrl from "./assets/connectors/reddit.svg";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
 
-export type DeskSection = "chat" | "tasks" | "tools" | "automations" | "settings";
+export type DeskSection = "chat" | "tasks" | "tools" | "automations" | "marketplace" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -213,6 +213,7 @@ export function deriveTaskTitleFromText(raw: string): string {
 export function normalizeSection(raw?: string | null): DeskSection {
   if (raw === "inbox" || raw === "tasks") return "tasks";
   if (raw === "automations" || raw === "automation" || raw === "schedules") return "automations";
+  if (raw === "marketplace" || raw === "market" || raw === "templates" || raw === "discover") return "marketplace";
   if (raw === "chat" || raw === "tools" || raw === "settings") {
     return raw;
   }
@@ -391,6 +392,12 @@ export function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
         <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M15.8 10A5.8 5.8 0 1 1 14 5.8L16 7.7" />
           <path d="M16 4v3.7h-3.7" />
+        </svg>
+      );
+    case "marketplace":
+      return (
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M10 2.8 11.9 7.6 16.8 9.5 11.9 11.4 10 16.2 8.1 11.4 3.2 9.5 8.1 7.6 10 2.8Z" />
         </svg>
       );
   }

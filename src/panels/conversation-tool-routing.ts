@@ -87,7 +87,7 @@ export type ToolInternalLinkDestination =
 export function resolveToolInternalLinkDestination(options: {
   toolId?: string;
   matchedTool?: ToolRegistryRecord;
-  section: "chat" | "tasks" | "tools" | "automations" | "settings";
+  section: "chat" | "tasks" | "tools" | "automations" | "marketplace" | "settings";
   partnerConfigOpen: boolean;
   mountedMatterId: string | null;
   projects: readonly TaskProject[];

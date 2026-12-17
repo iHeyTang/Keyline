@@ -192,6 +192,10 @@ import {
 } from "./StagedUpdateBanner";
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
+import { MarketplaceWorkspaceView } from "./MarketplaceWorkspaceView";
+import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
+import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
+import type { AgentSkill } from "../../packages/agent/skills.ts";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
 import type { ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
@@ -414,6 +418,28 @@ export function AgentWorkspaceWindow({
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
   const [accountAuthModal, setAccountAuthModal] = useState<OpenAccountAuthOptions & { open: boolean }>({ open: false });
+  const [marketplaceInspectTarget, setMarketplaceInspectTarget] = useState<TemplateInspectTarget | null>(null);
+  const [marketplaceShareOpen, setMarketplaceShareOpen] = useState(false);
+  const [marketplaceShareInitial, setMarketplaceShareInitial] = useState<TemplateShareInitialSelection | null>(null);
+  const [marketplaceRefreshSeq, setMarketplaceRefreshSeq] = useState(0);
+  const [marketplaceSkills, setMarketplaceSkills] = useState<AgentSkill[]>([]);
+
+  const openTemplateShareModal = useCallback((initial?: TemplateShareInitialSelection) => {
+    setMarketplaceShareInitial(initial ?? null);
+    setMarketplaceShareOpen(true);
+    void invoke<AgentSkill[]>("agent_skills_list")
+      .then((rows) => setMarketplaceSkills(Array.isArray(rows) ? rows : []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const onShareEvent = (event: Event) => {
+      const detail = (event as CustomEvent<TemplateShareInitialSelection | undefined>).detail;
+      openTemplateShareModal(detail);
+    };
+    window.addEventListener("keyline:open-template-share", onShareEvent);
+    return () => window.removeEventListener("keyline:open-template-share", onShareEvent);
+  }, [openTemplateShareModal]);
 
   useEffect(() => {
     return subscribeKeylineAccountAuthModal((options) => {
@@ -1429,6 +1455,10 @@ export function AgentWorkspaceWindow({
         setSection("tools");
       } else if (key === "4") {
         openAutomationsNavRef.current();
+      } else if (key === "5") {
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("marketplace");
       }
     }).then((fn) => {
       if (mounted) unlistenShortcut = fn;
@@ -1794,7 +1824,7 @@ export function AgentWorkspaceWindow({
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
     let mounted = true;
-    type DeepLinkCmd = { action: "task" | "run" | "open" | "auth"; rawUrl: string; params: Record<string, string> };
+    type DeepLinkCmd = { action: "task" | "run" | "open" | "auth" | "template"; rawUrl: string; params: Record<string, string> };
     const handleDeepLink = async (cmd: DeepLinkCmd) => {
       if (!mounted || !cmd) return;
       const p = cmd.params ?? {};
@@ -1820,6 +1850,16 @@ export function AgentWorkspaceWindow({
         }
         return;
       }
+      if (cmd.action === "template") {
+        const slug = (p.slug || "").trim();
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("marketplace");
+        if (slug) {
+          setMarketplaceInspectTarget({ slug });
+        }
+        return;
+      }
       if (cmd.action === "open") {
         if (p.taskId) {
           await focusMatterByIdRef.current(p.taskId);
@@ -1831,7 +1871,11 @@ export function AgentWorkspaceWindow({
           return;
         }
         if (p.section) {
-          setSection(normalizeSection(p.section));
+          const targetSec = normalizeSection(p.section);
+          setSection(targetSec);
+          if (targetSec === "marketplace" && p.slug?.trim()) {
+            setMarketplaceInspectTarget({ slug: p.slug.trim() });
+          }
         }
         return;
       }
@@ -5496,6 +5540,11 @@ export function AgentWorkspaceWindow({
       } else if (key === "4") {
         event.preventDefault();
         openAutomationsNav();
+      } else if (key === "5") {
+        event.preventDefault();
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("marketplace");
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
@@ -5792,6 +5841,21 @@ export function AgentWorkspaceWindow({
                   aria-label={automationsNavActivity.tooltipSuffix}
                 />
               ) : null}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={`模板广场 (${macShortcut}5)`}
+              aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
+              onClick={() => {
+                setXrayMatterId(null);
+                setPartnerConfigMode(null);
+                setSection("marketplace");
+              }}
+            >
+              <NavIcon kind="marketplace" />
+              <span className="pp-nav-label">广场</span>
             </button>
           </div>
 
@@ -6323,6 +6387,18 @@ export function AgentWorkspaceWindow({
             onPlaybookToSchedule={(playbook) => openScheduleFromPlaybook(playbook)}
             onMovePlaybookProject={handleMovePlaybookProject}
             onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
+            onShareTool={(tool) => openTemplateShareModal({ toolIds: [tool.id] })}
+            onSharePlaybook={(playbook) => openTemplateShareModal({ playbookIds: [playbook.id] })}
+          />
+        )}
+
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "marketplace" && (
+          <MarketplaceWorkspaceView
+            cloudSignedIn={Boolean(cloudStatus?.signedIn)}
+            refreshSeq={marketplaceRefreshSeq}
+            onOpenInspect={(target) => setMarketplaceInspectTarget(target)}
+            onOpenShare={(initial) => openTemplateShareModal(initial)}
+            onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
           />
         )}
 
@@ -6756,6 +6832,7 @@ export function AgentWorkspaceWindow({
                     setPartnerConfigMode(null);
                     openPartnerTasks(agentId);
                   }}
+                  onShareAgent={(agent) => openTemplateShareModal({ agentIds: [agent.id] })}
                   onOpenRemoteApprovalSettings={() => {
                     setPartnerConfigMode(null);
                     setSettingsPage("notifications");
@@ -9326,6 +9403,55 @@ export function AgentWorkspaceWindow({
           </div>
         </ConfirmModal>
       )}
+      <TemplateShareModal
+        open={marketplaceShareOpen}
+        agents={activeAgents}
+        playbooks={bundle?.quickActions ?? []}
+        tools={bundle?.tools ?? []}
+        skills={marketplaceSkills}
+        schedules={bundle?.schedules ?? []}
+        cloudSignedIn={Boolean(cloudStatus?.signedIn)}
+        initialSelection={marketplaceShareInitial}
+        onClose={() => {
+          setMarketplaceShareOpen(false);
+          setMarketplaceShareInitial(null);
+        }}
+        onPublished={() => {
+          setMarketplaceRefreshSeq((n) => n + 1);
+          showDotWhisper("模板已发布并生成分享链接");
+        }}
+        onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
+      />
+      <TemplateRemixModal
+        target={marketplaceInspectTarget}
+        activeOrgId={activeOrgId}
+        cloudSignedIn={Boolean(cloudStatus?.signedIn)}
+        onClose={() => setMarketplaceInspectTarget(null)}
+        onOpenRelatedSlug={(slug) => setMarketplaceInspectTarget({ slug })}
+        onInstalled={() => {
+          setMarketplaceRefreshSeq((n) => n + 1);
+          void loadBundle();
+          showDotWhisper("模板已安装并 Remix 到本地工作台");
+        }}
+        onJumpAfterInstall={({ section: dest, agentId, toolId }) => {
+          if (dest === "chat") {
+            setSection("chat");
+            if (agentId) {
+              void loadBundle().then(() => {
+                const ag = bundle?.agents.find((a) => a.id === agentId);
+                if (ag) void ensureDirectChannel(ag);
+              });
+            }
+          } else if (dest === "tools") {
+            setSection("tools");
+            if (toolId) {
+              setToolsLaunchRequest({ toolId, nonce: Date.now() });
+            }
+          } else {
+            openAutomationsNav();
+          }
+        }}
+      />
       {taskProjectDrag.dragState && typeof document !== "undefined" && (() => {
         const { title, currentProjectId, clientX, clientY, hoverProjectId } = taskProjectDrag.dragState;
         const hoverProject = hoverProjectId ? activeProjects.find((p) => p.id === hoverProjectId) : undefined;

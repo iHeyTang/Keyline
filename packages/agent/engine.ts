@@ -113,6 +113,23 @@ import {
 } from "./micro-tool-runner.ts";
 import { createMicroToolHostApiBridge, type MicroToolHostApiRuntimeDeps } from "./micro-tool-host-api.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
+import {
+  buildPackDraftPreflight,
+  exportKlpackArchive,
+  inspectKlpackArchive,
+  installKlpackArchive,
+  listInstalledTemplates,
+  type KlpackCategory,
+  type KlpackConflictMode,
+  type KlpackPartnerOverride,
+  type KlpackRemixedFromRef,
+  type KlpackTemplateKind,
+} from "./template-pack.ts";
+import {
+  TemplateMarketplaceClient,
+  type MarketplaceSortMode,
+  type MarketplaceVisibilityMode,
+} from "./template-marketplace-client.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import { GitHubWatcherService, type DetectedGitHubWatcherEvent } from "./github-watcher.ts";
 import {
@@ -502,6 +519,7 @@ export class AgentEngine {
   readonly connectors: ConnectorManager;
   readonly connectorExtensions: ConnectorExtensionRegistry;
   readonly cloudService: KeylineCloudService;
+  readonly marketplaceClient: TemplateMarketplaceClient;
   private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
   private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
   private readonly runtimeLifecycle: RuntimeLifecycleService;
@@ -1897,6 +1915,7 @@ export class AgentEngine {
         },
       },
     });
+    this.marketplaceClient = new TemplateMarketplaceClient(this.cloudService);
     this.localCliServer = new LocalCliServer({
       dataDir: store.dataDir,
       version: KEYLINE_APP_VERSION,
@@ -5847,6 +5866,269 @@ export class AgentEngine {
             evaluatePartnerEngineConsistency({ agent, localProviders, remoteDevices }),
           ),
         };
+      }
+      case "marketplace_catalog_list": {
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          return this.marketplaceClient.listCatalog({
+            q: typeof args.q === "string" ? args.q : undefined,
+            kind: typeof args.kind === "string" ? args.kind : undefined,
+            category: typeof args.category === "string" ? args.category : undefined,
+            tag: typeof args.tag === "string" ? args.tag : undefined,
+            featuredOnly: args.featuredOnly === true,
+            officialOnly: args.officialOnly === true,
+            sort: (typeof args.sort === "string" ? args.sort : "popular") as MarketplaceSortMode,
+            limit: typeof args.limit === "number" ? args.limit : undefined,
+          });
+        })();
+      }
+      case "marketplace_template_detail": {
+        const slug = validation(args.slug, "模板标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const template = await this.marketplaceClient.getTemplateDetail(slug);
+          if (!template) {
+            throw new Error(`未找到模板「${slug}」。`);
+          }
+          return { template };
+        })();
+      }
+      case "marketplace_mine_list": {
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            return { signedIn: false, items: [] };
+          }
+          const items = await this.marketplaceClient.listMine();
+          return { signedIn: true, items };
+        })();
+      }
+      case "marketplace_installed_list": {
+        return { records: listInstalledTemplates(this.store) };
+      }
+      case "marketplace_preflight_pack": {
+        const toStrList = (v: unknown) =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+        return buildPackDraftPreflight(this.store, {
+          agentIds: toStrList(args.agentIds),
+          playbookIds: toStrList(args.playbookIds),
+          toolIds: toStrList(args.toolIds),
+          skillIds: toStrList(args.skillIds),
+          scheduleIds: toStrList(args.scheduleIds),
+          includeLinkedDependencies: args.includeLinkedDependencies === true,
+        });
+      }
+      case "marketplace_export_klpack": {
+        const toStrList = (v: unknown) =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+        const title = validation(args.title, "模板名称", 100).trim();
+        const cloudStatus = this.cloudService.getStatusSnapshot();
+        const remixedFrom =
+          args.remixedFrom && typeof args.remixedFrom === "object"
+            ? (args.remixedFrom as KlpackRemixedFromRef)
+            : undefined;
+        return exportKlpackArchive(this.store, {
+          title,
+          slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
+          kind: typeof args.kind === "string" ? (args.kind as KlpackTemplateKind) : undefined,
+          summary: typeof args.summary === "string" ? args.summary : "",
+          description: typeof args.description === "string" ? args.description : "",
+          category: typeof args.category === "string" ? (args.category as KlpackCategory) : "other",
+          tags: toStrList(args.tags),
+          icon: typeof args.icon === "string" ? args.icon : undefined,
+          version: typeof args.version === "string" && args.version.trim() ? args.version.trim() : "1.0.0",
+          authorName: cloudStatus.user?.displayName || cloudStatus.user?.email?.split("@")[0] || undefined,
+          authorUserId: cloudStatus.user?.id,
+          remixedFrom,
+          agentIds: toStrList(args.agentIds),
+          playbookIds: toStrList(args.playbookIds),
+          toolIds: toStrList(args.toolIds),
+          skillIds: toStrList(args.skillIds),
+          scheduleIds: toStrList(args.scheduleIds),
+          includeLinkedDependencies: args.includeLinkedDependencies === true,
+        });
+      }
+      case "marketplace_publish": {
+        const toStrList = (v: unknown) =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+        const title = validation(args.title, "模板名称", 100).trim();
+        const visibility: MarketplaceVisibilityMode = args.visibility === "unlisted" ? "unlisted" : "public";
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择「导出离线 .klpack 文件」）。");
+          }
+          const cloudStatus = this.cloudService.getStatusSnapshot();
+          const remixedFrom =
+            args.remixedFrom && typeof args.remixedFrom === "object"
+              ? (args.remixedFrom as KlpackRemixedFromRef)
+              : undefined;
+          const exported = exportKlpackArchive(this.store, {
+            title,
+            slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
+            kind: typeof args.kind === "string" ? (args.kind as KlpackTemplateKind) : undefined,
+            summary: typeof args.summary === "string" ? args.summary : "",
+            description: typeof args.description === "string" ? args.description : "",
+            category: typeof args.category === "string" ? (args.category as KlpackCategory) : "other",
+            tags: toStrList(args.tags),
+            icon: typeof args.icon === "string" ? args.icon : undefined,
+            version: typeof args.version === "string" && args.version.trim() ? args.version.trim() : "1.0.0",
+            authorName: cloudStatus.user?.displayName || cloudStatus.user?.email?.split("@")[0] || undefined,
+            authorUserId: cloudStatus.user?.id,
+            remixedFrom,
+            agentIds: toStrList(args.agentIds),
+            playbookIds: toStrList(args.playbookIds),
+            toolIds: toStrList(args.toolIds),
+            skillIds: toStrList(args.skillIds),
+            scheduleIds: toStrList(args.scheduleIds),
+            includeLinkedDependencies: args.includeLinkedDependencies === true,
+          });
+          const published = await this.marketplaceClient.publishTemplate({
+            slug: exported.slug,
+            kind: exported.manifest.kind,
+            title: exported.manifest.title,
+            summary: exported.manifest.summary,
+            description: exported.manifest.description,
+            category: exported.manifest.category,
+            tags: exported.manifest.tags,
+            icon: exported.manifest.icon,
+            version: exported.manifest.version,
+            appVersion: exported.manifest.appVersion,
+            visibility,
+            remixedFromSlug: exported.manifest.remixedFrom?.slug,
+            remixedFromTitle: exported.manifest.remixedFrom?.title,
+            remixedFromAuthor: exported.manifest.remixedFrom?.authorName,
+            counts: exported.manifest.counts,
+            security: exported.manifest.securitySummary,
+            manifest: exported.manifest,
+            archiveBase64: exported.archiveBase64,
+          });
+          return {
+            ...published,
+            sanitization: exported.sanitization,
+          };
+        })();
+      }
+      case "marketplace_update_published": {
+        const slug = validation(args.slug, "模板标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const template = await this.marketplaceClient.updateTemplate(slug, {
+            ...(typeof args.title === "string" ? { title: args.title } : {}),
+            ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+            ...(typeof args.description === "string" ? { description: args.description } : {}),
+            ...(typeof args.category === "string" ? { category: args.category as KlpackCategory } : {}),
+            ...(Array.isArray(args.tags)
+              ? { tags: args.tags.filter((x): x is string => typeof x === "string") }
+              : {}),
+            ...(args.visibility === "public" || args.visibility === "unlisted"
+              ? { visibility: args.visibility }
+              : {}),
+          });
+          return { template };
+        })();
+      }
+      case "marketplace_delete_published": {
+        const slug = validation(args.slug, "模板标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          return this.marketplaceClient.deleteTemplate(slug);
+        })();
+      }
+      case "marketplace_toggle_star": {
+        const slug = validation(args.slug, "模板标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          return this.marketplaceClient.toggleStar(slug);
+        })();
+      }
+      case "marketplace_report": {
+        const slug = validation(args.slug, "模板标识", 128).trim();
+        const reason = validation(args.reason, "举报原因", 64).trim();
+        const detail = typeof args.detail === "string" ? args.detail.trim() : undefined;
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          return this.marketplaceClient.reportTemplate(slug, reason, detail);
+        })();
+      }
+      case "marketplace_inspect_template": {
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+            const b64 = validation(args.archiveBase64, ".klpack 文件内容", 32 * 1024 * 1024);
+            const preview = inspectKlpackArchive(this.store, Buffer.from(b64, "base64"));
+            return {
+              source: "file" as const,
+              preview,
+              archiveBase64: b64,
+            };
+          }
+          const slug = validation(args.slug, "模板标识", 128).trim();
+          const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
+          const preview = inspectKlpackArchive(this.store, downloaded.archiveBuf);
+          return {
+            source: downloaded.source,
+            detail: downloaded.detail,
+            preview,
+            archiveBase64: downloaded.archiveBuf.toString("base64"),
+          };
+        })();
+      }
+      case "marketplace_install_remix": {
+        const toOptStrList = (v: unknown) =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : undefined;
+        const conflictMode = (
+          args.conflictMode === "overwrite" || args.conflictMode === "skip" ? args.conflictMode : "rename_copy"
+        ) as KlpackConflictMode;
+        const partnerOverrides =
+          args.partnerOverrides && typeof args.partnerOverrides === "object"
+            ? (args.partnerOverrides as Record<string, KlpackPartnerOverride>)
+            : undefined;
+        const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          let archiveBuf: Buffer;
+          let source: "cloud" | "builtin" | "file" =
+            args.source === "cloud" || args.source === "builtin" ? args.source : "file";
+          let sourceSlug = typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined;
+          let sourceAuthorName = typeof args.authorName === "string" && args.authorName.trim() ? args.authorName.trim() : undefined;
+
+          if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+            const b64 = validation(args.archiveBase64, ".klpack 文件内容", 32 * 1024 * 1024);
+            archiveBuf = Buffer.from(b64, "base64");
+          } else {
+            const slug = validation(args.slug, "模板标识", 128).trim();
+            const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
+            archiveBuf = downloaded.archiveBuf;
+            source = downloaded.source;
+            sourceSlug = slug;
+            sourceAuthorName = downloaded.detail?.authorName || sourceAuthorName;
+          }
+
+          const installed = installKlpackArchive(this.store, archiveBuf, {
+            orgId,
+            conflictMode,
+            selectedPartnerKeys: toOptStrList(args.selectedPartnerKeys),
+            selectedPlaybookKeys: toOptStrList(args.selectedPlaybookKeys),
+            selectedToolSlugs: toOptStrList(args.selectedToolSlugs),
+            selectedSkillIds: toOptStrList(args.selectedSkillIds),
+            selectedAutomationKeys: toOptStrList(args.selectedAutomationKeys),
+            partnerOverrides,
+            source,
+            sourceSlug,
+            sourceAuthorName,
+          });
+
+          for (const t of installed.created.tools) {
+            this.a2uiSessions.closeSessionsForTool(t.id);
+          }
+          if (source === "cloud" && sourceSlug) {
+            void this.marketplaceClient.recordCloudInstall(sourceSlug);
+          }
+          this.publish(this.snapshot());
+          return installed;
+        })();
       }
       case "os_sandbox_settings_get": {
         const saved = this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY);

@@ -38,7 +38,7 @@ pub(crate) fn parse_deep_link_url(raw: &str) -> Option<DeepLinkCommand> {
     } else {
         "open".to_string()
     };
-    if !matches!(action.as_str(), "task" | "run" | "open" | "auth") {
+    if !matches!(action.as_str(), "task" | "run" | "open" | "auth" | "template") {
         return None;
     }
     let mut params = std::collections::BTreeMap::new();
@@ -47,6 +47,9 @@ pub(crate) fn parse_deep_link_url(raw: &str) -> Option<DeepLinkCommand> {
         if !key.is_empty() {
             params.insert(key.to_string(), v.into_owned());
         }
+    }
+    if action == "template" && !params.contains_key("slug") && !path_segment.is_empty() {
+        params.insert("slug".to_string(), path_segment);
     }
     Some(DeepLinkCommand {
         action,

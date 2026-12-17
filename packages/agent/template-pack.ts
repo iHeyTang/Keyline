@@ -1,0 +1,1535 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, relative, sep } from "node:path";
+import { KEYLINE_APP_VERSION, scrubDiagnosticText } from "./diagnostics-updater.ts";
+import {
+  createZipArchive,
+  extractZipArchive,
+  isZipBuffer,
+  KLTOOL_CHECKSUMS_FILE,
+  sha256Hex,
+  type KltoolChecksumsV1,
+  type ZipWriteEntry,
+} from "./kltool-zip.ts";
+import {
+  exportMicroToolPackage,
+  importMicroToolArchive,
+  inspectMicroToolImport,
+} from "./micro-tool-runner.ts";
+import { MICRO_TOOL_ELEVATED_PERMISSIONS } from "./micro-tool-host-api.ts";
+import type {
+  AgentAvatar,
+  AgentProfile,
+  ExecutionSafetyMode,
+  KltoolImportPreview,
+  QuickAction,
+  TaskSchedule,
+  TaskScheduleCadence,
+  ToolRegistryRecord,
+  WorkspacePolicy,
+} from "./protocol.ts";
+import type { AgentSkill } from "./skills.ts";
+import type { AgentStore } from "./store.ts";
+
+export const KLPACK_FORMAT_V1 = "keyline-pack-v1" as const;
+export const KLPACK_MANIFEST_FILE = "manifest.json";
+export const TEMPLATE_REMIX_LEDGER_SETTING_KEY = "template_remix_ledger_v1";
+
+export type KlpackTemplateKind = "bundle" | "partner" | "playbook" | "tool" | "skill";
+export type KlpackCategory =
+  | "engineering"
+  | "product"
+  | "writing"
+  | "research"
+  | "ops"
+  | "design"
+  | "personal"
+  | "other";
+export type KlpackConflictMode = "rename_copy" | "overwrite" | "skip";
+
+export interface KlpackRemixedFromRef {
+  slug: string;
+  title: string;
+  authorName?: string;
+  version?: string;
+}
+
+export interface KlpackCounts {
+  partners: number;
+  playbooks: number;
+  tools: number;
+  skills: number;
+  automations: number;
+}
+
+export interface KlpackSecuritySummary {
+  hasMicroToolScripts: boolean;
+  hasSkillScripts: boolean;
+  elevatedToolPermissions: string[];
+  toolExecCommands: string[];
+  sanitizationApplied: boolean;
+  redactedCount: number;
+}
+
+export interface KlpackPartnerEntry {
+  localKey: string;
+  name: string;
+  roleTitle?: string;
+  description: string;
+  systemPrompt: string;
+  avatar?: AgentAvatar;
+  preferredProviderPreset?: string;
+  workspacePolicy: WorkspacePolicy;
+  recommendedSafetyMode?: ExecutionSafetyMode;
+  boundSkillSlugs: string[];
+  boundToolSlugs: string[];
+  playbookKeys: string[];
+}
+
+export interface KlpackPlaybookEntry {
+  localKey: string;
+  title: string;
+  description: string;
+  kind: QuickAction["kind"];
+  slashSlug?: string;
+  defaultMode?: QuickAction["defaultMode"];
+  promptTemplate?: string;
+  autoSend?: boolean;
+  showInLauncher?: boolean;
+  showInContext?: boolean;
+  acceptsInput?: QuickAction["acceptsInput"];
+  acceptExtensions?: string[];
+  matchApps?: string[];
+  matchUrlPatterns?: string[];
+  preferredPartnerKey?: string;
+}
+
+export interface KlpackToolRefEntry {
+  slug: string;
+  title: string;
+  description: string;
+  version: string;
+  archivePath: string;
+  permissions: string[];
+  hasCustomView: boolean;
+  scopeMode?: ToolRegistryRecord["scopeMode"];
+}
+
+export interface KlpackSkillRefEntry {
+  id: string;
+  name: string;
+  description: string;
+  dirPath: string;
+  fileCount: number;
+  hasScripts: boolean;
+}
+
+export interface KlpackAutomationDraftEntry {
+  localKey: string;
+  kind: "schedule";
+  title: string;
+  text: string;
+  cadence: TaskScheduleCadence;
+  workflowMode?: TaskSchedule["workflowMode"];
+  requireApprovalOnWrite?: boolean;
+  preferredPartnerKey?: string;
+}
+
+export interface KlpackManifestV1 {
+  format: typeof KLPACK_FORMAT_V1;
+  id: string;
+  slug: string;
+  kind: KlpackTemplateKind;
+  title: string;
+  summary: string;
+  description?: string;
+  category: KlpackCategory;
+  tags: string[];
+  icon?: string;
+  version: string;
+  author?: {
+    name: string;
+    userId?: string;
+  };
+  remixedFrom?: KlpackRemixedFromRef;
+  createdAt: number;
+  appVersion: string;
+  counts: KlpackCounts;
+  securitySummary: KlpackSecuritySummary;
+  contents: {
+    partners: KlpackPartnerEntry[];
+    playbooks: KlpackPlaybookEntry[];
+    tools: KlpackToolRefEntry[];
+    skills: KlpackSkillRefEntry[];
+    automations: KlpackAutomationDraftEntry[];
+  };
+}
+
+export interface SanitizationFinding {
+  category: "secret" | "local_path" | "webhook" | "private_key";
+  sourceLabel: string;
+  preview: string;
+  count: number;
+}
+
+export interface KlpackSanitizationReport {
+  clean: boolean;
+  redactedCount: number;
+  findings: SanitizationFinding[];
+  guaranteedExcluded: string[];
+}
+
+export interface KlpackPackSelectionInput {
+  agentIds?: string[];
+  playbookIds?: string[];
+  toolIds?: string[];
+  skillIds?: string[];
+  scheduleIds?: string[];
+  includeLinkedDependencies?: boolean;
+}
+
+export interface KlpackPreflightResult {
+  suggestedKind: KlpackTemplateKind;
+  suggestedTitle: string;
+  suggestedSlug: string;
+  suggestedSummary: string;
+  suggestedCategory: KlpackCategory;
+  detectedRemixedFrom?: KlpackRemixedFromRef;
+  resolvedSelection: {
+    agentIds: string[];
+    playbookIds: string[];
+    toolIds: string[];
+    skillIds: string[];
+    scheduleIds: string[];
+  };
+  linkedSuggestions: {
+    playbookIds: string[];
+    toolIds: string[];
+    skillIds: string[];
+    scheduleIds: string[];
+  };
+  counts: KlpackCounts;
+  securitySummary: KlpackSecuritySummary;
+  sanitization: KlpackSanitizationReport;
+  warnings: string[];
+}
+
+export interface ExportKlpackOptions extends KlpackPackSelectionInput {
+  slug?: string;
+  kind?: KlpackTemplateKind;
+  title: string;
+  summary?: string;
+  description?: string;
+  category?: KlpackCategory;
+  tags?: string[];
+  icon?: string;
+  version?: string;
+  authorName?: string;
+  authorUserId?: string;
+  remixedFrom?: KlpackRemixedFromRef;
+}
+
+export interface ExportKlpackResult {
+  filename: string;
+  slug: string;
+  manifest: KlpackManifestV1;
+  archiveBase64: string;
+  sha256: string;
+  sizeBytes: number;
+  sanitization: KlpackSanitizationReport;
+}
+
+export interface KlpackInstallPreview {
+  manifest: KlpackManifestV1;
+  sha256: string;
+  sizeBytes: number;
+  checksumVerified: boolean;
+  toolPreviews: Record<string, KltoolImportPreview>;
+  conflicts: {
+    partners: string[];
+    playbooks: string[];
+    tools: string[];
+    skills: string[];
+    automations: string[];
+  };
+  warnings: string[];
+}
+
+export interface KlpackPartnerOverride {
+  name?: string;
+  roleTitle?: string;
+  systemPrompt?: string;
+  avatarColor?: string;
+}
+
+export interface InstallKlpackOptions {
+  orgId?: string;
+  conflictMode?: KlpackConflictMode;
+  selectedPartnerKeys?: string[];
+  selectedPlaybookKeys?: string[];
+  selectedToolSlugs?: string[];
+  selectedSkillIds?: string[];
+  selectedAutomationKeys?: string[];
+  partnerOverrides?: Record<string, KlpackPartnerOverride>;
+  source?: "cloud" | "builtin" | "file";
+  sourceSlug?: string;
+  sourceAuthorName?: string;
+}
+
+export interface InstallKlpackResult {
+  installedRecordId: string;
+  templateSlug: string;
+  templateTitle: string;
+  created: {
+    partners: Array<{ id: string; slug: string; name: string }>;
+    playbooks: Array<{ id: string; title: string }>;
+    tools: Array<{ id: string; slug: string; title: string }>;
+    skills: Array<{ id: string; name: string }>;
+    automations: Array<{ id: string; title: string }>;
+  };
+  skipped: string[];
+  warnings: string[];
+}
+
+export interface InstalledTemplateRecord {
+  id: string;
+  source: "cloud" | "builtin" | "file";
+  templateSlug: string;
+  templateTitle: string;
+  templateKind: KlpackTemplateKind;
+  version: string;
+  authorName?: string;
+  remixedFrom?: KlpackRemixedFromRef;
+  installedAt: number;
+  entityIds: {
+    partners: string[];
+    playbooks: string[];
+    tools: string[];
+    skills: string[];
+    automations: string[];
+  };
+}
+
+interface TemplateRemixLedgerV1 {
+  version: 1;
+  records: InstalledTemplateRecord[];
+}
+
+const IGNORED_SKILL_FILES = new Set([
+  ".DS_Store",
+  "Thumbs.db",
+  ".git",
+  ".env",
+  ".env.local",
+  "node_modules",
+  "__pycache__",
+  ".keyline-managed",
+  ".keyline-source.json",
+  "_meta.json",
+]);
+
+const TEXT_EXTENSIONS = new Set([
+  ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml",
+  ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sh", ".zsh",
+  ".css", ".html", ".htm", ".svg", ".xml", ".sql", ".csv",
+]);
+
+const EXTRA_SECRET_PATTERNS: ReadonlyArray<{
+  category: SanitizationFinding["category"];
+  pattern: RegExp;
+  replacement: string;
+}> = [
+  {
+    category: "private_key",
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    replacement: "[REDACTED_PRIVATE_KEY]",
+  },
+  {
+    category: "webhook",
+    pattern: /https:\/\/(?:open\.feishu\.cn\/open-apis\/bot\/v2\/hook|oapi\.dingtalk\.com\/robot\/send|qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send|hooks\.slack\.com\/services|discord(?:app)?\.com\/api\/webhooks)\/[^\s"'`)]+/gi,
+    replacement: "[REDACTED_WEBHOOK_URL]",
+  },
+  {
+    category: "secret",
+    pattern: /\b(?:AKIA[0-9A-Z]{16}|LTAI[0-9A-Za-z]{12,}|sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{16,}|cli_[a-z0-9]{12,})\b/g,
+    replacement: "[REDACTED]",
+  },
+];
+
+const LOCAL_HOST_PATH_PATTERNS: readonly RegExp[] = [
+  /\/Users\/[A-Za-z0-9._-]+(?=\/|\b)/g,
+  /\/home\/[A-Za-z0-9._-]+(?=\/|\b)/g,
+  /[A-Za-z]:\\Users\\[A-Za-z0-9._ -]+(?=\\|\b)/g,
+];
+
+const ELEVATED_SET = new Set<string>(MICRO_TOOL_ELEVATED_PERMISSIONS);
+
+export function slugifyTemplateId(raw: string): string {
+  const ascii = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  if (ascii.length >= 2) return ascii;
+  return `pack-${randomUUID().slice(0, 8)}`;
+}
+
+export function sanitizeTextForShare(
+  input: string,
+  sourceLabel: string,
+  findings: SanitizationFinding[],
+): { text: string; redactedCount: number } {
+  if (!input) return { text: input, redactedCount: 0 };
+  let out = input;
+  let total = 0;
+
+  for (const rule of EXTRA_SECRET_PATTERNS) {
+    let hitCount = 0;
+    let firstPreview = "";
+    out = out.replace(rule.pattern, (match) => {
+      hitCount += 1;
+      if (!firstPreview) {
+        firstPreview = match.length > 24 ? `${match.slice(0, 10)}…${match.slice(-4)}` : "[REDACTED]";
+      }
+      return rule.replacement;
+    });
+    if (hitCount > 0) {
+      total += hitCount;
+      findings.push({ category: rule.category, sourceLabel, preview: firstPreview, count: hitCount });
+    }
+  }
+
+  const afterScrub = scrubDiagnosticText(out);
+  if (afterScrub !== out) {
+    const beforeMarks = (out.match(/\[REDACTED\]/g) || []).length;
+    const afterMarks = (afterScrub.match(/\[REDACTED\]/g) || []).length;
+    const added = Math.max(1, afterMarks - beforeMarks);
+    total += added;
+    findings.push({
+      category: "secret",
+      sourceLabel,
+      preview: "疑似密钥 / Token 已自动脱敏",
+      count: added,
+    });
+    out = afterScrub;
+  }
+
+  let pathHits = 0;
+  let firstPathPreview = "";
+  for (const pat of LOCAL_HOST_PATH_PATTERNS) {
+    out = out.replace(pat, (match) => {
+      pathHits += 1;
+      if (!firstPathPreview) firstPathPreview = match;
+      return "~";
+    });
+  }
+  if (pathHits > 0) {
+    total += pathHits;
+    findings.push({
+      category: "local_path",
+      sourceLabel,
+      preview: `${firstPathPreview} → ~`,
+      count: pathHits,
+    });
+  }
+
+  return { text: out, redactedCount: total };
+}
+
+function readRemixLedger(store: AgentStore): TemplateRemixLedgerV1 {
+  const raw = store.workspace.getWorkspaceSettingJson<TemplateRemixLedgerV1>(TEMPLATE_REMIX_LEDGER_SETTING_KEY);
+  if (raw && raw.version === 1 && Array.isArray(raw.records)) {
+    return raw;
+  }
+  return { version: 1, records: [] };
+}
+
+function writeRemixLedger(store: AgentStore, ledger: TemplateRemixLedgerV1): void {
+  store.workspace.setWorkspaceSettingJson(TEMPLATE_REMIX_LEDGER_SETTING_KEY, {
+    version: 1,
+    records: ledger.records.slice(0, 200),
+  });
+}
+
+export function listInstalledTemplates(store: AgentStore): InstalledTemplateRecord[] {
+  return [...readRemixLedger(store).records].sort((a, b) => b.installedAt - a.installedAt);
+}
+
+export function findRemixSourceForEntities(
+  store: AgentStore,
+  selection: {
+    agentIds?: string[];
+    playbookIds?: string[];
+    toolIds?: string[];
+    skillIds?: string[];
+  },
+): KlpackRemixedFromRef | undefined {
+  const records = listInstalledTemplates(store);
+  const agentSet = new Set(selection.agentIds ?? []);
+  const pbSet = new Set(selection.playbookIds ?? []);
+  const toolSet = new Set(selection.toolIds ?? []);
+  const skillSet = new Set(selection.skillIds ?? []);
+
+  for (const rec of records) {
+    const matched =
+      rec.entityIds.partners.some((id) => agentSet.has(id))
+      || rec.entityIds.playbooks.some((id) => pbSet.has(id))
+      || rec.entityIds.tools.some((id) => toolSet.has(id))
+      || rec.entityIds.skills.some((id) => skillSet.has(id));
+    if (matched) {
+      return {
+        slug: rec.templateSlug,
+        title: rec.templateTitle,
+        ...(rec.authorName ? { authorName: rec.authorName } : {}),
+        version: rec.version,
+      };
+    }
+  }
+  return undefined;
+}
+
+function collectSkillFilesForPack(
+  skill: AgentSkill,
+  findings: SanitizationFinding[],
+): { entries: ZipWriteEntry[]; fileCount: number; hasScripts: boolean; redactedCount: number } {
+  const entries: ZipWriteEntry[] = [];
+  let hasScripts = false;
+  let redactedCount = 0;
+  const basePrefix = `skills/${skill.id}`;
+
+  if (skill.packageDir && existsSync(skill.packageDir)) {
+    const walk = (dir: string) => {
+      for (const dirent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (IGNORED_SKILL_FILES.has(dirent.name) || dirent.name.startsWith(".env")) continue;
+        const full = join(dir, dirent.name);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!st.isFile() || st.size > 4 * 1024 * 1024) continue;
+        const rel = relative(skill.packageDir!, full).split(sep).join("/");
+        const lowerRel = rel.toLowerCase();
+        if (lowerRel.startsWith("scripts/") || lowerRel.startsWith("bin/")) {
+          hasScripts = true;
+        }
+        const ext = extname(dirent.name).toLowerCase();
+        let data: Buffer;
+        if (TEXT_EXTENSIONS.has(ext) || dirent.name.toLowerCase() === "skill.md") {
+          const rawText = readFileSync(full, "utf8");
+          const clean = sanitizeTextForShare(rawText, `技能 ${skill.name} (${rel})`, findings);
+          redactedCount += clean.redactedCount;
+          data = Buffer.from(clean.text, "utf8");
+        } else {
+          data = readFileSync(full);
+        }
+        entries.push({
+          name: `${basePrefix}/${rel}`,
+          data,
+          mode: (st.mode & 0o111) ? 0o755 : 0o644,
+        });
+      }
+    };
+    walk(skill.packageDir);
+  }
+
+  if (entries.length === 0) {
+    const clean = sanitizeTextForShare(skill.instructions || "", `技能 ${skill.name} (SKILL.md)`, findings);
+    redactedCount += clean.redactedCount;
+    const frontmatter = `---\nname: ${JSON.stringify(skill.name)}\ndescription: ${JSON.stringify(skill.description || "")}\n---\n\n${clean.text}\n`;
+    entries.push({
+      name: `${basePrefix}/SKILL.md`,
+      data: Buffer.from(frontmatter, "utf8"),
+      mode: 0o644,
+    });
+  }
+
+  return { entries, fileCount: entries.length, hasScripts, redactedCount };
+}
+
+function inferProviderPreset(store: AgentStore, runtimeProviderId?: string): string | undefined {
+  if (!runtimeProviderId) return undefined;
+  try {
+    const provider = store.workspace.listProviders().find((p) => p.id === runtimeProviderId);
+    return provider?.preset || provider?.name || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function inferTemplateKind(counts: KlpackCounts): KlpackTemplateKind {
+  const nonZeroTypes = [
+    counts.partners > 0 ? "partner" : null,
+    counts.playbooks > 0 ? "playbook" : null,
+    counts.tools > 0 ? "tool" : null,
+    counts.skills > 0 ? "skill" : null,
+  ].filter(Boolean) as KlpackTemplateKind[];
+
+  if (nonZeroTypes.length === 1 && counts.automations === 0) {
+    const only = nonZeroTypes[0]!;
+    if (
+      (only === "partner" && counts.partners === 1)
+      || (only === "playbook" && counts.playbooks === 1)
+      || (only === "tool" && counts.tools === 1)
+      || (only === "skill" && counts.skills === 1)
+    ) {
+      return only;
+    }
+  }
+  return "bundle";
+}
+
+function resolveAssetsForPack(store: AgentStore, input: KlpackPackSelectionInput) {
+  const allAgents = store.workspace.listAgents(false);
+  const allPlaybooks = store.workspace.listQuickActions();
+  const allTools = store.workspace.listTools();
+  const allSkills = store.skills.list();
+  const allSchedules = store.background.schedules();
+
+  const agentById = new Map(allAgents.map((a) => [a.id, a]));
+  const playbookById = new Map(allPlaybooks.map((p) => [p.id, p]));
+  const toolById = new Map(allTools.map((t) => [t.id, t]));
+  const toolBySlug = new Map(allTools.map((t) => [t.slug, t]));
+  const skillById = new Map(allSkills.map((s) => [s.id, s]));
+  const scheduleById = new Map(allSchedules.map((s) => [s.id, s]));
+
+  const agentIds = new Set((input.agentIds ?? []).filter((id) => agentById.has(id)));
+  const playbookIds = new Set((input.playbookIds ?? []).filter((id) => playbookById.has(id)));
+  const toolIds = new Set((input.toolIds ?? []).filter((id) => toolById.has(id)));
+  const skillIds = new Set((input.skillIds ?? []).filter((id) => skillById.has(id)));
+  const scheduleIds = new Set((input.scheduleIds ?? []).filter((id) => scheduleById.has(id)));
+
+  const linkedPlaybookIds = new Set<string>();
+  const linkedToolIds = new Set<string>();
+  const linkedSkillIds = new Set<string>();
+  const linkedScheduleIds = new Set<string>();
+
+  for (const agentId of agentIds) {
+    const agent = agentById.get(agentId)!;
+    for (const sid of agent.skillIds ?? []) {
+      const sk = skillById.get(sid);
+      if (sk && sk.source === "custom" && !skillIds.has(sk.id)) {
+        linkedSkillIds.add(sk.id);
+      }
+    }
+    for (const extId of agent.extensionIds ?? []) {
+      const t = toolById.get(extId) ?? toolBySlug.get(extId);
+      if (t && t.sourceKind !== "builtin" && !toolIds.has(t.id)) {
+        linkedToolIds.add(t.id);
+      }
+    }
+    for (const pb of allPlaybooks) {
+      if (!pb.isBuiltin && pb.agentId === agentId && !playbookIds.has(pb.id)) {
+        linkedPlaybookIds.add(pb.id);
+      }
+    }
+    for (const sch of allSchedules) {
+      if (sch.targetAgentId === agentId && !scheduleIds.has(sch.id)) {
+        linkedScheduleIds.add(sch.id);
+      }
+    }
+  }
+
+  if (input.includeLinkedDependencies) {
+    for (const id of linkedSkillIds) skillIds.add(id);
+    for (const id of linkedToolIds) toolIds.add(id);
+    for (const id of linkedPlaybookIds) playbookIds.add(id);
+    for (const id of linkedScheduleIds) scheduleIds.add(id);
+  }
+
+  const warnings: string[] = [];
+  const partners = [...agentIds].map((id) => agentById.get(id)!);
+  const playbooks = [...playbookIds].map((id) => playbookById.get(id)!);
+  const tools = [...toolIds]
+    .map((id) => toolById.get(id)!)
+    .filter((t) => {
+      if (t.sourceKind === "builtin") {
+        warnings.push(`内置工具「${t.title}」已由所有 Keyline 客户端自带，将跳过导出源码包。`);
+        return false;
+      }
+      if (!t.packageDir || !existsSync(t.packageDir)) {
+        warnings.push(`微工具「${t.title}」缺少本地包目录，已跳过。`);
+        return false;
+      }
+      return true;
+    });
+  const skills = [...skillIds]
+    .map((id) => skillById.get(id)!)
+    .filter((s) => {
+      if (s.source === "builtin") {
+        warnings.push(`内置技能「${s.name}」已由 Keyline 自带，将仅保留绑定引用。`);
+        return false;
+      }
+      return true;
+    });
+  const schedules = [...scheduleIds].map((id) => scheduleById.get(id)!);
+
+  return {
+    partners,
+    playbooks,
+    tools,
+    skills,
+    schedules,
+    linkedSuggestions: {
+      playbookIds: [...linkedPlaybookIds],
+      toolIds: [...linkedToolIds],
+      skillIds: [...linkedSkillIds],
+      scheduleIds: [...linkedScheduleIds],
+    },
+    warnings,
+    allToolsById: toolById,
+    allSkillsById: skillById,
+  };
+}
+
+export function buildPackDraftPreflight(
+  store: AgentStore,
+  input: KlpackPackSelectionInput,
+): KlpackPreflightResult {
+  const resolved = resolveAssetsForPack(store, input);
+  const findings: SanitizationFinding[] = [];
+  let totalRedacted = 0;
+
+  for (const p of resolved.partners) {
+    totalRedacted += sanitizeTextForShare(p.description || "", `伙伴 ${p.name} 简介`, findings).redactedCount;
+    totalRedacted += sanitizeTextForShare(p.systemPrompt || "", `伙伴 ${p.name} 提示词`, findings).redactedCount;
+  }
+  for (const pb of resolved.playbooks) {
+    totalRedacted += sanitizeTextForShare(pb.description || "", `快捷指令 ${pb.title} 简介`, findings).redactedCount;
+    totalRedacted += sanitizeTextForShare(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings).redactedCount;
+  }
+  for (const sch of resolved.schedules) {
+    totalRedacted += sanitizeTextForShare(sch.text || "", `自动化 ${sch.title} 指令`, findings).redactedCount;
+  }
+
+  let hasMicroToolScripts = false;
+  let hasSkillScripts = false;
+  const elevatedPerms = new Set<string>();
+  const toolExecCommands = new Set<string>();
+
+  for (const tool of resolved.tools) {
+    for (const perm of tool.permissions ?? []) {
+      if (ELEVATED_SET.has(perm)) elevatedPerms.add(perm);
+    }
+    try {
+      const exported = exportMicroToolPackage(tool);
+      const preview = inspectMicroToolImport(
+        { kind: "archive", data: Buffer.from(exported.archiveBase64, "base64") },
+        [],
+      );
+      if ((preview.exec?.scripts?.length ?? 0) > 0 || (preview.exec?.commands?.length ?? 0) > 0) {
+        hasMicroToolScripts = true;
+      }
+      for (const cmd of preview.exec?.commands ?? []) toolExecCommands.add(cmd);
+    } catch {
+      resolved.warnings.push(`微工具「${tool.title}」导出预检异常，请检查其包结构。`);
+    }
+  }
+
+  for (const sk of resolved.skills) {
+    const collected = collectSkillFilesForPack(sk, findings);
+    totalRedacted += collected.redactedCount;
+    if (collected.hasScripts) hasSkillScripts = true;
+  }
+
+  const counts: KlpackCounts = {
+    partners: resolved.partners.length,
+    playbooks: resolved.playbooks.length,
+    tools: resolved.tools.length,
+    skills: resolved.skills.length,
+    automations: resolved.schedules.length,
+  };
+
+  const suggestedKind = inferTemplateKind(counts);
+  const firstTitle =
+    resolved.partners[0]?.name
+    || resolved.playbooks[0]?.title
+    || resolved.tools[0]?.title
+    || resolved.skills[0]?.name
+    || resolved.schedules[0]?.title
+    || "我的 Keyline 套件";
+  const suggestedTitle =
+    suggestedKind === "bundle" && (counts.partners + counts.playbooks + counts.tools + counts.skills) > 1
+      ? `${firstTitle} 套件`
+      : firstTitle;
+  const suggestedSummary =
+    resolved.partners[0]?.description
+    || resolved.playbooks[0]?.description
+    || resolved.tools[0]?.description
+    || resolved.skills[0]?.description
+    || `包含 ${counts.partners} 个伙伴、${counts.playbooks} 条指令、${counts.tools} 个微工具、${counts.skills} 项技能`;
+
+  const detectedRemixedFrom = findRemixSourceForEntities(store, {
+    agentIds: resolved.partners.map((p) => p.id),
+    playbookIds: resolved.playbooks.map((p) => p.id),
+    toolIds: resolved.tools.map((t) => t.id),
+    skillIds: resolved.skills.map((s) => s.id),
+  });
+
+  return {
+    suggestedKind,
+    suggestedTitle: suggestedTitle.slice(0, 80),
+    suggestedSlug: slugifyTemplateId(
+      resolved.tools[0]?.slug || resolved.skills[0]?.id || resolved.partners[0]?.slug || suggestedTitle,
+    ),
+    suggestedSummary: suggestedSummary.slice(0, 300),
+    suggestedCategory: "engineering",
+    ...(detectedRemixedFrom ? { detectedRemixedFrom } : {}),
+    resolvedSelection: {
+      agentIds: resolved.partners.map((p) => p.id),
+      playbookIds: resolved.playbooks.map((p) => p.id),
+      toolIds: resolved.tools.map((t) => t.id),
+      skillIds: resolved.skills.map((s) => s.id),
+      scheduleIds: resolved.schedules.map((s) => s.id),
+    },
+    linkedSuggestions: resolved.linkedSuggestions,
+    counts,
+    securitySummary: {
+      hasMicroToolScripts,
+      hasSkillScripts,
+      elevatedToolPermissions: [...elevatedPerms],
+      toolExecCommands: [...toolExecCommands],
+      sanitizationApplied: true,
+      redactedCount: totalRedacted,
+    },
+    sanitization: {
+      clean: totalRedacted === 0,
+      redactedCount: totalRedacted,
+      findings,
+      guaranteedExcluded: [
+        "系统钥匙串与微工具密钥（ctx.secrets）",
+        "个人长期记忆、聊天记录与项目私有文件",
+        "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
+        "本机绝对路径中的用户名目录已自动替换为 ~",
+      ],
+    },
+    warnings: resolved.warnings,
+  };
+}
+
+export function exportKlpackArchive(
+  store: AgentStore,
+  options: ExportKlpackOptions,
+): ExportKlpackResult {
+  const resolved = resolveAssetsForPack(store, options);
+  const totalSelected =
+    resolved.partners.length
+    + resolved.playbooks.length
+    + resolved.tools.length
+    + resolved.skills.length
+    + resolved.schedules.length;
+  if (totalSelected === 0) {
+    throw new Error("请至少选择 1 个伙伴、快捷指令、微工具、技能或自动化规则再打包分享。");
+  }
+
+  const findings: SanitizationFinding[] = [];
+  let totalRedacted = 0;
+  const zipEntries: ZipWriteEntry[] = [];
+
+  const partnerKeyById = new Map<string, string>();
+  const usedPartnerKeys = new Set<string>();
+  for (const p of resolved.partners) {
+    let key = slugifyTemplateId(p.slug || p.name);
+    let idx = 2;
+    while (usedPartnerKeys.has(key)) {
+      key = `${slugifyTemplateId(p.slug || p.name)}-${idx}`;
+      idx += 1;
+    }
+    usedPartnerKeys.add(key);
+    partnerKeyById.set(p.id, key);
+  }
+
+  const playbookEntries: KlpackPlaybookEntry[] = resolved.playbooks.map((pb, idx) => {
+    const localKey = slugifyTemplateId(pb.slashSlug || pb.title || `playbook-${idx + 1}`);
+    const cleanDesc = sanitizeTextForShare(pb.description || "", `快捷指令 ${pb.title} 简介`, findings);
+    const cleanPrompt = sanitizeTextForShare(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings);
+    totalRedacted += cleanDesc.redactedCount + cleanPrompt.redactedCount;
+    return {
+      localKey: `${localKey}-${idx + 1}`,
+      title: pb.title,
+      description: cleanDesc.text,
+      kind: pb.kind,
+      ...(pb.slashSlug ? { slashSlug: pb.slashSlug } : {}),
+      ...(pb.defaultMode ? { defaultMode: pb.defaultMode } : {}),
+      ...(cleanPrompt.text ? { promptTemplate: cleanPrompt.text } : {}),
+      autoSend: pb.autoSend,
+      showInLauncher: pb.showInLauncher,
+      showInContext: pb.showInContext,
+      acceptsInput: pb.acceptsInput,
+      ...(pb.acceptExtensions?.length ? { acceptExtensions: [...pb.acceptExtensions] } : {}),
+      ...(pb.matchApps?.length ? { matchApps: [...pb.matchApps] } : {}),
+      ...(pb.matchUrlPatterns?.length ? { matchUrlPatterns: [...pb.matchUrlPatterns] } : {}),
+      ...(pb.agentId && partnerKeyById.has(pb.agentId)
+        ? { preferredPartnerKey: partnerKeyById.get(pb.agentId) }
+        : {}),
+    };
+  });
+
+  const playbookKeysByAgentId = new Map<string, string[]>();
+  resolved.playbooks.forEach((pb, idx) => {
+    if (pb.agentId && partnerKeyById.has(pb.agentId)) {
+      const list = playbookKeysByAgentId.get(pb.agentId) ?? [];
+      list.push(playbookEntries[idx]!.localKey);
+      playbookKeysByAgentId.set(pb.agentId, list);
+    }
+  });
+
+  let hasMicroToolScripts = false;
+  let hasSkillScripts = false;
+  const elevatedPerms = new Set<string>();
+  const toolExecCommands = new Set<string>();
+
+  const toolEntries: KlpackToolRefEntry[] = [];
+  for (const tool of resolved.tools) {
+    const exported = exportMicroToolPackage(tool);
+    const buf = Buffer.from(exported.archiveBase64, "base64");
+    const preview = inspectMicroToolImport({ kind: "archive", data: buf }, []);
+    if ((preview.exec?.scripts?.length ?? 0) > 0 || (preview.exec?.commands?.length ?? 0) > 0) {
+      hasMicroToolScripts = true;
+    }
+    for (const cmd of preview.exec?.commands ?? []) toolExecCommands.add(cmd);
+    for (const perm of tool.permissions ?? []) {
+      if (ELEVATED_SET.has(perm)) elevatedPerms.add(perm);
+    }
+    const archivePath = `tools/${tool.slug}.kltool`;
+    zipEntries.push({
+      name: archivePath,
+      data: buf,
+      mode: 0o644,
+    });
+    const cleanDesc = sanitizeTextForShare(tool.description || "", `微工具 ${tool.title} 简介`, findings);
+    totalRedacted += cleanDesc.redactedCount;
+    toolEntries.push({
+      slug: tool.slug,
+      title: tool.title,
+      description: cleanDesc.text,
+      version: tool.version || "1.0.0",
+      archivePath,
+      permissions: [...(tool.permissions ?? [])],
+      hasCustomView: Boolean(tool.hasCustomView),
+      ...(tool.scopeMode ? { scopeMode: tool.scopeMode } : {}),
+    });
+  }
+
+  const skillEntries: KlpackSkillRefEntry[] = [];
+  for (const sk of resolved.skills) {
+    const collected = collectSkillFilesForPack(sk, findings);
+    totalRedacted += collected.redactedCount;
+    if (collected.hasScripts) hasSkillScripts = true;
+    zipEntries.push(...collected.entries);
+    const cleanDesc = sanitizeTextForShare(sk.description || "", `技能 ${sk.name} 简介`, findings);
+    totalRedacted += cleanDesc.redactedCount;
+    skillEntries.push({
+      id: sk.id,
+      name: sk.name,
+      description: cleanDesc.text,
+      dirPath: `skills/${sk.id}`,
+      fileCount: collected.fileCount,
+      hasScripts: collected.hasScripts,
+    });
+  }
+
+  const partnerEntries: KlpackPartnerEntry[] = resolved.partners.map((p) => {
+    const cleanDesc = sanitizeTextForShare(p.description || "", `伙伴 ${p.name} 简介`, findings);
+    const cleanPrompt = sanitizeTextForShare(p.systemPrompt || "", `伙伴 ${p.name} 提示词`, findings);
+    totalRedacted += cleanDesc.redactedCount + cleanPrompt.redactedCount;
+    const boundToolSlugs = (p.extensionIds ?? [])
+      .map((extId) => resolved.allToolsById.get(extId)?.slug ?? extId)
+      .filter(Boolean);
+    return {
+      localKey: partnerKeyById.get(p.id)!,
+      name: p.name,
+      ...(p.roleTitle ? { roleTitle: p.roleTitle } : {}),
+      description: cleanDesc.text,
+      systemPrompt: cleanPrompt.text,
+      avatar: p.avatar,
+      preferredProviderPreset: inferProviderPreset(store, p.runtimeProviderId),
+      workspacePolicy: p.workspacePolicy || "isolated_dir",
+      ...(p.executionSafetyMode ? { recommendedSafetyMode: p.executionSafetyMode } : {}),
+      boundSkillSlugs: [...(p.skillIds ?? [])],
+      boundToolSlugs: Array.from(new Set(boundToolSlugs)),
+      playbookKeys: playbookKeysByAgentId.get(p.id) ?? [],
+    };
+  });
+
+  const automationEntries: KlpackAutomationDraftEntry[] = resolved.schedules.map((sch, idx) => {
+    const cleanText = sanitizeTextForShare(sch.text || "", `自动化 ${sch.title} 指令`, findings);
+    totalRedacted += cleanText.redactedCount;
+    return {
+      localKey: `${slugifyTemplateId(sch.title || "schedule")}-${idx + 1}`,
+      kind: "schedule",
+      title: sch.title,
+      text: cleanText.text,
+      cadence: sch.cadence,
+      ...(sch.workflowMode ? { workflowMode: sch.workflowMode } : {}),
+      ...(typeof sch.requireApprovalOnWrite === "boolean"
+        ? { requireApprovalOnWrite: sch.requireApprovalOnWrite }
+        : {}),
+      ...(sch.targetAgentId && partnerKeyById.has(sch.targetAgentId)
+        ? { preferredPartnerKey: partnerKeyById.get(sch.targetAgentId) }
+        : {}),
+    };
+  });
+
+  const counts: KlpackCounts = {
+    partners: partnerEntries.length,
+    playbooks: playbookEntries.length,
+    tools: toolEntries.length,
+    skills: skillEntries.length,
+    automations: automationEntries.length,
+  };
+
+  const title = options.title.trim() || "未命名 Keyline 模板";
+  const slug = slugifyTemplateId(options.slug?.trim() || title);
+  const kind = options.kind ?? inferTemplateKind(counts);
+  const cleanSummary = sanitizeTextForShare(options.summary?.trim() || "", "模板简介", findings);
+  const cleanDescription = sanitizeTextForShare(options.description?.trim() || "", "模板说明", findings);
+  totalRedacted += cleanSummary.redactedCount + cleanDescription.redactedCount;
+
+  const detectedRemix = options.remixedFrom ?? findRemixSourceForEntities(store, {
+    agentIds: resolved.partners.map((p) => p.id),
+    playbookIds: resolved.playbooks.map((p) => p.id),
+    toolIds: resolved.tools.map((t) => t.id),
+    skillIds: resolved.skills.map((s) => s.id),
+  });
+
+  const manifest: KlpackManifestV1 = {
+    format: KLPACK_FORMAT_V1,
+    id: randomUUID(),
+    slug,
+    kind,
+    title,
+    summary: cleanSummary.text,
+    ...(cleanDescription.text ? { description: cleanDescription.text } : {}),
+    category: options.category ?? "other",
+    tags: Array.from(
+      new Set((options.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean)),
+    ).slice(0, 10),
+    ...(options.icon?.trim() ? { icon: options.icon.trim().slice(0, 32) } : {}),
+    version: options.version?.trim() || "1.0.0",
+    ...(options.authorName?.trim()
+      ? {
+          author: {
+            name: options.authorName.trim(),
+            ...(options.authorUserId ? { userId: options.authorUserId } : {}),
+          },
+        }
+      : {}),
+    ...(detectedRemix ? { remixedFrom: detectedRemix } : {}),
+    createdAt: Date.now(),
+    appVersion: KEYLINE_APP_VERSION,
+    counts,
+    securitySummary: {
+      hasMicroToolScripts,
+      hasSkillScripts,
+      elevatedToolPermissions: [...elevatedPerms],
+      toolExecCommands: [...toolExecCommands],
+      sanitizationApplied: true,
+      redactedCount: totalRedacted,
+    },
+    contents: {
+      partners: partnerEntries,
+      playbooks: playbookEntries,
+      tools: toolEntries,
+      skills: skillEntries,
+      automations: automationEntries,
+    },
+  };
+
+  const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2), "utf8");
+  const allDataEntries: ZipWriteEntry[] = [
+    { name: KLPACK_MANIFEST_FILE, data: manifestBuf, mode: 0o644 },
+    ...zipEntries,
+  ];
+  const checksumFiles: Record<string, string> = {};
+  for (const entry of allDataEntries) {
+    checksumFiles[entry.name] = sha256Hex(entry.data);
+  }
+  const checksums: KltoolChecksumsV1 = { algorithm: "sha256", files: checksumFiles };
+  allDataEntries.push({
+    name: KLTOOL_CHECKSUMS_FILE,
+    data: Buffer.from(JSON.stringify(checksums, null, 2), "utf8"),
+    mode: 0o644,
+  });
+
+  const archiveBuf = createZipArchive(allDataEntries);
+  return {
+    filename: `${slug}.klpack`,
+    slug,
+    manifest,
+    archiveBase64: archiveBuf.toString("base64"),
+    sha256: sha256Hex(archiveBuf),
+    sizeBytes: archiveBuf.byteLength,
+    sanitization: {
+      clean: totalRedacted === 0,
+      redactedCount: totalRedacted,
+      findings,
+      guaranteedExcluded: [
+        "系统钥匙串与微工具密钥（ctx.secrets）",
+        "个人长期记忆、聊天记录与项目私有文件",
+        "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
+        "本机绝对路径中的用户名目录已自动替换为 ~",
+      ],
+    },
+  };
+}
+
+function parseKlpackZip(archiveBuf: Buffer): {
+  manifest: KlpackManifestV1;
+  entryMap: Map<string, Buffer>;
+  checksumVerified: boolean;
+} {
+  if (!isZipBuffer(archiveBuf)) {
+    throw new Error("无效的 .klpack 文件：不是合法的 ZIP 归档格式。");
+  }
+  const entries = extractZipArchive(archiveBuf, {
+    maxFiles: 500,
+    maxTotalBytes: 32 * 1024 * 1024,
+    maxSingleFileBytes: 12 * 1024 * 1024,
+  });
+  const entryMap = new Map<string, Buffer>();
+  for (const e of entries) {
+    entryMap.set(e.name, e.data);
+  }
+  const manifestRaw = entryMap.get(KLPACK_MANIFEST_FILE);
+  if (!manifestRaw) {
+    throw new Error("无效的 .klpack 文件：缺少 manifest.json。");
+  }
+  let manifest: KlpackManifestV1;
+  try {
+    manifest = JSON.parse(manifestRaw.toString("utf8")) as KlpackManifestV1;
+  } catch {
+    throw new Error("无效的 .klpack 文件：manifest.json 无法解析。");
+  }
+  if (manifest.format !== KLPACK_FORMAT_V1 || !manifest.contents) {
+    throw new Error(`不支持的模板包格式：${String((manifest as { format?: unknown }).format ?? "unknown")}。`);
+  }
+
+  let checksumVerified = false;
+  const checksumRaw = entryMap.get(KLTOOL_CHECKSUMS_FILE);
+  if (checksumRaw) {
+    try {
+      const parsed = JSON.parse(checksumRaw.toString("utf8")) as KltoolChecksumsV1;
+      if (parsed.algorithm === "sha256" && parsed.files && typeof parsed.files === "object") {
+        for (const [fileName, expectedHash] of Object.entries(parsed.files)) {
+          const data = entryMap.get(fileName);
+          if (!data || sha256Hex(data) !== expectedHash) {
+            throw new Error(`模板包完整性校验失败：${fileName} 哈希不匹配。`);
+          }
+        }
+        checksumVerified = true;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("完整性校验失败")) throw err;
+    }
+  }
+
+  return { manifest, entryMap, checksumVerified };
+}
+
+export function inspectKlpackArchive(
+  store: AgentStore,
+  archiveInput: Buffer | string,
+): KlpackInstallPreview {
+  const archiveBuf = typeof archiveInput === "string" ? Buffer.from(archiveInput, "base64") : archiveInput;
+  const { manifest, entryMap, checksumVerified } = parseKlpackZip(archiveBuf);
+  const warnings: string[] = [];
+  if (!checksumVerified) {
+    warnings.push("该 .klpack 文件未包含完整性校验清单，安装前请确认来源可信。");
+  }
+
+  const existingAgents = store.workspace.listAgents(false);
+  const existingPlaybooks = store.workspace.listQuickActions();
+  const existingTools = store.workspace.listTools();
+  const existingSkills = store.skills.list();
+  const existingSchedules = store.background.schedules();
+
+  const agentSlugSet = new Set(existingAgents.map((a) => a.slug.toLowerCase()));
+  const agentNameSet = new Set(existingAgents.map((a) => a.name.trim().toLowerCase()));
+  const pbTitleSet = new Set(existingPlaybooks.map((p) => p.title.trim().toLowerCase()));
+  const toolSlugSet = new Set(existingTools.map((t) => t.slug.toLowerCase()));
+  const skillIdSet = new Set(existingSkills.map((s) => s.id.toLowerCase()));
+  const scheduleTitleSet = new Set(existingSchedules.map((s) => s.title.trim().toLowerCase()));
+
+  const toolPreviews: Record<string, KltoolImportPreview> = {};
+  for (const toolRef of manifest.contents.tools ?? []) {
+    const toolBuf = entryMap.get(toolRef.archivePath);
+    if (!toolBuf) {
+      warnings.push(`微工具「${toolRef.title}」的归档文件缺失（${toolRef.archivePath}）。`);
+      continue;
+    }
+    try {
+      toolPreviews[toolRef.slug] = inspectMicroToolImport({ kind: "archive", data: toolBuf }, existingTools);
+    } catch (err) {
+      warnings.push(`微工具「${toolRef.title}」预检失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const conflicts = {
+    partners: (manifest.contents.partners ?? [])
+      .filter((p) => agentSlugSet.has(p.localKey.toLowerCase()) || agentNameSet.has(p.name.trim().toLowerCase()))
+      .map((p) => p.localKey),
+    playbooks: (manifest.contents.playbooks ?? [])
+      .filter((pb) => pbTitleSet.has(pb.title.trim().toLowerCase()))
+      .map((pb) => pb.localKey),
+    tools: (manifest.contents.tools ?? [])
+      .filter((t) => toolSlugSet.has(t.slug.toLowerCase()))
+      .map((t) => t.slug),
+    skills: (manifest.contents.skills ?? [])
+      .filter((s) => skillIdSet.has(s.id.toLowerCase()))
+      .map((s) => s.id),
+    automations: (manifest.contents.automations ?? [])
+      .filter((a) => scheduleTitleSet.has(a.title.trim().toLowerCase()))
+      .map((a) => a.localKey),
+  };
+
+  return {
+    manifest,
+    sha256: sha256Hex(archiveBuf),
+    sizeBytes: archiveBuf.byteLength,
+    checksumVerified,
+    toolPreviews,
+    conflicts,
+    warnings,
+  };
+}
+
+function capSafeImportedSafetyMode(mode?: ExecutionSafetyMode): ExecutionSafetyMode {
+  if (!mode || mode === "full_auto" || mode === "auto_approve") {
+    return "approve_high_risk";
+  }
+  return mode;
+}
+
+function pickLocalRuntimeProviderId(store: AgentStore, preferredPreset?: string): string | undefined {
+  const providers = store.workspace.listProviders();
+  if (providers.length === 0) return undefined;
+  if (preferredPreset) {
+    const lower = preferredPreset.toLowerCase();
+    const matched = providers.find(
+      (p) =>
+        p.available
+        && (p.preset?.toLowerCase() === lower || p.name.toLowerCase().includes(lower)),
+    );
+    if (matched) return matched.id;
+  }
+  const available = providers.find((p) => p.available);
+  if (available) return available.id;
+  return providers[0]?.id;
+}
+
+function uniqueSlug(base: string, existingSet: Set<string>): string {
+  const clean = slugifyTemplateId(base);
+  if (!existingSet.has(clean)) {
+    existingSet.add(clean);
+    return clean;
+  }
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = `${clean}-${i}`;
+    if (!existingSet.has(candidate)) {
+      existingSet.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `${clean}-${randomUUID().slice(0, 4)}`;
+  existingSet.add(fallback);
+  return fallback;
+}
+
+export function installKlpackArchive(
+  store: AgentStore,
+  archiveInput: Buffer | string,
+  options: InstallKlpackOptions = {},
+): InstallKlpackResult {
+  const archiveBuf = typeof archiveInput === "string" ? Buffer.from(archiveInput, "base64") : archiveInput;
+  const { manifest, entryMap } = parseKlpackZip(archiveBuf);
+  const conflictMode: KlpackConflictMode = options.conflictMode ?? "rename_copy";
+
+  const orgId = options.orgId || store.workspace.getActiveOrganizationId() || store.workspace.listOrganizations()[0]?.id;
+  const selectedPartners = options.selectedPartnerKeys ? new Set(options.selectedPartnerKeys) : null;
+  const selectedPlaybooks = options.selectedPlaybookKeys ? new Set(options.selectedPlaybookKeys) : null;
+  const selectedTools = options.selectedToolSlugs ? new Set(options.selectedToolSlugs) : null;
+  const selectedSkills = options.selectedSkillIds ? new Set(options.selectedSkillIds) : null;
+  const selectedAutomations = options.selectedAutomationKeys ? new Set(options.selectedAutomationKeys) : null;
+
+  const created: InstallKlpackResult["created"] = {
+    partners: [],
+    playbooks: [],
+    tools: [],
+    skills: [],
+    automations: [],
+  };
+  const skipped: string[] = [];
+  const warnings: string[] = [];
+
+  // Map template keys/slugs to installed local IDs so cross-references rewire cleanly!
+  const installedSkillIdMap = new Map<string, string>();
+  const installedToolIdMap = new Map<string, string>();
+  const installedPartnerIdMap = new Map<string, string>();
+
+  // 1. Install Skills first so Partners can bind them
+  const existingSkills = new Map(store.skills.list().map((s) => [s.id.toLowerCase(), s]));
+  for (const skRef of manifest.contents.skills ?? []) {
+    if (selectedSkills && !selectedSkills.has(skRef.id)) continue;
+    const prefix = `${skRef.dirPath.replace(/\/+$/, "")}/`;
+    const skillFiles = [...entryMap.entries()].filter(([name]) => name.startsWith(prefix));
+    if (skillFiles.length === 0) {
+      warnings.push(`技能「${skRef.name}」在包中未找到文件，已跳过。`);
+      continue;
+    }
+
+    const exists = existingSkills.has(skRef.id.toLowerCase());
+    if (exists && conflictMode === "skip") {
+      installedSkillIdMap.set(skRef.id, existingSkills.get(skRef.id.toLowerCase())!.id);
+      skipped.push(`技能「${skRef.name}」已存在，已跳过`);
+      continue;
+    }
+
+    const stagingParent = mkdtempSync(join(tmpdir(), "klpack-skill-"));
+    try {
+      let targetSkillId = skRef.id;
+      if (exists && conflictMode === "rename_copy") {
+        targetSkillId = uniqueSlug(`${skRef.id}-remix`, new Set(existingSkills.keys()));
+      }
+      const stagingDir = join(stagingParent, targetSkillId);
+      mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+
+      for (const [fullName, data] of skillFiles) {
+        const rel = fullName.slice(prefix.length);
+        if (!rel || rel.includes("..")) continue;
+        const dest = join(stagingDir, rel);
+        mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+        if (rel.toLowerCase() === "skill.md" && targetSkillId !== skRef.id) {
+          const text = data.toString("utf8");
+          const rewritten = text.replace(/^(---\r?\n[\s\S]*?\bname:\s*)([^\r\n]+)/, `$1${targetSkillId}`);
+          writeFileSync(dest, rewritten, "utf8");
+        } else {
+          writeFileSync(dest, data);
+        }
+      }
+
+      const imported = store.skills.importDirectory(stagingDir, conflictMode === "overwrite");
+      if ("conflict" in imported) {
+        skipped.push(`技能「${skRef.name}」冲突未覆盖`);
+        installedSkillIdMap.set(skRef.id, imported.conflict.id);
+      } else {
+        installedSkillIdMap.set(skRef.id, imported.id);
+        existingSkills.set(imported.id.toLowerCase(), imported);
+        created.skills.push({ id: imported.id, name: imported.name });
+      }
+    } catch (err) {
+      warnings.push(`安装技能「${skRef.name}」失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      rmSync(stagingParent, { recursive: true, force: true });
+    }
+  }
+
+  // 2. Install .kltool Micro-Tools next so Partners can bind them
+  const existingTools = new Map(store.workspace.listTools().map((t) => [t.slug.toLowerCase(), t]));
+  const rootToolsDir = join(store.dataDir, "micro-tools");
+  for (const toolRef of manifest.contents.tools ?? []) {
+    if (selectedTools && !selectedTools.has(toolRef.slug)) continue;
+    const toolBuf = entryMap.get(toolRef.archivePath);
+    if (!toolBuf) {
+      warnings.push(`微工具「${toolRef.title}」归档缺失，已跳过。`);
+      continue;
+    }
+    const existing = existingTools.get(toolRef.slug.toLowerCase());
+    if (existing && conflictMode === "skip") {
+      installedToolIdMap.set(toolRef.slug, existing.id);
+      skipped.push(`微工具「${toolRef.title}」已存在，已跳过`);
+      continue;
+    }
+    try {
+      const toolInput = importMicroToolArchive(toolBuf, rootToolsDir, "community_package");
+      if (existing && conflictMode === "rename_copy") {
+        const remixedSlug = uniqueSlug(`${toolInput.slug}-remix`, new Set(existingTools.keys()));
+        toolInput.id = `tool:${remixedSlug}`;
+        toolInput.slug = remixedSlug;
+        toolInput.title = `${toolInput.title} (Remix)`;
+      }
+      const saved = store.workspace.upsertTool(toolInput);
+      installedToolIdMap.set(toolRef.slug, saved.id);
+      existingTools.set(saved.slug.toLowerCase(), saved);
+      created.tools.push({ id: saved.id, slug: saved.slug, title: saved.title });
+    } catch (err) {
+      warnings.push(`安装微工具「${toolRef.title}」失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 3. Install Partners (rewiring skills & tools, respecting Remix overrides)
+  const existingAgents = store.workspace.listAgents(false, orgId);
+  const existingAgentSlugs = new Set(existingAgents.map((a) => a.slug.toLowerCase()));
+  const existingAgentBySlug = new Map(existingAgents.map((a) => [a.slug.toLowerCase(), a]));
+
+  for (const p of manifest.contents.partners ?? []) {
+    if (selectedPartners && !selectedPartners.has(p.localKey)) continue;
+    const override = options.partnerOverrides?.[p.localKey];
+    const desiredName = override?.name?.trim() || p.name;
+    const existing = existingAgentBySlug.get(p.localKey.toLowerCase())
+      ?? existingAgents.find((a) => a.name.trim().toLowerCase() === desiredName.trim().toLowerCase());
+
+    if (existing && conflictMode === "skip") {
+      installedPartnerIdMap.set(p.localKey, existing.id);
+      skipped.push(`伙伴「${desiredName}」已存在，已跳过`);
+      continue;
+    }
+
+    const mappedSkillIds = Array.from(
+      new Set(
+        (p.boundSkillSlugs ?? [])
+          .map((sid) => installedSkillIdMap.get(sid) ?? (store.skills.get(sid)?.id))
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const mappedToolIds = Array.from(
+      new Set(
+        (p.boundToolSlugs ?? [])
+          .map((slug) => installedToolIdMap.get(slug) ?? existingTools.get(slug.toLowerCase())?.id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+
+    const avatar: AgentAvatar = {
+      ...(p.avatar ?? { icon: desiredName.slice(0, 1).toUpperCase(), color: "#2563eb" }),
+      ...(override?.avatarColor ? { color: override.avatarColor } : {}),
+    };
+
+    const isOverwrite = Boolean(existing && conflictMode === "overwrite");
+    const finalName =
+      existing && conflictMode === "rename_copy" && desiredName === p.name
+        ? `${desiredName} (Remix)`
+        : desiredName;
+    const finalSlug = isOverwrite ? existing!.slug : uniqueSlug(p.localKey, existingAgentSlugs);
+
+    const pickedProviderId = pickLocalRuntimeProviderId(store, p.preferredProviderPreset);
+    const saved = store.workspace.upsertAgent({
+      ...(isOverwrite ? { id: existing!.id } : {}),
+      ...(orgId ? { orgId } : {}),
+      slug: finalSlug,
+      name: finalName,
+      roleTitle: override?.roleTitle?.trim() || p.roleTitle,
+      description: p.description,
+      systemPrompt: override?.systemPrompt !== undefined ? override.systemPrompt : p.systemPrompt,
+      avatar,
+      ...(pickedProviderId ? { runtimeProviderId: pickedProviderId } : {}),
+      workspacePolicy: p.workspacePolicy || "isolated_dir",
+      executionSafetyMode: capSafeImportedSafetyMode(p.recommendedSafetyMode),
+      skillIds: mappedSkillIds,
+      extensionIds: mappedToolIds,
+    });
+    installedPartnerIdMap.set(p.localKey, saved.id);
+    created.partners.push({ id: saved.id, slug: saved.slug, name: saved.name });
+  }
+
+  // 4. Install Playbooks (rewiring preferredPartnerKey -> installed agentId)
+  const existingPlaybooks = store.workspace.listQuickActions();
+  const existingPbByTitle = new Map(existingPlaybooks.map((p) => [p.title.trim().toLowerCase(), p]));
+  for (const pb of manifest.contents.playbooks ?? []) {
+    if (selectedPlaybooks && !selectedPlaybooks.has(pb.localKey)) continue;
+    const existing = existingPbByTitle.get(pb.title.trim().toLowerCase());
+    if (existing && conflictMode === "skip") {
+      skipped.push(`快捷指令「${pb.title}」已存在，已跳过`);
+      continue;
+    }
+    const isOverwrite = Boolean(existing && !existing.isBuiltin && conflictMode === "overwrite");
+    const finalTitle =
+      existing && conflictMode === "rename_copy" ? `${pb.title} (Remix)` : pb.title;
+    const boundAgentId = pb.preferredPartnerKey ? installedPartnerIdMap.get(pb.preferredPartnerKey) : undefined;
+
+    const saved = store.workspace.upsertQuickAction({
+      ...(isOverwrite ? { id: existing!.id } : {}),
+      title: finalTitle,
+      description: pb.description,
+      kind: pb.kind || "agent_prompt",
+      ...(pb.slashSlug
+        ? {
+            slashSlug:
+              existing && conflictMode === "rename_copy"
+                ? `${pb.slashSlug}-${randomUUID().slice(0, 4)}`
+                : pb.slashSlug,
+          }
+        : {}),
+      ...(pb.defaultMode ? { defaultMode: pb.defaultMode } : {}),
+      ...(boundAgentId ? { agentId: boundAgentId } : {}),
+      ...(pb.promptTemplate ? { promptTemplate: pb.promptTemplate } : {}),
+      autoSend: Boolean(pb.autoSend),
+      showInLauncher: pb.showInLauncher !== false,
+      showInContext: pb.showInContext !== false,
+      acceptsInput: pb.acceptsInput ?? "any",
+      ...(pb.acceptExtensions?.length ? { acceptExtensions: pb.acceptExtensions } : {}),
+      ...(pb.matchApps?.length ? { matchApps: pb.matchApps } : {}),
+      ...(pb.matchUrlPatterns?.length ? { matchUrlPatterns: pb.matchUrlPatterns } : {}),
+    });
+    created.playbooks.push({ id: saved.id, title: saved.title });
+  }
+
+  // 5. Install Automation Drafts (ALWAYS disabled on import for safety!)
+  const existingSchedules = store.background.schedules(undefined, orgId);
+  const existingSchByTitle = new Map(existingSchedules.map((s) => [s.title.trim().toLowerCase(), s]));
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+  for (const auto of manifest.contents.automations ?? []) {
+    if (selectedAutomations && !selectedAutomations.has(auto.localKey)) continue;
+    const existing = existingSchByTitle.get(auto.title.trim().toLowerCase());
+    if (existing && conflictMode === "skip") {
+      skipped.push(`自动化草稿「${auto.title}」已存在，已跳过`);
+      continue;
+    }
+    const finalTitle = existing && conflictMode === "rename_copy" ? `${auto.title} (Remix)` : auto.title;
+    const boundAgentId = auto.preferredPartnerKey ? installedPartnerIdMap.get(auto.preferredPartnerKey) : undefined;
+    try {
+      const createdSchedule = store.createSchedule({
+        requestId: `klpack:${manifest.slug}:${auto.localKey}:${randomUUID().slice(0, 8)}`,
+        ...(orgId ? { orgId } : {}),
+        title: finalTitle,
+        text: auto.text,
+        startsAt: Date.now() + 24 * 60 * 60 * 1000,
+        timeZone: tz,
+        cadence: auto.cadence,
+        ...(boundAgentId ? { targetAgentId: boundAgentId } : {}),
+        ...(auto.workflowMode ? { workflowMode: auto.workflowMode } : {}),
+        requireApprovalOnWrite: auto.requireApprovalOnWrite !== false,
+      });
+      // Safety guardrail: imported automation drafts ALWAYS start paused!
+      store.setScheduleEnabled(createdSchedule.id, false);
+      created.automations.push({ id: createdSchedule.id, title: createdSchedule.title });
+    } catch (err) {
+      warnings.push(`导入自动化草稿「${auto.title}」失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 6. Record installation & Remix genealogy in local ledger
+  const installedRecordId = randomUUID();
+  const templateSlug = options.sourceSlug || manifest.slug;
+  const ledger = readRemixLedger(store);
+  ledger.records.unshift({
+    id: installedRecordId,
+    source: options.source ?? "file",
+    templateSlug,
+    templateTitle: manifest.title,
+    templateKind: manifest.kind,
+    version: manifest.version,
+    authorName: options.sourceAuthorName || manifest.author?.name,
+    ...(manifest.remixedFrom ? { remixedFrom: manifest.remixedFrom } : {}),
+    installedAt: Date.now(),
+    entityIds: {
+      partners: created.partners.map((p) => p.id),
+      playbooks: created.playbooks.map((p) => p.id),
+      tools: created.tools.map((t) => t.id),
+      skills: created.skills.map((s) => s.id),
+      automations: created.automations.map((a) => a.id),
+    },
+  });
+  writeRemixLedger(store, ledger);
+
+  return {
+    installedRecordId,
+    templateSlug,
+    templateTitle: manifest.title,
+    created,
+    skipped,
+    warnings,
+  };
+}
