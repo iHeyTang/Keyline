@@ -409,6 +409,7 @@ interface ActiveRun {
 }
 
 const SHUTDOWN_INTERRUPTED_MESSAGE = "应用关闭或重启，本次运行被中断。已有进展已保留。";
+const PLANNED_RESTART_INTERRUPTED_MESSAGE = "Keyline 正在平滑更新重启，即将自动续跑。已有进展已保留。";
 
 interface ExternalRunMeta {
   trustScope: ConnectorTrustScope;
@@ -8640,6 +8641,43 @@ export class AgentEngine {
     });
   }
 
+  private shutdownInterruptedMessage(): string {
+    return this.plannedRestartPrepared ? PLANNED_RESTART_INTERRUPTED_MESSAGE : SHUTDOWN_INTERRUPTED_MESSAGE;
+  }
+
+  private emitMatterResumeNotice(params: {
+    rootId: string;
+    fallbackChannelId?: string;
+    resumedTaskIds: readonly string[];
+    systemNotice: "planned_restart_resumed" | "abnormal_exit_resumed";
+    label: string;
+    metadata?: Record<string, unknown>;
+  }): void {
+    try {
+      const rootTask = this.store.background.findTask(params.rootId);
+      const channelId = rootTask?.channelId ?? params.fallbackChannelId ?? DEFAULT_CHANNEL_ID;
+      const rawOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
+      const verifiedOwnerId = rawOwnerId && this.store.workspace.findAgent(rawOwnerId) ? rawOwnerId : undefined;
+      const targetTaskId = params.resumedTaskIds.length === 1 ? params.resumedTaskIds[0]! : params.rootId;
+      this.store.workspace.sendMail({
+        channelId,
+        taskId: targetTaskId,
+        rootTaskId: params.rootId,
+        ...(verifiedOwnerId ? { toAgentId: verifiedOwnerId } : {}),
+        kind: "status",
+        subject: params.label,
+        body: params.label,
+        metadata: {
+          systemNotice: params.systemNotice,
+          resumedTaskIds: [...params.resumedTaskIds],
+          ...(params.metadata ?? {}),
+        },
+      });
+    } catch {
+      // Non-fatal resume timeline notice
+    }
+  }
+
   private interruptRunForShutdown(active: ActiveRun) {
     active.interruptedByShutdown = true;
     active.externalAbort?.abort();
@@ -8676,6 +8714,7 @@ export class AgentEngine {
         const rootId = item.rootTaskId;
         const taskIds = item.interruptedTaskIds ?? [];
         let retriedCount = 0;
+        const retriedTaskIds: string[] = [];
         let lastError: unknown = null;
 
         for (const tid of taskIds) {
@@ -8693,6 +8732,7 @@ export class AgentEngine {
               });
             }
             retriedCount += 1;
+            retriedTaskIds.push(retriedTaskId);
           } catch (err) {
             lastError = err;
           }
@@ -8700,12 +8740,21 @@ export class AgentEngine {
 
         if (retriedCount > 0) {
           if (rootId) {
+            const resumeLabel = "已从异常中断恢复，已继续运行";
+            this.emitMatterResumeNotice({
+              rootId,
+              fallbackChannelId: item.channelId,
+              resumedTaskIds: retriedTaskIds,
+              systemNotice: "abnormal_exit_resumed",
+              label: resumeLabel,
+              metadata: { recoveryId: pending.recoveryId },
+            });
             this.store.updateMatterMeta(rootId, {
               matterPhase: "running",
               disposition: "in_progress",
               waitingMeta: null,
               closedAt: null,
-              bossSummary: "已从异常退出中恢复，正在继续推进",
+              bossSummary: resumeLabel,
             });
           }
           hasRetriedBackground = true;
@@ -10592,7 +10641,7 @@ export class AgentEngine {
       if (active.externalAbort?.signal.aborted) {
         if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
           status = "interrupted";
-          failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+          failure = this.shutdownInterruptedMessage();
         } else {
           status = "stopped";
           failure = undefined;
@@ -11056,7 +11105,7 @@ export class AgentEngine {
               closeOpenThinking();
               if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
                 status = "interrupted";
-                failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+                failure = this.shutdownInterruptedMessage();
               } else if (active.stopRequested) {
                 status = "stopped";
                 failure = undefined;
@@ -11270,7 +11319,7 @@ export class AgentEngine {
     } catch (error) {
       if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
         status = "interrupted";
-        failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+        failure = this.shutdownInterruptedMessage();
       } else if (active.stopRequested) {
         status = "stopped";
         failure = undefined;
@@ -11291,7 +11340,7 @@ export class AgentEngine {
       }
       if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
         status = "interrupted";
-        failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+        failure = this.shutdownInterruptedMessage();
       } else if (active.stopRequested) {
         status = "stopped";
         failure = undefined;
@@ -14125,6 +14174,7 @@ export class AgentEngine {
           const rootId = item.rootTaskId;
           const taskIds = item.interruptedTaskIds ?? [];
           let retriedCount = 0;
+          const retriedTaskIds: string[] = [];
           let lastError: unknown = null;
           for (const tid of taskIds) {
             const current = this.store.background.findTask(tid);
@@ -14141,18 +14191,35 @@ export class AgentEngine {
                 });
               }
               retriedCount += 1;
+              retriedTaskIds.push(retriedTaskId);
             } catch (err) {
               lastError = err;
             }
           }
           if (retriedCount > 0) {
             if (rootId) {
+              const resumeLabel = checkpoint.reason === "update_restart" || checkpoint.reason === "drain_swap"
+                ? "已更新至新版本，已自动续跑"
+                : "已重启恢复，已自动续跑";
+              this.emitMatterResumeNotice({
+                rootId,
+                fallbackChannelId: item.channelId,
+                resumedTaskIds: retriedTaskIds,
+                systemNotice: "planned_restart_resumed",
+                label: resumeLabel,
+                metadata: {
+                  restartReason: checkpoint.reason,
+                  checkpointId: checkpoint.checkpointId,
+                  ...(checkpoint.targetVersion ? { targetVersion: checkpoint.targetVersion } : {}),
+                  ...(checkpoint.targetRevision ? { targetRevision: checkpoint.targetRevision } : {}),
+                },
+              });
               this.store.updateMatterMeta(rootId, {
                 matterPhase: "running",
                 disposition: "in_progress",
                 waitingMeta: null,
                 closedAt: null,
-                bossSummary: "已更新至新版本，正在自动续跑",
+                bossSummary: resumeLabel,
               });
             }
             hasRetriedBackground = true;

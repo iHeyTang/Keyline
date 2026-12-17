@@ -1571,7 +1571,7 @@ export class TeamOrchestrator {
       fromAgentId: latestFailed.assigneeAgentId,
       toAgentId: ownerAgentId,
       kind: "failure_report",
-      subject: `子步骤受阻（第 ${attempts}/${maxAttempts} 次自救）：${latestFailed.title}`,
+      subject: `子步骤执行受阻，正在排查恢复（第 ${attempts}/${maxAttempts} 次）：${latestFailed.title}`,
       body: `子任务「${latestFailed.title}」（taskId: ${latestFailed.id}）未能顺利完成。\n原因：${reason}`,
       metadata: { failedTaskId: latestFailed.id, attempt: attempts, maxAttempts, error: reason },
     });
@@ -1589,7 +1589,7 @@ export class TeamOrchestrator {
         title: failedSubtaskTitle
           ? `子步骤「${failedSubtaskTitle}」执行受阻，待你拍板`
           : "执行受阻，待你拍板",
-        summary: `负责人在内部已完成 ${maxAttempts} 次自救仍无法自动恢复。最后一次失败原因：${boundText(reason, 280)}`,
+        summary: `负责人已完成 ${maxAttempts} 次排查恢复仍未能自动解决。最后一次失败原因：${boundText(reason, 280)}`,
       });
       return;
     }
@@ -1600,7 +1600,7 @@ export class TeamOrchestrator {
     });
 
     const recoveryPrompt = [
-      `你是事项「${matter.title}」（rootTaskId: ${matter.id}）的牵头负责人，请内部排查并恢复以下受阻子任务（切勿直接向老板报错，当前为第 ${attempts}/${maxAttempts} 次内部自救）：`,
+      `你是事项「${matter.title}」（rootTaskId: ${matter.id}）的牵头负责人，请内部排查并恢复以下受阻子任务（切勿直接向老板报错，当前为第 ${attempts}/${maxAttempts} 次自动排查恢复）：`,
       `- 受阻子任务：${latestFailed.title}（taskId: ${latestFailed.id}）`,
       `- 原执行伙伴：${latestFailed.assigneeAgentId ?? "未指定"}`,
       `- 失败/阻塞原因：${reason}`,
@@ -2055,14 +2055,31 @@ export class TeamOrchestrator {
           if (root && root.matterPhase !== "completed" && root.matterPhase !== "cancelled") {
             this.markMatterInterrupted(
               root.id,
-              "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
+              task.error || "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
               isFollowup ? (resultText || task.result?.text) : undefined,
             );
           }
         }
         return;
       }
-      if (isSubtask && (status === "failed" || status === "interrupted")) {
+      if (isSubtask && status === "interrupted") {
+        // An `interrupted` subtask comes from shutdown / planned update restart (not a business failure).
+        // Never trigger the owner failure recovery loop or emit a `failure_report` divider for it.
+        const root = this.store.background.findTask(rootId);
+        if (root && root.matterPhase !== "completed" && root.matterPhase !== "cancelled") {
+          const hasRunningSibling = this.store.listSubtasksForMatter(root.id, true)
+            .some((s) => s.id !== task.id && s.status === "running");
+          if (!hasRunningSibling) {
+            this.markMatterInterrupted(
+              root.id,
+              task.error || "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
+            );
+          }
+        }
+        this.callbacks.onStateChange(channelId);
+        return;
+      }
+      if (isSubtask && status === "failed") {
         // If this subtask already handed off to a live/completed downstream relay or review child
         // during its run before exiting abnormally, the baton is already in flight — do NOT spawn
         // an owner recovery loop that would retry the subtask and duplicate the downstream dispatch.
@@ -2224,7 +2241,7 @@ export class TeamOrchestrator {
             taskId: task.id,
             ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
             title: "负责人排查失败，待你拍板",
-            summary: task.error || "牵头负责人在内部自救时执行中断，请确认下一步方案。",
+            summary: task.error || "牵头负责人在排查恢复时执行受阻，请确认下一步方案。",
           });
         } else {
           this.callbacks.onStateChange(channelId);

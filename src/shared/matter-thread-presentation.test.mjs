@@ -8,6 +8,7 @@ import {
   hasSubsequentConversationAfter,
   isQuietInTurnSystemTimelineItem,
   isSyntheticBossInstructionItem,
+  resolveRootInterimBody,
 } from "./matter-thread-presentation.ts";
 import {
   buildRunExecutionTrace,
@@ -505,19 +506,31 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
   assert.equal(peerHandoffPres.kind, "agent_message");
   assert.equal(peerHandoffPres.badge.label, "任务交接");
 
-  // B8: Failure report & recovery action -> system_notice
-  assert.equal(
-    classifyMatterTimelineItem({
-      id: "mail:fail",
-      kind: "mail",
-      at: 2_300,
-      fromAgentId: "agent:dev",
-      subKind: "failure_report",
-      title: "子步骤受阻（第 1/3 次自救）：编译测试",
-      body: "tsc 报错",
-    }, ctx).kind,
-    "system_notice",
-  );
+  // B8: Failure report & recovery action -> system_notice (and normalize legacy "自救" copy)
+  const legacyFailPres = classifyMatterTimelineItem({
+    id: "mail:fail",
+    kind: "mail",
+    at: 2_300,
+    fromAgentId: "agent:dev",
+    subKind: "failure_report",
+    title: "子步骤受阻（第 1/3 次自救）：编译测试",
+    body: "tsc 报错",
+  }, ctx);
+  assert.equal(legacyFailPres.kind, "system_notice");
+  assert.equal(legacyFailPres.label, "子步骤执行受阻，正在排查恢复（第 1/3 次）：编译测试");
+
+  const legacyRecPres = classifyMatterTimelineItem({
+    id: "mail:rec-legacy",
+    kind: "mail",
+    at: 2_350,
+    fromAgentId: "agent:dev",
+    subKind: "recovery_action",
+    title: "负责人自救（补充思路重试）：编译测试",
+    body: "补充编译参数重试",
+  }, ctx);
+  assert.equal(legacyRecPres.kind, "system_notice");
+  assert.equal(legacyRecPres.label, "已补充思路并重试：编译测试");
+
   assert.equal(
     classifyMatterTimelineItem({
       id: "mail:rec",
@@ -1116,4 +1129,82 @@ test("groupMatterDocsByThreadEntry works for active root_interim and interrupted
 
   const chatViewSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(chatViewSrc, /pp-chat-doc-strip|standaloneChannelDocs/);
+});
+
+test("planned restart and abnormal-exit resume notices render as unified quiet system_notice rows without duplicating bossSummary in active root_interim", () => {
+  const ctx = { rootTaskId: "matter-1", agentsById: AGENTS };
+
+  const plannedEv = {
+    id: "mail:planned-resume",
+    kind: "mail",
+    at: 4_000,
+    taskId: "matter-1",
+    subKind: "status",
+    title: "已更新至新版本，已自动续跑",
+    body: "已更新至新版本，已自动续跑",
+    metadata: {
+      systemNotice: "planned_restart_resumed",
+      restartReason: "update_restart",
+      resumedTaskIds: ["matter-1"],
+    },
+  };
+  const plannedPres = classifyMatterTimelineItem(plannedEv, ctx);
+  assert.equal(plannedPres.kind, "system_notice");
+  assert.equal(plannedPres.icon, "resume");
+  assert.equal(plannedPres.tone, "accent");
+  assert.equal(plannedPres.label, "已更新至新版本，已自动续跑");
+  assert.equal(plannedPres.detail, undefined, "identical body should not render a redundant expandable chevron");
+  assert.equal(isQuietInTurnSystemTimelineItem(plannedEv, "matter-1"), true);
+
+  const abnormalEv = {
+    id: "mail:abnormal-resume",
+    kind: "mail",
+    at: 4_100,
+    taskId: "sub-1",
+    subKind: "status",
+    title: "已从异常中断恢复，已继续运行",
+    body: "已从异常中断恢复，已继续运行",
+    metadata: {
+      systemNotice: "abnormal_exit_resumed",
+      resumedTaskIds: ["sub-1"],
+    },
+  };
+  const abnormalPres = classifyMatterTimelineItem(abnormalEv, ctx);
+  assert.equal(abnormalPres.kind, "system_notice");
+  assert.equal(abnormalPres.icon, "resume");
+  assert.equal(abnormalPres.tone, "accent");
+  assert.equal(abnormalPres.label, "已从异常中断恢复，已继续运行");
+  assert.equal(abnormalPres.detail, undefined);
+  assert.equal(isQuietInTurnSystemTimelineItem(abnormalEv, "matter-1"), true);
+
+  // Active root_interim with a live RunExecutionTrace must NOT echo bossSummary as assistant reply text.
+  assert.equal(
+    resolveRootInterimBody({
+      isRootActive: true,
+      hasRootRun: true,
+      taskStatus: "running",
+      bossSummary: "已更新至新版本，已自动续跑",
+    }),
+    null,
+  );
+  // Active root_interim before trace starts shows a muted status note (matching followup/subtask_event).
+  assert.deepEqual(
+    resolveRootInterimBody({
+      isRootActive: true,
+      hasRootRun: false,
+      taskStatus: "queued",
+      bossSummary: "已更新至新版本，已自动续跑",
+    }),
+    { kind: "status_note", text: "排队等待开始处理…" },
+  );
+  // Non-active root_interim (e.g. waiting on async command/watch without report text) keeps bossSummary.
+  assert.deepEqual(
+    resolveRootInterimBody({
+      isRootActive: false,
+      hasRootRun: false,
+      taskStatus: "completed",
+      bossSummary: "正在后台执行命令：构建生产包（完成后自动续跑）",
+    }),
+    { kind: "summary", text: "正在后台执行命令：构建生产包（完成后自动续跑）" },
+  );
 });
