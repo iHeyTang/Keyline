@@ -1,11 +1,20 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import {
+  computeStagedUpdatePopoverPosition,
   describeStagedUpdateBanner,
   formatPlannedRestartResumeWhisper,
+  type StagedUpdateCardVisualState,
+  type StagedUpdatePopoverPosition,
 } from "./staged-update-presentation";
 import "./staged-update-banner.css";
 
-export { describeStagedUpdateBanner, formatPlannedRestartResumeWhisper };
+export {
+  computeStagedUpdatePopoverPosition,
+  describeStagedUpdateBanner,
+  formatPlannedRestartResumeWhisper,
+};
 
 export interface StagedUpdateBannerProps {
   updateState: UpdateStateSnapshot | null;
@@ -15,6 +24,38 @@ export interface StagedUpdateBannerProps {
   onDismiss: () => void;
 }
 
+function UpdateStateGlyph({
+  visualState,
+  draining,
+  size = 13.5,
+}: {
+  visualState: StagedUpdateCardVisualState;
+  draining: boolean;
+  size?: number;
+}) {
+  if (draining) {
+    return (
+      <svg className="pp-update-spinner" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+        <circle className="pp-update-spinner-track" cx="8" cy="8" r="5.8" />
+        <circle className="pp-update-spinner-arc" cx="8" cy="8" r="5.8" />
+      </svg>
+    );
+  }
+  if (visualState === "ui_only") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M8.8 1.8 3.6 8.8h4l-.8 5.4 5.6-7.2h-4l.4-5.2Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" strokeWidth="1.35" />
+      <path d="M8 10.6V5.4M5.7 7.6 8 5.3l2.3 2.3" />
+    </svg>
+  );
+}
+
 export function StagedUpdateBanner({
   updateState,
   busyAction,
@@ -22,91 +63,265 @@ export function StagedUpdateBanner({
   onApplyNow,
   onDismiss,
 }: StagedUpdateBannerProps) {
-  if (!updateState?.stagedUpdate) return null;
-  const info = describeStagedUpdateBanner(updateState);
+  const hasStagedUpdate = Boolean(updateState?.stagedUpdate);
+  const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState<StagedUpdatePopoverPosition>({
+    left: 16,
+    bottom: 84,
+    width: 292,
+    maxHeight: 360,
+    placement: "up",
+  });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
   const disabled = busyAction !== null;
 
+  useEffect(() => {
+    if (!hasStagedUpdate) {
+      setOpen(false);
+    }
+  }, [hasStagedUpdate]);
+
+  const updatePosition = useCallback(() => {
+    const anchor = triggerRef.current;
+    if (!anchor) return false;
+    const rect = anchor.getBoundingClientRect();
+    if (
+      (rect.width === 0 && rect.height === 0)
+      || rect.bottom < 0
+      || rect.top > window.innerHeight
+    ) {
+      return false;
+    }
+    setPosition(
+      computeStagedUpdatePopoverPosition(rect, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }),
+    );
+    return true;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open || !hasStagedUpdate) return;
+    if (!updatePosition()) {
+      setOpen(false);
+    }
+  }, [open, hasStagedUpdate, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (disabled) return;
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !disabled) {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    const handleResize = () => {
+      if (!updatePosition() && !disabled) {
+        setOpen(false);
+      }
+    };
+    const handleScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) return;
+      if (!updatePosition() && !disabled) {
+        setOpen(false);
+      }
+    };
+    const handleBlur = () => {
+      if (!disabled) setOpen(false);
+    };
+
+    document.addEventListener("mousedown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    document.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+      document.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [disabled, open, updatePosition]);
+
+  if (!hasStagedUpdate || !updateState) return null;
+
+  const info = describeStagedUpdateBanner(updateState);
+  const hasTwoActions = info.showDrainButton || info.draining;
+  const stripLabelText = busyAction === "apply" ? "正在切换…" : info.stripLabel;
+
   return (
-    <div
-      className="pp-update-card"
-      data-state={info.visualState}
-      role="status"
-      aria-live="polite"
-      title={info.tooltip}
-    >
-      <div className="pp-update-card-head">
-        <span className="pp-update-card-icon" data-state={info.visualState} aria-hidden="true">
-          {info.draining ? (
-            <svg className="pp-update-spinner" width="14" height="14" viewBox="0 0 16 16">
-              <circle className="pp-update-spinner-track" cx="8" cy="8" r="5.8" />
-              <circle className="pp-update-spinner-arc" cx="8" cy="8" r="5.8" />
-            </svg>
-          ) : info.visualState === "ui_only" ? (
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M8.8 1.8 3.6 8.8h4l-.8 5.4 5.6-7.2h-4l.4-5.2Z" />
-            </svg>
-          ) : (
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="8" cy="8" r="6" strokeWidth="1.35" />
-              <path d="M8 10.6V5.4M5.7 7.6 8 5.3l2.3 2.3" />
-            </svg>
-          )}
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="pp-update-strip"
+        data-state={info.visualState}
+        data-tone={info.tone}
+        data-open={open ? "true" : undefined}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? popoverId : undefined}
+        aria-label={`${info.title}，${info.detail}，点击查看更新详情与操作`}
+        title={open ? undefined : info.tooltip}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="pp-update-strip-icon" data-state={info.visualState} aria-hidden="true">
+          <UpdateStateGlyph visualState={info.visualState} draining={info.draining} size={13.5} />
         </span>
-        <span className="pp-update-card-copy">
-          <span className="pp-update-card-title">{info.title}</span>
-          <span className="pp-update-card-sub">{info.detail}</span>
+        <span className="pp-update-strip-label">{stripLabelText}</span>
+        <span className="pp-update-strip-tag" data-tone={info.tone}>
+          {info.tone === "busy" && <span className="pp-update-strip-tag-dot" aria-hidden="true" />}
+          <span>{info.stripTag}</span>
         </span>
-        <button
-          type="button"
-          className="pp-update-card-dismiss"
-          disabled={disabled}
-          aria-label="稍后提醒更新"
-          title="暂时收起（已暂存的新包仍保留）"
-          onClick={onDismiss}
+        <svg
+          className="pp-update-strip-chevron"
+          width="10"
+          height="10"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
         >
-          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-            <path d="m3 3 6 6M9 3 3 9" />
-          </svg>
-        </button>
-      </div>
-
-      <div className={`pp-update-card-actions${info.draining ? " is-split" : ""}`}>
-        {info.showDrainButton && (
-          <button
-            type="button"
-            className="pp-update-btn pp-update-btn-primary"
-            disabled={disabled}
-            onClick={() => onToggleDrain(true)}
-          >
-            {busyAction === "drain" ? "设置中…" : info.drainLabel}
-          </button>
-        )}
+          <path d="M3 7.5 6 4.5 9 7.5" />
+        </svg>
         {info.draining && (
-          <button
-            type="button"
-            className="pp-update-btn pp-update-btn-secondary"
-            disabled={disabled}
-            onClick={() => onToggleDrain(false)}
-          >
-            {busyAction === "drain" ? "取消中…" : "取消"}
-          </button>
+          <span className="pp-update-strip-bar" aria-hidden="true">
+            <span className="pp-update-strip-bar-fill" />
+          </span>
         )}
-        <button
-          type="button"
-          className={`pp-update-btn ${info.showDrainButton || info.draining ? "pp-update-btn-secondary" : "pp-update-btn-primary"}`}
-          disabled={disabled}
-          title="保存当前任务进度、保留后台运行中的长命令，并在重启后自动续跑"
-          onClick={onApplyNow}
-        >
-          {busyAction === "apply" ? "切换中…" : info.applyLabel}
-        </button>
-      </div>
+      </button>
 
-      {info.draining && (
-        <span className="pp-update-card-bar" aria-hidden="true">
-          <span className="pp-update-card-bar-fill" />
-        </span>
+      {open && typeof document !== "undefined" && createPortal(
+        <div
+          ref={popoverRef}
+          id={popoverId}
+          className="pp-update-popover"
+          role="dialog"
+          aria-label={info.title}
+          data-state={info.visualState}
+          data-tone={info.tone}
+          data-placement={position.placement}
+          style={{
+            left: position.left,
+            width: position.width,
+            maxHeight: position.maxHeight,
+            ...(position.top !== undefined ? { top: position.top } : {}),
+            ...(position.bottom !== undefined ? { bottom: position.bottom } : {}),
+          }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="pp-update-popover-head">
+            <span className="pp-update-popover-icon" data-state={info.visualState} aria-hidden="true">
+              <UpdateStateGlyph visualState={info.visualState} draining={info.draining} size={14} />
+            </span>
+            <div className="pp-update-popover-heading">
+              <div className="pp-update-popover-title">{info.title}</div>
+              <div className="pp-update-popover-version">{info.versionMeta}</div>
+            </div>
+            <span className="pp-update-popover-status" data-tone={info.tone}>
+              <span className="pp-update-popover-status-dot" aria-hidden="true" />
+              <span>{info.statusBadge}</span>
+            </span>
+          </div>
+
+          {info.draining && (
+            <div className="pp-update-popover-progress" aria-hidden="true">
+              <span className="pp-update-popover-progress-fill" />
+            </div>
+          )}
+
+          <p className="pp-update-popover-desc">{info.explanation}</p>
+
+          {info.activeItems.length > 0 && (
+            <div className="pp-update-popover-work">
+              <div className="pp-update-popover-work-head">
+                <span>
+                  {info.visualState === "ui_only"
+                    ? "后台运行中（热切不受影响）"
+                    : "当前进行中"}
+                </span>
+                <span className="pp-update-popover-work-count">{info.activeItems.length} 项</span>
+              </div>
+              <ul className="pp-update-popover-work-list">
+                {info.activeItems.map((item) => (
+                  <li key={`${item.kind}-${item.id}`} className="pp-update-popover-work-item">
+                    <span className="pp-update-popover-work-kind" data-kind={item.kind}>
+                      {item.kindLabel}
+                    </span>
+                    <span className="pp-update-popover-work-title" title={item.title}>
+                      {item.title}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className={`pp-update-popover-actions${hasTwoActions ? " is-split" : ""}`}>
+            {info.showDrainButton && (
+              <button
+                type="button"
+                className="pp-update-btn pp-update-btn-primary"
+                disabled={disabled}
+                onClick={() => onToggleDrain(true)}
+              >
+                {busyAction === "drain" ? "设置中…" : info.drainLabel}
+              </button>
+            )}
+            {info.draining && (
+              <button
+                type="button"
+                className="pp-update-btn pp-update-btn-secondary"
+                disabled={disabled}
+                onClick={() => onToggleDrain(false)}
+              >
+                {busyAction === "drain" ? "取消中…" : info.drainLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`pp-update-btn ${hasTwoActions ? "pp-update-btn-secondary" : "pp-update-btn-primary"}`}
+              disabled={disabled}
+              title="保存当前任务进度、保留后台运行中的长命令，并在重启后自动续跑"
+              onClick={onApplyNow}
+            >
+              {busyAction === "apply" ? "切换中…" : info.applyLabel}
+            </button>
+          </div>
+
+          <div className="pp-update-popover-foot">
+            <span className="pp-update-popover-hint">{info.footerHint}</span>
+            <button
+              type="button"
+              className="pp-update-popover-dismiss"
+              disabled={disabled}
+              title="暂时收起更新横条（已暂存的新包仍保留）"
+              onClick={onDismiss}
+            >
+              {busyAction === "dismiss" ? "收起中…" : "稍后提醒"}
+            </button>
+          </div>
+        </div>,
+        document.body,
       )}
-    </div>
+    </>
   );
 }

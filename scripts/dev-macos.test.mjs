@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { computeRuntimeHashForBundle, decideInstallAction } from "./dev-macos.mjs";
 import {
+  computeStagedUpdatePopoverPosition,
   describeStagedUpdateBanner,
   formatPlannedRestartResumeWhisper,
 } from "../src/panels/staged-update-presentation.ts";
@@ -155,8 +156,17 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
     readyForDrainSwap: false,
   });
   assert.equal(busyCopy.visualState, "busy");
+  assert.equal(busyCopy.tone, "busy");
+  assert.equal(busyCopy.stripLabel, "新版本就绪");
+  assert.equal(busyCopy.stripTag, "1 项");
   assert.equal(busyCopy.title, "新版本已就绪");
+  assert.equal(busyCopy.versionMeta, "开发版 · 3e56058");
+  assert.equal(busyCopy.statusBadge, "1 项进行中");
   assert.match(busyCopy.detail, /1 项进行中/);
+  assert.match(busyCopy.explanation, /自动续跑/);
+  assert.deepEqual(busyCopy.activeItems, [
+    { id: "m1", kind: "matter", kindLabel: "任务", title: "生成季度报告" },
+  ]);
   assert.match(busyCopy.tooltip, /3e56058/);
   assert.match(busyCopy.tooltip, /生成季度报告/);
   assert.equal(busyCopy.showDrainButton, true);
@@ -169,7 +179,12 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
     readyForDrainSwap: true,
   });
   assert.equal(releaseCopy.visualState, "ready");
+  assert.equal(releaseCopy.tone, "accent");
+  assert.equal(releaseCopy.stripLabel, "新版本就绪");
+  assert.equal(releaseCopy.stripTag, "可更新");
   assert.equal(releaseCopy.title, "新版 v0.5.0 就绪");
+  assert.equal(releaseCopy.versionMeta, "正式版 v0.5.0");
+  assert.equal(releaseCopy.statusBadge, "空闲可切换");
   assert.match(releaseCopy.detail, /v0\.5\.0/);
 
   const drainCopy = describeStagedUpdateBanner({
@@ -179,6 +194,12 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
     readyForDrainSwap: false,
   });
   assert.equal(drainCopy.visualState, "draining");
+  assert.equal(drainCopy.tone, "draining");
+  assert.equal(drainCopy.stripLabel, "待空闲更新");
+  assert.equal(drainCopy.stripTag, "1 项");
+  assert.equal(drainCopy.statusBadge, "等待 1 项");
+  assert.equal(drainCopy.applyLabel, "立即平滑重启");
+  assert.equal(drainCopy.drainLabel, "取消等待");
   assert.equal(drainCopy.draining, true);
   assert.match(drainCopy.detail, /等待当前 1 项完成/);
 
@@ -189,8 +210,31 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
     readyForDrainSwap: true,
   });
   assert.equal(uiOnlyCopy.visualState, "ui_only");
+  assert.equal(uiOnlyCopy.tone, "success");
+  assert.equal(uiOnlyCopy.stripLabel, "界面更新");
+  assert.equal(uiOnlyCopy.stripTag, "免重启");
+  assert.equal(uiOnlyCopy.statusBadge, "0 中断热切");
   assert.equal(uiOnlyCopy.showDrainButton, false);
   assert.match(uiOnlyCopy.detail, /1 项后台保持运行/);
+
+  const browserBusyCopy = describeStagedUpdateBanner({
+    stagedUpdate: { ...baseStaged, uiOnly: true },
+    workStatus: {
+      ...baseWork,
+      uiCoupledBusy: true,
+      activeBrowserTabs: 1,
+      activeItems: [{ kind: "browser", id: "b1", title: "Google Docs" }],
+    },
+    canApplyNow: true,
+    readyForDrainSwap: false,
+  });
+  assert.equal(browserBusyCopy.visualState, "busy");
+  assert.equal(browserBusyCopy.stripLabel, "界面更新");
+  assert.equal(browserBusyCopy.stripTag, "网页中");
+  assert.equal(browserBusyCopy.statusBadge, "网页会话中");
+  assert.deepEqual(browserBusyCopy.activeItems, [
+    { id: "b1", kind: "browser", kindLabel: "网页", title: "Google Docs" },
+  ]);
 
   assert.equal(
     formatPlannedRestartResumeWhisper({
@@ -203,4 +247,31 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
     }),
     "Keyline 已更新完成：已自动续跑 2 项任务，已重新接管 1 条后台命令",
   );
+});
+
+test("computeStagedUpdatePopoverPosition opens upward in place from sidebar footer and clamps safely", () => {
+  const desktop = computeStagedUpdatePopoverPosition(
+    { left: 18, right: 174, top: 678, bottom: 708, width: 156, height: 30 },
+    { width: 1200, height: 800 },
+  );
+  assert.equal(desktop.placement, "up");
+  assert.equal(desktop.left, 18);
+  assert.equal(desktop.width, 292);
+  assert.equal(desktop.bottom, 130);
+  assert.equal(desktop.maxHeight, 420);
+
+  const narrow = computeStagedUpdatePopoverPosition(
+    { left: 18, right: 174, top: 400, bottom: 430, width: 156, height: 30 },
+    { width: 280, height: 500 },
+  );
+  assert.equal(narrow.placement, "up");
+  assert.equal(narrow.width, 256);
+  assert.equal(narrow.left, 12);
+
+  const nearTop = computeStagedUpdatePopoverPosition(
+    { left: 18, right: 174, top: 48, bottom: 78, width: 156, height: 30 },
+    { width: 1200, height: 800 },
+  );
+  assert.equal(nearTop.placement, "down");
+  assert.equal(nearTop.top, 86);
 });
