@@ -9066,6 +9066,14 @@ export class AgentEngine {
         agentId = this.store.workspace.getAgent(dispatch.agentId).id;
       } catch { /* fallback */ }
     }
+    if (!dispatch.channelId && agentId) {
+      const direct = this.store.workspace.listChannels(false).find(
+        (ch) => ch.kind === "direct" && ch.primaryAgentId === agentId,
+      );
+      if (direct) {
+        channelId = direct.id;
+      }
+    }
 
     const receipt = this.send({
       requestId: `cloud:${dispatch.dispatchId}`,
