@@ -706,16 +706,21 @@ export function PartnerSettingsView({
 
   useEffect(() => {
     let cancelled = false;
-    void invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", {
-      method: "execution_backends_list",
-      args: {},
-    })
-      .then((list) => {
-        if (!cancelled && Array.isArray(list)) setExecutionBackends(list);
+    const timer = window.setTimeout(() => {
+      void invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", {
+        method: "execution_backends_list",
+        args: {},
       })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
+        .then((list) => {
+          if (!cancelled && Array.isArray(list)) setExecutionBackends(list);
+        })
+        .catch(() => {});
+    }, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [locale]);
 
   useEffect(() => {
     if (!selectedId || creating) {

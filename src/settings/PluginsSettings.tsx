@@ -1,13 +1,17 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ChangeEvent,
   type DragEvent,
 } from "react";
+import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
+import type { PluginRuntimeEvent } from "../../packages/agent/plugins/types.ts";
 import type {
   ExternalConnectorPlatform,
   KeylinePluginImportPreview,
@@ -349,8 +353,12 @@ export function PluginsSettings({
   onConnectPlatform?: (platform: ExternalConnectorPlatform) => void;
   onOpenMarketplace?: () => void;
 }) {
-  const { tr, isEn } = useI18n();
-  const [plugins, setPlugins] = useState<KeylinePluginRecord[]>([]);
+  const { tr, isEn, locale } = useI18n();
+  const [rawPlugins, setRawPlugins] = useState<KeylinePluginRecord[]>([]);
+  const plugins = useMemo(
+    () => rawPlugins.map((p) => ({ ...p, manifest: localizePluginManifest(p.manifest, locale) })),
+    [rawPlugins, locale],
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -398,7 +406,7 @@ export function PluginsSettings({
     setError(null);
     try {
       const list = await workspaceRpc<KeylinePluginRecord[]>("plugins_list");
-      setPlugins(Array.isArray(list) ? list : []);
+      setRawPlugins(Array.isArray(list) ? list : []);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -409,6 +417,29 @@ export function PluginsSettings({
 
   useEffect(() => {
     void loadPlugins();
+  }, [loadPlugins]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: UnlistenFn | undefined;
+    void listen<PluginRuntimeEvent>("plugin-event", ({ payload }) => {
+      if (!active || !payload || payload.pluginSlug !== "__host__" || payload.event !== "workspace.contextChanged") {
+        return;
+      }
+      const meta = payload.payload && typeof payload.payload === "object"
+        ? (payload.payload as Record<string, unknown>)
+        : null;
+      if (meta && typeof meta.locale === "string") {
+        void loadPlugins({ silent: true });
+      }
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, [loadPlugins]);
 
   useEffect(() => {
@@ -574,7 +605,7 @@ export function PluginsSettings({
     }
     let cancelled = false;
     setDetailReadme({ loading: true, markdown: null });
-    void workspaceRpc<{ slug: string; markdown: string | null; filename?: string }>("plugin_readme", { slug: detailSlug })
+    void workspaceRpc<{ slug: string; markdown: string | null; filename?: string }>("plugin_readme", { slug: detailSlug, locale })
       .then((res) => {
         if (!cancelled) {
           setDetailReadme({
@@ -592,7 +623,7 @@ export function PluginsSettings({
     return () => {
       cancelled = true;
     };
-  }, [detailSlug, detailPlugin?.updatedAt]);
+  }, [detailSlug, detailPlugin?.updatedAt, locale]);
 
   const openPluginDetails = useCallback((slug: string, initialTab: PluginDetailTab = "overview") => {
     setDetailTab(initialTab);

@@ -51,6 +51,7 @@ import {
 } from "../ktool-zip.ts";
 import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
 import { LOCAL_EXECUTION_BACKEND_ID, LocalExecutionBackend } from "./local-execution-backend.ts";
+import { localizePluginManifest, normalizePluginLocale, sanitizePluginManifestI18n } from "./plugin-i18n.ts";
 import { PluginProcessHost } from "./plugin-process.ts";
 import {
   KEYLINE_PLUGIN_BINDINGS_FILE,
@@ -84,6 +85,7 @@ import {
   type PluginContextActionContribution,
   type PluginContextActionSlot,
   type PluginExecutionBackendContribution,
+  type PluginLocale,
   type PluginMicroToolContribution,
   type PluginProjectSettingsContribution,
   type PluginRuntimeEvent,
@@ -660,6 +662,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   const riskNotice = typeof raw.riskNotice === "string" && raw.riskNotice.trim()
     ? raw.riskNotice.trim().slice(0, 500)
     : undefined;
+  const i18n = sanitizePluginManifestI18n(raw.i18n);
 
   return {
     schemaVersion: 1,
@@ -686,6 +689,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
       ...(sidecar ? { sidecar } : {}),
     },
     contributes,
+    ...(i18n ? { i18n } : {}),
   };
 }
 
@@ -961,9 +965,27 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
   var seq = 1;
   var pending = new Map();
   var contextListeners = new Set();
+  var localeListeners = new Set();
   var eventListeners = new Set();
   var shownListeners = new Set();
   var currentContext = null;
+  var currentLocale = "zh-CN";
+
+  function normalizeLocale(raw) {
+    if (typeof raw !== "string") return "zh-CN";
+    var lower = raw.trim().toLowerCase();
+    return (lower === "en" || lower.indexOf("en-") === 0 || lower.indexOf("en_") === 0) ? "en-US" : "zh-CN";
+  }
+
+  function applyLocale(raw) {
+    var next = normalizeLocale(raw);
+    document.documentElement.lang = next;
+    document.documentElement.setAttribute("data-keyline-locale", next);
+    if (next !== currentLocale) {
+      currentLocale = next;
+      localeListeners.forEach(function(fn){ try { fn(currentLocale); } catch (e) {} });
+    }
+  }
 
   function postHost(payload) {
     try { window.parent.postMessage(Object.assign({ __keylinePluginBridge: 1, pluginSlug: PLUGIN_SLUG, panelId: PANEL_ID }, payload), "*"); } catch (e) {}
@@ -980,6 +1002,9 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
       else item.resolve(msg.result);
     } else if (msg.type === "context_update") {
       currentContext = msg.context || null;
+      if (currentContext && currentContext.locale) {
+        applyLocale(currentContext.locale);
+      }
       if (currentContext && currentContext.appearance) {
         document.documentElement.setAttribute("data-keyline-appearance", currentContext.appearance);
       }
@@ -1016,10 +1041,16 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
     slug: PLUGIN_SLUG,
     panelId: PANEL_ID,
     getContext: function() { return currentContext; },
+    getLocale: function() { return currentLocale; },
     onContext: function(fn) {
       contextListeners.add(fn);
       if (currentContext) { try { fn(currentContext); } catch (e) {} }
       return function() { contextListeners.delete(fn); };
+    },
+    onLocale: function(fn) {
+      localeListeners.add(fn);
+      if (currentContext && currentContext.locale) { try { fn(currentLocale); } catch (e) {} }
+      return function() { localeListeners.delete(fn); };
     },
     onEvent: function(fn) {
       eventListeners.add(fn);
@@ -1086,6 +1117,7 @@ export class KeylinePluginRegistry {
   private readonly manifests = new Map<string, KeylinePluginManifest>();
   private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<PluginSidecarInstallJob>>();
   private readonly eventListeners = new Set<(event: PluginRuntimeEvent) => void>();
+  private currentLocale: PluginLocale = normalizePluginLocale(process.env.KEYLINE_LOCALE);
   private bindings: PersistedProjectBindingsFile = {
     version: 1,
     projectPluginSettings: {},
@@ -1232,6 +1264,61 @@ export class KeylinePluginRegistry {
     };
   }
 
+  getLocale(): PluginLocale {
+    return this.currentLocale;
+  }
+
+  setLocale(rawLocale: unknown): PluginLocale {
+    const next = normalizePluginLocale(rawLocale);
+    const changed = this.currentLocale !== next;
+    this.currentLocale = next;
+
+    for (const host of this.hosts.values()) {
+      host.setLocale(next);
+    }
+
+    for (const [slug, adapters] of this.connectorAdapters.entries()) {
+      const rawManifest = this.manifests.get(slug);
+      if (!rawManifest) continue;
+      const localized = localizePluginManifest(rawManifest, next);
+      const connectors = localized.contributes.connectors ?? [];
+      const pkgDir = this.packageDirFor(slug);
+      const dataDir = this.dataDirFor(slug);
+      const iconDataUrl = this.readInstalledIconDataUrl(slug, localized);
+      const sidecarProbe = localized.runtime.sidecar
+        ? resolveSidecarExecutable(pkgDir, dataDir, localized.runtime.sidecar.command, this.nodePath)
+        : undefined;
+
+      adapters.forEach((adapter, idx) => {
+        adapter.setLocale(next);
+        adapter.setLocalizedLabel(localized.name);
+        const connector = connectors[idx];
+        if (this.connectorManager && connector) {
+          const meta = buildExternalPlatformMeta(
+            localized,
+            connector,
+            adapter.platform,
+            iconDataUrl,
+            sidecarProbe?.found,
+            sidecarProbe?.source,
+          );
+          this.connectorManager.registerPlugin(adapter, meta);
+        }
+      });
+    }
+
+    if (changed) {
+      this.emitPluginEvent({
+        pluginSlug: "__host__",
+        event: "workspace.contextChanged",
+        payload: { locale: next },
+        timestamp: Date.now(),
+      });
+    }
+
+    return next;
+  }
+
   private async handlePluginHostRequest(
     _slug: string,
     method: string,
@@ -1313,21 +1400,22 @@ export class KeylinePluginRegistry {
     manifest: KeylinePluginManifest,
     options?: { restartEndpoints?: boolean },
   ): void {
-    const connectors = manifest.contributes.connectors ?? [];
+    const localized = localizePluginManifest(manifest, this.currentLocale);
+    const connectors = localized.contributes.connectors ?? [];
     if (!this.connectorManager || connectors.length === 0) return;
     const pkgDir = this.packageDirFor(slug);
     const dataDir = this.dataDirFor(slug);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
-    const sidecarProbe = manifest.runtime.sidecar
-      ? resolveSidecarExecutable(pkgDir, dataDir, manifest.runtime.sidecar.command, this.nodePath)
+    const iconDataUrl = this.readInstalledIconDataUrl(slug, localized);
+    const sidecarProbe = localized.runtime.sidecar
+      ? resolveSidecarExecutable(pkgDir, dataDir, localized.runtime.sidecar.command, this.nodePath)
       : undefined;
 
     const adapters: ExternalConnectorPluginAdapter[] = [];
     for (const connector of connectors) {
       const platform = this.resolveConnectorPlatform(slug, connector, connectors.length);
       const meta = buildExternalPlatformMeta(
-        manifest,
+        localized,
         connector,
         platform,
         iconDataUrl,
@@ -1335,13 +1423,14 @@ export class KeylinePluginRegistry {
         sidecarProbe?.source,
       );
       const adapter = new ExternalConnectorPluginAdapter({
-        manifest,
+        manifest: localized,
         connector,
         platform,
         packageDir: pkgDir,
         dataDir,
         nodePath: this.nodePath,
         disableSandbox: this.disableSandbox,
+        locale: this.currentLocale,
         onLog: this.onLog,
       });
       adapters.push(adapter);
@@ -1377,6 +1466,7 @@ export class KeylinePluginRegistry {
       dataDir: this.dataDirFor(slug),
       nodePath: this.nodePath,
       disableSandbox: this.disableSandbox,
+      locale: this.currentLocale,
       onEvent: (ev) => this.emitPluginEvent(ev),
       onLog: this.onLog,
       onHostRequest: (reqSlug, method, params) => this.handlePluginHostRequest(reqSlug, method, params),
@@ -1504,7 +1594,7 @@ export class KeylinePluginRegistry {
 
   inspectImport(source: KeylinePluginImportSource): KeylinePluginImportPreview {
     const parsed = this.readSourceEntries(source);
-    const { manifest } = parsed;
+    const manifest = localizePluginManifest(parsed.manifest, this.currentLocale);
     const existing = this.readInstalledManifest(manifest.slug);
     const elevatedPermissions = manifest.runtime.permissions.filter((p) => ELEVATED_PERM_SET.has(p));
     const c = manifest.contributes;
@@ -1705,8 +1795,9 @@ export class KeylinePluginRegistry {
 
   getPlugin(slug: string): KeylinePluginRecord | null {
     const entry = this.state.get(slug);
-    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
-    if (!entry || !manifest) return null;
+    const rawManifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry || !rawManifest) return null;
+    const manifest = localizePluginManifest(rawManifest, this.currentLocale);
     const host = this.hosts.get(slug);
     const connectorPlatforms = this.connectorPlatformsForManifest(slug, manifest);
     const connectorEndpointCount = this.connectorManager && connectorPlatforms.length > 0
@@ -1909,9 +2000,10 @@ export class KeylinePluginRegistry {
     const sections: ResolvedProjectSettingsSection[] = [];
     for (const [slug, entry] of this.state.entries()) {
       if (!entry.enabled) continue;
-      const manifest = this.manifests.get(slug);
-      if (!manifest?.contributes.projectSettings?.length) continue;
-      for (const sec of manifest.contributes.projectSettings) {
+      const rawManifest = this.manifests.get(slug);
+      if (!rawManifest?.contributes.projectSettings?.length) continue;
+      const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+      for (const sec of manifest.contributes.projectSettings ?? []) {
         const stored = projectId
           ? (this.bindings.projectPluginSettings[projectId]?.[slug]?.[sec.id] ?? {})
           : {};
@@ -2115,8 +2207,9 @@ export class KeylinePluginRegistry {
 
     for (const [slug, entry] of this.state.entries()) {
       if (!entry.enabled) continue;
-      const manifest = this.manifests.get(slug);
-      if (!manifest) continue;
+      const rawManifest = this.manifests.get(slug);
+      if (!rawManifest) continue;
+      const manifest = localizePluginManifest(rawManifest, this.currentLocale);
 
       for (const panel of manifest.contributes.workspacePanels ?? []) {
         if (!evaluateWhenClause(panel.when, snapshot)) continue;
@@ -2168,10 +2261,11 @@ export class KeylinePluginRegistry {
    */
   buildPluginPanelHtml(slug: string, panelId: string): { html: string; title: string; slot: PluginWorkspacePanelSlot } {
     const entry = this.state.get(slug);
-    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
-    if (!entry?.enabled || !manifest) {
+    const rawManifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry?.enabled || !rawManifest) {
       throw new Error(`插件「${slug}」未安装或未启用。`);
     }
+    const manifest = localizePluginManifest(rawManifest, this.currentLocale);
     const panel = manifest.contributes.workspacePanels?.find((p) => p.id === panelId);
     if (!panel || panel.ui !== "webview" || !panel.entry) {
       throw new Error(`插件「${slug}」不存在 WebView 面板：${panelId}`);
@@ -2218,7 +2312,7 @@ export class KeylinePluginRegistry {
     };
   }
 
-  readPluginReadme(slug: string): { slug: string; markdown: string | null; filename?: string } {
+  readPluginReadme(slug: string, localeOverride?: unknown): { slug: string; markdown: string | null; filename?: string } {
     const entry = this.state.get(slug);
     if (!entry) {
       throw new Error(`插件「${slug}」未安装。`);
@@ -2228,7 +2322,10 @@ export class KeylinePluginRegistry {
       return { slug, markdown: null };
     }
     const pkgRoot = realpathSync(pkgDir);
-    const candidates = ["README.md", "readme.md", "README.zh-CN.md", "README.zh.md", "DOCS.md"];
+    const effectiveLocale = localeOverride !== undefined ? normalizePluginLocale(localeOverride) : this.currentLocale;
+    const candidates = effectiveLocale === "en-US"
+      ? ["README.en-US.md", "README.en.md", "README.md", "readme.md", "DOCS.md"]
+      : ["README.zh-CN.md", "README.zh.md", "README.md", "readme.md", "DOCS.md"];
     const MAX_README_BYTES = 96 * 1024;
     for (const filename of candidates) {
       const candidatePath = join(pkgRoot, filename);
@@ -2264,16 +2361,17 @@ export class KeylinePluginRegistry {
     const list: ExecutionBackendDescriptor[] = [this.localBackend.descriptor];
     for (const [slug, entry] of this.state.entries()) {
       if (!entry.enabled) continue;
-      const manifest = this.manifests.get(slug);
-      if (!manifest?.contributes.executionBackends?.length) continue;
-      for (const spec of manifest.contributes.executionBackends) {
+      const rawManifest = this.manifests.get(slug);
+      if (!rawManifest?.contributes.executionBackends?.length) continue;
+      const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+      for (const spec of manifest.contributes.executionBackends ?? []) {
         list.push({
           id: `ext:${slug}:${spec.id}`,
           pluginSlug: slug,
           pluginName: manifest.name,
           backendSubId: spec.id,
           label: spec.label,
-          description: spec.description ?? `${manifest.name} 提供的执行后端`,
+          description: spec.description ?? (this.currentLocale === "en-US" ? `Execution backend provided by ${manifest.name}` : `${manifest.name} 提供的执行后端`),
           isolationStrength: spec.isolationStrength,
           supportsPty: spec.supportsPty !== false,
           supportsPortForward: Boolean(spec.supportsPortForward),
@@ -2321,9 +2419,10 @@ export class KeylinePluginRegistry {
     const tools: Array<{ pluginSlug: string; pluginName: string; tool: PluginAgentToolContribution }> = [];
     for (const [slug, entry] of this.state.entries()) {
       if (!entry.enabled) continue;
-      const manifest = this.manifests.get(slug);
-      if (!manifest?.contributes.agentTools?.length) continue;
-      for (const tool of manifest.contributes.agentTools) {
+      const rawManifest = this.manifests.get(slug);
+      if (!rawManifest?.contributes.agentTools?.length) continue;
+      const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+      for (const tool of manifest.contributes.agentTools ?? []) {
         tools.push({ pluginSlug: slug, pluginName: manifest.name, tool });
       }
     }

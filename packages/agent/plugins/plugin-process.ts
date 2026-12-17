@@ -16,6 +16,7 @@ import type {
   KeylinePluginManifest,
   KeylinePluginPermission,
   KeylinePluginSidecarSpec,
+  PluginLocale,
   PluginRuntimeEvent,
 } from "./types.ts";
 
@@ -227,6 +228,7 @@ export interface PluginProcessHostOptions {
   dataDir: string;
   nodePath?: string;
   disableSandbox?: boolean;
+  locale?: PluginLocale;
   onEvent?: (event: PluginRuntimeEvent) => void;
   onLog?: (slug: string, level: string, message: string) => void;
   onHostRequest?: (slug: string, method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -238,6 +240,7 @@ export class PluginProcessHost {
   readonly dataDir: string;
   private readonly nodePath: string;
   private readonly disableSandbox: boolean;
+  private locale: PluginLocale;
   private readonly onEvent?: (event: PluginRuntimeEvent) => void;
   private readonly onLog?: (slug: string, level: string, message: string) => void;
   private readonly onHostRequest?: (slug: string, method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -258,9 +261,25 @@ export class PluginProcessHost {
     this.dataDir = options.dataDir;
     this.nodePath = options.nodePath ?? process.execPath;
     this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
+    this.locale = options.locale ?? "zh-CN";
     this.onEvent = options.onEvent;
     this.onLog = options.onLog;
     this.onHostRequest = options.onHostRequest;
+  }
+
+  getLocale(): PluginLocale {
+    return this.locale;
+  }
+
+  setLocale(locale: PluginLocale): void {
+    this.locale = locale;
+    if (this.isRunning()) {
+      this.writeFrame({
+        jsonrpc: "2.0",
+        method: "plugin.localeChanged",
+        params: { locale },
+      });
+    }
   }
 
   isRunning(): boolean {
@@ -339,6 +358,7 @@ export class PluginProcessHost {
     if (sockPath) {
       extraEnv.KEYLINE_SIDECAR_SOCKET = sockPath;
     }
+    extraEnv.KEYLINE_LOCALE = this.locale;
     const env = buildSanitizedPluginEnv({
       slug: this.manifest.slug,
       packageDir: this.packageDir,
@@ -422,7 +442,10 @@ export class PluginProcessHost {
       slug: this.manifest.slug,
       packageDir: this.packageDir,
       dataDir: this.dataDir,
-      extraEnv: sockPath ? { KEYLINE_SIDECAR_SOCKET: sockPath } : undefined,
+      extraEnv: {
+        KEYLINE_LOCALE: this.locale,
+        ...(sockPath ? { KEYLINE_SIDECAR_SOCKET: sockPath } : {}),
+      },
     });
 
     const bypassSandbox = this.disableSandbox || shouldBypassOsSandbox(this.manifest.runtime.permissions);
@@ -485,6 +508,7 @@ export class PluginProcessHost {
         packageDir: this.packageDir,
         dataDir: this.dataDir,
         permissions: this.manifest.runtime.permissions,
+        locale: this.locale,
         ...(sockPath ? { sidecarSocketPath: sockPath } : {}),
       }, INITIALIZE_TIMEOUT_MS);
       this.initialized = true;

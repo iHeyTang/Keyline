@@ -10,7 +10,7 @@ import type {
   WorkspaceStatusBadge,
 } from "../../packages/agent/plugins/types.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
-import { useI18n } from "../shared/i18n";
+import { useI18n, useLocale } from "../shared/i18n";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import "./plugin-surfaces.css";
 
@@ -44,6 +44,7 @@ export function useWorkspacePluginContributions({
   hasDiffConflicts = false,
   refreshSeq = 0,
 }: UseWorkspacePluginContributionsOptions) {
+  const locale = useLocale();
   const [data, setData] = useState<WorkspacePluginContributionsResponse | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeBottomPanelKey, setActiveBottomPanelKey] = useState<string | null>(null);
@@ -65,9 +66,9 @@ export function useWorkspacePluginContributions({
 
   useEffect(() => {
     void reload();
-  }, [reload, refreshSeq]);
+  }, [reload, refreshSeq, locale]);
 
-  // Immediately refresh workspace badges / env / panels when a run prepares or tears down a workspace
+  // Immediately refresh workspace badges / env / panels when a run prepares/tears down or host locale changes
   useEffect(() => {
     let active = true;
     let unlisten: UnlistenFn | undefined;
@@ -80,6 +81,7 @@ export function useWorkspacePluginContributions({
         : null);
       if (
         !meta
+        || typeof meta.locale === "string"
         || (taskId && (meta.taskId === taskId || meta.rootTaskId === taskId))
         || (rootTaskId && (meta.rootTaskId === rootTaskId || meta.taskId === rootTaskId))
         || (channelId && meta.channelId === channelId)

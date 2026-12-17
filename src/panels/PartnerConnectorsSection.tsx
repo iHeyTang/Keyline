@@ -539,7 +539,7 @@ export function PartnerConnectorsSection({
   onOpenRemoteApprovalSettings?: () => void;
   onOpenGlobalConnections?: () => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
   const platformCatalog = useMemo(() => getPlatformCatalog(tr), [tr]);
   const platformLabels = useMemo(() => getPlatformLabels(tr), [tr]);
   const platformShort = useMemo(() => getPlatformShort(tr), [tr]);
@@ -661,6 +661,17 @@ export function PartnerConnectorsSection({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list")
+        .then((catalog) => {
+          if (Array.isArray(catalog)) setPlatformCatalogMeta(catalog);
+        })
+        .catch(() => {});
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [locale]);
 
   useEffect(() => {
     if (installSnapshot.completionSeq === installCompletionSeqRef.current) return;

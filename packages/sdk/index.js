@@ -20,6 +20,14 @@ const RECORD_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isAppearance = (value) => value === "light" || value === "dark";
+const normalizeLocale = (value) => {
+  if (typeof value !== "string") return undefined;
+  const lower = value.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === "en" || lower.startsWith("en-") || lower.startsWith("en_")) return "en-US";
+  if (lower === "zh" || lower.startsWith("zh-") || lower.startsWith("zh_")) return "zh-CN";
+  return undefined;
+};
 const isRecordId = (value) => typeof value === "string" && RECORD_ID_PATTERN.test(value);
 const isAttachmentKey = (value) => typeof value === "string" && RECORD_KEY_PATTERN.test(value);
 
@@ -42,6 +50,7 @@ function isLaunch(value) {
     && (value.context === undefined || isRecord(value.context))
     && (value.searchContext === undefined || isSearchContext(value.searchContext))
     && (value.primaryLanguage === undefined || typeof value.primaryLanguage === "string")
+    && (value.locale === undefined || typeof value.locale === "string")
     && isAppearance(value.appearance);
 }
 
@@ -53,10 +62,14 @@ function createClient() {
   const available = Boolean(frame && token && surface === "body");
   const requests = new Map();
   const recordListeners = new Set();
+  const localeListeners = new Set();
   const moleMonitorListeners = new Map();
   let connection;
   let acceptLaunch;
   let launch;
+  let currentLocale = normalizeLocale(typeof document !== "undefined" ? document.documentElement.lang : undefined)
+    || normalizeLocale(typeof navigator !== "undefined" ? navigator.language : undefined)
+    || "zh-CN";
   let nextRequestId = 0;
   let captureHandler;
 
@@ -70,6 +83,21 @@ function createClient() {
 
   function applyAppearance(appearance) {
     frame.document.documentElement.dataset.keylineAppearance = appearance;
+  }
+
+  function applyLocale(rawLocale) {
+    const next = normalizeLocale(rawLocale);
+    if (!next) return;
+    if (frame?.document?.documentElement) {
+      frame.document.documentElement.lang = next;
+      frame.document.documentElement.dataset.keylineLocale = next;
+    }
+    if (next !== currentLocale) {
+      currentLocale = next;
+      for (const listener of localeListeners) {
+        try { listener(currentLocale); } catch { /* ignore listener errors */ }
+      }
+    }
   }
 
   function handleMessage(event) {
@@ -109,6 +137,9 @@ function createClient() {
       case "appearance":
         if (isAppearance(message.appearance)) applyAppearance(message.appearance);
         break;
+      case "locale":
+        if (typeof message.locale === "string") applyLocale(message.locale);
+        break;
       case "capture": {
         if (!Number.isSafeInteger(message.id)) break;
         const id = message.id;
@@ -139,6 +170,7 @@ function createClient() {
         acceptLaunch = undefined;
         launch = Object.freeze({ ...data, surface });
         applyAppearance(launch.appearance);
+        applyLocale(launch.locale || launch.primaryLanguage);
         if (captureHandler) post("capture-handler", { available: true });
         resolve(launch);
       };
@@ -293,6 +325,14 @@ function createClient() {
 
   return {
     ready,
+    getLocale() {
+      return currentLocale;
+    },
+    onLocaleChange(listener) {
+      if (typeof listener !== "function") throw new TypeError("onLocaleChange requires a listener.");
+      localeListeners.add(listener);
+      return () => { localeListeners.delete(listener); };
+    },
     commands: {
       async run(commandId, args = {}) {
         if (typeof commandId !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(commandId) || !isRecord(args)) {

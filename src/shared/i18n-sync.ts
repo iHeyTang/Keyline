@@ -3,17 +3,35 @@ import { listen } from "@tauri-apps/api/event";
 import {
   applyLocaleSnapshot,
   detectBrowserSystemLocale,
+  getLocale,
   normalizeLocalePreference,
   refreshSystemLocale,
   registerLocaleBackend,
   resolveLocaleTag,
+  subscribeLocale,
   type LocalePreference,
   type LocaleSnapshot,
+  type ResolvedLocale,
 } from "./i18n";
 
 const STORAGE_KEY = "keyline.locale.preference";
 
 let initialized = false;
+let lastSyncedDaemonLocale: ResolvedLocale | null = null;
+
+function syncDaemonLocale(locale: ResolvedLocale, force = false): void {
+  if (!force && lastSyncedDaemonLocale === locale) return;
+  lastSyncedDaemonLocale = locale;
+  void invoke("agent_workspace_rpc", {
+    method: "host_locale_set",
+    args: { locale },
+  }).catch(() => {
+    // Daemon may not be running in lightweight utility windows; reset so next change retries.
+    if (lastSyncedDaemonLocale === locale) {
+      lastSyncedDaemonLocale = null;
+    }
+  });
+}
 
 interface RawLocaleSnapshot {
   preference?: unknown;
@@ -42,14 +60,25 @@ export function initI18nSync(): void {
     return parseSnapshot(raw) ?? undefined;
   });
 
+  // Keep plugin daemon / subprocess hosts synchronized whenever resolved locale changes.
+  subscribeLocale(() => {
+    syncDaemonLocale(getLocale());
+  });
+
   // Sync authoritative locale from Tauri host (or web shim) on boot.
   void invoke<RawLocaleSnapshot>("locale_settings")
     .then((raw) => {
       const parsed = parseSnapshot(raw);
-      if (parsed) applyLocaleSnapshot(parsed);
+      if (parsed) {
+        applyLocaleSnapshot(parsed);
+        syncDaemonLocale(parsed.resolved, true);
+      } else {
+        syncDaemonLocale(getLocale(), true);
+      }
     })
     .catch(() => {
       // Fallback to browser/localStorage locale when host command isn't available.
+      syncDaemonLocale(getLocale(), true);
     });
 
   // Listen for cross-window locale updates from Rust host or Web bridge.

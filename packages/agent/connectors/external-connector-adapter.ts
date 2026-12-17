@@ -9,6 +9,7 @@ import type {
   KeylinePluginManifest,
   KeylinePluginPermission,
   KeylinePluginSidecarSpec,
+  PluginLocale,
 } from "../plugins/types.ts";
 import type {
   ConnectorCapabilities,
@@ -351,6 +352,7 @@ export class ManagedSidecarSupervisor {
   private readonly dataDir: string;
   private readonly nodePath: string;
   private readonly disableSandbox: boolean;
+  private locale: PluginLocale;
   private readonly onLog?: (level: string, message: string) => void;
 
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -373,6 +375,7 @@ export class ManagedSidecarSupervisor {
     dataDir: string;
     nodePath?: string;
     disableSandbox?: boolean;
+    locale?: PluginLocale;
     onLog?: (level: string, message: string) => void;
   }) {
     this.spec = options.spec;
@@ -383,7 +386,12 @@ export class ManagedSidecarSupervisor {
     this.dataDir = options.dataDir;
     this.nodePath = options.nodePath ?? process.execPath;
     this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
+    this.locale = options.locale ?? "zh-CN";
     this.onLog = options.onLog;
+  }
+
+  setLocale(locale: PluginLocale): void {
+    this.locale = locale;
   }
 
   shouldRunForConfig(config?: PlatformEndpointConfig): boolean {
@@ -490,7 +498,7 @@ export class ManagedSidecarSupervisor {
       ...(this.spec.args ?? []).map((arg) =>
         expandTemplateString(arg, { dataDir: this.dataDir, packageDir: this.packageDir, config })),
     ];
-    const expandedEnv: Record<string, string> = {};
+    const expandedEnv: Record<string, string> = { KEYLINE_LOCALE: this.locale };
     if (this.spec.env) {
       for (const [k, v] of Object.entries(this.spec.env)) {
         expandedEnv[k] = expandTemplateString(v, { dataDir: this.dataDir, packageDir: this.packageDir, config });
@@ -670,6 +678,7 @@ class StdioJsonRpcWorker {
     dataDir: string;
     nodePath: string;
     disableSandbox: boolean;
+    locale?: PluginLocale;
     onNotification?: NotificationHandler;
     onLog?: (level: string, message: string) => void;
   }) {
@@ -683,6 +692,7 @@ class StdioJsonRpcWorker {
       platform: options.platform,
       packageDir: options.packageDir,
       dataDir: options.dataDir,
+      extraEnv: { KEYLINE_LOCALE: options.locale ?? "zh-CN" },
     });
 
     const sandbox = wrapCommandWithOsSandbox(entry.command, entry.args, {
@@ -835,13 +845,23 @@ class StdioJsonRpcWorker {
     });
   }
 
-  async initialize(meta: { slug: string; platform: ExternalConnectorPlatform; packageDir: string; dataDir: string }): Promise<void> {
+  notify(method: string, params: Record<string, unknown>): void {
+    if (this.closed || !this.child.stdin.writable) return;
+    try {
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`, "utf8");
+    } catch {
+      // Ignore broken pipe during shutdown
+    }
+  }
+
+  async initialize(meta: { slug: string; platform: ExternalConnectorPlatform; packageDir: string; dataDir: string; locale: PluginLocale }): Promise<void> {
     await this.call("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       slug: meta.slug,
       platform: meta.platform,
       packageDir: meta.packageDir,
       dataDir: meta.dataDir,
+      locale: meta.locale,
     }, INITIALIZE_TIMEOUT_MS);
   }
 
@@ -917,6 +937,7 @@ export interface ExternalConnectorAdapterOptions {
   dataDir: string;
   nodePath?: string;
   disableSandbox?: boolean;
+  locale?: PluginLocale;
   onLog?: (slug: string, level: string, message: string) => void;
 }
 
@@ -927,7 +948,7 @@ export interface ExternalConnectorAdapterOptions {
  */
 export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   readonly platform: ExternalConnectorPlatform;
-  readonly label: string;
+  label: string;
   readonly capabilities: ConnectorCapabilities;
 
   private readonly manifest: KeylinePluginManifest;
@@ -935,6 +956,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   private readonly dataDir: string;
   private readonly nodePath: string;
   private readonly disableSandbox: boolean;
+  private locale: PluginLocale;
   private readonly onLog?: (slug: string, level: string, message: string) => void;
   private readonly liveSessions = new Map<string, EndpointRuntimeSession>();
   private readonly qrSessions = new Map<string, QrSessionWorker>();
@@ -952,6 +974,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     this.dataDir = options.dataDir;
     this.nodePath = options.nodePath ?? process.execPath;
     this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
+    this.locale = options.locale ?? "zh-CN";
     this.onLog = options.onLog;
 
     // Bind optional ConnectorPlugin hooks dynamically according to declared capabilities
@@ -1004,6 +1027,27 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   pollQrOnboarding?: ConnectorPlugin["pollQrOnboarding"];
   cancelQrOnboarding?: ConnectorPlugin["cancelQrOnboarding"];
 
+  setLocalizedLabel(label: string): void {
+    if (label.trim()) this.label = label.trim();
+  }
+
+  setLocale(locale: PluginLocale): void {
+    this.locale = locale;
+    for (const sup of this.sidecarsByEndpoint.values()) {
+      sup.setLocale(locale);
+    }
+    for (const session of this.liveSessions.values()) {
+      if (session.worker.isAlive()) {
+        session.worker.notify("plugin.localeChanged", { locale });
+      }
+    }
+    for (const qr of this.qrSessions.values()) {
+      if (qr.worker.isAlive()) {
+        qr.worker.notify("plugin.localeChanged", { locale });
+      }
+    }
+  }
+
   private getOrCreateSidecar(endpointKey: string): ManagedSidecarSupervisor | undefined {
     const spec = this.manifest.runtime.sidecar;
     if (!spec || !this.manifest.runtime.permissions.includes("process:sidecar")) {
@@ -1020,6 +1064,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
         dataDir: this.dataDir,
         nodePath: this.nodePath,
         disableSandbox: this.disableSandbox,
+        locale: this.locale,
         onLog: (level, msg) => this.onLog?.(this.manifest.slug, level, msg),
       });
       this.sidecarsByEndpoint.set(endpointKey, supervisor);
@@ -1038,6 +1083,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       dataDir: this.dataDir,
       nodePath: this.nodePath,
       disableSandbox: this.disableSandbox,
+      locale: this.locale,
       onNotification,
       onLog: (level, msg) => this.onLog?.(this.manifest.slug, level, msg),
     });
@@ -1048,6 +1094,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
         platform: this.platform,
         packageDir: this.packageDir,
         dataDir: this.dataDir,
+        locale: this.locale,
       });
       return worker;
     } catch (err) {
@@ -1058,6 +1105,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
 
   private serializeContext(ctx: ConnectorPluginContext): Record<string, unknown> {
     return {
+      locale: this.locale,
       endpoint: {
         id: ctx.endpoint.id,
         platform: ctx.endpoint.platform,
@@ -1442,6 +1490,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     const worker = await this.spawnInitializedWorker(input.secrets);
     try {
       const res = await worker.call<ConnectorPluginQrBeginResult>("qr.begin", {
+        locale: this.locale,
         config: input.config ?? {},
         secrets: input.secrets ?? {},
       }, 25_000);
@@ -1485,7 +1534,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       return { status: "expired", error: "扫码会话已过期，请重新生成二维码。" };
     }
     try {
-      const res = await entry.worker.call<ConnectorPluginQrPollResult>("qr.poll", { sessionId }, 20_000);
+      const res = await entry.worker.call<ConnectorPluginQrPollResult>("qr.poll", { sessionId, locale: this.locale }, 20_000);
       if (res?.status !== "pending") {
         this.qrSessions.delete(sessionId);
         await entry.worker.terminate();

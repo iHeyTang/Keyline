@@ -251,6 +251,10 @@ export async function invoke<T = unknown>(
       ? { ...(payload.args as Record<string, unknown>) }
       : {};
 
+    if (method === "host_locale_set") {
+      return { ok: true, locale: typeof rpcArgs.locale === "string" ? rpcArgs.locale : "zh-CN" } as T;
+    }
+
     // Handle web account/device controls natively inside the browser session
     if (method === "cloud_status_get") {
       return cloudBridge.buildCloudStatusSnapshot() as T;

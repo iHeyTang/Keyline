@@ -2760,6 +2760,11 @@ export class AgentEngine {
         });
         return this.plugins.resolveWorkspaceContributions(snapshot);
       }
+      case "host_locale_set": {
+        const locale = this.plugins.setLocale(args.locale);
+        this.publish(this.snapshot());
+        return { ok: true, locale };
+      }
       case "plugin_panel_html": {
         const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
         const panelId = validation(args.panelId, "面板标识", 80);
@@ -2767,7 +2772,7 @@ export class AgentEngine {
       }
       case "plugin_readme": {
         const slug = validation(args.slug ?? args.pluginSlug, "插件标识", 80);
-        return this.plugins.readPluginReadme(slug);
+        return this.plugins.readPluginReadme(slug, args.locale);
       }
       case "plugin_rpc": {
         const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
@@ -16689,6 +16694,7 @@ export class AgentEngine {
       statusBadges: [...(session?.statusBadges ?? [])],
       activeAsyncCommands,
       hasDiffConflicts: Boolean(query.hasDiffConflicts),
+      locale: this.plugins.getLocale(),
     };
   }
 

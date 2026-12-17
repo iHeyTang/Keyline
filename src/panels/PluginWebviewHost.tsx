@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { memo, useEffect, useRef, useState } from "react";
 import type { PluginRuntimeEvent, WorkspaceContextSnapshot } from "../../packages/agent/plugins/types.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
-import { useI18n } from "../shared/i18n";
+import { getLocale, subscribeLocale, useI18n } from "../shared/i18n";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { getActiveThemeBridgePayload, subscribeThemeRuntime } from "../shared/theme-runtime";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
@@ -82,7 +82,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
     };
   }, [pluginSlug, panelId]);
 
-  // Push reactive WorkspaceContext + live theme updates into the live iframe
+  // Push reactive WorkspaceContext + live theme + live locale updates into the live iframe
   useEffect(() => {
     const syncContext = () => {
       if (!readyRef.current) return;
@@ -91,6 +91,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
         type: "context_update",
         context: {
           ...contextRef.current,
+          locale: getLocale(),
           appearance: contextRef.current.appearance ?? themeBridge.appearance ?? detectAppearance(),
           themeId: themeBridge.themeId,
           themeCssVars: themeBridge.cssVars,
@@ -98,7 +99,12 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
       });
     };
     syncContext();
-    return subscribeThemeRuntime(syncContext);
+    const unsubTheme = subscribeThemeRuntime(syncContext);
+    const unsubLocale = subscribeLocale(syncContext);
+    return () => {
+      unsubTheme();
+      unsubLocale();
+    };
   }, [context]);
 
   // Notify iframe whenever visibility toggles to visible (so kept-alive panels like xterm re-fit & focus)
@@ -122,6 +128,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
           type: "context_update",
           context: {
             ...contextRef.current,
+            locale: getLocale(),
             appearance: contextRef.current.appearance ?? themeBridge.appearance ?? detectAppearance(),
             themeId: themeBridge.themeId,
             themeCssVars: themeBridge.cssVars,

@@ -581,7 +581,7 @@ export function ConnectionsSettings({
   pendingConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
   onConsumePendingConnect?: () => void;
 }) {
-  const { tr: t, isEn } = useI18n();
+  const { tr: t, isEn, locale } = useI18n();
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
   const [loading, setLoading] = useState(true);
@@ -677,6 +677,17 @@ export function ConnectionsSettings({
   useEffect(() => {
     void loadSummaries();
   }, [loadSummaries]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list")
+        .then((catalog) => {
+          if (Array.isArray(catalog)) setPlatformCatalog(catalog);
+        })
+        .catch(() => {});
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [locale]);
 
   // Refresh platform catalog automatically when any background sidecar install finishes
   useEffect(() => {

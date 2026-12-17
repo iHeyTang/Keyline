@@ -57,7 +57,7 @@ export function ProjectEditorModal({
   onToggleArchived?: (project: TaskProject) => Promise<void> | void;
   onDelete?: (project: TaskProject) => Promise<void> | void;
 }) {
-  const { tr, isEn } = useI18n();
+  const { tr, isEn, locale } = useI18n();
   const isEditing = Boolean(project);
   const [name, setName] = useState("");
   const [wikiDir, setWikiDir] = useState("");
@@ -161,6 +161,30 @@ export function ProjectEditorModal({
     });
     return () => { cancelled = true; };
   }, [open, project, activeAgents.length]);
+
+  // Refresh localized plugin section labels & execution backends on live locale change without resetting drafts
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const refreshLocalized = () => {
+      void Promise.all([
+        invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", { method: "execution_backends_list", args: {} }).catch(() => null),
+        invoke<ResolvedProjectSettingsSection[]>("agent_workspace_rpc", {
+          method: "plugin_project_settings_list",
+          args: project?.id ? { projectId: project.id } : {},
+        }).catch(() => null),
+      ]).then(([backends, sections]) => {
+        if (cancelled) return;
+        if (Array.isArray(backends)) setExecutionBackends(backends);
+        if (Array.isArray(sections)) setPluginSections(sections);
+      });
+    };
+    const timer = window.setTimeout(refreshLocalized, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, project?.id, locale]);
 
   useEffect(() => {
     if (confirmAction !== "delete") return;

@@ -1106,6 +1106,7 @@ impl Worker {
             .arg("--runtime-hash")
             .arg(&staged.runtime_hash)
             .env("KEYLINE_INSTANCE_ID", &app.config().identifier)
+            .env("KEYLINE_LOCALE", if crate::i18n::is_en() { "en-US" } else { "zh-CN" })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .process_group(0);
@@ -2140,6 +2141,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "plugin_workspace_contributions",
     "plugin_panel_html",
     "plugin_readme",
+    "host_locale_set",
     "plugin_rpc",
     "plugin_action_invoke",
     "execution_backends_list",

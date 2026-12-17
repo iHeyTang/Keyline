@@ -17,6 +17,40 @@ export const KEYLINE_PLUGINS_DIR_NAME = "plugins";
 export const KEYLINE_PLUGINS_DATA_DIR_NAME = "plugins-data";
 
 export type KeylinePluginOs = "macos" | "windows" | "linux";
+export type PluginLocale = "zh-CN" | "en-US";
+
+export interface PluginFieldLocaleOverlay {
+  label?: string;
+  placeholder?: string;
+  help?: string;
+  options?: Record<string, string>;
+}
+
+export interface PluginManifestLocaleOverlay {
+  name?: string;
+  shortName?: string;
+  category?: string;
+  tagline?: string;
+  riskNotice?: string;
+  sidecarInstallDescription?: string;
+  workspacePanels?: Record<string, { title?: string }>;
+  contextActions?: Record<string, { label?: string }>;
+  workspaceHooks?: Record<string, { label?: string }>;
+  statusBadges?: Record<string, { label?: string }>;
+  projectSettings?: Record<string, {
+    title?: string;
+    description?: string;
+    fields?: Record<string, PluginFieldLocaleOverlay>;
+    secretFields?: Record<string, PluginFieldLocaleOverlay>;
+  }>;
+  connectors?: Record<string, {
+    configFields?: Record<string, PluginFieldLocaleOverlay>;
+    secretFields?: Record<string, PluginFieldLocaleOverlay>;
+  }>;
+  executionBackends?: Record<string, { label?: string; description?: string }>;
+  agentTools?: Record<string, { description?: string }>;
+  microTools?: Record<string, { title?: string; description?: string }>;
+}
 
 export type KeylinePluginPermission =
   | "net:localhost"
@@ -196,6 +230,7 @@ export interface KeylinePluginManifest {
   riskNotice?: string;
   runtime: KeylinePluginRuntimeSpec;
   contributes: KeylinePluginContributes;
+  i18n?: Record<string, PluginManifestLocaleOverlay>;
 }
 
 export interface KeylinePluginImportPreview {
@@ -317,6 +352,7 @@ export interface WorkspaceContextSnapshot {
   appearance?: "light" | "dark";
   themeId?: string;
   themeCssVars?: Record<string, string>;
+  locale?: PluginLocale;
 }
 
 export interface WorkspaceHookPrepareInput {

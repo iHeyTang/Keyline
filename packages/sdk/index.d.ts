@@ -2,6 +2,7 @@ export const KEYLINE_CHANNEL: "keyline-extension-v1";
 
 export type ExtensionSurface = "body";
 export type Appearance = "light" | "dark";
+export type Locale = "zh-CN" | "en-US";
 export type JsonValue = null | boolean | number | string
   | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
@@ -95,6 +96,7 @@ export interface LaunchData {
   readonly context?: DesktopContext;
   readonly searchContext?: SearchContext;
   readonly primaryLanguage?: string;
+  readonly locale?: Locale | string;
   readonly state?: JsonValue;
   readonly appearance: Appearance;
 }
@@ -204,6 +206,8 @@ export interface HomebrewPackageChange {
 
 export interface KeylineClient {
   ready(): Promise<Launch>;
+  getLocale(): Locale;
+  onLocaleChange(listener: (locale: Locale) => void): () => void;
   readonly commands: {
     run<Output extends JsonValue = JsonValue>(commandId: string, args?: CommandArguments): Promise<CommandResult<Output>>;
   };
