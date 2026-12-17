@@ -28,6 +28,7 @@ if (suite === "agent") {
     ...collectTests("src/panels"),
     ...collectTests("src/settings"),
     ...collectTests("src/shared"),
+    ...collectTests("src/web"),
     ...collectTests("packages/ui"),
     ...collectTests("scripts"),
   ];
@@ -37,6 +38,7 @@ if (suite === "agent") {
     ...collectTests("src/panels"),
     ...collectTests("src/settings"),
     ...collectTests("src/shared"),
+    ...collectTests("src/web"),
     ...collectTests("packages/ui"),
     ...collectTests("scripts"),
   ];

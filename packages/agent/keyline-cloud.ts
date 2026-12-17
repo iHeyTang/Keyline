@@ -16,6 +16,20 @@ const LEGACY_PLACEHOLDER_CLOUD_URLS = new Set(["https://cloud.keyline.ai"]);
 const CLOUD_STATE_SETTING_KEY = "keyline_cloud_state_v1";
 const CLOUD_DEVICE_PUBKEY_SETTING_KEY = "keyline_cloud_device_pubkey_v1";
 
+const DEFAULT_WS_RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
+const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 25_000;
+const DEFAULT_WS_PONG_TIMEOUT_MS = 60_000;
+const DEFAULT_REFRESH_TIMEOUT_MS = 15_000;
+
+const TERMINAL_REFRESH_ERROR_CODES = new Set([
+  "REFRESH_TOKEN_REUSE",
+  "DEVICE_REVOKED",
+  "INVALID_REFRESH_TOKEN",
+  "REFRESH_TOKEN_EXPIRED",
+  "DEVICE_MISMATCH",
+  "USER_NOT_FOUND",
+]);
+
 export interface KeylineCloudRegionRouting {
   region: string;
   apiBaseUrl: string;
@@ -367,6 +381,10 @@ export class KeylineCloudService {
   private readonly callbacks: KeylineCloudCallbacks;
   private readonly fetchImpl: typeof fetch;
   private readonly WebSocketCtor: typeof WebSocket | undefined;
+  private readonly wsReconnectDelaysMs: number[];
+  private readonly wsHeartbeatIntervalMs: number;
+  private readonly wsPongTimeoutMs: number;
+  private readonly refreshTimeoutMs: number;
 
   private state: KeylineCloudPersistedState;
   private cachedTokens: KeylineCloudTokenBundle | null = null;
@@ -378,6 +396,10 @@ export class KeylineCloudService {
   private wsReconnectTimer?: ReturnType<typeof setTimeout>;
   private wsHeartbeatTimer?: ReturnType<typeof setInterval>;
   private wsReconnectAttempt = 0;
+  private wsConsecutiveHandshakeFailures = 0;
+  private wsLastActivityAt = 0;
+  private wsSessionSeq = 0;
+  private wsConnectInFlight: Promise<void> | null = null;
   private closed = false;
 
   private devices: KeylineCloudDevice[] = [];
@@ -397,12 +419,23 @@ export class KeylineCloudService {
     callbacks?: KeylineCloudCallbacks;
     fetchImpl?: typeof fetch;
     webSocketCtor?: typeof WebSocket;
+    wsReconnectDelaysMs?: number[];
+    wsHeartbeatIntervalMs?: number;
+    wsPongTimeoutMs?: number;
+    refreshTimeoutMs?: number;
   }) {
     this.store = opts.store;
     this.secrets = opts.secrets;
     this.callbacks = opts.callbacks ?? {};
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.WebSocketCtor = opts.webSocketCtor ?? (typeof globalThis.WebSocket === "function" ? globalThis.WebSocket : undefined);
+    this.wsReconnectDelaysMs =
+      opts.wsReconnectDelaysMs && opts.wsReconnectDelaysMs.length > 0
+        ? opts.wsReconnectDelaysMs
+        : DEFAULT_WS_RECONNECT_DELAYS_MS;
+    this.wsHeartbeatIntervalMs = Math.max(20, opts.wsHeartbeatIntervalMs ?? DEFAULT_WS_HEARTBEAT_INTERVAL_MS);
+    this.wsPongTimeoutMs = Math.max(this.wsHeartbeatIntervalMs + 10, opts.wsPongTimeoutMs ?? DEFAULT_WS_PONG_TIMEOUT_MS);
+    this.refreshTimeoutMs = Math.max(500, opts.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
     this.state = this.loadPersistedState();
   }
 
@@ -499,8 +532,8 @@ export class KeylineCloudService {
     if (this.tokensLoadedForNs === ns) {
       return this.cachedTokens;
     }
-    this.tokensLoadedForNs = ns;
     const raw = await this.secrets.get(cloudSessionKeychainKey(this.state.serverUrl));
+    this.tokensLoadedForNs = ns;
     if (!raw) {
       this.cachedTokens = null;
       return null;
@@ -640,10 +673,14 @@ export class KeylineCloudService {
   private async rawJson<T>(
     serverUrl: string,
     path: string,
-    init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
+    init: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number } = {},
   ): Promise<T> {
     const base = normalizeCloudServerUrl(serverUrl);
     const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
+    const signal =
+      typeof init.timeoutMs === "number" && init.timeoutMs > 0 && typeof AbortSignal?.timeout === "function"
+        ? AbortSignal.timeout(init.timeoutMs)
+        : undefined;
     const res = await this.fetchImpl(url, {
       method: init.method ?? "GET",
       headers: {
@@ -651,6 +688,7 @@ export class KeylineCloudService {
         ...(init.headers ?? {}),
       },
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      ...(signal ? { signal } : {}),
     });
     const text = await res.text();
     let json: Record<string, unknown> = {};
@@ -877,6 +915,7 @@ export class KeylineCloudService {
             refreshToken: current.refreshToken,
             deviceId: current.deviceId,
           },
+          timeoutMs: this.refreshTimeoutMs,
         });
         this.state.user = res.user;
         this.state.regionRouting = res.regionRouting;
@@ -893,7 +932,7 @@ export class KeylineCloudService {
         return nextBundle;
       } catch (err) {
         const code = (err as { code?: string })?.code;
-        if (code === "REFRESH_TOKEN_REUSE" || code === "DEVICE_REVOKED" || code === "INVALID_REFRESH_TOKEN") {
+        if (code && TERMINAL_REFRESH_ERROR_CODES.has(code)) {
           await this.handleLocalSessionInvalidated(err instanceof Error ? err.message : "会话已失效，请重新登录。");
         }
         throw err;
@@ -907,12 +946,12 @@ export class KeylineCloudService {
     }
   }
 
-  async getValidAccessToken(): Promise<string> {
+  async getValidAccessToken(opts?: { forceRefresh?: boolean }): Promise<string> {
     let tokens = await this.loadTokensFromKeychain();
     if (!tokens) {
       throw new Error("请先登录 Keyline 官方云账号。");
     }
-    if (tokens.expiresAt - Date.now() < 60_000) {
+    if (opts?.forceRefresh || tokens.expiresAt - Date.now() < 60_000) {
       tokens = await this.refreshTokens();
     }
     return tokens.accessToken;
@@ -922,28 +961,37 @@ export class KeylineCloudService {
     path: string,
     init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
   ): Promise<T> {
+    const nudgePendingReconnect = () => {
+      if (!this.closed && this.state.user && this.wsReconnectTimer && !this.ws) {
+        void this.connectRealtime({ resetBackoff: true }).catch(() => {});
+      }
+    };
     let accessToken = await this.getValidAccessToken();
     try {
-      return await this.rawJson<T>(this.state.serverUrl, path, {
+      const result = await this.rawJson<T>(this.state.serverUrl, path, {
         ...init,
         headers: {
           ...(init.headers ?? {}),
           authorization: `Bearer ${accessToken}`,
         },
       });
+      nudgePendingReconnect();
+      return result;
     } catch (err) {
       const status = (err as { statusCode?: number })?.statusCode;
       const code = (err as { code?: string })?.code;
       if (status === 401 && code !== "DEVICE_REVOKED") {
         const refreshed = await this.refreshTokens();
         accessToken = refreshed.accessToken;
-        return this.rawJson<T>(this.state.serverUrl, path, {
+        const result = await this.rawJson<T>(this.state.serverUrl, path, {
           ...init,
           headers: {
             ...(init.headers ?? {}),
             authorization: `Bearer ${accessToken}`,
           },
         });
+        nudgePendingReconnect();
+        return result;
       }
       if (code === "DEVICE_REVOKED") {
         await this.handleLocalSessionInvalidated(err instanceof Error ? err.message : "该设备已被踢出下线。");
@@ -1124,78 +1172,132 @@ export class KeylineCloudService {
   // WebSocket Realtime Relay (Presence, sync:poke, Workstation, Approvals, Lease)
   // ---------------------------------------------------------------------------
 
-  async connectRealtime(): Promise<void> {
+  async connectRealtime(opts?: { resetBackoff?: boolean }): Promise<void> {
     if (this.closed || !this.WebSocketCtor || !this.state.user) return;
     if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+
+    if (opts?.resetBackoff) {
+      this.wsReconnectAttempt = 0;
+      this.wsConsecutiveHandshakeFailures = 0;
+    }
+
+    if (this.wsConnectInFlight) {
+      return this.wsConnectInFlight;
+    }
 
     if (this.wsReconnectTimer) {
       clearTimeout(this.wsReconnectTimer);
       this.wsReconnectTimer = undefined;
     }
 
-    let token: string;
-    try {
-      token = await this.getValidAccessToken();
-    } catch {
-      this.wsStatus = "disconnected";
-      this.emitState();
-      return;
-    }
-
-    const baseWs = deriveWsUrlFromServerUrl(this.state.serverUrl, this.state.regionRouting?.wsUrl);
-    const url = new URL(baseWs);
-    url.searchParams.set("token", token);
-
-    this.wsStatus = this.wsReconnectAttempt > 0 ? "reconnecting" : "connecting";
-    this.emitState();
-
-    const socket = new this.WebSocketCtor(url.toString());
-    this.ws = socket;
-
-    socket.addEventListener("open", () => {
-      if (this.ws !== socket) return;
-      this.wsReconnectAttempt = 0;
-      this.wsStatus = "connected";
-      this.lastError = undefined;
-      this.startWsHeartbeat();
-      this.sendWsFrame({
-        type: "presence:heartbeat",
-        capabilities: buildDeviceCapabilitiesSnapshot(this.store),
-      });
-      this.emitState();
-    });
-
-    socket.addEventListener("message", (event) => {
-      if (this.ws !== socket) return;
-      const text = typeof event.data === "string" ? event.data : String(event.data ?? "");
-      void this.handleWsMessage(text);
-    });
-
-    socket.addEventListener("error", () => {
-      // Close handler schedules backoff reconnect
-    });
-
-    socket.addEventListener("close", (event) => {
-      if (this.ws === socket) {
-        this.ws = null;
+    const seq = this.wsSessionSeq;
+    const attemptPromise = (async () => {
+      const forceRefresh = this.wsConsecutiveHandshakeFailures >= 2;
+      let token: string;
+      try {
+        token = await this.getValidAccessToken({ forceRefresh });
+        if (forceRefresh) {
+          this.wsConsecutiveHandshakeFailures = 0;
+        }
+      } catch {
+        if (this.closed || seq !== this.wsSessionSeq) return;
+        const tokensConfirmedMissing =
+          this.tokensLoadedForNs === cloudServerNamespace(this.state.serverUrl) && !this.cachedTokens?.refreshToken;
+        if (!this.state.user || tokensConfirmedMissing) {
+          this.wsStatus = "disconnected";
+          this.emitState();
+          return;
+        }
+        // Transient network / 502 / 503 / Keychain failure while cloud service is restarting: keep retrying with backoff!
+        this.scheduleWsReconnect();
+        return;
       }
-      this.stopWsHeartbeat();
-      this.resetRpcTunnelState();
-      if (this.closed || !this.state.user) {
-        this.wsStatus = "disconnected";
+
+      if (this.closed || !this.state.user || seq !== this.wsSessionSeq) return;
+      if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+
+      const baseWs = deriveWsUrlFromServerUrl(this.state.serverUrl, this.state.regionRouting?.wsUrl);
+      const url = new URL(baseWs);
+      url.searchParams.set("token", token);
+
+      this.wsStatus = this.wsReconnectAttempt > 0 ? "reconnecting" : "connecting";
+      this.emitState();
+
+      let socket: WebSocket;
+      try {
+        socket = new this.WebSocketCtor!(url.toString());
+      } catch {
+        if (!this.closed && this.state.user && seq === this.wsSessionSeq) {
+          this.scheduleWsReconnect();
+        }
+        return;
+      }
+      this.ws = socket;
+      let opened = false;
+
+      socket.addEventListener("open", () => {
+        if (this.ws !== socket) return;
+        opened = true;
+        this.wsReconnectAttempt = 0;
+        this.wsConsecutiveHandshakeFailures = 0;
+        this.wsLastActivityAt = Date.now();
+        this.wsStatus = "connected";
+        this.lastError = undefined;
+        this.startWsHeartbeat();
+        this.sendWsFrame({
+          type: "presence:heartbeat",
+          capabilities: buildDeviceCapabilitiesSnapshot(this.store),
+        });
         this.emitState();
-        return;
+      });
+
+      socket.addEventListener("message", (event) => {
+        if (this.ws !== socket) return;
+        this.wsLastActivityAt = Date.now();
+        const text = typeof event.data === "string" ? event.data : String(event.data ?? "");
+        void this.handleWsMessage(text);
+      });
+
+      socket.addEventListener("error", () => {
+        // Close handler schedules backoff reconnect
+      });
+
+      socket.addEventListener("close", (event) => {
+        if (this.ws !== socket) return;
+        this.ws = null;
+        this.stopWsHeartbeat();
+        this.resetRpcTunnelState();
+        if (this.closed || !this.state.user) {
+          this.wsStatus = "disconnected";
+          this.emitState();
+          return;
+        }
+        const closeCode = (event as CloseEvent)?.code;
+        if (closeCode === 4003) {
+          void this.handleLocalSessionInvalidated("该设备已被踢出下线。");
+          return;
+        }
+        if (!opened) {
+          this.wsConsecutiveHandshakeFailures += 1;
+        } else {
+          this.wsConsecutiveHandshakeFailures = 0;
+        }
+        this.scheduleWsReconnect();
+      });
+    })();
+
+    this.wsConnectInFlight = attemptPromise;
+    try {
+      await attemptPromise;
+    } finally {
+      if (this.wsConnectInFlight === attemptPromise) {
+        this.wsConnectInFlight = null;
       }
-      const closeCode = (event as CloseEvent)?.code;
-      if (closeCode === 4003) {
-        void this.handleLocalSessionInvalidated("该设备已被踢出下线。");
-        return;
-      }
-      this.scheduleWsReconnect();
-    });
+    }
   }
 
   disconnectRealtime(): void {
+    this.wsSessionSeq += 1;
     if (this.wsReconnectTimer) {
       clearTimeout(this.wsReconnectTimer);
       this.wsReconnectTimer = undefined;
@@ -1213,17 +1315,50 @@ export class KeylineCloudService {
     }
     this.wsStatus = "disconnected";
     this.wsReconnectAttempt = 0;
+    this.wsConsecutiveHandshakeFailures = 0;
+    this.wsLastActivityAt = 0;
   }
 
   private startWsHeartbeat(): void {
     this.stopWsHeartbeat();
     this.wsHeartbeatTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== 1) return;
-      this.sendWsFrame({
+      const idleMs = Date.now() - this.wsLastActivityAt;
+      if (this.wsLastActivityAt > 0 && idleMs > this.wsPongTimeoutMs) {
+        // Half-open / zombie socket (e.g. server SIGKILL, proxy drop, macOS sleep-wake): force close & reconnect
+        const stale = this.ws;
+        this.ws = null;
+        this.stopWsHeartbeat();
+        this.resetRpcTunnelState();
+        try {
+          stale.close(4000, "Heartbeat timeout");
+        } catch {
+          // ignore
+        }
+        if (!this.closed && this.state.user) {
+          this.scheduleWsReconnect();
+        }
+        return;
+      }
+      const sent = this.sendWsFrame({
         type: "presence:heartbeat",
         capabilities: buildDeviceCapabilitiesSnapshot(this.store),
       });
-    }, 25_000);
+      if (!sent && this.ws) {
+        const broken = this.ws;
+        this.ws = null;
+        this.stopWsHeartbeat();
+        this.resetRpcTunnelState();
+        try {
+          broken.close(4000, "Heartbeat send failed");
+        } catch {
+          // ignore
+        }
+        if (!this.closed && this.state.user) {
+          this.scheduleWsReconnect();
+        }
+      }
+    }, this.wsHeartbeatIntervalMs);
     this.wsHeartbeatTimer.unref?.();
   }
 
@@ -1236,9 +1371,10 @@ export class KeylineCloudService {
 
   private scheduleWsReconnect(): void {
     if (this.closed || !this.state.user || this.wsReconnectTimer) return;
-    const delays = [1_000, 2_000, 5_000, 15_000, 30_000];
+    const delays = this.wsReconnectDelaysMs;
     const baseDelay = delays[Math.min(this.wsReconnectAttempt, delays.length - 1)]!;
-    const jitter = Math.floor(Math.random() * 400);
+    const maxJitter = Math.min(400, Math.floor(baseDelay * 0.25));
+    const jitter = maxJitter > 0 ? Math.floor(Math.random() * maxJitter) : 0;
     this.wsReconnectAttempt += 1;
     this.wsStatus = "reconnecting";
     this.emitState();
@@ -1269,6 +1405,9 @@ export class KeylineCloudService {
     }
 
     const type = String(msg.type || "");
+    if (type === "pong") {
+      return;
+    }
     const identity = getOrCreateSyncDeviceIdentity(this.store);
 
     if (type === "welcome") {

@@ -91,6 +91,24 @@ export class CloudApiError extends Error {
 
 const SESSION_KEY = "keyline_cloud_web_session_v1";
 const DEVICE_ID_KEY = "keyline_cloud_web_device_id_v1";
+const WEB_WS_HEARTBEAT_INTERVAL_MS = 25_000;
+const WEB_WS_PONG_TIMEOUT_MS = 60_000;
+const WEB_REFRESH_TIMEOUT_MS = 15_000;
+
+const TERMINAL_WEB_REFRESH_ERROR_CODES = new Set([
+  "REFRESH_TOKEN_REUSE",
+  "DEVICE_REVOKED",
+  "INVALID_REFRESH_TOKEN",
+  "REFRESH_TOKEN_EXPIRED",
+  "DEVICE_MISMATCH",
+  "USER_NOT_FOUND",
+]);
+
+export function isTerminalWebRefreshError(err: unknown): boolean {
+  if (!(err instanceof CloudApiError)) return false;
+  if (err.code && TERMINAL_WEB_REFRESH_ERROR_CODES.has(err.code)) return true;
+  return err.status === 401;
+}
 
 function getOrCreateWebDeviceId(): string {
   try {
@@ -128,12 +146,18 @@ export function isDesktopWorkstationDevice(device: CloudDevice): boolean {
   return device.capabilities?.supportsWorkstation !== false;
 }
 
-async function rawRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.body && !headers.has("Content-Type")) {
+async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  const { timeoutMs, ...restInit } = init;
+  const headers = new Headers(restInit.headers);
+  if (restInit.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const res = await fetch(path, { ...init, headers });
+  const signal =
+    restInit.signal
+    ?? (typeof timeoutMs === "number" && timeoutMs > 0 && typeof AbortSignal?.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined);
+  const res = await fetch(path, { ...restInit, headers, ...(signal ? { signal } : {}) });
   const text = await res.text();
   let json: Record<string, unknown> = {};
   if (text) {
@@ -161,7 +185,7 @@ async function rawRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 type EventListenerFn = (payload: unknown) => void;
 type StateListenerFn = () => void;
 
-class CloudWebBridge {
+export class CloudWebBridge {
   private meta: CloudMetaResponse | null = null;
   private session: StoredSession | null = null;
   private wsStatus: BridgeWsStatus = "disconnected";
@@ -177,6 +201,11 @@ class CloudWebBridge {
   private refreshWorkspaceTimer: number | null = null;
   private pendingRefreshChannelId: string | null = null;
   private reconnectAttempt = 0;
+  private consecutiveHandshakeFailures = 0;
+  private lastWsActivityAt = 0;
+  private wsSessionSeq = 0;
+  private wsOpening = false;
+  private lifecycleBound = false;
   private refreshInFlight: Promise<StoredSession> | null = null;
   private eventChunks = new Map<string, {
     event: string;
@@ -191,6 +220,40 @@ class CloudWebBridge {
 
   constructor() {
     this.session = this.loadStoredSession();
+    this.bindBrowserLifecycle();
+  }
+
+  private bindBrowserLifecycle(): void {
+    if (this.lifecycleBound || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    this.lifecycleBound = true;
+    const nudgeReconnect = () => {
+      if (!this.session) return;
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        if (this.lastWsActivityAt > 0 && Date.now() - this.lastWsActivityAt > WEB_WS_PONG_TIMEOUT_MS) {
+          this.forceReconnectStaleSocket();
+        }
+        return;
+      }
+      if (!this.wsOpening) {
+        this.reconnectAttempt = 0;
+        this.consecutiveHandshakeFailures = 0;
+        if (this.reconnectTimer !== null) {
+          window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        void this.openSocket();
+      }
+    };
+    window.addEventListener("online", nudgeReconnect);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          nudgeReconnect();
+        }
+      });
+    }
   }
 
   private loadStoredSession(): StoredSession | null {
@@ -388,11 +451,11 @@ class CloudWebBridge {
     return next;
   }
 
-  private async ensureFreshSession(): Promise<StoredSession> {
+  private async ensureFreshSession(opts?: { forceRefresh?: boolean }): Promise<StoredSession> {
     if (!this.session) {
       throw new CloudApiError("尚未登录官方云账号。", { status: 401, code: "UNAUTHORIZED" });
     }
-    if (Date.now() < this.session.expiresAt - 45_000) {
+    if (!opts?.forceRefresh && Date.now() < this.session.expiresAt - 45_000) {
       return this.session;
     }
     if (!this.refreshInFlight) {
@@ -406,6 +469,7 @@ class CloudWebBridge {
           refreshToken: current.refreshToken,
           deviceId: current.deviceId,
         }),
+        timeoutMs: WEB_REFRESH_TIMEOUT_MS,
       })
         .then((res) => {
           const updated: StoredSession = {
@@ -421,11 +485,15 @@ class CloudWebBridge {
           return updated;
         })
         .catch((err) => {
-          this.disconnectRealtime();
-          this.session = null;
-          this.saveStoredSession(null);
-          this.lastError = "登录状态已过期，请重新登录。";
-          this.emitState();
+          // Only clear session on terminal auth errors (401 / revoked / invalid refresh token).
+          // Transient 502/503/network errors during cloud restarts must keep the session intact and retry.
+          if (isTerminalWebRefreshError(err)) {
+            this.disconnectRealtime();
+            this.session = null;
+            this.saveStoredSession(null);
+            this.lastError = "登录状态已过期，请重新登录。";
+            this.emitState();
+          }
           throw err;
         })
         .finally(() => {
@@ -447,8 +515,7 @@ class CloudWebBridge {
       });
     } catch (err) {
       if (err instanceof CloudApiError && err.status === 401 && this.session) {
-        this.session = { ...this.session, expiresAt: 0 };
-        const refreshed = await this.ensureFreshSession();
+        const refreshed = await this.ensureFreshSession({ forceRefresh: true });
         return rawRequest<T>(path, {
           ...init,
           headers: {
@@ -524,6 +591,14 @@ class CloudWebBridge {
         this.devices = res.devices.map((d) => ({ ...d, isCurrentDevice: d.deviceId === currentId }));
         this.emitState();
       }
+      if (this.session && (!this.ws || this.ws.readyState > WebSocket.OPEN) && !this.wsOpening) {
+        if (this.reconnectTimer !== null) {
+          window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        this.reconnectAttempt = 0;
+        void this.openSocket();
+      }
     } catch {
       // ignore transient error
     }
@@ -560,21 +635,26 @@ class CloudWebBridge {
 
   connectRealtime(): void {
     if (!this.session) return;
+    this.wsSessionSeq += 1;
     this.clearTimers();
     if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
       try {
-        this.ws.close(1000, "Reconnect");
+        prev.close(1000, "Reconnect");
       } catch {
         // ignore
       }
-      this.ws = null;
     }
-    this.wsStatus = this.reconnectAttempt === 0 ? "connecting" : "reconnecting";
+    this.reconnectAttempt = 0;
+    this.consecutiveHandshakeFailures = 0;
+    this.wsStatus = "connecting";
     this.emitState();
     void this.openSocket();
   }
 
   disconnectRealtime(): void {
+    this.wsSessionSeq += 1;
     this.clearTimers();
     if (this.ws) {
       const sock = this.ws;
@@ -585,40 +665,111 @@ class CloudWebBridge {
         // ignore
       }
     }
+    this.reconnectAttempt = 0;
+    this.consecutiveHandshakeFailures = 0;
+    this.lastWsActivityAt = 0;
     this.wsStatus = "disconnected";
     this.emitState();
   }
 
+  private forceReconnectStaleSocket(): void {
+    const stale = this.ws;
+    this.ws = null;
+    this.clearTimers();
+    if (stale) {
+      try {
+        stale.close(4000, "Heartbeat timeout");
+      } catch {
+        // ignore
+      }
+    }
+    if (this.session) {
+      this.scheduleReconnect();
+    } else {
+      this.wsStatus = "disconnected";
+      this.emitState();
+    }
+  }
+
   private async openSocket(): Promise<void> {
+    if (!this.session || this.wsOpening) return;
+    if (this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) {
+      return;
+    }
+    const seq = this.wsSessionSeq;
+    this.wsOpening = true;
     let active: StoredSession;
+    const forceRefresh = this.consecutiveHandshakeFailures >= 2;
     try {
-      active = await this.ensureFreshSession();
+      active = await this.ensureFreshSession({ forceRefresh });
+      if (forceRefresh) {
+        this.consecutiveHandshakeFailures = 0;
+      }
     } catch {
+      this.wsOpening = false;
+      if (seq !== this.wsSessionSeq) return;
+      if (!this.session) {
+        this.wsStatus = "disconnected";
+        this.emitState();
+        return;
+      }
+      // Transient 502/503/network error while cloud server restarts: keep retrying!
+      this.scheduleReconnect();
+      return;
+    }
+    this.wsOpening = false;
+
+    if (!this.session || seq !== this.wsSessionSeq) return;
+    if (this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) {
       return;
     }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}`;
-    const socket = new WebSocket(wsUrl);
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch {
+      if (this.session && seq === this.wsSessionSeq) {
+        this.scheduleReconnect();
+      }
+      return;
+    }
     this.ws = socket;
+    let opened = false;
 
     socket.onopen = () => {
       if (this.ws !== socket) return;
+      opened = true;
       this.reconnectAttempt = 0;
+      this.consecutiveHandshakeFailures = 0;
+      this.lastWsActivityAt = Date.now();
       this.wsStatus = "connected";
       this.lastError = null;
       this.emitState();
+      if (this.heartbeatTimer !== null) {
+        window.clearInterval(this.heartbeatTimer);
+      }
       this.heartbeatTimer = window.setInterval(() => {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        if (this.lastWsActivityAt > 0 && Date.now() - this.lastWsActivityAt > WEB_WS_PONG_TIMEOUT_MS) {
+          this.forceReconnectStaleSocket();
+          return;
+        }
+        try {
           this.ws.send(JSON.stringify({
             type: "presence:heartbeat",
             capabilities: { supportsWorkstation: false, isWebClient: true },
           }));
+        } catch {
+          this.forceReconnectStaleSocket();
         }
-      }, 25_000);
+      }, WEB_WS_HEARTBEAT_INTERVAL_MS);
     };
 
     socket.onmessage = (event) => {
+      if (this.ws !== socket) return;
+      this.lastWsActivityAt = Date.now();
       try {
         const msg = JSON.parse(String(event.data || "{}")) as Record<string, unknown>;
         this.handleWsFrame(msg);
@@ -628,7 +779,8 @@ class CloudWebBridge {
     };
 
     socket.onclose = (ev) => {
-      if (this.ws === socket) this.ws = null;
+      if (this.ws !== socket) return;
+      this.ws = null;
       this.clearTimers();
       if (!this.session) {
         this.wsStatus = "disconnected";
@@ -639,6 +791,11 @@ class CloudWebBridge {
         this.kickedReason = "当前网页会话已在其他端被下线。";
         void this.logout();
         return;
+      }
+      if (!opened) {
+        this.consecutiveHandshakeFailures += 1;
+      } else {
+        this.consecutiveHandshakeFailures = 0;
       }
       this.scheduleReconnect();
     };
@@ -695,6 +852,9 @@ class CloudWebBridge {
 
   private handleWsFrame(msg: Record<string, unknown>): void {
     const type = String(msg.type || "");
+    if (type === "pong") {
+      return;
+    }
     const currentId = this.session?.deviceId;
 
     if (type === "welcome") {
