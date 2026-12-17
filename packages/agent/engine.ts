@@ -322,6 +322,7 @@ import {
 import { generateApprovalExplanationWithCompleter } from "./approval-explainer.ts";
 import {
   checkAutoReviewEligibility,
+  extractConciseAutoReviewUserIntent,
   reviewAutoApprovalWithCompleter,
 } from "./approval-auto-reviewer.ts";
 import type { AuditCategory, AuditOutcome, AuditRiskLevel, SecurityAuditFilter } from "./audit-store.ts";
@@ -7580,7 +7581,7 @@ export class AgentEngine {
       const picked = healthy[attempt]!;
       const { agent, provider } = picked;
       const attemptTimeoutMs = maxAttempts > 1 && attempt === 0
-        ? Math.min(remainingMs, Math.max(6_000, Math.floor(timeoutMs * 0.7)))
+        ? Math.min(remainingMs, Math.max(6_000, Math.floor(timeoutMs * 0.75)))
         : remainingMs;
       const attemptController = new AbortController();
       const onParentAbort = () => attemptController.abort();
@@ -7594,6 +7595,7 @@ export class AgentEngine {
         const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
         let output = "";
         let finalText = "";
+        let completed = false;
         let failedError = "";
         let rateLimitMsg = "";
         await adapter.run({
@@ -7612,12 +7614,22 @@ export class AgentEngine {
           signal: attemptController.signal,
         }, (event) => {
           if (event.type === "text_delta" && event.text) output += event.text;
-          else if (event.type === "completed" && event.finalText) finalText = event.finalText;
-          else if (event.type === "failed" && event.error) failedError = event.error;
+          else if (event.type === "completed") {
+            completed = true;
+            if (event.finalText) finalText = event.finalText;
+          } else if (event.type === "failed" && event.error) failedError = event.error;
           else if (event.type === "rate_limit") rateLimitMsg = event.message || "rate_limit";
         });
         if (signal?.aborted) return { text: null };
-        const candidate = output.trim() || finalText.trim();
+        if (attemptController.signal.aborted) {
+          // Never treat partial streamed text from a timed-out attempt as a completed response;
+          // allow the loop to fall back cleanly to the next candidate or baseline policy.
+          this.recordQuickRuntimeFailure(picked.key, "quick_runtime_timeout", false);
+          continue;
+        }
+        const candidate = completed
+          ? (finalText.trim() || output.trim())
+          : (!failedError ? output.trim() : "");
         if (candidate && candidate !== "本地 CLI 已完成执行。") {
           this.recordQuickRuntimeSuccess(picked.key);
           return {
@@ -8563,7 +8575,7 @@ export class AgentEngine {
     let pickedProviderName = healthyQuickRuntimes[0]!.provider.name;
     let pickedModel = healthyQuickRuntimes[0]!.model;
 
-    const reviewTimeoutMs = 15_000;
+    const reviewTimeoutMs = 24_000;
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     input.signal.addEventListener("abort", onParentAbort, { once: true });
@@ -8731,6 +8743,30 @@ export class AgentEngine {
           },
         });
         return { decision: "approved" };
+      }
+
+      if (review.outcome === "parse_error") {
+        this.store.audit.record({
+          category: "approval",
+          action: "auto_approve_ai_parse_error",
+          actorType: "system",
+          actorId: input.agent.id,
+          actorName: input.agent.name,
+          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          runId: input.runId,
+          target: targetPreview,
+          riskLevel: "medium",
+          outcome: "denied",
+          detail: {
+            escalatedToUser: true,
+            outcome: review.outcome,
+            engine: input.engineLabel,
+            cwd,
+            reviewerProvider: pickedProviderName,
+            ...(pickedModel ? { reviewerModel: pickedModel } : {}),
+          },
+        });
       }
 
       return { decision: "ask" };
@@ -13164,7 +13200,7 @@ export class AgentEngine {
             if (autoApproved) return autoApproved;
 
             const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
-            const userIntent = [rootMatterTitle, request.text].filter((s): s is string => Boolean(s && s.trim())).join(" · ");
+            const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, request.text);
             const aiEval = await this.evaluateRuntimePermissionWithAi({
               perm,
               safetyMode: effectiveSafetyMode,

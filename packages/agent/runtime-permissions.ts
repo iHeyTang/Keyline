@@ -470,6 +470,42 @@ function sanitizeDetailValue(value: unknown, maxStringBytes: number, depth = 0):
   return undefined;
 }
 
+function sliceTailUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let bytes = 0;
+  let startIdx = text.length;
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const code = text.charCodeAt(i);
+    // Keep UTF-16 surrogate pairs together
+    let charStart = i;
+    const charEnd = i + 1;
+    if (code >= 0xdc00 && code <= 0xdfff && i > 0) {
+      const prev = text.charCodeAt(i - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        charStart = i - 1;
+        i -= 1;
+      }
+    }
+    const chBytes = Buffer.byteLength(text.slice(charStart, charEnd), "utf8");
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    startIdx = charStart;
+  }
+  return text.slice(startIdx);
+}
+
+function boundCommandPreservingEnds(raw: string, maxBytes: number): string {
+  if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
+  const separatorOverhead = 64;
+  if (maxBytes <= separatorOverhead * 2) return boundText(raw, maxBytes);
+  const half = Math.floor((maxBytes - separatorOverhead) / 2);
+  const head = boundText(raw, half).replace(/…$/, "").trimEnd();
+  const tail = sliceTailUtf8(raw, half).trimStart();
+  const omitted = Math.max(0, raw.length - head.length - tail.length);
+  return `${head}\n\n# ... (中间省略 ${omitted} 字符) ...\n\n${tail}`;
+}
+
 export function sanitizeRuntimePermissionDetail(
   detail: Record<string, unknown>,
   maxBytes = MAX_APPROVAL_DETAIL_BYTES,
@@ -478,8 +514,10 @@ export function sanitizeRuntimePermissionDetail(
   for (const [key, value] of Object.entries(detail)) {
     if (value === undefined) continue;
     if (key === "command" && typeof value === "string") {
+      safe[key] = boundCommandPreservingEnds(value, 12_000);
+    } else if (key === "toolInput" && typeof value === "string") {
       safe[key] = boundText(value, 4_000);
-    } else if ((key === "toolInput" || key === "reason") && typeof value === "string") {
+    } else if (key === "reason" && typeof value === "string") {
       safe[key] = boundText(value, 1_600);
     } else if (key === "cwd" && typeof value === "string") {
       safe[key] = boundText(value, 1_024);
@@ -527,7 +565,7 @@ export function sanitizeRuntimePermissionDetail(
   ]) {
     const val = safe[key];
     if (typeof val === "string") {
-      compact[key] = boundText(val, key === "command" ? 2_000 : 512);
+      compact[key] = key === "command" ? boundCommandPreservingEnds(val, 4_000) : boundText(val, 512);
     }
   }
   if (typeof safe.mcpElicitationCanPersist === "boolean") {
@@ -558,22 +596,36 @@ export function sanitizeRuntimePermissionDetail(
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|artifact_materialize)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities|browser_tabs|browser_snapshot|browser_screenshot|browser_diagnostics)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_COLLAB_TOOLS_RE =
-  /(?:^|__|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate|wakeup_watch_create|wakeup_watch_cancel)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate|wakeup_watch_create|wakeup_watch_cancel|artifact_publish|action_stage|action_stage_cancel)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_DOC_MEMORY_WRITE_RE =
-  /(?:^|__|[^a-z0-9_])(matter_doc_write|memory_write|memory_propose|memory_forget)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(matter_doc_write|memory_write|memory_propose|memory_forget)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_TOOL_WRITE_RE =
-  /(?:^|__|[^a-z0-9_])(keyline_save_micro_tool|keyline_import_tool_package|keyline_manage_tool)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_save_micro_tool|keyline_import_tool_package|keyline_manage_tool)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_AUTOMATION_WRITE_RE =
-  /(?:^|__|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage|github_watcher_upsert|github_watcher_manage|web_watcher_upsert|web_watcher_manage)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage|github_watcher_upsert|github_watcher_manage|web_watcher_upsert|web_watcher_manage|signal_flow_upsert|signal_flow_manage)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_WORKSPACE_WRITE_RE =
-  /(?:^|__|[^a-z0-9_])(keyline_toolset_exec|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
+
+function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefined {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  const obj = rawInput as Record<string, unknown>;
+  const server = typeof obj.ServerName === "string"
+    ? obj.ServerName
+    : (typeof obj.serverName === "string" ? obj.serverName : (typeof obj.server === "string" ? obj.server : ""));
+  if (server.trim().toLowerCase() !== "keyline") return undefined;
+  const tool = typeof obj.ToolName === "string"
+    ? obj.ToolName
+    : (typeof obj.toolName === "string" ? obj.toolName : (typeof obj.name === "string" ? obj.name : ""));
+  const clean = tool.trim().toLowerCase();
+  return clean || undefined;
+}
 
 /**
  * Shared fast-path permission classifier for Keyline's own local MCP tools
@@ -585,47 +637,54 @@ const KEYLINE_MCP_WORKSPACE_WRITE_RE =
 export function classifyKeylineNativeMcpPermission(
   titleLower: string,
   safetyMode: ExecutionSafetyMode = "workspace_write",
+  rawInput?: unknown,
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } | undefined {
+  const inputTool = extractKeylineMcpToolNameFromInput(rawInput);
+  const targetLower = inputTool ? `${titleLower} ${inputTool}` : titleLower;
   // Selecting reply delivery mode for the current external turn has no immediate external side effect
   // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
-  if (titleLower.includes("external_group_set_reply_mode")) {
+  if (targetLower.includes("external_group_set_reply_mode")) {
     return { decision: "allow", actionKind: "external_send" };
   }
   // Blind secret input pops its own native desktop-only password card inside Keyline;
   // do not double-prompt at the runtime layer.
-  if (titleLower.includes("boss_request_secret")) {
+  if (targetLower.includes("boss_request_secret")) {
     return { decision: "allow", actionKind: "secret_input" };
   }
   // Host capability grant pops its own native owner approval card (desktop + IM);
   // do not double-prompt at the runtime layer.
-  if (titleLower.includes("boss_request_capability")) {
+  if (targetLower.includes("boss_request_capability")) {
     return { decision: "allow", actionKind: "capability_grant" };
   }
-  if (KEYLINE_MCP_READ_TOOLS_RE.test(titleLower)) {
+  // Browser takeover pops its own native takeover approval card inside Keyline.
+  if (targetLower.includes("browser_request_takeover")) {
+    return { decision: "allow", actionKind: "browser_takeover" };
+  }
+  if (KEYLINE_MCP_READ_TOOLS_RE.test(targetLower)) {
     return { decision: "allow", actionKind: "extension_write" };
   }
-  if (KEYLINE_MCP_COLLAB_TOOLS_RE.test(titleLower)) {
+  if (KEYLINE_MCP_COLLAB_TOOLS_RE.test(targetLower)) {
     return { decision: "allow", actionKind: "extension_write" };
   }
-  if (KEYLINE_MCP_DOC_MEMORY_WRITE_RE.test(titleLower)) {
+  if (KEYLINE_MCP_DOC_MEMORY_WRITE_RE.test(targetLower)) {
     return {
       decision: safetyMode === "readonly" ? "reject" : "allow",
       actionKind: "extension_write",
     };
   }
-  if (KEYLINE_MCP_TOOL_WRITE_RE.test(titleLower)) {
+  if (KEYLINE_MCP_TOOL_WRITE_RE.test(targetLower)) {
     return {
       decision: safetyMode === "readonly" ? "reject" : "allow",
       actionKind: "tool_publish",
     };
   }
-  if (KEYLINE_MCP_AUTOMATION_WRITE_RE.test(titleLower)) {
+  if (KEYLINE_MCP_AUTOMATION_WRITE_RE.test(targetLower)) {
     return {
       decision: safetyMode === "readonly" ? "reject" : "allow",
       actionKind: "schedule_write",
     };
   }
-  if (KEYLINE_MCP_WORKSPACE_WRITE_RE.test(titleLower)) {
+  if (KEYLINE_MCP_WORKSPACE_WRITE_RE.test(targetLower)) {
     return {
       decision: safetyMode === "readonly" ? "reject" : "allow",
       actionKind: "extension_write",
@@ -648,7 +707,7 @@ export function classifyRuntimePermissionAction(
     : (rawInput !== undefined ? JSON.stringify(rawInput) : "");
   const haystack = `${titleLower} ${kind} ${inputText}`.toLowerCase();
 
-  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode);
+  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode, rawInput);
   if (nativeMcpDecision) return nativeMcpDecision;
 
   const explicitShellCommand = extractShellCommandFromInput(rawInput);
@@ -803,6 +862,7 @@ const SAFE_READONLY_GIT_SUBCOMMANDS = new Set([
   "rev-parse",
   "ls-files",
   "ls-tree",
+  "ls-remote",
   "cat-file",
   "merge-base",
   "describe",
@@ -868,7 +928,15 @@ function splitSafeShellSegments(command: string): string[] | null {
       current += ch;
       continue;
     }
-    if (ch === "\n" || ch === "\r" || ch === "`" || ch === "(" || ch === ")" || ch === "<") {
+    if (ch === "\r") {
+      continue;
+    }
+    if (ch === "\n") {
+      segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if (ch === "`" || ch === "(" || ch === ")" || ch === "<") {
       return null;
     }
     if (ch === "$" && (next === "(" || next === "{")) {
@@ -1061,7 +1129,7 @@ export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
   if (SENSITIVE_READONLY_PATH_RE.test(trimmed)) return false;
 
   const segments = splitSafeShellSegments(trimmed);
-  if (!segments || segments.length === 0 || segments.length > 10) return false;
+  if (!segments || segments.length === 0 || segments.length > 12) return false;
 
   let hasSubstantiveReadOnlyCmd = false;
   for (const seg of segments) {
@@ -1098,6 +1166,15 @@ export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
       hasSubstantiveReadOnlyCmd = true;
       continue;
     }
+    if (baseCmd === "xcrun") {
+      const sub = args[0]?.toLowerCase();
+      const action = args[1]?.toLowerCase();
+      if ((sub === "devicectl" || sub === "xctrace") && action === "list") {
+        hasSubstantiveReadOnlyCmd = true;
+        continue;
+      }
+      return false;
+    }
     if (SAFE_READONLY_SHELL_COMMANDS.has(baseCmd)) {
       hasSubstantiveReadOnlyCmd = true;
       continue;
@@ -1125,7 +1202,7 @@ export function shouldDeferAutoApproveToAiReviewer(
 ): boolean {
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
-  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve")) {
+  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput)) {
     return false;
   }
   const inputText = typeof rawInput === "string"
