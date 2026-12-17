@@ -137,23 +137,23 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     },
     builtin: true,
     light: {
-      canvas: "#faf7f0",
-      sidebar: "#f1ece0",
-      surface: "#e8e1d1",
-      textPrimary: "#2b231b",
-      textSecondary: "#6e6152",
+      canvas: "#f5eedc",
+      sidebar: "#e9dec4",
+      surface: "#dfd2b4",
+      textPrimary: "#2b2117",
+      textSecondary: "#60513e",
       accent: "#b45309",
-      primaryButton: "#2b231b",
+      primaryButton: "#382819",
       borderStrength: "normal",
     },
     dark: {
-      canvas: "#1b1815",
-      sidebar: "#24201c",
-      surface: "#2f2a24",
-      textPrimary: "#f3ede2",
-      textSecondary: "#aa9f90",
-      accent: "#e69b3a",
-      primaryButton: "#efe7da",
+      canvas: "#211a14",
+      sidebar: "#2c231b",
+      surface: "#3a2e23",
+      textPrimary: "#f5ebd9",
+      textSecondary: "#b8a68e",
+      accent: "#eb9f3f",
+      primaryButton: "#eb9f3f",
       borderStrength: "normal",
     },
   },
@@ -164,8 +164,8 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     },
     get description() {
       return tr(
-        "冷静克制的冷灰蓝工作台，层次清晰、减少视觉干扰。",
-        "Calm slate-blue workspace with clear hierarchy and minimal visual noise.",
+        "冰雾浅蓝与深海靛夜工作台，层次分明、冷静沉稳。",
+        "Glacier frost and midnight navy surfaces with crisp Nordic hierarchy.",
       );
     },
     get tag() {
@@ -173,21 +173,21 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     },
     builtin: true,
     light: {
-      canvas: "#f7f9fc",
-      sidebar: "#ebf0f7",
-      surface: "#e2e9f3",
-      textPrimary: "#1b2434",
-      textSecondary: "#5a677d",
-      accent: "#2563eb",
+      canvas: "#e8eff7",
+      sidebar: "#d8e3f0",
+      surface: "#cbd9ea",
+      textPrimary: "#162235",
+      textSecondary: "#455873",
+      accent: "#1d4ed8",
       primaryButton: "accent",
       borderStrength: "normal",
     },
     dark: {
-      canvas: "#151a24",
-      sidebar: "#1d2432",
-      surface: "#263042",
-      textPrimary: "#edf2fb",
-      textSecondary: "#9aa7be",
+      canvas: "#111a2c",
+      sidebar: "#192640",
+      surface: "#223456",
+      textPrimary: "#eaf1fd",
+      textSecondary: "#95abd0",
       accent: "#60a5fa",
       primaryButton: "accent",
       borderStrength: "normal",
@@ -200,8 +200,8 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     },
     get description() {
       return tr(
-        "柔和松绿与清浅纸感，沉静专注、缓解眼部疲劳。",
-        "Soft pine greens on gentle paper tones for quiet focus and reduced eye strain.",
+        "苔藓浅青与深林松绿底色，柔和护眼、沉浸专注。",
+        "Misty sage parchment and deep evergreen pine surfaces for calm focus.",
       );
     },
     get tag() {
@@ -209,21 +209,21 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     },
     builtin: true,
     light: {
-      canvas: "#f6faf7",
-      sidebar: "#e9f2ec",
-      surface: "#dfece4",
-      textPrimary: "#192922",
-      textSecondary: "#536b60",
-      accent: "#0f766e",
+      canvas: "#e6f1e9",
+      sidebar: "#d4e5d9",
+      surface: "#c5dccb",
+      textPrimary: "#14281f",
+      textSecondary: "#415f50",
+      accent: "#0d745c",
       primaryButton: "accent",
       borderStrength: "normal",
     },
     dark: {
-      canvas: "#131c18",
-      sidebar: "#1b2722",
-      surface: "#24342d",
-      textPrimary: "#ecf5f0",
-      textSecondary: "#93aba0",
+      canvas: "#0f2019",
+      sidebar: "#172f26",
+      surface: "#213f34",
+      textPrimary: "#e7f5ed",
+      textSecondary: "#90b5a4",
       accent: "#34d399",
       primaryButton: "accent",
       borderStrength: "normal",
@@ -236,8 +236,8 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     },
     get description() {
       return tr(
-        "微暖柔雾质感搭配绯红强调，轻盈而不失秩序。",
-        "Warm misty surfaces paired with crimson accents—lightweight yet structured.",
+        "樱雾浅粉与丝绒暗莓氛围，柔和优雅且层次清晰。",
+        "Blossom dawn parchment and velvet dusk plum surfaces with warm poise.",
       );
     },
     get tag() {
@@ -245,22 +245,22 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     },
     builtin: true,
     light: {
-      canvas: "#fdf8f9",
-      sidebar: "#f5eaed",
-      surface: "#eedfe4",
-      textPrimary: "#2b1c22",
-      textSecondary: "#745c65",
-      accent: "#d9385a",
+      canvas: "#f6e8ec",
+      sidebar: "#ebd4dc",
+      surface: "#e1c5cf",
+      textPrimary: "#2e1620",
+      textSecondary: "#6b4756",
+      accent: "#be185d",
       primaryButton: "accent",
       borderStrength: "normal",
     },
     dark: {
-      canvas: "#1e161a",
-      sidebar: "#281e23",
-      surface: "#34272e",
-      textPrimary: "#f8edf1",
-      textSecondary: "#b59da7",
-      accent: "#fb7185",
+      canvas: "#211524",
+      sidebar: "#2e1d33",
+      surface: "#3c2742",
+      textPrimary: "#f8ebf5",
+      textSecondary: "#be9fb8",
+      accent: "#f472b6",
       primaryButton: "accent",
       borderStrength: "normal",
     },
@@ -435,17 +435,17 @@ export function generateHarmoniousPaletteFromAccent(
 ): ThemePalette {
   const baseAccent = normalizeHexColor(accentInput) ?? (mode === "dark" ? "#60a5fa" : "#2563eb");
   const [h, s] = rgbToHsl(...hexToRgb(baseAccent));
-  const subtleSat = Math.min(0.28, Math.max(0.06, s * 0.25));
-  const inkSat = Math.min(0.22, Math.max(0.04, s * 0.18));
+  const atmosSat = Math.min(0.42, Math.max(0.14, s * 0.44));
+  const inkSat = Math.min(0.32, Math.max(0.08, s * 0.28));
 
   if (mode === "light") {
-    const accent = hslToHex(h, Math.max(0.55, Math.min(0.86, s)), 0.44);
+    const accent = hslToHex(h, Math.max(0.58, Math.min(0.88, s)), 0.42);
     return {
-      canvas: hslToHex(h, subtleSat * 0.6, 0.985),
-      sidebar: hslToHex(h, subtleSat * 0.9, 0.945),
-      surface: hslToHex(h, subtleSat, 0.905),
+      canvas: hslToHex(h, atmosSat * 0.85, 0.935),
+      sidebar: hslToHex(h, atmosSat, 0.88),
+      surface: hslToHex(h, atmosSat * 1.05, 0.835),
       textPrimary: hslToHex(h, inkSat, 0.14),
-      textSecondary: hslToHex(h, inkSat * 0.9, 0.41),
+      textSecondary: hslToHex(h, inkSat * 0.9, 0.35),
       accent,
       primaryButton: "accent",
       borderStrength: "normal",
@@ -454,11 +454,11 @@ export function generateHarmoniousPaletteFromAccent(
 
   const accent = hslToHex(h, Math.max(0.62, Math.min(0.92, s)), 0.65);
   return {
-    canvas: hslToHex(h, subtleSat * 0.85, 0.105),
-    sidebar: hslToHex(h, subtleSat * 0.95, 0.145),
-    surface: hslToHex(h, subtleSat, 0.195),
-    textPrimary: hslToHex(h, inkSat * 0.7, 0.94),
-    textSecondary: hslToHex(h, inkSat * 0.8, 0.66),
+    canvas: hslToHex(h, atmosSat * 0.95, 0.115),
+    sidebar: hslToHex(h, atmosSat * 1.05, 0.165),
+    surface: hslToHex(h, atmosSat * 1.1, 0.22),
+    textPrimary: hslToHex(h, inkSat * 0.75, 0.94),
+    textSecondary: hslToHex(h, inkSat * 0.85, 0.68),
     accent,
     primaryButton: "accent",
     borderStrength: "normal",
@@ -467,7 +467,7 @@ export function generateHarmoniousPaletteFromAccent(
 
 /**
  * Derive a harmonized opposite-mode palette (Light -> Dark or Dark -> Light)
- * preserving the source palette's hue & personality.
+ * preserving the source palette's hue & atmospheric depth.
  */
 export function deriveOppositeModePalette(
   source: ThemePalette,
@@ -479,9 +479,9 @@ export function deriveOppositeModePalette(
     ? rgbToHsl(...hexToRgb(sourceAccent))
     : [canvasH, canvasS];
 
-  const baseHue = canvasS > 0.03 ? canvasH : accentH;
-  const tintSat = canvasS > 0.03 ? Math.min(0.26, canvasS * 0.85) : Math.min(0.14, accentS * 0.18);
-  const inkSat = Math.min(0.18, tintSat * 0.75);
+  const baseHue = canvasS > 0.04 ? canvasH : accentH;
+  const tintSat = canvasS > 0.04 ? Math.min(0.42, canvasS * 0.95) : Math.min(0.24, accentS * 0.3);
+  const inkSat = Math.min(0.28, tintSat * 0.78);
 
   const primaryStyle: PrimaryButtonStyle =
     source.primaryButton === "accent"
@@ -494,11 +494,11 @@ export function deriveOppositeModePalette(
 
   if (targetMode === "dark") {
     return {
-      canvas: hslToHex(baseHue, tintSat, 0.105),
-      sidebar: hslToHex(baseHue, tintSat * 1.05, 0.148),
-      surface: hslToHex(baseHue, tintSat * 1.1, 0.196),
-      textPrimary: hslToHex(baseHue, inkSat * 0.6, 0.94),
-      textSecondary: hslToHex(baseHue, inkSat * 0.75, 0.66),
+      canvas: hslToHex(baseHue, tintSat * 0.95, 0.115),
+      sidebar: hslToHex(baseHue, tintSat * 1.05, 0.165),
+      surface: hslToHex(baseHue, tintSat * 1.1, 0.22),
+      textPrimary: hslToHex(baseHue, inkSat * 0.7, 0.94),
+      textSecondary: hslToHex(baseHue, inkSat * 0.8, 0.68),
       accent: sourceAccent ? hslToHex(accentH, Math.max(0.55, accentS), 0.66) : "system",
       primaryButton: primaryStyle,
       borderStrength: source.borderStrength ?? "normal",
@@ -510,12 +510,12 @@ export function deriveOppositeModePalette(
   }
 
   return {
-    canvas: hslToHex(baseHue, tintSat * 0.55, 0.985),
-    sidebar: hslToHex(baseHue, tintSat * 0.85, 0.948),
-    surface: hslToHex(baseHue, tintSat, 0.908),
-    textPrimary: hslToHex(baseHue, inkSat, 0.145),
-    textSecondary: hslToHex(baseHue, inkSat * 0.85, 0.415),
-    accent: sourceAccent ? hslToHex(accentH, Math.max(0.55, accentS), 0.45) : "system",
+    canvas: hslToHex(baseHue, tintSat * 0.85, 0.935),
+    sidebar: hslToHex(baseHue, tintSat, 0.88),
+    surface: hslToHex(baseHue, tintSat * 1.05, 0.835),
+    textPrimary: hslToHex(baseHue, inkSat, 0.14),
+    textSecondary: hslToHex(baseHue, inkSat * 0.9, 0.35),
+    accent: sourceAccent ? hslToHex(accentH, Math.max(0.55, accentS), 0.43) : "system",
     primaryButton: primaryStyle,
     borderStrength: source.borderStrength ?? "normal",
     ...(source.statusSuccess ? { statusSuccess: source.statusSuccess } : {}),
@@ -892,18 +892,19 @@ export function compileThemeCssVariables(
   }
 
   const surfaceSubtle = mixHex(palette.canvas, palette.sidebar, 0.36);
-  const dialogBg = isDark ? mixHex(palette.sidebar, palette.surface, 0.5) : palette.canvas;
+  const dialogBg = isDark
+    ? mixHex(palette.sidebar, palette.surface, 0.5)
+    : mixHex(palette.canvas, "#ffffff", 0.7);
   const popoverBg = hexWithAlpha(
     isDark ? mixHex(palette.sidebar, palette.surface, 0.4) : palette.sidebar,
     isDark ? 0.96 : 0.95,
   );
-  const editorSurface = hexWithAlpha(
-    isDark ? palette.surface : palette.canvas,
-    isDark ? 0.72 : 0.78,
-  );
+  const editorSurface = isDark
+    ? mixHex(palette.sidebar, palette.surface, 0.45)
+    : mixHex(palette.canvas, "#ffffff", 0.58);
   const cardSurface = isDark
-    ? mixHex(palette.canvas, palette.sidebar, 0.45)
-    : mixHex(palette.canvas, palette.sidebar, 0.55);
+    ? mixHex(palette.canvas, palette.sidebar, 0.42)
+    : mixHex(palette.canvas, palette.sidebar, 0.52);
   const switchTrack = mixHex(palette.surface, palette.textSecondary, isDark ? 0.36 : 0.28);
 
   const sidebarShadow = borderStrength === "strong"
