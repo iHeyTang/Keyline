@@ -5976,8 +5976,12 @@ export class AgentEngine {
       }
       case "cloud_devices_refresh": {
         return (async () => {
+          await this.cloudService.init().catch(() => {});
           await this.cloudService.registerCurrentDevice().catch(() => {});
           const devices = await this.cloudService.refreshDevices();
+          if (this.cloudService.isSignedIn() && process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
+            void this.cloudService.connectRealtime({ resetBackoff: true }).catch(() => {});
+          }
           return { devices, status: this.cloudService.getStatusSnapshot() };
         })();
       }
