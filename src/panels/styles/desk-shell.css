@@ -1360,8 +1360,16 @@
   gap: 4px;
 }
 
+.pp-sidebar-foot-utilities > .keyline-tooltip-anchor {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
 .pp-foot-util-btn {
   appearance: none;
+  width: 100%;
+  min-width: 0;
   height: 30px;
   padding: 0 8px;
   border: 0;
@@ -1377,6 +1385,7 @@
   font-weight: var(--keyline-font-weight-regular);
   cursor: pointer;
   user-select: none;
+  box-sizing: border-box;
   transition: background-color 110ms ease, color 110ms ease;
 }
 
@@ -1422,6 +1431,12 @@
 .pp-sidebar-account-slot {
   padding-top: 6px;
   border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-sidebar-account-slot > .keyline-tooltip-anchor {
+  display: flex;
+  width: 100%;
+  min-width: 0;
 }
 
 /* ============================================================================
