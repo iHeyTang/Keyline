@@ -411,21 +411,22 @@ export function TemplateShareModal({
                 取消
               </Button>
               {cloudSignedIn ? (
-                <Button
-                  variant="filled"
+                <button
+                  type="button"
+                  className="kl-pd-primary-btn"
                   disabled={Boolean(busy) || totalSelected === 0 || !title.trim()}
-                  onClick={handlePublishCloud}
+                  onClick={() => void handlePublishCloud()}
                 >
                   {busy === "publish"
                     ? "发布中…"
                     : visibility === "public"
                       ? "发布到广场并生成链接"
                       : "生成直链分享链接"}
-                </Button>
+                </button>
               ) : (
-                <Button variant="filled" onClick={onOpenCloudSignIn}>
+                <button type="button" className="kl-pd-primary-btn" onClick={onOpenCloudSignIn}>
                   登录 Keyline 账号以生成分享链接
-                </Button>
+                </button>
               )}
             </div>
           </div>
@@ -433,7 +434,8 @@ export function TemplateShareModal({
       }
     >
       {publishedResult ? (
-        <div className="kl-pack-share-result">
+        <div className="kl-share-result-wrap">
+          <div className="kl-pack-share-result">
           <div className="kl-market-banner" data-tone="ok">
             <span>
               {publishedResult.updatedExisting ? "已更新你的模板版本" : "发布成功"} ·{" "}
@@ -480,51 +482,53 @@ export function TemplateShareModal({
               <span>{exportNotice}</span>
             </div>
           )}
+          </div>
         </div>
       ) : (
-        <div className="kl-pack-modal-body">
-          {error && (
-            <div className="kl-market-banner" data-tone="warn">
-              <span>{error}</span>
-            </div>
-          )}
-          {exportNotice && (
-            <div className="kl-market-banner" data-tone="ok">
-              <span>{exportNotice}</span>
-            </div>
-          )}
+        <div className="kl-share-grid">
+          <input
+            ref={pluginFileInputRef}
+            type="file"
+            accept=".kplugin,.zip"
+            style={{ display: "none" }}
+            onChange={(e) => void handlePluginFileUpload(e)}
+          />
 
-          {/* 1. Asset selection */}
-          <div className="kl-pack-section">
-            <input
-              ref={pluginFileInputRef}
-              type="file"
-              accept=".kplugin,.zip"
-              style={{ display: "none" }}
-              onChange={(e) => void handlePluginFileUpload(e)}
-            />
-            <div className="kl-pack-section-title">
-              <span>选择要打包的内容（单项、.kplugin 能力插件或组合场景套件）</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <Button
-                  size="small"
-                  variant="glass"
-                  onClick={() => pluginFileInputRef.current?.click()}
-                >
-                  {uploadedPluginFilename ? "更换 .kplugin 文件" : "上传本地 .kplugin 包"}
-                </Button>
+          {/* Left Column: Asset Selection */}
+          <div className="kl-share-col-left">
+            <div className="kl-share-col-header">
+              <span className="kl-share-col-title">
+                <span>选择打包内容</span>
                 <span className="kl-market-badge" data-tone="accent">
                   已选 {totalSelected} 项
                 </span>
-              </div>
+              </span>
+              <Button
+                size="small"
+                variant="glass"
+                onClick={() => pluginFileInputRef.current?.click()}
+              >
+                {uploadedPluginFilename ? "更换 .kplugin" : "上传本地 .kplugin"}
+              </Button>
             </div>
 
+            {error && (
+              <div className="kl-market-banner" data-tone="warn">
+                <span>{error}</span>
+              </div>
+            )}
+            {exportNotice && (
+              <div className="kl-market-banner" data-tone="ok">
+                <span>{exportNotice}</span>
+              </div>
+            )}
+
             {uploadedPluginFilename && (
-              <div className="kl-market-banner" data-tone="ok" style={{ marginBottom: 6 }}>
+              <div className="kl-market-banner" data-tone="ok">
                 <span>
-                  已载入本地能力插件包：<strong>{uploadedPluginFilename}</strong>
+                  已载入本地包：<strong>{uploadedPluginFilename}</strong>
                   {preflight?.pluginPreviews && Object.values(preflight.pluginPreviews)[0]
-                    ? `（v${Object.values(preflight.pluginPreviews)[0]!.version} · ${Object.values(preflight.pluginPreviews)[0]!.checksumVerified ? "SHA-256 校验通过" : "未含校验清单"}）`
+                    ? `（v${Object.values(preflight.pluginPreviews)[0]!.version} · ${Object.values(preflight.pluginPreviews)[0]!.checksumVerified ? "SHA-256 ✓" : "未含校验"}）`
                     : ""}
                 </span>
                 <Button
@@ -564,16 +568,8 @@ export function TemplateShareModal({
               </div>
             )}
 
-            {hasPluginsSelected && (
-              <div className="kl-market-banner" data-tone="warn" style={{ marginBottom: 4 }}>
-                <span>
-                  能力插件 (.kplugin) 公开上架时，社区账号提交将进入审核队列，管理员账号可直接发布；「仅持链接可见」模式立即可用。
-                </span>
-              </div>
-            )}
-
             {linkedExtraCount > 0 && (
-              <div className="kl-market-banner" data-tone="ok" style={{ marginBottom: 4 }}>
+              <div className="kl-market-banner" data-tone="ok">
                 <span>检测到所选伙伴绑定了 {linkedExtraCount} 项关联指令/技能/小工具或定时任务</span>
                 <Button size="small" variant="glass" onClick={includeLinkedSuggestions}>
                   一键连带打包
@@ -696,57 +692,22 @@ export function TemplateShareModal({
             )}
           </div>
 
-          {/* 2. Mandatory Sanitization Preflight */}
-          {preflight && (
-            <div
-              className="kl-pack-sanitize-box"
-              data-has-findings={preflight.sanitization.redactedCount > 0 ? "true" : "false"}
-            >
-              <div style={{ fontWeight: 600 }}>
-                {preflightBusy
-                  ? "正在执行本地脱敏体检…"
-                  : preflight.sanitization.redactedCount > 0
-                    ? `自动脱敏体检已处理 ${preflight.sanitization.redactedCount} 处敏感信息 / 本机路径`
-                    : "本地脱敏体检通过 · 未检出密钥或本机绝对路径"}
-              </div>
-              <ul className="kl-pack-sanitize-list">
-                {preflight.sanitization.findings.slice(0, 5).map((f, idx) => (
-                  <li key={`${f.sourceLabel}-${idx}`}>
-                    <strong>{f.sourceLabel}</strong>：{f.preview}（×{f.count}）
-                  </li>
-                ))}
-                <li>已强制排除：系统钥匙串、小工具 ctx.secrets、个人长期记忆与聊天记录、连接器凭据。</li>
-              </ul>
+          {/* Right Column: Always-visible Metadata, Icon, Visibility & Sanitization */}
+          <div className="kl-share-col-right">
+            <div className="kl-share-col-header">
+              <span className="kl-share-col-title">模板信息与发布设置</span>
             </div>
-          )}
 
-          {/* 3. Remix Attribution */}
-          {(initialSelection?.remixedFrom || preflight?.detectedRemixedFrom) && (
-            <label className="kl-pack-check-item">
-              <input
-                type="checkbox"
-                checked={keepRemixAttribution}
-                onChange={(e) => setKeepRemixAttribution(e.target.checked)}
-              />
-              <div className="kl-pack-check-main">
-                <div>
-                  自动标注 Remix 来源：
-                  <strong>
-                    {(initialSelection?.remixedFrom ?? preflight?.detectedRemixedFrom)?.title}
-                  </strong>
-                </div>
-                <div className="kl-pack-check-sub">
-                  发布后将在模板详情页建立 Remix 谱系链接，并计入原作者 Remix 统计。
-                </div>
+            {hasPluginsSelected && (
+              <div className="kl-market-banner" data-tone="warn">
+                <span>
+                  能力插件 (.kplugin) 公开上架时，社区账号提交将进入审核队列，管理员账号可直接发布；直链模式立即可用。
+                </span>
               </div>
-            </label>
-          )}
+            )}
 
-          {/* 4. Metadata & Visibility */}
-          <div className="kl-pack-section">
-            <div className="kl-pack-section-title">
-              <span>模板信息与可见性</span>
-            </div>
+            {/* Metadata & Visibility */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div className="kl-pack-field-grid">
               <div className="kl-pack-field">
                 <label>模板名称</label>
@@ -884,11 +845,58 @@ export function TemplateShareModal({
                   value={visibility}
                   onChange={(e) => setVisibility(e.target.value as MarketplaceVisibilityMode)}
                 >
-                  <option value="public">公开上架模板广场（所有人可搜到并 Remix）</option>
+                  <option value="public">公开上架模板广场（所有人可搜到并安装）</option>
                   <option value="unlisted">仅持链接可见（Unlisted，适合内部或好友分享）</option>
                 </select>
               </div>
             </div>
+            </div>
+
+            {/* Sanitization Preflight */}
+            {preflight && (
+              <div
+                className="kl-pack-sanitize-box"
+                data-has-findings={preflight.sanitization.redactedCount > 0 ? "true" : "false"}
+              >
+                <div style={{ fontWeight: 600 }}>
+                  {preflightBusy
+                    ? "正在执行本地脱敏体检…"
+                    : preflight.sanitization.redactedCount > 0
+                      ? `自动脱敏体检已处理 ${preflight.sanitization.redactedCount} 处敏感信息 / 本机路径`
+                      : "本地脱敏体检通过 · 未检出密钥或本机绝对路径"}
+                </div>
+                <ul className="kl-pack-sanitize-list">
+                  {preflight.sanitization.findings.slice(0, 4).map((f, idx) => (
+                    <li key={`${f.sourceLabel}-${idx}`}>
+                      <strong>{f.sourceLabel}</strong>：{f.preview}（×{f.count}）
+                    </li>
+                  ))}
+                  <li>已自动排除：系统钥匙串、小工具密钥、个人长期记忆与连接器凭据。</li>
+                </ul>
+              </div>
+            )}
+
+            {/* Remix Attribution */}
+            {(initialSelection?.remixedFrom || preflight?.detectedRemixedFrom) && (
+              <label className="kl-pack-check-item">
+                <input
+                  type="checkbox"
+                  checked={keepRemixAttribution}
+                  onChange={(e) => setKeepRemixAttribution(e.target.checked)}
+                />
+                <div className="kl-pack-check-main">
+                  <div>
+                    自动标注 Remix 来源：
+                    <strong>
+                      {(initialSelection?.remixedFrom ?? preflight?.detectedRemixedFrom)?.title}
+                    </strong>
+                  </div>
+                  <div className="kl-pack-check-sub">
+                    发布后将在详情页建立 Remix 谱系链接并计入原作者统计。
+                  </div>
+                </div>
+              </label>
+            )}
           </div>
         </div>
       )}
