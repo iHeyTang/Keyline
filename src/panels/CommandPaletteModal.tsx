@@ -24,6 +24,7 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import type { SettingsPageId } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
+import { useThemeSettings } from "../shared/theme-runtime";
 
 interface FulltextMessageHit {
   messageId: string;
@@ -160,6 +161,7 @@ export function CommandPaletteModal({
   const listRef = useRef<HTMLDivElement>(null);
   const ime = useImeCompositionGuard();
   const caps = usePlatformCapabilities();
+  const themeState = useThemeSettings();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
   const modKey = isMac ? "⌘" : "Ctrl+";
 
@@ -398,6 +400,50 @@ export function CommandPaletteModal({
         keywords: ["connection", "connector", "github", "feishu", "wechat", "wecom", "dingtalk", "webhook", "外部连接", "渠道", "飞书", "微信"],
         onSelect: () => onNavigate("settings", "connections"),
       },
+      {
+        id: "cmd:appearance",
+        group: "快捷操作",
+        title: "外观与主题设置",
+        subtitle: `当前：${themeState.activeTheme.name} · ${themeState.settings.appearanceMode === "system" ? "跟随系统" : themeState.settings.appearanceMode === "dark" ? "深色" : "浅色"}`,
+        keywords: ["theme", "appearance", "color", "dark", "light", "zhuti", "waiguan", "主题", "外观", "配色", "自定义主题", "皮肤"],
+        onSelect: () => onNavigate("settings", "appearance"),
+      },
+      {
+        id: "cmd:appearance-system",
+        group: "外观与主题",
+        title: "外观模式：跟随系统",
+        subtitle: "自动同步操作系统的浅色或深色外观",
+        badge: themeState.settings.appearanceMode === "system" ? "当前" : undefined,
+        keywords: ["theme", "appearance", "system", "auto", "外观", "跟随系统", "深浅色"],
+        onSelect: () => { void themeState.setAppearanceMode("system"); },
+      },
+      {
+        id: "cmd:appearance-light",
+        group: "外观与主题",
+        title: "外观模式：切换为浅色",
+        subtitle: "强制所有 Keyline 窗口保持浅色外观",
+        badge: themeState.settings.appearanceMode === "light" ? "当前" : undefined,
+        keywords: ["theme", "appearance", "light", "day", "浅色", "亮色", "日间", "外观"],
+        onSelect: () => { void themeState.setAppearanceMode("light"); },
+      },
+      {
+        id: "cmd:appearance-dark",
+        group: "外观与主题",
+        title: "外观模式：切换为深色",
+        subtitle: "强制所有 Keyline 窗口保持深色外观",
+        badge: themeState.settings.appearanceMode === "dark" ? "当前" : undefined,
+        keywords: ["theme", "appearance", "dark", "night", "深色", "暗黑", "夜间", "外观"],
+        onSelect: () => { void themeState.setAppearanceMode("dark"); },
+      },
+      ...themeState.allThemes.map((t): CommandPaletteActionItem => ({
+        id: `cmd:theme:${t.id}`,
+        group: "外观与主题",
+        title: `切换主题：${t.name}`,
+        subtitle: t.description || (t.builtin ? "内置配色主题" : "自定义配色主题"),
+        badge: themeState.settings.activeThemeId === t.id ? "使用中" : (t.tag || (t.builtin ? "内置" : "自定义")),
+        keywords: ["theme", "zhuti", "主题", "配色", "皮肤", t.id, t.name, t.tag ?? ""],
+        onSelect: () => { void themeState.setActiveThemeId(t.id); },
+      })),
       {
         id: "cmd:notifications",
         group: "快捷操作",
@@ -746,6 +792,7 @@ export function CommandPaletteModal({
     onNewMicroTool,
     onNavigate,
     onTogglePet,
+    themeState,
   ]);
 
   useEffect(() => {

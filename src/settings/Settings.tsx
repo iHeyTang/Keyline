@@ -1,11 +1,13 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { ManagementWindow } from "./ManagementWindow";
+import { AppearanceSettings } from "./AppearanceSettings";
 import { ContextPreferences } from "./Preferences";
 import { ShortcutPreferences } from "./ShortcutPreferences";
 import { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";
 
 const pages = [
+  ["appearance", "外观与主题", AppearanceSettings],
   ["shortcuts", "快捷键", ShortcutPreferences],
   ["context", "闪派", ContextPreferences],
   ["permissions", "系统权限", SystemPermissionsPreferences],
@@ -14,6 +16,7 @@ const pages = [
 type Page = typeof pages[number][0];
 
 const navigationIcons: Record<Page, string> = {
+  appearance: "M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.6-.6 1.6-1.35 0-.42-.18-.72-.38-.96-.2-.24-.32-.5-.32-.84a1.1 1.1 0 0 1 1.1-1.1h1.25A2.55 2.55 0 0 0 13.8 7c0-2.65-2.6-4.8-5.8-4.8Z",
   shortcuts: "M3.5 4h9A1.5 1.5 0 0 1 14 5.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 10.5v-5A1.5 1.5 0 0 1 3.5 4Zm1 3h.1m3.35 0h.1m3.35 0h.1M5.5 9.5h5",
   context: "M6 3H4a1 1 0 0 0-1 1v2m7-3h2a1 1 0 0 1 1 1v2m0 4v2a1 1 0 0 1-1 1h-2m-4 0H4a1 1 0 0 1-1-1v-2m5-4v4M6 8h4",
   permissions: "M8 2.2 12.8 4v3.8c0 2.9-2 5.1-4.8 5.9-2.8-.8-4.8-3-4.8-5.9V4L8 2.2Zm-2.2 5.9 1.5 1.5 3-3.1",

@@ -315,6 +315,8 @@ export interface WorkspaceContextSnapshot {
   }>;
   hasDiffConflicts: boolean;
   appearance?: "light" | "dark";
+  themeId?: string;
+  themeCssVars?: Record<string, string>;
 }
 
 export interface WorkspaceHookPrepareInput {

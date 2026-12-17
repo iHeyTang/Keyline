@@ -4,6 +4,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { PluginRuntimeEvent, WorkspaceContextSnapshot } from "../../packages/agent/plugins/types.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
+import { getActiveThemeBridgePayload, subscribeThemeRuntime } from "../shared/theme-runtime";
 import "./plugin-surfaces.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -76,13 +77,23 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
     };
   }, [pluginSlug, panelId]);
 
-  // Push reactive WorkspaceContext updates into the live iframe
+  // Push reactive WorkspaceContext + live theme updates into the live iframe
   useEffect(() => {
-    if (!readyRef.current) return;
-    postToFrame({
-      type: "context_update",
-      context: { ...context, appearance: context.appearance ?? detectAppearance() },
-    });
+    const syncContext = () => {
+      if (!readyRef.current) return;
+      const themeBridge = getActiveThemeBridgePayload();
+      postToFrame({
+        type: "context_update",
+        context: {
+          ...contextRef.current,
+          appearance: contextRef.current.appearance ?? themeBridge.appearance ?? detectAppearance(),
+          themeId: themeBridge.themeId,
+          themeCssVars: themeBridge.cssVars,
+        },
+      });
+    };
+    syncContext();
+    return subscribeThemeRuntime(syncContext);
   }, [context]);
 
   // Handle postMessage RPC bridge & host actions from iframe
@@ -95,9 +106,15 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
 
       if (msg.type === "ready") {
         readyRef.current = true;
+        const themeBridge = getActiveThemeBridgePayload();
         postToFrame({
           type: "context_update",
-          context: { ...contextRef.current, appearance: contextRef.current.appearance ?? detectAppearance() },
+          context: {
+            ...contextRef.current,
+            appearance: contextRef.current.appearance ?? themeBridge.appearance ?? detectAppearance(),
+            themeId: themeBridge.themeId,
+            themeCssVars: themeBridge.cssVars,
+          },
         });
         return;
       }

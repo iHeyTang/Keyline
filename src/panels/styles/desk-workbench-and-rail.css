@@ -285,10 +285,15 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .pp-wakeup-watch-chip {
+  :root:not([data-keyline-appearance="light"]) .pp-wakeup-watch-chip {
     color: #a5b4fc;
     background: rgb(99 102 241 / 20%);
   }
+}
+
+:root[data-keyline-appearance="dark"] .pp-wakeup-watch-chip {
+  color: #a5b4fc;
+  background: rgb(99 102 241 / 20%);
 }
 
 .pp-async-cmd-bar {
@@ -1024,19 +1029,33 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .pp-conv-approval-pill,
-  .pp-approval-dock-tab-idx {
+  :root:not([data-keyline-appearance="light"]) .pp-conv-approval-pill,
+  :root:not([data-keyline-appearance="light"]) .pp-approval-dock-tab-idx {
     color: #fcd34d;
     background: rgb(251 191 36 / 18%);
   }
 
-  .pp-composer-approval-dock {
+  :root:not([data-keyline-appearance="light"]) .pp-composer-approval-dock {
     box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
   }
 
-  .pp-approval-dock-tab[aria-selected="true"] {
+  :root:not([data-keyline-appearance="light"]) .pp-approval-dock-tab[aria-selected="true"] {
     box-shadow: 0 1px 2px rgb(0 0 0 / 32%);
   }
+}
+
+:root[data-keyline-appearance="dark"] .pp-conv-approval-pill,
+:root[data-keyline-appearance="dark"] .pp-approval-dock-tab-idx {
+  color: #fcd34d;
+  background: rgb(251 191 36 / 18%);
+}
+
+:root[data-keyline-appearance="dark"] .pp-composer-approval-dock {
+  box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
+}
+
+:root[data-keyline-appearance="dark"] .pp-approval-dock-tab[aria-selected="true"] {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 32%);
 }
 
 /* ============================================================================
@@ -1079,15 +1098,25 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .pp-delivery-tag[data-tone="accent"] {
+  :root:not([data-keyline-appearance="light"]) .pp-delivery-tag[data-tone="accent"] {
     color: var(--keyline-status-info, #60a5fa);
     background: var(--keyline-status-info-bg, rgb(59 130 246 / 18%));
   }
 
-  .pp-delivery-tag[data-tone="warn"] {
+  :root:not([data-keyline-appearance="light"]) .pp-delivery-tag[data-tone="warn"] {
     color: var(--keyline-status-warning, #fbbf24);
     background: var(--keyline-status-warning-bg, rgb(245 158 11 / 18%));
   }
+}
+
+:root[data-keyline-appearance="dark"] .pp-delivery-tag[data-tone="accent"] {
+  color: var(--keyline-status-info, #60a5fa);
+  background: var(--keyline-status-info-bg, rgb(59 130 246 / 18%));
+}
+
+:root[data-keyline-appearance="dark"] .pp-delivery-tag[data-tone="warn"] {
+  color: var(--keyline-status-warning, #fbbf24);
+  background: var(--keyline-status-warning-bg, rgb(245 158 11 / 18%));
 }
 
 /* ============================================================================
@@ -1882,21 +1911,37 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .pp-safety-trigger[data-tone="auto"],
-  .pp-safety-option-icon[data-tone="auto"] {
+  :root:not([data-keyline-appearance="light"]) .pp-safety-trigger[data-tone="auto"],
+  :root:not([data-keyline-appearance="light"]) .pp-safety-option-icon[data-tone="auto"] {
     color: #93c5fd;
     background: rgb(96 165 250 / 16%);
   }
 
-  .pp-safety-trigger[data-tone="danger"],
-  .pp-safety-option-icon[data-tone="danger"] {
+  :root:not([data-keyline-appearance="light"]) .pp-safety-trigger[data-tone="danger"],
+  :root:not([data-keyline-appearance="light"]) .pp-safety-option-icon[data-tone="danger"] {
     color: #fcd34d;
     background: rgb(251 191 36 / 18%);
   }
 
-  .pp-safety-popover {
+  :root:not([data-keyline-appearance="light"]) .pp-safety-popover {
     box-shadow: 0 14px 36px rgb(0 0 0 / 45%);
   }
+}
+
+:root[data-keyline-appearance="dark"] .pp-safety-trigger[data-tone="auto"],
+:root[data-keyline-appearance="dark"] .pp-safety-option-icon[data-tone="auto"] {
+  color: #93c5fd;
+  background: rgb(96 165 250 / 16%);
+}
+
+:root[data-keyline-appearance="dark"] .pp-safety-trigger[data-tone="danger"],
+:root[data-keyline-appearance="dark"] .pp-safety-option-icon[data-tone="danger"] {
+  color: #fcd34d;
+  background: rgb(251 191 36 / 18%);
+}
+
+:root[data-keyline-appearance="dark"] .pp-safety-popover {
+  box-shadow: 0 14px 36px rgb(0 0 0 / 45%);
 }
 
 /* ============================================================================

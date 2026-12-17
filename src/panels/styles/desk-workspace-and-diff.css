@@ -2542,12 +2542,19 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .pp-diff-line[data-kind="add"] {
+  :root:not([data-keyline-appearance="light"]) .pp-diff-line[data-kind="add"] {
     color: #6ee7b7;
   }
-  .pp-diff-line[data-kind="del"] {
+  :root:not([data-keyline-appearance="light"]) .pp-diff-line[data-kind="del"] {
     color: #fca5a5;
   }
+}
+
+:root[data-keyline-appearance="dark"] .pp-diff-line[data-kind="add"] {
+  color: #6ee7b7;
+}
+:root[data-keyline-appearance="dark"] .pp-diff-line[data-kind="del"] {
+  color: #fca5a5;
 }
 
 .pp-diff-truncated {

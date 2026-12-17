@@ -46,7 +46,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .shot-stage {
+  :root:not([data-keyline-appearance="light"]) .shot-stage {
     --shot-surface: rgba(28, 29, 32, 0.97);
     --shot-surface-subtle: rgba(37, 38, 42, 0.96);
     --shot-surface-hover: rgba(255, 255, 255, 0.08);
@@ -67,6 +67,28 @@
       0 6px 18px -4px rgba(0, 0, 0, 0.36),
       0 0 0 1px rgba(255, 255, 255, 0.1);
   }
+}
+
+:root[data-keyline-appearance="dark"] .shot-stage {
+  --shot-surface: rgba(28, 29, 32, 0.97);
+  --shot-surface-subtle: rgba(37, 38, 42, 0.96);
+  --shot-surface-hover: rgba(255, 255, 255, 0.08);
+  --shot-surface-active: rgba(255, 255, 255, 0.13);
+  --shot-tool-active-bg: rgba(255, 255, 255, 0.14);
+  --shot-tool-active-ring: rgba(255, 255, 255, 0.22);
+  --shot-ink: #f4f4f6;
+  --shot-ink-secondary: rgba(244, 244, 246, 0.68);
+  --shot-ink-faint: rgba(244, 244, 246, 0.44);
+  --shot-hairline: rgba(255, 255, 255, 0.09);
+  --shot-hairline-strong: rgba(255, 255, 255, 0.16);
+  --shot-primary-bg: #f4f4f6;
+  --shot-primary-ink: #141518;
+  --shot-ok: #22c55e;
+  --shot-err: #f87171;
+  --shot-shadow:
+    0 22px 50px -10px rgba(0, 0, 0, 0.6),
+    0 6px 18px -4px rgba(0, 0, 0, 0.36),
+    0 0 0 1px rgba(255, 255, 255, 0.1);
 }
 
 .shot-initial-mask {
@@ -174,11 +196,17 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .shot-size-badge {
+  :root:not([data-keyline-appearance="light"]) .shot-size-badge {
     background: rgba(28, 29, 32, 0.92);
     color: rgba(244, 244, 246, 0.94);
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
   }
+}
+
+:root[data-keyline-appearance="dark"] .shot-size-badge {
+  background: rgba(28, 29, 32, 0.92);
+  color: rgba(244, 244, 246, 0.94);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
 }
 
 /* ── 8 Feishu-Style Resize Handles ───────────────────────────────────────── */
