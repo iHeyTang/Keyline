@@ -193,6 +193,7 @@ export async function runClaudeStreamControl(
   let stderrTail = "";
   let timedOut = false;
   let bufferedThought = "";
+  const seenToolCallIds = new Set<string>();
   let stdinClosed = false;
   let triggerForceSettle = () => {};
   const sessionAllowedTools = new Set<string>();
@@ -463,6 +464,7 @@ export async function runClaudeStreamControl(
         case "tool_start":
           flushThought();
           promotePreToolNarration();
+          if (action.id) seenToolCallIds.add(action.id);
           emit({
             type: "tool_start",
             id: action.id,
@@ -471,9 +473,21 @@ export async function runClaudeStreamControl(
             ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
           });
           break;
-        case "tool_end":
+        case "tool_end": {
           flushThought();
-          promotePreToolNarration();
+          // Late completions of already-started background tools or pure tool_result updates
+          // must never demote already-streamed answer text into thinking.
+          const isOneShotToolEnd = Boolean(
+            action.id
+            && action.name
+            && !seenToolCallIds.has(action.id)
+            && action.name !== "plan"
+            && action.name !== "todo_list",
+          );
+          if (isOneShotToolEnd) {
+            promotePreToolNarration();
+          }
+          if (action.id) seenToolCallIds.add(action.id);
           emit({
             type: "tool_end",
             id: action.id,
@@ -485,6 +499,7 @@ export async function runClaudeStreamControl(
             ...(action.error ? { error: boundText(action.error, 800) } : {}),
           });
           break;
+        }
         case "text_delta":
           flushThought();
           collectedText = boundText(

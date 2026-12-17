@@ -755,6 +755,7 @@ export async function runCodexViaAppServer(
     resumedExistingThread: false,
   };
   let steerPublished = false;
+  const seenToolCallIds = new Set<string>();
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
 
@@ -1391,6 +1392,7 @@ export async function runCodexViaAppServer(
       if (tool) {
         flushThought();
         promotePreToolNarration();
+        if (tool.id) seenToolCallIds.add(tool.id);
         emit({
           type: "tool_start",
           id: tool.id,
@@ -1447,7 +1449,18 @@ export async function runCodexViaAppServer(
       const tool = extractCodexItemToolInfo(item);
       if (tool) {
         flushThought();
-        promotePreToolNarration();
+        const isOneShotToolEnd = Boolean(
+          tool.id
+          && tool.name
+          && !seenToolCallIds.has(tool.id)
+          && tool.name !== "plan"
+          && tool.name !== "todo_list"
+          && activeAgentMessagePhase !== "final_answer",
+        );
+        if (isOneShotToolEnd) {
+          promotePreToolNarration();
+        }
+        if (tool.id) seenToolCallIds.add(tool.id);
         emit({
           type: "tool_end",
           id: tool.id,
