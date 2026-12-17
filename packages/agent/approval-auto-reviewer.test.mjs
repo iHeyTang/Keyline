@@ -528,4 +528,29 @@ if (!isAcp) {
     const r = s.runs.find((x) => x.id === rGarbage.runId);
     return r && r.status !== "running" ? s : null;
   });
+
+  // 8. Non-auto_approve mode (`workspace_write`) uses the SAME unified synchronous gate in explain-only mode:
+  //    never auto-approves, and approval card arrives on frame 1 with aiCommandExplanation already "ready"!
+  const wsAgent = engine.handle("agent_upsert", {
+    id: "agent:ws-sync-explain",
+    slug: "ws-sync-explain",
+    name: "按需批准测试伙伴",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const wsCh = engine.handle("channel_create", { kind: "direct", title: "同步纯解读测试", primaryAgentId: wsAgent.id });
+  const reviewCountBeforeWs = readLog().reviewPrompts.length;
+  const explainCountBeforeWs = readLog().explainCalls;
+  const rWs = engine.handle("send", { requestId: "r-ws-probe", channelId: wsCh.id, text: "DO_PROBE" });
+  const wsAp = await waitUntil(() => engine.handle("approvals_list", { channelId: wsCh.id, status: "pending" })[0] ?? null);
+  assert.equal(wsAp.detail.aiCommandExplanation?.status, "ready", "workspace_write approval must arrive with sync explanation already ready on first frame");
+  assert.equal(wsAp.detail.aiCommandExplanation?.whatItDoes, "异步兜底解读。");
+  assert.equal(readLog().reviewPrompts.length, reviewCountBeforeWs, "workspace_write must NOT run auto-approve review");
+  assert.equal(readLog().explainCalls, explainCountBeforeWs + 1, "workspace_write must run explain-only once synchronously");
+  engine.handle("approval_resolve", { approvalId: wsAp.id, status: "approved", chosenOptionId: "accept" });
+  await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: wsCh.id });
+    const r = s.runs.find((x) => x.id === rWs.runId);
+    return r && r.status !== "running" ? s : null;
+  });
 });
