@@ -366,6 +366,14 @@ export function CommandPaletteModal({
         onSelect: onTogglePet,
       },
       {
+        id: "cmd:account",
+        group: "快捷操作",
+        title: "Keyline 账号与在线设备",
+        subtitle: "登录或管理统一的 Keyline 云账号、在线同事工位与跨设备审批",
+        keywords: ["account", "cloud", "login", "device", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "同事工位"],
+        onSelect: () => onNavigate("settings", "account"),
+      },
+      {
         id: "cmd:runtimes",
         group: "快捷操作",
         title: "管理执行引擎（CLI / ACP）",

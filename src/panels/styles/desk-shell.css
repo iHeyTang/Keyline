@@ -1353,6 +1353,41 @@
   color: var(--pp-ink-faint);
 }
 
+.pp-sidebar-account-btn {
+  margin-bottom: 2px;
+}
+
+.pp-sidebar-account-avatar {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
+  color: var(--keyline-accent);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.pp-sidebar-account-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--pp-ink-faint);
+  box-shadow: 0 0 0 1.5px var(--keyline-surface-sidebar);
+}
+
+.pp-sidebar-account-dot.is-online {
+  background: var(--keyline-status-success, #22c55e);
+}
+
 /* ============================================================================
    Seamless Opaque Main Canvas (Direct on Window Surface — Zero Outer Frame Box)
    ============================================================================ */

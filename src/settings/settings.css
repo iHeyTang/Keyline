@@ -1180,3 +1180,103 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ============================================================================
+   Unified Keyline Account Settings Page
+   ============================================================================ */
+
+.account-welcome-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+}
+
+.account-welcome-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+
+.account-avatar-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.account-avatar-badge.is-guest {
+  background: color-mix(in srgb, var(--settings-accent) 12%, transparent);
+  color: var(--settings-accent);
+}
+
+.account-avatar-badge.is-signed-in {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--settings-accent) 16%, transparent);
+  color: var(--settings-accent);
+}
+
+.account-welcome-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.account-welcome-title {
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--settings-ink);
+}
+
+.account-welcome-sub {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--settings-muted);
+}
+
+.account-benefit-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+@media (max-width: 680px) {
+  .account-benefit-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.account-benefit-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: var(--settings-control-radius);
+  background: var(--keyline-card-fill);
+  border: 1px solid var(--settings-separator);
+}
+
+.account-benefit-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--settings-ink);
+}
+
+.account-benefit-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--settings-muted);
+}
+
+.account-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

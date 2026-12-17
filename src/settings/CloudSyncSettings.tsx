@@ -2,11 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import {
   formatCloudRegionLabel,
   formatCloudWsStatusLabel,
-  summarizeAvailableDeviceEngines,
-  type CloudRemoteApprovalView,
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
@@ -298,7 +297,11 @@ function draftToConfigPatch(draft: SyncSetupDraft): Partial<WorkspaceBackupSyncC
   };
 }
 
-export function CloudSyncPreferences() {
+export function CloudSyncPreferences({
+  onOpenAccount,
+}: {
+  onOpenAccount?: () => void;
+} = {}) {
   const [config, setConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const [env, setEnv] = useState<SyncEnvironmentDetection | null>(null);
   const [ownerships, setOwnerships] = useState<SyncExecutionOwnershipView[]>([]);
@@ -313,20 +316,6 @@ export function CloudSyncPreferences() {
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [showKeylineCloudPanel, setShowKeylineCloudPanel] = useState(false);
-
-  // Keyline Official Cloud login & custom server URL controls
-  const [cloudAuthMode, setCloudAuthMode] = useState<"otp" | "login" | "register" | "reset">("otp");
-  const [cloudEmail, setCloudEmail] = useState("");
-  const [cloudCode, setCloudCode] = useState("");
-  const [cloudPassword, setCloudPassword] = useState("");
-  const [cloudDisplayName, setCloudDisplayName] = useState("");
-  const [cloudInviteCode, setCloudInviteCode] = useState("");
-  const [showInviteCodeField, setShowInviteCodeField] = useState(false);
-  const [cloudServerUrlInput, setCloudServerUrlInput] = useState("");
-  const [showServerUrlAdvanced, setShowServerUrlAdvanced] = useState(false);
-  const [cloudBusy, setCloudBusy] = useState(false);
-  const [codeCooldown, setCodeCooldown] = useState(0);
-  const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [enabling, setEnabling] = useState(false);
@@ -355,7 +344,6 @@ export function CloudSyncPreferences() {
       setSyncConflicts(Array.isArray(conflicts) ? conflicts : []);
       if (cloud) {
         setCloudStatus(cloud);
-        setCloudServerUrlInput((prev) => prev || cloud.serverUrl);
       }
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "读取云同步配置失败。");
@@ -382,12 +370,6 @@ export function CloudSyncPreferences() {
     };
   }, []);
 
-  useEffect(() => {
-    if (codeCooldown <= 0) return;
-    const t = setTimeout(() => setCodeCooldown((c) => Math.max(0, c - 1)), 1000);
-    return () => clearTimeout(t);
-  }, [codeCooldown]);
-
   const patchConfig = async (patch: Partial<WorkspaceBackupSyncConfig>) => {
     setError("");
     try {
@@ -399,6 +381,19 @@ export function CloudSyncPreferences() {
     }
   };
 
+  const handleOpenUnifiedAccountAuth = () => {
+    openKeylineAccountAuthModal({
+      initialView: "login",
+      contextHint: "登录后即可开启 Keyline 官方云同步，并共用跨设备协作身份",
+      onSuccess: (next) => {
+        setCloudStatus(next);
+        setShowKeylineCloudPanel(true);
+        setNotice(`已登录 Keyline 账号（${next.user?.email ?? ""}），现在可以一键开启官方云同步。`);
+        void load();
+      },
+    });
+  };
+
   const handleSelectTile = (providerId: Exclude<SyncProviderId, "none">) => {
     if (!config) return;
     if (providerId === "keyline_cloud") {
@@ -407,6 +402,9 @@ export function CloudSyncPreferences() {
       setDraft(null);
       setTestResult(null);
       setShowKeylineCloudPanel(true);
+      if (!cloudStatus?.signedIn) {
+        handleOpenUnifiedAccountAuth();
+      }
       return;
     }
     if (draft?.provider === providerId) return;
@@ -415,193 +413,6 @@ export function CloudSyncPreferences() {
     setTestResult(null);
     setShowKeylineCloudPanel(false);
     setDraft(buildDraftForProvider(providerId, config, env));
-  };
-
-  const handleSaveCloudServerUrl = async () => {
-    const trimmed = cloudServerUrlInput.trim();
-    if (!trimmed) {
-      setError("请输入有效的服务器地址（如 https://keyline.iheytang.com 或 http://127.0.0.1:8787）。");
-      return;
-    }
-    setCloudBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_server_url_set", { serverUrl: trimmed });
-      setCloudStatus(next);
-      setCloudServerUrlInput(next.serverUrl);
-      setNotice(`已切换云服务地址至 ${next.serverUrl}（凭据与同步游标已按域名独立隔离）。`);
-      await load();
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : "保存服务器地址失败。");
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleSendCloudEmailCode = async () => {
-    const email = cloudEmail.trim();
-    if (!email || !email.includes("@")) {
-      setError("请输入有效的邮箱地址。");
-      return;
-    }
-    setCloudBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const purpose =
-        cloudAuthMode === "reset"
-          ? "reset_password"
-          : cloudAuthMode === "register"
-            ? "register"
-            : "login";
-      const res = await workspaceRpc<{ sent: boolean; expiresInSeconds: number; devCode?: string }>("cloud_auth_send_code", {
-        email,
-        purpose,
-        ...(cloudInviteCode.trim() ? { inviteCode: cloudInviteCode.trim() } : {}),
-        ...(cloudServerUrlInput.trim() ? { serverUrl: cloudServerUrlInput.trim() } : {}),
-      });
-      setCodeCooldown(60);
-      if (res.devCode) {
-        setCloudCode(res.devCode);
-        setNotice(`验证码已发送（本地开发模式直出：${res.devCode}）。`);
-      } else {
-        setNotice(
-          purpose === "reset_password"
-            ? "6 位重置密码验证码已发送至你的邮箱，请查收。"
-            : "6 位验证码已发送至你的邮箱，请查收。",
-        );
-      }
-    } catch (failure) {
-      const msg = typeof failure === "string" ? failure : "发送验证码失败。";
-      if (msg.includes("邀请码")) {
-        setShowInviteCodeField(true);
-      }
-      setError(msg);
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleCloudAuthSubmit = async () => {
-    const email = cloudEmail.trim();
-    const policy = cloudStatus?.registrationPolicy;
-    if (!email || !email.includes("@")) {
-      setError("请输入有效的邮箱地址。");
-      return;
-    }
-    if ((cloudAuthMode === "otp" || cloudAuthMode === "reset") && !/^\d{6}$/.test(cloudCode.trim())) {
-      setError("请输入 6 位数字验证码。");
-      return;
-    }
-    if (cloudAuthMode === "register" && policy?.requireEmailCodeOnRegister && !/^\d{6}$/.test(cloudCode.trim())) {
-      setError("当前服务要求注册时填写 6 位邮箱验证码，请先点击获取验证码。");
-      return;
-    }
-    if ((cloudAuthMode === "login" || cloudAuthMode === "register" || cloudAuthMode === "reset") && cloudPassword.length < 8) {
-      setError(
-        cloudAuthMode === "reset"
-          ? "新密码至少需要 8 位字符。"
-          : cloudAuthMode === "register"
-            ? "密码至少需要 8 位字符。"
-            : "请输入登录密码。",
-      );
-      return;
-    }
-    setCloudBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const serverUrl = cloudServerUrlInput.trim() || undefined;
-      const inviteCode = cloudInviteCode.trim() || undefined;
-      let nextStatus: CloudStatusSnapshotView;
-      if (cloudAuthMode === "otp") {
-        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_verify_code", {
-          email,
-          code: cloudCode.trim(),
-          ...(inviteCode ? { inviteCode } : {}),
-          ...(serverUrl ? { serverUrl } : {}),
-        });
-      } else if (cloudAuthMode === "register") {
-        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_register", {
-          email,
-          password: cloudPassword,
-          ...(cloudCode.trim() ? { code: cloudCode.trim() } : {}),
-          ...(cloudDisplayName.trim() ? { displayName: cloudDisplayName.trim() } : {}),
-          ...(inviteCode ? { inviteCode } : {}),
-          ...(serverUrl ? { serverUrl } : {}),
-        });
-      } else if (cloudAuthMode === "reset") {
-        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_reset_password", {
-          email,
-          code: cloudCode.trim(),
-          newPassword: cloudPassword,
-          ...(serverUrl ? { serverUrl } : {}),
-        });
-      } else {
-        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_login", {
-          email,
-          password: cloudPassword,
-          ...(serverUrl ? { serverUrl } : {}),
-        });
-      }
-      setCloudStatus(nextStatus);
-      setCloudCode("");
-      setCloudPassword("");
-      setNotice(
-        cloudAuthMode === "reset"
-          ? `密码已重置并登录 Keyline 官方云（${nextStatus.user?.email ?? email}），旧设备会话已自动注销。`
-          : `已登录 Keyline 官方云（${nextStatus.user?.email ?? email}），凭据已安全存入系统钥匙串。`,
-      );
-      await load();
-    } catch (failure) {
-      const msg = typeof failure === "string" ? failure : "登录 Keyline 官方云失败。";
-      if (msg.includes("邀请码")) {
-        setShowInviteCodeField(true);
-      }
-      setError(msg);
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleStartCloudOAuth = async (provider: "github" | "google") => {
-    setCloudBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await workspaceRpc<{ authorizationUrl: string }>("cloud_auth_oauth_start", {
-        provider,
-        ...(cloudServerUrlInput.trim() ? { serverUrl: cloudServerUrlInput.trim() } : {}),
-      });
-      await invoke("agent_runtime_open_url", { url: res.authorizationUrl });
-      setNotice(`已在浏览器打开 ${provider === "github" ? "GitHub" : "Google"} 授权页，完成后将自动返回 Keyline。`);
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : "发起第三方登录失败。");
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleCloudLogout = async () => {
-    setCloudBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_logout");
-      setCloudStatus(next);
-      if (config?.provider === "keyline_cloud") {
-        const nextCfg = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", {
-          config: { provider: "none" },
-        });
-        setConfig(nextCfg);
-      }
-      setNotice("已退出 Keyline 官方云登录并清除本机钥匙串令牌。");
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : "退出登录失败。");
-    } finally {
-      setCloudBusy(false);
-    }
   };
 
   const handleActivateKeylineCloudSync = async () => {
@@ -636,58 +447,6 @@ export function CloudSyncPreferences() {
       setError(typeof failure === "string" ? failure : "开启 Keyline 官方云同步失败。");
     } finally {
       setEnabling(false);
-    }
-  };
-
-  const handleRefreshCloudDevices = async () => {
-    setCloudBusy(true);
-    setError("");
-    try {
-      const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_devices_refresh");
-      if (res?.status) setCloudStatus(res.status);
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : "刷新在线设备失败。");
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleKickCloudDevice = async (deviceId: string, deviceName: string) => {
-    setKickingDeviceId(deviceId);
-    setError("");
-    setNotice("");
-    try {
-      const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_device_kick", { deviceId });
-      if (res?.status) setCloudStatus(res.status);
-      setNotice(`已将设备「${deviceName}」踢出下线并吊销其令牌。`);
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : "踢出设备失败。");
-    } finally {
-      setKickingDeviceId(null);
-    }
-  };
-
-  const handleResolveRemoteApproval = async (
-    ap: CloudRemoteApprovalView,
-    status: "approved" | "rejected",
-    chosenOptionId?: string,
-  ) => {
-    setCloudBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_approval_resolve", {
-        approvalId: ap.approvalId,
-        targetDeviceId: ap.requestDeviceId,
-        status,
-        ...(chosenOptionId ? { chosenOptionId } : {}),
-      });
-      if (res?.status) setCloudStatus(res.status);
-      setNotice(status === "approved" ? `已远程批准「${ap.title}」。` : `已远程拒绝「${ap.title}」。`);
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : "处理异机审批失败。");
-    } finally {
-      setCloudBusy(false);
     }
   };
 
@@ -1037,8 +796,6 @@ export function CloudSyncPreferences() {
   );
   const draftIsGit = Boolean(draft && draft.provider === "self_hosted" && draft.selfHostedTransport === "git");
   const cloudSignedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
-  const shouldShowCloudLoginCard = !cloudSignedIn && (showKeylineCloudPanel || activeIsKeylineCloud);
-  const configuredOAuthProviders = (cloudStatus?.oauthProviders ?? []).filter((p) => p.configured);
 
   return (
     <div className="settings-page sync-page">
@@ -1115,6 +872,17 @@ export function CloudSyncPreferences() {
               </Button>
             </div>
           </div>
+
+          {activeIsKeylineCloud && !cloudSignedIn && (
+            <div className="sync-confirm-bar">
+              <span>当前未登录统一的 Keyline 账号，官方云同步已暂停。</span>
+              <div className="sync-inline-controls">
+                <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
+                  登录 Keyline 账号
+                </Button>
+              </div>
+            </div>
+          )}
 
           {confirmDisable && (
             <div className="sync-confirm-bar">
@@ -1250,18 +1018,36 @@ export function CloudSyncPreferences() {
                 </div>
                 <span className="sync-provider-card-desc">
                   {cloudSignedIn && cloudStatus?.user
-                    ? `已登录 ${cloudStatus.user.email}（${formatCloudRegionLabel(cloudStatus.user.region)}），支持秒级增量同步、同事工位遥控与异机审批。`
-                    : "免配第三方网盘，直接登录 Keyline 官方云即可享受秒级增量同步、跨电脑同事工位与异机审批。"}
+                    ? `已登录 ${cloudStatus.user.email}（${formatCloudRegionLabel(cloudStatus.user.region)}），点击即可一键开启官方云同步。`
+                    : "免配第三方网盘，通过统一的 Keyline 账号接入秒级增量同步，并同步解锁同事工位与跨设备协作。"}
                 </span>
               </div>
             </button>
 
+            {showKeylineCloudPanel && !cloudSignedIn && (
+              <div className="sync-confirm-bar">
+                <span>开启 Keyline 官方云同步需要先登录统一的 Keyline 账号（同账号通用云同步、同事工位与未来移动端/组织协作）。</span>
+                <div className="sync-inline-controls">
+                  <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
+                    登录 Keyline 账号
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {showKeylineCloudPanel && cloudSignedIn && !activeIsKeylineCloud && (
               <div className="sync-confirm-bar">
-                <span>已登录 Keyline 官方云，可将当前同步渠道无损切换为官方云（原网盘数据完整保留）。</span>
+                <span>
+                  已登录 {cloudStatus?.user?.email}，可将当前同步渠道无损{isActive ? "切换" : "开启"}为官方云（原网盘数据完整保留）。
+                </span>
                 <div className="sync-inline-controls">
+                  {onOpenAccount && (
+                    <Button variant="text" size="small" onClick={onOpenAccount}>
+                      账号与设备
+                    </Button>
+                  )}
                   <Button variant="filled" size="small" disabled={enabling || busy} onClick={() => void handleActivateKeylineCloudSync()}>
-                    {enabling ? "正在切换…" : "切换到 Keyline 官方云"}
+                    {enabling ? "正在开启…" : isActive ? "切换到 Keyline 官方云" : "开启 Keyline 官方云同步"}
                   </Button>
                 </div>
               </div>
@@ -1313,394 +1099,6 @@ export function CloudSyncPreferences() {
             )}
           </div>
         </SettingsGroup>
-      )}
-
-      {/* Keyline Official Cloud: Account Login & Configurable Server URL */}
-      {shouldShowCloudLoginCard && (
-        <SettingsGroup
-          title="登录 Keyline 官方云"
-          actions={
-            <Button
-              variant="text"
-              size="small"
-              disabled={cloudBusy}
-              onClick={() => {
-                setShowKeylineCloudPanel(false);
-                setError("");
-              }}
-            >
-              收起
-            </Button>
-          }
-        >
-          <SettingsRow label="登录方式" description="支持 6 位邮箱验证码快捷登录、邮箱密码登录/注册，以及通过验证码找回重置密码。">
-            <SettingsSelect
-              value={cloudAuthMode}
-              selectedLabel={
-                cloudAuthMode === "otp"
-                  ? "邮箱验证码（免密快捷）"
-                  : cloudAuthMode === "login"
-                    ? "邮箱密码登录"
-                    : cloudAuthMode === "register"
-                      ? "邮箱密码注册"
-                      : "忘记密码 / 重置密码"
-              }
-              onChange={(e) => {
-                setCloudAuthMode(e.target.value as "otp" | "login" | "register" | "reset");
-                setError("");
-              }}
-            >
-              <option value="otp">邮箱验证码（免密快捷）</option>
-              <option value="login">邮箱密码登录</option>
-              <option value="register">邮箱密码注册</option>
-              <option value="reset">忘记密码 / 重置密码</option>
-            </SettingsSelect>
-          </SettingsRow>
-
-          <SettingsRow label="邮箱地址" description="作为 Keyline 官方云账号标识，登录后自动注册本机设备节点。">
-            <SettingsInput
-              type="email"
-              value={cloudEmail}
-              onChange={(e) => setCloudEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="sync-input-wide"
-            />
-          </SettingsRow>
-
-          {(cloudAuthMode === "otp" || cloudAuthMode === "register")
-            && (cloudStatus?.registrationPolicy?.inviteCodeRequired || showInviteCodeField) && (
-            <SettingsRow
-              label={cloudStatus?.registrationPolicy?.inviteCodeRequired ? "内测邀请码" : "内测邀请码（可选）"}
-              description={
-                cloudStatus?.registrationPolicy?.emailAllowlistActive
-                  ? "白名单内邮箱与已注册老用户可留空；其他新用户请填写内测邀请码。"
-                  : "已注册老用户登录无需邀请码；新用户注册请填写服务端配置的内测邀请码。"
-              }
-            >
-              <SettingsInput
-                value={cloudInviteCode}
-                onChange={(e) => setCloudInviteCode(e.target.value)}
-                placeholder="例如：KEYLINE-BETA-2026"
-                className="sync-input-medium"
-              />
-            </SettingsRow>
-          )}
-
-          {(cloudAuthMode === "otp"
-            || cloudAuthMode === "reset"
-            || (cloudAuthMode === "register" && cloudStatus?.registrationPolicy?.requireEmailCodeOnRegister)) && (
-            <SettingsRow
-              label={cloudAuthMode === "reset" ? "重置验证码" : "6 位验证码"}
-              description={
-                cloudAuthMode === "reset"
-                  ? "发送 6 位重置验证码至已注册邮箱，验证通过后将更新密码并注销旧会话。"
-                  : "点击发送验证码至邮箱；本地联调模式自动回填开发验证码。"
-              }
-            >
-              <div className="sync-inline-controls">
-                <SettingsInput
-                  value={cloudCode}
-                  onChange={(e) => setCloudCode(e.target.value)}
-                  placeholder="输入 6 位数字"
-                  className="sync-input-medium"
-                />
-                <Button
-                  variant="capsule"
-                  size="small"
-                  disabled={cloudBusy || codeCooldown > 0 || !cloudEmail.trim()}
-                  onClick={() => void handleSendCloudEmailCode()}
-                >
-                  {codeCooldown > 0
-                    ? `${codeCooldown}s 后重发`
-                    : cloudAuthMode === "reset"
-                      ? "获取重置验证码"
-                      : "获取验证码"}
-                </Button>
-              </div>
-            </SettingsRow>
-          )}
-
-          {cloudAuthMode !== "otp" && (
-            <>
-              {cloudAuthMode === "register" && (
-                <SettingsRow label="昵称（可选）" description="用于在多设备与审批记录中展示。">
-                  <SettingsInput
-                    value={cloudDisplayName}
-                    onChange={(e) => setCloudDisplayName(e.target.value)}
-                    placeholder="例如：阿辉"
-                    className="sync-input-medium"
-                  />
-                </SettingsRow>
-              )}
-              <SettingsRow
-                label={cloudAuthMode === "reset" ? "新密码" : "密码"}
-                description={
-                  cloudAuthMode === "reset"
-                    ? "设置至少 8 位新密码，重置成功后自动使用新会话登录本机。"
-                    : cloudAuthMode === "register"
-                      ? "至少 8 位字符，仅以强哈希存储于服务端。"
-                      : "输入账号密码登录，令牌将安全存入系统钥匙串。"
-                }
-              >
-                <div className="sync-inline-controls">
-                  <SettingsInput
-                    type="password"
-                    value={cloudPassword}
-                    onChange={(e) => setCloudPassword(e.target.value)}
-                    placeholder={
-                      cloudAuthMode === "reset"
-                        ? "设置至少 8 位新密码"
-                        : cloudAuthMode === "register"
-                          ? "设置至少 8 位密码"
-                          : "输入登录密码"
-                    }
-                    className="sync-input-medium"
-                  />
-                  {cloudAuthMode === "login" && (
-                    <Button
-                      variant="text"
-                      size="small"
-                      disabled={cloudBusy}
-                      onClick={() => {
-                        setCloudAuthMode("reset");
-                        setCloudPassword("");
-                        setError("");
-                      }}
-                    >
-                      忘记密码？
-                    </Button>
-                  )}
-                </div>
-              </SettingsRow>
-            </>
-          )}
-
-          {(cloudAuthMode === "otp" || cloudAuthMode === "register")
-            && !cloudStatus?.registrationPolicy?.inviteCodeRequired
-            && !showInviteCodeField && (
-            <SettingsRow label="内测邀请码" description="如果你连接的自建服务器开启了内测邀请码限制，可点击此处填写。">
-              <Button
-                variant="text"
-                size="small"
-                disabled={cloudBusy}
-                onClick={() => setShowInviteCodeField(true)}
-              >
-                填写邀请码
-              </Button>
-            </SettingsRow>
-          )}
-
-          {configuredOAuthProviders.length > 0 && (
-            <SettingsRow label="第三方授权登录" description="在默认浏览器完成 PKCE 授权后自动通过 keyline://auth/callback 返回。">
-              <div className="sync-inline-controls">
-                {configuredOAuthProviders.map((p) => (
-                  <Button
-                    key={p.provider}
-                    variant="capsule"
-                    size="small"
-                    disabled={cloudBusy}
-                    onClick={() => void handleStartCloudOAuth(p.provider)}
-                  >
-                    {p.provider === "github" ? "GitHub 登录" : "Google 登录"}
-                  </Button>
-                ))}
-              </div>
-            </SettingsRow>
-          )}
-
-          <button
-            type="button"
-            className="sync-disclosure-trigger"
-            aria-expanded={showServerUrlAdvanced}
-            onClick={() => setShowServerUrlAdvanced((v) => !v)}
-          >
-            <div className="sync-disclosure-copy">
-              <span className="settings-row-label">高级：自定义服务器地址（Server URL）</span>
-              <span className="settings-row-description">
-                当前：{cloudServerUrlInput || cloudStatus?.serverUrl || "https://keyline.iheytang.com"}（默认直连官方云，仅测试/私有部署需修改）
-              </span>
-            </div>
-            <svg
-              className={`sync-chevron${showServerUrlAdvanced ? " is-open" : ""}`}
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m6 3.8 4.2 4.2L6 12.2" />
-            </svg>
-          </button>
-
-          {showServerUrlAdvanced && (
-            <SettingsRow
-              label="服务器地址"
-              description="支持官方地址、国内自建二级域名或本地联调地址（如 http://127.0.0.1:8787）。"
-            >
-              <div className="sync-inline-controls">
-                <SettingsInput
-                  type="url"
-                  value={cloudServerUrlInput}
-                  onChange={(e) => setCloudServerUrlInput(e.target.value)}
-                  placeholder="https://keyline.iheytang.com"
-                  className="sync-input-wide"
-                />
-                <Button variant="capsule" size="small" disabled={cloudBusy} onClick={() => void handleSaveCloudServerUrl()}>
-                  保存地址
-                </Button>
-                {cloudStatus?.defaultServerUrl && cloudServerUrlInput.trim() !== cloudStatus.defaultServerUrl && (
-                  <Button
-                    variant="text"
-                    size="small"
-                    disabled={cloudBusy}
-                    onClick={() => {
-                      setCloudServerUrlInput(cloudStatus.defaultServerUrl);
-                    }}
-                  >
-                    恢复官方默认
-                  </Button>
-                )}
-              </div>
-            </SettingsRow>
-          )}
-
-          <SettingsRow
-            label={cloudAuthMode === "reset" ? "重置并登录" : "连接并登录"}
-            description="Access / Refresh Token 仅存入系统钥匙串（macOS Keychain / Windows 凭据管理器），绝不落入明文配置。"
-          >
-            <Button variant="filled" size="small" disabled={cloudBusy} onClick={() => void handleCloudAuthSubmit()}>
-              {cloudBusy
-                ? "正在连接…"
-                : cloudAuthMode === "reset"
-                  ? "重置密码并登录"
-                  : cloudAuthMode === "register"
-                    ? "注册并连接官方云"
-                    : "登录并连接官方云"}
-            </Button>
-          </SettingsRow>
-        </SettingsGroup>
-      )}
-
-      {/* Signed-in Keyline Official Cloud Account, Devices & Cross-Device Approvals */}
-      {cloudSignedIn && cloudStatus?.user && (
-        <>
-          <SettingsGroup
-            title="Keyline 官方云账号与实时协同"
-            actions={
-              <span className={`sync-dot-pill ${cloudStatus.wsStatus === "connected" ? "is-ok" : "is-idle"}`}>
-                <span className="sync-dot" aria-hidden="true" />
-                WSS {formatCloudWsStatusLabel(cloudStatus.wsStatus)}
-              </span>
-            }
-          >
-            <SettingsRow
-              label={
-                <span className="sync-device-label">
-                  <span>{cloudStatus.user.email}</span>
-                  <span className="sync-pill is-accent">{formatCloudRegionLabel(cloudStatus.user.region)}</span>
-                </span>
-              }
-              description={`服务地址：${cloudStatus.serverUrl} · 同步游标 seq #${cloudStatus.latestSyncSeq}`}
-            >
-              <div className="sync-inline-controls">
-                {!activeIsKeylineCloud && (
-                  <Button variant="filled" size="small" disabled={enabling || busy} onClick={() => void handleActivateKeylineCloudSync()}>
-                    {enabling ? "切换中…" : "设为官方云同步"}
-                  </Button>
-                )}
-                <Button variant="capsule" size="small" disabled={cloudBusy} onClick={() => void handleRefreshCloudDevices()}>
-                  刷新设备
-                </Button>
-                <Button variant="text" size="small" disabled={cloudBusy} onClick={() => void handleCloudLogout()}>
-                  退出登录
-                </Button>
-              </div>
-            </SettingsRow>
-          </SettingsGroup>
-
-          {cloudStatus.devices.length > 0 && (
-            <SettingsGroup title={`官方云设备与同事工位（${cloudStatus.devices.length}）`}>
-              {cloudStatus.devices.map((dev) => {
-                const engines = summarizeAvailableDeviceEngines(dev);
-                return (
-                  <SettingsRow
-                    key={dev.deviceId}
-                    label={
-                      <span className="sync-device-label">
-                        <span className={`sync-dot-pill ${dev.online ? "is-ok" : "is-idle"}`}>
-                          <span className="sync-dot" aria-hidden="true" />
-                          {dev.online ? "在线" : "离线"}
-                        </span>
-                        <span>{dev.name}</span>
-                        {dev.isCurrentDevice && <span className="sync-pill is-accent">本机</span>}
-                      </span>
-                    }
-                    description={[
-                      `${formatPlatformLabel(dev.platform)}${dev.arch ? ` (${dev.arch})` : ""}`,
-                      engines.length > 0 ? `引擎：${engines.join(" / ")}` : "本机未检测到外部 CLI",
-                      `最近活跃：${formatRelativeTime(dev.lastSeenAt)}`,
-                    ].join(" · ")}
-                  >
-                    {!dev.isCurrentDevice && (
-                      <Button
-                        variant="text"
-                        size="small"
-                        disabled={kickingDeviceId === dev.deviceId}
-                        onClick={() => void handleKickCloudDevice(dev.deviceId, dev.name)}
-                      >
-                        {kickingDeviceId === dev.deviceId ? "踢出中…" : "踢出设备"}
-                      </Button>
-                    )}
-                  </SettingsRow>
-                );
-              })}
-            </SettingsGroup>
-          )}
-
-          {cloudStatus.remotePendingApprovals.length > 0 && (
-            <SettingsGroup title={`异机待办审批（${cloudStatus.remotePendingApprovals.length}）`}>
-              {cloudStatus.remotePendingApprovals.map((ap) => (
-                <SettingsRow
-                  key={ap.approvalId}
-                  label={
-                    <span className="sync-device-label">
-                      <span className="sync-pill is-warm">来自「{ap.requestDeviceName}」</span>
-                      <span>{ap.title}</span>
-                    </span>
-                  }
-                  description={ap.summary || "远端工位伙伴等待你的确认后继续执行。"}
-                >
-                  {ap.actionKind === "secret_input" ? (
-                    <span className="sync-pill is-idle">机密项仅限发起本机录入</span>
-                  ) : (
-                    <div className="sync-inline-controls">
-                      <Button
-                        variant="filled"
-                        size="small"
-                        disabled={cloudBusy}
-                        onClick={() => void handleResolveRemoteApproval(ap, "approved", ap.options?.[0]?.id)}
-                      >
-                        批准
-                      </Button>
-                      <Button
-                        variant="capsule"
-                        size="small"
-                        disabled={cloudBusy}
-                        onClick={() => void handleResolveRemoteApproval(ap, "rejected", "cancel")}
-                      >
-                        拒绝
-                      </Button>
-                    </div>
-                  )}
-                </SettingsRow>
-              ))}
-            </SettingsGroup>
-          )}
-        </>
       )}
 
       {/* Explicit Setup / Switch Draft Card: nothing is enabled until user clicks the primary button */}
@@ -1930,6 +1328,31 @@ export function CloudSyncPreferences() {
       {isActive && !switching && (
         <>
           <SettingsGroup title="当前连接">
+            {activeIsKeylineCloud && (
+              <SettingsRow
+                label="Keyline 账号"
+                description={
+                  cloudSignedIn && cloudStatus?.user
+                    ? `${cloudStatus.user.email} · ${formatCloudRegionLabel(cloudStatus.user.region)}`
+                    : "当前未登录 Keyline 账号，请先登录后继续官方云同步。"
+                }
+              >
+                <div className="sync-inline-controls">
+                  {cloudSignedIn ? (
+                    onOpenAccount && (
+                      <Button variant="capsule" size="small" onClick={onOpenAccount}>
+                        管理账号与设备
+                      </Button>
+                    )
+                  ) : (
+                    <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
+                      登录 Keyline 账号
+                    </Button>
+                  )}
+                </div>
+              </SettingsRow>
+            )}
+
             {config.provider === "nutstore" && (
               <SettingsRow label="接入方式" description="推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。">
                 <SettingsSelect
