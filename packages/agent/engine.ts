@@ -6254,6 +6254,7 @@ export class AgentEngine {
             ...(Array.isArray(args.tags)
               ? { tags: args.tags.filter((x): x is string => typeof x === "string") }
               : {}),
+            ...(typeof args.icon === "string" ? { icon: args.icon } : {}),
             ...(args.visibility === "public" || args.visibility === "unlisted"
               ? { visibility: args.visibility }
               : {}),

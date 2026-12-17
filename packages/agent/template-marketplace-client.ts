@@ -288,6 +288,7 @@ export class TemplateMarketplaceClient {
       description?: string;
       category?: KpackCategory;
       tags?: string[];
+      icon?: string;
       visibility?: MarketplaceVisibilityMode;
     },
   ): Promise<MarketplaceTemplateDetail> {

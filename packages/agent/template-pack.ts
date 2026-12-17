@@ -230,6 +230,7 @@ export interface KpackPreflightResult {
   suggestedSummary: string;
   suggestedCategory: KpackCategory;
   suggestedVersion?: string;
+  suggestedIcon?: string;
   isStandalonePlugin?: boolean;
   detectedRemixedFrom?: KpackRemixedFromRef;
   resolvedSelection: {
@@ -607,6 +608,30 @@ function inferProviderPreset(store: AgentStore, runtimeProviderId?: string): str
 }
 
 const PLUGIN_ELEVATED_PERM_SET = new Set<string>(KEYLINE_PLUGIN_ELEVATED_PERMISSIONS);
+const DATA_IMAGE_ICON_RE = /^data:image\/(svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_ICON_DATA_URL_LEN = 65_536;
+
+function normalizeMarketplaceIcon(raw?: string): string | undefined {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("data:image/")) {
+    if (trimmed.length > MAX_ICON_DATA_URL_LEN || !DATA_IMAGE_ICON_RE.test(trimmed)) {
+      return undefined;
+    }
+    if (trimmed.startsWith("data:image/svg+xml;base64,")) {
+      try {
+        const svgText = Buffer.from(trimmed.slice("data:image/svg+xml;base64,".length), "base64").toString("utf8");
+        if (/<script\b|javascript:|on[a-z]+\s*=/i.test(svgText)) {
+          return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return trimmed;
+  }
+  return trimmed.slice(0, 32);
+}
 
 function summarizePluginContributions(summary: KeylinePluginImportPreview["contributionSummary"]): string[] {
   const parts: string[] = [];
@@ -1049,6 +1074,7 @@ export function buildPackDraftPreflight(
     suggestedSummary: suggestedSummary.slice(0, 300),
     suggestedCategory: firstPlugin ? mapPluginCategoryToKpackCategory(firstPlugin.category) : "engineering",
     ...(firstPlugin?.version ? { suggestedVersion: firstPlugin.version } : {}),
+    ...(firstPlugin?.iconDataUrl ? { suggestedIcon: firstPlugin.iconDataUrl } : {}),
     isStandalonePlugin,
     ...(detectedRemixedFrom ? { detectedRemixedFrom } : {}),
     resolvedSelection: {
@@ -1130,7 +1156,10 @@ export function exportKpackArchive(
       tags: Array.from(
         new Set((options.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean)),
       ).slice(0, 10),
-      ...(options.icon?.trim() ? { icon: options.icon.trim().slice(0, 32) } : {}),
+      ...((() => {
+        const iconVal = normalizeMarketplaceIcon(options.icon) || normalizeMarketplaceIcon(p.iconDataUrl);
+        return iconVal ? { icon: iconVal } : {};
+      })()),
       version: options.version?.trim() || p.version || "1.0.0",
       ...(options.authorName?.trim() || p.author
         ? {
@@ -1395,7 +1424,10 @@ export function exportKpackArchive(
     tags: Array.from(
       new Set((options.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean)),
     ).slice(0, 10),
-    ...(options.icon?.trim() ? { icon: options.icon.trim().slice(0, 32) } : {}),
+    ...((() => {
+      const iconVal = normalizeMarketplaceIcon(options.icon) || normalizeMarketplaceIcon(resolvedPlugins[0]?.preview.iconDataUrl);
+      return iconVal ? { icon: iconVal } : {};
+    })()),
     version: options.version?.trim() || "1.0.0",
     ...(options.authorName?.trim()
       ? {
@@ -1545,6 +1577,7 @@ export function inspectKpackArchive(
       summary: p.tagline,
       category: mapPluginCategoryToKpackCategory(p.category),
       tags: [p.category].filter(Boolean),
+      ...(p.iconDataUrl ? { icon: p.iconDataUrl } : {}),
       version: p.version,
       ...(p.author ? { author: { name: p.author } } : {}),
       createdAt: Date.now(),

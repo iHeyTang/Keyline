@@ -55,6 +55,22 @@ const CATEGORY_FILTERS: readonly { value: "all" | KpackCategory; label: string }
   { value: "other", label: "其他" },
 ];
 
+const KIND_FALLBACK_ICONS: Record<string, string> = {
+  bundle: "🧩",
+  plugin: "🔌",
+  partner: "🤖",
+  playbook: "⚡",
+  tool: "🧰",
+  skill: "📘",
+};
+
+function renderMarketplaceIcon(icon: string | undefined, kind: string) {
+  if (icon && icon.startsWith("data:image/")) {
+    return <img src={icon} alt="" className="kl-market-card-icon-img" />;
+  }
+  return icon || KIND_FALLBACK_ICONS[kind] || "🧩";
+}
+
 function summarizeCountsChips(counts: KpackCounts): string[] {
   const chips: string[] = [];
   if (counts.partners > 0) chips.push(`${counts.partners} 伙伴`);
@@ -367,8 +383,12 @@ export function MarketplaceWorkspaceView({
                 return (
                   <article key={`${item.source}:${item.slug}`} className="kl-market-card">
                     <div className="kl-market-card-head">
-                      <div className="kl-market-card-icon" aria-hidden="true">
-                        {item.icon || "🧩"}
+                      <div
+                        className="kl-market-card-icon"
+                        data-has-image={item.icon?.startsWith("data:image/") ? "true" : "false"}
+                        aria-hidden="true"
+                      >
+                        {renderMarketplaceIcon(item.icon, item.kind)}
                       </div>
                       <div className="kl-market-card-head-main">
                         <div className="kl-market-card-title-row">
@@ -479,7 +499,13 @@ export function MarketplaceWorkspaceView({
               {mineItems.map((item) => (
                 <article key={item.id} className="kl-market-card">
                   <div className="kl-market-card-head">
-                    <div className="kl-market-card-icon">{item.icon || "🧩"}</div>
+                    <div
+                      className="kl-market-card-icon"
+                      data-has-image={item.icon?.startsWith("data:image/") ? "true" : "false"}
+                      aria-hidden="true"
+                    >
+                      {renderMarketplaceIcon(item.icon, item.kind)}
+                    </div>
                     <div className="kl-market-card-head-main">
                       <div className="kl-market-card-title">{item.title}</div>
                       <div className="kl-market-card-meta">
