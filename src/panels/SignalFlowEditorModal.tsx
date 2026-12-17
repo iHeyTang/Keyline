@@ -1,10 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Button,
+  CapsuleSelect,
+  Modal,
+  SegmentedCapsule,
+  Switch,
+} from "../../packages/ui/index.js";
+import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type {
   AgentProfile,
+  MatterSummary,
   PlatformEndpoint,
-  SignalAutonomyLevel,
   SignalDedupMode,
   SignalEffectWriteMode,
   SignalFieldOp,
@@ -16,43 +23,62 @@ import type {
   SignalSourceKind,
   SignalTargetConfig,
   StagedActionTemplate,
-  StagedActionType,
   TaskProject,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
+function errorMessageText(err: unknown): string {
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (
+    err
+    && typeof err === "object"
+    && "message" in err
+    && typeof (err as { message?: unknown }).message === "string"
+    && (err as { message: string }).message.trim()
+  ) {
+    return (err as { message: string }).message.trim();
+  }
+  return "操作失败，请稍后重试。";
+}
+
 export interface SignalFlowEditorModalProps {
   open: boolean;
+  initialMode?: "ai" | "manual";
   initialFlow?: SignalFlowRule | SignalFlowRuleInput | null;
+  orgId?: string | null;
   defaultProjectId?: string;
+  activeChannelId?: string;
   projects: readonly TaskProject[];
   agents: readonly AgentProfile[];
   endpoints: readonly PlatformEndpoint[];
   tools?: readonly ToolRegistryRecord[];
   onClose: () => void;
-  onSaved: (saved: SignalFlowRule) => Promise<void> | void;
+  onSaved: (saved?: SignalFlowRule) => Promise<void> | void;
+  onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
+  onFineTuneExternalDraft?: (draft: AutomationDraft) => void;
+  onSwitchToSchedule?: () => void;
+  onOpenMatter?: (matterId: string) => void;
 }
 
-const SOURCE_OPTIONS: Array<{ value: SignalSourceKind; label: string; hint: string }> = [
-  { value: "feishu_bitable", label: "飞书多维表格", hint: "周期增量拉取多维表格/知识库表格记录，支持表头探测与精确字段筛选" },
-  { value: "connector_event", label: "外部渠道消息（实时）", hint: "监听飞书群、企微、钉钉、微信、Slack 等实时消息事件" },
-  { value: "micro_tool", label: "0-Token 微工具轮询", hint: "用本地微工具对接任意三方 API / 内部系统，返回标准记录列表" },
-  { value: "github_repo", label: "GitHub 仓库动态", hint: "监听仓库新 Issue、PR 与评论" },
-  { value: "web_url", label: "网页内容变更", hint: "按 SHA-1 指纹检测网页/接口正文变化" },
-  { value: "folder", label: "本地文件夹", hint: "监测指定目录的新增或更新文件" },
-  { value: "webhook", label: "Webhook 回调", hint: "接收外部系统主动推送的 JSON 事件" },
+const AI_INSPIRATION_PILLS: readonly string[] = [
+  "盯住飞书表格里状态为待排查的缺陷，自动排查修复并把 PR 和状态更新存草稿等我确认",
+  "工作日早上 9:00 汇总昨日重要进展",
+  "GitHub 仓库有新 Issue 时自动分析根因并整理修复建议",
 ];
 
-const TARGET_OPTIONS: Array<{ value: SignalTargetConfig["kind"]; label: string }> = [
-  { value: "wake_or_create_matter", label: "续接已有任务 / 自动建新任务（推荐）" },
-  { value: "create_matter", label: "每次新建独立任务（Matter）" },
-  { value: "write_knowledge", label: "沉淀写入项目 Wiki / 长期记忆" },
-  { value: "run_micro_tool", label: "直接运行 0-Token 微工具（不唤起大模型）" },
-  { value: "execute_action", label: "直接触发或暂存外部写动作" },
+const SOURCE_OPTIONS: Array<{ value: SignalSourceKind; label: string }> = [
+  { value: "feishu_bitable", label: "飞书多维表格" },
+  { value: "connector_event", label: "外部渠道消息（实时）" },
+  { value: "github_repo", label: "GitHub 仓库动态" },
+  { value: "web_url", label: "网页内容变更" },
+  { value: "folder", label: "本地文件夹" },
+  { value: "micro_tool", label: "微工具轮询" },
+  { value: "webhook", label: "Webhook 回调" },
 ];
 
 const FIELD_OPS: Array<{ value: SignalFieldOp; label: string }> = [
@@ -66,219 +92,310 @@ const FIELD_OPS: Array<{ value: SignalFieldOp; label: string }> = [
   { value: "regex", label: "正则匹配" },
 ];
 
-const STAGED_TEMPLATE_PRESETS: Array<{ label: string; template: StagedActionTemplate }> = [
-  {
-    label: "+ 提 Pull Request",
-    template: {
-      actionType: "git_create_pr",
-      title: "推送修复分支并创建 PR",
-      paramsTemplate: { title: "fix: {{title}}", body: "来源：{{url}}\n\n{{summary}}" },
-      defaultSelected: true,
-    },
-  },
-  {
-    label: "+ 回写飞书表格状态",
-    template: {
-      actionType: "feishu_bitable_update",
-      title: "更新飞书表格记录状态",
-      paramsTemplate: {
-        urlOrToken: "{{originRef.urlOrToken}}",
-        tableId: "{{originRef.tableId}}",
-        recordId: "{{originRef.recordId}}",
-        fields: { 状态: "待验证", 处理说明: "{{summary}}", PR链接: "{{prUrl}}" },
-      },
-      defaultSelected: true,
-    },
-  },
-  {
-    label: "+ 回复原外部群/线程",
-    template: {
-      actionType: "connector_reply",
-      title: "回复原渠道通知处理结果",
-      paramsTemplate: {
-        endpointId: "{{originRef.endpointId}}",
-        externalChatId: "{{originRef.externalChatId}}",
-        replyToMessageId: "{{originRef.externalMessageId}}",
-        text: "已完成处理：{{summary}}\n{{prUrl}}",
-      },
-      defaultSelected: true,
-    },
-  },
-  {
-    label: "+ 写入项目 Wiki",
-    template: {
-      actionType: "project_wiki_write",
-      title: "将结论沉淀写入项目 Wiki",
-      paramsTemplate: {
-        projectId: "{{projectId}}",
-        relativePath: "notes/{{entityKey}}.md",
-        content: "# {{title}}\n\n{{summary}}",
-      },
-      defaultSelected: true,
-    },
-  },
+const DEDUP_OPTIONS: Array<{ value: SignalDedupMode; label: string }> = [
+  { value: "on_change_update_linked", label: "内容更新时续接原任务（推荐）" },
+  { value: "once_per_entity", label: "每条记录仅触发一次" },
+  { value: "on_change_new", label: "每次更新都新建任务" },
+  { value: "always", label: "不去重（每次命中都触发）" },
 ];
+
+const TARGET_MODE_OPTIONS: Array<{ value: Exclude<SignalTargetConfig["kind"], "execute_action">; label: string }> = [
+  { value: "wake_or_create_matter", label: "智能体任务（同来源自动续接，推荐）" },
+  { value: "create_matter", label: "智能体任务（每次新建独立任务）" },
+  { value: "run_micro_tool", label: "仅运行 0-Token 微工具" },
+  { value: "write_knowledge", label: "写入项目 Wiki / 长期记忆" },
+];
+
+function isRuleWithId(flow?: SignalFlowRule | SignalFlowRuleInput | null): flow is SignalFlowRule {
+  return Boolean(flow && "id" in flow && typeof flow.id === "string" && flow.id.trim().length > 0);
+}
+
+function buildPartnerSetupPrompt(userIntent: string): string {
+  return [
+    "请帮主人配置并验证一条自动化规则。",
+    "",
+    "【主人的需求】",
+    userIntent.trim(),
+    "",
+    "【配置步骤与原则】",
+    "1. 按「触发器（何时触发）+ 任务（触发后做什么）」的灵活方式设计，任务说明保持自然清晰，不要套用僵硬流程。",
+    "2. 如涉及飞书多维表格、外部群聊或三方数据，先调用 `feishu_bitable_inspect` / `feishu_bitable_list_records` 等工具探查真实表头与样例；若需要自定义三方接口采集，可用 `keyline_save_micro_tool` 沉淀一个 0-Token 微工具。",
+    "3. 用 `signal_flow_dry_run` 试跑真实样本，核对筛选条件是否准确、会不会误触历史记录；如果有不明确的链接、字段或权限，直接在对话里向主人确认。",
+    "4. 确认无误后调用 `signal_flow_upsert`（或 `schedule_upsert` / `watcher_upsert`）落盘启用；对外写操作默认开启「先存草稿等主人收尾（stage_for_review）」，并在回复中简明汇报触发条件、任务说明与试跑结果。",
+  ].join("\n");
+}
+
+function deriveManualFlowTitle(
+  explicitTitle: string,
+  sourceKind: SignalSourceKind,
+  taskPrompt: string,
+  extraHint?: string,
+): string {
+  const clean = explicitTitle.trim();
+  if (clean) return clean;
+  if (extraHint?.trim()) return `${extraHint.trim()} · 自动处理`;
+  const firstLine = taskPrompt.trim().split(/\r?\n/)[0]?.trim() ?? "";
+  if (firstLine) return firstLine.slice(0, 32);
+  const srcLabel = SOURCE_OPTIONS.find((s) => s.value === sourceKind)?.label ?? "自动触发";
+  return `${srcLabel}自动任务`;
+}
 
 export function SignalFlowEditorModal({
   open,
+  initialMode = "ai",
   initialFlow,
+  orgId = null,
   defaultProjectId,
+  activeChannelId,
   projects,
   agents,
   endpoints,
   tools = [],
   onClose,
   onSaved,
+  onAutomationApplied,
+  onFineTuneExternalDraft,
+  onSwitchToSchedule,
+  onOpenMatter,
 }: SignalFlowEditorModalProps) {
+  const isEditingExisting = isRuleWithId(initialFlow);
+  const [mode, setMode] = useState<"ai" | "manual">(isEditingExisting ? "manual" : initialMode);
+
+  // ---- AI one-sentence creation state ----
+  const [nlPrompt, setNlPrompt] = useState("");
+  const [nlDraft, setNlDraft] = useState<AutomationDraft | null>(null);
+  const [nlEditedTitle, setNlEditedTitle] = useState("");
+  const [nlDrafting, setNlDrafting] = useState(false);
+  const [nlApplying, setNlApplying] = useState(false);
+  const [nlDelegating, setNlDelegating] = useState(false);
+  const [nlDryRunning, setNlDryRunning] = useState(false);
+  const [nlDryRunResult, setNlDryRunResult] = useState<SignalFlowDryRunResult | null>(null);
+  const [nlError, setNlError] = useState<string | null>(null);
+  const nlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const ime = useImeCompositionGuard();
+
+  // ---- Manual Trigger + Task state ----
   const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(defaultProjectId ?? "");
   const [sourceKind, setSourceKind] = useState<SignalSourceKind>("feishu_bitable");
 
-  // Source params
-  const [feishuEndpointId, setFeishuEndpointId] = useState("");
+  // Source-specific fields
   const [feishuUrl, setFeishuUrl] = useState("");
+  const [feishuEndpointId, setFeishuEndpointId] = useState("");
   const [feishuTableId, setFeishuTableId] = useState("");
   const [feishuViewId, setFeishuViewId] = useState("");
-  const [feishuTitleField, setFeishuTitleField] = useState("");
-  const [pollIntervalSec, setPollIntervalSec] = useState(180);
-  const [seedExisting, setSeedExisting] = useState(true);
-  const [schemaFields, setSchemaFields] = useState<string[]>([]);
-  const [schemaTables, setSchemaTables] = useState<Array<{ tableId: string; name: string }>>([]);
-  const [schemaViews, setSchemaViews] = useState<Array<{ viewId: string; viewName: string }>>([]);
-  const [inspectingSchema, setInspectingSchema] = useState(false);
+  const [inspectedFields, setInspectedFields] = useState<Array<{ fieldName: string; type?: number }>>([]);
+  const [inspectedTitle, setInspectedTitle] = useState("");
+  const [inspecting, setInspecting] = useState(false);
 
-  const [connPlatform, setConnPlatform] = useState("feishu");
-  const [connEndpointId, setConnEndpointId] = useState("");
-  const [connChatId, setConnChatId] = useState("");
-  const [connIncludeNonMention, setConnIncludeNonMention] = useState(true);
+  const [connectorEndpointId, setConnectorEndpointId] = useState("");
+  const [connectorChatId, setConnectorChatId] = useState("");
+  const [includeNonMention, setIncludeNonMention] = useState(true);
 
   const [sourceToolId, setSourceToolId] = useState("");
-  const [ghEndpointId, setGhEndpointId] = useState("");
-  const [ghRepo, setGhRepo] = useState("");
+  const [githubRepo, setGithubRepo] = useState("");
+  const [githubEndpointId, setGithubEndpointId] = useState("");
   const [webUrl, setWebUrl] = useState("");
-  const [webSelector, setWebSelector] = useState("");
   const [folderPath, setFolderPath] = useState("");
   const [webhookSlug, setWebhookSlug] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
 
-  // Stage 2: Filter & Governor
-  const [predicates, setPredicates] = useState<SignalFieldPredicate[]>([]);
+  const [pollIntervalSec, setPollIntervalSec] = useState(180);
+  const [seedExisting, setSeedExisting] = useState(true);
+
+  // Filter
+  const [fieldPredicates, setFieldPredicates] = useState<SignalFieldPredicate[]>([]);
   const [textPattern, setTextPattern] = useState("");
   const [excludePattern, setExcludePattern] = useState("");
   const [aiTriageEnabled, setAiTriageEnabled] = useState(false);
   const [aiTriageInstruction, setAiTriageInstruction] = useState("");
+
+  // Governor
   const [dedupMode, setDedupMode] = useState<SignalDedupMode>("on_change_update_linked");
   const [maxConcurrentActive, setMaxConcurrentActive] = useState(2);
-  const [maxDispatchPerRun, setMaxDispatchPerRun] = useState(5);
   const [dailyDispatchLimit, setDailyDispatchLimit] = useState(30);
   const [batchWindowSec, setBatchWindowSec] = useState(0);
 
-  // Stage 3: Target
+  // Task / Target
   const [targetKind, setTargetKind] = useState<SignalTargetConfig["kind"]>("wake_or_create_matter");
-  const [targetAgentId, setTargetAgentId] = useState("");
-  const [autonomyLevel, setAutonomyLevel] = useState<SignalAutonomyLevel>("L2_isolated_work");
+  const [ownerAgentId, setOwnerAgentId] = useState("");
   const [promptTemplate, setPromptTemplate] = useState("");
   const [targetToolId, setTargetToolId] = useState("");
-  const [knowledgeDest, setKnowledgeDest] = useState<"project_wiki" | "memory">("project_wiki");
-  const [wikiPath, setWikiPath] = useState("");
-  const [directActionType, setDirectActionType] = useState<StagedActionType>("connector_reply");
-  const [directActionParamsJson, setDirectActionParamsJson] = useState("{}");
+  const [wikiDest, setWikiDest] = useState<"project_wiki" | "memory">("project_wiki");
+  const [wikiPath, setWikiPath] = useState("notes/signal-digest.md");
+  const [preservedExecuteTarget, setPreservedExecuteTarget] = useState<Extract<SignalTargetConfig, { kind: "execute_action" }> | null>(null);
 
-  // Stage 4: Effect policy & write-back templates
-  const [defaultWriteMode, setDefaultWriteMode] = useState<SignalEffectWriteMode>("stage_for_review");
+  // Write policy
+  const [writeMode, setWriteMode] = useState<SignalEffectWriteMode>("stage_for_review");
   const [stagedTemplates, setStagedTemplates] = useState<StagedActionTemplate[]>([]);
 
-  // Dry-run & save state
+  // UI state
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [dryRunning, setDryRunning] = useState(false);
   const [dryRunResult, setDryRunResult] = useState<SignalFlowDryRunResult | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [manualError, setManualError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
+  const feishuEndpoints = useMemo(
+    () => endpoints.filter((ep) => ep.platform === "feishu" && ep.enabled),
+    [endpoints],
+  );
+  const githubEndpoints = useMemo(
+    () => endpoints.filter((ep) => ep.platform === "github" && ep.enabled),
+    [endpoints],
+  );
+  const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const enabledMicroTools = useMemo(
+    () => tools.filter((t) => t.enabled && t.sourceKind !== "builtin"),
+    [tools],
+  );
+
+  const hydrateManualFromFlow = (flow: SignalFlowRule | SignalFlowRuleInput) => {
+    setTitle(flow.title || "");
+    setProjectId(flow.projectId ?? defaultProjectId ?? "");
+    setSourceKind(flow.source.kind);
+    setInspectedFields([]);
+    setInspectedTitle("");
     setDryRunResult(null);
-    setSchemaFields([]);
-    setSchemaTables([]);
-    setSchemaViews([]);
+    setManualError(null);
 
-    const f = initialFlow;
-    setTitle(f?.title ?? "");
-    setDescription(f?.description ?? "");
-    setProjectId((f?.projectId ?? defaultProjectId ?? "") || "");
-
-    const src = f?.source ?? { kind: "feishu_bitable" as const, urlOrToken: "", pollIntervalSec: 180, seedExisting: true };
-    setSourceKind(src.kind);
+    const src = flow.source;
     if (src.kind === "feishu_bitable") {
-      setFeishuEndpointId(src.endpointId ?? "");
-      setFeishuUrl(src.urlOrToken ?? "");
-      setFeishuTableId(src.tableId ?? "");
-      setFeishuViewId(src.viewId ?? "");
-      setFeishuTitleField(src.titleField ?? "");
+      setFeishuUrl(src.urlOrToken || "");
+      setFeishuEndpointId(src.endpointId || "");
+      setFeishuTableId(src.tableId || "");
+      setFeishuViewId(src.viewId || "");
       setPollIntervalSec(src.pollIntervalSec ?? 180);
       setSeedExisting(src.seedExisting !== false);
     } else if (src.kind === "connector_event") {
-      setConnPlatform(src.platform ?? "feishu");
-      setConnEndpointId(src.endpointId ?? "");
-      setConnChatId(src.externalChatId ?? "");
-      setConnIncludeNonMention(src.includeNonMention !== false);
+      setConnectorEndpointId(src.endpointId || "");
+      setConnectorChatId(src.externalChatId || "");
+      setIncludeNonMention(src.includeNonMention !== false);
     } else if (src.kind === "micro_tool") {
-      setSourceToolId(src.toolId ?? "");
+      setSourceToolId(src.toolId || "");
       setPollIntervalSec(src.pollIntervalSec ?? 180);
-      setSeedExisting(Boolean(src.seedExisting));
+      setSeedExisting(src.seedExisting !== false);
     } else if (src.kind === "github_repo") {
-      setGhEndpointId(src.endpointId ?? "");
-      setGhRepo(src.repo ?? "");
-      setPollIntervalSec(src.pollIntervalSec ?? 120);
+      setGithubRepo(src.repo || "");
+      setGithubEndpointId(src.endpointId || "");
+      setPollIntervalSec(src.pollIntervalSec ?? 300);
       setSeedExisting(src.seedExisting !== false);
     } else if (src.kind === "web_url") {
-      setWebUrl(src.url ?? "");
-      setWebSelector(src.selector ?? "");
-      setPollIntervalSec(src.pollIntervalSec ?? 600);
+      setWebUrl(src.url || "");
+      setPollIntervalSec(src.pollIntervalSec ?? 300);
     } else if (src.kind === "folder") {
-      setFolderPath(src.folderPath ?? "");
+      setFolderPath(src.folderPath || "");
     } else if (src.kind === "webhook") {
-      setWebhookSlug(src.pathSlug ?? "");
+      setWebhookSlug(src.pathSlug || "");
+      setWebhookSecret(src.secretToken || "");
     }
 
-    setPredicates(f?.filter?.fieldPredicates ? [...f.filter.fieldPredicates] : []);
-    setTextPattern(f?.filter?.textPattern ?? "");
-    setExcludePattern(f?.filter?.excludePattern ?? "");
-    setAiTriageEnabled(Boolean(f?.filter?.aiTriageEnabled));
-    setAiTriageInstruction(f?.filter?.aiTriageInstruction ?? "");
+    setFieldPredicates(flow.filter?.fieldPredicates ? [...flow.filter.fieldPredicates] : []);
+    setTextPattern(flow.filter?.textPattern || "");
+    setExcludePattern(flow.filter?.excludePattern || "");
+    setAiTriageEnabled(Boolean(flow.filter?.aiTriageEnabled));
+    setAiTriageInstruction(flow.filter?.aiTriageInstruction || "");
 
-    setDedupMode(f?.governor?.dedupMode ?? "on_change_update_linked");
-    setMaxConcurrentActive(f?.governor?.maxConcurrentActive ?? 2);
-    setMaxDispatchPerRun(f?.governor?.maxDispatchPerRun ?? 5);
-    setDailyDispatchLimit(f?.governor?.dailyDispatchLimit ?? 30);
-    setBatchWindowSec(f?.governor?.batchWindowSec ?? 0);
+    setDedupMode(flow.governor?.dedupMode ?? "on_change_update_linked");
+    setMaxConcurrentActive(flow.governor?.maxConcurrentActive ?? 2);
+    setDailyDispatchLimit(flow.governor?.dailyDispatchLimit ?? 30);
+    setBatchWindowSec(flow.governor?.batchWindowSec ?? 0);
 
-    const tgt = f?.target ?? { kind: "wake_or_create_matter" as const, autonomyLevel: "L2_isolated_work" as const };
+    const tgt = flow.target;
     setTargetKind(tgt.kind);
-    if (tgt.kind === "create_matter" || tgt.kind === "wake_or_create_matter") {
-      setTargetAgentId(tgt.ownerAgentId ?? "");
-      setAutonomyLevel(tgt.autonomyLevel ?? "L2_isolated_work");
-      setPromptTemplate(tgt.promptTemplate ?? "");
+    if (tgt.kind === "wake_or_create_matter" || tgt.kind === "create_matter") {
+      setOwnerAgentId(tgt.ownerAgentId || "");
+      setPromptTemplate(tgt.promptTemplate || "");
+      setPreservedExecuteTarget(null);
     } else if (tgt.kind === "run_micro_tool") {
-      setTargetToolId(tgt.toolId ?? "");
+      setTargetToolId(tgt.toolId || "");
+      setPromptTemplate("");
+      setPreservedExecuteTarget(null);
     } else if (tgt.kind === "write_knowledge") {
-      setKnowledgeDest(tgt.destination ?? "project_wiki");
-      setWikiPath(tgt.wikiPath ?? "");
-      setTargetAgentId(tgt.agentId ?? "");
-      setPromptTemplate(tgt.promptTemplate ?? "");
+      setWikiDest(tgt.destination);
+      setWikiPath(tgt.wikiPath || "notes/signal-digest.md");
+      setPromptTemplate(tgt.promptTemplate || "");
+      setPreservedExecuteTarget(null);
     } else if (tgt.kind === "execute_action") {
-      setDirectActionType(tgt.actionType);
-      setDirectActionParamsJson(JSON.stringify(tgt.paramsTemplate ?? {}, null, 2));
+      setPreservedExecuteTarget(tgt);
+      setPromptTemplate("");
     }
 
-    setDefaultWriteMode(f?.effectPolicy?.defaultWriteMode ?? "stage_for_review");
-    setStagedTemplates(f?.effectPolicy?.stagedActionTemplates ? [...f.effectPolicy.stagedActionTemplates] : []);
-  }, [open, initialFlow, defaultProjectId]);
+    setWriteMode(flow.effectPolicy?.defaultWriteMode ?? "stage_for_review");
+    setStagedTemplates(flow.effectPolicy?.stagedActionTemplates ? [...flow.effectPolicy.stagedActionTemplates] : []);
+    setShowAdvanced(
+      Boolean(
+        flow.filter?.textPattern
+        || flow.filter?.excludePattern
+        || flow.filter?.aiTriageEnabled
+        || tgt.kind === "run_micro_tool"
+        || tgt.kind === "write_knowledge",
+      ),
+    );
+  };
 
-  const feishuEndpoints = endpoints.filter((e) => e.platform === "feishu");
-  const ghEndpoints = endpoints.filter((e) => e.platform === "github");
+  useEffect(() => {
+    if (!open) return;
+    setNlPrompt("");
+    setNlDraft(null);
+    setNlEditedTitle("");
+    setNlDryRunResult(null);
+    setNlError(null);
+    setDryRunResult(null);
+    setManualError(null);
 
-  const buildFlowInput = (): SignalFlowRuleInput => {
+    if (initialFlow) {
+      setMode("manual");
+      hydrateManualFromFlow(initialFlow);
+      return;
+    }
+
+    setMode(initialMode);
+    setTitle("");
+    setProjectId(defaultProjectId ?? "");
+    setSourceKind("feishu_bitable");
+    setFeishuUrl("");
+    setFeishuEndpointId("");
+    setFeishuTableId("");
+    setFeishuViewId("");
+    setInspectedFields([]);
+    setInspectedTitle("");
+    setConnectorEndpointId("");
+    setConnectorChatId("");
+    setIncludeNonMention(true);
+    setSourceToolId(enabledMicroTools[0]?.id ?? "");
+    setGithubRepo("");
+    setGithubEndpointId(githubEndpoints[0]?.id ?? "");
+    setWebUrl("");
+    setFolderPath("");
+    setWebhookSlug(`hook-${Date.now().toString(36).slice(-5)}`);
+    setWebhookSecret("");
+    setPollIntervalSec(180);
+    setSeedExisting(true);
+    setFieldPredicates([]);
+    setTextPattern("");
+    setExcludePattern("");
+    setAiTriageEnabled(false);
+    setAiTriageInstruction("");
+    setDedupMode("on_change_update_linked");
+    setMaxConcurrentActive(2);
+    setDailyDispatchLimit(30);
+    setBatchWindowSec(0);
+    setTargetKind("wake_or_create_matter");
+    setOwnerAgentId("");
+    setPromptTemplate("");
+    setTargetToolId(enabledMicroTools[0]?.id ?? "");
+    setWikiDest("project_wiki");
+    setWikiPath("notes/signal-digest.md");
+    setPreservedExecuteTarget(null);
+    setWriteMode("stage_for_review");
+    setStagedTemplates([]);
+    setShowAdvanced(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialFlow, initialMode, defaultProjectId]);
+
+  const buildManualInput = (): SignalFlowRuleInput => {
     let source: SignalSourceConfig;
     if (sourceKind === "feishu_bitable") {
       source = {
@@ -287,42 +404,41 @@ export function SignalFlowEditorModal({
         urlOrToken: feishuUrl.trim(),
         ...(feishuTableId.trim() ? { tableId: feishuTableId.trim() } : {}),
         ...(feishuViewId.trim() ? { viewId: feishuViewId.trim() } : {}),
-        ...(feishuTitleField.trim() ? { titleField: feishuTitleField.trim() } : {}),
-        pollIntervalSec,
+        pollIntervalSec: Math.max(30, pollIntervalSec),
         seedExisting,
       };
     } else if (sourceKind === "connector_event") {
+      const ep = endpoints.find((e) => e.id === connectorEndpointId);
       source = {
         kind: "connector_event",
-        ...(connPlatform ? { platform: connPlatform } : {}),
-        ...(connEndpointId ? { endpointId: connEndpointId } : {}),
-        ...(connChatId.trim() ? { externalChatId: connChatId.trim() } : {}),
-        includeNonMention: connIncludeNonMention,
+        ...(connectorEndpointId ? { endpointId: connectorEndpointId } : {}),
+        ...(ep ? { platform: ep.platform } : {}),
+        ...(connectorChatId.trim() ? { externalChatId: connectorChatId.trim() } : {}),
+        includeNonMention,
         ignoreLocalBots: true,
       };
     } else if (sourceKind === "micro_tool") {
       source = {
         kind: "micro_tool",
         toolId: sourceToolId,
-        pollIntervalSec,
+        pollIntervalSec: Math.max(30, pollIntervalSec),
         seedExisting,
       };
     } else if (sourceKind === "github_repo") {
       source = {
         kind: "github_repo",
-        endpointId: ghEndpointId || ghEndpoints[0]?.id || "",
-        repo: ghRepo.trim(),
-        events: ["issues_opened", "issue_comments"],
-        ignoreSelf: true,
-        pollIntervalSec,
+        endpointId: githubEndpointId || githubEndpoints[0]?.id || "",
+        repo: githubRepo.trim(),
+        events: ["issues_opened", "pr_opened", "issue_comments", "pr_comments"],
+        pollIntervalSec: Math.max(60, pollIntervalSec),
         seedExisting,
       };
     } else if (sourceKind === "web_url") {
       source = {
         kind: "web_url",
         url: webUrl.trim(),
-        ...(webSelector.trim() ? { selector: webSelector.trim() } : {}),
-        pollIntervalSec,
+        extractMode: "text",
+        pollIntervalSec: Math.max(60, pollIntervalSec),
       };
     } else if (sourceKind === "folder") {
       source = {
@@ -332,7 +448,8 @@ export function SignalFlowEditorModal({
     } else {
       source = {
         kind: "webhook",
-        ...(webhookSlug.trim() ? { pathSlug: webhookSlug.trim() } : {}),
+        pathSlug: webhookSlug.trim() || `hook-${Date.now().toString(36).slice(-5)}`,
+        ...(webhookSecret.trim() ? { secretToken: webhookSecret.trim() } : {}),
       };
     }
 
@@ -342,596 +459,1300 @@ export function SignalFlowEditorModal({
     } else if (targetKind === "write_knowledge") {
       target = {
         kind: "write_knowledge",
-        destination: knowledgeDest,
+        destination: wikiDest,
         ...(projectId ? { projectId } : {}),
-        ...(wikiPath.trim() ? { wikiPath: wikiPath.trim() } : {}),
-        ...(targetAgentId ? { agentId: targetAgentId } : {}),
+        ...(wikiDest === "project_wiki" && wikiPath.trim() ? { wikiPath: wikiPath.trim() } : {}),
         ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
-        stageForReview: defaultWriteMode === "stage_for_review",
+        stageForReview: writeMode === "stage_for_review",
       };
-    } else if (targetKind === "execute_action") {
-      let parsedParams: Record<string, unknown> = {};
-      try {
-        parsedParams = JSON.parse(directActionParamsJson || "{}") as Record<string, unknown>;
-      } catch {
-        throw new Error("动作参数模板 JSON 格式有误。");
-      }
+    } else if (targetKind === "execute_action" && preservedExecuteTarget) {
+      target = preservedExecuteTarget;
+    } else if (targetKind === "create_matter") {
       target = {
-        kind: "execute_action",
-        actionType: directActionType,
-        paramsTemplate: parsedParams,
-        stageForReview: defaultWriteMode === "stage_for_review",
+        kind: "create_matter",
+        ...(projectId ? { projectId } : {}),
+        ...(ownerAgentId ? { ownerAgentId } : {}),
+        ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
       };
     } else {
       target = {
-        kind: targetKind,
+        kind: "wake_or_create_matter",
         ...(projectId ? { projectId } : {}),
-        ...(targetAgentId ? { ownerAgentId: targetAgentId } : {}),
-        autonomyLevel,
+        ...(ownerAgentId ? { ownerAgentId } : {}),
         ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
       };
     }
 
-    const cleanPredicates = predicates.filter((p) => p.field.trim().length > 0);
+    const cleanPreds = fieldPredicates.filter((p) => p.field.trim().length > 0);
+    const effectiveTitle = deriveManualFlowTitle(
+      title,
+      sourceKind,
+      promptTemplate,
+      inspectedTitle || (sourceKind === "github_repo" ? githubRepo : ""),
+    );
+
     return {
-      ...(initialFlow && "id" in initialFlow && initialFlow.id ? { id: initialFlow.id } : {}),
-      title: title.trim() || "未命名连线流",
-      ...(description.trim() ? { description: description.trim() } : {}),
-      projectId: projectId || null,
-      enabled: initialFlow && "enabled" in initialFlow ? Boolean(initialFlow.enabled) : true,
+      ...(isEditingExisting ? { id: initialFlow.id } : {}),
+      title: effectiveTitle,
+      ...(projectId ? { projectId } : {}),
+      enabled: isEditingExisting ? initialFlow.enabled : true,
       source,
       filter: {
-        ...(cleanPredicates.length > 0 ? { fieldPredicates: cleanPredicates } : {}),
+        ...(cleanPreds.length > 0 ? { fieldPredicates: cleanPreds } : {}),
         ...(textPattern.trim() ? { textPattern: textPattern.trim() } : {}),
         ...(excludePattern.trim() ? { excludePattern: excludePattern.trim() } : {}),
-        ...(aiTriageEnabled ? { aiTriageEnabled: true, ...(aiTriageInstruction.trim() ? { aiTriageInstruction: aiTriageInstruction.trim() } : {}) } : {}),
+        ...(aiTriageEnabled ? { aiTriageEnabled: true } : {}),
+        ...(aiTriageEnabled && aiTriageInstruction.trim() ? { aiTriageInstruction: aiTriageInstruction.trim() } : {}),
       },
       governor: {
         dedupMode,
-        maxConcurrentActive,
-        maxDispatchPerRun,
-        dailyDispatchLimit,
+        maxConcurrentActive: Math.max(1, maxConcurrentActive),
+        maxDispatchPerRun: 5,
+        dailyDispatchLimit: Math.max(1, dailyDispatchLimit),
         cooldownSec: 0,
-        batchWindowSec,
+        batchWindowSec: Math.max(0, batchWindowSec),
       },
       target,
       effectPolicy: {
-        defaultWriteMode,
+        defaultWriteMode: writeMode,
         ...(stagedTemplates.length > 0 ? { stagedActionTemplates: stagedTemplates } : {}),
       },
     };
   };
 
-  const handleInspectFeishuSchema = async () => {
-    if (!feishuUrl.trim() || inspectingSchema) return;
-    setInspectingSchema(true);
-    setError(null);
+  // ---- AI handlers ----
+  const handleNlGenerate = async (overrideText?: string) => {
+    const text = (overrideText ?? nlPrompt).trim();
+    if (!text || nlDrafting || nlApplying || nlDelegating) return;
+    if (overrideText !== undefined) setNlPrompt(overrideText);
+    setNlDrafting(true);
+    setNlError(null);
+    setNlDryRunResult(null);
+    try {
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+      const result = await workspaceRpc<AutomationDraft>("automation_draft_from_text", {
+        prompt: text,
+        ...(defaultProjectId ? { projectId: defaultProjectId } : {}),
+        timeZone,
+      });
+      setNlDraft(result);
+      setNlEditedTitle(result.title);
+    } catch (err) {
+      setNlError(errorMessageText(err));
+    } finally {
+      setNlDrafting(false);
+    }
+  };
+
+  const handleNlApply = async () => {
+    if (!nlDraft || nlApplying) return;
+    const finalTitle = nlEditedTitle.trim() || nlDraft.title;
+    const effective: AutomationDraft = { ...nlDraft, title: finalTitle };
+    setNlApplying(true);
+    setNlError(null);
+    try {
+      await workspaceRpc("automation_apply_draft", {
+        draft: effective,
+        ...(defaultProjectId ? { projectId: defaultProjectId } : {}),
+        ...(activeChannelId ? { channelId: activeChannelId } : {}),
+      });
+      await Promise.resolve(onAutomationApplied?.({ kind: effective.kind, title: effective.title }));
+      await Promise.resolve(onSaved());
+      onClose();
+    } catch (err) {
+      setNlError(errorMessageText(err));
+    } finally {
+      setNlApplying(false);
+    }
+  };
+
+  const handleNlDryRun = async () => {
+    if (!nlDraft || nlDraft.kind !== "signal_flow" || !nlDraft.signalFlow || nlDryRunning) return;
+    setNlDryRunning(true);
+    setNlError(null);
+    setNlDryRunResult(null);
+    try {
+      const res = await workspaceRpc<SignalFlowDryRunResult>("signal_flow_dry_run", {
+        flow: { ...nlDraft.signalFlow, title: nlEditedTitle.trim() || nlDraft.title },
+        limit: 4,
+      });
+      setNlDryRunResult(res);
+      if (!res.ok && res.error) setNlError(res.error);
+    } catch (err) {
+      setNlError(errorMessageText(err));
+    } finally {
+      setNlDryRunning(false);
+    }
+  };
+
+  const handleNlFineTune = () => {
+    if (!nlDraft) return;
+    const finalTitle = nlEditedTitle.trim() || nlDraft.title;
+    if (nlDraft.kind === "signal_flow" && nlDraft.signalFlow) {
+      hydrateManualFromFlow({ ...nlDraft.signalFlow, title: finalTitle });
+      setMode("manual");
+      return;
+    }
+    onClose();
+    onFineTuneExternalDraft?.({ ...nlDraft, title: finalTitle });
+  };
+
+  const handleDelegateToPartner = async () => {
+    const intent = nlPrompt.trim();
+    if (!intent || nlDelegating) return;
+    setNlDelegating(true);
+    setNlError(null);
+    try {
+      const created = await workspaceRpc<MatterSummary>("matter_create", {
+        ...(orgId ? { orgId } : {}),
+        ...(defaultProjectId ? { projectId: defaultProjectId } : {}),
+        requestId: crypto.randomUUID(),
+        title: `配置自动化：${intent.replace(/https?:\/\/\S+/g, "").trim().slice(0, 26) || "新规则"}`,
+        autoTitle: false,
+        text: buildPartnerSetupPrompt(intent),
+      });
+      await Promise.resolve(onSaved());
+      onClose();
+      if (created?.task?.id) {
+        onOpenMatter?.(created.task.id);
+      }
+    } catch (err) {
+      setNlError(errorMessageText(err));
+    } finally {
+      setNlDelegating(false);
+    }
+  };
+
+  // ---- Manual handlers ----
+  const handleInspectFeishu = async () => {
+    if (!feishuUrl.trim()) {
+      setManualError("请先粘贴飞书多维表格或知识库表格链接。");
+      return;
+    }
+    setInspecting(true);
+    setManualError(null);
     try {
       const res = await workspaceRpc<{
         ok: boolean;
         title?: string;
-        activeTableId?: string;
-        activeViewId?: string;
-        tables?: Array<{ tableId: string; name: string }>;
-        views?: Array<{ viewId: string; viewName: string }>;
-        fields?: Array<{ fieldName: string }>;
+        tableId?: string;
+        viewId?: string;
+        fields?: Array<{ fieldName: string; type?: number }>;
         guidance?: { message?: string };
       }>("feishu_bitable_inspect", {
-        urlOrToken: feishuUrl.trim(),
         ...(feishuEndpointId ? { endpointId: feishuEndpointId } : {}),
+        urlOrToken: feishuUrl.trim(),
         ...(feishuTableId.trim() ? { tableId: feishuTableId.trim() } : {}),
-        ...(feishuViewId.trim() ? { viewId: feishuViewId.trim() } : {}),
-        sampleCount: 3,
       });
       if (!res.ok) {
-        setError(res.guidance?.message || "探测表头失败，请检查飞书连接器权限。");
+        setManualError(res.guidance?.message || "无法读取表格结构，请确认飞书已授权多维表格只读权限。");
         return;
       }
-      if (!title.trim() && res.title) setTitle(`${res.title} · 连线流`);
-      if (res.activeTableId) setFeishuTableId(res.activeTableId);
-      if (res.activeViewId) setFeishuViewId(res.activeViewId);
-      setSchemaTables(res.tables ?? []);
-      setSchemaViews(res.views ?? []);
-      setSchemaFields((res.fields ?? []).map((f) => f.fieldName));
+      if (res.tableId && !feishuTableId) setFeishuTableId(res.tableId);
+      if (res.viewId && !feishuViewId) setFeishuViewId(res.viewId);
+      if (res.title) {
+        setInspectedTitle(res.title);
+        if (!title.trim()) setTitle(`${res.title} · 自动处理`);
+      }
+      setInspectedFields(res.fields ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setManualError(errorMessageText(err));
     } finally {
-      setInspectingSchema(false);
+      setInspecting(false);
     }
   };
 
-  const handleDryRun = async () => {
-    if (dryRunning) return;
+  const handleManualDryRun = async () => {
     setDryRunning(true);
-    setError(null);
+    setManualError(null);
     setDryRunResult(null);
     try {
-      const flow = buildFlowInput();
-      const res = await workspaceRpc<SignalFlowDryRunResult>("signal_flow_dry_run", { flow, limit: 6 });
+      const input = buildManualInput();
+      const res = await workspaceRpc<SignalFlowDryRunResult>("signal_flow_dry_run", {
+        flow: input,
+        limit: 5,
+      });
       setDryRunResult(res);
-      if (!res.ok && res.error) setError(res.error);
-      if (res.schemaHints?.fields?.length && schemaFields.length === 0) {
-        setSchemaFields(res.schemaHints.fields);
-      }
+      if (!res.ok && res.error) setManualError(res.error);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setManualError(errorMessageText(err));
     } finally {
       setDryRunning(false);
     }
   };
 
-  const handleSave = async () => {
-    if (saving) return;
+  const handleManualSave = async () => {
+    if (sourceKind === "feishu_bitable" && !feishuUrl.trim()) {
+      setManualError("请粘贴飞书多维表格或知识库表格链接。");
+      return;
+    }
+    if (sourceKind === "github_repo" && !githubRepo.trim()) {
+      setManualError("请填写 GitHub 仓库（如 owner/repo）。");
+      return;
+    }
+    if (sourceKind === "web_url" && !webUrl.trim()) {
+      setManualError("请填写要监测的网址。");
+      return;
+    }
+    if (sourceKind === "folder" && !folderPath.trim()) {
+      setManualError("请填写本地文件夹路径。");
+      return;
+    }
+    if (sourceKind === "micro_tool" && !sourceToolId) {
+      setManualError("请选择一个用于拉取数据的微工具。");
+      return;
+    }
+    if (targetKind === "run_micro_tool" && !targetToolId) {
+      setManualError("请在「更多设置」中选择要执行的微工具。");
+      return;
+    }
     setSaving(true);
-    setError(null);
+    setManualError(null);
     try {
-      const flow = buildFlowInput();
-      if (flow.source.kind === "feishu_bitable" && !flow.source.urlOrToken) {
-        throw new Error("请填写飞书多维表格链接或 Token。");
-      }
-      if (flow.source.kind === "micro_tool" && !flow.source.toolId) {
-        throw new Error("请选择用作数据源的微工具。");
-      }
-      if (flow.target.kind === "run_micro_tool" && !flow.target.toolId) {
-        throw new Error("请选择要触发的目标微工具。");
-      }
-      const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", { flow });
+      const input = buildManualInput();
+      const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", { input });
       await Promise.resolve(onSaved(saved));
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setManualError(errorMessageText(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const fieldStyle = {
-    width: "100%",
-    padding: "6px 9px",
-    borderRadius: 8,
-    border: "1px solid var(--border)",
-    background: "var(--bg)",
-    color: "var(--fg)",
-    fontSize: 12.5,
-  } as const;
+  const canManualDryRun = sourceKind !== "connector_event" && sourceKind !== "webhook";
+  const canNlDryRun = Boolean(
+    nlDraft?.kind === "signal_flow"
+    && nlDraft.signalFlow
+    && nlDraft.signalFlow.source.kind !== "connector_event"
+    && nlDraft.signalFlow.source.kind !== "webhook"
+    && (nlDraft.signalFlow.source.kind !== "feishu_bitable" || Boolean(nlDraft.signalFlow.source.urlOrToken?.trim())),
+  );
 
-  const sectionStyle = {
-    border: "1px solid var(--border)",
-    borderRadius: 10,
-    padding: "10px 12px",
-    background: "var(--surface)",
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-  } as const;
+  const selectedSourceLabel = SOURCE_OPTIONS.find((s) => s.value === sourceKind)?.label ?? "飞书多维表格";
+  const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId);
+  const selectedProject = activeProjects.find((p) => p.id === projectId);
+  const selectedFeishuEndpoint = feishuEndpoints.find((ep) => ep.id === feishuEndpointId);
+  const selectedConnectorEndpoint = endpoints.find((ep) => ep.id === connectorEndpointId);
+  const selectedGithubEndpoint = githubEndpoints.find((ep) => ep.id === githubEndpointId);
+  const selectedSourceTool = enabledMicroTools.find((t) => t.id === sourceToolId);
+  const selectedTargetTool = enabledMicroTools.find((t) => t.id === targetToolId);
+  const selectedDedupLabel = DEDUP_OPTIONS.find((d) => d.value === dedupMode)?.label ?? DEDUP_OPTIONS[0]!.label;
+  const selectedTargetModeLabel = TARGET_MODE_OPTIONS.find((t) => t.value === targetKind)?.label
+    ?? (targetKind === "execute_action" ? "直接执行/暂存外部动作" : TARGET_MODE_OPTIONS[0]!.label);
+
+  const advancedCount = [
+    Boolean(ownerAgentId),
+    Boolean(projectId),
+    Boolean(textPattern.trim() || excludePattern.trim()),
+    pollIntervalSec !== 180 || maxConcurrentActive !== 2 || dailyDispatchLimit !== 30 || dedupMode !== "on_change_update_linked",
+    !seedExisting,
+    aiTriageEnabled,
+    targetKind !== "wake_or_create_matter",
+    Boolean(feishuTableId.trim() || feishuViewId.trim()),
+  ].filter(Boolean).length;
+
+  const nlTaskPreview = useMemo(() => {
+    if (!nlDraft) return "";
+    if (nlDraft.kind === "schedule") return nlDraft.schedule?.text || nlDraft.summary;
+    if (nlDraft.kind === "watcher") return nlDraft.watcher?.promptTemplate || nlDraft.summary;
+    const tgt = nlDraft.signalFlow?.target;
+    if (tgt && ("promptTemplate" in tgt) && tgt.promptTemplate?.trim()) {
+      return tgt.promptTemplate.trim();
+    }
+    return nlDraft.summary;
+  }, [nlDraft]);
+
+  const modalTitle = isEditingExisting ? "编辑自动化" : "新建自动化";
+
+  const footerActions = mode === "ai" ? (
+    nlDraft ? (
+      <div className="pp-org-modal-footer pp-auto-modal-footer-split">
+        <div className="pp-auto-modal-footer-group">
+          <button
+            type="button"
+            className="pp-org-ghost-btn"
+            disabled={nlApplying || nlDryRunning}
+            onClick={handleNlFineTune}
+          >
+            转手工微调
+          </button>
+          {canNlDryRun && (
+            <button
+              type="button"
+              className="pp-org-ghost-btn"
+              disabled={nlApplying || nlDryRunning}
+              onClick={() => { void handleNlDryRun(); }}
+            >
+              {nlDryRunning ? "试跑中…" : "试跑看看"}
+            </button>
+          )}
+        </div>
+        <div className="pp-auto-modal-footer-group">
+          <button
+            type="button"
+            className="pp-org-ghost-btn"
+            disabled={nlApplying}
+            onClick={() => {
+              setNlDraft(null);
+              setNlDryRunResult(null);
+              setNlError(null);
+              requestAnimationFrame(() => nlTextareaRef.current?.focus());
+            }}
+          >
+            重新描述
+          </button>
+          <button
+            type="button"
+            className="pp-onboard-primary-btn pp-org-save-btn"
+            disabled={nlApplying}
+            onClick={() => { void handleNlApply(); }}
+          >
+            {nlApplying ? "启用中…" : "确认启用"}
+          </button>
+        </div>
+      </div>
+    ) : (
+      <div className="pp-org-modal-footer pp-auto-modal-footer-split">
+        <button
+          type="button"
+          className="pp-org-ghost-btn"
+          disabled={!nlPrompt.trim() || nlDrafting || nlDelegating}
+          title="创建一个任务，让伙伴先探查外部数据并帮你对话式配好规则"
+          onClick={() => { void handleDelegateToPartner(); }}
+        >
+          {nlDelegating ? "派发中…" : "交给伙伴对话配置"}
+        </button>
+        <div className="pp-auto-modal-footer-group">
+          <button
+            type="button"
+            className="pp-org-ghost-btn"
+            disabled={nlDrafting || nlDelegating}
+            onClick={onClose}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="pp-onboard-primary-btn pp-org-save-btn"
+            disabled={!nlPrompt.trim() || nlDrafting || nlDelegating}
+            onClick={() => { void handleNlGenerate(); }}
+          >
+            {nlDrafting ? "生成中…" : "生成配置"}
+          </button>
+        </div>
+      </div>
+    )
+  ) : (
+    <div className="pp-org-modal-footer pp-auto-modal-footer-split">
+      <div>
+        {canManualDryRun && (
+          <button
+            type="button"
+            className="pp-org-ghost-btn"
+            disabled={saving || dryRunning}
+            onClick={() => { void handleManualDryRun(); }}
+          >
+            {dryRunning ? "试跑中…" : "试跑看看"}
+          </button>
+        )}
+      </div>
+      <div className="pp-auto-modal-footer-group">
+        <button
+          type="button"
+          className="pp-org-ghost-btn"
+          disabled={saving}
+          onClick={onClose}
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          className="pp-onboard-primary-btn pp-org-save-btn"
+          disabled={saving}
+          onClick={() => { void handleManualSave(); }}
+        >
+          {saving ? "保存中…" : isEditingExisting ? "保存" : "创建"}
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <Modal
       open={open}
+      className="pp-org-modal pp-auto-form-modal pp-auto-unified-modal"
+      title={modalTitle}
       onCancel={onClose}
-      title={initialFlow && "id" in initialFlow && initialFlow.id ? "编辑可组合连线流" : "新建可组合连线流"}
-      style={{ width: 720, maxWidth: "92vw" }}
+      actions={footerActions}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: 12, maxHeight: "74vh", overflowY: "auto", paddingRight: 4 }}>
-        {/* Basic title & project */}
-        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>连线流名称</div>
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：飞书缺陷台账自动排查与回写"
-              style={fieldStyle}
+      {!isEditingExisting && (
+        <div className="pp-auto-mode-bar">
+          <SegmentedCapsule aria-label="创建方式">
+            <Button
+              variant="capsule"
+              aria-pressed={mode === "ai"}
+              onClick={() => setMode("ai")}
+            >
+              一句话新建
+            </Button>
+            <Button
+              variant="capsule"
+              aria-pressed={mode === "manual"}
+              onClick={() => setMode("manual")}
+            >
+              手工配置
+            </Button>
+          </SegmentedCapsule>
+          <span className="pp-auto-mode-note">
+            {mode === "ai" ? "自然描述即可，或交给伙伴对话配置" : "按触发器 + 任务手工微调"}
+          </span>
+        </div>
+      )}
+
+      {mode === "ai" ? (
+        <div className="pp-org-modal-form">
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label" htmlFor="auto-nl-prompt">
+              想让伙伴自动帮你做什么？
+            </label>
+            <textarea
+              ref={nlTextareaRef}
+              id="auto-nl-prompt"
+              autoFocus
+              rows={4}
+              className="pp-onboard-textarea pp-auto-ai-textarea"
+              disabled={nlDrafting || nlApplying || nlDelegating}
+              value={nlPrompt}
+              placeholder={"直接写触发时机和想做的事，可粘贴飞书表格链接、定时时间、仓库或群名…\n例如：盯住飞书表格 https://xxx.feishu.cn/base/... 里状态为「待排查」的记录，自动排查并修复，提 PR 和回写表格先存草稿等我确认"}
+              onChange={(e) => {
+                setNlPrompt(e.target.value);
+                if (nlError) setNlError(null);
+              }}
+              onCompositionStart={ime.onCompositionStart}
+              onCompositionEnd={ime.onCompositionEnd}
+              onBlur={ime.onBlur}
+              onKeyDown={(e) => {
+                if (ime.shouldIgnoreKeyDown(e)) return;
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void handleNlGenerate();
+                }
+              }}
             />
           </div>
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>默认归属项目（可选）</div>
-            <select value={projectId} onChange={(e) => setProjectId(e.target.value)} style={fieldStyle}>
-              <option value="">不限定项目（全局）</option>
-              {projects.filter((p) => !p.archived).map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
+
+          {!nlPrompt.trim() && !nlDraft && (
+            <div className="pp-auto-ai-pills" role="group" aria-label="常见示例">
+              {AI_INSPIRATION_PILLS.map((pill) => (
+                <button
+                  key={pill}
+                  type="button"
+                  className="pp-nl-auto-pill"
+                  onClick={() => setNlPrompt(pill)}
+                >
+                  {pill}
+                </button>
               ))}
-            </select>
-          </div>
-        </div>
+            </div>
+          )}
 
-        {/* Stage 1: Source */}
-        <div style={sectionStyle}>
-          <div style={{ fontSize: 12.5, fontWeight: 700 }}>① 当 · 数据源（只管把外部变化接进来）</div>
-          <select
-            value={sourceKind}
-            onChange={(e) => setSourceKind(e.target.value as SignalSourceKind)}
-            style={fieldStyle}
-          >
-            {SOURCE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label} — {opt.hint}</option>
-            ))}
-          </select>
+          {!nlDraft && (
+            <p className="pp-auto-ai-hint">
+              简单规则点「生成配置」即可预览启用；涉及复杂三方表头、多步脚本或需要边聊边配时，直接点左下角「交给伙伴对话配置」。
+            </p>
+          )}
 
-          {sourceKind === "feishu_bitable" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ display: "flex", gap: 6 }}>
+          {nlDraft && (
+            <div className="pp-auto-draft-card">
+              <div className="pp-auto-draft-head">
+                <span className="pp-nl-auto-kind-badge" data-kind={nlDraft.kind}>
+                  {nlDraft.kind === "schedule" ? "定时执行" : nlDraft.kind === "watcher" ? "文件夹监听" : "事件触发"}
+                </span>
                 <input
-                  value={feishuUrl}
-                  onChange={(e) => setFeishuUrl(e.target.value)}
-                  placeholder="粘贴飞书多维表格或知识库嵌入表格链接（https://xxx.feishu.cn/base/...）"
-                  style={{ ...fieldStyle, flex: 1 }}
+                  type="text"
+                  className="pp-onboard-input"
+                  aria-label="规则名称"
+                  value={nlEditedTitle}
+                  disabled={nlApplying}
+                  onChange={(e) => setNlEditedTitle(e.target.value)}
                 />
-                <Button variant="glass" size="small" disabled={inspectingSchema || !feishuUrl.trim()} onClick={() => { void handleInspectFeishuSchema(); }}>
-                  {inspectingSchema ? "探测中…" : "探测表头"}
-                </Button>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-                {feishuEndpoints.length > 0 && (
-                  <select value={feishuEndpointId} onChange={(e) => setFeishuEndpointId(e.target.value)} style={fieldStyle}>
-                    <option value="">自动选择飞书连接</option>
-                    {feishuEndpoints.map((ep) => (
-                      <option key={ep.id} value={ep.id}>{ep.label || ep.id}</option>
-                    ))}
-                  </select>
-                )}
-                {schemaTables.length > 0 ? (
-                  <select value={feishuTableId} onChange={(e) => setFeishuTableId(e.target.value)} style={fieldStyle}>
-                    {schemaTables.map((t) => (
-                      <option key={t.tableId} value={t.tableId}>{t.name} ({t.tableId})</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input value={feishuTableId} onChange={(e) => setFeishuTableId(e.target.value)} placeholder="tableId（可选，URL 自动识别）" style={fieldStyle} />
-                )}
-                {schemaViews.length > 0 ? (
-                  <select value={feishuViewId} onChange={(e) => setFeishuViewId(e.target.value)} style={fieldStyle}>
-                    <option value="">全部记录（不限视图）</option>
-                    {schemaViews.map((v) => (
-                      <option key={v.viewId} value={v.viewId}>{v.viewName}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input value={feishuViewId} onChange={(e) => setFeishuViewId(e.target.value)} placeholder="viewId（可选）" style={fieldStyle} />
-                )}
+
+              <div className="pp-auto-draft-rows">
+                <div className="pp-auto-draft-row">
+                  <span className="pp-auto-draft-label">触发器</span>
+                  <span className="pp-auto-draft-value">{nlDraft.triggerLabel}</span>
+                </div>
+                <div className="pp-auto-draft-row">
+                  <span className="pp-auto-draft-label">任务</span>
+                  <span className="pp-auto-draft-value">{nlTaskPreview}</span>
+                </div>
               </div>
-              {schemaFields.length > 0 && (
-                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                  已识别字段（{schemaFields.length}）：{schemaFields.slice(0, 12).join("、")}{schemaFields.length > 12 ? "…" : ""}
+
+              <div className="pp-auto-draft-chips">
+                <span className="pp-auto-draft-chip">
+                  伙伴：{nlDraft.targetAgentName || "自动指派"}
+                </span>
+                {nlDraft.projectName && (
+                  <span className="pp-auto-draft-chip">项目：{nlDraft.projectName}</span>
+                )}
+                {nlDraft.kind === "signal_flow" && nlDraft.signalFlow?.effectPolicy?.defaultWriteMode === "stage_for_review" && (
+                  <span className="pp-auto-draft-chip">写操作先存草稿确认</span>
+                )}
+                {nlDraft.notifyChannelLabel && (
+                  <span className="pp-auto-draft-chip">推送：{nlDraft.notifyChannelLabel}</span>
+                )}
+                <button
+                  type="button"
+                  className="pp-auto-inline-link"
+                  style={{ marginLeft: "auto" }}
+                  disabled={nlDelegating || nlApplying}
+                  onClick={() => { void handleDelegateToPartner(); }}
+                >
+                  {nlDelegating ? "派发中…" : "交给伙伴继续完善 →"}
+                </button>
+              </div>
+
+              {nlDraft.warnings && nlDraft.warnings.length > 0 && (
+                <div className="pp-nl-auto-warnings" role="note">
+                  <div className="pp-nl-auto-warning-list">
+                    {nlDraft.warnings.map((w) => (
+                      <span key={w}>{w}</span>
+                    ))}
+                  </div>
                 </div>
               )}
-              <div style={{ display: "flex", alignItems: "center", gap: 14, fontSize: 12 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  轮询间隔（秒）
-                  <input
-                    type="number"
-                    min={30}
-                    max={86400}
-                    value={pollIntervalSec}
-                    onChange={(e) => setPollIntervalSec(Math.max(30, Number(e.target.value) || 180))}
-                    style={{ ...fieldStyle, width: 84 }}
-                  />
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
-                  <input type="checkbox" checked={seedExisting} onChange={(e) => setSeedExisting(e.target.checked)} />
-                  首次启用仅基线建档（不追溯存量旧记录）
-                </label>
-              </div>
-            </div>
-          )}
 
-          {sourceKind === "connector_event" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <select value={connPlatform} onChange={(e) => setConnPlatform(e.target.value)} style={fieldStyle}>
-                <option value="">全部外部平台</option>
-                <option value="feishu">飞书</option>
-                <option value="wecom">企业微信</option>
-                <option value="dingtalk">钉钉</option>
-                <option value="wechat">微信</option>
-                <option value="slack">Slack</option>
-                <option value="email">邮箱</option>
-              </select>
-              <input value={connChatId} onChange={(e) => setConnChatId(e.target.value)} placeholder="限定群/会话 ID（留空监听全部）" style={fieldStyle} />
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, gridColumn: "1 / -1" }}>
-                <input type="checkbox" checked={connIncludeNonMention} onChange={(e) => setConnIncludeNonMention(e.target.checked)} />
-                包含群内未 @ 机器人的普通消息
-              </label>
-            </div>
-          )}
-
-          {sourceKind === "micro_tool" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 8 }}>
-              <select value={sourceToolId} onChange={(e) => setSourceToolId(e.target.value)} style={fieldStyle}>
-                <option value="">选择 0-Token 数据源微工具…</option>
-                {tools.map((t) => (
-                  <option key={t.id} value={t.id}>{t.title} ({t.slug})</option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={30}
-                value={pollIntervalSec}
-                onChange={(e) => setPollIntervalSec(Math.max(30, Number(e.target.value) || 180))}
-                placeholder="轮询秒数"
-                style={fieldStyle}
-              />
-            </div>
-          )}
-
-          {sourceKind === "github_repo" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 8 }}>
-              <select value={ghEndpointId} onChange={(e) => setGhEndpointId(e.target.value)} style={fieldStyle}>
-                <option value="">选择 GitHub 连接</option>
-                {ghEndpoints.map((ep) => <option key={ep.id} value={ep.id}>{ep.label || ep.id}</option>)}
-              </select>
-              <input value={ghRepo} onChange={(e) => setGhRepo(e.target.value)} placeholder="owner/repo" style={fieldStyle} />
-            </div>
-          )}
-
-          {sourceKind === "web_url" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 8 }}>
-              <input value={webUrl} onChange={(e) => setWebUrl(e.target.value)} placeholder="https://..." style={fieldStyle} />
-              <input value={webSelector} onChange={(e) => setWebSelector(e.target.value)} placeholder="CSS 选择器 / JSON 路径（可选）" style={fieldStyle} />
-            </div>
-          )}
-
-          {sourceKind === "folder" && (
-            <input value={folderPath} onChange={(e) => setFolderPath(e.target.value)} placeholder="监听目录绝对路径（如 ~/Downloads）" style={fieldStyle} />
-          )}
-
-          {sourceKind === "webhook" && (
-            <input value={webhookSlug} onChange={(e) => setWebhookSlug(e.target.value)} placeholder="Webhook 自定义 Slug（如 sentry-alerts）" style={fieldStyle} />
-          )}
-        </div>
-
-        {/* Stage 2: Filter & Governor */}
-        <div style={sectionStyle}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <div style={{ fontSize: 12.5, fontWeight: 700 }}>② 筛 · 过滤条件、去重账本与防风暴闸门</div>
-            <Button
-              variant="glass"
-              size="small"
-              onClick={() => setPredicates((prev) => [...prev, { field: schemaFields[0] ?? "状态", op: "eq", value: "" }])}
-            >
-              + 添加字段条件
-            </Button>
-          </div>
-
-          {predicates.map((pred, idx) => (
-            <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 0.9fr 1fr auto", gap: 6, alignItems: "center" }}>
-              <input
-                list="kl-flow-schema-fields"
-                value={pred.field}
-                onChange={(e) => setPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, field: e.target.value } : p)))}
-                placeholder="字段名（如 状态）"
-                style={fieldStyle}
-              />
-              <select
-                value={pred.op}
-                onChange={(e) => setPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, op: e.target.value as SignalFieldOp } : p)))}
-                style={fieldStyle}
-              >
-                {FIELD_OPS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
-              <input
-                value={typeof pred.value === "string" || typeof pred.value === "number" ? String(pred.value) : ""}
-                disabled={pred.op === "empty" || pred.op === "not_empty"}
-                onChange={(e) => setPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, value: e.target.value } : p)))}
-                placeholder="匹配值（如 待排查）"
-                style={fieldStyle}
-              />
-              <Button variant="glass" size="small" onClick={() => setPredicates((prev) => prev.filter((_, i) => i !== idx))}>删除</Button>
-            </div>
-          ))}
-          <datalist id="kl-flow-schema-fields">
-            {schemaFields.map((f) => <option key={f} value={f} />)}
-          </datalist>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <input value={textPattern} onChange={(e) => setTextPattern(e.target.value)} placeholder="包含关键词/正则（可选）" style={fieldStyle} />
-            <input value={excludePattern} onChange={(e) => setExcludePattern(e.target.value)} placeholder="排除关键词/正则（可选）" style={fieldStyle} />
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1.3fr 0.7fr 0.7fr 0.8fr", gap: 8, fontSize: 12 }}>
-            <label>
-              去重与续接策略
-              <select value={dedupMode} onChange={(e) => setDedupMode(e.target.value as SignalDedupMode)} style={{ ...fieldStyle, marginTop: 3 }}>
-                <option value="on_change_update_linked">内容变更时续接原任务</option>
-                <option value="once_per_entity">每条外部记录仅触发一次</option>
-                <option value="on_change_new">内容变更时开新任务</option>
-                <option value="always">每次命都触发</option>
-              </select>
-            </label>
-            <label>
-              并发上限
-              <input type="number" min={1} max={20} value={maxConcurrentActive} onChange={(e) => setMaxConcurrentActive(Math.max(1, Number(e.target.value) || 2))} style={{ ...fieldStyle, marginTop: 3 }} />
-            </label>
-            <label>
-              每日上限
-              <input type="number" min={1} max={500} value={dailyDispatchLimit} onChange={(e) => setDailyDispatchLimit(Math.max(1, Number(e.target.value) || 30))} style={{ ...fieldStyle, marginTop: 3 }} />
-            </label>
-            <label>
-              聚合窗口(秒)
-              <input type="number" min={0} max={86400} value={batchWindowSec} onChange={(e) => setBatchWindowSec(Math.max(0, Number(e.target.value) || 0))} style={{ ...fieldStyle, marginTop: 3 }} />
-            </label>
-          </div>
-
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-            <input type="checkbox" checked={aiTriageEnabled} onChange={(e) => setAiTriageEnabled(e.target.checked)} />
-            开启轻量 AI 语义复筛（仅在 0-Token 规则通过后触发）
-          </label>
-          {aiTriageEnabled && (
-            <input
-              value={aiTriageInstruction}
-              onChange={(e) => setAiTriageInstruction(e.target.value)}
-              placeholder="告诉 AI 什么样的信号才值得进入下一步（例如：仅放行明确反馈产品 Bug 的消息）"
-              style={fieldStyle}
-            />
-          )}
-        </div>
-
-        {/* Stage 3: Target */}
-        <div style={sectionStyle}>
-          <div style={{ fontSize: 12.5, fontWeight: 700 }}>③ 做 · 触发目标（自由接任意 Keyline 模块）</div>
-          <select value={targetKind} onChange={(e) => setTargetKind(e.target.value as SignalTargetConfig["kind"])} style={fieldStyle}>
-            {TARGET_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-          </select>
-
-          {(targetKind === "create_matter" || targetKind === "wake_or_create_matter") && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                <select value={targetAgentId} onChange={(e) => setTargetAgentId(e.target.value)} style={fieldStyle}>
-                  <option value="">自动路由最合适伙伴</option>
-                  {agents.filter((a) => !a.archived).map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}{a.roleTitle ? ` · ${a.roleTitle}` : ""}</option>
-                  ))}
-                </select>
-                <select value={autonomyLevel} onChange={(e) => setAutonomyLevel(e.target.value as SignalAutonomyLevel)} style={fieldStyle}>
-                  <option value="L1_readonly">L1 · 只读排查出方案（不动代码）</option>
-                  <option value="L2_isolated_work">L2 · 隔离工作区改完验证（推荐）</option>
-                  <option value="L3_draft_delivery">L3 · 允许草稿交付与暂存回写</option>
-                </select>
-              </div>
-              <textarea
-                rows={3}
-                value={promptTemplate}
-                onChange={(e) => setPromptTemplate(e.target.value)}
-                placeholder="可选任务说明模板（支持 {{title}}、{{summary}}、{{url}}、{{fields.字段名}}；留空自动带入完整结构化数据）"
-                style={fieldStyle}
-              />
-            </div>
-          )}
-
-          {targetKind === "run_micro_tool" && (
-            <select value={targetToolId} onChange={(e) => setTargetToolId(e.target.value)} style={fieldStyle}>
-              <option value="">选择 0-Token 目标微工具…</option>
-              {tools.map((t) => <option key={t.id} value={t.id}>{t.title} ({t.slug})</option>)}
-            </select>
-          )}
-
-          {targetKind === "write_knowledge" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <select value={knowledgeDest} onChange={(e) => setKnowledgeDest(e.target.value as "project_wiki" | "memory")} style={fieldStyle}>
-                <option value="project_wiki">项目 Wiki 文档</option>
-                <option value="memory">全局长期记忆</option>
-              </select>
-              {knowledgeDest === "project_wiki" && (
-                <input value={wikiPath} onChange={(e) => setWikiPath(e.target.value)} placeholder="Wiki 相对路径（可选，如 notes/inbox.md）" style={fieldStyle} />
+              {nlDryRunResult && (
+                <div className="pp-auto-dryrun-box">
+                  <div className="pp-auto-dryrun-summary">
+                    试跑结果：读取 <strong>{nlDryRunResult.totalFetched}</strong> 条 · 命中 <strong>{nlDryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{nlDryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+                  </div>
+                  {nlDryRunResult.samples.length > 0 && (
+                    <div className="pp-auto-dryrun-samples">
+                      {nlDryRunResult.samples.map((s, idx) => (
+                        <div key={idx} className="pp-auto-dryrun-item">
+                          <div className="pp-auto-dryrun-item-head">
+                            <span className="pp-auto-dryrun-item-title">{s.signal.title || s.signal.entityKey}</span>
+                            <span
+                              className="pp-auto-dryrun-item-status"
+                              data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
+                            >
+                              {s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")
+                                ? "将触发"
+                                : (s.skipReason || "跳过")}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}
 
-          {targetKind === "execute_action" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <select value={directActionType} onChange={(e) => setDirectActionType(e.target.value as StagedActionType)} style={fieldStyle}>
-                <option value="feishu_bitable_update">更新飞书表格记录</option>
-                <option value="feishu_bitable_create">新增飞书表格记录</option>
-                <option value="feishu_doc_comment">发表飞书文档评论</option>
-                <option value="connector_reply">发送外部渠道消息</option>
-                <option value="project_wiki_write">写入项目 Wiki</option>
-                <option value="micro_tool_run">运行微工具动作</option>
-              </select>
-              <textarea rows={3} value={directActionParamsJson} onChange={(e) => setDirectActionParamsJson(e.target.value)} style={{ ...fieldStyle, fontFamily: "monospace" }} />
-            </div>
+          {nlError && (
+            <div className="pp-auto-inline-error" role="alert">{nlError}</div>
           )}
         </div>
-
-        {/* Stage 4: Effect Policy & Staged Write-Back Templates */}
-        <div style={sectionStyle}>
-          <div style={{ fontSize: 12.5, fontWeight: 700 }}>④ 拦 · 写操作门控与预设收尾动作模板</div>
-          <select value={defaultWriteMode} onChange={(e) => setDefaultWriteMode(e.target.value as SignalEffectWriteMode)} style={fieldStyle}>
-            <option value="stage_for_review">写操作先存草稿箱（stage_for_review · 推荐：不卡流程，集中一键收尾）</option>
-            <option value="block_for_approval">每次写操作实时弹窗审批</option>
-            <option value="auto">允许自动执行写操作</option>
-          </select>
-
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            {STAGED_TEMPLATE_PRESETS.map((preset) => (
-              <Button
-                key={preset.label}
-                variant="glass"
-                size="small"
-                onClick={() => setStagedTemplates((prev) => [...prev, { ...preset.template }])}
-              >
-                {preset.label}
-              </Button>
-            ))}
+      ) : (
+        <form
+          className="pp-org-modal-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleManualSave();
+          }}
+        >
+          {/* 1. Name */}
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label" htmlFor="auto-manual-title">
+              名称
+              <span className="pp-onboard-optional">选填，留空自动生成</span>
+            </label>
+            <input
+              id="auto-manual-title"
+              type="text"
+              className="pp-onboard-input"
+              value={title}
+              placeholder="例如：飞书缺陷自动排查"
+              onChange={(e) => setTitle(e.target.value)}
+            />
           </div>
 
-          {stagedTemplates.map((tpl, idx) => (
-            <div key={idx} style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 8, background: "var(--bg)", display: "flex", flexDirection: "column", gap: 5 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          {/* 2. Trigger */}
+          <div className="pp-onboard-field">
+            <div className="pp-auto-label-row">
+              <label className="pp-onboard-label" htmlFor="auto-trigger-kind">
+                触发器
+                <span className="pp-onboard-optional">什么时候触发</span>
+              </label>
+              {!isEditingExisting && onSwitchToSchedule && (
+                <button
+                  type="button"
+                  className="pp-auto-inline-link"
+                  onClick={() => {
+                    onClose();
+                    onSwitchToSchedule();
+                  }}
+                >
+                  改为定时执行 →
+                </button>
+              )}
+            </div>
+
+            <CapsuleSelect
+              id="auto-trigger-kind"
+              className="pp-onboard-select"
+              variant="compact"
+              selectedLabel={selectedSourceLabel}
+              value={sourceKind}
+              onChange={(e) => {
+                setSourceKind(e.target.value as SignalSourceKind);
+                setDryRunResult(null);
+                setManualError(null);
+              }}
+            >
+              {SOURCE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </CapsuleSelect>
+
+            {sourceKind === "feishu_bitable" && (
+              <>
+                <div className="pp-auto-trigger-input-row">
+                  <input
+                    type="text"
+                    className="pp-onboard-input"
+                    value={feishuUrl}
+                    placeholder="粘贴飞书多维表格或知识库表格链接（https://xxx.feishu.cn/base/...）"
+                    onChange={(e) => setFeishuUrl(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="glass"
+                    size="small"
+                    disabled={inspecting || !feishuUrl.trim()}
+                    onClick={() => { void handleInspectFeishu(); }}
+                  >
+                    {inspecting ? "探测中…" : "探测表头"}
+                  </Button>
+                </div>
+
+                {feishuEndpoints.length > 1 && (
+                  <CapsuleSelect
+                    aria-label="飞书连接"
+                    className="pp-onboard-select"
+                    variant="compact"
+                    selectedLabel={selectedFeishuEndpoint ? `飞书 · ${selectedFeishuEndpoint.label}` : "自动选择飞书连接"}
+                    value={feishuEndpointId}
+                    onChange={(e) => setFeishuEndpointId(e.target.value)}
+                  >
+                    <option value="">自动选择飞书连接</option>
+                    {feishuEndpoints.map((ep) => (
+                      <option key={ep.id} value={ep.id}>飞书 · {ep.label}</option>
+                    ))}
+                  </CapsuleSelect>
+                )}
+
+                {inspectedFields.length > 0 && (
+                  <div className="pp-auto-field-chips">
+                    <span className="pp-auto-field-chips-label">点击字段添加筛选：</span>
+                    {inspectedFields.slice(0, 10).map((f) => (
+                      <button
+                        key={f.fieldName}
+                        type="button"
+                        className="pp-auto-field-chip"
+                        onClick={() => setFieldPredicates((prev) => [...prev, { field: f.fieldName, op: "eq", value: "" }])}
+                      >
+                        + {f.fieldName}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {sourceKind === "connector_event" && (
+              <div className="pp-auto-modal-grid">
+                <CapsuleSelect
+                  aria-label="外部渠道连接"
+                  className="pp-onboard-select"
+                  variant="compact"
+                  selectedLabel={selectedConnectorEndpoint ? `${selectedConnectorEndpoint.platform} · ${selectedConnectorEndpoint.label}` : "全部已连接渠道"}
+                  value={connectorEndpointId}
+                  onChange={(e) => setConnectorEndpointId(e.target.value)}
+                >
+                  <option value="">全部已连接渠道</option>
+                  {endpoints.filter((ep) => ep.enabled).map((ep) => (
+                    <option key={ep.id} value={ep.id}>{ep.platform} · {ep.label}</option>
+                  ))}
+                </CapsuleSelect>
                 <input
-                  value={tpl.title}
-                  onChange={(e) => setStagedTemplates((prev) => prev.map((t, i) => (i === idx ? { ...t, title: e.target.value } : t)))}
-                  style={{ ...fieldStyle, flex: 1 }}
+                  type="text"
+                  className="pp-onboard-input"
+                  value={connectorChatId}
+                  placeholder="群 / 会话 ID（留空监听全部）"
+                  onChange={(e) => setConnectorChatId(e.target.value)}
                 />
-                <span style={{ fontSize: 11, color: "var(--muted)" }}>{tpl.actionType}</span>
-                <Button variant="glass" size="small" onClick={() => setStagedTemplates((prev) => prev.filter((_, i) => i !== idx))}>移除</Button>
               </div>
+            )}
+
+            {sourceKind === "github_repo" && (
+              <div className={githubEndpoints.length > 1 ? "pp-auto-modal-grid" : undefined}>
+                <input
+                  type="text"
+                  className="pp-onboard-input"
+                  value={githubRepo}
+                  placeholder="仓库地址，例如 owner/repo"
+                  onChange={(e) => setGithubRepo(e.target.value)}
+                />
+                {githubEndpoints.length > 1 && (
+                  <CapsuleSelect
+                    aria-label="GitHub 账号"
+                    className="pp-onboard-select"
+                    variant="compact"
+                    selectedLabel={selectedGithubEndpoint ? selectedGithubEndpoint.label : "选择 GitHub 连接"}
+                    value={githubEndpointId}
+                    onChange={(e) => setGithubEndpointId(e.target.value)}
+                  >
+                    {githubEndpoints.map((ep) => (
+                      <option key={ep.id} value={ep.id}>{ep.label}</option>
+                    ))}
+                  </CapsuleSelect>
+                )}
+              </div>
+            )}
+
+            {sourceKind === "web_url" && (
+              <input
+                type="url"
+                className="pp-onboard-input"
+                value={webUrl}
+                placeholder="https://example.com/status"
+                onChange={(e) => setWebUrl(e.target.value)}
+              />
+            )}
+
+            {sourceKind === "folder" && (
+              <input
+                type="text"
+                className="pp-onboard-input"
+                value={folderPath}
+                placeholder="本地文件夹绝对路径，例如 /Users/you/Downloads"
+                onChange={(e) => setFolderPath(e.target.value)}
+              />
+            )}
+
+            {sourceKind === "micro_tool" && (
+              enabledMicroTools.length > 0 ? (
+                <CapsuleSelect
+                  aria-label="数据采集微工具"
+                  className="pp-onboard-select"
+                  variant="compact"
+                  selectedLabel={selectedSourceTool ? selectedSourceTool.title : "选择微工具"}
+                  value={sourceToolId}
+                  onChange={(e) => setSourceToolId(e.target.value)}
+                >
+                  <option value="">选择微工具…</option>
+                  {enabledMicroTools.map((t) => (
+                    <option key={t.id} value={t.id}>{t.title}</option>
+                  ))}
+                </CapsuleSelect>
+              ) : (
+                <div className="pp-auto-readonly-note">
+                  当前还没有自定义微工具。可以先切换到「一句话新建」，点击「交给伙伴对话配置」让伙伴帮你写一个。
+                </div>
+              )
+            )}
+
+            {sourceKind === "webhook" && (
+              <div className="pp-auto-readonly-note">
+                保存后可向本地回调地址 <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code> 推送 JSON 事件。
+              </div>
+            )}
+
+            {/* Lightweight optional field filters */}
+            {fieldPredicates.length > 0 && (
+              <div className="pp-auto-predicate-list">
+                {fieldPredicates.map((pred, idx) => {
+                  const valueless = pred.op === "empty" || pred.op === "not_empty";
+                  const opLabel = FIELD_OPS.find((o) => o.value === pred.op)?.label ?? "等于";
+                  return (
+                    <div
+                      key={idx}
+                      className="pp-auto-predicate-row"
+                      data-valueless={valueless || undefined}
+                    >
+                      <input
+                        type="text"
+                        className="pp-onboard-input"
+                        value={pred.field}
+                        placeholder="字段名，如 状态"
+                        onChange={(e) => setFieldPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, field: e.target.value } : p)))}
+                      />
+                      <CapsuleSelect
+                        aria-label="筛选条件"
+                        className="pp-onboard-select"
+                        variant="compact"
+                        selectedLabel={opLabel}
+                        value={pred.op}
+                        onChange={(e) => setFieldPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, op: e.target.value as SignalFieldOp } : p)))}
+                      >
+                        {FIELD_OPS.map((o) => (
+                          <option key={o.value} value={o.value}>{o.label}</option>
+                        ))}
+                      </CapsuleSelect>
+                      {!valueless && (
+                        <input
+                          type="text"
+                          className="pp-onboard-input"
+                          value={String(pred.value ?? "")}
+                          placeholder="匹配值，如 待排查"
+                          onChange={(e) => setFieldPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, value: e.target.value } : p)))}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="pp-auto-predicate-remove"
+                        aria-label="移除筛选条件"
+                        onClick={() => setFieldPredicates((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div>
+              <button
+                type="button"
+                className="pp-auto-inline-link"
+                onClick={() => setFieldPredicates((prev) => [...prev, { field: "", op: "eq", value: "" }])}
+              >
+                + 添加字段筛选条件
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Task instruction */}
+          {targetKind !== "run_micro_tool" && targetKind !== "execute_action" && (
+            <div className="pp-onboard-field">
+              <label className="pp-onboard-label" htmlFor="auto-task-prompt">
+                任务说明
+                <span className="pp-onboard-optional">触发后让伙伴做什么</span>
+              </label>
               <textarea
-                rows={3}
-                value={JSON.stringify(tpl.paramsTemplate, null, 2)}
-                onChange={(e) => {
-                  try {
-                    const parsed = JSON.parse(e.target.value);
-                    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-                      setStagedTemplates((prev) => prev.map((t, i) => (i === idx ? { ...t, paramsTemplate: parsed } : t)));
-                    }
-                  } catch {
-                    // Wait for valid JSON
-                  }
-                }}
-                style={{ ...fieldStyle, fontFamily: "monospace", fontSize: 11.5 }}
+                id="auto-task-prompt"
+                rows={4}
+                className="pp-onboard-textarea"
+                value={promptTemplate}
+                placeholder="像平时派活一样自然描述，例如：先排查问题根因，在隔离工作区修复并跑通测试；完成后整理修复结论，把提 PR 和更新飞书表格状态暂存到草稿箱等我确认。"
+                onChange={(e) => setPromptTemplate(e.target.value)}
               />
             </div>
-          ))}
-        </div>
+          )}
 
-        {/* Dry-run preview */}
-        {dryRunResult && (
-          <div style={{ ...sectionStyle, borderColor: dryRunResult.ok ? "rgba(34, 197, 94, 0.35)" : "rgba(239, 68, 68, 0.35)" }}>
-            <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-              试跑预览结果（未建任务、未改写任何外部数据）
+          {/* 4. Single clean review switch */}
+          <div className="pp-auto-flat-switch">
+            <div className="pp-auto-flat-switch-copy">
+              <span className="pp-auto-flat-switch-title">对外写操作先存草稿，等我确认收尾</span>
+              <span className="pp-auto-flat-switch-sub">
+                提 PR、改飞书表格、发群回复等会打包到收尾清单里，不中途打断也不盲目外发
+              </span>
             </div>
-            <div style={{ fontSize: 12, color: "var(--muted)" }}>
-              共拉取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中筛选 <strong>{dryRunResult.matchedCount}</strong> 条 · 预计实际触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条 · 跳过 <strong>{dryRunResult.skippedCount}</strong> 条
-            </div>
-            {dryRunResult.samples.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                {dryRunResult.samples.map((s, idx) => (
-                  <div key={idx} style={{ fontSize: 11.5, padding: "6px 8px", borderRadius: 7, background: "var(--bg)", border: "1px solid var(--border)" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                      <strong>{s.signal.title || s.signal.entityKey}</strong>
-                      <span style={{ color: s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked") ? "#15803d" : "var(--muted)" }}>
-                        {s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")
-                          ? `✓ ${s.resolvedTargetPreview || "命中"}`
-                          : `跳过：${s.skipReason || s.dedupAction}`}
-                      </span>
+            <Switch
+              checked={writeMode === "stage_for_review"}
+              aria-label="对外写操作先存草稿"
+              onChange={(e) => setWriteMode(e.target.checked ? "stage_for_review" : "auto")}
+            />
+          </div>
+
+          {/* 5. Collapsed Advanced Settings */}
+          <div className="pp-project-advanced-wrap">
+            <button
+              type="button"
+              className="pp-project-advanced-toggle"
+              aria-expanded={showAdvanced}
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ transform: showAdvanced ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                aria-hidden="true"
+              >
+                <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+              </svg>
+              <span>更多设置</span>
+              {!showAdvanced && advancedCount > 0 && (
+                <span className="pp-auto-advanced-badge">已设 {advancedCount} 项</span>
+              )}
+            </button>
+
+            {showAdvanced && (
+              <div className="pp-project-advanced-body">
+                <div className="pp-auto-modal-grid">
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-agent">负责伙伴</label>
+                    <CapsuleSelect
+                      id="auto-adv-agent"
+                      className="pp-onboard-select"
+                      variant="compact"
+                      selectedLabel={selectedAgent ? selectedAgent.name : "自动指派"}
+                      value={ownerAgentId}
+                      onChange={(e) => setOwnerAgentId(e.target.value)}
+                    >
+                      <option value="">自动指派</option>
+                      {activeAgents.map((a) => (
+                        <option key={a.id} value={a.id}>{a.name}</option>
+                      ))}
+                    </CapsuleSelect>
+                  </div>
+
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-project">所属项目</label>
+                    <CapsuleSelect
+                      id="auto-adv-project"
+                      className="pp-onboard-select"
+                      variant="compact"
+                      selectedLabel={selectedProject ? selectedProject.name : "不归属项目"}
+                      value={projectId}
+                      onChange={(e) => setProjectId(e.target.value)}
+                    >
+                      <option value="">不归属项目</option>
+                      {activeProjects.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </CapsuleSelect>
+                  </div>
+                </div>
+
+                <div className="pp-auto-modal-grid">
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-include">包含关键词</label>
+                    <input
+                      id="auto-adv-include"
+                      type="text"
+                      className="pp-onboard-input"
+                      value={textPattern}
+                      placeholder="选填，支持正则"
+                      onChange={(e) => setTextPattern(e.target.value)}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-exclude">排除关键词</label>
+                    <input
+                      id="auto-adv-exclude"
+                      type="text"
+                      className="pp-onboard-input"
+                      value={excludePattern}
+                      placeholder="选填，支持正则"
+                      onChange={(e) => setExcludePattern(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="pp-auto-modal-grid">
+                  {canManualDryRun && (
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="auto-adv-interval">检查间隔（秒）</label>
+                      <input
+                        id="auto-adv-interval"
+                        type="number"
+                        min={30}
+                        max={86400}
+                        className="pp-onboard-input"
+                        value={pollIntervalSec}
+                        onChange={(e) => setPollIntervalSec(Math.max(30, Number(e.target.value) || 180))}
+                      />
                     </div>
-                    {s.signal.summary && (
-                      <div style={{ color: "var(--muted)", marginTop: 2 }}>{s.signal.summary.slice(0, 140)}</div>
+                  )}
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-dedup">重复变化处理</label>
+                    <CapsuleSelect
+                      id="auto-adv-dedup"
+                      className="pp-onboard-select"
+                      variant="compact"
+                      selectedLabel={selectedDedupLabel}
+                      value={dedupMode}
+                      onChange={(e) => setDedupMode(e.target.value as SignalDedupMode)}
+                    >
+                      {DEDUP_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </CapsuleSelect>
+                  </div>
+                </div>
+
+                <div className="pp-auto-modal-grid">
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-conc">同时运行上限</label>
+                    <input
+                      id="auto-adv-conc"
+                      type="number"
+                      min={1}
+                      max={20}
+                      className="pp-onboard-input"
+                      value={maxConcurrentActive}
+                      onChange={(e) => setMaxConcurrentActive(Math.max(1, Number(e.target.value) || 2))}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-daily">每日触发上限</label>
+                    <input
+                      id="auto-adv-daily"
+                      type="number"
+                      min={1}
+                      max={500}
+                      className="pp-onboard-input"
+                      value={dailyDispatchLimit}
+                      onChange={(e) => setDailyDispatchLimit(Math.max(1, Number(e.target.value) || 30))}
+                    />
+                  </div>
+                </div>
+
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label" htmlFor="auto-adv-target-mode">执行方式</label>
+                  <CapsuleSelect
+                    id="auto-adv-target-mode"
+                    className="pp-onboard-select"
+                    variant="compact"
+                    selectedLabel={selectedTargetModeLabel}
+                    value={targetKind}
+                    onChange={(e) => setTargetKind(e.target.value as SignalTargetConfig["kind"])}
+                  >
+                    {TARGET_MODE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                    {preservedExecuteTarget && (
+                      <option value="execute_action">直接执行/暂存外部动作</option>
+                    )}
+                  </CapsuleSelect>
+                </div>
+
+                {targetKind === "run_micro_tool" && (
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="auto-adv-target-tool">执行微工具</label>
+                    <CapsuleSelect
+                      id="auto-adv-target-tool"
+                      className="pp-onboard-select"
+                      variant="compact"
+                      selectedLabel={selectedTargetTool ? selectedTargetTool.title : "选择微工具"}
+                      value={targetToolId}
+                      onChange={(e) => setTargetToolId(e.target.value)}
+                    >
+                      <option value="">选择微工具…</option>
+                      {enabledMicroTools.map((t) => (
+                        <option key={t.id} value={t.id}>{t.title}</option>
+                      ))}
+                    </CapsuleSelect>
+                  </div>
+                )}
+
+                {targetKind === "write_knowledge" && (
+                  <div className="pp-auto-modal-grid">
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="auto-adv-wiki-dest">写入去向</label>
+                      <CapsuleSelect
+                        id="auto-adv-wiki-dest"
+                        className="pp-onboard-select"
+                        variant="compact"
+                        selectedLabel={wikiDest === "project_wiki" ? "项目 Wiki 文档" : "长期记忆"}
+                        value={wikiDest}
+                        onChange={(e) => setWikiDest(e.target.value as "project_wiki" | "memory")}
+                      >
+                        <option value="project_wiki">项目 Wiki 文档</option>
+                        <option value="memory">长期记忆</option>
+                      </CapsuleSelect>
+                    </div>
+                    {wikiDest === "project_wiki" && (
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="auto-adv-wiki-path">文档路径</label>
+                        <input
+                          id="auto-adv-wiki-path"
+                          type="text"
+                          className="pp-onboard-input"
+                          value={wikiPath}
+                          placeholder="notes/signal-digest.md"
+                          onChange={(e) => setWikiPath(e.target.value)}
+                        />
+                      </div>
                     )}
                   </div>
-                ))}
+                )}
+
+                {sourceKind === "feishu_bitable" && (
+                  <div className="pp-auto-modal-grid">
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="auto-adv-table-id">
+                        指定数据表 ID
+                        <span className="pp-onboard-optional">选填</span>
+                      </label>
+                      <input
+                        id="auto-adv-table-id"
+                        type="text"
+                        className="pp-onboard-input"
+                        value={feishuTableId}
+                        placeholder="留空自动识别"
+                        onChange={(e) => setFeishuTableId(e.target.value)}
+                      />
+                    </div>
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="auto-adv-view-id">
+                        指定视图 ID
+                        <span className="pp-onboard-optional">选填</span>
+                      </label>
+                      <input
+                        id="auto-adv-view-id"
+                        type="text"
+                        className="pp-onboard-input"
+                        value={feishuViewId}
+                        placeholder="留空拉取全表"
+                        onChange={(e) => setFeishuViewId(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {sourceKind === "webhook" && (
+                  <div className="pp-auto-modal-grid">
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="auto-adv-slug">回调路径标识</label>
+                      <input
+                        id="auto-adv-slug"
+                        type="text"
+                        className="pp-onboard-input"
+                        value={webhookSlug}
+                        onChange={(e) => setWebhookSlug(e.target.value)}
+                      />
+                    </div>
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="auto-adv-secret">验签密钥（选填）</label>
+                      <input
+                        id="auto-adv-secret"
+                        type="text"
+                        className="pp-onboard-input"
+                        value={webhookSecret}
+                        placeholder="X-Keyline-Secret"
+                        onChange={(e) => setWebhookSecret(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {sourceKind === "connector_event" && (
+                  <div className="pp-auto-flat-switch">
+                    <div className="pp-auto-flat-switch-copy">
+                      <span className="pp-auto-flat-switch-title">包含未 @ 机器人的群消息</span>
+                      <span className="pp-auto-flat-switch-sub">关闭后仅在明确 @ 伙伴时触发</span>
+                    </div>
+                    <Switch
+                      checked={includeNonMention}
+                      aria-label="包含未 @ 机器人的群消息"
+                      onChange={(e) => setIncludeNonMention(e.target.checked)}
+                    />
+                  </div>
+                )}
+
+                {canManualDryRun && sourceKind !== "web_url" && (
+                  <div className="pp-auto-flat-switch">
+                    <div className="pp-auto-flat-switch-copy">
+                      <span className="pp-auto-flat-switch-title">首次启用不追溯历史旧数据</span>
+                      <span className="pp-auto-flat-switch-sub">开启后先记住当前内容，只处理后续新增或变化</span>
+                    </div>
+                    <Switch
+                      checked={seedExisting}
+                      aria-label="首次启用不追溯历史旧数据"
+                      onChange={(e) => setSeedExisting(e.target.checked)}
+                    />
+                  </div>
+                )}
+
+                <div className="pp-auto-flat-switch">
+                  <div className="pp-auto-flat-switch-copy">
+                    <span className="pp-auto-flat-switch-title">触发前用轻量 AI 二次筛查</span>
+                    <span className="pp-auto-flat-switch-sub">过滤闲聊与噪音，仅对真正值得处理的内容建任务</span>
+                  </div>
+                  <Switch
+                    checked={aiTriageEnabled}
+                    aria-label="触发前用轻量 AI 二次筛查"
+                    onChange={(e) => setAiTriageEnabled(e.target.checked)}
+                  />
+                </div>
+
+                {aiTriageEnabled && (
+                  <input
+                    type="text"
+                    className="pp-onboard-input"
+                    value={aiTriageInstruction}
+                    placeholder="判断标准，例如：仅当消息包含明确报错或客户投诉时放行"
+                    onChange={(e) => setAiTriageInstruction(e.target.value)}
+                  />
+                )}
+
+                {stagedTemplates.length > 0 && (
+                  <div className="pp-auto-readonly-link">
+                    <span className="pp-auto-readonly-link-copy">
+                      已附带 {stagedTemplates.length} 项收尾草稿建议（{stagedTemplates.map((t) => t.title).join("、")}）
+                    </span>
+                    <button
+                      type="button"
+                      className="pp-auto-inline-link"
+                      onClick={() => setStagedTemplates([])}
+                    >
+                      清空
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
 
-        {error && (
-          <div style={{ fontSize: 12, color: "#b91c1c", background: "rgba(239, 68, 68, 0.08)", padding: "7px 10px", borderRadius: 8 }}>
-            {error}
-          </div>
-        )}
+          {manualError && (
+            <div className="pp-auto-inline-error" role="alert">{manualError}</div>
+          )}
 
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 4 }}>
-          <Button variant="glass" size="small" disabled={dryRunning || saving} onClick={() => { void handleDryRun(); }}>
-            {dryRunning ? "试跑拉取中…" : "试跑预览（Dry-run）"}
-          </Button>
-          <div style={{ display: "flex", gap: 8 }}>
-            <Button variant="glass" size="small" disabled={saving} onClick={onClose}>取消</Button>
-            <Button variant="filled" size="small" disabled={saving} onClick={() => { void handleSave(); }}>
-              {saving ? "保存中…" : "保存连线流"}
-            </Button>
-          </div>
-        </div>
-      </div>
+          {dryRunResult && (
+            <div className="pp-auto-dryrun-box">
+              <div className="pp-auto-dryrun-summary">
+                试跑结果：读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+              </div>
+              {dryRunResult.samples.length > 0 && (
+                <div className="pp-auto-dryrun-samples">
+                  {dryRunResult.samples.map((s, idx) => (
+                    <div key={idx} className="pp-auto-dryrun-item">
+                      <div className="pp-auto-dryrun-item-head">
+                        <span className="pp-auto-dryrun-item-title">{s.signal.title || s.signal.entityKey}</span>
+                        <span
+                          className="pp-auto-dryrun-item-status"
+                          data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
+                        >
+                          {s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")
+                            ? `将触发（${s.resolvedTargetPreview || "任务"}）`
+                            : (s.skipReason || "跳过")}
+                        </span>
+                      </div>
+                      {s.signal.summary && (
+                        <div className="pp-auto-dryrun-item-sub">{s.signal.summary.slice(0, 140)}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </form>
+      )}
     </Modal>
   );
 }

@@ -150,7 +150,7 @@ export function AutomationNLComposer({
       const kindText = effective.kind === "schedule"
         ? "定时任务"
         : effective.kind === "signal_flow"
-          ? "连线流"
+          ? "自动化规则"
           : "文件夹监听";
       showSuccessToast(`已启用${kindText}「${effective.title}」`);
       setDryRunResult(null);
@@ -329,7 +329,7 @@ export function AutomationNLComposer({
           <div className="pp-nl-auto-preview-head">
             <div className="pp-nl-auto-preview-title-row">
               <span className="pp-nl-auto-kind-badge" data-kind={draft.kind}>
-                {draft.kind === "schedule" ? "定时执行" : draft.kind === "signal_flow" ? "连线流" : "文件夹触发"}
+                {draft.kind === "schedule" ? "定时执行" : draft.kind === "signal_flow" ? "事件触发" : "文件夹触发"}
               </span>
               <input
                 type="text"
@@ -424,28 +424,27 @@ export function AutomationNLComposer({
           )}
 
           {dryRunResult && (
-            <div
-              style={{
-                border: "1px solid var(--border)",
-                borderRadius: 9,
-                padding: "8px 10px",
-                background: "var(--bg)",
-                fontSize: 12,
-                display: "flex",
-                flexDirection: "column",
-                gap: 4,
-              }}
-            >
-              <div>
+            <div className="pp-auto-dryrun-box">
+              <div className="pp-auto-dryrun-summary">
                 试跑结果：共读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
               </div>
-              {dryRunResult.samples.map((s, idx) => (
-                <div key={idx} style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                  {s.matched ? "✓ " : "· "}
-                  <strong>{s.signal.title || s.signal.entityKey}</strong>
-                  {s.matched && s.resolvedTargetPreview ? ` → ${s.resolvedTargetPreview}` : s.skipReason ? `（${s.skipReason}）` : ""}
+              {dryRunResult.samples.length > 0 && (
+                <div className="pp-auto-dryrun-samples">
+                  {dryRunResult.samples.map((s, idx) => (
+                    <div key={idx} className="pp-auto-dryrun-item">
+                      <div className="pp-auto-dryrun-item-head">
+                        <span className="pp-auto-dryrun-item-title">{s.signal.title || s.signal.entityKey}</span>
+                        <span
+                          className="pp-auto-dryrun-item-status"
+                          data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
+                        >
+                          {s.matched && s.resolvedTargetPreview ? s.resolvedTargetPreview : (s.skipReason || "跳过")}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
           )}
 

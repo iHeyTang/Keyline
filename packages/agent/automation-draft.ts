@@ -1865,7 +1865,7 @@ export function tryDraftSignalFlowLocally(
 
   if (feishuUrl || /多维表格|飞书表格|bitable/i.test(trimmed)) {
     if (!feishuUrl) {
-      warnings.push("请在编辑弹窗中填入具体的飞书多维表格链接，并点击「探测表头」。");
+      warnings.push("可点「转手工微调」粘贴飞书多维表格链接，或直接「交给伙伴对话配置」。");
     }
     if (!feishuConnector) {
       warnings.push("尚未检测到已启用的飞书连接器，启用前请先在「外部连接」中绑定飞书。");
@@ -1917,23 +1917,27 @@ export function tryDraftSignalFlowLocally(
   const wantsWiki = /wiki|知识库|文档沉淀|沉淀知识/i.test(trimmed);
   const wantsMemory = /写入记忆|长期记忆/i.test(trimmed);
   const wantsReadonly = /只排查|只分析|仅分析|出方案|不改代码/i.test(trimmed);
+  const cleanedTaskText = trimmed.replace(FEISHU_URL_RE, "").replace(/\s+/g, " ").trim();
   const target: SignalFlowRuleInput["target"] = wantsWiki
     ? {
         kind: "write_knowledge",
         destination: "project_wiki",
         ...(matchedProject ? { projectId: matchedProject.id } : {}),
+        ...(cleanedTaskText ? { promptTemplate: cleanedTaskText } : {}),
         stageForReview: true,
       }
     : wantsMemory
       ? {
           kind: "write_knowledge",
           destination: "memory",
+          ...(cleanedTaskText ? { promptTemplate: cleanedTaskText } : {}),
           stageForReview: false,
         }
       : {
           kind: "wake_or_create_matter",
           ...(matchedProject ? { projectId: matchedProject.id } : {}),
-          autonomyLevel: wantsReadonly ? "L1_readonly" : "L2_isolated_work",
+          ...(cleanedTaskText ? { promptTemplate: cleanedTaskText } : {}),
+          ...(wantsReadonly ? { autonomyLevel: "L1_readonly" } : {}),
         };
 
   // 4. Staged write-back templates
@@ -1983,8 +1987,8 @@ export function tryDraftSignalFlowLocally(
   }
 
   const title = schema?.title
-    ? `${schema.title} · 自动连线流`
-    : trimmed.replace(FEISHU_URL_RE, "").replace(/\s+/g, " ").trim().slice(0, 32) || "跨渠道连线流";
+    ? `${schema.title} · 自动处理`
+    : trimmed.replace(FEISHU_URL_RE, "").replace(/\s+/g, " ").trim().slice(0, 32) || "自动触发任务";
 
   const flowInput: SignalFlowRuleInput = {
     title,
