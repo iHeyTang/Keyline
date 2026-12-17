@@ -104,29 +104,6 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
     postToFrame({ type: "panel_shown" });
   }, [visible]);
 
-  // Observe live Light / Dark appearance switches on documentElement & OS prefers-color-scheme
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const pushTheme = () => {
-      if (!readyRef.current) return;
-      postToFrame({
-        type: "context_update",
-        context: { ...contextRef.current, appearance: contextRef.current.appearance ?? detectAppearance() },
-      });
-    };
-    const observer = new MutationObserver(pushTheme);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-keyline-appearance", "data-theme"],
-    });
-    const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
-    mq?.addEventListener?.("change", pushTheme);
-    return () => {
-      observer.disconnect();
-      mq?.removeEventListener?.("change", pushTheme);
-    };
-  }, []);
-
   // Handle postMessage RPC bridge & host actions from iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
