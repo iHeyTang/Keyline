@@ -574,11 +574,14 @@ export class AgentEngine {
   private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
   private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
   private cloudProjectionTimer?: ReturnType<typeof setTimeout>;
+  private cloudProjectionFirstPendingAt = 0;
+  private cloudProjectionNeedsResync = false;
   private cloudProjectionInFlight = false;
   private cloudJobsDrainInFlight = false;
   private readonly cloudProjectionEntityHashes = new Map<string, string>();
   private readonly cloudProjectionMsgHashes = new Map<string, string>();
   private readonly cloudProjectionXrayHashes = new Map<string, string>();
+  private cloudProjectionLiveStateHash = "";
   private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly runtimeQuota: RuntimeQuotaService;
   private readonly qrOnboarding = new QrOnboardingService();
@@ -2002,7 +2005,8 @@ export class AgentEngine {
           this.cloudProjectionEntityHashes.clear();
           this.cloudProjectionMsgHashes.clear();
           this.cloudProjectionXrayHashes.clear();
-          this.scheduleCloudWorkspaceProjectionSync(250);
+          this.cloudProjectionLiveStateHash = "";
+          this.scheduleCloudWorkspaceProjectionSync(250, 500);
           void this.drainCloudExecutionJobs();
         },
         onWorkspaceJob: () => {
@@ -2324,6 +2328,7 @@ export class AgentEngine {
       phase: run.phase,
       kind: run.backgroundTaskId ? "task" : "chat",
       ...(run.backgroundTaskId ? { backgroundTaskId: run.backgroundTaskId } : {}),
+      ...(run.rootTaskId ? { rootTaskId: run.rootTaskId } : {}),
       startedAt: run.startedAt,
     }));
   }
@@ -10401,22 +10406,34 @@ export class AgentEngine {
     };
   }
 
-  private scheduleCloudWorkspaceProjectionSync(delayMs = 1500): void {
+  private scheduleCloudWorkspaceProjectionSync(delayMs = 1500, maxWaitMs = 3500): void {
     if (this.closed || !this.cloudService?.isSignedIn() || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") {
       return;
     }
+    if (this.cloudProjectionInFlight) {
+      this.cloudProjectionNeedsResync = true;
+      return;
+    }
+    const now = Date.now();
+    if (this.cloudProjectionFirstPendingAt === 0) {
+      this.cloudProjectionFirstPendingAt = now;
+    }
+    const remainingMaxWait = Math.max(0, maxWaitMs - (now - this.cloudProjectionFirstPendingAt));
+    const effectiveDelay = Math.min(delayMs, remainingMaxWait);
     if (this.cloudProjectionTimer) {
       clearTimeout(this.cloudProjectionTimer);
     }
     this.cloudProjectionTimer = setTimeout(() => {
       this.cloudProjectionTimer = undefined;
       void this.pushCloudWorkspaceProjectionNow().catch(() => {});
-    }, delayMs);
+    }, effectiveDelay);
     this.cloudProjectionTimer.unref?.();
   }
 
   private async pushCloudWorkspaceProjectionNow(): Promise<void> {
     if (this.closed || this.cloudProjectionInFlight || !this.cloudService?.isSignedIn()) return;
+    this.cloudProjectionFirstPendingAt = 0;
+    this.cloudProjectionNeedsResync = false;
     this.cloudProjectionInFlight = true;
     try {
       const organizations = this.store.workspace.listOrganizations(false);
@@ -10540,8 +10557,21 @@ export class AgentEngine {
           }
         }
         const matters = this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 });
-        for (let idx = 0; idx < matters.length; idx += 1) {
-          const m = matters[idx]!;
+        const isActiveMatterForProjection = (m: MatterSummary) => (
+          m.matterPhase === "triaged"
+          || m.matterPhase === "planning"
+          || m.matterPhase === "running"
+          || m.matterPhase === "recovering"
+          || m.matterPhase === "finalizing"
+          || m.task.status === "running"
+          || m.task.status === "queued"
+        );
+        const xrayCandidates = [
+          ...matters.filter(isActiveMatterForProjection),
+          ...matters.filter((m) => !isActiveMatterForProjection(m)),
+        ].slice(0, 30);
+        const xrayCandidateIds = new Set(xrayCandidates.map((m) => m.task.id));
+        for (const m of matters) {
           pushIfChanged("matter", m.task.id, m as unknown as Record<string, unknown>, {
             orgId: m.task.orgId ?? orgScope ?? null,
             parentId: m.task.projectId ?? null,
@@ -10549,11 +10579,11 @@ export class AgentEngine {
             status: m.task.matterPhase ?? m.task.status,
             updatedAt: m.task.updatedAt,
           });
-          if (idx < 30) {
+          if (xrayCandidateIds.has(m.task.id)) {
             try {
               const xray = this.getMatterXrayWithLiveState(m.task.id);
               const xrayJson = JSON.stringify(xray);
-              // Skip extremely huge xrays (> 600KB) in background push; on-demand RPC still serves them
+              // Skip extremely huge xrays (> 600KB) in background push; on-demand live RPC serves them
               if (xrayJson.length <= 600_000) {
                 const xrayHash = hashStr(xrayJson);
                 if (this.cloudProjectionXrayHashes.get(m.task.id) !== xrayHash) {
@@ -10627,7 +10657,16 @@ export class AgentEngine {
         });
       }
 
-      if (entities.length === 0 && messages.length === 0 && matterXrays.length === 0) {
+      const liveState = {
+        activeRunCounts: this.activeCounts(),
+        liveRuns: this.liveRunSummaries() as unknown as Array<Record<string, unknown>>,
+        activeAsyncCommands: this.asyncCommands.listActiveSummaries() as unknown as Array<Record<string, unknown>>,
+        activeWakeupWatches: this.asyncWakeups.listActiveSummaries() as unknown as Array<Record<string, unknown>>,
+      };
+      const liveStateHash = hashStr(JSON.stringify(liveState));
+      const liveStateChanged = liveStateHash !== this.cloudProjectionLiveStateHash;
+
+      if (entities.length === 0 && messages.length === 0 && matterXrays.length === 0 && !liveStateChanged) {
         return;
       }
 
@@ -10638,12 +10677,18 @@ export class AgentEngine {
         ...(entities.length > 0 ? { entities: entities.slice(0, 500) } : {}),
         ...(messages.length > 0 ? { messages: messages.slice(0, 400) } : {}),
         ...(matterXrays.length > 0 ? { matterXrays: matterXrays.slice(0, 50) } : {}),
+        ...(liveStateChanged ? { liveState } : {}),
       });
+      this.cloudProjectionLiveStateHash = liveStateHash;
       if (res.pendingJobCount > 0) {
         void this.drainCloudExecutionJobs();
       }
     } finally {
       this.cloudProjectionInFlight = false;
+      if (this.cloudProjectionNeedsResync && !this.closed) {
+        this.cloudProjectionNeedsResync = false;
+        this.scheduleCloudWorkspaceProjectionSync(400, 1500);
+      }
     }
   }
 
