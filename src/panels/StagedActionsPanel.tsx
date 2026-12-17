@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import type {
   MatterSignalOrigin,
@@ -37,9 +37,18 @@ export interface StagedActionsPanelProps {
   standaloneAction?: StagedActionRecord;
   signalOrigin?: MatterSignalOrigin;
   compact?: boolean;
+  className?: string;
   refreshSeq?: number;
   onOpenLink?: (url: string) => void;
   onChanged?: () => void;
+}
+
+export function shouldRenderStagedActionsCard(input: {
+  actionsCount: number;
+  hasSignalOrigin: boolean;
+  hasFeedback: boolean;
+}): boolean {
+  return input.actionsCount > 0 || input.hasSignalOrigin || input.hasFeedback;
 }
 
 export function StagedActionsPanel({
@@ -47,48 +56,105 @@ export function StagedActionsPanel({
   standaloneAction,
   signalOrigin,
   compact = false,
+  className,
   refreshSeq = 0,
   onOpenLink,
   onChanged,
 }: StagedActionsPanelProps) {
-  const [actions, setActions] = useState<StagedActionRecord[]>(standaloneAction ? [standaloneAction] : []);
-  const [loading, setLoading] = useState(false);
+  const targetKey = standaloneAction
+    ? `standalone:${standaloneAction.id}`
+    : matterId
+      ? `matter:${matterId}`
+      : "";
+  const [actionsState, setActionsState] = useState<{ targetKey: string; items: StagedActionRecord[] }>(() => ({
+    targetKey,
+    items: standaloneAction ? [standaloneAction] : [],
+  }));
   const [running, setRunning] = useState(false);
   const [closeAfter, setCloseAfter] = useState(Boolean(matterId));
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editDrafts, setEditDrafts] = useState<Record<string, string>>({});
-  const [feedback, setFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
-  const [ignoredOrigin, setIgnoredOrigin] = useState(false);
+  const [feedbackState, setFeedbackState] = useState<{
+    targetKey: string;
+    value: { tone: "ok" | "err"; text: string };
+  } | null>(null);
+  const [ignoredOriginTargetKey, setIgnoredOriginTargetKey] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const targetKeyRef = useRef(targetKey);
+  targetKeyRef.current = targetKey;
+
+  const actions = standaloneAction
+    ? (actionsState.targetKey === targetKey && actionsState.items.length > 0 ? actionsState.items : [standaloneAction])
+    : (actionsState.targetKey === targetKey ? actionsState.items : []);
+  const feedback = feedbackState && feedbackState.targetKey === targetKey ? feedbackState.value : null;
+  const ignoredOrigin = ignoredOriginTargetKey === targetKey;
+
+  const setActions = useCallback(
+    (updater: StagedActionRecord[] | ((prev: StagedActionRecord[]) => StagedActionRecord[])) => {
+      if (targetKeyRef.current !== targetKey) return;
+      setActionsState((prev) => {
+        const base = prev.targetKey === targetKey ? prev.items : (standaloneAction ? [standaloneAction] : []);
+        const nextItems = typeof updater === "function" ? updater(base) : updater;
+        return { targetKey, items: nextItems };
+      });
+    },
+    [standaloneAction, targetKey],
+  );
+
+  const setFeedback = useCallback(
+    (value: { tone: "ok" | "err"; text: string } | null) => {
+      if (targetKeyRef.current !== targetKey) return;
+      setFeedbackState(value ? { targetKey, value } : null);
+    },
+    [targetKey],
+  );
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (standaloneAction) {
-      setActions([standaloneAction]);
+      setActionsState({ targetKey, items: [standaloneAction] });
       return;
     }
-    if (!matterId) return;
-    setLoading(true);
+    if (!matterId) {
+      setActionsState({ targetKey, items: [] });
+      return;
+    }
     try {
       const list = await workspaceRpc<StagedActionRecord[]>("staged_actions_list", {
         matterId,
         limit: 50,
       });
-      setActions(Array.isArray(list) ? list : []);
+      if (loadSeqRef.current !== seq || targetKeyRef.current !== targetKey) return;
+      setActionsState({ targetKey, items: Array.isArray(list) ? list : [] });
     } catch {
       // Non-fatal
-    } finally {
-      setLoading(false);
     }
-  }, [matterId, standaloneAction]);
+  }, [matterId, standaloneAction, targetKey]);
+
+  useEffect(() => {
+    setCloseAfter(Boolean(matterId));
+    setExpandedId(null);
+    setEditDrafts({});
+    setFeedbackState(null);
+    setIgnoredOriginTargetKey(null);
+  }, [targetKey, matterId]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [load, refreshSeq]);
 
   const activeActions = actions.filter((a) => a.status === "staged" || a.status === "failed");
   const selectedActive = activeActions.filter((a) => a.selected);
   const completedActions = actions.filter((a) => a.status === "executed");
 
-  if (!loading && actions.length === 0 && !signalOrigin) {
+  if (!shouldRenderStagedActionsCard({
+    actionsCount: actions.length,
+    hasSignalOrigin: Boolean(signalOrigin),
+    hasFeedback: Boolean(feedback),
+  })) {
     return null;
   }
 
@@ -216,7 +282,9 @@ export function StagedActionsPanel({
         entityKey: signalOrigin.entityKey,
         status: "ignored",
       });
-      setIgnoredOrigin(true);
+      if (targetKeyRef.current === targetKey) {
+        setIgnoredOriginTargetKey(targetKey);
+      }
       setFeedback({ tone: "ok", text: "已将该外部来源标记为忽略，后续轮询不再重复触发。" });
       onChanged?.();
     } catch (err) {
@@ -225,7 +293,10 @@ export function StagedActionsPanel({
   };
 
   return (
-    <div className="pp-staged-card" data-compact={compact || undefined}>
+    <div
+      className={className ? `pp-staged-card ${className}` : "pp-staged-card"}
+      data-compact={compact || undefined}
+    >
       {signalOrigin && (
         <div className="pp-staged-origin" data-has-actions={actions.length > 0 || undefined}>
           <div className="pp-staged-origin-lead">
