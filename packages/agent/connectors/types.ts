@@ -819,10 +819,13 @@ export interface ConnectorExtensionManifest {
   runtime: ConnectorExtensionRuntimeSpec;
 }
 
+export type ConnectorSidecarSource = "managed" | "host" | "bundled";
+
 export interface ConnectorSidecarStatus {
   configured: boolean;
   running: boolean;
   installed: boolean;
+  source?: ConnectorSidecarSource;
   resolvedPath?: string;
   canAutoInstall: boolean;
   installManager?: ConnectorSidecarInstallManager;
@@ -853,6 +856,7 @@ export interface ConnectorPlatformMeta {
   sidecarCommand?: string;
   sidecarToggleConfigKey?: string;
   sidecarInstalled?: boolean;
+  sidecarSource?: ConnectorSidecarSource;
   sidecarInstall?: {
     command: string;
     manager: ConnectorSidecarInstallManager;

@@ -18,11 +18,15 @@ import {
   CONNECTOR_EXTENSION_PERMISSION_LABELS,
   DynamicConnectorFields,
   formatExtensionBytes,
+  formatSidecarDetectionBadge,
   isExternalPlatformId,
+  loadExternalConnectorDraft,
   normalizeDisplayPermissions,
   resolvePlatformDisplayLabel,
   resolvePlatformLogoSrc,
   resolvePlatformShortLabel,
+  resolveSidecarToggleKey,
+  saveExternalConnectorDraft,
   serializeExternalConfigPayload,
   serializeExternalSecretsPayload,
   SidecarInstallerBanner,
@@ -401,7 +405,9 @@ function createEmptyForm(
     notionToken: "",
     linearApiKey: "",
     ownerCanonicalIds: "",
-    extConfig: buildDefaultExternalConfig(meta?.configFields),
+    extConfig: isExternalPlatformId(platform)
+      ? loadExternalConnectorDraft(platform, meta)
+      : buildDefaultExternalConfig(meta?.configFields),
     extSecrets: {},
   };
 }
@@ -620,9 +626,14 @@ export function ConnectionsSettings({
     ? catalogByPlatform.get(form.platform)
     : undefined;
   const activeSidecarTarget = sidecarTargetFromPlatformMeta(activeExtMeta);
+  const activeSidecarToggleKey = resolveSidecarToggleKey(activeExtMeta);
+  const isSidecarToggleEnabled = activeSidecarToggleKey
+    ? Boolean(form.extConfig[activeSidecarToggleKey])
+    : true;
   const needsSidecarInstall = Boolean(
     activeSidecarTarget
-    && !activeExtMeta?.sidecarInstalled,
+    && !activeExtMeta?.sidecarInstalled
+    && isSidecarToggleEnabled,
   );
   const isQrFlowActive = modalOpen
     && !form.endpointId
@@ -638,12 +649,12 @@ export function ConnectionsSettings({
   }, [activeSidecarTarget, installSnapshot]);
 
   const handleModalSidecarInstalled = useCallback(async (extMeta: ConnectorPlatformMeta) => {
-    const toggleKey = extMeta.sidecarToggleConfigKey
-      || extMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))?.key;
+    const toggleKey = resolveSidecarToggleKey(extMeta);
     if (toggleKey) {
       setForm((prev) => {
         const nextExtConfig = { ...prev.extConfig, [toggleKey]: true };
         qrLatestFormRef.current = { ...qrLatestFormRef.current, extConfig: nextExtConfig };
+        saveExternalConnectorDraft(extMeta.platform, nextExtConfig, extMeta);
         return { ...prev, extConfig: nextExtConfig };
       });
     }
@@ -751,10 +762,10 @@ export function ConnectionsSettings({
     const meta = catalogByPlatform.get(platform);
     const nextForm = createEmptyForm(platform, countByPlatform.get(platform) ?? 0, meta);
     if (options?.enableManagedSidecar && meta) {
-      const toggleKey = meta.sidecarToggleConfigKey
-        || meta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))?.key;
+      const toggleKey = resolveSidecarToggleKey(meta);
       if (toggleKey) {
         nextForm.extConfig = { ...nextForm.extConfig, [toggleKey]: true };
+        saveExternalConnectorDraft(platform, nextForm.extConfig, meta);
       }
     }
     setForm(nextForm);
@@ -1466,7 +1477,11 @@ export function ConnectionsSettings({
                                       ? `运行中${ext.sidecarStatus.pid ? ` (PID ${ext.sidecarStatus.pid})` : ""}`
                                       : !ext.sidecarStatus.installed
                                         ? `未安装 ${ext.sidecarStatus.command ?? "CLI"}`
-                                        : "已就绪（待机）"}
+                                        : ext.sidecarStatus.source === "managed"
+                                          ? "已就绪（内置安装）"
+                                          : ext.sidecarStatus.source === "host"
+                                            ? "已就绪（本机安装）"
+                                            : "已就绪（待机）"}
                               </span>
                             )}
                           </div>
@@ -1648,9 +1663,11 @@ export function ConnectionsSettings({
                 {isExternalPlatformId(form.platform) && (() => {
                   const extMeta = catalogByPlatform.get(form.platform);
                   const urlField = extMeta?.configFields?.find((f) => f.type === "url");
-                  const sidecarField = extMeta?.supportsSidecar
-                    ? extMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))
+                  const sidecarToggleKey = resolveSidecarToggleKey(extMeta);
+                  const sidecarField = sidecarToggleKey
+                    ? extMeta?.configFields?.find((f) => f.key === sidecarToggleKey)
                     : undefined;
+                  const sidecarBadge = formatSidecarDetectionBadge(extMeta);
                   return (
                     <>
                       {urlField && (
@@ -1661,22 +1678,45 @@ export function ConnectionsSettings({
                             className="pp-onboard-input"
                             value={String(form.extConfig[urlField.key] ?? urlField.defaultValue ?? "")}
                             placeholder={urlField.placeholder}
-                            onChange={(e) =>
-                              setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [urlField.key]: e.target.value } }))}
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              setForm((p) => {
+                                const nextExtConfig = { ...p.extConfig, [urlField.key]: value };
+                                qrLatestFormRef.current = { ...qrLatestFormRef.current, extConfig: nextExtConfig };
+                                saveExternalConnectorDraft(p.platform, nextExtConfig, extMeta);
+                                return { ...p, extConfig: nextExtConfig };
+                              });
+                            }}
                           />
                         </div>
                       )}
                       {sidecarField && (
                         <div className="klconn-qr-toggle-row">
                           <div className="klconn-qr-toggle-copy">
-                            <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                            <span className="klconn-qr-toggle-label-row">
+                              <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                              {sidecarBadge && (
+                                <span className="klconn-qr-toggle-badge" data-tone={sidecarBadge.tone}>
+                                  {sidecarBadge.label}
+                                </span>
+                              )}
+                            </span>
                             {sidecarField.help && <span className="klconn-qr-toggle-desc">{sidecarField.help}</span>}
                           </div>
                           <Switch
                             checked={Boolean(form.extConfig[sidecarField.key])}
                             onChange={(e) => {
                               const checked = e.target.checked;
-                              setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [sidecarField.key]: checked } }));
+                              setForm((p) => {
+                                const nextExtConfig = { ...p.extConfig, [sidecarField.key]: checked };
+                                qrLatestFormRef.current = { ...qrLatestFormRef.current, extConfig: nextExtConfig };
+                                saveExternalConnectorDraft(p.platform, nextExtConfig, extMeta);
+                                return { ...p, extConfig: nextExtConfig };
+                              });
+                              if (checked) {
+                                setSkipSidecarInstall(false);
+                              }
+                              setQrNonce((n) => n + 1);
                             }}
                           />
                         </div>
@@ -2202,7 +2242,13 @@ export function ConnectionsSettings({
                     secrets={form.extSecrets}
                     hasExistingSecret={form.hasExistingSecret}
                     onChangeConfig={(key, value) =>
-                      setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [key]: value } }))}
+                      setForm((p) => {
+                        const nextExtConfig = { ...p.extConfig, [key]: value };
+                        if (!p.endpointId) {
+                          saveExternalConnectorDraft(p.platform, nextExtConfig, catalogByPlatform.get(p.platform));
+                        }
+                        return { ...p, extConfig: nextExtConfig };
+                      })}
                     onChangeSecret={(key, value) =>
                       setForm((p) => ({ ...p, extSecrets: { ...p.extSecrets, [key]: value } }))}
                   />

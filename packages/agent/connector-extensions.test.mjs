@@ -739,6 +739,7 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   const catalogBefore = await engine.handle("connector_platforms_list", {});
   const metaBefore = catalogBefore.find((m) => m.platform === "ext:install-check");
   assert.equal(metaBefore?.sidecarInstalled, false);
+  assert.equal(metaBefore?.sidecarSource, undefined);
   assert.equal(metaBefore?.sidecarToggleConfigKey, "manageSidecar");
   assert.equal(metaBefore?.sidecarInstall?.packageName, "@example/fake-sidecar-cli");
 
@@ -751,7 +752,12 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
 
   const probe = resolveSidecarExecutable(imported.packageDir, imported.dataDir, "keyline_fake_sidecar_cli", process.execPath);
   assert.equal(probe.found, true);
+  assert.equal(probe.source, "managed");
   assert.equal(probe.resolvedPath, fakeBin);
+
+  const hostProbe = resolveSidecarExecutable(imported.packageDir, imported.dataDir, "node", process.execPath);
+  assert.equal(hostProbe.found, true);
+  assert.equal(hostProbe.source, "host");
 
   const statusAfter = await engine.handle("connector_extension_sidecar_install_status", { slug: "install-check" });
   assert.equal(statusAfter.installed, true);
@@ -760,6 +766,7 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   const catalogAfter = await engine.handle("connector_platforms_list", {});
   const metaAfter = catalogAfter.find((m) => m.platform === "ext:install-check");
   assert.equal(metaAfter?.sidecarInstalled, true);
+  assert.equal(metaAfter?.sidecarSource, "managed");
 
   const activeJobs = await engine.handle("connector_extension_sidecar_install_list", { activeOnly: true });
   assert.deepEqual(activeJobs, []);

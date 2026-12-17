@@ -22,10 +22,14 @@ import {
   buildDefaultExternalConfig,
   CalloutAlertIcon,
   DynamicConnectorFields,
+  formatSidecarDetectionBadge,
   isExternalPlatformId,
+  loadExternalConnectorDraft,
   resolvePlatformDisplayLabel,
   resolvePlatformLogoSrc,
   resolvePlatformShortLabel,
+  resolveSidecarToggleKey,
+  saveExternalConnectorDraft,
   serializeExternalConfigPayload,
   serializeExternalSecretsPayload,
   SidecarInstallerBanner,
@@ -397,7 +401,7 @@ function createEmptyForm(
     urgentKeywords: "",
     syncApprovalsToOwnerDm: true,
     hasExistingSecret: false,
-    extConfig: isExt ? buildDefaultExternalConfig(meta?.configFields) : {},
+    extConfig: isExt ? loadExternalConnectorDraft(platform, meta) : {},
     extSecrets: {},
   };
 }
@@ -598,9 +602,14 @@ export function PartnerConnectorsSection({
     ? catalogByPlatform.get(form.platform)
     : undefined;
   const activeSidecarTarget = sidecarTargetFromPlatformMeta(activeExtMeta);
+  const activeSidecarToggleKey = resolveSidecarToggleKey(activeExtMeta);
+  const isSidecarToggleEnabled = activeSidecarToggleKey
+    ? Boolean(form.extConfig[activeSidecarToggleKey])
+    : true;
   const needsSidecarInstall = Boolean(
     activeSidecarTarget
-    && !activeExtMeta?.sidecarInstalled,
+    && !activeExtMeta?.sidecarInstalled
+    && isSidecarToggleEnabled,
   );
 
   const handleCloseConnectorModal = useCallback(() => {
@@ -618,12 +627,12 @@ export function PartnerConnectorsSection({
   const shouldAutoFetchQr = isQrFlowActive && (!needsSidecarInstall || skipSidecarInstall);
 
   const handleModalSidecarInstalled = useCallback(async (extMeta: ConnectorPlatformMeta) => {
-    const toggleKey = extMeta.sidecarToggleConfigKey
-      || extMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))?.key;
+    const toggleKey = resolveSidecarToggleKey(extMeta);
     if (toggleKey) {
       setForm((prev) => {
         const nextExtConfig = { ...prev.extConfig, [toggleKey]: true };
         qrLatestExtRef.current = { ...qrLatestExtRef.current, extConfig: nextExtConfig };
+        saveExternalConnectorDraft(extMeta.platform, nextExtConfig, extMeta);
         return { ...prev, extConfig: nextExtConfig };
       });
     }
@@ -1623,9 +1632,11 @@ export function PartnerConnectorsSection({
             <div className="pp-conn-qr-stage">
               {isExternalPlatformId(form.platform) && activeExtMeta && (() => {
                 const urlField = activeExtMeta.configFields?.find((f) => f.type === "url");
-                const sidecarField = activeExtMeta.supportsSidecar
-                  ? activeExtMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))
+                const sidecarToggleKey = resolveSidecarToggleKey(activeExtMeta);
+                const sidecarField = sidecarToggleKey
+                  ? activeExtMeta.configFields?.find((f) => f.key === sidecarToggleKey)
                   : undefined;
+                const sidecarBadge = formatSidecarDetectionBadge(activeExtMeta);
                 if (!urlField && !sidecarField) return null;
                 return (
                   <div className="klconn-qr-form">
@@ -1637,22 +1648,45 @@ export function PartnerConnectorsSection({
                           className="pp-onboard-input"
                           value={String(form.extConfig[urlField.key] ?? urlField.defaultValue ?? "")}
                           placeholder={urlField.placeholder}
-                          onChange={(e) =>
-                            setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [urlField.key]: e.target.value } }))}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setForm((p) => {
+                              const nextExtConfig = { ...p.extConfig, [urlField.key]: value };
+                              qrLatestExtRef.current = { ...qrLatestExtRef.current, extConfig: nextExtConfig };
+                              saveExternalConnectorDraft(p.platform, nextExtConfig, activeExtMeta);
+                              return { ...p, extConfig: nextExtConfig };
+                            });
+                          }}
                         />
                       </div>
                     )}
                     {sidecarField && (
                       <div className="klconn-qr-toggle-row">
                         <div className="klconn-qr-toggle-copy">
-                          <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                          <span className="klconn-qr-toggle-label-row">
+                            <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                            {sidecarBadge && (
+                              <span className="klconn-qr-toggle-badge" data-tone={sidecarBadge.tone}>
+                                {sidecarBadge.label}
+                              </span>
+                            )}
+                          </span>
                           {sidecarField.help && <span className="klconn-qr-toggle-desc">{sidecarField.help}</span>}
                         </div>
                         <Switch
                           checked={Boolean(form.extConfig[sidecarField.key])}
                           onChange={(e) => {
                             const checked = e.target.checked;
-                            setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [sidecarField.key]: checked } }));
+                            setForm((p) => {
+                              const nextExtConfig = { ...p.extConfig, [sidecarField.key]: checked };
+                              qrLatestExtRef.current = { ...qrLatestExtRef.current, extConfig: nextExtConfig };
+                              saveExternalConnectorDraft(p.platform, nextExtConfig, activeExtMeta);
+                              return { ...p, extConfig: nextExtConfig };
+                            });
+                            if (checked) {
+                              setSkipSidecarInstall(false);
+                            }
+                            setQrNonce((n) => n + 1);
                           }}
                         />
                       </div>
@@ -1828,7 +1862,13 @@ export function PartnerConnectorsSection({
                       hasExistingSecret={form.hasExistingSecret}
                       layout="settings-row"
                       onChangeConfig={(key, value) =>
-                        setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
+                        setForm((prev) => {
+                          const nextExtConfig = { ...prev.extConfig, [key]: value };
+                          if (!prev.endpointId) {
+                            saveExternalConnectorDraft(prev.platform, nextExtConfig, catalogByPlatform.get(prev.platform));
+                          }
+                          return { ...prev, extConfig: nextExtConfig };
+                        })}
                       onChangeSecret={(key, value) =>
                         setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
                     />
@@ -2283,7 +2323,13 @@ export function PartnerConnectorsSection({
                       hasExistingSecret={form.hasExistingSecret}
                       layout="settings-row"
                       onChangeConfig={(key, value) =>
-                        setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
+                        setForm((prev) => {
+                          const nextExtConfig = { ...prev.extConfig, [key]: value };
+                          if (!prev.endpointId) {
+                            saveExternalConnectorDraft(prev.platform, nextExtConfig, catalogByPlatform.get(prev.platform));
+                          }
+                          return { ...prev, extConfig: nextExtConfig };
+                        })}
                       onChangeSecret={(key, value) =>
                         setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
                     />

@@ -19,6 +19,7 @@ import type {
   ConnectorPluginQrBeginResult,
   ConnectorPluginQrPollResult,
   ConnectorSecretPayload,
+  ConnectorSidecarSource,
   ConnectorSidecarStatus,
   ConnectorSourceKind,
   ConnectorVerifyResult,
@@ -186,6 +187,7 @@ export interface ResolvedSidecarExecutable {
   found: boolean;
   command: string;
   argsPrefix: string[];
+  source?: ConnectorSidecarSource;
   resolvedPath?: string;
 }
 
@@ -210,6 +212,7 @@ export function resolveSidecarExecutable(
         found: true,
         command: entry.command,
         argsPrefix: entry.args,
+        source: "bundled",
         resolvedPath: entry.args[0] ?? entry.command,
       };
     } catch {
@@ -225,13 +228,13 @@ export function resolveSidecarExecutable(
   for (const ext of exts) {
     const candidate = join(managedBin, `${trimmed}${ext}`);
     if (isExecutableFile(candidate)) {
-      return { found: true, command: candidate, argsPrefix: [], resolvedPath: candidate };
+      return { found: true, command: candidate, argsPrefix: [], source: "managed", resolvedPath: candidate };
     }
   }
   // 2. Fallback to host login-shell PATH / standard developer bin directories
   const onHost = resolveExecutable(trimmed);
   if (onHost) {
-    return { found: true, command: onHost, argsPrefix: [], resolvedPath: onHost };
+    return { found: true, command: onHost, argsPrefix: [], source: "host", resolvedPath: onHost };
   }
   return { found: false, command: trimmed, argsPrefix: [] };
 }
@@ -396,6 +399,7 @@ export class ManagedSidecarSupervisor {
       configured: true,
       running: Boolean(this.child && !this.child.killed && this.child.exitCode === null) || this.adoptedExternal,
       installed: probe.found,
+      ...(probe.source ? { source: probe.source } : {}),
       ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
       canAutoInstall: Boolean(this.spec.install),
       ...(this.spec.install ? {
@@ -1510,6 +1514,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       configured: true,
       running: false,
       installed: probe.found,
+      ...(probe.source ? { source: probe.source } : {}),
       ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
       canAutoInstall: Boolean(spec.install),
       ...(spec.install ? {
