@@ -591,6 +591,11 @@ function ShortcutsReferencePanel({
       renderKey: () => <KeyCombo combo={{ keys: [mod, "4"] }} />,
     },
     {
+      id: "marketplace",
+      label: "模板广场与 Remix",
+      renderKey: () => <KeyCombo combo={{ keys: [mod, "5"] }} />,
+    },
+    {
       id: "org",
       label: "切换组织",
       renderKey: () => <KeyCombo combo={{ keys: [mod, shift, "O"] }} />,

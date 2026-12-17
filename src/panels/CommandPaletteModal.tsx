@@ -147,7 +147,7 @@ export function CommandPaletteModal({
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
   onNewMicroTool?: () => void;
-  onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "automations" | "settings", settingsPage?: SettingsPageId) => void;
+  onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "automations" | "marketplace" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
   onOpenCheatsheet?: () => void;
   onOpenQuickStart?: () => void;
@@ -316,6 +316,15 @@ export function CommandPaletteModal({
         shortcut: `${modKey}4`,
         keywords: ["automation", "schedule", "watcher", "cron", "zidonghua", "自动化", "定时", "监听"],
         onSelect: () => onNavigate("automations"),
+      },
+      {
+        id: "cmd:marketplace",
+        group: "快捷操作",
+        title: "打开模板广场与 Remix",
+        subtitle: "浏览官方与社区模板、导入 .klpack 或一键打包分享伙伴与工具",
+        shortcut: `${modKey}5`,
+        keywords: ["marketplace", "market", "template", "remix", "klpack", "share", "广场", "模板", "分享"],
+        onSelect: () => onNavigate("marketplace"),
       },
       ...(onOpenOrgSwitcher
         ? [{
