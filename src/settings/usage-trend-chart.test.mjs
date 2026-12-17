@@ -9,6 +9,7 @@ import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  DEFAULT_USAGE_RANGE_DAYS,
   buildUsageTrendTooltip,
   computeUsageTooltipPosition,
   formatUsageCost,
@@ -221,4 +222,10 @@ test("UsageTrendChart renders full-height hover columns without native title att
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("UsageAnalyticsPreferences defaults to the rolling 24-hour range", () => {
+  assert.equal(DEFAULT_USAGE_RANGE_DAYS, 1);
+  const src = readFileSync(path.join(HERE, "UsageBackupSettings.tsx"), "utf8");
+  assert.match(src, /useState<UsageRangeDays>\(DEFAULT_USAGE_RANGE_DAYS\)/);
 });

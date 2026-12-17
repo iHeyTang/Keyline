@@ -4,10 +4,12 @@ import { Button } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { UsageTrendChart } from "./UsageTrendChart";
 import {
+  DEFAULT_USAGE_RANGE_DAYS,
   formatUsageCost as formatCost,
   formatUsageShortDate as formatShortDate,
   formatUsageTokens as formatTokens,
   type UsageChartMetric,
+  type UsageRangeDays,
   type UsageTrendPoint,
 } from "./usage-trend-chart";
 
@@ -109,7 +111,7 @@ function formatSharePercent(part: number, total: number): string {
 
 type UsageDistTab = "provider" | "agent" | "project";
 
-const USAGE_RANGE_OPTIONS: ReadonlyArray<{ days: 1 | 7 | 30 | 90; label: string }> = [
+const USAGE_RANGE_OPTIONS: ReadonlyArray<{ days: UsageRangeDays; label: string }> = [
   { days: 1, label: "近 24 小时" },
   { days: 7, label: "近 7 天" },
   { days: 30, label: "近 30 天" },
@@ -117,7 +119,7 @@ const USAGE_RANGE_OPTIONS: ReadonlyArray<{ days: 1 | 7 | 30 | 90; label: string 
 ];
 
 export function UsageAnalyticsPreferences() {
-  const [days, setDays] = useState<1 | 7 | 30 | 90>(30);
+  const [days, setDays] = useState<UsageRangeDays>(DEFAULT_USAGE_RANGE_DAYS);
   const [data, setData] = useState<UsageAnalyticsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
