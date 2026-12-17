@@ -652,6 +652,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_extension_import"
         | "connector_extension_toggle"
         | "connector_extension_uninstall"
+        | "connector_extension_sidecar_install"
+        | "connector_extension_sidecar_install_status"
         | "github_status"
         | "github_repos_list"
         | "github_gh_cli_inspect"
@@ -1928,6 +1930,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "connector_extension_import",
     "connector_extension_toggle",
     "connector_extension_uninstall",
+    "connector_extension_sidecar_install",
+    "connector_extension_sidecar_install_status",
     "github_status",
     "github_repos_list",
     "github_gh_cli_inspect",

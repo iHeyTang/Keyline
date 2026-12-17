@@ -2193,6 +2193,14 @@ export class AgentEngine {
           return res;
         });
       }
+      case "connector_extension_sidecar_install": {
+        const slug = validation(args.slug, "扩展标识", 80);
+        return this.connectorExtensions.startSidecarInstall(slug);
+      }
+      case "connector_extension_sidecar_install_status": {
+        const slug = validation(args.slug, "扩展标识", 80);
+        return this.connectorExtensions.getSidecarInstallStatus(slug);
+      }
       case "endpoint_upsert": {
         const input = args as unknown as PlatformEndpointUpsertInput;
         if (!input || typeof input.platform !== "string") {

@@ -726,6 +726,32 @@ export type ConnectorExtensionPermission =
   | "fs:data"
   | "process:sidecar";
 
+export type ConnectorSidecarInstallManager = "npm" | "pypi" | "homebrew";
+
+export interface ConnectorExtensionSidecarInstallSpec {
+  /** Allowed package manager for declarative one-click sidecar installation (never arbitrary shell). */
+  manager: ConnectorSidecarInstallManager;
+  /** Strictly validated package identifier (e.g. "@agent-wechat/cli"). */
+  packageName: string;
+  /** Optional short human-readable description shown in the one-click install card. */
+  description?: string;
+}
+
+export interface ConnectorSidecarInstallJob {
+  jobId: string;
+  slug: string;
+  command: string;
+  manager: ConnectorSidecarInstallManager;
+  packageName: string;
+  commandLine: string;
+  status: "running" | "succeeded" | "failed";
+  logs: string[];
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+  installedPath?: string;
+}
+
 export interface ConnectorExtensionSidecarSpec {
   /** Executable command on PATH (e.g. "wx") or relative path inside the extension package (e.g. "bin/wx"). */
   command: string;
@@ -742,6 +768,8 @@ export interface ConnectorExtensionSidecarSpec {
   toggleConfigKey?: string;
   /** Crash restart policy for the managed sidecar process. */
   restartPolicy?: "on-failure" | "never";
+  /** Optional declarative one-click installer for missing sidecar CLIs. */
+  install?: ConnectorExtensionSidecarInstallSpec;
 }
 
 export interface ConnectorExtensionRuntimeSpec {
@@ -788,6 +816,13 @@ export interface ConnectorExtensionManifest {
 export interface ConnectorSidecarStatus {
   configured: boolean;
   running: boolean;
+  installed: boolean;
+  resolvedPath?: string;
+  canAutoInstall: boolean;
+  installManager?: ConnectorSidecarInstallManager;
+  installPackage?: string;
+  installDescription?: string;
+  installJob?: ConnectorSidecarInstallJob;
   pid?: number;
   command?: string;
   startedAt?: number;
@@ -809,6 +844,15 @@ export interface ConnectorPlatformMeta {
   supportsRemoteApproval?: boolean;
   supportsGroups?: boolean;
   supportsSidecar?: boolean;
+  sidecarCommand?: string;
+  sidecarToggleConfigKey?: string;
+  sidecarInstalled?: boolean;
+  sidecarInstall?: {
+    command: string;
+    manager: ConnectorSidecarInstallManager;
+    packageName: string;
+    description?: string;
+  };
   riskLevel?: "standard" | "elevated";
   riskNotice?: string;
   extensionSlug?: string;
@@ -866,6 +910,8 @@ export interface ConnectorExtensionImportPreview {
   supportsQrOnboarding: boolean;
   supportsSidecar: boolean;
   sidecarCommand?: string;
+  sidecarInstallManager?: ConnectorSidecarInstallManager;
+  sidecarInstallPackage?: string;
   fileCount: number;
   totalBytes: number;
   hasChecksums: boolean;

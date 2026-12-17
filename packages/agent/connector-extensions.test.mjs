@@ -11,6 +11,10 @@ import {
   packConnectorExtensionDir,
   validateConnectorExtensionManifest,
 } from "./connectors/extension-registry.ts";
+import {
+  resolveSidecarExecutable,
+  sidecarManagedBinDir,
+} from "./connectors/external-connector-adapter.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import { isImChatPlatform } from "./connectors/types.ts";
@@ -200,6 +204,8 @@ test("full .klconn lifecycle: pack, inspect, SHA-256 import, QR onboarding, live
   assert.equal(preview.supportsQrOnboarding, true);
   assert.equal(preview.supportsSidecar, true);
   assert.equal(preview.sidecarCommand, "wx");
+  assert.equal(preview.sidecarInstallManager, "npm");
+  assert.equal(preview.sidecarInstallPackage, "@agent-wechat/cli");
   assert.ok(preview.iconDataUrl?.startsWith("data:image/svg+xml;base64,"));
   assert.equal(preview.isUpgrade, false);
 
@@ -623,4 +629,135 @@ test("AgentEngine RPCs expose connector_platforms_list and hot import/toggle/uni
   await engine.handle("connector_extension_uninstall", { slug: "agent-wechat", purgeData: true });
   const extsAfterUninstall = await engine.handle("connector_extensions_list", {});
   assert.equal(extsAfterUninstall.length, 0);
+});
+
+test("declarative sidecar one-click installer: strict manifest validation, managed-bin resolution, and dynamic install status RPC", async (t) => {
+  const baseManifest = {
+    schemaVersion: 1,
+    kind: "connector",
+    slug: "install-check",
+    name: "Install Check",
+    version: "1.0.0",
+    category: "Test",
+    tagline: "Verifies declarative sidecar installer validation",
+    connector: {
+      role: "im_chat",
+      capabilities: {
+        ingestion: ["push_ws"],
+        identities: ["bot"],
+        outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
+      },
+    },
+    runtime: {
+      transport: "stdio",
+      entry: "bridge.mjs",
+      permissions: ["net:localhost", "fs:data", "process:sidecar"],
+      sidecar: {
+        command: "keyline_fake_sidecar_cli",
+        args: ["serve"],
+        toggleConfigKey: "manageSidecar",
+      },
+    },
+  };
+
+  // 1. Valid npm / pypi / homebrew install specs pass validation
+  for (const [manager, packageName] of [
+    ["npm", "@agent-wechat/cli"],
+    ["pypi", "my-bridge-cli"],
+    ["homebrew", "my-sidecar"],
+  ]) {
+    const validated = validateConnectorExtensionManifest({
+      ...baseManifest,
+      runtime: {
+        ...baseManifest.runtime,
+        sidecar: { ...baseManifest.runtime.sidecar, install: { manager, packageName } },
+      },
+    });
+    assert.equal(validated.runtime.sidecar?.install?.manager, manager);
+    assert.equal(validated.runtime.sidecar?.install?.packageName, packageName);
+  }
+
+  // 2. Malicious package names & unsupported managers are rejected
+  assert.throws(() => validateConnectorExtensionManifest({
+    ...baseManifest,
+    runtime: {
+      ...baseManifest.runtime,
+      sidecar: { ...baseManifest.runtime.sidecar, install: { manager: "shell", packageName: "curl" } },
+    },
+  }), /安装管理器/);
+
+  for (const badPkg of ["--evil-flag", "@scope/pkg; rm -rf /", "../escape", "https://evil.test/pkg.tgz", "pkg name"]) {
+    assert.throws(() => validateConnectorExtensionManifest({
+      ...baseManifest,
+      runtime: {
+        ...baseManifest.runtime,
+        sidecar: { ...baseManifest.runtime.sidecar, install: { manager: "npm", packageName: badPkg } },
+      },
+    }), /安装包名称/);
+  }
+
+  // 3. Managed sidecar-tools bin discovery + live platform catalog & install status RPC
+  const srcDir = makeTempDir("keyline-sidecar-install-src-");
+  const dataRoot = makeTempDir("keyline-sidecar-install-engine-");
+  const store = new AgentStore(dataRoot);
+  const engine = new AgentEngine(store, async () => null, () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(srcDir, { recursive: true, force: true });
+    rmSync(dataRoot, { recursive: true, force: true });
+  });
+
+  writeFileSync(join(srcDir, "manifest.json"), JSON.stringify({
+    ...baseManifest,
+    runtime: {
+      ...baseManifest.runtime,
+      sidecar: {
+        ...baseManifest.runtime.sidecar,
+        install: {
+          manager: "npm",
+          packageName: "@example/fake-sidecar-cli",
+          description: "安装测试用 Sidecar CLI",
+        },
+      },
+    },
+  }, null, 2), "utf8");
+  writeFileSync(join(srcDir, "bridge.mjs"), "process.stdin.resume();\n", "utf8");
+
+  const imported = await engine.handle("connector_extension_import", { directoryPath: srcDir, enable: true });
+  assert.equal(imported.sidecarStatus?.configured, true);
+  assert.equal(imported.sidecarStatus?.installed, false);
+  assert.equal(imported.sidecarStatus?.canAutoInstall, true);
+  assert.equal(imported.sidecarStatus?.installPackage, "@example/fake-sidecar-cli");
+
+  const statusBefore = await engine.handle("connector_extension_sidecar_install_status", { slug: "install-check" });
+  assert.equal(statusBefore.installed, false);
+  assert.equal(statusBefore.canAutoInstall, true);
+  assert.equal(statusBefore.installManager, "npm");
+  assert.equal(statusBefore.installPackage, "@example/fake-sidecar-cli");
+
+  const catalogBefore = await engine.handle("connector_platforms_list", {});
+  const metaBefore = catalogBefore.find((m) => m.platform === "ext:install-check");
+  assert.equal(metaBefore?.sidecarInstalled, false);
+  assert.equal(metaBefore?.sidecarToggleConfigKey, "manageSidecar");
+  assert.equal(metaBefore?.sidecarInstall?.packageName, "@example/fake-sidecar-cli");
+
+  // Place executable binary inside isolated <dataDir>/sidecar-tools/node_modules/.bin/
+  const managedBin = sidecarManagedBinDir(imported.dataDir);
+  mkdirSync(managedBin, { recursive: true });
+  const fakeBin = join(managedBin, "keyline_fake_sidecar_cli");
+  writeFileSync(fakeBin, "#!/bin/sh\necho ok\n", "utf8");
+  chmodSync(fakeBin, 0o755);
+
+  const probe = resolveSidecarExecutable(imported.packageDir, imported.dataDir, "keyline_fake_sidecar_cli", process.execPath);
+  assert.equal(probe.found, true);
+  assert.equal(probe.resolvedPath, fakeBin);
+
+  const statusAfter = await engine.handle("connector_extension_sidecar_install_status", { slug: "install-check" });
+  assert.equal(statusAfter.installed, true);
+  assert.equal(statusAfter.resolvedPath, fakeBin);
+
+  const catalogAfter = await engine.handle("connector_platforms_list", {});
+  const metaAfter = catalogAfter.find((m) => m.platform === "ext:install-check");
+  assert.equal(metaAfter?.sidecarInstalled, true);
 });

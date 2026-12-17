@@ -1,4 +1,6 @@
-import { CapsuleSelect, Switch } from "../../packages/ui/index.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import "./connector-extension-ui.css";
 import type {
   ConnectorExtensionPermission,
@@ -6,7 +8,32 @@ import type {
   ConnectorPlatform,
   ConnectorPlatformMeta,
   ConnectorSecretFieldSpec,
+  ConnectorSidecarInstallJob,
+  ConnectorSidecarInstallManager,
 } from "../../packages/agent/protocol.ts";
+
+function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
+  return invoke<T>("agent_workspace_rpc", { method, args });
+}
+
+interface SidecarInstallStatusResponse {
+  slug: string;
+  configured: boolean;
+  command?: string;
+  installed: boolean;
+  resolvedPath?: string;
+  canAutoInstall: boolean;
+  installManager?: ConnectorSidecarInstallManager;
+  installPackage?: string;
+  installDescription?: string;
+  job?: ConnectorSidecarInstallJob;
+}
+
+export const SIDECAR_MANAGER_LABELS: Record<ConnectorSidecarInstallManager, string> = {
+  npm: "npm（隔离目录，无需 sudo）",
+  pypi: "Python / uv",
+  homebrew: "Homebrew",
+};
 
 export const CONNECTOR_EXTENSION_PERMISSION_LABELS: Record<
   ConnectorExtensionPermission,
@@ -329,5 +356,168 @@ export function DynamicConnectorFields({
         </div>
       ))}
     </>
+  );
+}
+
+export function SidecarInstallerBanner({
+  slug,
+  command,
+  manager,
+  packageName,
+  description,
+  autoStart = false,
+  skipLabel,
+  onSkip,
+  onInstalled,
+}: {
+  slug: string;
+  command: string;
+  manager: ConnectorSidecarInstallManager;
+  packageName: string;
+  description?: string;
+  autoStart?: boolean;
+  skipLabel?: string;
+  onSkip?: () => void;
+  onInstalled?: (installedPath?: string) => void;
+}) {
+  const [job, setJob] = useState<ConnectorSidecarInstallJob | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const logBoxRef = useRef<HTMLPreElement | null>(null);
+  const autoStartedRef = useRef(false);
+  const notifiedJobIdRef = useRef<string | null>(null);
+  const onInstalledRef = useRef(onInstalled);
+  onInstalledRef.current = onInstalled;
+
+  const startInstall = useCallback(async () => {
+    setStarting(true);
+    setStartError(null);
+    try {
+      const started = await workspaceRpc<ConnectorSidecarInstallJob>("connector_extension_sidecar_install", { slug });
+      setJob(started);
+    } catch (err) {
+      setStartError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStarting(false);
+    }
+  }, [slug]);
+
+  // Check if an install job is already running / finished when mounted (or auto-start if requested)
+  useEffect(() => {
+    let cancelled = false;
+    void workspaceRpc<SidecarInstallStatusResponse>("connector_extension_sidecar_install_status", { slug })
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap.job) {
+          setJob(snap.job);
+          if (snap.installed && snap.job.status === "succeeded" && notifiedJobIdRef.current !== snap.job.jobId) {
+            notifiedJobIdRef.current = snap.job.jobId;
+            onInstalledRef.current?.(snap.resolvedPath ?? snap.job.installedPath);
+          }
+        } else if (autoStart && !autoStartedRef.current && !snap.installed) {
+          autoStartedRef.current = true;
+          void startInstall();
+        }
+      })
+      .catch(() => {
+        if (!cancelled && autoStart && !autoStartedRef.current) {
+          autoStartedRef.current = true;
+          void startInstall();
+        }
+      });
+    return () => { cancelled = true; };
+  }, [autoStart, slug, startInstall]);
+
+  // Poll live status & logs while installing
+  useEffect(() => {
+    if (!job || job.status !== "running") return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void workspaceRpc<SidecarInstallStatusResponse>("connector_extension_sidecar_install_status", { slug })
+        .then((snap) => {
+          if (cancelled || !snap.job) return;
+          setJob(snap.job);
+          if (snap.job.status === "succeeded" && notifiedJobIdRef.current !== snap.job.jobId) {
+            notifiedJobIdRef.current = snap.job.jobId;
+            onInstalledRef.current?.(snap.resolvedPath ?? snap.job.installedPath);
+          }
+        })
+        .catch(() => { /* retry next tick */ });
+    }, 700);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [job?.jobId, job?.status, slug]);
+
+  // Auto-scroll streaming install logs
+  useEffect(() => {
+    if (logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+    }
+  }, [job?.logs.length]);
+
+  const isRunning = starting || job?.status === "running";
+  const isSucceeded = job?.status === "succeeded";
+  const isFailed = Boolean(startError) || job?.status === "failed";
+  const tone: "info" | "ok" | "error" = isSucceeded ? "ok" : isFailed ? "error" : "info";
+
+  return (
+    <div className="klconn-callout" data-tone={tone}>
+      <div className="klconn-callout-head">
+        <CalloutAlertIcon tone={tone} />
+        <span>
+          {isSucceeded
+            ? `已安装本地依赖「${command}」`
+            : isRunning
+              ? `正在安装「${command}」(${packageName})…`
+              : isFailed
+                ? `安装「${command}」失败`
+                : `未检测到本地依赖「${command}」`}
+        </span>
+      </div>
+
+      <div className="klconn-callout-copy">
+        {isSucceeded
+          ? `已安装至 Keyline 扩展隔离目录${job?.installedPath ? `（${job.installedPath}）` : ""}，现可自动托管启动后台服务。`
+          : isFailed
+            ? (startError || job?.error || "安装过程出现异常，请检查网络或本机环境后重试。")
+            : (description || `支持一键将 ${packageName} 安装到 Keyline 扩展隔离目录，无需手动配置终端或 sudo。`)}
+      </div>
+
+      <div className="klconn-install-meta-row">
+        <span>安装方式：{SIDECAR_MANAGER_LABELS[manager] ?? manager}</span>
+        <span>·</span>
+        <code className="klconn-code">{packageName}</code>
+      </div>
+
+      {job && job.logs.length > 0 && (
+        <pre ref={logBoxRef} className="klconn-install-log" aria-live="polite">
+          {job.logs.join("\n")}
+        </pre>
+      )}
+
+      {!isSucceeded && (
+        <div className="klconn-install-actions">
+          <Button
+            variant="filled"
+            size="small"
+            disabled={isRunning}
+            onClick={() => { void startInstall(); }}
+          >
+            {isRunning
+              ? "正在安装…"
+              : isFailed
+                ? `重试安装 ${command}`
+                : `一键安装 ${command}`}
+          </Button>
+          {onSkip && !isRunning && (
+            <Button variant="text" size="small" onClick={onSkip}>
+              {skipLabel || "我已在 Docker / 终端启动，直接连接"}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

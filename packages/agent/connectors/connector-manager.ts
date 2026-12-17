@@ -459,6 +459,15 @@ export class ConnectorManager {
     }
     const externals = [...this.platformMeta.values()]
       .filter((item) => !item.isBuiltin && this.plugins.has(item.platform))
+      .map((item) => {
+        if (!item.supportsSidecar) return item;
+        const sidecarStatus = this.plugins.get(item.platform)?.getSidecarStatus?.();
+        if (!sidecarStatus) return item;
+        return {
+          ...item,
+          sidecarInstalled: sidecarStatus.installed,
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
     return [...ordered, ...externals];
   }
