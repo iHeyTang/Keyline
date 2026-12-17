@@ -107,11 +107,11 @@ export function ModalTitleWithClose({
   closeLabel?: string;
 }) {
   return (
-    <span className="klplugin-modal-title-row">
-      <span className="klplugin-modal-title-text">{title}</span>
+    <span className="kplugin-modal-title-row">
+      <span className="kplugin-modal-title-text">{title}</span>
       <button
         type="button"
-        className="klplugin-modal-close-btn"
+        className="kplugin-modal-close-btn"
         aria-label={closeLabel}
         title={closeLabel}
         onClick={onClose}
@@ -375,12 +375,12 @@ export function DynamicConnectorFields({
 
   if (!meta) {
     return (
-      <div className="klplugin-callout" data-tone="warn">
-        <div className="klplugin-callout-head">
+      <div className="kplugin-callout" data-tone="warn">
+        <div className="kplugin-callout-head">
           <CalloutAlertIcon tone="warn" />
           <span>连接器插件不可用</span>
         </div>
-        <div className="klplugin-callout-copy">
+        <div className="kplugin-callout-copy">
           当前连接器插件尚未安装或已停用，无法读取其配置项定义；请先在「设置 → 能力插件」中安装或重新启用该插件。
         </div>
       </div>
@@ -390,12 +390,12 @@ export function DynamicConnectorFields({
   return (
     <>
       {meta.riskNotice && (
-        <div className="klplugin-callout" data-tone={meta.riskLevel === "elevated" ? "warn" : "info"}>
-          <div className="klplugin-callout-head">
+        <div className="kplugin-callout" data-tone={meta.riskLevel === "elevated" ? "warn" : "info"}>
+          <div className="kplugin-callout-head">
             <CalloutAlertIcon tone={meta.riskLevel === "elevated" ? "warn" : "info"} />
             <span>{meta.riskLevel === "elevated" ? "插件安全与风控提示" : "使用说明"}</span>
           </div>
-          <div className="klplugin-callout-copy">{meta.riskNotice}</div>
+          <div className="kplugin-callout-copy">{meta.riskNotice}</div>
         </div>
       )}
 
@@ -597,8 +597,8 @@ export function SidecarInstallerBanner({
   };
 
   return (
-    <div className="klplugin-callout" data-tone={tone}>
-      <div className="klplugin-callout-head">
+    <div className="kplugin-callout" data-tone={tone}>
+      <div className="kplugin-callout-head">
         <CalloutAlertIcon tone={tone} />
         <span>
           {isSucceeded
@@ -616,7 +616,7 @@ export function SidecarInstallerBanner({
       </div>
 
       {!isRunning && !isQueued && (
-        <div className="klplugin-callout-copy">
+        <div className="kplugin-callout-copy">
           {isSucceeded
             ? `已安装至 Keyline 插件隔离目录${job?.installedPath ? `（${job.installedPath}）` : ""}，现可自动托管启动后台服务。`
             : isFailed
@@ -627,54 +627,54 @@ export function SidecarInstallerBanner({
         </div>
       )}
 
-      <div className="klplugin-install-meta-row">
+      <div className="kplugin-install-meta-row">
         <span>安装方式：{SIDECAR_MANAGER_LABELS[target.manager] ?? target.manager}</span>
         <span>·</span>
-        <code className="klplugin-code">{target.packageName}</code>
+        <code className="kplugin-code">{target.packageName}</code>
       </div>
 
       {isRunning && job && (
-        <div className="klplugin-install-progress">
-          <div className="klplugin-install-progress-head">
-            <span className="klplugin-install-stage">{stageLabel}</span>
-            <span className="klplugin-install-clock">{formatElapsedClock(elapsedMs)}</span>
+        <div className="kplugin-install-progress">
+          <div className="kplugin-install-progress-head">
+            <span className="kplugin-install-stage">{stageLabel}</span>
+            <span className="kplugin-install-clock">{formatElapsedClock(elapsedMs)}</span>
           </div>
-          <div className="klplugin-install-track" role="progressbar" aria-label={stageLabel}>
-            <div className="klplugin-install-track-fill" />
+          <div className="kplugin-install-track" role="progressbar" aria-label={stageLabel}>
+            <div className="kplugin-install-track-fill" />
           </div>
           {latestActivity && (
-            <div className="klplugin-install-live-line" title={latestActivity}>
-              <span className="klplugin-install-live-dot" aria-hidden="true" />
-              <span className="klplugin-install-live-text">{latestActivity}</span>
+            <div className="kplugin-install-live-line" title={latestActivity}>
+              <span className="kplugin-install-live-dot" aria-hidden="true" />
+              <span className="kplugin-install-live-text">{latestActivity}</span>
             </div>
           )}
         </div>
       )}
 
       {logsOpen && job && job.logs.length > 0 && (
-        <pre ref={logBoxRef} className="klplugin-install-log" aria-live="polite">
+        <pre ref={logBoxRef} className="kplugin-install-log" aria-live="polite">
           {job.logs.join("\n")}
         </pre>
       )}
 
       {!isSucceeded && (
-        <div className="klplugin-install-actions">
+        <div className="kplugin-install-actions">
           {job && job.logs.length > 0 && (
             <button
               type="button"
-              className="klplugin-install-log-toggle"
+              className="kplugin-install-log-toggle"
               aria-expanded={logsOpen}
               onClick={() => setLogsOpen((prev) => !prev)}
             >
               <span>{logsOpen ? "收起输出" : "终端输出"}</span>
               {job.logs.length > 1 && (
-                <span className="klplugin-install-log-count">{job.logs.length}</span>
+                <span className="kplugin-install-log-count">{job.logs.length}</span>
               )}
             </button>
           )}
           {isRunning ? (
             <>
-              <span className="klplugin-install-actions-spacer" />
+              <span className="kplugin-install-actions-spacer" />
               <Button
                 variant="text"
                 size="small"
@@ -692,7 +692,7 @@ export function SidecarInstallerBanner({
             </>
           ) : isQueued ? (
             <>
-              <span className="klplugin-install-actions-spacer" />
+              <span className="kplugin-install-actions-spacer" />
               <Button
                 variant="capsule"
                 size="small"

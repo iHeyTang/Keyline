@@ -29,7 +29,7 @@ async function callMcpTool(url, token, name, args = {}) {
   return JSON.parse(json.result.content[0].text);
 }
 
-test("Multi-file .kltool package inspect, approval-gated import, export, upgrade, and manage work natively via MCP", async () => {
+test("Multi-file .ktool package inspect, approval-gated import, export, upgrade, and manage work natively via MCP", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-mcp-tool-pkg-"));
   const store = new AgentStore(dir);
   const approvals = [];
@@ -153,20 +153,20 @@ export default async function run(input, ctx) {
     assert.equal(ran.output.exitCode, 0);
     assert.equal(ran.output.payload.fromHelper, "feat/demo");
 
-    // 4. Export to a .kltool ZIP v2 file on disk, then inspect & re-import as upgrade
-    const exportedPath = join(dir, "exports", "branch-helper.kltool");
+    // 4. Export to a .ktool ZIP v2 file on disk, then inspect & re-import as upgrade
+    const exportedPath = join(dir, "exports", "branch-helper.ktool");
     const exported = await callMcpTool(issued.url, issued.token, "keyline_export_tool_package", {
       toolId: "branch-helper",
       outputPath: exportedPath,
     });
     assert.equal(exported.exported, true);
-    assert.equal(exported.format, "keyline.kltool.v2");
+    assert.equal(exported.format, "keyline.ktool.v2");
     assert.equal(existsSync(exportedPath), true);
 
     const zipPreview = await callMcpTool(issued.url, issued.token, "keyline_inspect_tool_package", {
       archivePath: exportedPath,
     });
-    assert.equal(zipPreview.format, "kltool-zip-v2");
+    assert.equal(zipPreview.format, "ktool-zip-v2");
     assert.equal(zipPreview.checksumVerified, true);
     assert.equal(zipPreview.isUpgrade, true);
     assert.equal(zipPreview.requiresApproval, true);
@@ -872,8 +872,8 @@ export default async function run(input, ctx) {
     assert.equal(singleSourceRes.path, savedSingle.tool.sourceDir);
     assert.equal(singleSourceRes.kind, "source");
 
-    // Imported from .kltool archive without sourceRef falls back to installed packageDir
-    const exportedPath = join(dir, "branch-board.kltool");
+    // Imported from .ktool archive without sourceRef falls back to installed packageDir
+    const exportedPath = join(dir, "branch-board.ktool");
     await callMcpTool(issued.url, issued.token, "keyline_export_tool_package", {
       toolId: "branch-board",
       outputPath: exportedPath,

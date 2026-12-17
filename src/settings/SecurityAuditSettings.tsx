@@ -262,7 +262,7 @@ export function SecurityAuditSettings() {
           <SettingsRow
             label="启用内核级子进程沙箱"
             description={sandbox.supported
-              ? "通过 macOS sandbox-exec 在系统内核层兜底隔离外部 CLI 与微工具子进程，默认阻断 ~/.ssh、~/.aws、钥匙串和浏览器 Cookie 越界访问。"
+              ? "通过 macOS sandbox-exec 在系统内核层兜底隔离外部 CLI 与小工具子进程，默认阻断 ~/.ssh、~/.aws、钥匙串和浏览器 Cookie 越界访问。"
               : `当前平台（${sandbox.platform}）未检测到 macOS Seatbelt，将自动回退至 Node --permission 与引擎级安全模式。`}
           >
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
@@ -297,8 +297,8 @@ export function SecurityAuditSettings() {
             />
           </SettingsRow>
           <SettingsRow
-            label="覆盖微工具 process:exec 子进程"
-            description="对 Python/CLI 微工具白名单子进程施加 OS 级只读/目录与出站网络策略。"
+            label="覆盖小工具 process:exec 子进程"
+            description="对 Python/CLI 小工具白名单子进程施加 OS 级只读/目录与出站网络策略。"
           >
             <input
               type="checkbox"
@@ -308,8 +308,8 @@ export function SecurityAuditSettings() {
             />
           </SettingsRow>
           <SettingsRow
-            label="微工具默认出站网络策略"
-            description="当微工具未声明 net:read / net:write 权限时的内核级出站网络约束。"
+            label="小工具默认出站网络策略"
+            description="当小工具未声明 net:read / net:write 权限时的内核级出站网络约束。"
           >
             <select
               value={sandbox.networkPolicyForMicroTools}

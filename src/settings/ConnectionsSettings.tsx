@@ -1304,7 +1304,7 @@ export function ConnectionsSettings({
                 className="pp-set-inline-btn"
                 onClick={onOpenPlugins}
               >
-                管理连接器插件 (.klplugin) →
+                管理连接器插件 (.kplugin) →
               </button>
             )}
           </div>
@@ -1370,7 +1370,7 @@ export function ConnectionsSettings({
         }}
         onCancel={handleCloseEndpointModal}
         actions={isQrFlowActive ? (
-          <div className="klplugin-modal-actions">
+          <div className="kplugin-modal-actions">
             <Button variant="text" size="small" onClick={handleCloseEndpointModal}>
               关闭
             </Button>
@@ -1423,7 +1423,7 @@ export function ConnectionsSettings({
 
           {isQrFlowActive ? (
             <div className="pp-conn-qr-stage">
-              <div className="klplugin-qr-form">
+              <div className="kplugin-qr-form">
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label">
                     连接别名
@@ -1468,17 +1468,17 @@ export function ConnectionsSettings({
                         </div>
                       )}
                       {sidecarField && (
-                        <div className="klplugin-qr-toggle-row">
-                          <div className="klplugin-qr-toggle-copy">
-                            <span className="klplugin-qr-toggle-label-row">
-                              <span className="klplugin-qr-toggle-label">{sidecarField.label}</span>
+                        <div className="kplugin-qr-toggle-row">
+                          <div className="kplugin-qr-toggle-copy">
+                            <span className="kplugin-qr-toggle-label-row">
+                              <span className="kplugin-qr-toggle-label">{sidecarField.label}</span>
                               {sidecarBadge && (
-                                <span className="klplugin-qr-toggle-badge" data-tone={sidecarBadge.tone}>
+                                <span className="kplugin-qr-toggle-badge" data-tone={sidecarBadge.tone}>
                                   {sidecarBadge.label}
                                 </span>
                               )}
                             </span>
-                            {sidecarField.help && <span className="klplugin-qr-toggle-desc">{sidecarField.help}</span>}
+                            {sidecarField.help && <span className="kplugin-qr-toggle-desc">{sidecarField.help}</span>}
                           </div>
                           <Switch
                             checked={Boolean(form.extConfig[sidecarField.key])}
@@ -1575,12 +1575,12 @@ export function ConnectionsSettings({
                       onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                     />
                   )}
-                  <div className="klplugin-callout" data-tone="error">
-                    <div className="klplugin-callout-head">
+                  <div className="kplugin-callout" data-tone="error">
+                    <div className="kplugin-callout-head">
                       <CalloutAlertIcon tone="error" />
                       <span>获取登录二维码失败</span>
                     </div>
-                    <div className="klplugin-callout-copy">{qrState.message}</div>
+                    <div className="kplugin-callout-copy">{qrState.message}</div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
                     <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>
@@ -2084,12 +2084,12 @@ export function ConnectionsSettings({
               )}
 
               {testResult && (
-                <div className="klplugin-callout" data-tone={testResult.ok ? "ok" : "warn"}>
-                  <div className="klplugin-callout-head">
+                <div className="kplugin-callout" data-tone={testResult.ok ? "ok" : "warn"}>
+                  <div className="kplugin-callout-head">
                     <CalloutAlertIcon tone={testResult.ok ? "ok" : "warn"} />
                     <span>{testResult.ok ? "连通性校验通过" : "连通性校验未通过"}</span>
                   </div>
-                  <div className="klplugin-callout-copy">{testResult.message}</div>
+                  <div className="kplugin-callout-copy">{testResult.message}</div>
                 </div>
               )}
               {modalError && <p className="keyline-error-text">{modalError}</p>}

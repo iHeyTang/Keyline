@@ -13,7 +13,7 @@ import {
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import { isImChatPlatform } from "./connectors/types.ts";
-import { createZipArchive } from "./kltool-zip.ts";
+import { createZipArchive } from "./ktool-zip.ts";
 import {
   KeylinePluginRegistry,
   packKeylinePluginDir,
@@ -194,7 +194,7 @@ function startMockAgentWeChatApi(token) {
   });
 }
 
-test("full .klplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
+test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
   assert.ok(existsSync(join(AGENT_WECHAT_PLUGIN_DIR, "manifest.json")), "Keyline-Agent-WeChat reference repo must exist");
 
   const token = "awx_live_token_987654321";
@@ -203,15 +203,15 @@ test("full .klplugin connector lifecycle: pack, inspect, SHA-256 import, QR onbo
 
   const { agent, manager, registry, triggers } = createHarness(t);
 
-  // 1. Pack Keyline-Agent-WeChat into a unified `.klplugin` ZIP archive with SHA-256 checksums
+  // 1. Pack Keyline-Agent-WeChat into a unified `.kplugin` ZIP archive with SHA-256 checksums
   const packed = packKeylinePluginDir(AGENT_WECHAT_PLUGIN_DIR);
-  assert.equal(packed.filename, "agent-wechat.klplugin");
+  assert.equal(packed.filename, "agent-wechat.kplugin");
   assert.equal(packed.manifest.kind, "plugin");
   assert.equal(packed.manifest.slug, "agent-wechat");
 
   // 2. Inspect before import
   const preview = registry.inspectImport({ archiveBuffer: packed.archive });
-  assert.equal(preview.format, "klplugin-zip-v1");
+  assert.equal(preview.format, "kplugin-zip-v1");
   assert.equal(preview.slug, "agent-wechat");
   assert.equal(preview.contributionSummary.connectors, 1);
   assert.equal(preview.checksumVerified, true);
@@ -519,7 +519,7 @@ test("security guardrails: checksum tampering, forbidden sidecar commands, anti-
     },
   }), /process:sidecar/);
 
-  // 2. Tampered .klplugin archive fails SHA-256 verification
+  // 2. Tampered .kplugin archive fails SHA-256 verification
   const tamperedZip = createZipArchive([
     {
       name: "manifest.json",
@@ -629,7 +629,7 @@ rl.on("line", (line) => {
   assert.ok(logs.some((l) => l.message.includes("[REDACTED]") && !l.message.includes(secretVal)));
 });
 
-test("AgentEngine unified plugin RPCs expose connector_platforms_list and hot import/toggle/uninstall for .klplugin connectors", async (t) => {
+test("AgentEngine unified plugin RPCs expose connector_platforms_list and hot import/toggle/uninstall for .kplugin connectors", async (t) => {
   const dir = makeTempDir("keyline-engine-plugin-conn-");
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => null, () => {});

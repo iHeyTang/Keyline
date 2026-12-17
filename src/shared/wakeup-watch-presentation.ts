@@ -12,7 +12,7 @@ export function formatWakeupKindShortLabel(kind: WakeupWatchKind): string {
   switch (kind) {
     case "command_poll": return "命令轮询";
     case "http_poll": return "接口轮询";
-    case "tool_poll": return "微工具预筛";
+    case "tool_poll": return "小工具预筛";
     case "connector_event": return "外部消息订阅";
     case "file_event": return "文件监听";
     case "webhook_signal": return "回调信号";

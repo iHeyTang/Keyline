@@ -199,7 +199,7 @@ export interface KeylinePluginManifest {
 }
 
 export interface KeylinePluginImportPreview {
-  format: "klplugin-zip-v1" | "directory";
+  format: "kplugin-zip-v1" | "directory";
   slug: string;
   name: string;
   shortName: string;

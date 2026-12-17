@@ -1856,7 +1856,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "keyline_inspect_tool_package",
-        description: "Inspect and validate a multi-file micro-tool directory (`sourceDir`) or `.kltool` archive (`archivePath`/`archiveBase64`) before installing.",
+        description: "Inspect and validate a multi-file micro-tool directory (`sourceDir`) or `.ktool` archive (`archivePath`/`archiveBase64`) before installing.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1942,7 +1942,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "keyline_import_tool_package",
-          description: "Install/upgrade a multi-file micro-tool directory or `.kltool` archive (supports `process:exec` whitelists & Host SDK permissions; triggers owner approval when elevated). Returns `toolUrl` and `cardSnippet`. Blocking: await directly without yield_time_ms or 1s polling.",
+          description: "Install/upgrade a multi-file micro-tool directory or `.ktool` archive (supports `process:exec` whitelists & Host SDK permissions; triggers owner approval when elevated). Returns `toolUrl` and `cardSnippet`. Blocking: await directly without yield_time_ms or 1s polling.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1964,7 +1964,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "keyline_export_tool_package",
-          description: "Export an installed non-builtin micro-tool as a `.kltool` ZIP v2 archive (to `outputPath` or as an artifact).",
+          description: "Export an installed non-builtin micro-tool as a `.ktool` ZIP v2 archive (to `outputPath` or as an artifact).",
           inputSchema: {
             type: "object",
             properties: {

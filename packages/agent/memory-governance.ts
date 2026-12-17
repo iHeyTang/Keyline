@@ -471,7 +471,7 @@ export interface MatterTraceForDistill {
 
 /**
  * Extracts concrete execution-trace tool steps, URLs, and file paths from a Matter so an Agent
- * (or the 1-click UI distiller) can compile repeatable multi-step traces into deterministic 0-Token `.kltool` scripts.
+ * (or the 1-click UI distiller) can compile repeatable multi-step traces into deterministic 0-Token `.ktool` scripts.
  */
 export function buildMatterTraceForDistill(store: AgentStore, rootTaskId: string): MatterTraceForDistill {
   const detail = store.backgroundDetail(rootTaskId, true);

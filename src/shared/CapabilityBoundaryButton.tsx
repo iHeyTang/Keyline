@@ -68,7 +68,7 @@ export function CapabilityBoundaryButton({
       <button
         type="button"
         className="cap-guide-trigger"
-        title="一分钟看懂：快捷指令、微工具、自动化与技能分别适合什么场景"
+        title="一分钟看懂：快捷指令、小工具、自动化与技能分别适合什么场景"
         onClick={() => setOpen(true)}
       >
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -91,7 +91,7 @@ export function CapabilityBoundaryButton({
         actions={(
           <div className="cap-guide-footer">
             <span className="cap-guide-footer-tip">
-              速记：一键问 AI 用<strong>快捷指令</strong> · 纯本地秒开用<strong>微工具</strong> · 无人值守用<strong>自动化</strong> · 长期立规矩用<strong>技能</strong>
+              速记：一键问 AI 用<strong>快捷指令</strong> · 纯本地秒开用<strong>小工具</strong> · 无人值守用<strong>自动化</strong> · 长期立规矩用<strong>技能</strong>
             </span>
             <Button
               ref={(el) => {

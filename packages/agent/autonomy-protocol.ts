@@ -203,7 +203,7 @@ export function buildDecisionPreferenceMemoryEntry(params: {
  * 6. Earned Autonomy via Memory (remember reusable preferences so the same question is asked once)
  */
 const SECRET_REQUEST_INTENT_RE = /(?:token|secret|api[ _-]?key|access[ _-]?key|password|passphrase|credential|keychain|令牌|密钥|秘钥|密码|凭据|凭证|钥匙串|盲填|口令|私钥)/i;
-const MICRO_TOOL_INTENT_RE = /(?:小工具|微工具|台账工具|工具箱|工具面板|插件包|micro[ _-]?tool|kltool|keyline[ _-]?tool|a2ui)/i;
+const MICRO_TOOL_INTENT_RE = /(?:小工具|台账工具|工具箱|工具面板|插件包|micro[ _-]?tool|ktool|keyline[ _-]?tool|a2ui)/i;
 const PARTNER_ADMIN_INTENT_RE = /(?:新建伙伴|创建伙伴|配置伙伴|修改伙伴|伙伴.{0,12}(?:底层引擎|执行引擎|引擎|模型)|(?:替换|切换|更换).{0,12}(?:底层引擎|执行引擎|引擎|模型)|接入飞书|接入钉钉|接入企微|绑定机器人|安装技能|外部\s*mcp|配置\s*mcp|connector|partner)/i;
 
 /**
@@ -216,7 +216,7 @@ export function buildSecretRequestTurnGuidance(promptText: string): string | und
   if (!promptText || !SECRET_REQUEST_INTENT_RE.test(promptText)) return undefined;
   return [
     "【Keyline 内置机密盲填强约束】",
-    "本次若需要用户输入任何令牌、API Key、密码或钥匙串凭据，必须直接调用 Keyline 原生 MCP 工具 `boss_request_secret`（Keyline 会把 `summary` 与可选 `actionUrl` 自动作为可点击/可复制的指引消息发到对话流中，并在输入框上方弹出简洁的本机盲填卡，明文绝不进入对话上下文：仅本次使用的一次性/临时密码如解锁签名钥匙串或证书口令请传 `targetKind=\"ephemeral_secret\"` 写入自动销毁的 0600 临时文件，绝不要用随机名称写进 `keychain_generic`；微工具 `ctx.secrets` 传 `targetKind=\"tool_secret\"`；确需长期持久化到系统钥匙串/凭据库时才传 `targetKind=\"keychain_generic\"` + `service` + `account`；若需去外部网页创建令牌，请一并传 `actionUrl`）。",
+    "本次若需要用户输入任何令牌、API Key、密码或钥匙串凭据，必须直接调用 Keyline 原生 MCP 工具 `boss_request_secret`（Keyline 会把 `summary` 与可选 `actionUrl` 自动作为可点击/可复制的指引消息发到对话流中，并在输入框上方弹出简洁的本机盲填卡，明文绝不进入对话上下文：仅本次使用的一次性/临时密码如解锁签名钥匙串或证书口令请传 `targetKind=\"ephemeral_secret\"` 写入自动销毁的 0600 临时文件，绝不要用随机名称写进 `keychain_generic`；小工具 `ctx.secrets` 传 `targetKind=\"tool_secret\"`；确需长期持久化到系统钥匙串/凭据库时才传 `targetKind=\"keychain_generic\"` + `service` + `account`；若需去外部网页创建令牌，请一并传 `actionUrl`）。",
     "严禁打开 Terminal / 终端窗口、严禁创建或执行 `.command` / shell / `osascript` / `swift` 输入脚本、严禁调用交互式 `security add-generic-password`、严禁让用户手动打开「钥匙串访问」或把明文粘贴进聊天框。",
   ].join(" ");
 }
@@ -236,7 +236,7 @@ export function buildCapabilityRequestTurnGuidance(
   const missingExtensions = agent.mcpPolicy.extensions === false || agent.extensionIds.length === 0;
   if (missingExtensions && MICRO_TOOL_INTENT_RE.test(promptText)) {
     hints.push(
-      "【Keyline 微工具权限前置申请强约束】当前伙伴尚未开启「Keyline 微工具与扩展」权限（属于本伙伴配置开关，与桌面端或飞书单聊无关）。你必须第一时间调用 `boss_request_capability({ capability: \"extensions\", reason: \"...\", nextStep: \"...\" })` 向主人弹出原生一键开通卡；主人点按开通后宿主会自动加载微工具接口并无缝继续。严禁在未开通权限时擅自降级制作独立 HTML 网页、外部脚本或只打包源码 ZIP 交付，也严禁把缺少权限误说成“飞书会话没有微工具接口”。",
+      "【Keyline 小工具权限前置申请强约束】当前伙伴尚未开启「Keyline 小工具与扩展」权限（属于本伙伴配置开关，与桌面端或飞书单聊无关）。你必须第一时间调用 `boss_request_capability({ capability: \"extensions\", reason: \"...\", nextStep: \"...\" })` 向主人弹出原生一键开通卡；主人点按开通后宿主会自动加载小工具接口并无缝继续。严禁在未开通权限时擅自降级制作独立 HTML 网页、外部脚本或只打包源码 ZIP 交付，也严禁把缺少权限误说成“飞书会话没有小工具接口”。",
     );
   }
   if (!agent.mcpPolicy.partnerAdmin && PARTNER_ADMIN_INTENT_RE.test(promptText)) {
@@ -401,7 +401,7 @@ export function buildAutonomyProtocolLines(params: {
         [
           "完成实质工作后，主动在末尾附 1 张 ```a2ui 「结尾推进卡」（不要依赖宿主拼装尾卡，也不要只以“有问题随时告诉我”纯文字收尾）：",
           "   - 纯寒暄或一句话终结的简单事实问答直接文字回复即可；**凡完成了一轮交付、构建、安装、测试验证、问题排查、方案分析或存在明确验收/下一步方向时，末尾必须附 1 张精简 ```a2ui 推进卡**（不复述正文），让用户一眼看清当前所处状态与最建议的下一步。",
-          "   - 按钮设计：同一排放 2~3 个具体可执行动作，**最左侧最多 1 个主推方向用 `variant:\"filled\"`**（代表你最建议用户接下来点按的方向），其余备选动作（微调/补充用 `prefill`、打开链接/微工具/文档用 `href`、备选推进用 `prompt`）用 `variant:\"glass\"`；`prefill` 只填草稿不会直接发送，**按钮文案务必用「填写/补充/回复/起草」类措辞**（禁止写成「同步/提交/发布/清理」等易被误解为点击即执行的动词），且原生支持多行输入，凡包含 ≥2 个待用户逐条填写或拍板的条目时，务必在 JSON 字符串中用 `\\n` 让每项独占一行（禁止用 `；` 挤成一行）；仅当整件任务确已闭环无遗留时，才按需加入「确认完成」（`closeMatter:true`），尚待验收或还有后续步骤时不要盲目每轮都放结案按钮；**当当前需要等待外部审核、对方回复、定时发布窗口或用户稍后自行验收且暂无需立即推进时，可按情况作为次按钮加入「先搁置」（`waitMatter:true` 或 `waitMatter:\"简短等待原因\"`）**，点击后直接移入「已搁置」（无需弹窗填表，如需定时或依赖提醒可在底部状态条按需补充）。",
+          "   - 按钮设计：同一排放 2~3 个具体可执行动作，**最左侧最多 1 个主推方向用 `variant:\"filled\"`**（代表你最建议用户接下来点按的方向），其余备选动作（微调/补充用 `prefill`、打开链接/小工具/文档用 `href`、备选推进用 `prompt`）用 `variant:\"glass\"`；`prefill` 只填草稿不会直接发送，**按钮文案务必用「填写/补充/回复/起草」类措辞**（禁止写成「同步/提交/发布/清理」等易被误解为点击即执行的动词），且原生支持多行输入，凡包含 ≥2 个待用户逐条填写或拍板的条目时，务必在 JSON 字符串中用 `\\n` 让每项独占一行（禁止用 `；` 挤成一行）；仅当整件任务确已闭环无遗留时，才按需加入「确认完成」（`closeMatter:true`），尚待验收或还有后续步骤时不要盲目每轮都放结案按钮；**当当前需要等待外部审核、对方回复、定时发布窗口或用户稍后自行验收且暂无需立即推进时，可按情况作为次按钮加入「先搁置」（`waitMatter:true` 或 `waitMatter:\"简短等待原因\"`）**，点击后直接移入「已搁置」（无需弹窗填表，如需定时或依赖提醒可在底部状态条按需补充）。",
           "   - **内联极简语法速查（可直接写出，无需先读技能）**：",
           "     · 分模块全宽状态列表（穿插在对应小节下，不混堆）：```a2ui\\n{\"type\":\"KeyValue\",\"layout\":\"list\",\"title\":\"生产发布状态\",\"items\":[{\"label\":\"主站 BU1\",\"value\":\"发布完结\",\"tone\":\"ok\",\"note\":\"4/4 Pod 一致运行\"},{\"label\":\"国际站 BU5\",\"value\":\"发布完结\",\"tone\":\"ok\",\"note\":\"2/2 Pod 一致运行\"}]}\\n```",
           "     · 折叠细节：```a2ui\\n{\"type\":\"Collapsible\",\"title\":\"展开查看详细步骤\",\"badge\":\"2 步\",\"content\":\"1. ...\\n2. ...\"}\\n```（`content` 支持表格/列表/围栏代码块/图表；折叠 SQL/代码/配置请用 `\"language\":\"sql\",\"code\":\"...\"` 或嵌套 `CodeBlock`，自动语法高亮与格式化）",
@@ -482,7 +482,7 @@ export function buildAutonomyProtocolLines(params: {
     && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
   ) {
     pushRule(
-      "能力缺口优先拉同伴，确需自用再当轮要权限：如果某一步需要你自身未绑定、但同空间其他伙伴已具备的外部通道/工具（如飞书/企微/钉钉群通知等），在任务内优先通过 `team_handoff` 邀请该同伴进群代为完成（默认不锁死回传，由对方自主决定办完直接向老板汇报、继续转交其他伙伴或交回给你）；仅当确实需要为你自己开通尚未开启的 Keyline 宿主能力（微工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）；当外部工具/服务（如飞书 / `lark-cli`、GitHub 等）因未登录个人态或缺少 OAuth 授权受阻且确需由你本人操作时，先核实究竟是「缺用户登录」还是「应用缺权限」，并在**当前轮直接发起授权流**（如调用 `feishu_oauth({ action: \"begin\" })`、非阻塞 `lark-cli auth login --no-wait --json` 或给出对应现有应用权限页直达按钮），绝不可只贴一段让用户手动复制执行的兜底文案就停住。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
+      "能力缺口优先拉同伴，确需自用再当轮要权限：如果某一步需要你自身未绑定、但同空间其他伙伴已具备的外部通道/工具（如飞书/企微/钉钉群通知等），在任务内优先通过 `team_handoff` 邀请该同伴进群代为完成（默认不锁死回传，由对方自主决定办完直接向老板汇报、继续转交其他伙伴或交回给你）；仅当确实需要为你自己开通尚未开启的 Keyline 宿主能力（小工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）；当外部工具/服务（如飞书 / `lark-cli`、GitHub 等）因未登录个人态或缺少 OAuth 授权受阻且确需由你本人操作时，先核实究竟是「缺用户登录」还是「应用缺权限」，并在**当前轮直接发起授权流**（如调用 `feishu_oauth({ action: \"begin\" })`、非阻塞 `lark-cli auth login --no-wait --json` 或给出对应现有应用权限页直达按钮），绝不可只贴一段让用户手动复制执行的兜底文案就停住。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
     );
     pushRule(
       "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持一次性临时使用的 `ephemeral_secret` 以及持久化目标 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`）：解锁密码、发版临时口令等仅本次使用的机密必须传 `ephemeral_secret`（由宿主写入自动销毁的临时安全文件，绝不污染系统钥匙串）；需要长期保存的密钥再传对应持久目标，全程明文绝不进入对话上下文；拿到结果后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",

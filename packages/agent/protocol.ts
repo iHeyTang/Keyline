@@ -501,15 +501,15 @@ export interface ToolDataInfo {
 export interface ToolExportResult {
   toolId: string;
   slug: string;
-  format: "keyline.kltool.v2";
+  format: "keyline.ktool.v2";
   filename: string;
   archiveBase64: string;
   fileCount: number;
   sizeBytes: number;
 }
 
-export interface KltoolImportPreview {
-  format: "kltool-zip-v2" | "kltool-json-v1" | "directory";
+export interface KtoolImportPreview {
+  format: "ktool-zip-v2" | "ktool-json-v1" | "directory";
   id: string;
   slug: string;
   title: string;

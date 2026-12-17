@@ -114,15 +114,15 @@ import { createMicroToolHostApiBridge, type MicroToolHostApiRuntimeDeps } from "
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
   buildPackDraftPreflight,
-  exportKlpackArchive,
-  inspectKlpackArchive,
-  installKlpackArchive,
+  exportKpackArchive,
+  inspectKpackArchive,
+  installKpackArchive,
   listInstalledTemplates,
-  type KlpackCategory,
-  type KlpackConflictMode,
-  type KlpackPartnerOverride,
-  type KlpackRemixedFromRef,
-  type KlpackTemplateKind,
+  type KpackCategory,
+  type KpackConflictMode,
+  type KpackPartnerOverride,
+  type KpackRemixedFromRef,
+  type KpackTemplateKind,
 } from "./template-pack.ts";
 import {
   TemplateMarketplaceClient,
@@ -2127,18 +2127,18 @@ export class AgentEngine {
       const toolLines: string[] = [
         "【已绑定的工具与 MCP 能力】",
         "- Keyline MCP 通用规范：严禁操控 Keyline 桌面 UI 或直连 SQLite，工作台/伙伴/渠道/日程/工具管理一律走 Keyline MCP；阻塞型 Keyline 工具直接 await，禁止短 `yield_time_ms` 或 1s 轮询。",
-        "- 按需能力工具包（零重启解锁）：为保持上下文精简，低频后台能力（如自动化日程/监听、微工具开发打包、伙伴/外部MCP管理、连接器管理、技能安装、Apple 生态、以及未直挂时的浏览器/飞书/GitHub）收纳在 `keyline_toolset_help` 中；遇相关需求先调 `keyline_toolset_help({ toolset })` 查精简签名，再用 `keyline_toolset_read`（只读）或 `keyline_toolset_exec`（写/执行）当轮直接调用。",
+        "- 按需能力工具包（零重启解锁）：为保持上下文精简，低频后台能力（如自动化日程/监听、小工具开发打包、伙伴/外部MCP管理、连接器管理、技能安装、Apple 生态、以及未直挂时的浏览器/飞书/GitHub）收纳在 `keyline_toolset_help` 中；遇相关需求先调 `keyline_toolset_help({ toolset })` 查精简签名，再用 `keyline_toolset_read`（只读）或 `keyline_toolset_exec`（写/执行）当轮直接调用。",
       ];
       if (hasCustomTools) {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
           allowAll
-            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（开发与安装规范见内置技能 `keyline-micro-tools`）。"
+            ? "- Keyline 0-Token 小工具与插件包：已授权全部可用小工具（开发与安装规范见内置技能 `keyline-micro-tools`）。"
             : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用；构建/导入请先读 \`keyline-micro-tools\`；需白名单外工具时调用 \`boss_request_capability\` 申请）。`,
         );
       } else if (trustScope === "owner") {
         toolLines.push(
-          "- Keyline 微工具与扩展能力：当前未开通（遇相关需求先调用 `boss_request_capability({ capability: \"extensions\" })`，勿擅自降级替代）。",
+          "- Keyline 小工具与扩展能力：当前未开通（遇相关需求先调用 `boss_request_capability({ capability: \"extensions\" })`，勿擅自降级替代）。",
         );
       }
       if (trustScope === "owner") {
@@ -2205,7 +2205,7 @@ export class AgentEngine {
     sections.push(
       [
         "【Keyline 宿主边界与安全红线】",
-        "- 所有涉及 Keyline 自身资源与配置的操作（微工具、伙伴装配、外部渠道接入、技能安装同步、定时任务/监听/项目、内置浏览器、交互卡片），必须且只能通过 Keyline 原生 MCP 工具完成；涉及微工具开发、伙伴装配、渠道接入、内置浏览器或交互卡片时，动手前先读取对应内置技能的 `SKILL.md`（或调用 `skill_read`）。",
+        "- 所有涉及 Keyline 自身资源与配置的操作（小工具、伙伴装配、外部渠道接入、技能安装同步、定时任务/监听/项目、内置浏览器、交互卡片），必须且只能通过 Keyline 原生 MCP 工具完成；涉及小工具开发、伙伴装配、渠道接入、内置浏览器或交互卡片时，动手前先读取对应内置技能的 `SKILL.md`（或调用 `skill_read`）。",
         `- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、\`cua_repl\`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、\`osascript\` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面；除自定义小工具源码统一目录 \`${toolSourcesRoot}/\` 外，严禁直接读写 \`agent.sqlite\`、\`micro-tools/\` 已安装运行槽或绕过接口手动修改 Keyline 内部运行态目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。`,
       ].join("\n"),
     );
@@ -3889,22 +3889,22 @@ export class AgentEngine {
       case "tool_inspect_import": {
         const existingTools = this.store.workspace.listTools();
         if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
-          const sourceDir = validation(args.sourceDir, "微工具文件夹路径", 1024).trim();
+          const sourceDir = validation(args.sourceDir, "小工具文件夹路径", 1024).trim();
           return inspectMicroToolImport({ kind: "directory", sourceDir }, existingTools);
         }
         if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
-          const b64 = validation(args.archiveBase64, ".kltool 工具包内容", 48 * 1024 * 1024);
+          const b64 = validation(args.archiveBase64, ".ktool 工具包内容", 48 * 1024 * 1024);
           const data = Buffer.from(b64, "base64");
           return inspectMicroToolImport({ kind: "archive", data }, existingTools);
         }
         if (typeof args.rawJson === "string" && args.rawJson.trim()) {
-          const rawJson = validation(args.rawJson, ".kltool 工具包内容", 32 * 1024 * 1024);
+          const rawJson = validation(args.rawJson, ".ktool 工具包内容", 32 * 1024 * 1024);
           return inspectMicroToolImport({ kind: "archive", data: Buffer.from(rawJson, "utf8") }, existingTools);
         }
-        throw new Error("请提供要预览的 .kltool 包内容或本地工具文件夹路径。");
+        throw new Error("请提供要预览的 .ktool 包内容或本地工具文件夹路径。");
       }
       case "tool_import_package": {
-        const sourceDir = validation(args.sourceDir, "微工具文件夹路径", 1024).trim();
+        const sourceDir = validation(args.sourceDir, "小工具文件夹路径", 1024).trim();
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
         const input = importMicroToolPackage(sourceDir, rootToolsDir, "community_package");
         if (args.projectId !== undefined) {
@@ -3918,14 +3918,14 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return saved;
       }
-      case "tool_import_kltool": {
+      case "tool_import_ktool": {
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
         let payload: Buffer | string;
         if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
-          const b64 = validation(args.archiveBase64, ".kltool 工具包内容", 48 * 1024 * 1024);
+          const b64 = validation(args.archiveBase64, ".ktool 工具包内容", 48 * 1024 * 1024);
           payload = Buffer.from(b64, "base64");
         } else {
-          payload = validation(args.rawJson, ".kltool 工具包内容", 32 * 1024 * 1024);
+          payload = validation(args.rawJson, ".ktool 工具包内容", 32 * 1024 * 1024);
         }
         const input = importMicroToolArchive(payload, rootToolsDir, "community_package");
         if (args.projectId !== undefined) {
@@ -6121,22 +6121,22 @@ export class AgentEngine {
           includeLinkedDependencies: args.includeLinkedDependencies === true,
         });
       }
-      case "marketplace_export_klpack": {
+      case "marketplace_export_kpack": {
         const toStrList = (v: unknown) =>
           Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
         const title = validation(args.title, "模板名称", 100).trim();
         const cloudStatus = this.cloudService.getStatusSnapshot();
         const remixedFrom =
           args.remixedFrom && typeof args.remixedFrom === "object"
-            ? (args.remixedFrom as KlpackRemixedFromRef)
+            ? (args.remixedFrom as KpackRemixedFromRef)
             : undefined;
-        return exportKlpackArchive(this.store, {
+        return exportKpackArchive(this.store, {
           title,
           slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
-          kind: typeof args.kind === "string" ? (args.kind as KlpackTemplateKind) : undefined,
+          kind: typeof args.kind === "string" ? (args.kind as KpackTemplateKind) : undefined,
           summary: typeof args.summary === "string" ? args.summary : "",
           description: typeof args.description === "string" ? args.description : "",
-          category: typeof args.category === "string" ? (args.category as KlpackCategory) : "other",
+          category: typeof args.category === "string" ? (args.category as KpackCategory) : "other",
           tags: toStrList(args.tags),
           icon: typeof args.icon === "string" ? args.icon : undefined,
           version: typeof args.version === "string" && args.version.trim() ? args.version.trim() : "1.0.0",
@@ -6159,20 +6159,20 @@ export class AgentEngine {
         return (async () => {
           await this.cloudService.init().catch(() => {});
           if (!this.cloudService.isSignedIn()) {
-            throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择「导出离线 .klpack 文件」）。");
+            throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择「导出离线 .kpack 文件」）。");
           }
           const cloudStatus = this.cloudService.getStatusSnapshot();
           const remixedFrom =
             args.remixedFrom && typeof args.remixedFrom === "object"
-              ? (args.remixedFrom as KlpackRemixedFromRef)
+              ? (args.remixedFrom as KpackRemixedFromRef)
               : undefined;
-          const exported = exportKlpackArchive(this.store, {
+          const exported = exportKpackArchive(this.store, {
             title,
             slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
-            kind: typeof args.kind === "string" ? (args.kind as KlpackTemplateKind) : undefined,
+            kind: typeof args.kind === "string" ? (args.kind as KpackTemplateKind) : undefined,
             summary: typeof args.summary === "string" ? args.summary : "",
             description: typeof args.description === "string" ? args.description : "",
-            category: typeof args.category === "string" ? (args.category as KlpackCategory) : "other",
+            category: typeof args.category === "string" ? (args.category as KpackCategory) : "other",
             tags: toStrList(args.tags),
             icon: typeof args.icon === "string" ? args.icon : undefined,
             version: typeof args.version === "string" && args.version.trim() ? args.version.trim() : "1.0.0",
@@ -6220,7 +6220,7 @@ export class AgentEngine {
             ...(typeof args.title === "string" ? { title: args.title } : {}),
             ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
             ...(typeof args.description === "string" ? { description: args.description } : {}),
-            ...(typeof args.category === "string" ? { category: args.category as KlpackCategory } : {}),
+            ...(typeof args.category === "string" ? { category: args.category as KpackCategory } : {}),
             ...(Array.isArray(args.tags)
               ? { tags: args.tags.filter((x): x is string => typeof x === "string") }
               : {}),
@@ -6258,8 +6258,8 @@ export class AgentEngine {
         return (async () => {
           await this.cloudService.init().catch(() => {});
           if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
-            const b64 = validation(args.archiveBase64, ".klpack 文件内容", 32 * 1024 * 1024);
-            const preview = inspectKlpackArchive(this.store, Buffer.from(b64, "base64"));
+            const b64 = validation(args.archiveBase64, ".kpack 文件内容", 32 * 1024 * 1024);
+            const preview = inspectKpackArchive(this.store, Buffer.from(b64, "base64"));
             return {
               source: "file" as const,
               preview,
@@ -6268,7 +6268,7 @@ export class AgentEngine {
           }
           const slug = validation(args.slug, "模板标识", 128).trim();
           const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
-          const preview = inspectKlpackArchive(this.store, downloaded.archiveBuf);
+          const preview = inspectKpackArchive(this.store, downloaded.archiveBuf);
           return {
             source: downloaded.source,
             detail: downloaded.detail,
@@ -6282,10 +6282,10 @@ export class AgentEngine {
           Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : undefined;
         const conflictMode = (
           args.conflictMode === "overwrite" || args.conflictMode === "skip" ? args.conflictMode : "rename_copy"
-        ) as KlpackConflictMode;
+        ) as KpackConflictMode;
         const partnerOverrides =
           args.partnerOverrides && typeof args.partnerOverrides === "object"
-            ? (args.partnerOverrides as Record<string, KlpackPartnerOverride>)
+            ? (args.partnerOverrides as Record<string, KpackPartnerOverride>)
             : undefined;
         const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
 
@@ -6297,7 +6297,7 @@ export class AgentEngine {
           let sourceAuthorName = typeof args.authorName === "string" && args.authorName.trim() ? args.authorName.trim() : undefined;
 
           if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
-            const b64 = validation(args.archiveBase64, ".klpack 文件内容", 32 * 1024 * 1024);
+            const b64 = validation(args.archiveBase64, ".kpack 文件内容", 32 * 1024 * 1024);
             archiveBuf = Buffer.from(b64, "base64");
           } else {
             const slug = validation(args.slug, "模板标识", 128).trim();
@@ -6308,7 +6308,7 @@ export class AgentEngine {
             sourceAuthorName = downloaded.detail?.authorName || sourceAuthorName;
           }
 
-          const installed = installKlpackArchive(this.store, archiveBuf, {
+          const installed = installKpackArchive(this.store, archiveBuf, {
             orgId,
             conflictMode,
             selectedPartnerKeys: toOptStrList(args.selectedPartnerKeys),
@@ -13703,7 +13703,7 @@ export class AgentEngine {
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 发起无污染独立上下文复核（任务内为非阻塞可见复核轮次，调用后简短告知用户并结束本轮，由复核视角直接在对话流中发表结论）；",
             ]),
           `4. 重要计划或长篇逐项复核报告写入 \`matter_doc_write\`（如 docKey='plan' 或 'review.md'），避免再复制同名 \`.md\` 产物；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取；${taskProject ? "属于本项目跨任务长期复用的文档知识或正式文件（公开证书、规范 PDF、品牌素材、模板等），主动通过 `project_wiki_write`（文本传 `content`，二进制/文件传 `sourcePath` 或 `artifactId`）沉淀到项目资料库，勿仅停留在一次性任务产物中；" : ""}`,
-          `5. 【按受众区分回复方式${canTeam ? "（同伴交接/自动值守 vs 面向老板）" : "（后台续跑/自动值守 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）、启动后台异步命令（`async_command_start`）或挂载长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令（`async_command_start`）或挂载了长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需简洁告知当前状态、已挂载的自动唤醒/去向与后续计划，不要堆砌代码符号/编译命令，也不要附让用户手动搁置的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，确无可检测/可订阅方式需由用户稍后手动跟进时再按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
+          `5. 【按受众区分回复方式${canTeam ? "（同伴交接/自动值守 vs 面向老板）" : "（后台续跑/自动值守 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）、启动后台异步命令（`async_command_start`）或挂载长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令（`async_command_start`）或挂载了长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需简洁告知当前状态、已挂载的自动唤醒/去向与后续计划，不要堆砌代码符号/编译命令，也不要附让用户手动搁置的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 小工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，确无可检测/可订阅方式需由用户稍后手动跟进时再按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectRosterLines.length > 0
             ? ["当前空间活跃项目/场景列表（仅在建议拆出新任务 `splitMatter.projectId` 时按需选用）：\n" + projectRosterLines.join("\n")]
@@ -14917,7 +14917,7 @@ export class AgentEngine {
     // Pure 0-token schedule: micro-tool only, no Agent prompt / Playbook needed.
     if (schedule.toolId && !rawPrompt) {
       const now = Date.now();
-      const summary = toolOutputText || `本地微工具「${toolTitle || schedule.toolId}」已于 ${tokens.datetime} 执行完成（0 Token）。`;
+      const summary = toolOutputText || `本地小工具「${toolTitle || schedule.toolId}」已于 ${tokens.datetime} 执行完成（0 Token）。`;
       this.store.background.updateMatterMeta(task.id, {
         status: "completed",
         matterPhase: "completed",
@@ -15104,7 +15104,7 @@ export class AgentEngine {
             ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
             requestId: `watcher:${watcher.id}:${Date.now()}:${randomUUID().slice(0, 6)}`,
             title: `${watcher.title} · ${fileName}`.slice(0, 120),
-            text: `【文件夹监听 · 本地微工具异常】${filePath}`,
+            text: `【文件夹监听 · 本地小工具异常】${filePath}`,
             channelId,
             assigneeAgentId: targetAgentId,
             ownerAgentId: targetAgentId,
@@ -15136,13 +15136,13 @@ export class AgentEngine {
     if (watcher.toolId && !hasAgentStep) {
       try {
         const now = Date.now();
-        const summary = toolOutputText || `本地微工具「${toolTitle || watcher.toolId}」已完成处理：${fileName}（0 Token）。`;
+        const summary = toolOutputText || `本地小工具「${toolTitle || watcher.toolId}」已完成处理：${fileName}（0 Token）。`;
         const task = this.store.createBackgroundTask({
           orgId: watcher.orgId,
           ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
           requestId: `watcher:${watcher.id}:${now}:${randomUUID().slice(0, 6)}`,
           title: `${watcher.title} · ${fileName}`.slice(0, 120),
-          text: `【文件夹监听 · 0 Token 微工具】${filePath}`,
+          text: `【文件夹监听 · 0 Token 小工具】${filePath}`,
           channelId,
           assigneeAgentId: targetAgentId,
           ownerAgentId: targetAgentId,

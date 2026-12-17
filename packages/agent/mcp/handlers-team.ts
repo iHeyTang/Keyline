@@ -66,7 +66,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type KtoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
@@ -101,7 +101,7 @@ import {
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
 } from "../workspace-isolation.ts";
 import {
-  MAX_KLTOOL_ARCHIVE_BYTES,
+  MAX_KTOOL_ARCHIVE_BYTES,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
@@ -945,7 +945,7 @@ export async function handleTeamMcpTool(
           if (!toolRef) throw new Error("targetKind='tool_secret' 时必须指定 toolId 或 slug。");
           const tool = ws.getTool(toolRef);
           if (!tool.permissions.includes("secrets")) {
-            throw new Error(`微工具「${tool.title}」尚未声明 secrets 权限。请先为工具添加 secrets 权限并使用 ctx.secrets，或若该工具直接读取${osCredentialStoreLabel}，请改用 targetKind='keychain_generic'。`);
+            throw new Error(`小工具「${tool.title}」尚未声明 secrets 权限。请先为工具添加 secrets 权限并使用 ctx.secrets，或若该工具直接读取${osCredentialStoreLabel}，请改用 targetKind='keychain_generic'。`);
           }
           for (const field of fields) {
             validateToolSecretKeyName(field.targetKey ?? field.id);
@@ -1133,7 +1133,7 @@ export async function handleTeamMcpTool(
           unlockedTools: string[];
         }> = {
           extensions: {
-            label: "Keyline 微工具与扩展",
+            label: "Keyline 小工具与扩展",
             description: "开发、沙箱自测、安装、运行和管理 Keyline 本地小工具",
             unlockedTools: [
               "keyline_list_tools",

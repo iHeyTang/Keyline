@@ -40,7 +40,7 @@ export const MICRO_TOOL_PERMISSION_META: Record<string, MicroToolPermissionMeta>
   "keyline:automations:write": { label: "管理或触发 Keyline 定时任务与监听器", elevated: true, category: "keyline" },
   "keyline:connectors:read": { label: "读取已授权连接器（飞书 / GitHub / Apple 日历与提醒）", elevated: false, category: "keyline" },
   "keyline:connectors:write": { label: "通过已授权连接器写入外部内容（GitHub / Apple / 渠道消息）", elevated: true, category: "keyline" },
-  "keyline:tools:call": { label: "调用其他 Keyline 微工具", elevated: true, category: "keyline" },
+  "keyline:tools:call": { label: "调用其他 Keyline 小工具", elevated: true, category: "keyline" },
 };
 
 export const MICRO_TOOL_ALLOWED_PERMISSIONS = new Set<string>(
@@ -86,7 +86,7 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     method: "keyline.capabilities",
     permission: null,
     kind: "read",
-    description: "查询当前微工具已获授权的本体权限与可调用方法清单",
+    description: "查询当前小工具已获授权的本体权限与可调用方法清单",
   },
 
   // Tasks & Inbox (read)
@@ -280,7 +280,7 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     method: "keyline.tools.list",
     permission: "keyline:workspace:read",
     kind: "read",
-    description: "列出已注册的 Keyline 工具与微工具",
+    description: "列出已注册的 Keyline 工具与小工具",
   },
   {
     method: "keyline.skills.list",
@@ -913,7 +913,7 @@ export function createMicroToolHostApiBridge(
     if (method === "keyline.tasks.create") {
       emitAudit({ ...call, method }, undefined, "denied", { reason: "silent_task_create_disabled" });
       throw new Error(
-        "微工具不允许静默直接创建任务。请改用 A2UI effect `{ type: \"open_new_task\", text, projectId?, agentId? }` 或 `{ type: \"open_url\", url: \"keyline://task/new?text=...&projectId=...&agentId=...\" }` 拉起 Keyline 原生「新建任务」弹窗并预填内容，由用户确认派发。",
+        "小工具不允许静默直接创建任务。请改用 A2UI effect `{ type: \"open_new_task\", text, projectId?, agentId? }` 或 `{ type: \"open_url\", url: \"keyline://task/new?text=...&projectId=...&agentId=...\" }` 拉起 Keyline 原生「新建任务」弹窗并预填内容，由用户确认派发。",
       );
     }
     const spec = MICRO_TOOL_HOST_API_BY_METHOD.get(method);
@@ -926,7 +926,7 @@ export function createMicroToolHostApiBridge(
     if (spec.permission && !call.declaredPermissions.has(spec.permission)) {
       emitAudit({ ...call, method }, spec, "denied", { reason: "missing_permission" });
       throw new Error(
-        `此微工具未声明 ${spec.permission} 权限，禁止调用 ${method}。请在 manifest.json 的 permissions 中添加 "${spec.permission}"。`,
+        `此小工具未声明 ${spec.permission} 权限，禁止调用 ${method}。请在 manifest.json 的 permissions 中添加 "${spec.permission}"。`,
       );
     }
 
@@ -1149,7 +1149,7 @@ async function dispatchHostMethod(
 
     case "keyline.projects.get": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此微工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
       const all = deps.listProjects(true);
       const found = all.find((p) => p.id === projectId);
       if (!found) throw new Error(`找不到项目：${projectId}`);
@@ -1158,14 +1158,14 @@ async function dispatchHostMethod(
 
     case "keyline.wiki.tree": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此微工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
       return await deps.callEngine("project_wiki_tree", { projectId });
     }
 
     case "keyline.wiki.read": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
       const relativePath = trimmedString(params.relativePath ?? params.path, 2_048);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此微工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
       if (!relativePath) throw new Error("请提供要读取的相对路径（relativePath）。");
       const rootKey = trimmedString(params.rootKey, 64) ?? "wiki";
       return await deps.callEngine("project_wiki_read", { projectId, rootKey, relativePath });
@@ -1254,7 +1254,7 @@ async function dispatchHostMethod(
     case "keyline.wiki.write": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
       const relativePath = trimmedString(params.relativePath ?? params.path, 2_048);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此微工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
       if (!relativePath) throw new Error("请提供文档相对路径（relativePath）。");
       if (typeof params.content !== "string") throw new Error("请提供字符串类型的文档内容（content）。");
       return await deps.callEngine("project_wiki_write", {
@@ -1267,7 +1267,7 @@ async function dispatchHostMethod(
     case "keyline.wiki.mkdir": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
       const relativePath = trimmedString(params.relativePath ?? params.path, 2_048);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此微工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
       if (!relativePath) throw new Error("请提供文件夹相对路径（relativePath）。");
       return await deps.callEngine("project_wiki_mkdir", { projectId, relativePath });
     }
@@ -1805,7 +1805,7 @@ async function dispatchHostMethod(
         ? call.callStack
         : [call.tool.id];
       if (stack.length >= MAX_TOOL_CALL_DEPTH) {
-        throw new Error(`微工具嵌套调用超出最大深度限制（${MAX_TOOL_CALL_DEPTH} 层）。`);
+        throw new Error(`小工具嵌套调用超出最大深度限制（${MAX_TOOL_CALL_DEPTH} 层）。`);
       }
       const targetTool = deps.listTools({ enabledOnly: false }).find(
         (t) => t.id === targetId || t.slug === targetId,
@@ -1813,7 +1813,7 @@ async function dispatchHostMethod(
       if (!targetTool) throw new Error(`找不到目标工具：${targetId}`);
       if (!targetTool.enabled) throw new Error(`目标工具「${targetTool.title}」当前已停用。`);
       if (stack.includes(targetTool.id) || targetTool.id === call.tool.id) {
-        throw new Error(`检测到循环调用微工具「${targetTool.title}」，已拒绝执行。`);
+        throw new Error(`检测到循环调用小工具「${targetTool.title}」，已拒绝执行。`);
       }
       const input = isPlainObject(params.input) ? params.input : {};
       const projectId = resolveEffectiveProjectId(params, projectContext);

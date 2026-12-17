@@ -9,10 +9,10 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import type {
-  ExportKlpackResult,
-  KlpackCategory,
-  KlpackPreflightResult,
-  KlpackRemixedFromRef,
+  ExportKpackResult,
+  KpackCategory,
+  KpackPreflightResult,
+  KpackRemixedFromRef,
 } from "../../packages/agent/template-pack.ts";
 import type {
   MarketplaceTemplateDetail,
@@ -31,7 +31,7 @@ export interface TemplateShareInitialSelection {
   toolIds?: string[];
   skillIds?: string[];
   scheduleIds?: string[];
-  remixedFrom?: KlpackRemixedFromRef;
+  remixedFrom?: KpackRemixedFromRef;
 }
 
 export interface TemplateShareModalProps {
@@ -48,7 +48,7 @@ export interface TemplateShareModalProps {
   onOpenCloudSignIn?: () => void;
 }
 
-const CATEGORY_OPTIONS: readonly { value: KlpackCategory; label: string }[] = [
+const CATEGORY_OPTIONS: readonly { value: KpackCategory; label: string }[] = [
   { value: "engineering", label: "研发与工程" },
   { value: "product", label: "产品与协作" },
   { value: "research", label: "调研与分析" },
@@ -59,7 +59,7 @@ const CATEGORY_OPTIONS: readonly { value: KlpackCategory; label: string }[] = [
   { value: "other", label: "其他" },
 ];
 
-function downloadKlpackBase64(filename: string, archiveBase64: string): void {
+function downloadKpackBase64(filename: string, archiveBase64: string): void {
   const binary = atob(archiveBase64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -103,7 +103,7 @@ export function TemplateShareModal({
   const [slug, setSlug] = useState("");
   const [summary, setSummary] = useState("");
   const [description, setDescription] = useState("");
-  const [category, setCategory] = useState<KlpackCategory>("engineering");
+  const [category, setCategory] = useState<KpackCategory>("engineering");
   const [tagsRaw, setTagsRaw] = useState("");
   const [icon, setIcon] = useState("🧩");
   const [version, setVersion] = useState("1.0.0");
@@ -111,7 +111,7 @@ export function TemplateShareModal({
   const [keepRemixAttribution, setKeepRemixAttribution] = useState(true);
   const [touchedMeta, setTouchedMeta] = useState(false);
 
-  const [preflight, setPreflight] = useState<KlpackPreflightResult | null>(null);
+  const [preflight, setPreflight] = useState<KpackPreflightResult | null>(null);
   const [preflightBusy, setPreflightBusy] = useState(false);
   const [busy, setBusy] = useState<"export" | "publish" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -157,7 +157,7 @@ export function TemplateShareModal({
     }
     let cancelled = false;
     setPreflightBusy(true);
-    void workspaceRpc<KlpackPreflightResult>("marketplace_preflight_pack", {
+    void workspaceRpc<KpackPreflightResult>("marketplace_preflight_pack", {
       agentIds: [...selectedAgents],
       playbookIds: [...selectedPlaybooks],
       toolIds: [...selectedTools],
@@ -245,8 +245,8 @@ export function TemplateShareModal({
     setError(null);
     setExportNotice(null);
     try {
-      const exported = await workspaceRpc<ExportKlpackResult>("marketplace_export_klpack", buildPayload());
-      downloadKlpackBase64(exported.filename, exported.archiveBase64);
+      const exported = await workspaceRpc<ExportKpackResult>("marketplace_export_kpack", buildPayload());
+      downloadKpackBase64(exported.filename, exported.archiveBase64);
       setExportNotice(`已导出离线模板包 ${exported.filename}（已自动完成本地脱敏体检）。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -286,7 +286,7 @@ export function TemplateShareModal({
   return (
     <Modal
       open={open}
-      title={publishedResult ? "模板已发布，分享链接已就绪" : "一键分享与打包模板 (.klpack)"}
+      title={publishedResult ? "模板已发布，分享链接已就绪" : "一键分享与打包模板 (.kpack)"}
       onCancel={() => {
         if (!busy) onClose();
       }}
@@ -294,7 +294,7 @@ export function TemplateShareModal({
         publishedResult ? (
           <div className="kl-pack-modal-footer">
             <Button variant="text" onClick={handleExportOffline} disabled={Boolean(busy)}>
-              同时导出离线 .klpack
+              同时导出离线 .kpack
             </Button>
             <Button variant="filled" onClick={onClose}>
               完成
@@ -307,7 +307,7 @@ export function TemplateShareModal({
               disabled={Boolean(busy) || totalSelected === 0}
               onClick={handleExportOffline}
             >
-              {busy === "export" ? "导出中…" : "导出离线 .klpack"}
+              {busy === "export" ? "导出中…" : "导出离线 .kpack"}
             </Button>
             <div className="kl-pack-modal-footer-right">
               <Button variant="text" disabled={Boolean(busy)} onClick={onClose}>
@@ -408,7 +408,7 @@ export function TemplateShareModal({
 
             {linkedExtraCount > 0 && (
               <div className="kl-market-banner" data-tone="ok" style={{ marginBottom: 4 }}>
-                <span>检测到所选伙伴绑定了 {linkedExtraCount} 项关联指令/技能/微工具或定时任务</span>
+                <span>检测到所选伙伴绑定了 {linkedExtraCount} 项关联指令/技能/小工具或定时任务</span>
                 <Button size="small" variant="glass" onClick={includeLinkedSuggestions}>
                   一键连带打包
                 </Button>
@@ -466,7 +466,7 @@ export function TemplateShareModal({
             {shareableTools.length > 0 && (
               <div className="kl-pack-checklist">
                 <div style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)", fontWeight: 600 }}>
-                  自定义 A2UI 微工具 ({selectedTools.size}/{shareableTools.length})
+                  自定义 A2UI 小工具 ({selectedTools.size}/{shareableTools.length})
                 </div>
                 {shareableTools.map((tool) => (
                   <label key={tool.id} className="kl-pack-check-item">
@@ -549,7 +549,7 @@ export function TemplateShareModal({
                     <strong>{f.sourceLabel}</strong>：{f.preview}（×{f.count}）
                   </li>
                 ))}
-                <li>已强制排除：系统钥匙串、微工具 ctx.secrets、个人长期记忆与聊天记录、连接器凭据。</li>
+                <li>已强制排除：系统钥匙串、小工具 ctx.secrets、个人长期记忆与聊天记录、连接器凭据。</li>
               </ul>
             </div>
           )}
@@ -611,7 +611,7 @@ export function TemplateShareModal({
                 <select
                   className="kl-pack-input"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as KlpackCategory)}
+                  onChange={(e) => setCategory(e.target.value as KpackCategory)}
                 >
                   {CATEGORY_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>

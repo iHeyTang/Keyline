@@ -179,7 +179,7 @@ test("boss_request_capability prompts, permission classifier, approval grant, an
     approval: pendingReject,
     agentName: assistant.name,
   });
-  assert.match(remoteText, /Keyline 微工具与扩展/);
+  assert.match(remoteText, /Keyline 小工具与扩展/);
   assert.match(remoteText, /一键开通并继续/);
   const feishuCard = buildFeishuApprovalCard({
     shortCode: "A1",
@@ -187,7 +187,7 @@ test("boss_request_capability prompts, permission classifier, approval grant, an
     agentName: assistant.name,
     state: "pending",
   });
-  assert.match(JSON.stringify(feishuCard), /Keyline 微工具与扩展/);
+  assert.match(JSON.stringify(feishuCard), /Keyline 小工具与扩展/);
   assert.match(JSON.stringify(feishuCard), /grant_capability/);
 
   engine.resolveApprovalWithSideEffects({
@@ -425,7 +425,7 @@ test("AgentEngine seamlessly refreshes CLI session within the same run after own
   assert.equal(observedAttempts[1].hasMicroToolSave, true);
   assert.match(observedAttempts[1].prompt, /权限已由主人一键开通/);
   assert.match(observedAttempts[1].prompt, /帮我做个 Keyline 小工具记录待办任务和 git 分支进度/);
-  assert.doesNotMatch(observedAttempts[1].turnContext, /微工具权限前置申请强约束/);
+  assert.doesNotMatch(observedAttempts[1].turnContext, /小工具权限前置申请强约束/);
 
   // Final persisted assistant message is Attempt 2's real delivery, not Attempt 1's transition stub
   const finalAssistant = snap.messages.find((m) => m.runId === sent.runId && m.role === "assistant");
@@ -561,8 +561,8 @@ test("legacy SQLite approval_requests schema upgrades cleanly to accept capabili
     channelId: "channel:general",
     agentId: "agent:coordinator",
     actionKind: "capability_grant",
-    title: "允许开启 Keyline 微工具权限？",
-    detail: { capability: "extensions", capabilityLabel: "Keyline 微工具与扩展" },
+    title: "允许开启 Keyline 小工具权限？",
+    detail: { capability: "extensions", capabilityLabel: "Keyline 小工具与扩展" },
   });
   assert.equal(created.actionKind, "capability_grant");
 });

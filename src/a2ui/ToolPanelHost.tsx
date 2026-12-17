@@ -307,7 +307,7 @@ export function ToolPanelHost({
         }
       } catch (err) {
         if (!cancelled) {
-          setError(typeof err === "string" ? err : err instanceof Error ? err.message : "加载微工具面板失败。");
+          setError(typeof err === "string" ? err : err instanceof Error ? err.message : "加载小工具面板失败。");
         }
       } finally {
         if (!cancelled) setLoading(false);

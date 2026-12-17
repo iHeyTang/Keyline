@@ -1783,7 +1783,7 @@ impl Client {
         }
         // Legacy native extension host RPCs have been retired; all tools now run in the unified 0-token micro-tool plane.
         let _ = (args, method);
-        self.finish_host_call(id, Err("旧版原生扩展宿主接口已下线，请使用统一微工具接口。".into()));
+        self.finish_host_call(id, Err("旧版原生扩展宿主接口已下线，请使用统一小工具接口。".into()));
     }
 
     fn finish_host_call(&self, id: Value, result: Reply) {
@@ -2070,7 +2070,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tools_sync_builtins",
     "tool_inspect_import",
     "tool_import_package",
-    "tool_import_kltool",
+    "tool_import_ktool",
     "tool_export_package",
     "tool_data_info",
     "tool_data_clear",
@@ -2161,7 +2161,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "marketplace_mine_list",
     "marketplace_installed_list",
     "marketplace_preflight_pack",
-    "marketplace_export_klpack",
+    "marketplace_export_kpack",
     "marketplace_publish",
     "marketplace_update_published",
     "marketplace_delete_published",
@@ -4093,7 +4093,7 @@ pub(crate) async fn agent_secret_approval_submit(
                 let tool_slug = target
                     .get("toolSlug")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "缺少微工具标识。".to_owned())?;
+                    .ok_or_else(|| "缺少小工具标识。".to_owned())?;
                 let project_scope = target.get("projectScope").and_then(Value::as_str);
                 for item in &submitted {
                     credentials::tool_secret_set(
@@ -4235,7 +4235,7 @@ pub(crate) async fn agent_tool_secret_set(
     let allowed = matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
         || crate::launcher::pinned::is_pinned_label(label);
     if !allowed {
-        return Err("当前窗口无权写入微工具密钥。".into());
+        return Err("当前窗口无权写入小工具密钥。".into());
     }
     let tool_id = tool_id.trim().to_owned();
     let key = key.trim().to_owned();
@@ -4268,7 +4268,7 @@ pub(crate) async fn agent_tool_secret_set(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if !allowed_perm {
-            return Err("该微工具未声明 secrets 权限，已拒绝写入密钥。".into());
+            return Err("该小工具未声明 secrets 权限，已拒绝写入密钥。".into());
         }
         let slug = resolved
             .get("slug")
@@ -4293,7 +4293,7 @@ pub(crate) async fn agent_tool_secret_delete(
     let allowed = matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
         || crate::launcher::pinned::is_pinned_label(label);
     if !allowed {
-        return Err("当前窗口无权删除微工具密钥。".into());
+        return Err("当前窗口无权删除小工具密钥。".into());
     }
     let tool_id = tool_id.trim().to_owned();
     let key = key.trim().to_owned();

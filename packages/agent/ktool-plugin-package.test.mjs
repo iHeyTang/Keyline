@@ -11,8 +11,8 @@ import {
   extractZipArchive,
   extractZipArchiveAsync,
   isZipBuffer,
-  KLTOOL_CHECKSUMS_FILE,
-} from "./kltool-zip.ts";
+  KTOOL_CHECKSUMS_FILE,
+} from "./ktool-zip.ts";
 import {
   exportMicroToolPackage,
   importMicroToolArchive,
@@ -31,8 +31,8 @@ function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-256 checksums, and never leaks persistent data", async () => {
-  const root = makeTempDir("keyline-kltool-v2-zip-");
+test("ktool ZIP v2 round-trips binary assets & executable bits, enforces SHA-256 checksums, and never leaks persistent data", async () => {
+  const root = makeTempDir("keyline-ktool-v2-zip-");
   const store = new AgentStore(join(root, "data"));
   const emittedEvents = [];
   const engine = new AgentEngine(
@@ -105,10 +105,10 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
     assert.equal(getDataAtPath(surface1.dataModel, "/status"), "opens:1");
     await engine.handle("tool_a2ui_close", { sessionId: session1.sessionId });
 
-    // 3. Export .kltool ZIP v2 and verify binary integrity + no persistent user data leaked
+    // 3. Export .ktool ZIP v2 and verify binary integrity + no persistent user data leaked
     const exportedRpc = await engine.handle("tool_export_package", { toolId: installed.id });
-    assert.equal(exportedRpc.format, "keyline.kltool.v2");
-    assert.equal(exportedRpc.filename, "note-vault.kltool");
+    assert.equal(exportedRpc.format, "keyline.ktool.v2");
+    assert.equal(exportedRpc.filename, "note-vault.ktool");
     const zipBuf = Buffer.from(exportedRpc.archiveBase64, "base64");
     assert.equal(isZipBuffer(zipBuf), true);
 
@@ -118,7 +118,7 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
     assert.ok(names.includes("icon.png"));
     assert.ok(names.includes("assets/seed.bin"));
     assert.ok(names.includes("scripts/helper.sh"));
-    assert.ok(names.includes(KLTOOL_CHECKSUMS_FILE));
+    assert.ok(names.includes(KTOOL_CHECKSUMS_FILE));
     assert.equal(names.some((n) => n.includes("_kv.json")), false);
 
     const exportedPng = zipEntries.find((e) => e.name === "icon.png");
@@ -128,9 +128,9 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
     const exportedSh = zipEntries.find((e) => e.name === "scripts/helper.sh");
     assert.equal(exportedSh?.executable, true);
 
-    // 4. Inspect exported .kltool ZIP -> detects upgrade & verified SHA-256 checksums
+    // 4. Inspect exported .ktool ZIP -> detects upgrade & verified SHA-256 checksums
     const zipPreview = await engine.handle("tool_inspect_import", { archiveBase64: exportedRpc.archiveBase64 });
-    assert.equal(zipPreview.format, "kltool-zip-v2");
+    assert.equal(zipPreview.format, "ktool-zip-v2");
     assert.equal(zipPreview.hasChecksums, true);
     assert.equal(zipPreview.checksumVerified, true);
     assert.equal(zipPreview.isUpgrade, true);
@@ -152,7 +152,7 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
     // 6. Single-root-folder ZIP (e.g. Finder manual zip) unwraps automatically
     const wrappedZip = createZipArchive(
       zipEntries
-        .filter((e) => e.name !== KLTOOL_CHECKSUMS_FILE)
+        .filter((e) => e.name !== KTOOL_CHECKSUMS_FILE)
         .map((e) => ({ name: `note-vault-folder/${e.name}`, data: e.data, mode: e.mode })),
     );
     const unwrappedPreview = inspectMicroToolImport({ kind: "archive", data: wrappedZip });
@@ -170,7 +170,7 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
     );
 
     // 8. Re-importing ZIP preserves executable bit on disk
-    const reimported = await engine.handle("tool_import_kltool", { archiveBase64: exportedRpc.archiveBase64 });
+    const reimported = await engine.handle("tool_import_ktool", { archiveBase64: exportedRpc.archiveBase64 });
     assert.equal(reimported.id, installed.id);
     if (process.platform !== "win32") {
       const mode = lstatSync(join(reimported.packageDir, "scripts", "helper.sh")).mode;
@@ -209,7 +209,7 @@ test("createZipArchiveAsync and extractZipArchiveAsync match sync ZIP format and
 });
 
 test("Host-managed persistent data container survives restarts & upgrades, isolates cross-tool access, and obeys host lifecycle", async () => {
-  const root = makeTempDir("keyline-kltool-data-container-");
+  const root = makeTempDir("keyline-ktool-data-container-");
   const store = new AgentStore(join(root, "data"));
   const emittedEvents = [];
   const engine = new AgentEngine(
@@ -332,7 +332,7 @@ export default async function run(input) {
         input: { targetPath: join(alphaDataDir, "custom.log") },
         actor: "human",
       }),
-      /ERR_ACCESS_DENIED|微工具执行失败|Access to this API has been restricted/,
+      /ERR_ACCESS_DENIED|小工具执行失败|Access to this API has been restricted/,
     );
 
     // 5. Host lifecycle: tool_data_info -> tool_data_clear -> tool_delete(purgeData)
@@ -396,7 +396,7 @@ test("createZipArchiveAsync and extractZipArchiveAsync match sync ZIP format and
 });
 
 test("Host-brokered ctx.exec runs whitelisted scripts in tool dataDir while blocking direct child_process & non-whitelisted commands", async () => {
-  const root = makeTempDir("keyline-kltool-exec-");
+  const root = makeTempDir("keyline-ktool-exec-");
   const store = new AgentStore(join(root, "data"));
   const emittedEvents = [];
   const engine = new AgentEngine(
@@ -494,7 +494,7 @@ export function init(_input, ctx) {
     // 2. Direct child_process spawn inside sandbox is blocked by node --permission (no --allow-child-process)
     await assert.rejects(
       () => engine.handle("tool_run", { toolId: installed.id, input: { mode: "direct-spawn" }, actor: "human" }),
-      /ERR_ACCESS_DENIED|Access to this API has been restricted|微工具执行失败/,
+      /ERR_ACCESS_DENIED|Access to this API has been restricted|小工具执行失败/,
     );
 
     // 3. Unlisted command via ctx.exec is rejected by host whitelist

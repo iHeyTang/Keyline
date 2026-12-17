@@ -205,7 +205,7 @@ export default async function run(input) {
     };
     await assert.rejects(
       () => runMicroToolSandbox(fakeRecord, { path: secretFile }),
-      /微工具执行失败|ERR_ACCESS_DENIED/,
+      /小工具执行失败|ERR_ACCESS_DENIED/,
     );
   } finally {
     rmSync(workDir, { recursive: true, force: true });

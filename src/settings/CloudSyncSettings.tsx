@@ -143,7 +143,7 @@ const CONFLICT_TYPE_LABELS: Record<SyncConflictItemView["entityType"], string> =
   playbook: "剧本",
   mcp_server: "MCP 服务",
   skill: "技能",
-  micro_tool: "微工具",
+  micro_tool: "小工具",
   wiki_file: "项目 Wiki",
 };
 
@@ -1696,7 +1696,7 @@ export function CloudSyncPreferences({
 
                 <SettingsRow
                   label="端到端加密同步私有密钥"
-                  description="将连接器、MCP 与微工具密钥经 AES-256-GCM 加密后同步，云盘仅存密文。"
+                  description="将连接器、MCP 与小工具密钥经 AES-256-GCM 加密后同步，云盘仅存密文。"
                 >
                   <SettingsSwitch
                     checked={config.syncSecrets}

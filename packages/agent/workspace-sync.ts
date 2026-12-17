@@ -17,7 +17,7 @@ import type {
   SyncTombstoneEntityType,
   SyncTombstoneEntry,
 } from "./store.ts";
-import { sha256Hex } from "./kltool-zip.ts";
+import { sha256Hex } from "./ktool-zip.ts";
 import {
   ensureToolSourcesRoot,
   importMicroToolPackage,
@@ -1343,7 +1343,7 @@ export function resolveWorkspaceSyncConflict(
     } else if (conflict.entityType === "micro_tool") {
       const slug = String(p.slug ?? conflict.entityId);
       if (!conflict.remoteFiles || Object.keys(conflict.remoteFiles).length === 0) {
-        throw new Error("该微工具冲突快照缺少源码包文件，请稍后重新拉取后再试。");
+        throw new Error("该小工具冲突快照缺少源码包文件，请稍后重新拉取后再试。");
       }
       const rootToolsDir = join(store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
       const sourceDir = join(ensureToolSourcesRoot(store.dataDir), slug);

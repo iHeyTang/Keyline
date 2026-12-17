@@ -65,7 +65,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type KtoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
@@ -96,7 +96,7 @@ import {
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
 } from "../workspace-isolation.ts";
 import {
-  MAX_KLTOOL_ARCHIVE_BYTES,
+  MAX_KTOOL_ARCHIVE_BYTES,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,

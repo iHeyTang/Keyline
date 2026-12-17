@@ -18,7 +18,7 @@ import {
   sha256Hex,
   type ZipReadEntry,
   type ZipWriteEntry,
-} from "./kltool-zip.ts";
+} from "./ktool-zip.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
   ensureToolSourcesRoot,
@@ -486,7 +486,7 @@ function collectDirectoryFiles(
       return;
     }
     for (const name of items) {
-      if (IGNORED_TREE_NAMES.has(name) || name.endsWith(".kltool")) continue;
+      if (IGNORED_TREE_NAMES.has(name) || name.endsWith(".ktool")) continue;
       const full = join(dir, name);
       let lst;
       try {
@@ -847,7 +847,7 @@ export async function collectWorkspaceBackupV2Entries(
   }
   counts.connectors = endpoints.length;
 
-  // 10. Multi-file Micro-tools (.kltool v2 packages + optional tool data)
+  // 10. Multi-file Micro-tools (.ktool v2 packages + optional tool data)
   const microTools: BackupV2WorkspacePayload["microTools"] = [];
   let remainingToolDataBytes = MAX_TOOL_DATA_TOTAL_BYTES;
   for (const tool of store.workspace.listTools()) {
@@ -1871,7 +1871,7 @@ async function restoreParsedWorkspaceBackupV2(
     }
   }
 
-  // 8. Multi-file Micro-tools (.kltool v2 packages + optional tool data)
+  // 8. Multi-file Micro-tools (.ktool v2 packages + optional tool data)
   const existingTools = store.workspace.listTools();
   const rootToolsDir = join(store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
   const rootSourcesDir = ensureToolSourcesRoot(store.dataDir);
@@ -1970,7 +1970,7 @@ async function restoreParsedWorkspaceBackupV2(
         }
       }
     } catch (err) {
-      warnings.push(`恢复微工具「${tool.slug}」失败：${err instanceof Error ? err.message : String(err)}`);
+      warnings.push(`恢复小工具「${tool.slug}」失败：${err instanceof Error ? err.message : String(err)}`);
       skipped += 1;
     }
   }

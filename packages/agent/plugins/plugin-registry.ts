@@ -44,11 +44,11 @@ import {
   createZipArchive,
   extractZipArchive,
   isZipBuffer,
-  KLTOOL_CHECKSUMS_FILE,
+  KTOOL_CHECKSUMS_FILE,
   verifyArchiveChecksums,
   type ZipReadEntry,
   type ZipWriteEntry,
-} from "../kltool-zip.ts";
+} from "../ktool-zip.ts";
 import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
 import { LOCAL_EXECUTION_BACKEND_ID, LocalExecutionBackend } from "./local-execution-backend.ts";
 import { PluginProcessHost } from "./plugin-process.ts";
@@ -763,16 +763,16 @@ export function packKeylinePluginDir(dirPath: string): {
       throw new Error(`目录缺少 WebView 入口文件：${panel.entry}`);
     }
   }
-  const filtered = entries.filter((e) => e.name !== KLTOOL_CHECKSUMS_FILE);
+  const filtered = entries.filter((e) => e.name !== KTOOL_CHECKSUMS_FILE);
   const checksumsDoc = buildChecksumsDocument(filtered);
   const writeEntries: ZipWriteEntry[] = [
     ...filtered.map((e) => ({ name: e.name, data: e.data, mode: e.mode || 0o644 })),
-    { name: KLTOOL_CHECKSUMS_FILE, data: Buffer.from(JSON.stringify(checksumsDoc, null, 2), "utf8"), mode: 0o644 },
+    { name: KTOOL_CHECKSUMS_FILE, data: Buffer.from(JSON.stringify(checksumsDoc, null, 2), "utf8"), mode: 0o644 },
   ];
   const archive = createZipArchive(writeEntries);
   return {
     archive,
-    filename: `${manifest.slug}.klplugin`,
+    filename: `${manifest.slug}.kplugin`,
     manifest,
     fileCount: writeEntries.length,
   };
@@ -1350,7 +1350,7 @@ export class KeylinePluginRegistry {
   }
 
   private readSourceEntries(source: KeylinePluginImportSource): {
-    format: "klplugin-zip-v1" | "directory";
+    format: "kplugin-zip-v1" | "directory";
     entries: ZipReadEntry[];
     manifest: KeylinePluginManifest;
     hasChecksums: boolean;
@@ -1358,16 +1358,16 @@ export class KeylinePluginRegistry {
     iconDataUrl?: string;
     totalBytes: number;
   } {
-    let format: "klplugin-zip-v1" | "directory";
+    let format: "kplugin-zip-v1" | "directory";
     let entries: ZipReadEntry[];
 
     if (source.archiveBuffer || source.archiveBase64) {
       const buf = source.archiveBuffer
         ?? Buffer.from(source.archiveBase64!.replace(/^data:[^;]+;base64,/, "").trim(), "base64");
       if (!isZipBuffer(buf)) {
-        throw new Error("导入的文件不是有效的 .klplugin (ZIP) 插件包。");
+        throw new Error("导入的文件不是有效的 .kplugin (ZIP) 插件包。");
       }
-      format = "klplugin-zip-v1";
+      format = "kplugin-zip-v1";
       entries = extractZipArchive(buf, {
         maxFiles: MAX_PACKAGE_FILES,
         maxTotalBytes: MAX_PACKAGE_BYTES,
@@ -1381,7 +1381,7 @@ export class KeylinePluginRegistry {
       format = "directory";
       entries = collectPluginDirectoryEntries(targetDir);
     } else {
-      throw new Error("请提供 .klplugin 压缩包或本地插件目录路径。");
+      throw new Error("请提供 .kplugin 压缩包或本地插件目录路径。");
     }
 
     for (const entry of entries) {
@@ -1420,7 +1420,7 @@ export class KeylinePluginRegistry {
       }
     }
 
-    const hasChecksums = entries.some((e) => e.name === KLTOOL_CHECKSUMS_FILE);
+    const hasChecksums = entries.some((e) => e.name === KTOOL_CHECKSUMS_FILE);
     let checksumVerified = false;
     if (hasChecksums) {
       const verifyRes = verifyArchiveChecksums(entries);

@@ -110,7 +110,7 @@ export function prepareMatterTitlePromptBody(raw: string): string {
   if (!stripped) return "";
   if (MICRO_TOOL_WRAPPER_RE.test(stripped)) {
     const req = stripped.replace(MICRO_TOOL_WRAPPER_RE, "").trim();
-    return req ? `目标：制作 Keyline 本地微工具\n需求：${req}` : "目标：制作 Keyline 本地微工具";
+    return req ? `目标：制作 Keyline 本地小工具\n需求：${req}` : "目标：制作 Keyline 本地小工具";
   }
   return stripped.replace(COMPOSER_SKILL_DIRECTIVE_RE, "").trim();
 }
@@ -157,7 +157,7 @@ export const MATTER_TITLE_SYSTEM_PROMPT = [
   "严格要求：",
   "1. 只输出一行最终标题纯文本，不要输出 JSON、Markdown、编号、引号、书名号或任何前缀/解释（禁止“标题：”等字样）。",
   "2. 紧扣用户的核心目标与动作，保留关键专有名词（仓库/产品/模块/文档名、报错关键词、具体数字等），去掉“帮我/请/麻烦/能不能/看一下”等口语填充词。",
-  "3. 禁止编造原文未提及的项目名、产品名或细节；如果是制作微工具需求，标题应体现要做的具体工具主题。",
+  "3. 禁止编造原文未提及的项目名、产品名或细节；如果是制作小工具需求，标题应体现要做的具体工具主题。",
   "4. 语言与用户输入保持一致：中文或中英混排控制在 6–20 个字；纯英文控制在 3–8 个词（不超过 48 字符）。",
   "5. 标题末尾不要加句号、感叹号、问号、冒号或省略号。",
   "6. 如果输入信息确实完全空白或无法判断具体主题，只输出：SKIP",

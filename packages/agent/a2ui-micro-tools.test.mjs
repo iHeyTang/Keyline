@@ -171,7 +171,7 @@ test("Interactive A2UI micro-tool runs stateful 0-Token init -> userAction -> cl
     writeFileSync(join(pkgDir, "manifest.json"), JSON.stringify({
       slug: "a2ui-counter",
       title: "交互计数器",
-      description: "验证会话级 A2UI 微工具",
+      description: "验证会话级 A2UI 小工具",
       version: "1.0.0",
       entry: "command.mjs",
       ui: "a2ui",

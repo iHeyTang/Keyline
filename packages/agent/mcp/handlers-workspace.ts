@@ -76,7 +76,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type KtoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
@@ -118,7 +118,7 @@ import {
   normalizeIndependentVerifyInput,
 } from "../independent-verify.ts";
 import {
-  MAX_KLTOOL_ARCHIVE_BYTES,
+  MAX_KTOOL_ARCHIVE_BYTES,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
@@ -717,7 +717,7 @@ export async function handleWorkspaceMcpTool(
         let resolvedToolId: string | undefined;
         if (typeof args.toolId === "string" && args.toolId.trim()) {
           const tool = ws.findTool(args.toolId.trim());
-          if (!tool) throw new Error(`未找到微工具「${args.toolId.trim()}」，请先安装或核对标识。`);
+          if (!tool) throw new Error(`未找到小工具「${args.toolId.trim()}」，请先安装或核对标识。`);
           resolvedToolId = tool.id;
         }
         const toolInputJson = args.toolInput !== undefined && args.toolInput !== null
@@ -733,7 +733,7 @@ export async function handleWorkspaceMcpTool(
         const rawText = typeof args.text === "string" ? args.text.trim() : "";
         const text = rawText || playbook?.promptTemplate?.trim() || (resolvedToolId ? "" : title);
         if (!text && !resolvedToolId) {
-          throw new Error("请提供定时任务的执行内容（text）、绑定微工具（toolId）或快捷指令（playbookId）。");
+          throw new Error("请提供定时任务的执行内容（text）、绑定小工具（toolId）或快捷指令（playbookId）。");
         }
 
         const targetAgentId = typeof args.targetAgentId === "string" && args.targetAgentId.trim()
@@ -843,7 +843,7 @@ export async function handleWorkspaceMcpTool(
         let resolvedToolId: string | undefined;
         if (typeof args.toolId === "string" && args.toolId.trim()) {
           const tool = ws.findTool(args.toolId.trim());
-          if (!tool) throw new Error(`未找到微工具「${args.toolId.trim()}」，请先安装或核对标识。`);
+          if (!tool) throw new Error(`未找到小工具「${args.toolId.trim()}」，请先安装或核对标识。`);
           resolvedToolId = tool.id;
         }
         const extensions = Array.isArray(args.extensions)
@@ -1469,9 +1469,9 @@ export async function handleWorkspaceMcpTool(
         let resolvedToolId: string | undefined;
         if (rawKind === "tool_poll") {
           const rawTool = typeof args.toolId === "string" ? args.toolId.trim() : "";
-          if (!rawTool) throw new Error("tool_poll 必须提供微工具标识（toolId）。");
+          if (!rawTool) throw new Error("tool_poll 必须提供小工具标识（toolId）。");
           const tool = ws.findTool(rawTool);
-          if (!tool) throw new Error(`未找到微工具「${rawTool}」，请先核对标识或改用其他监听方式。`);
+          if (!tool) throw new Error(`未找到小工具「${rawTool}」，请先核对标识或改用其他监听方式。`);
           resolvedToolId = tool.id;
         }
 

@@ -6,10 +6,10 @@ import {
   MICRO_TOOL_PERMISSION_LABELS,
 } from "../../packages/agent/micro-tool-host-api.ts";
 import type {
-  InstallKlpackResult,
-  KlpackConflictMode,
-  KlpackInstallPreview,
-  KlpackPartnerOverride,
+  InstallKpackResult,
+  KpackConflictMode,
+  KpackInstallPreview,
+  KpackPartnerOverride,
 } from "../../packages/agent/template-pack.ts";
 import type { MarketplaceTemplateDetail } from "../../packages/agent/template-marketplace-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
@@ -33,14 +33,14 @@ export interface TemplateRemixModalProps {
   cloudSignedIn: boolean;
   onClose: () => void;
   onOpenRelatedSlug?: (slug: string) => void;
-  onInstalled?: (result: InstallKlpackResult) => void;
+  onInstalled?: (result: InstallKpackResult) => void;
   onJumpAfterInstall?: (dest: { section: "chat" | "tools" | "automations"; agentId?: string; toolId?: string }) => void;
 }
 
 interface InspectRpcResponse {
   source: "cloud" | "file";
   detail?: MarketplaceTemplateDetail;
-  preview: KlpackInstallPreview;
+  preview: KpackInstallPreview;
   archiveBase64: string;
 }
 
@@ -62,12 +62,12 @@ export function TemplateRemixModal({
   const [selectedTools, setSelectedTools] = useState<Set<string>>(() => new Set());
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(() => new Set());
   const [selectedAutomations, setSelectedAutomations] = useState<Set<string>>(() => new Set());
-  const [partnerOverrides, setPartnerOverrides] = useState<Record<string, KlpackPartnerOverride>>({});
+  const [partnerOverrides, setPartnerOverrides] = useState<Record<string, KpackPartnerOverride>>({});
   const [editingPartnerKey, setEditingPartnerKey] = useState<string | null>(null);
-  const [conflictMode, setConflictMode] = useState<KlpackConflictMode>("rename_copy");
+  const [conflictMode, setConflictMode] = useState<KpackConflictMode>("rename_copy");
 
   const [installing, setInstalling] = useState(false);
-  const [installResult, setInstallResult] = useState<InstallKlpackResult | null>(null);
+  const [installResult, setInstallResult] = useState<InstallKpackResult | null>(null);
   const [starred, setStarred] = useState(false);
   const [starCount, setStarCount] = useState(0);
   const [copiedShare, setCopiedShare] = useState(false);
@@ -143,7 +143,7 @@ export function TemplateRemixModal({
     setInstalling(true);
     setError(null);
     try {
-      const res = await workspaceRpc<InstallKlpackResult>("marketplace_install_remix", {
+      const res = await workspaceRpc<InstallKpackResult>("marketplace_install_remix", {
         archiveBase64: data.archiveBase64,
         source: data.source,
         slug: data.detail?.slug || manifest?.slug,
@@ -240,7 +240,7 @@ export function TemplateRemixModal({
                     onJumpAfterInstall({ section: "tools", toolId: installResult.created.tools[0]!.id });
                   }}
                 >
-                  去工具台打开微工具
+                  去工具台打开小工具
                 </Button>
               )}
               {!installResult.created.partners[0] && !installResult.created.tools[0] && (
@@ -306,7 +306,7 @@ export function TemplateRemixModal({
           <div className="kl-pack-section">
             <div className="kl-market-banner" data-tone="ok" style={{ marginBottom: 4 }}>
               <span>
-                导入完成！已在本地自动建立伙伴、技能、快捷指令与微工具的绑定关系，并记录 Remix 谱系。
+                导入完成！已在本地自动建立伙伴、技能、快捷指令与小工具的绑定关系，并记录 Remix 谱系。
               </span>
             </div>
             <ul className="kl-pack-sanitize-list">
@@ -317,7 +317,7 @@ export function TemplateRemixModal({
                 <li>新增/更新快捷指令：{installResult.created.playbooks.map((p) => p.title).join("、")}</li>
               )}
               {installResult.created.tools.length > 0 && (
-                <li>新增/更新微工具：{installResult.created.tools.map((t) => t.title).join("、")}</li>
+                <li>新增/更新小工具：{installResult.created.tools.map((t) => t.title).join("、")}</li>
               )}
               {installResult.created.skills.length > 0 && (
                 <li>新增/更新技能：{installResult.created.skills.map((s) => s.name).join("、")}</li>
@@ -349,7 +349,7 @@ export function TemplateRemixModal({
                 {data.detail?.official && (
                   <span className="kl-market-badge" data-tone="official">官方精选</span>
                 )}
-                <span>作者：{data.detail?.authorName || manifest.author?.name || "本地 .klpack"}</span>
+                <span>作者：{data.detail?.authorName || manifest.author?.name || "本地 .kpack"}</span>
                 {data.detail && (
                   <>
                     <span>· {data.detail.installCount} 安装</span>
@@ -430,11 +430,11 @@ export function TemplateRemixModal({
                 </li>
                 {elevatedPerms.length > 0 && (
                   <li>
-                    微工具申请高风险权限：
+                    小工具申请高风险权限：
                     {elevatedPerms.map((p) => MICRO_TOOL_PERMISSION_LABELS[p] || p).join("、")}
                   </li>
                 )}
-                {hasScripts && <li>包含微工具/技能可执行脚本，运行仍受 Keyline 本地沙箱与审批策略约束。</li>}
+                {hasScripts && <li>包含小工具/技能可执行脚本，运行仍受 Keyline 本地沙箱与审批策略约束。</li>}
                 {(contents?.automations?.length ?? 0) > 0 && (
                   <li>包含 {contents!.automations.length} 条自动化草稿，导入后默认暂停，需你手动确认再启用。</li>
                 )}
@@ -451,7 +451,7 @@ export function TemplateRemixModal({
                 <select
                   className="kl-market-select"
                   value={conflictMode}
-                  onChange={(e) => setConflictMode(e.target.value as KlpackConflictMode)}
+                  onChange={(e) => setConflictMode(e.target.value as KpackConflictMode)}
                 >
                   <option value="rename_copy">同名时保留副本 (Remix)</option>
                   <option value="overwrite">覆盖本地同名项</option>
@@ -575,7 +575,7 @@ export function TemplateRemixModal({
               {(contents?.tools ?? []).length > 0 && (
                 <div className="kl-pack-checklist">
                   <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--keyline-text-secondary)" }}>
-                    A2UI 微工具 ({selectedTools.size}/{contents!.tools.length})
+                    A2UI 小工具 ({selectedTools.size}/{contents!.tools.length})
                   </div>
                   {contents!.tools.map((tool) => {
                     const tp = data.preview.toolPreviews[tool.slug];

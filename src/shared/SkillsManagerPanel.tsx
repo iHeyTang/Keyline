@@ -592,7 +592,7 @@ export function SkillsManagerPanel({
               type="button"
               className="skm-btn skm-btn-ghost"
               style={{ padding: "2px 8px", fontSize: 11.5 }}
-              title="将此技能打包为 .klpack 或发布到模板广场"
+              title="将此技能打包为 .kpack 或发布到模板广场"
               onClick={() => {
                 window.dispatchEvent(new CustomEvent("keyline:open-template-share", {
                   detail: { skillIds: [skill.id] },

@@ -5,7 +5,7 @@ import { deflateRaw, deflateRawSync, inflateRaw, inflateRawSync } from "node:zli
 const deflateRawAsync = promisify(deflateRaw);
 const inflateRawAsync = promisify(inflateRaw);
 
-export const KLTOOL_CHECKSUMS_FILE = "checksums.json";
+export const KTOOL_CHECKSUMS_FILE = "checksums.json";
 
 export interface ZipWriteEntry {
   name: string;
@@ -29,7 +29,7 @@ export interface ZipReadLimits {
   maxSingleFileBytes?: number;
 }
 
-export interface KltoolChecksumsV1 {
+export interface KtoolChecksumsV1 {
   algorithm: "sha256";
   files: Record<string, string>;
 }
@@ -276,11 +276,11 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
   const maxSingleFileBytes = limits.maxSingleFileBytes ?? DEFAULT_MAX_SINGLE_FILE_BYTES;
 
   if (buffer.length < 22 || !isZipBuffer(buffer)) {
-    throw new Error("不是有效的 .kltool (ZIP) 压缩包文件。");
+    throw new Error("不是有效的 .ktool (ZIP) 压缩包文件。");
   }
   const eocdOffset = findEocdOffset(buffer);
   if (eocdOffset < 0) {
-    throw new Error(".kltool 压缩包已损坏（缺少目录结束记录）。");
+    throw new Error(".ktool 压缩包已损坏（缺少目录结束记录）。");
   }
 
   const diskNum = buffer.readUInt16LE(eocdOffset + 4);
@@ -290,13 +290,13 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
   const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
 
   if (diskNum !== 0 || cdDisk !== 0) {
-    throw new Error("不支持分卷 .kltool 压缩包。");
+    throw new Error("不支持分卷 .ktool 压缩包。");
   }
   if (totalEntries === 0xffff || cdOffset === 0xffffffff || cdSize === 0xffffffff) {
-    throw new Error("不支持超出标准 ZIP 体积上限的 .kltool 包。");
+    throw new Error("不支持超出标准 ZIP 体积上限的 .ktool 包。");
   }
   if (cdOffset + cdSize > eocdOffset) {
-    throw new Error(".kltool 压缩包目录偏移越界。");
+    throw new Error(".ktool 压缩包目录偏移越界。");
   }
 
   const descriptors: ParsedZipDescriptor[] = [];
@@ -306,10 +306,10 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
 
   for (let i = 0; i < totalEntries; i += 1) {
     if (cursor + 46 > cdOffset + cdSize) {
-      throw new Error(".kltool 压缩包中央目录截断。");
+      throw new Error(".ktool 压缩包中央目录截断。");
     }
     if (buffer.readUInt32LE(cursor) !== CENTRAL_DIR_HEADER_SIG) {
-      throw new Error(".kltool 压缩包中央目录签名无效。");
+      throw new Error(".ktool 压缩包中央目录签名无效。");
     }
 
     const versionMadeBy = buffer.readUInt16LE(cursor + 4);
@@ -326,11 +326,11 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
 
     const nextCursor = cursor + 46 + nameLen + extraLen + commentLen;
     if (nextCursor > cdOffset + cdSize) {
-      throw new Error(".kltool 压缩包目录项越界。");
+      throw new Error(".ktool 压缩包目录项越界。");
     }
 
     if ((gpFlags & 0x0001) !== 0) {
-      throw new Error("不支持加密的 .kltool 压缩包。");
+      throw new Error("不支持加密的 .ktool 压缩包。");
     }
 
     const rawName = buffer.subarray(cursor + 46, cursor + 46 + nameLen).toString("utf8");
@@ -340,13 +340,13 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
     const unixFullMode = creatorOs === 3 ? ((externalAttr >>> 16) & 0xffff) : 0;
     const fileTypeBits = unixFullMode & 0o170000;
     if (fileTypeBits === 0o120000) {
-      throw new Error(`安全校验失败：.kltool 包不允许包含符号链接（${rawName}）。`);
+      throw new Error(`安全校验失败：.ktool 包不允许包含符号链接（${rawName}）。`);
     }
 
     // Skip explicit directory entries (still reject suspicious paths)
     if (rawName.endsWith("/")) {
       if (rawName.startsWith("/") || rawName.includes("\\") || rawName.includes("..") || rawName.includes("\0")) {
-        throw new Error(`安全校验失败：.kltool 包内目录路径非法（${rawName}）。`);
+        throw new Error(`安全校验失败：.ktool 包内目录路径非法（${rawName}）。`);
       }
       continue;
     }
@@ -362,33 +362,33 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
     }
 
     if (seenNames.has(normalizedName)) {
-      throw new Error(`安全校验失败：.kltool 包存在重复文件条目（${normalizedName}）。`);
+      throw new Error(`安全校验失败：.ktool 包存在重复文件条目（${normalizedName}）。`);
     }
     seenNames.add(normalizedName);
 
     if (descriptors.length + 1 > maxFiles) {
-      throw new Error(`.kltool 包文件数量超出上限（最多 ${maxFiles} 个）。`);
+      throw new Error(`.ktool 包文件数量超出上限（最多 ${maxFiles} 个）。`);
     }
     if (uncompressedSize > maxSingleFileBytes) {
-      throw new Error(`.kltool 包内单文件 ${normalizedName} 超出体积上限。`);
+      throw new Error(`.ktool 包内单文件 ${normalizedName} 超出体积上限。`);
     }
     if (declaredUncompressedBytes + uncompressedSize > maxTotalBytes) {
-      throw new Error(`.kltool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
+      throw new Error(`.ktool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
     }
     declaredUncompressedBytes += uncompressedSize;
 
     if (localHeaderOffset + 30 > cdOffset) {
-      throw new Error(`.kltool 包文件头偏移无效（${normalizedName}）。`);
+      throw new Error(`.ktool 包文件头偏移无效（${normalizedName}）。`);
     }
     if (buffer.readUInt32LE(localHeaderOffset) !== LOCAL_FILE_HEADER_SIG) {
-      throw new Error(`.kltool 包本地文件头签名无效（${normalizedName}）。`);
+      throw new Error(`.ktool 包本地文件头签名无效（${normalizedName}）。`);
     }
     const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
     const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > cdOffset) {
-      throw new Error(`.kltool 包文件数据越界（${normalizedName}）。`);
+      throw new Error(`.ktool 包文件数据越界（${normalizedName}）。`);
     }
 
     descriptors.push({
@@ -406,10 +406,10 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
 
 function finalizeExtractedEntry(desc: ParsedZipDescriptor, data: Buffer): ZipReadEntry {
   if (data.length !== desc.uncompressedSize) {
-    throw new Error(`.kltool 包文件体积校验失败（${desc.normalizedName}）。`);
+    throw new Error(`.ktool 包文件体积校验失败（${desc.normalizedName}）。`);
   }
   if (crc32(data) !== desc.expectedCrc) {
-    throw new Error(`.kltool 包文件 CRC32 校验失败（${desc.normalizedName}）。`);
+    throw new Error(`.ktool 包文件 CRC32 校验失败（${desc.normalizedName}）。`);
   }
   const perm = desc.unixFullMode ? (desc.unixFullMode & 0o777) : 0o644;
   return {
@@ -435,16 +435,16 @@ export function extractZipArchive(buffer: Buffer, limits: ZipReadLimits = {}): Z
           maxOutputLength: Math.min(maxSingleFileBytes, maxTotalBytes - totalUncompressedBytes),
         });
       } catch {
-        throw new Error(`.kltool 包解压失败或疑似压缩炸弹（${desc.normalizedName}）。`);
+        throw new Error(`.ktool 包解压失败或疑似压缩炸弹（${desc.normalizedName}）。`);
       }
     } else {
-      throw new Error(`.kltool 包使用了不支持的压缩算法（method=${desc.method}）。`);
+      throw new Error(`.ktool 包使用了不支持的压缩算法（method=${desc.method}）。`);
     }
 
     const entry = finalizeExtractedEntry(desc, data);
     totalUncompressedBytes += entry.data.length;
     if (totalUncompressedBytes > maxTotalBytes) {
-      throw new Error(`.kltool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
+      throw new Error(`.ktool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
     }
     results.push(entry);
   }
@@ -471,16 +471,16 @@ export async function extractZipArchiveAsync(buffer: Buffer, limits: ZipReadLimi
           maxOutputLength: Math.min(maxSingleFileBytes, maxTotalBytes - totalUncompressedBytes),
         });
       } catch {
-        throw new Error(`.kltool 包解压失败或疑似压缩炸弹（${desc.normalizedName}）。`);
+        throw new Error(`.ktool 包解压失败或疑似压缩炸弹（${desc.normalizedName}）。`);
       }
     } else {
-      throw new Error(`.kltool 包使用了不支持的压缩算法（method=${desc.method}）。`);
+      throw new Error(`.ktool 包使用了不支持的压缩算法（method=${desc.method}）。`);
     }
 
     const entry = finalizeExtractedEntry(desc, data);
     totalUncompressedBytes += entry.data.length;
     if (totalUncompressedBytes > maxTotalBytes) {
-      throw new Error(`.kltool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
+      throw new Error(`.ktool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
     }
     results.push(entry);
   }
@@ -488,10 +488,10 @@ export async function extractZipArchiveAsync(buffer: Buffer, limits: ZipReadLimi
   return results;
 }
 
-export function buildChecksumsDocument(entries: { name: string; data: Uint8Array }[]): KltoolChecksumsV1 {
+export function buildChecksumsDocument(entries: { name: string; data: Uint8Array }[]): KtoolChecksumsV1 {
   const files: Record<string, string> = {};
   const sorted = [...entries]
-    .filter((entry) => entry.name !== KLTOOL_CHECKSUMS_FILE)
+    .filter((entry) => entry.name !== KTOOL_CHECKSUMS_FILE)
     .sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of sorted) {
     files[entry.name] = sha256Hex(entry.data);
@@ -506,7 +506,7 @@ export function verifyArchiveChecksums(entries: ZipReadEntry[]): {
   hasChecksums: boolean;
   verified: boolean;
 } {
-  const checksumEntry = entries.find((e) => e.name === KLTOOL_CHECKSUMS_FILE);
+  const checksumEntry = entries.find((e) => e.name === KTOOL_CHECKSUMS_FILE);
   if (!checksumEntry) {
     return { hasChecksums: false, verified: false };
   }
@@ -514,7 +514,7 @@ export function verifyArchiveChecksums(entries: ZipReadEntry[]): {
   try {
     parsed = JSON.parse(checksumEntry.data.toString("utf8"));
   } catch {
-    throw new Error(".kltool 包的 checksums.json 格式损坏。");
+    throw new Error(".ktool 包的 checksums.json 格式损坏。");
   }
   if (
     !parsed
@@ -525,13 +525,13 @@ export function verifyArchiveChecksums(entries: ZipReadEntry[]): {
     || typeof (parsed as Record<string, unknown>).files !== "object"
     || Array.isArray((parsed as Record<string, unknown>).files)
   ) {
-    throw new Error(".kltool 包的 checksums.json 结构无效。");
+    throw new Error(".ktool 包的 checksums.json 结构无效。");
   }
 
-  const declared = (parsed as KltoolChecksumsV1).files;
+  const declared = (parsed as KtoolChecksumsV1).files;
   const actualMap = new Map<string, Buffer>();
   for (const entry of entries) {
-    if (entry.name === KLTOOL_CHECKSUMS_FILE) continue;
+    if (entry.name === KTOOL_CHECKSUMS_FILE) continue;
     actualMap.set(entry.name, entry.data);
   }
 
@@ -540,16 +540,16 @@ export function verifyArchiveChecksums(entries: ZipReadEntry[]): {
     const expectedHex = String(declared[relPath] ?? "").trim().toLowerCase();
     const buf = actualMap.get(relPath);
     if (!buf) {
-      throw new Error(`.kltool 完整性校验失败：缺少声明的文件 ${relPath}`);
+      throw new Error(`.ktool 完整性校验失败：缺少声明的文件 ${relPath}`);
     }
     const actualHex = sha256Hex(buf);
     if (actualHex !== expectedHex) {
-      throw new Error(`.kltool 完整性校验失败：文件 ${relPath} 哈希不匹配，可能已被篡改或损坏。`);
+      throw new Error(`.ktool 完整性校验失败：文件 ${relPath} 哈希不匹配，可能已被篡改或损坏。`);
     }
   }
   for (const relPath of actualMap.keys()) {
     if (!Object.prototype.hasOwnProperty.call(declared, relPath)) {
-      throw new Error(`.kltool 完整性校验失败：发现未列入校验清单的文件 ${relPath}`);
+      throw new Error(`.ktool 完整性校验失败：发现未列入校验清单的文件 ${relPath}`);
     }
   }
 

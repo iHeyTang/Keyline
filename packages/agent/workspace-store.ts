@@ -3646,7 +3646,7 @@ export class WorkspaceStore {
       throw new Error(`不支持的工具归属模式：${String(scopeMode)}`);
     }
     if (existing.sourceKind === "builtin" && scopeMode !== "global") {
-      throw new Error("内置微工具始终为日常通用，不支持改为项目工具。");
+      throw new Error("内置小工具始终为日常通用，不支持改为项目工具。");
     }
     let nextProjectId: string | null = null;
     if (scopeMode === "project") {

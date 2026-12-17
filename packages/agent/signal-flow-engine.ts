@@ -833,7 +833,7 @@ export class SignalFlowEngine {
               ? `续接原任务 ${dedup.linkedTargetId}`
               : `新建任务（${pseudoFlow.target.autonomyLevel ?? "L2_isolated_work"}）`;
           } else if (pseudoFlow.target.kind === "run_micro_tool") {
-            resolvedTargetPreview = `运行 0-Token 微工具：${pseudoFlow.target.toolId}`;
+            resolvedTargetPreview = `运行 0-Token 小工具：${pseudoFlow.target.toolId}`;
           } else if (pseudoFlow.target.kind === "write_knowledge") {
             resolvedTargetPreview = pseudoFlow.target.destination === "project_wiki"
               ? `写入项目 Wiki${pseudoFlow.target.stageForReview ? "（存草稿待确认）" : ""}`
@@ -1715,7 +1715,7 @@ export class SignalFlowEngine {
         outcome: "dispatched",
         targetKind: "run_micro_tool",
         targetId: target.toolId,
-        summary: `0-Token 微工具已执行：${boundText(ran.outputText || "完成", 160)}`,
+        summary: `0-Token 小工具已执行：${boundText(ran.outputText || "完成", 160)}`,
       });
       return { kind: "dispatched", targetKind: "tool", targetId: target.toolId };
     }

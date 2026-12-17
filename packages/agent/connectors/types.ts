@@ -753,7 +753,7 @@ export interface ConnectorDefaultPolicies {
 }
 
 export interface PluginConnectorContribution {
-  /** Optional sub-id when a single .klplugin contributes multiple connectors. */
+  /** Optional sub-id when a single .kplugin contributes multiple connectors. */
   id?: string;
   role: ConnectorPlatformRole;
   capabilities: ConnectorCapabilities;

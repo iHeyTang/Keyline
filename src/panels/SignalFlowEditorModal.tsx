@@ -77,7 +77,7 @@ const SOURCE_OPTIONS: Array<{ value: SignalSourceKind; label: string }> = [
   { value: "github_repo", label: "GitHub 仓库动态" },
   { value: "web_url", label: "网页内容变更" },
   { value: "folder", label: "本地文件夹" },
-  { value: "micro_tool", label: "微工具轮询" },
+  { value: "micro_tool", label: "小工具轮询" },
   { value: "webhook", label: "Webhook 回调" },
 ];
 
@@ -102,7 +102,7 @@ const DEDUP_OPTIONS: Array<{ value: SignalDedupMode; label: string }> = [
 const TARGET_MODE_OPTIONS: Array<{ value: Exclude<SignalTargetConfig["kind"], "execute_action">; label: string }> = [
   { value: "wake_or_create_matter", label: "智能体任务（同来源自动续接，推荐）" },
   { value: "create_matter", label: "智能体任务（每次新建独立任务）" },
-  { value: "run_micro_tool", label: "仅运行 0-Token 微工具" },
+  { value: "run_micro_tool", label: "仅运行 0-Token 小工具" },
   { value: "write_knowledge", label: "写入项目 Wiki / 长期记忆" },
 ];
 
@@ -119,7 +119,7 @@ function buildPartnerSetupPrompt(userIntent: string): string {
     "",
     "【配置步骤与原则】",
     "1. 按「触发器（何时触发）+ 任务（触发后做什么）」的灵活方式设计，任务说明保持自然清晰，不要套用僵硬流程。",
-    "2. 如涉及飞书多维表格、外部群聊或三方数据，先调用 `feishu_bitable_inspect` / `feishu_bitable_list_records` 等工具探查真实表头与样例；若需要自定义三方接口采集，可用 `keyline_save_micro_tool` 沉淀一个 0-Token 微工具。",
+    "2. 如涉及飞书多维表格、外部群聊或三方数据，先调用 `feishu_bitable_inspect` / `feishu_bitable_list_records` 等工具探查真实表头与样例；若需要自定义三方接口采集，可用 `keyline_save_micro_tool` 沉淀一个 0-Token 小工具。",
     "3. 用 `signal_flow_dry_run` 试跑真实样本，核对筛选条件是否准确、会不会误触历史记录；如果有不明确的链接、字段或权限，直接在对话里向主人确认。",
     "4. 确认无误后调用 `signal_flow_upsert`（或 `schedule_upsert` / `watcher_upsert`）落盘启用；对外写操作默认开启「先存草稿等主人收尾（stage_for_review）」，并在回复中简明汇报触发条件、任务说明与试跑结果。",
   ].join("\n");
@@ -699,11 +699,11 @@ export function SignalFlowEditorModal({
       return;
     }
     if (sourceKind === "micro_tool" && !sourceToolId) {
-      setManualError("请选择一个用于拉取数据的微工具。");
+      setManualError("请选择一个用于拉取数据的小工具。");
       return;
     }
     if (targetKind === "run_micro_tool" && !targetToolId) {
-      setManualError("请在「更多设置」中选择要执行的微工具。");
+      setManualError("请在「更多设置」中选择要执行的小工具。");
       return;
     }
     setSaving(true);
@@ -1248,21 +1248,21 @@ export function SignalFlowEditorModal({
             {sourceKind === "micro_tool" && (
               enabledMicroTools.length > 0 ? (
                 <CapsuleSelect
-                  aria-label="数据采集微工具"
+                  aria-label="数据采集小工具"
                   className="pp-onboard-select"
                   variant="compact"
-                  selectedLabel={selectedSourceTool ? selectedSourceTool.title : "选择微工具"}
+                  selectedLabel={selectedSourceTool ? selectedSourceTool.title : "选择小工具"}
                   value={sourceToolId}
                   onChange={(e) => setSourceToolId(e.target.value)}
                 >
-                  <option value="">选择微工具…</option>
+                  <option value="">选择小工具…</option>
                   {enabledMicroTools.map((t) => (
                     <option key={t.id} value={t.id}>{t.title}</option>
                   ))}
                 </CapsuleSelect>
               ) : (
                 <div className="pp-auto-readonly-note">
-                  当前还没有自定义微工具。可以先切换到「一句话新建」，点击「交给伙伴对话配置」让伙伴帮你写一个。
+                  当前还没有自定义小工具。可以先切换到「一句话新建」，点击「交给伙伴对话配置」让伙伴帮你写一个。
                 </div>
               )
             )}
@@ -1542,16 +1542,16 @@ export function SignalFlowEditorModal({
 
                 {targetKind === "run_micro_tool" && (
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-target-tool">执行微工具</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-target-tool">执行小工具</label>
                     <CapsuleSelect
                       id="auto-adv-target-tool"
                       className="pp-onboard-select"
                       variant="compact"
-                      selectedLabel={selectedTargetTool ? selectedTargetTool.title : "选择微工具"}
+                      selectedLabel={selectedTargetTool ? selectedTargetTool.title : "选择小工具"}
                       value={targetToolId}
                       onChange={(e) => setTargetToolId(e.target.value)}
                     >
-                      <option value="">选择微工具…</option>
+                      <option value="">选择小工具…</option>
                       {enabledMicroTools.map((t) => (
                         <option key={t.id} value={t.id}>{t.title}</option>
                       ))}

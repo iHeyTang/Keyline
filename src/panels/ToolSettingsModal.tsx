@@ -244,7 +244,7 @@ export function ToolSettingsModal({
                 <div className="tool-settings-row">
                   <span className="tool-settings-row-copy">
                     <span className="tool-settings-row-label">复用改造</span>
-                    <span className="tool-settings-row-desc">移除硬编码路径，改造成通用微工具</span>
+                    <span className="tool-settings-row-desc">移除硬编码路径，改造成通用小工具</span>
                   </span>
                   <Button
                     variant="glass"
@@ -298,7 +298,7 @@ export function ToolSettingsModal({
                     disabled={busy}
                     onClick={() => { void onExport(); }}
                   >
-                    导出 .kltool
+                    导出 .ktool
                   </Button>
                 )}
                 {onClearData && (

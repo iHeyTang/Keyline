@@ -21,7 +21,7 @@ const ACTION_TYPE_LABELS: Record<StagedActionType, string> = {
   connector_reply: "发送外部消息",
   github_issue_comment: "GitHub 评论",
   project_wiki_write: "写入项目 Wiki",
-  micro_tool_run: "运行微工具",
+  micro_tool_run: "运行小工具",
 };
 
 const STATUS_LABEL: Record<StagedActionRecord["status"], string> = {

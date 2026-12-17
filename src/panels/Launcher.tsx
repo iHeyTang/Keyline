@@ -1538,7 +1538,7 @@ export function Launcher() {
         dismiss();
       }
     } catch {
-      setFeedback({ tone: "error", text: "无法打开微工具窗口。" });
+      setFeedback({ tone: "error", text: "无法打开小工具窗口。" });
     }
   }, [dismiss, enabledBuiltinIds, instantLocalResult]);
 
@@ -1569,7 +1569,7 @@ export function Launcher() {
       await openDesk({ toolId: tool.id });
       dismiss();
     } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开微工具。" });
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开小工具。" });
     }
   }, [dismiss, openDesk, resolveToolLaunchContext]);
 
@@ -3167,7 +3167,7 @@ export function Launcher() {
                               ? toolProj.name
                               : effectiveToolScopeMode(tool) === "project_bound"
                                 ? (matchedDesktopProject ? matchedDesktopProject.project.name : "多项目复用")
-                                : (tool.sourceKind === "builtin" ? "内置工具" : tool.sourceKind === "agent_authored" ? "自定义工具" : "微工具")}
+                                : (tool.sourceKind === "builtin" ? "内置工具" : tool.sourceKind === "agent_authored" ? "自定义工具" : "小工具")}
                           </span>
                         </div>
                       );

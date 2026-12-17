@@ -1,10 +1,10 @@
 import type { KeylineCloudService } from "./keyline-cloud.ts";
 import type {
-  KlpackCategory,
-  KlpackCounts,
-  KlpackManifestV1,
-  KlpackSecuritySummary,
-  KlpackTemplateKind,
+  KpackCategory,
+  KpackCounts,
+  KpackManifestV1,
+  KpackSecuritySummary,
+  KpackTemplateKind,
 } from "./template-pack.ts";
 
 export type MarketplaceSortMode = "popular" | "latest" | "remixed" | "featured";
@@ -14,11 +14,11 @@ export interface MarketplaceCatalogItem {
   id: string;
   slug: string;
   source: "cloud";
-  kind: KlpackTemplateKind;
+  kind: KpackTemplateKind;
   title: string;
   summary: string;
   description?: string;
-  category: KlpackCategory;
+  category: KpackCategory;
   tags: string[];
   icon: string;
   version: string;
@@ -33,8 +33,8 @@ export interface MarketplaceCatalogItem {
     title: string;
     authorName?: string;
   };
-  counts: KlpackCounts;
-  security: KlpackSecuritySummary;
+  counts: KpackCounts;
+  security: KpackSecuritySummary;
   packSha256: string;
   packSizeBytes: number;
   installCount: number;
@@ -50,12 +50,12 @@ export interface MarketplaceCatalogItem {
 }
 
 export interface MarketplaceTemplateDetail extends MarketplaceCatalogItem {
-  manifest?: KlpackManifestV1;
+  manifest?: KpackManifestV1;
   recentRemixes: Array<{
     slug: string;
     title: string;
     authorName: string;
-    kind: KlpackTemplateKind;
+    kind: KpackTemplateKind;
     installCount: number;
     createdAt: number;
   }>;
@@ -247,11 +247,11 @@ export class TemplateMarketplaceClient {
 
   async publishTemplate(payload: {
     slug?: string;
-    kind: KlpackTemplateKind;
+    kind: KpackTemplateKind;
     title: string;
     summary: string;
     description?: string;
-    category: KlpackCategory;
+    category: KpackCategory;
     tags: string[];
     icon?: string;
     version: string;
@@ -260,9 +260,9 @@ export class TemplateMarketplaceClient {
     remixedFromSlug?: string;
     remixedFromTitle?: string;
     remixedFromAuthor?: string;
-    counts: KlpackCounts;
-    security: KlpackSecuritySummary;
-    manifest: KlpackManifestV1;
+    counts: KpackCounts;
+    security: KpackSecuritySummary;
+    manifest: KpackManifestV1;
     archiveBase64: string;
   }): Promise<{ template: MarketplaceTemplateDetail; updatedExisting: boolean }> {
     const res = await this.fetchJson<{
@@ -286,7 +286,7 @@ export class TemplateMarketplaceClient {
       title?: string;
       summary?: string;
       description?: string;
-      category?: KlpackCategory;
+      category?: KpackCategory;
       tags?: string[];
       visibility?: MarketplaceVisibilityMode;
     },
