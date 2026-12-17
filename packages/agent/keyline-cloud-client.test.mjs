@@ -846,10 +846,89 @@ test("buildDeviceCapabilitiesSnapshot reports active partners and direct channel
     seedTestTeam(store.workspace);
     const snap = buildDeviceCapabilitiesSnapshot(store);
     assert.equal(snap.supportsWorkstation, true);
+    assert.equal(snap.supportsRpcTunnel, true);
     assert.ok(Array.isArray(snap.agents) && snap.agents.length > 0, "expected active partners in device capabilities");
     const first = snap.agents[0];
     assert.ok(first.id && first.name && first.slug);
   } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("KeylineCloudService handles rpc:request with direct/chunked rpc:response and watcher-gated rpc:event", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-rpc-tunnel-"));
+  const store = new AgentStore(dir);
+  const { KeylineCloudService } = await import("./keyline-cloud.ts");
+  const sentFrames = [];
+  const service = new KeylineCloudService({
+    store,
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    callbacks: {
+      onRpcRequest: async ({ method, args }) => {
+        if (method === "small_ping") return { pong: args.value };
+        if (method === "big_snapshot") return { text: "中".repeat(45_000) };
+        throw new Error(`blocked:${method}`);
+      },
+    },
+  });
+
+  try {
+    // Inject a minimal live socket stub to test framing, chunking, and watcher gating deterministically
+    service.ws = {
+      readyState: 1,
+      send: (raw) => sentFrames.push(JSON.parse(raw)),
+      close: () => {},
+    };
+
+    // Initially no watchers -> publishTunnelEvent sends nothing
+    assert.equal(service.hasRpcWatchers(), false);
+    service.publishTunnelEvent("agent-delta", { runId: "r0", delta: "ignored" });
+    assert.equal(sentFrames.length, 0);
+
+    // Watcher subscribes -> publishTunnelEvent delivers
+    await service.handleWsMessage(JSON.stringify({ type: "rpc:watchers", count: 1 }));
+    assert.equal(service.hasRpcWatchers(), true);
+    service.publishTunnelEvent("agent-delta", { runId: "r1", delta: "hello" });
+    assert.equal(sentFrames.length, 1);
+    assert.equal(sentFrames[0].type, "rpc:event");
+    assert.equal(sentFrames[0].event, "agent-delta");
+
+    // Small RPC response -> single rpc:response frame
+    sentFrames.length = 0;
+    await service.handleWsMessage(JSON.stringify({
+      type: "rpc:request",
+      reqId: "req_small",
+      sourceDeviceId: "web_1",
+      sourceDeviceName: "Chrome",
+      method: "small_ping",
+      args: { value: 42 },
+    }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sentFrames.length, 1);
+    assert.equal(sentFrames[0].type, "rpc:response");
+    assert.equal(sentFrames[0].ok, true);
+    assert.deepEqual(sentFrames[0].result, { pong: 42 });
+
+    // Large CJK RPC response (~135KB UTF-8) -> transparently chunked into <= 96KB UTF-8 frames
+    sentFrames.length = 0;
+    await service.handleWsMessage(JSON.stringify({
+      type: "rpc:request",
+      reqId: "req_big",
+      sourceDeviceId: "web_1",
+      sourceDeviceName: "Chrome",
+      method: "big_snapshot",
+      args: {},
+    }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(sentFrames.length >= 2, `expected multiple chunks, got ${sentFrames.length}`);
+    assert.ok(sentFrames.every((f) => f.type === "rpc:chunk" && f.kind === "rpc:response" && f.reqId === "req_big"));
+    assert.ok(sentFrames.every((f) => Buffer.byteLength(JSON.stringify(f), "utf8") < 120_000));
+    const reassembled = JSON.parse(sentFrames.map((f) => f.data).join(""));
+    assert.equal(reassembled.ok, true);
+    assert.equal(reassembled.result.text.length, 45_000);
+  } finally {
+    service.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

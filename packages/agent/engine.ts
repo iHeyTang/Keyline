@@ -352,8 +352,32 @@ import {
 } from "./workspace-sync.ts";
 import {
   KeylineCloudService,
+  type CloudInboundRpcRequest,
   type CloudInboundWorkstationDispatch,
 } from "./keyline-cloud.ts";
+
+const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
+  "agent-delta",
+  "a2ui-session-update",
+  "cloud-state-update",
+  "agent-runtime-error",
+]);
+
+const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
+  "secret_approval_submit",
+  "tool_secret_set",
+  "tool_secret_delete",
+  "tool_secret_get",
+  "cloud_auth_logout",
+  "cloud_auth_send_code",
+  "cloud_auth_verify_code",
+  "cloud_auth_oauth_start",
+  "cloud_auth_oauth_complete",
+  "cloud_server_url_set",
+  "browser_viewport_sync",
+  "browser_chrome_import",
+  "browser_chrome_list_profiles",
+]);
 import { evaluatePartnerEngineConsistency } from "./engine-consistency.ts";
 import { applyPlaybookVariables } from "./composer-commands.ts";
 import {
@@ -589,12 +613,18 @@ export class AgentEngine {
     this.host = host;
     this.publish = (snapshot) => {
       publish(snapshot);
+      this.cloudService?.publishTunnelEvent("agent-event", snapshot);
       if (this.stagedUpdate) {
         this.emitUpdateStateIfChanged();
         this.maybeTriggerDrainSwap();
       }
     };
-    this.emitCustomEvent = emitCustomEvent;
+    this.emitCustomEvent = (event, payload) => {
+      emitCustomEvent?.(event, payload);
+      if (REMOTE_CLOUD_FORWARDED_EVENTS.has(event)) {
+        this.cloudService?.publishTunnelEvent(event, payload);
+      }
+    };
     this.runtimeHash = options?.runtimeHash?.trim() || undefined;
     this.daemonMode = options?.daemonMode === true;
     this.plannedResumeDelayMs = Math.max(0, options?.plannedResumeDelayMs ?? 600);
@@ -1913,6 +1943,7 @@ export class AgentEngine {
             }
           }
         },
+        onRpcRequest: (req) => this.handleInboundCloudRpc(req),
       },
     });
     this.marketplaceClient = new TemplateMarketplaceClient(this.cloudService);
@@ -9926,6 +9957,70 @@ export class AgentEngine {
           this.cloudService.authenticatedJson<T>(path, init),
       },
     };
+  }
+
+  private async handleInboundCloudRpc(req: CloudInboundRpcRequest): Promise<unknown> {
+    if (this.closed) {
+      throw new Error("桌面端 Agent 引擎已关闭。");
+    }
+    const method = req.method.trim();
+    if (!method || REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
+      throw new Error(`操作「${method || "unknown"}」仅限在本机桌面端执行，不支持远程网页调用。`);
+    }
+
+    const args: Record<string, unknown> = { ...(req.args ?? {}) };
+
+    // Security guardrail: never allow approving blind secret input remotely
+    if (method === "approval_resolve" && args.status === "approved" && typeof args.approvalId === "string") {
+      try {
+        const existing = this.store.workspace.getApproval(args.approvalId);
+        if (existing?.actionKind === "secret_input") {
+          throw new Error("机密信息仅允许在发起审批的本机桌面端安全录入，禁止远程放行。");
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes("机密信息")) throw err;
+      }
+    }
+
+    // Materialize cloud-uploaded or inline web attachments for message/matter RPCs
+    if (
+      (method === "send" || method === "background_submit" || method === "matter_create" || method === "matter_instruct")
+      && Array.isArray(args.attachments)
+      && args.attachments.length > 0
+    ) {
+      const prepared: Array<Record<string, unknown>> = [];
+      for (const rawAtt of args.attachments.slice(0, 6)) {
+        if (!rawAtt || typeof rawAtt !== "object") continue;
+        const att = rawAtt as Record<string, unknown>;
+        if (typeof att.cloudAttachmentId === "string" && att.cloudAttachmentId.trim()) {
+          const downloaded = await this.cloudService.downloadRelayAttachment(
+            att.cloudAttachmentId.trim(),
+            `web_rpc_${req.reqId}`,
+          );
+          prepared.push({
+            name: downloaded.filename,
+            mimeType: downloaded.mimeType,
+            stagedPath: downloaded.localPath,
+          });
+        } else if (typeof att.artifactId === "string" && att.artifactId.trim()) {
+          prepared.push({ artifactId: att.artifactId.trim() });
+        } else if (typeof att.base64 === "string" && att.base64.length > 0) {
+          prepared.push({
+            name: typeof att.name === "string" && att.name.trim() ? att.name.trim() : "attachment",
+            mimeType:
+              typeof att.mimeType === "string" && att.mimeType.trim()
+                ? att.mimeType.trim()
+                : typeof att.mime === "string" && att.mime.trim()
+                  ? att.mime.trim()
+                  : "application/octet-stream",
+            base64: att.base64,
+          });
+        }
+      }
+      args.attachments = prepared;
+    }
+
+    return await this.handle(method, args);
   }
 
   private async handleInboundWorkstationDispatch(dispatch: CloudInboundWorkstationDispatch): Promise<void> {

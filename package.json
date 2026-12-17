@@ -9,6 +9,7 @@
     "dev:mac": "node scripts/dev-macos.mjs",
     "migrate:dev-to-release": "node scripts/migrate-dev-to-release.mjs",
     "build": "tsc --noEmit && tsc -p packages/agent/tsconfig.json && vite build",
+    "build:web": "vite build --config vite.web.config.ts",
     "tauri": "tauri",
     "prepare:runtime": "node scripts/prepare-runtime.mjs",
     "test:agent": "npm run prepare:runtime -- --runner-only && node scripts/run-tests.mjs agent",
