@@ -1665,6 +1665,7 @@ export interface LiveRunSummary {
   phase: RunPhase;
   kind: "chat" | "task";
   backgroundTaskId?: string;
+  rootTaskId?: string;
   startedAt: number;
 }
 

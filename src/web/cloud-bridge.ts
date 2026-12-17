@@ -178,6 +178,13 @@ class CloudWebBridge {
   private pendingRefreshChannelId: string | null = null;
   private reconnectAttempt = 0;
   private refreshInFlight: Promise<StoredSession> | null = null;
+  private eventChunks = new Map<string, {
+    event: string;
+    total: number;
+    received: number;
+    parts: string[];
+    createdAt: number;
+  }>();
 
   private eventListeners = new Map<string, Set<EventListenerFn>>();
   private stateListeners = new Set<StateListenerFn>();
@@ -666,6 +673,7 @@ class CloudWebBridge {
       window.clearTimeout(this.refreshWorkspaceTimer);
       this.refreshWorkspaceTimer = null;
     }
+    this.eventChunks.clear();
   }
 
   private scheduleWorkspaceRefresh(channelId?: string): void {
@@ -713,7 +721,10 @@ class CloudWebBridge {
     }
 
     if (type === "workspace:updated") {
+      const changedTypes = Array.isArray(msg.changedTypes) ? (msg.changedTypes as string[]) : [];
+      const matterIds = Array.isArray(msg.matterIds) ? (msg.matterIds as string[]) : [];
       const chIds = Array.isArray(msg.channelIds) ? (msg.channelIds as string[]) : [];
+      this.emitEvent("cloud-workspace-updated", { changedTypes, matterIds, channelIds: chIds });
       this.scheduleWorkspaceRefresh(chIds[0]);
       return;
     }
@@ -722,6 +733,48 @@ class CloudWebBridge {
       const eventName = typeof msg.event === "string" ? msg.event : "";
       if (eventName) {
         this.emitEvent(eventName, msg.payload);
+      }
+      return;
+    }
+
+    if (type === "rpc:chunk" && msg.kind === "rpc:event") {
+      const transferId = typeof msg.transferId === "string" ? msg.transferId : "";
+      const chunkIndex = Number(msg.chunkIndex);
+      const totalChunks = Number(msg.totalChunks);
+      const data = typeof msg.data === "string" ? msg.data : "";
+      if (!transferId || !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) || totalChunks <= 0 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+        return;
+      }
+      const now = Date.now();
+      for (const [key, buf] of this.eventChunks.entries()) {
+        if (now - buf.createdAt > 30_000) this.eventChunks.delete(key);
+      }
+      let buf = this.eventChunks.get(transferId);
+      if (!buf) {
+        buf = {
+          event: typeof msg.event === "string" ? msg.event : "",
+          total: totalChunks,
+          received: 0,
+          parts: new Array<string>(totalChunks),
+          createdAt: now,
+        };
+        this.eventChunks.set(transferId, buf);
+      }
+      if (buf.parts[chunkIndex] === undefined) {
+        buf.parts[chunkIndex] = data;
+        buf.received += 1;
+      }
+      if (buf.received >= buf.total) {
+        this.eventChunks.delete(transferId);
+        try {
+          const parsed = JSON.parse(buf.parts.join("")) as { event?: string; payload?: unknown };
+          const eventName = (typeof parsed.event === "string" && parsed.event) || buf.event;
+          if (eventName) {
+            this.emitEvent(eventName, parsed.payload);
+          }
+        } catch {
+          // ignore malformed chunked event payload
+        }
       }
       return;
     }

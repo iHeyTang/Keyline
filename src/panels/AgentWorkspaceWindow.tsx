@@ -1212,6 +1212,13 @@ export function AgentWorkspaceWindow({
         if (!mounted || !event.payload) return;
         setCloudStatus(event.payload);
       }),
+      listen<{ changedTypes?: string[]; matterIds?: string[]; channelIds?: string[] }>("cloud-workspace-updated", () => {
+        if (!mounted || document.hidden) {
+          needsRefreshOnVisible = true;
+          return;
+        }
+        scheduleEventBundleSync(220);
+      }),
     ]).then((list) => {
       if (mounted) unlisteners.push(...list);
       else list.forEach((fn) => fn());
@@ -2803,7 +2810,14 @@ export function AgentWorkspaceWindow({
       || viewedLiveMatter.matterPhase === "finalizing"
       || viewedLiveMatter.task.status === "queued"
       || viewedLiveMatter.task.status === "running"
+      || viewedLiveMatterXray?.hasActiveLeadTurn
+      || (viewedLiveMatter.activeAsyncCommands?.length ?? 0) > 0
       || (viewedLiveMatter.subtasksPreview ?? []).some((s) => s.status === "queued" || s.status === "running")
+      || (bundle?.liveRuns ?? []).some((r) => (
+        r.backgroundTaskId === viewedLiveMatterId
+        || r.rootTaskId === viewedLiveMatterId
+        || (viewedLiveMatter.task.channelId && r.channelId === viewedLiveMatter.task.channelId)
+      ))
       || Object.values(viewedLiveMatterXray?.runsByTask ?? {}).some((r) => r.status === "running")
     ),
   );
@@ -2816,6 +2830,37 @@ export function AgentWorkspaceWindow({
     }, 1_200);
     return () => window.clearInterval(timer);
   }, [viewedLiveMatterId, viewedMatterHasActiveWork, loadMatterXray]);
+
+  useEffect(() => {
+    if (!viewedLiveMatterId) return;
+    let mounted = true;
+    let refreshTimer: number | null = null;
+    const unlistenPromise = listen<{ changedTypes?: string[]; matterIds?: string[] }>(
+      "cloud-workspace-updated",
+      (event) => {
+        if (!mounted || document.hidden) return;
+        const payload = event.payload ?? {};
+        const matterIds = Array.isArray(payload.matterIds) ? payload.matterIds : [];
+        const changedTypes = Array.isArray(payload.changedTypes) ? payload.changedTypes : [];
+        const relevant = matterIds.includes(viewedLiveMatterId)
+          || changedTypes.includes("live_state")
+          || changedTypes.includes("matter_xray");
+        if (!relevant) return;
+        if (refreshTimer !== null) return;
+        refreshTimer = window.setTimeout(() => {
+          refreshTimer = null;
+          if (mounted && !document.hidden) {
+            void loadMatterXray(viewedLiveMatterId);
+          }
+        }, 200);
+      },
+    );
+    return () => {
+      mounted = false;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [viewedLiveMatterId, loadMatterXray]);
 
   const handleOpenAgentById = useCallback((agentId: string) => {
     const target = agentsByIdRef.current.get(agentId);
