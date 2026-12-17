@@ -80,6 +80,7 @@ export interface ShortcutsPanelViewProps {
   onPlaybookToSchedule?: (playbook: QuickAction) => void;
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
   onOpenProjectTools?: (projectId: string) => void;
+  onSharePlaybook?: (playbook: QuickAction) => void;
 }
 
 export function ShortcutsPanelView({
@@ -95,6 +96,7 @@ export function ShortcutsPanelView({
   onPlaybookToSchedule,
   onMovePlaybookProject,
   onOpenProjectTools,
+  onSharePlaybook,
 }: ShortcutsPanelViewProps) {
   const [categoryFilter, setCategoryFilter] = useState<ShortcutCategoryFilter>("all");
   const [projectGroupExpanded, setProjectGroupExpanded] = useState(false);
@@ -182,6 +184,12 @@ export function ShortcutsPanelView({
         ? [{
             title: "设为定时运行",
             onSelect: () => onPlaybookToSchedule(pb),
+          }]
+        : []),
+      ...(!pb.isBuiltin && onSharePlaybook
+        ? [{
+            title: "一键分享到广场 / 打包",
+            onSelect: () => onSharePlaybook(pb),
           }]
         : []),
     ];

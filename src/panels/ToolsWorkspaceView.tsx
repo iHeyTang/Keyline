@@ -197,6 +197,8 @@ export function ToolsWorkspaceView({
   onPlaybookToSchedule,
   onMovePlaybookProject,
   onOpenProjectTools,
+  onShareTool,
+  onSharePlaybook,
 }: {
   tools?: ToolRegistryRecord[];
   projects?: readonly TaskProject[];
@@ -217,6 +219,8 @@ export function ToolsWorkspaceView({
   onPlaybookToSchedule?: (playbook: QuickAction) => void;
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
   onOpenProjectTools?: (projectId: string, toolId?: string) => void;
+  onShareTool?: (tool: ToolRegistryRecord) => void;
+  onSharePlaybook?: (playbook: QuickAction) => void;
 }) {
   const rail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.toolsRailOpen",
@@ -921,6 +925,19 @@ export function ToolsWorkspaceView({
                       <div className="tools-ws-menu-sep" role="separator" />
                     </>
                   )}
+                  {selectedTool && selectedTool.sourceKind !== "builtin" && onShareTool && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="tools-ws-menu-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onShareTool(selectedTool);
+                      }}
+                    >
+                      <span>一键分享到广场 / 打包…</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -1262,6 +1279,7 @@ export function ToolsWorkspaceView({
               onPlaybookToSchedule={onPlaybookToSchedule}
               onMovePlaybookProject={onMovePlaybookProject}
               onOpenProjectTools={onOpenProjectTools ? ((pid) => onOpenProjectTools(pid)) : undefined}
+              onSharePlaybook={onSharePlaybook}
             />
           ) : selectedTool ? (
             <>

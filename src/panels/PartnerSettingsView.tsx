@@ -535,6 +535,7 @@ export interface PartnerSettingsViewProps {
   onViewPartnerTasks: (agentId: string) => void;
   onOpenRemoteApprovalSettings?: () => void;
   onOpenGlobalConnections?: () => void;
+  onShareAgent?: (agent: AgentProfile) => void;
 }
 
 export function PartnerSettingsView({
@@ -561,6 +562,7 @@ export function PartnerSettingsView({
   onViewPartnerTasks,
   onOpenRemoteApprovalSettings,
   onOpenGlobalConnections,
+  onShareAgent,
 }: PartnerSettingsViewProps) {
   const externalProviders = useMemo(
     () => sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider)),
@@ -1635,6 +1637,16 @@ export function PartnerSettingsView({
                   <h2 className="pp-partner-hero-name">{activeSectionMeta.label}</h2>
                   <p className="pp-partner-hero-sub">{activeSectionMeta.subtitle}</p>
                 </div>
+                {!creating && selectedAgent && onShareAgent && activeSection === "general" && (
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="glass"
+                    onClick={() => onShareAgent(selectedAgent)}
+                  >
+                    一键分享伙伴
+                  </Button>
+                )}
                 {creating && activeSection === "general" && (
                   <div className="pp-partner-presets" role="group" aria-label="快捷模板">
                     {PARTNER_PRESETS.map((preset) => (
