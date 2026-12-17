@@ -709,7 +709,7 @@ export function parseAgyUsagePayload(
   };
 }
 
-const RATE_LIMIT_ERROR_RE = /(?:\b(?:http|status|code|error)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|rate[_\s-]*limit(?:ed|s|\s*exceeded)?|too\s+many\s+requests|quota[_\s-]*exceeded|insufficient[_\s-]*quota|exceeded\s+your\s+current\s+quota|usage\s+limit|hit\s+your\s+(?:\d+\s*(?:hour|day)\s+)?limit|usage\s+cap|配额已用尽|额度已用完|额度不足|请求过于频繁|触发限流)/i;
+const RATE_LIMIT_ERROR_RE = /(?:\b(?:http|status|code|error)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|resource[_\s-]*exhausted|rate[_\s-]*limit(?:ed|s|\s*exceeded)?|too\s+many\s+requests|quota[_\s-]*(?:exceeded|reached)|insufficient[_\s-]*quota|exceeded\s+your\s+current\s+quota|usage\s+limit|hit\s+your\s+(?:\d+\s*(?:hour|day)\s+)?limit|usage\s+cap|配额已用尽|额度已用完|额度不足|请求过于频繁|触发限流)/i;
 
 function parseResetHintFromErrorText(text: string, now: number): number | undefined {
   const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b/);

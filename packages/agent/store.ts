@@ -1272,6 +1272,10 @@ export class AgentStore {
         for (const tid of candidateIds) {
           const found = this.background.findTask(tid);
           if (found && found.status === "interrupted" && !found.mode) {
+            const runStartedAt = found.runId ? (this.getRunCreatedAt(found.runId) ?? found.createdAt) : found.createdAt;
+            if (this.hasDispatchedRelayChildSince(rootId, found.id, runStartedAt, { includeInterrupted: true })) {
+              continue;
+            }
             liveTaskIds.push(found.id);
             liveTasks.push(found);
           }
@@ -1826,6 +1830,10 @@ export class AgentStore {
     return this.background.hasActiveMatterTurn(rootTaskId);
   }
 
+  hasActiveMatterAgentTurn(rootTaskId: string, agentId: string) {
+    return this.background.hasActiveMatterAgentTurn(rootTaskId, agentId);
+  }
+
   hasActiveFollowupOrRecovery(rootTaskId: string) {
     return this.background.hasActiveFollowupOrRecovery(rootTaskId);
   }
@@ -1838,8 +1846,26 @@ export class AgentStore {
     return this.background.listActiveRecoveries(rootTaskId, failedTaskId, excludeTaskId);
   }
 
-  hasDispatchedRelayChildSince(rootTaskId: string, parentTaskId: string, sinceAt: number) {
-    return this.background.hasDispatchedRelayChildSince(rootTaskId, parentTaskId, sinceAt);
+  hasDispatchedRelayChildSince(
+    rootTaskId: string,
+    parentTaskId: string,
+    sinceAt: number,
+    opts?: { includeInterrupted?: boolean },
+  ) {
+    return this.background.hasDispatchedRelayChildSince(rootTaskId, parentTaskId, sinceAt, opts);
+  }
+
+  supersedeInterruptedTask(id: string, nextStatus: "completed" | "stopped" = "stopped"): boolean {
+    const at = Date.now();
+    return this.transaction(() => {
+      const task = this.background.findTask(id);
+      if (!task || task.status !== "interrupted") return false;
+      const updated = this.background.supersedeInterruptedTask(id, nextStatus, at);
+      if (updated && task.rootTaskId && task.rootTaskId !== task.id && task.taskKind === "subtask") {
+        this.background.recomputeMatterProgress(task.rootTaskId, at);
+      }
+      return updated;
+    });
   }
 
   getRunCreatedAt(runId: string): number | undefined {

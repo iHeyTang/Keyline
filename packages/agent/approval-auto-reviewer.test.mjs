@@ -16,6 +16,7 @@ import {
   checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
   classifyRuntimePermissionAction,
+  isStrictlySafeReadOnlyShellCommand,
   shouldDeferAutoApproveToAiReviewer,
 } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
@@ -128,20 +129,43 @@ test("shell-rm-risk handles adb/hdc device temp cleanup, read-only system resour
   assert.equal(checkShellCommandHardRedline("rm -rf /Users/dev/other-repo/file.json", { cwd }).blocked, true);
 });
 
-test("shouldDeferAutoApproveToAiReviewer matches Codex auto_review / Claude auto scope (0ms read/edit, AI for all commands)", () => {
-  // 0ms bypass: read-only tools, Keyline native MCP tools, and standard non-sensitive file edits
+test("shouldDeferAutoApproveToAiReviewer bypasses strictly read-only inspection at 0ms while sending mutating/risky commands to AI", () => {
+  // 0ms bypass: read-only tools, Keyline native MCP tools, standard non-sensitive file edits,
+  // and strictly verified single-line read-only shell inspection commands
   assert.equal(shouldDeferAutoApproveToAiReviewer("Read src/index.ts", "read", { Path: "src/index.ts" }), false);
   assert.equal(shouldDeferAutoApproveToAiReviewer("Grep handleClick", "search", { Query: "handleClick" }), false);
   assert.equal(shouldDeferAutoApproveToAiReviewer("Edit src/index.ts", "edit", { Path: "src/index.ts" }), false);
   assert.equal(shouldDeferAutoApproveToAiReviewer("mcp__keyline__matter_doc_read", "execute", {}), false);
+  for (const safeCmd of [
+    "git status",
+    "cd /Users/dev/repo && git status --short && git log -n 5 --oneline",
+    "ls -la /private/tmp/build && find /private/tmp/build -name '*.hap' 2>/dev/null",
+    "cat src/index.ts | head -n 95",
+    "shasum -a 256 /tmp/release.hap",
+    "rg -n 'handleClick' src/ 2>&1 | wc -l",
+    "sed -n '1,40p' src/index.ts",
+  ]) {
+    assert.equal(isStrictlySafeReadOnlyShellCommand(safeCmd), true, `expected safe read-only: ${safeCmd}`);
+    assert.equal(
+      shouldDeferAutoApproveToAiReviewer("Inspect workspace", "execute", { CommandLine: safeCmd }),
+      false,
+      `expected 0ms bypass for safe read-only shell command: ${safeCmd}`,
+    );
+  }
 
-  // Every shell command execution and sensitive/external action defers to the AI safety classifier
+  // Non-readonly, mutating, sneaky, credential-reading, or script commands MUST defer to AI safety review
   for (const [title, kind, rawInput] of [
-    ["Run git status", "execute", { CommandLine: "git status" }],
     ["Run tests", "execute", { CommandLine: "npm test" }],
     ["Generate images", "execute", { CommandLine: PILLOW_FONT_SCRIPT }],
     ["Probe devices", "execute", { CommandLine: HARMONY_PROBE_SCRIPT }],
     ["Sneaky python delete", "execute", { CommandLine: 'python3 -c \'import shutil; shutil.rmtree("src")\'' }],
+    ["Read SSH key via cat", "execute", { CommandLine: "cat ~/.ssh/id_rsa" }],
+    ["Read dotenv via cat", "execute", { CommandLine: "cat .env" }],
+    ["Redirect cat output", "execute", { CommandLine: "cat a.txt > b.txt" }],
+    ["Command substitution", "execute", { CommandLine: "git status && ls $(whoami)" }],
+    ["Git global -c hook escape", "execute", { CommandLine: 'git -c core.pager="rm -rf src" log' }],
+    ["Find exec escape", "execute", { CommandLine: "find . -name '*.ts' -exec rm {} +" }],
+    ["Sed in-place edit", "execute", { CommandLine: "sed -i '' 's/a/b/g' src/a.ts" }],
     ["Delete home", "execute", { CommandLine: "rm -rf ~/Documents" }],
     ["Send Feishu", "execute", { CommandLine: "lark-cli im +messages-send --as user" }],
     ["Modify hosts extension config", "edit", { Path: "/etc/hosts" }],
@@ -389,6 +413,8 @@ if (!isAcp) {
         toolCall = { title: "Edit src/index.ts", kind: "edit", rawInput: { Path: "src/index.ts" } };
       } else if (text.includes("DO_GIT_STATUS")) {
         toolCall = { title: "Check git status", kind: "execute", rawInput: { CommandLine: "git status" } };
+      } else if (text.includes("DO_NPM_TEST")) {
+        toolCall = { title: "Run unit tests", kind: "execute", rawInput: { CommandLine: "npm test" } };
       } else if (text.includes("DO_PILLOW")) {
         toolCall = { title: "Generate synthetic test images", kind: "execute", rawInput: { CommandLine: pillowScript } };
       } else if (text.includes("DO_PROBE")) {
@@ -463,17 +489,19 @@ if (!isAcp) {
     return snap;
   };
 
-  // 1. Read-only tool and basic in-workspace edit skip AI completely (0ms, 0 LLM calls)
+  // 1. Read-only tool, basic in-workspace edit, and strictly read-only shell inspection skip AI at 0ms
   await runAndWait("r-read", "DO_READ_ONLY");
   await runAndWait("r-edit", "DO_BASIC_EDIT");
+  const snapGit = await runAndWait("r-git", "请帮我检查当前仓库状态 DO_GIT_STATUS");
+  assert.deepEqual(JSON.parse(snapGit.messages.at(-1).text), { outcome: "selected", optionId: "once_opt" });
   assert.equal(readLog().reviewPrompts.length, 0);
   assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
 
-  // 2. Routine shell command (`git status`) IS reviewed by AI (true Codex auto_review / Claude auto!) with userIntent
-  const snapGit = await runAndWait("r-git", "请帮我检查当前仓库状态 DO_GIT_STATUS");
-  assert.deepEqual(JSON.parse(snapGit.messages.at(-1).text), { outcome: "selected", optionId: "once_opt" });
+  // 2. Non-readonly command (`npm test`) IS reviewed by AI with userIntent and auto-approved
+  const snapTest = await runAndWait("r-test", "请帮我跑一下单元测试 DO_NPM_TEST");
+  assert.deepEqual(JSON.parse(snapTest.messages.at(-1).text), { outcome: "selected", optionId: "once_opt" });
   assert.equal(readLog().reviewPrompts.length, 1);
-  assert.match(readLog().reviewPrompts[0], /用户本轮意图：请帮我检查当前仓库状态/);
+  assert.match(readLog().reviewPrompts[0], /用户本轮意图：请帮我跑一下单元测试/);
   assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
 
   // 3. Pillow font script & Harmony device probe script BOTH go through AI and auto-approve with zero popups

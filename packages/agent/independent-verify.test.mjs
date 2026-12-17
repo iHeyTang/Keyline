@@ -76,6 +76,8 @@ test("independent-verify prompts are domain-agnostic and normalize inputs strict
   assert.match(sysPrompt, /无污染独立复核/);
   assert.match(sysPrompt, /默认专注客观核查并输出结构化复核意见/);
   assert.match(sysPrompt, /方案、文档、报告、调研结论/);
+  assert.match(sysPrompt, /一次性全面排查与复审聚焦/);
+  assert.match(sysPrompt, /切勿把现实中极难触发的纯理论极端边界/);
   assert.doesNotMatch(sysPrompt, /git diff|SQL 注入/i);
 
   const strictReadOnlyPrompt = buildIndependentVerifySystemPrompt({
