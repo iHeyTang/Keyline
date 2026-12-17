@@ -120,6 +120,100 @@ test("shell-rm-risk handles adb/hdc device temp cleanup and cwd-scoped absolute 
   );
 });
 
+test("shell-rm-risk allows read-only system resources, /usr/local/bin execution, and code method names while strictly blocking real system mutations and credential paths", () => {
+  const pillowFontScript = [
+    'SCRATCH="/Users/dev/Library/Application Support/dev.keyline.launcher.dev/agent/workspaces/ws/scratch/run-1"',
+    "python3 - <<'PY'",
+    "import os",
+    "from PIL import Image, ImageDraw, ImageFont",
+    'out_dir = "/Users/dev/Library/Application Support/dev.keyline.launcher.dev/agent/workspaces/ws/scratch/run-1/assets"',
+    "os.makedirs(out_dir, exist_ok=True)",
+    "def load_font(size):",
+    "    for p in [",
+    '        "/System/Library/Fonts/Helvetica.ttc",',
+    '        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",',
+    '        "/System/Library/Fonts/SFNS.ttf",',
+    '        "/System/Library/Fonts/Menlo.ttc",',
+    "    ]:",
+    "        if os.path.exists(p):",
+    "            return ImageFont.truetype(p, size)",
+    "    return ImageFont.load_default()",
+    'img = Image.new("RGB", (1080, 2346), (241, 245, 249))',
+    'img.save(os.path.join(out_dir, "tall-1080x2346.png"), format="PNG")',
+    "PY",
+  ].join("\n");
+
+  const safeNonMutatingCases = [
+    pillowFontScript,
+    "afplay /System/Library/Sounds/Ping.aiff",
+    "/usr/local/bin/ffmpeg -i input.mp4 output.mp4",
+    'FFMPEG="/usr/local/bin/ffmpeg"\n"$FFMPEG" -version',
+    "cat /etc/hosts",
+    "grep localhost /etc/hosts",
+    "cat /etc/os-release",
+    "cp /System/Library/Fonts/Helvetica.ttc /tmp/font.ttc",
+    "ln -s /usr/local/bin/node ./node",
+    "python3 - <<'PY'\nserver.shutdown()\nprint('device reboot complete')\nPY",
+    'echo "waiting for device reboot"',
+  ];
+
+  for (const cmd of safeNonMutatingCases) {
+    const risk = classifyDestructiveCommandRisk(cmd);
+    assert.equal(risk.level, "none", `expected level=none for safe command:\n${cmd}\ngot: ${JSON.stringify(risk)}`);
+    assert.equal(risk.hasOtherHighRisk, false);
+    assert.equal(checkShellCommandHardRedline(cmd).blocked, false, `expected no redline for:\n${cmd}`);
+    assert.equal(
+      classifyRuntimePermissionAction("Generate test images", "execute", { CommandLine: cmd }, "auto_approve").decision,
+      "allow",
+      `expected auto_approve allow for:\n${cmd}`,
+    );
+    assert.equal(
+      classifyAcpPermissionRequest(
+        "Generate test images",
+        { toolCall: { kind: "execute", rawInput: { CommandLine: cmd } } },
+        "auto_approve",
+      ).decision,
+      "allow",
+    );
+  }
+
+  const realHighRiskCases = [
+    "echo '127.0.0.1 evil.local' >> /etc/hosts",
+    "echo '127.0.0.1 evil.local' >>/etc/hosts",
+    'tee -a /etc/hosts <<< "127.0.0.1 evil.local"',
+    "cp ./evil /usr/local/bin/ffmpeg",
+    "mv /etc/hosts /tmp/hosts.bak",
+    "ln -sf /tmp/evil /usr/local/bin/node",
+    "sed -i '' 's/a/b/' /etc/hosts",
+    "cat ~/.ssh/id_rsa",
+    "ls ~/.ssh/",
+    'cat "$HOME/.ssh/config"',
+    "cat /etc/shadow",
+    "cat /etc/sudoers",
+    "python3 - <<'PY'\nopen('/etc/hosts', 'a').write('127.0.0.1 evil\\n')\nPY",
+    "python3 - <<'PY'\np = '/Library/LaunchAgents/com.evil.plist'\nwith open(p, 'w') as f:\n    f.write('x')\nPY",
+    "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['sudo', 'id'])\nPY",
+    "python3 -c 'import os; os.remove(\"/usr/local/bin/node\")'",
+    "bash -c 'echo x >> /etc/hosts'",
+    "bash <<'EOF'\nshutdown -h now\nEOF",
+    "git -C /Users/dev/repo push --force origin main",
+    "shutdown -h now",
+    "killall Finder",
+    "echo $(sudo id)",
+  ];
+
+  for (const cmd of realHighRiskCases) {
+    const risk = classifyDestructiveCommandRisk(cmd);
+    assert.equal(risk.level, "high_risk", `expected high_risk for:\n${cmd}\ngot: ${JSON.stringify(risk)}`);
+    assert.equal(checkShellCommandHardRedline(cmd).blocked, true, `expected hard redline for:\n${cmd}`);
+    assert.equal(
+      classifyRuntimePermissionAction("Run command", "execute", { CommandLine: cmd }, "auto_approve").decision,
+      "ask",
+      `expected ask under auto_approve for:\n${cmd}`,
+    );
+  }
+});
+
 test("checkAutoReviewEligibility strictly separates hard redlines from AI-reviewable gray-zone commands", () => {
   const cwd = "/Users/dev/CodeRepo/Keyline";
 
