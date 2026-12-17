@@ -18,9 +18,15 @@ export interface LocalCliServerOptions {
   version?: string;
   handleRpc: (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
   onStatusSummary?: () => Record<string, unknown>;
+  onWakeSignal?: (
+    token: string,
+    payload: unknown,
+    meta: { source: string },
+  ) => { ok: boolean; watch?: unknown; error?: string };
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_WAKE_BODY_BYTES = 256 * 1024;
 export const CLI_BRIDGE_FILENAME = "cli-bridge.json";
 
 function verifyBearerToken(headerValue: string | undefined, expectedToken: string): boolean {
@@ -141,12 +147,65 @@ export class LocalCliServer {
       res.end(JSON.stringify(payload));
     };
 
+    const rawUrl = req.url || "/";
+    const [urlPath, queryString] = rawUrl.split("?");
+
+    // Dedicated per-watch token-authenticated local callback route: POST/GET /wake/<token>
+    if (
+      this.options.onWakeSignal
+      && (req.method === "POST" || req.method === "GET")
+      && urlPath.startsWith("/wake/")
+    ) {
+      const token = decodeURIComponent(urlPath.slice("/wake/".length)).trim();
+      if (!token || token.includes("/")) {
+        writeJson(400, { ok: false, error: "Invalid wake signal token." });
+        return;
+      }
+      try {
+        let payload: unknown = undefined;
+        if (req.method === "POST") {
+          const chunks: Buffer[] = [];
+          let total = 0;
+          for await (const chunk of req) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.length;
+            if (total > MAX_WAKE_BODY_BYTES) {
+              writeJson(413, { ok: false, error: "Wake payload exceeds 256KB limit." });
+              return;
+            }
+            chunks.push(buf);
+          }
+          const rawText = Buffer.concat(chunks).toString("utf8").trim();
+          if (rawText) {
+            try {
+              payload = JSON.parse(rawText);
+            } catch {
+              payload = rawText;
+            }
+          }
+        } else if (queryString) {
+          const params = Object.fromEntries(new URLSearchParams(queryString).entries());
+          if (Object.keys(params).length > 0) payload = params;
+        }
+        const result = this.options.onWakeSignal(token, payload, {
+          source: `http:${req.method} /wake`,
+        });
+        writeJson(result.ok ? 200 : 404, result);
+      } catch (err) {
+        writeJson(500, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
     if (!verifyBearerToken(req.headers.authorization, this.token)) {
       writeJson(401, { ok: false, error: "Unauthorized: invalid or missing Keyline CLI bearer token." });
       return;
     }
 
-    const url = (req.url || "/").split("?")[0];
+    const url = urlPath;
     if (req.method === "GET" && url === "/health") {
       writeJson(200, {
         ok: true,

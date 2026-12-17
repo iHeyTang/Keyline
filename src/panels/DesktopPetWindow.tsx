@@ -2319,9 +2319,15 @@ export function DesktopPetWindow() {
                       const waitingOnAsync = Boolean(matter.activeAsyncCommands?.some((c) => c.wakeOnComplete))
                         && matter.task.status !== "running"
                         && !(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
+                      const waitingOnWatch = !waitingOnAsync
+                        && Boolean(matter.activeWakeupWatches?.some((w) => w.status === "active"))
+                        && matter.task.status !== "running"
+                        && !(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
                       const phase = waitingOnAsync
                         ? "后台执行中"
-                        : (MATTER_PHASE_META[matter.matterPhase]?.label ?? "推进中");
+                        : waitingOnWatch
+                          ? "等待唤醒中"
+                          : (MATTER_PHASE_META[matter.matterPhase]?.label ?? "推进中");
                       const linkedLive = liveRuns.find((r) => r.backgroundTaskId === matter.task.id);
                       return (
                         <button

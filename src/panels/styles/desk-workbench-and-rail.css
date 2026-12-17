@@ -269,6 +269,28 @@
   overflow: hidden;
 }
 
+.pp-wakeup-watch-dock {
+  border-color: color-mix(in srgb, #6366f1 30%, transparent);
+  background: color-mix(in srgb, #6366f1 5%, var(--pp-paper-bg));
+}
+
+.pp-wakeup-watch-dot,
+.pp-wakeup-watch-dot::after {
+  background: #6366f1;
+}
+
+.pp-wakeup-watch-chip {
+  color: #4f46e5;
+  background: rgb(99 102 241 / 12%);
+}
+
+@media (prefers-color-scheme: dark) {
+  .pp-wakeup-watch-chip {
+    color: #a5b4fc;
+    background: rgb(99 102 241 / 20%);
+  }
+}
+
 .pp-async-cmd-bar {
   display: flex;
   align-items: center;

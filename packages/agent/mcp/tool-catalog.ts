@@ -579,6 +579,126 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     );
   }
 
+  // 6b. Durable Long-Lived Async Wakeup Watches (owner)
+  if (isOwner && ctx.callbacks.asyncWakeups) {
+    register(
+      {
+        name: "wakeup_watch_create",
+        description:
+          "Attach a durable long-lived async wakeup watcher to THIS task/chat (persisted across restarts, 0-token detection). Use whenever progress waits on an external condition (approval, IM/email reply, CI/deploy, API state, file drop, webhook, or timed re-check) instead of ending the turn. Pick the best `kind`: `command_poll` (periodic CLI/script probe), `http_poll` (URL/JSON/CSS check), `tool_poll` (micro-tool), `connector_event` (real-time Feishu/WeCom/DingTalk/WeChat/Slack/Email message subscription, even without @bot), `file_event`, `webhook_signal` (local callback URL + CLI wake), `timer` (scheduled/periodic re-check), `matter_event`. Attach multiple complementary watches with the same `groupId` so the first match wins.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            kind: {
+              type: "string",
+              enum: [
+                "command_poll",
+                "http_poll",
+                "tool_poll",
+                "connector_event",
+                "file_event",
+                "webhook_signal",
+                "timer",
+                "matter_event",
+              ],
+            },
+            label: { type: "string", description: "Concise human-readable label (e.g. '轮询双站 OPS 审批单状态')." },
+            wakePrompt: { type: "string", description: "Self-contained instructions for what you should verify and do when woken up." },
+            reason: { type: "string" },
+            targetAgentId: { type: "string", description: "Optional partner ID to wake (defaults to yourself)." },
+            groupId: { type: "string", description: "Optional shared group ID for racing complementary watches (first match cancels siblings)." },
+            cancelGroupOnTrigger: { type: "boolean" },
+            intervalSec: { type: "integer", description: "Polling/recheck interval in seconds (min 15, default 60)." },
+            maxDurationSec: { type: "integer", description: "Max waiting duration in seconds (default 86400 = 24h, max 2592000 = 30d)." },
+            expiresAt: { type: "integer", description: "Optional explicit deadline timestamp (ms)." },
+            onTimeout: { type: "string", enum: ["wake", "expire"], description: "Default 'wake' so you can re-remind, extend, or report." },
+            maxTriggers: { type: "integer", description: "1..20 (default 1 = one-shot)." },
+            maxConsecutiveErrors: { type: "integer", description: "1..20 (default 5 before waking to diagnose)." },
+            baselineText: { type: "string", description: "Optional initial baseline text for output_change/on_change." },
+            command: { type: "string", description: "[command_poll] Read-only shell probe command." },
+            cwd: { type: "string", description: "[command_poll] Working directory." },
+            probeTimeoutSec: { type: "integer", description: "[command_poll] Per-probe timeout in seconds (3..120, default 30)." },
+            url: { type: "string", description: "[http_poll] Target http(s) URL." },
+            method: { type: "string", enum: ["GET", "POST", "HEAD"] },
+            headers: { type: "object", additionalProperties: { type: "string" } },
+            body: { type: "string" },
+            selector: { type: "string", description: "[http_poll] Optional JSON path (e.g. 'data.status') or CSS selector (#id/.class/tag)." },
+            extractMode: { type: "string", enum: ["text", "html", "links", "json"] },
+            toolId: { type: "string", description: "[tool_poll] Keyline micro-tool ID or slug." },
+            toolInput: { type: "object" },
+            matchMode: {
+              type: "string",
+              enum: [
+                "exit_zero",
+                "exit_nonzero",
+                "regex_match",
+                "regex_not_match",
+                "output_change",
+                "status_ok",
+                "json_equals",
+                "on_non_empty",
+                "on_change",
+              ],
+            },
+            matchPattern: { type: "string", description: "Regex for regex_match/regex_not_match, or expected value for json_equals." },
+            matchFlags: { type: "string" },
+            platform: { type: "string", description: "[connector_event] e.g. feishu, wecom, dingtalk, wechat, slack, email." },
+            endpointId: { type: "string" },
+            externalChatId: { type: "string", description: "[connector_event] External chat/group ID." },
+            chatTitleContains: { type: "string", description: "[connector_event] Match group/chat title substring (e.g. '发布群')." },
+            senderMatch: { type: "string", description: "[connector_event] Sender name or open_id substring/regex." },
+            textPattern: { type: "string", description: "[connector_event] Regex matching inbound message text." },
+            includeLocalBots: { type: "boolean" },
+            targetPath: { type: "string", description: "[file_event] Local file or directory path." },
+            fileEventMode: { type: "string", enum: ["exists", "modified", "new_file"] },
+            extensions: { type: "array", items: { type: "string" } },
+            globPattern: { type: "string" },
+            delaySec: { type: "integer", description: "[timer] Relative delay in seconds." },
+            wakeAt: { type: "integer", description: "[timer] Absolute epoch ms timestamp." },
+            waitForMatterIds: { type: "array", items: { type: "string" }, description: "[matter_event] Prerequisite Matter IDs." },
+            waitMode: { type: "string", enum: ["all", "any"] },
+          },
+          required: ["kind", "label", "wakePrompt"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "wakeup_watch_list",
+        description: "List active (or recent) durable async wakeup watches in this task/chat.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            includeInactive: { type: "boolean" },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "wakeup_watch_cancel",
+        description: "Cancel one durable async wakeup watch by `watchId`, a whole `groupId`, or all watches in this task/chat (`cancelAll: true`).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            watchId: { type: "string" },
+            groupId: { type: "string" },
+            cancelAll: { type: "boolean" },
+            reason: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+  }
+
   // 7. Basic Team Collab & Verification
   if (policy.team) {
     register(

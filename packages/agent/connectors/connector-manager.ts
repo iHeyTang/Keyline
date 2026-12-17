@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../protocol.ts";
+import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
 import { ConnectorStore } from "./connector-store.ts";
 import {
   FEISHU_DEFAULT_DOCS_READ_SCOPES,
@@ -272,6 +273,8 @@ export interface ConnectorManagerDeps {
     body: string;
     urgency?: string;
   }) => void;
+  /** Real-time hook fired for every non-self-echo inbound connector event (used by durable AsyncWakeup subscriptions). */
+  onInboundEventObserved?: (obs: ConnectorEventObservation) => void;
   plugins?: ConnectorPlugin[];
   fetchImpl?: typeof fetch;
 }
@@ -1539,6 +1542,40 @@ export class ConnectorManager {
     // 1. Self-echo guard (exact match with this endpoint's own bot ID)
     if (event.senderOpenId && endpoint.externalActorId && event.senderOpenId === endpoint.externalActorId) {
       return false;
+    }
+
+    // 1.25 Real-time observation hook for durable AsyncWakeup `connector_event` subscriptions.
+    // Runs before binding/mention_only gates so active watches can observe replies and external bot cards immediately.
+    if (this.deps.onInboundEventObserved) {
+      try {
+        const knownPeer = this.store.findManagedAgentByActor({
+          platform: event.platform,
+          endpointId: endpoint.id,
+          senderOpenId: event.senderOpenId,
+          senderCanonicalId: event.senderCanonicalId,
+          senderName: event.senderName,
+        });
+        const knownChatTitle = event.externalTitle?.trim()
+          || this.store.listChannelLinksInExternalChat(event.platform, event.externalChatId)
+            .find((l) => Boolean(l.externalTitle?.trim()))
+            ?.externalTitle?.trim();
+        this.deps.onInboundEventObserved({
+          externalEventId: event.externalEventId,
+          platform: event.platform,
+          endpointId: endpoint.id,
+          externalChatId: event.externalChatId,
+          ...(knownChatTitle ? { chatTitle: knownChatTitle } : {}),
+          ...(event.senderName ? { senderName: event.senderName } : {}),
+          ...(event.senderOpenId ? { senderOpenId: event.senderOpenId } : {}),
+          senderType: event.senderType,
+          isLocalManagedBot: Boolean(knownPeer),
+          text: event.text,
+          ...(event.sourceUrl ? { sourceUrl: event.sourceUrl } : {}),
+          timestamp: event.timestamp,
+        });
+      } catch {
+        // Non-fatal: never block connector inbound handling
+      }
     }
 
     const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);

@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { SecurityAuditStore } from "./audit-store.ts";
+import { AsyncWakeupStore } from "./async-wakeup-manager.ts";
 import { WebWatcherStore } from "./web-watcher.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
@@ -18,7 +19,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
-  type ActiveAsyncCommandSummary, type Artifact, type AutomationRuleKind, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
@@ -360,11 +361,17 @@ export class AgentStore {
   readonly fts: WorkspaceFtsIndex;
   readonly audit: SecurityAuditStore;
   readonly webWatchers: WebWatcherStore;
+  readonly asyncWakeups: AsyncWakeupStore;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
+  private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
 
   setActiveAsyncCommandsResolver(resolver: (rootTaskId: string) => ActiveAsyncCommandSummary[]) {
     this.activeAsyncCommandsResolver = resolver;
+  }
+
+  setActiveWakeupWatchesResolver(resolver: (rootTaskId: string) => ActiveWakeupWatchSummary[]) {
+    this.activeWakeupWatchesResolver = resolver;
   }
 
   private invalidateRunCache(runId?: string) {
@@ -392,6 +399,7 @@ export class AgentStore {
     this.fts = new WorkspaceFtsIndex(this.db);
     this.audit = new SecurityAuditStore(this.db);
     this.webWatchers = new WebWatcherStore(this.db);
+    this.asyncWakeups = new AsyncWakeupStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -488,6 +496,7 @@ export class AgentStore {
       this.fts.initialize();
       this.audit.initialize();
       this.webWatchers.initialize();
+      this.asyncWakeups.initialize();
       const runsV2Columns: [string, string][] = [
         ["channel_id", "TEXT REFERENCES channels(id)"],
         ["agent_id", "TEXT REFERENCES agents(id)"],
@@ -1832,7 +1841,12 @@ export class AgentStore {
         || matter.matterPhase === "finalizing";
       if (!isRawActive) return matter;
       const activeAsync = this.activeAsyncCommandsResolver?.(matter.id) ?? [];
-      if (this.background.hasActiveMatterWork(matter.id) || activeAsync.some((c) => c.wakeOnComplete)) return matter;
+      const activeWakeups = this.activeWakeupWatchesResolver?.(matter.id) ?? [];
+      if (
+        this.background.hasActiveMatterWork(matter.id)
+        || activeAsync.some((c) => c.wakeOnComplete)
+        || activeWakeups.some((w) => w.status === "active")
+      ) return matter;
       const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
         WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(matter.id, matter.id) as { n: number };
       const pendingDecisionCount = Number(pendingRow?.n ?? 0);
@@ -1949,8 +1963,10 @@ export class AgentStore {
     const pendingDecisionCount = Number(pendingRow?.n ?? 0);
     const activeAsyncCommands = this.activeAsyncCommandsResolver?.(task.id) ?? [];
     const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
+    const activeWakeupWatches = this.activeWakeupWatchesResolver?.(task.id) ?? [];
+    const hasActiveWakeupWatches = activeWakeupWatches.some((w) => w.status === "active");
     const hasDbLiveWork = this.background.hasActiveMatterWork(task.id);
-    const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands;
+    const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands || hasActiveWakeupWatches;
     const rawPhase = enriched.matterPhase;
     const isRawActivePhase = rawPhase === "running"
       || rawPhase === "planning"
@@ -1961,7 +1977,7 @@ export class AgentStore {
       pendingDecisionCount > 0 && rawPhase !== "cancelled"
     )
       ? "needs_boss"
-      : (hasWakeAsyncCommands && rawPhase !== "cancelled")
+      : ((hasWakeAsyncCommands || hasActiveWakeupWatches) && rawPhase !== "cancelled")
         ? (isRawActivePhase ? rawPhase : "running")
         : (!hasLiveWork && (!rawPhase || isRawActivePhase))
           ? this.resolveIdleMatterPhase(enriched, pendingDecisionCount)
@@ -2005,6 +2021,12 @@ export class AgentStore {
         return wakeJobs.length === 1
           ? `正在后台执行命令：${wakeJobs[0]!.label}（完成后自动续跑）`
           : `正在后台执行 ${wakeJobs.length} 项命令（完成后自动续跑）`;
+      }
+      if (!hasDbLiveWork && hasActiveWakeupWatches) {
+        const activeWatches = activeWakeupWatches.filter((w) => w.status === "active");
+        return activeWatches.length === 1
+          ? `等待唤醒中：${activeWatches[0]!.label}（命中后自动续跑）`
+          : `等待唤醒中（${activeWatches.length} 项监听，命中后自动续跑）`;
       }
       if (activeSubtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;
       if (matterPhase === "triaged" || matterPhase === "planning") return "负责人已接单，正在制定执行计划";
@@ -2091,6 +2113,7 @@ export class AgentStore {
       artifactCount: artifactIds.size,
       ...(subtasksPreview.length ? { subtasksPreview } : {}),
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
+      ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
     };
   }
 
@@ -2865,6 +2888,7 @@ export class AgentStore {
       runsByTask,
       reviewsByTask,
       ...(matter.activeAsyncCommands?.length ? { activeAsyncCommands: matter.activeAsyncCommands } : {}),
+      ...(matter.activeWakeupWatches?.length ? { activeWakeupWatches: matter.activeWakeupWatches } : {}),
     };
   }
 
