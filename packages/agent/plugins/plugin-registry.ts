@@ -1050,7 +1050,19 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
     }
   };
 
-  postHost({ type: "ready" });
+  function signalReady() {
+    if (!currentContext) {
+      postHost({ type: "ready" });
+    }
+  }
+
+  signalReady();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", signalReady, { once: true });
+  }
+  window.addEventListener("load", signalReady, { once: true });
+  setTimeout(signalReady, 120);
+  setTimeout(signalReady, 450);
 })();
 </script>`;
 }
@@ -2204,6 +2216,35 @@ export class KeylinePluginRegistry {
       title: panel.title,
       slot: panel.slot,
     };
+  }
+
+  readPluginReadme(slug: string): { slug: string; markdown: string | null; filename?: string } {
+    const entry = this.state.get(slug);
+    if (!entry) {
+      throw new Error(`插件「${slug}」未安装。`);
+    }
+    const pkgDir = this.packageDirFor(slug);
+    if (!existsSync(pkgDir)) {
+      return { slug, markdown: null };
+    }
+    const pkgRoot = realpathSync(pkgDir);
+    const candidates = ["README.md", "readme.md", "README.zh-CN.md", "README.zh.md", "DOCS.md"];
+    const MAX_README_BYTES = 96 * 1024;
+    for (const filename of candidates) {
+      const candidatePath = join(pkgRoot, filename);
+      if (!existsSync(candidatePath)) continue;
+      const stat = lstatSync(candidatePath);
+      if (!stat.isFile() || stat.isSymbolicLink()) continue;
+      const real = realpathSync(candidatePath);
+      if (!real.startsWith(pkgRoot + "/")) continue;
+      const raw = readFileSync(real);
+      const sliced = raw.byteLength > MAX_README_BYTES ? raw.subarray(0, MAX_README_BYTES) : raw;
+      const markdown = sliced.toString("utf8").replace(/^\uFEFF/, "").trim();
+      if (markdown) {
+        return { slug, markdown, filename };
+      }
+    }
+    return { slug, markdown: null };
   }
 
   async invokeContextAction(

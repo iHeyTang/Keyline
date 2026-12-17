@@ -2139,6 +2139,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "plugin_project_settings_set",
     "plugin_workspace_contributions",
     "plugin_panel_html",
+    "plugin_readme",
     "plugin_rpc",
     "plugin_action_invoke",
     "execution_backends_list",

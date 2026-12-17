@@ -48,20 +48,23 @@ test("all HTML preview surfaces use SandboxedHtmlFrame with appropriate modes an
   const artifactPreviewSrc = readFileSync(path.join(repoRoot, "src/panels/AgentArtifactPreview.tsx"), "utf8");
   const viewersSrc = readFileSync(path.join(repoRoot, "src/panels/RichFileViewers.tsx"), "utf8");
   const toolFormSrc = readFileSync(path.join(repoRoot, "src/panels/ToolSchemaForm.tsx"), "utf8");
+  const pluginHostSrc = readFileSync(path.join(repoRoot, "src/panels/PluginWebviewHost.tsx"), "utf8");
   const frameSrc = readFileSync(path.join(repoRoot, "src/panels/SandboxedHtmlFrame.tsx"), "utf8");
   const tauriConf = JSON.parse(readFileSync(path.join(repoRoot, "src-tauri/tauri.conf.json"), "utf8"));
 
-  // No remaining raw srcDoc iframes in preview views
+  // No remaining raw srcDoc iframes in preview or plugin panel views
   assert.doesNotMatch(artifactPreviewSrc, /<iframe\b[^>]*\bsrcDoc=/);
   assert.doesNotMatch(viewersSrc, /<iframe\b[^>]*\bsrcDoc=/);
   assert.doesNotMatch(toolFormSrc, /<iframe\b[^>]*\bsrcDoc=/);
+  assert.doesNotMatch(pluginHostSrc, /<iframe\b[^>]*\bsrcDoc=/);
 
-  // Interactive mode for HTML files and micro-tool HTML views; static mode for legacy docs and emails
+  // Interactive mode for HTML files, micro-tool HTML views, and plugin webview panels; static mode for legacy docs and emails
   assert.match(artifactPreviewSrc, /<SandboxedHtmlFrame[\s\S]*?mode="interactive"/);
   assert.match(artifactPreviewSrc, /<SandboxedHtmlFrame[^>]*mode="static"[^>]*html=\{effectivePreview\.html\}/);
   assert.match(viewersSrc, /<SandboxedHtmlFrame[^>]*mode="static"[^>]*html=\{data\.htmlBody\}/);
   assert.match(viewersSrc, /<SandboxedHtmlFrame[\s\S]*?mode=\{entryPreview\.mode\}/);
   assert.match(toolFormSrc, /<SandboxedHtmlFrame[\s\S]*?mode="interactive"[\s\S]*?html=\{result\.viewHtml\}/);
+  assert.match(pluginHostSrc, /<SandboxedHtmlFrame[\s\S]*?mode="interactive"[\s\S]*?html=\{html\}/);
 
   // SandboxedHtmlFrame registers & releases preview tokens via Tauri IPC
   assert.match(frameSrc, /agent_html_preview_register/);

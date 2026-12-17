@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type Ref } from "react";
 import { useI18n } from "../shared/i18n";
 import {
   exceedsHtmlPreviewLimit,
@@ -14,6 +14,7 @@ export interface SandboxedHtmlFrameProps {
   mode: HtmlPreviewMode;
   className?: string;
   style?: CSSProperties;
+  iframeRef?: Ref<HTMLIFrameElement>;
 }
 
 type FrameState =
@@ -29,6 +30,7 @@ export function SandboxedHtmlFrame({
   mode,
   className,
   style,
+  iframeRef,
 }: SandboxedHtmlFrameProps) {
   const { tr } = useI18n();
   const inTauri = isTauri();
@@ -80,6 +82,7 @@ export function SandboxedHtmlFrame({
   if (!inTauri) {
     return (
       <iframe
+        ref={iframeRef}
         className={className}
         style={style}
         sandbox={sandbox}
@@ -113,6 +116,7 @@ export function SandboxedHtmlFrame({
   return (
     <iframe
       key={frameState.url}
+      ref={iframeRef}
       className={className}
       style={style}
       sandbox={sandbox}

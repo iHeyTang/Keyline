@@ -261,7 +261,8 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
   onOpenBrowserUrl,
 }: WorkspaceBottomDrawerProps) {
   const { tr } = useI18n();
-  const [height, setHeight] = useState<number>(() => panels[0]?.defaultHeight ?? 290);
+  const defaultHeight = panels[0]?.defaultHeight ?? 310;
+  const [height, setHeight] = useState<number>(() => defaultHeight);
   const [mountedKeys, setMountedKeys] = useState<string[]>([]);
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
 
@@ -292,7 +293,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
   const handleResizeMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
     const delta = dragRef.current.startY - e.clientY;
-    setHeight(Math.max(170, Math.min(560, Math.round(dragRef.current.startH + delta))));
+    setHeight(Math.max(180, Math.min(620, Math.round(dragRef.current.startH + delta))));
   };
   const handleResizeUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     dragRef.current = null;
@@ -302,23 +303,32 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
   };
 
   return (
-    <section className="kl-bottom-drawer" aria-label={tr("工作区扩展抽屉", "Workspace extension drawer")}>
+    <section
+      className="kl-bottom-drawer"
+      data-open={open ? "true" : undefined}
+      aria-label={tr("工作区扩展抽屉", "Workspace extension drawer")}
+    >
       {open && (
         <div
           className="kl-bottom-drawer-resize"
           role="separator"
           aria-orientation="horizontal"
+          title={tr("拖拽调整高度，双击恢复默认", "Drag to resize, double-click to reset")}
           onPointerDown={handleResizeDown}
           onPointerMove={handleResizeMove}
           onPointerUp={handleResizeUp}
           onPointerCancel={handleResizeUp}
-        />
+          onDoubleClick={() => setHeight(defaultHeight)}
+        >
+          <span className="kl-bottom-drawer-resize-pill" aria-hidden="true" />
+        </div>
       )}
       <div className="kl-bottom-drawer-bar">
         <div className="kl-bottom-drawer-tabs" role="tablist">
           {panels.map((panel) => {
             const key = `${panel.pluginSlug}:${panel.panelId}`;
             const active = open && key === resolvedKey;
+            const isTerminal = panel.icon === "terminal" || panel.panelId === "terminal";
             return (
               <button
                 key={key}
@@ -336,6 +346,24 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
                   }
                 }}
               >
+                {isTerminal && (
+                  <svg
+                    className="kl-bottom-drawer-tab-icon"
+                    width="13"
+                    height="13"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="2" y="2.8" width="12" height="10.4" rx="2.2" />
+                    <path d="m4.8 6.4 2 1.7-2 1.7" />
+                    <path d="M8.4 9.8h2.8" />
+                  </svg>
+                )}
                 <span>{panel.title}</span>
                 {panel.shortcut && <span className="kl-bottom-drawer-kbd">{formatShortcutBadge(panel.shortcut)}</span>}
               </button>
@@ -344,10 +372,25 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
         </div>
         <button
           type="button"
-          className="kl-plugin-ctx-btn"
+          className="kl-bottom-drawer-toggle"
           onClick={() => onToggleOpen(!open)}
+          aria-expanded={open}
+          title={open ? tr("收起面板", "Collapse panel") : tr("展开面板", "Expand panel")}
         >
-          {open ? tr("收起", "Collapse") : tr("展开", "Expand")}
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            {open ? <path d="m4 6.5 4 4 4-4" /> : <path d="m4 9.5 4-4 4 4" />}
+          </svg>
+          <span>{open ? tr("收起", "Collapse") : tr("展开", "Expand")}</span>
         </button>
       </div>
       {mountedKeys.length > 0 && (

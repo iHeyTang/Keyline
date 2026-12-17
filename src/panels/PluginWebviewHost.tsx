@@ -6,6 +6,7 @@ import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { getActiveThemeBridgePayload, subscribeThemeRuntime } from "../shared/theme-runtime";
+import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import "./plugin-surfaces.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -204,12 +205,11 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   }
 
   return (
-    <iframe
-      ref={iframeRef}
+    <SandboxedHtmlFrame
+      iframeRef={iframeRef}
+      mode="interactive"
       className={`kl-plugin-webview-frame${className ? ` ${className}` : ""}`}
-      sandbox="allow-scripts"
-      referrerPolicy="no-referrer"
-      srcDoc={html}
+      html={html}
       title={title}
     />
   );

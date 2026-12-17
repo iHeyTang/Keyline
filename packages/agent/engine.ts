@@ -2765,6 +2765,10 @@ export class AgentEngine {
         const panelId = validation(args.panelId, "面板标识", 80);
         return this.plugins.buildPluginPanelHtml(slug, panelId);
       }
+      case "plugin_readme": {
+        const slug = validation(args.slug ?? args.pluginSlug, "插件标识", 80);
+        return this.plugins.readPluginReadme(slug);
+      }
       case "plugin_rpc": {
         const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
         const rpcMethod = validation(args.rpcMethod ?? args.methodName, "插件方法名", 120);
