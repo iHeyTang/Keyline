@@ -293,14 +293,23 @@ import {
   resolveLocalSyncWatchDir,
   restoreLocalSnapshot,
   runWorkspaceByoSync,
+  listWorkspaceSyncConflicts,
+  resolveWorkspaceSyncConflict,
   SYNC_KEYCHAIN_VAULT_PASSPHRASE,
   SYNC_KEYCHAIN_WEBDAV_PASSWORD,
   testWorkspaceSyncConnection,
   updateBackupSyncConfig,
+  yieldSyncExecutionOwnerLocally,
+  type SyncConflictResolutionStrategy,
   type SyncExecutableKind,
   type SyncRuntimeOptions,
   type WorkspaceBackupSyncConfig,
 } from "./workspace-sync.ts";
+import {
+  KeylineCloudService,
+  type CloudInboundWorkstationDispatch,
+} from "./keyline-cloud.ts";
+import { evaluatePartnerEngineConsistency } from "./engine-consistency.ts";
 import { applyPlaybookVariables } from "./composer-commands.ts";
 import {
   countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
@@ -457,6 +466,9 @@ export class AgentEngine {
   readonly asyncCommands: AsyncCommandManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
+  readonly cloudService: KeylineCloudService;
+  private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
+  private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
   private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly runtimeQuota: RuntimeQuotaService;
   private readonly qrOnboarding = new QrOnboardingService();
@@ -627,6 +639,26 @@ export class AgentEngine {
       onApprovalCreated: (approval) => {
         void this.connectors.notifyApprovalCreated(approval);
         this.scheduleApprovalCommandExplanation(approval);
+        if (this.cloudService?.isSignedIn()) {
+          let agentName: string | undefined;
+          try {
+            agentName = this.store.workspace.getAgent(approval.agentId).name;
+          } catch { /* ignore */ }
+          this.cloudService.broadcastApprovalRequest({
+            approvalId: approval.id,
+            channelId: approval.channelId,
+            ...(approval.taskId ? { taskId: approval.taskId } : {}),
+            ...(approval.rootTaskId ? { rootTaskId: approval.rootTaskId } : {}),
+            agentId: approval.agentId,
+            ...(agentName ? { agentName } : {}),
+            actionKind: approval.actionKind,
+            title: approval.title,
+            summary: approval.summary ?? "",
+            ...(approval.detail ? { detail: approval.detail } : {}),
+            ...(approval.options ? { options: approval.options } : {}),
+            createdAt: approval.createdAt,
+          });
+        }
       },
       onApprovalResolved: (approval, meta) => {
         const explainCtrl = this.approvalExplainControllers.get(approval.id);
@@ -635,6 +667,16 @@ export class AgentEngine {
           this.approvalExplainControllers.delete(approval.id);
         }
         void this.connectors.notifyApprovalResolved(approval, meta?.source ?? "desktop");
+        if (this.cloudService?.isSignedIn()) {
+          this.cloudService.notifyApprovalResolvedLocally({
+            approvalId: approval.id,
+            status: approval.status === "approved" || approval.status === "rejected" || approval.status === "expired"
+              ? approval.status
+              : "rejected",
+            ...(approval.chosenOptionId ? { chosenOptionId: approval.chosenOptionId } : {}),
+            ...(approval.decisionNote ? { note: approval.decisionNote } : {}),
+          });
+        }
         this.scheduleProjectWikiSignalForApproval(approval);
       },
       onSubtaskCompleted: ({ rootTaskId, subtask, resultText }) => {
@@ -1337,6 +1379,91 @@ export class AgentEngine {
         setImmediate(() => { if (!this.closed) this.tickBackground(); });
       },
     });
+    this.cloudService = new KeylineCloudService({
+      store,
+      secrets: {
+        get: async (key) => {
+          const res = await host("connector.secret_get", { key }) as { value?: string | null } | string | null;
+          if (typeof res === "string") return res;
+          return typeof res?.value === "string" ? res.value : null;
+        },
+        set: async (key, value) => {
+          await host("connector.secret_set", { key, value });
+        },
+        delete: async (key) => {
+          await host("connector.secret_delete", { key });
+        },
+      },
+      callbacks: {
+        onStateChanged: (status) => {
+          this.emitCustomEvent?.("cloud-state-update", status);
+        },
+        onSyncPoke: () => {
+          if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") return;
+          const cfg = getBackupSyncConfig(this.store);
+          if (cfg.provider !== "keyline_cloud" || !cfg.autoSyncEnabled) return;
+          if (this.syncPullDebounceTimer) clearTimeout(this.syncPullDebounceTimer);
+          this.syncPullDebounceTimer = setTimeout(() => {
+            this.syncPullDebounceTimer = undefined;
+            if (this.closed || this.workspaceSyncInFlight) return;
+            this.lastAutoSyncPullAt = Date.now();
+            void this.executeWorkspaceSync("pull", { actorType: "system" }).catch(() => {});
+          }, 800);
+          this.syncPullDebounceTimer.unref();
+        },
+        onWorkstationDispatch: (dispatch) => this.handleInboundWorkstationDispatch(dispatch),
+        onWorkstationStop: (stop) => {
+          const runId = stop.runId || this.remoteDispatchRunIdByDispatchId.get(stop.dispatchId);
+          if (runId) {
+            try {
+              const active = this.activeByRunId(runId);
+              if (active) this.stopRun(active);
+            } catch { /* ignore */ }
+          }
+        },
+        onRemoteApprovalResolve: (resolved) => {
+          try {
+            const existing = this.store.workspace.getApproval(resolved.approvalId);
+            if (!existing || existing.status !== "pending") return;
+            if (existing.actionKind === "secret_input" && resolved.status === "approved") {
+              return;
+            }
+            this.resolveApprovalWithSideEffects({
+              approvalId: resolved.approvalId,
+              status: resolved.status,
+              ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
+              note: resolved.note
+                ? `${resolved.note}（来自设备：${resolved.responderDeviceName}）`
+                : `已由设备「${resolved.responderDeviceName}」远程确认`,
+              source: "desktop",
+            });
+          } catch {
+            // Approval may already be resolved or belong to another workstation
+          }
+        },
+        onLeaseRevoked: (revoked) => {
+          if (
+            revoked.resourceKind === "schedule"
+            || revoked.resourceKind === "watcher"
+            || revoked.resourceKind === "github_watcher"
+            || revoked.resourceKind === "connector_endpoint"
+          ) {
+            const yielded = yieldSyncExecutionOwnerLocally(
+              this.store,
+              revoked.resourceKind as SyncExecutableKind,
+              revoked.resourceId,
+              revoked.newOwnerDeviceId,
+              revoked.newOwnerDeviceName,
+            );
+            if (yielded) {
+              this.folderWatchers.sync();
+              this.githubWatchers.sync();
+              this.publish(this.snapshot());
+            }
+          }
+        },
+      },
+    });
     this.localCliServer = new LocalCliServer({
       dataDir: store.dataDir,
       version: KEYLINE_APP_VERSION,
@@ -1364,6 +1491,7 @@ export class AgentEngine {
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
           void this.localCliServer.start().catch(() => {});
         }
+        void this.cloudService.init().catch(() => {});
         this.initAutoWorkspaceSync();
         this.schedulePlannedRestartAutoResume(reattach.reattachedRunning + reattach.finalizedOnReattach);
       }
@@ -4617,6 +4745,34 @@ export class AgentEngine {
       case "workspace_sync_ownership_list": {
         return listSyncExecutionOwnerships(this.store);
       }
+      case "workspace_sync_conflicts_list": {
+        return listWorkspaceSyncConflicts(this.store);
+      }
+      case "workspace_sync_conflict_resolve": {
+        const conflictId = validation(args.conflictId, "冲突标识", 160);
+        const rawStrategy = String(args.strategy ?? "");
+        if (rawStrategy !== "keep_local" && rawStrategy !== "use_remote" && rawStrategy !== "keep_both") {
+          throw new Error("无效的冲突解决方式（仅支持 keep_local / use_remote / keep_both）。");
+        }
+        const outcome = resolveWorkspaceSyncConflict(
+          this.store,
+          conflictId,
+          rawStrategy as SyncConflictResolutionStrategy,
+        );
+        this.markWorkspaceSyncDirty();
+        this.publish(this.snapshot());
+        return (async () => {
+          const cfg = getBackupSyncConfig(this.store);
+          if (args.syncNow !== false && cfg.provider !== "none") {
+            await this.executeWorkspaceSync("push", { actorType: "user" }).catch(() => {});
+          }
+          return {
+            resolved: outcome.resolved,
+            remainingConflicts: listWorkspaceSyncConflicts(this.store),
+            message: outcome.message,
+          };
+        })();
+      }
       case "workspace_sync_claim_owner": {
         const rawKind = String(args.kind ?? "");
         if (
@@ -4637,6 +4793,13 @@ export class AgentEngine {
         if (rawKind === "connector_endpoint" && enableLocally) {
           this.connectors.startAllEnabled();
         }
+        if (this.cloudService.isSignedIn()) {
+          void this.cloudService.acquireLease({
+            resourceKind: rawKind,
+            resourceId: claimed.title || entityId,
+            forceHandoff: true,
+          }).catch(() => {});
+        }
         this.publish(this.snapshot());
         return { claimed, ownerships: listSyncExecutionOwnerships(this.store) };
       }
@@ -4648,6 +4811,237 @@ export class AgentEngine {
           const result = await this.executeWorkspaceSync(action, { forcePull, actorType: "user" });
           return result;
         })();
+      }
+      case "cloud_status_get": {
+        return (async () => {
+          await this.cloudService.init();
+          if (args.refreshMeta === true) {
+            await this.cloudService.fetchServerMeta().catch(() => {});
+          }
+          if (args.refreshDevices === true && this.cloudService.isSignedIn()) {
+            await this.cloudService.refreshDevices().catch(() => {});
+          }
+          return this.cloudService.getStatusSnapshot();
+        })();
+      }
+      case "cloud_server_url_set": {
+        const serverUrl = validation(args.serverUrl, "服务器地址", 256);
+        return (async () => {
+          const status = await this.cloudService.setServerUrl(serverUrl);
+          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          return status;
+        })();
+      }
+      case "cloud_auth_send_code": {
+        const email = validation(args.email, "邮箱地址", 200);
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        const inviteCode = typeof args.inviteCode === "string" && args.inviteCode.trim() ? args.inviteCode.trim() : undefined;
+        const purpose = args.purpose === "register" || args.purpose === "reset_password" ? args.purpose : "login";
+        return this.cloudService.sendEmailCode({
+          email,
+          purpose,
+          ...(inviteCode ? { inviteCode } : {}),
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      }
+      case "cloud_auth_verify_code": {
+        const email = validation(args.email, "邮箱地址", 200);
+        const code = validation(args.code, "验证码", 16);
+        const password = typeof args.password === "string" && args.password ? args.password : undefined;
+        const displayName = typeof args.displayName === "string" && args.displayName.trim() ? args.displayName.trim() : undefined;
+        const inviteCode = typeof args.inviteCode === "string" && args.inviteCode.trim() ? args.inviteCode.trim() : undefined;
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        return (async () => {
+          const status = await this.cloudService.verifyEmailCode({
+            email,
+            code,
+            ...(password ? { password } : {}),
+            ...(displayName ? { displayName } : {}),
+            ...(inviteCode ? { inviteCode } : {}),
+            ...(serverUrl ? { serverUrl } : {}),
+          });
+          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          return status;
+        })();
+      }
+      case "cloud_auth_register": {
+        const email = validation(args.email, "邮箱地址", 200);
+        const password = validation(args.password, "密码", 128);
+        const code = typeof args.code === "string" && args.code.trim() ? args.code.trim() : undefined;
+        const displayName = typeof args.displayName === "string" && args.displayName.trim() ? args.displayName.trim() : undefined;
+        const inviteCode = typeof args.inviteCode === "string" && args.inviteCode.trim() ? args.inviteCode.trim() : undefined;
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        return (async () => {
+          const status = await this.cloudService.registerWithPassword({
+            email,
+            password,
+            ...(code ? { code } : {}),
+            ...(displayName ? { displayName } : {}),
+            ...(inviteCode ? { inviteCode } : {}),
+            ...(serverUrl ? { serverUrl } : {}),
+          });
+          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          return status;
+        })();
+      }
+      case "cloud_auth_login": {
+        const email = validation(args.email, "邮箱地址", 200);
+        const password = validation(args.password, "密码", 128);
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        return (async () => {
+          const status = await this.cloudService.loginWithPassword({
+            email,
+            password,
+            ...(serverUrl ? { serverUrl } : {}),
+          });
+          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          return status;
+        })();
+      }
+      case "cloud_auth_reset_password": {
+        const email = validation(args.email, "邮箱地址", 200);
+        const code = validation(args.code, "验证码", 16);
+        const newPassword = validation(args.newPassword, "新密码", 128);
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        return (async () => {
+          const status = await this.cloudService.resetPasswordWithCode({
+            email,
+            code,
+            newPassword,
+            ...(serverUrl ? { serverUrl } : {}),
+          });
+          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          return status;
+        })();
+      }
+      case "cloud_auth_oauth_start": {
+        const rawProvider = String(args.provider ?? "");
+        if (rawProvider !== "github" && rawProvider !== "google") {
+          throw new Error("不支持的 OAuth 登录方式。");
+        }
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        return this.cloudService.startOAuth({
+          provider: rawProvider,
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      }
+      case "cloud_auth_oauth_complete": {
+        const rawProvider = String(args.provider ?? "");
+        if (rawProvider !== "github" && rawProvider !== "google") {
+          throw new Error("不支持的 OAuth 登录方式。");
+        }
+        const grantCode = validation(args.grantCode, "授权码", 256);
+        const state = typeof args.state === "string" && args.state.trim() ? args.state.trim() : undefined;
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        return (async () => {
+          const status = await this.cloudService.completeOAuth({
+            provider: rawProvider,
+            grantCode,
+            ...(state ? { state } : {}),
+            ...(serverUrl ? { serverUrl } : {}),
+          });
+          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          return status;
+        })();
+      }
+      case "cloud_auth_logout": {
+        return this.cloudService.logout();
+      }
+      case "cloud_devices_refresh": {
+        return (async () => {
+          await this.cloudService.registerCurrentDevice().catch(() => {});
+          const devices = await this.cloudService.refreshDevices();
+          return { devices, status: this.cloudService.getStatusSnapshot() };
+        })();
+      }
+      case "cloud_device_kick": {
+        const targetDeviceId = validation(args.deviceId, "设备标识", 64);
+        return (async () => {
+          const devices = await this.cloudService.kickDevice(targetDeviceId);
+          return { devices, status: this.cloudService.getStatusSnapshot() };
+        })();
+      }
+      case "cloud_workstation_dispatch": {
+        const targetDeviceId = validation(args.targetDeviceId, "目标工位设备", 64);
+        const text = validation(args.text, "消息内容", MAX_TEXT_BYTES, true);
+        const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
+        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        const executionSafetyMode = typeof args.executionSafetyMode === "string" && args.executionSafetyMode.trim()
+          ? args.executionSafetyMode.trim()
+          : undefined;
+        const runtimeProviderId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+          ? args.runtimeProviderId.trim()
+          : undefined;
+        const rawAttachments = Array.isArray(args.attachments) ? args.attachments : [];
+        return (async () => {
+          const buffers: Array<{ name: string; mimeType: string; data: Buffer }> = [];
+          for (const raw of rawAttachments) {
+            if (!raw || typeof raw !== "object") continue;
+            const rec = raw as { name?: string; mimeType?: string; base64?: string; stagedPath?: string };
+            const name = String(rec.name || "attachment.bin");
+            const mimeType = String(rec.mimeType || "application/octet-stream");
+            if (typeof rec.base64 === "string" && rec.base64.length > 0) {
+              buffers.push({ name, mimeType, data: Buffer.from(rec.base64, "base64") });
+            } else if (typeof rec.stagedPath === "string" && rec.stagedPath.trim() && existsSync(rec.stagedPath)) {
+              buffers.push({ name, mimeType, data: readFileSync(rec.stagedPath) });
+            }
+          }
+          return this.cloudService.dispatchToWorkstation({
+            targetDeviceId,
+            text,
+            ...(channelId ? { channelId } : {}),
+            ...(taskId ? { taskId } : {}),
+            ...(agentId ? { agentId } : {}),
+            ...(executionSafetyMode ? { executionSafetyMode } : {}),
+            ...(runtimeProviderId ? { runtimeProviderId } : {}),
+            ...(buffers.length > 0 ? { attachments: buffers } : {}),
+          });
+        })();
+      }
+      case "cloud_workstation_stop": {
+        const dispatchId = validation(args.dispatchId, "派发标识", 128);
+        const targetDeviceId = validation(args.targetDeviceId, "目标工位设备", 64);
+        const stopped = this.cloudService.stopRemoteWorkstationRun(dispatchId, targetDeviceId);
+        return { stopped, status: this.cloudService.getStatusSnapshot() };
+      }
+      case "cloud_approval_resolve": {
+        const approvalId = validation(args.approvalId, "审批标识", 128);
+        const rawStatus = String(args.status ?? "");
+        if (rawStatus !== "approved" && rawStatus !== "rejected" && rawStatus !== "expired") {
+          throw new Error("无效的审批状态。");
+        }
+        const targetDeviceId = typeof args.targetDeviceId === "string" && args.targetDeviceId.trim()
+          ? args.targetDeviceId.trim()
+          : undefined;
+        const chosenOptionId = typeof args.chosenOptionId === "string" && args.chosenOptionId.trim()
+          ? args.chosenOptionId.trim()
+          : undefined;
+        const note = typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined;
+        const sent = this.cloudService.resolveRemoteApproval({
+          approvalId,
+          status: rawStatus,
+          ...(targetDeviceId ? { targetDeviceId } : {}),
+          ...(chosenOptionId ? { chosenOptionId } : {}),
+          ...(note ? { note } : {}),
+        });
+        return { sent, status: this.cloudService.getStatusSnapshot() };
+      }
+      case "cloud_engine_consistency": {
+        const localProviders = this.store.workspace.listProviders();
+        const remoteDevices = this.cloudService.getStatusSnapshot().devices;
+        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        if (agentId) {
+          const agent = this.store.workspace.getAgent(agentId);
+          return evaluatePartnerEngineConsistency({ agent, localProviders, remoteDevices });
+        }
+        const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
+        const agents = this.store.workspace.listAgents(false, orgId);
+        return {
+          reports: agents.map((agent) =>
+            evaluatePartnerEngineConsistency({ agent, localProviders, remoteDevices }),
+          ),
+        };
       }
       case "os_sandbox_settings_get": {
         const saved = this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY);
@@ -7977,17 +8371,91 @@ export class AgentEngine {
   }
 
   private buildSyncRuntimeOptions(): SyncRuntimeOptions {
+    const identity = getBackupSyncConfig(this.store);
     return {
       getWebdavPassword: () => this.readSyncKeychainSecret(SYNC_KEYCHAIN_WEBDAV_PASSWORD),
       getVaultPassphrase: () => this.readSyncKeychainSecret(SYNC_KEYCHAIN_VAULT_PASSPHRASE),
       secretCallbacks: this.backupSecretCallbacks(),
+      cloudTransport: {
+        serverUrl: this.cloudService.getServerUrl(),
+        deviceId: identity.deviceId,
+        isSignedIn: () => this.cloudService.isSignedIn(),
+        authenticatedJson: <T>(path: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }) =>
+          this.cloudService.authenticatedJson<T>(path, init),
+      },
     };
+  }
+
+  private async handleInboundWorkstationDispatch(dispatch: CloudInboundWorkstationDispatch): Promise<void> {
+    if (this.closed) return;
+    const materializedAttachments: Send["attachments"] = [];
+    for (const att of dispatch.attachments ?? []) {
+      if (att.attachmentId) {
+        const downloaded = await this.cloudService.downloadRelayAttachment(att.attachmentId, dispatch.dispatchId);
+        materializedAttachments.push({
+          name: downloaded.filename,
+          mimeType: downloaded.mimeType,
+          stagedPath: downloaded.localPath,
+        });
+      } else if (att.inlineBase64) {
+        materializedAttachments.push({
+          name: att.filename,
+          mimeType: att.mimeType,
+          base64: att.inlineBase64,
+        });
+      }
+    }
+
+    let channelId = DEFAULT_CHANNEL_ID;
+    if (dispatch.channelId) {
+      try {
+        this.store.workspace.getChannel(dispatch.channelId);
+        channelId = dispatch.channelId;
+      } catch { /* fallback */ }
+    }
+    let agentId: string | undefined;
+    if (dispatch.agentId) {
+      try {
+        agentId = this.store.workspace.getAgent(dispatch.agentId).id;
+      } catch { /* fallback */ }
+    }
+
+    const receipt = this.send({
+      requestId: `cloud:${dispatch.dispatchId}`,
+      text: dispatch.text || (materializedAttachments.length > 0 ? "[附件]" : ""),
+      ...(materializedAttachments.length > 0 ? { attachments: materializedAttachments } : {}),
+      channelId,
+      ...(agentId ? { agentId } : {}),
+      ...(dispatch.executionSafetyMode ? { executionSafetyMode: dispatch.executionSafetyMode as ExecutionSafetyMode } : {}),
+      ...(dispatch.runtimeProviderId ? { runtimeProviderId: dispatch.runtimeProviderId } : {}),
+      connection: {
+        provider: "compatible",
+        model: "local-cli",
+        apiKey: null,
+        baseUrl: "",
+      },
+    });
+
+    this.remoteDispatchMeta.set(receipt.runId, {
+      dispatchId: dispatch.dispatchId,
+      sourceDeviceId: dispatch.sourceDeviceId,
+      channelId,
+    });
+    this.remoteDispatchRunIdByDispatchId.set(dispatch.dispatchId, receipt.runId);
+    this.cloudService.sendWorkstationStream({
+      dispatchId: dispatch.dispatchId,
+      targetDeviceId: dispatch.sourceDeviceId,
+      channelId,
+      runId: receipt.runId,
+      phase: "started",
+    });
   }
 
   private markWorkspaceSyncDirty() {
     if (this.closed) return;
     const cfg = getBackupSyncConfig(this.store);
-    if (cfg.provider === "none" || cfg.provider === "keyline_cloud" || !cfg.autoSyncEnabled) return;
+    if (cfg.provider === "none" || !cfg.autoSyncEnabled) return;
+    if (cfg.provider === "keyline_cloud" && !this.cloudService.isSignedIn()) return;
     this.workspaceSyncDirtyAt = Date.now();
     if (this.syncPushDebounceTimer) clearTimeout(this.syncPushDebounceTimer);
     this.syncPushDebounceTimer = setTimeout(() => {
@@ -8002,7 +8470,8 @@ export class AgentEngine {
   private initAutoWorkspaceSync() {
     if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") return;
     const cfg = getBackupSyncConfig(this.store);
-    if (cfg.provider === "none" || cfg.provider === "keyline_cloud" || !cfg.autoSyncEnabled) return;
+    if (cfg.provider === "none" || !cfg.autoSyncEnabled) return;
+    if (cfg.provider === "keyline_cloud" && !this.cloudService.isSignedIn()) return;
     this.refreshLocalSyncFolderWatcher();
     this.syncStartupTimer = setTimeout(() => {
       this.syncStartupTimer = undefined;
@@ -8208,7 +8677,10 @@ export class AgentEngine {
     }
     if (!this.workspaceSyncInFlight && process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
       const syncCfg = getBackupSyncConfig(this.store);
-      if (syncCfg.provider !== "none" && syncCfg.provider !== "keyline_cloud" && syncCfg.autoSyncEnabled) {
+      const syncReady = syncCfg.provider !== "none"
+        && syncCfg.autoSyncEnabled
+        && (syncCfg.provider !== "keyline_cloud" || this.cloudService.isSignedIn());
+      if (syncReady) {
         if (this.workspaceSyncDirtyAt > 0 && now - this.workspaceSyncDirtyAt >= 10_000) {
           this.workspaceSyncDirtyAt = 0;
           void this.executeWorkspaceSync("push", { actorType: "system" }).catch(() => {});
@@ -9233,6 +9705,17 @@ export class AgentEngine {
       deltaTimer = undefined;
       if (!partialDirty) return;
       flushStreamingPartial();
+      const remoteMeta = this.remoteDispatchMeta.get(runId);
+      if (remoteMeta) {
+        this.cloudService.sendWorkstationStream({
+          dispatchId: remoteMeta.dispatchId,
+          targetDeviceId: remoteMeta.sourceDeviceId,
+          channelId: active.channelId,
+          runId,
+          phase: "delta",
+          fullText: partial,
+        });
+      }
       if (this.emitCustomEvent) {
         this.emitCustomEvent("agent-delta", {
           channelId: active.channelId,
@@ -10313,6 +10796,20 @@ export class AgentEngine {
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${activeProvider.kind}: ${status}`]));
       this.store.finish(runId, status, failure);
+      const remoteMetaDone = this.remoteDispatchMeta.get(runId);
+      if (remoteMetaDone) {
+        this.remoteDispatchMeta.delete(runId);
+        this.remoteDispatchRunIdByDispatchId.delete(remoteMetaDone.dispatchId);
+        this.cloudService.sendWorkstationStream({
+          dispatchId: remoteMetaDone.dispatchId,
+          targetDeviceId: remoteMetaDone.sourceDeviceId,
+          channelId: active.channelId,
+          runId,
+          phase: status === "completed" ? "completed" : status === "stopped" ? "stopped" : "failed",
+          fullText: finalText,
+          ...(failure ? { error: failure } : {}),
+        });
+      }
       this.markWorkspaceSyncDirty();
       try {
         this.store.workspace.recordUsageLedger({
@@ -13189,6 +13686,7 @@ export class AgentEngine {
       this.syncPullDebounceTimer = undefined;
     }
     this.closeLocalSyncFolderWatcher();
+    this.cloudService.close();
     void this.localCliServer.stop();
     this.a2uiSessions.closeAll();
     void this.browser.closeAll();

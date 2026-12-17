@@ -160,8 +160,8 @@ test("detectSyncProviderEnvironments exposes all 4 BYO channels + reserved keyli
     assert.equal(detected.providers.dropbox.detected, true);
     assert.equal(detected.providers.nutstore.suggestedWebdavUrl, NUTSTORE_WEBDAV_DEFAULT_URL);
     assert.equal(detected.providers.self_hosted.available, true);
-    assert.equal(detected.providers.keyline_cloud.comingSoon, true);
-    assert.equal(detected.providers.keyline_cloud.available, false);
+    assert.equal(detected.providers.keyline_cloud.comingSoon, false);
+    assert.equal(detected.providers.keyline_cloud.available, true);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -290,12 +290,12 @@ test("Nutstore WebDAV sync: auth check, incremental SHA-256 skip, B-tier matters
     assert.ok(allDocsB.some((d) => d.title.includes("冲突副本") && d.content.includes("Mac-Office")));
     assert.ok(allDocsB.some((d) => d.docKey === "release-plan" && d.content.includes("Win-Home")));
 
-    // 6. Verify Keyline Official Cloud reserved slot responds gracefully without crashing
+    // 6. Verify Keyline Official Cloud driver requires sign-in gracefully without crashing
     updateBackupSyncConfig(storeB, { provider: "keyline_cloud" });
     const cloudTest = await testWorkspaceSyncConnection(storeB);
     assert.equal(cloudTest.ok, false);
     assert.equal(cloudTest.transport, "keyline_cloud");
-    assert.ok(cloudTest.message.includes("即将推出"));
+    assert.ok(cloudTest.message.includes("请先登录"));
     assert.ok(files.size > 0);
   } finally {
     storeA.close();
@@ -505,7 +505,8 @@ test("AgentEngine RPCs expose provider detection, connection test, keychain secr
 
   try {
     const detected = await engine.handle("workspace_sync_detect_providers", {});
-    assert.equal(detected.providers.keyline_cloud.comingSoon, true);
+    assert.equal(detected.providers.keyline_cloud.available, true);
+    assert.equal(detected.providers.keyline_cloud.comingSoon, false);
 
     await engine.handle("workspace_sync_config_update", {
       config: { provider: "dropbox", syncFolderPath: cloudDir, autoSyncEnabled: false },

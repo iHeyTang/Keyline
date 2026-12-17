@@ -38,7 +38,7 @@ pub(crate) fn parse_deep_link_url(raw: &str) -> Option<DeepLinkCommand> {
     } else {
         "open".to_string()
     };
-    if !matches!(action.as_str(), "task" | "run" | "open") {
+    if !matches!(action.as_str(), "task" | "run" | "open" | "auth") {
         return None;
     }
     let mut params = std::collections::BTreeMap::new();

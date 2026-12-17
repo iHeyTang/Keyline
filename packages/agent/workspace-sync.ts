@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type {
   AgentStore,
   SyncThreadImportResult,
@@ -19,10 +19,43 @@ import type {
 } from "./store.ts";
 import { sha256Hex } from "./kltool-zip.ts";
 import {
+  ensureToolSourcesRoot,
+  importMicroToolPackage,
+  MICRO_TOOL_PACKAGES_DIR_NAME,
+} from "./micro-tool-runner.ts";
+import type {
+  AgentProfile,
+  McpServerRecord,
+  QuickAction,
+  ToolRegistryRecord,
+} from "./protocol.ts";
+import {
+  canonicalAgentProjection,
+  canonicalMcpServerProjection,
+  canonicalMemoryProjection,
+  canonicalMicroToolProjection,
+  canonicalPlaybookProjection,
+  canonicalProjectProjection,
+  canonicalSkillProjection,
+  hashCanonicalObject,
+  logicalKeyForAgent,
+  logicalKeyForMcpServer,
+  logicalKeyForMemory,
+  logicalKeyForMicroTool,
+  logicalKeyForPlaybook,
+  logicalKeyForProject,
+  logicalKeyForSkill,
+  logicalKeyForWikiFile,
+  type SyncConflictRecord,
+  type SyncConflictResolutionRecord,
+  type SyncThreeWayContext,
+} from "./sync-conflicts.ts";
+import {
   createSyncStorageDriver,
   DEFAULT_SYNC_SUBDIR,
   detectSyncProviderEnvironments,
   NUTSTORE_WEBDAV_DEFAULT_URL,
+  type KeylineCloudDriverTransport,
   type SyncConnectionTestResult,
   type SyncEnvironmentDetection,
   type SyncNutstoreTransport,
@@ -53,6 +86,10 @@ const TOMBSTONES_SETTING_KEY = "sync_tombstones_v1";
 const OWNERSHIP_SETTING_KEY = "sync_execution_owners_v1";
 const PEER_CURSORS_SETTING_KEY = "sync_peer_cursors_v1";
 const SECRETS_HASH_SETTING_KEY = "sync_last_secrets_hash_v1";
+const ENTITY_BASELINES_SETTING_KEY = "sync_entity_baselines_v1";
+const SELF_PUSHED_HASHES_SETTING_KEY = "sync_self_pushed_hashes_v1";
+const CONFLICTS_SETTING_KEY = "sync_conflicts_v1";
+const RESOLUTIONS_SETTING_KEY = "sync_conflict_resolutions_v1";
 
 const SNAPSHOTS_SUBDIR = join("backups", "snapshots");
 const LEGACY_FOLDER_SYNC_ARCHIVE_NAME = "keyline-sync-state.keyline-backup";
@@ -112,6 +149,7 @@ export interface SyncRunStats {
   importedMessages: number;
   importedDocuments: number;
   conflictDocuments: number;
+  detectedConflicts: number;
   appliedTombstones: number;
   yieldedAutomations: number;
 }
@@ -176,9 +214,14 @@ export interface WorkspaceSyncRunResult {
   restoreResult?: FullBackupRestoreResult;
   stats?: SyncRunStats;
   knownDevices?: SyncDeviceSummary[];
+  pendingConflicts?: SyncConflictRecord[];
   message: string;
   syncedAt: number;
 }
+
+export type SyncConflictResolutionStrategy = "keep_local" | "use_remote" | "keep_both";
+
+export type { SyncConflictRecord, SyncConflictResolutionRecord };
 
 export interface SyncRuntimeOptions {
   webdavPassword?: string;
@@ -186,6 +229,7 @@ export interface SyncRuntimeOptions {
   vaultPassphrase?: string;
   getVaultPassphrase?: () => Promise<string | null>;
   secretCallbacks?: BackupSecretVaultCallbacks;
+  cloudTransport?: KeylineCloudDriverTransport;
   fetchImpl?: typeof fetch;
   forcePull?: boolean;
   driverOverride?: SyncStorageDriver;
@@ -753,6 +797,36 @@ export function claimSyncExecutionOwner(
   };
 }
 
+export function yieldSyncExecutionOwnerLocally(
+  store: AgentStore,
+  kind: SyncExecutableKind,
+  entityId: string,
+  newOwnerDeviceId: string,
+  newOwnerDeviceName: string,
+): boolean {
+  const cfg = getBackupSyncConfig(store);
+  if (newOwnerDeviceId === cfg.deviceId) return false;
+  const entities = collectCurrentExecutableEntities(store);
+  const target = entities.find((e) => e.kind === kind && e.entityId === entityId)
+    ?? entities.find((e) => e.kind === kind && e.title === entityId);
+  const resolvedEntityId = target?.entityId ?? entityId;
+  const now = Date.now();
+  const key = `${kind}:${resolvedEntityId}`;
+  const map = readStoredOwnerships(store);
+  map[key] = {
+    key,
+    kind,
+    entityId: resolvedEntityId,
+    title: target?.title ?? map[key]?.title ?? entityId,
+    ownerDeviceId: newOwnerDeviceId,
+    ownerDeviceName: newOwnerDeviceName || newOwnerDeviceId,
+    claimedAt: now,
+  };
+  saveStoredOwnerships(store, map);
+  if (!cfg.preventAutomationDoubleRun) return false;
+  return setExecutableEntityEnabled(store, kind, resolvedEntityId, false, now);
+}
+
 function setExecutableEntityEnabled(
   store: AgentStore,
   kind: SyncExecutableKind,
@@ -845,7 +919,7 @@ export function resolveLocalSyncWatchDir(cfg: WorkspaceBackupSyncConfig): string
 }
 
 function providerScopeKey(cfg: WorkspaceBackupSyncConfig): string {
-  return `${cfg.provider}:${cfg.nutstoreTransport}:${cfg.selfHostedTransport}:${cfg.syncFolderPath ?? ""}:${cfg.webdavUrl ?? ""}:${cfg.webdavRemotePath}:${cfg.gitRepoDir ?? ""}`;
+  return `${cfg.provider}:${cfg.nutstoreTransport}:${cfg.selfHostedTransport}:${cfg.syncFolderPath ?? ""}:${cfg.webdavUrl ?? ""}:${cfg.webdavRemotePath}:${cfg.gitRepoDir ?? ""}:${cfg.cloudServerUrl ?? ""}`;
 }
 
 async function resolveDriverForConfig(
@@ -874,6 +948,7 @@ async function resolveDriverForConfig(
     gitRemoteUrl: cfg.gitRemoteUrl,
     gitBranch: cfg.gitBranch,
     cloudServerUrl: cfg.cloudServerUrl,
+    cloudTransport: opts?.cloudTransport,
     fetchImpl: opts?.fetchImpl,
   });
 }
@@ -923,8 +998,480 @@ function emptySyncRunStats(): SyncRunStats {
     importedMessages: 0,
     importedDocuments: 0,
     conflictDocuments: 0,
+    detectedConflicts: 0,
     appliedTombstones: 0,
     yieldedAutomations: 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Three-Way Baselines, Conflict Queue & Causal Resolution Propagation
+// ---------------------------------------------------------------------------
+
+function readEntityBaselinesMap(store: AgentStore): Record<string, Record<string, string>> {
+  const saved = store.workspace.getWorkspaceSettingJson<Record<string, Record<string, string>>>(ENTITY_BASELINES_SETTING_KEY);
+  return saved && typeof saved === "object" && !Array.isArray(saved) ? { ...saved } : {};
+}
+
+function saveEntityBaselinesMap(store: AgentStore, map: Record<string, Record<string, string>>): void {
+  store.workspace.setWorkspaceSettingJson(ENTITY_BASELINES_SETTING_KEY, map);
+}
+
+function readSelfPushedHashesMap(store: AgentStore): Record<string, Record<string, string[]>> {
+  const saved = store.workspace.getWorkspaceSettingJson<Record<string, Record<string, string[]>>>(SELF_PUSHED_HASHES_SETTING_KEY);
+  return saved && typeof saved === "object" && !Array.isArray(saved) ? { ...saved } : {};
+}
+
+function recordSelfPushedEntityHashes(
+  store: AgentStore,
+  scopeKey: string,
+  collected: Awaited<ReturnType<typeof collectWorkspaceBackupV2Entries>>,
+): void {
+  const all = readSelfPushedHashesMap(store);
+  const scopeMap: Record<string, string[]> = { ...(all[scopeKey] ?? {}) };
+  const add = (logicalKey: string, hash: string) => {
+    const prev = scopeMap[logicalKey] ?? [];
+    if (prev[prev.length - 1] === hash) return;
+    const deduped = prev.filter((h) => h !== hash);
+    deduped.push(hash);
+    scopeMap[logicalKey] = deduped.slice(-16);
+  };
+
+  const entryMap = new Map(collected.entries.map((e) => [e.name, e.data]));
+  const prefixHashes = (prefix: string): Record<string, string> | undefined => {
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const [name, data] of entryMap.entries()) {
+      if (!name.startsWith(prefix)) continue;
+      out[name.slice(prefix.length)] = sha256Hex(data);
+      count += 1;
+    }
+    return count > 0 ? out : undefined;
+  };
+
+  const ws = collected.workspace;
+  for (const agent of ws.agents ?? []) {
+    add(logicalKeyForAgent(agent.name), hashCanonicalObject(canonicalAgentProjection(agent)));
+  }
+  for (const proj of ws.projects ?? []) {
+    add(logicalKeyForProject(proj.name), hashCanonicalObject(canonicalProjectProjection(proj)));
+    const slug = proj.slug?.trim();
+    if (slug) {
+      const wPrefix = `wiki/${slug}/`;
+      for (const [name, data] of entryMap.entries()) {
+        if (!name.startsWith(wPrefix)) continue;
+        add(logicalKeyForWikiFile(proj.name, name.slice(wPrefix.length)), sha256Hex(data));
+      }
+    }
+  }
+  for (const mem of ws.memories ?? []) {
+    add(logicalKeyForMemory(mem.scope, mem.key), hashCanonicalObject(canonicalMemoryProjection(mem)));
+  }
+  for (const pb of ws.playbooks ?? []) {
+    add(logicalKeyForPlaybook(pb.slashSlug, pb.title), hashCanonicalObject(canonicalPlaybookProjection(pb)));
+  }
+  for (const server of ws.mcpServers ?? []) {
+    add(logicalKeyForMcpServer(server.name), hashCanonicalObject(canonicalMcpServerProjection(server)));
+  }
+  for (const sk of ws.skills ?? []) {
+    add(
+      logicalKeyForSkill(sk.id),
+      hashCanonicalObject(canonicalSkillProjection({ ...sk, packageFileHashes: prefixHashes(`skills/${sk.id}/`) })),
+    );
+  }
+  for (const tool of ws.microTools ?? []) {
+    add(
+      logicalKeyForMicroTool(tool.slug),
+      hashCanonicalObject(canonicalMicroToolProjection({ ...tool, packageFileHashes: prefixHashes(`micro-tools/${tool.slug}/`) })),
+    );
+  }
+
+  all[scopeKey] = scopeMap;
+  store.workspace.setWorkspaceSettingJson(SELF_PUSHED_HASHES_SETTING_KEY, all);
+}
+
+function readConflictResolutions(store: AgentStore): Record<string, SyncConflictResolutionRecord> {
+  const saved = store.workspace.getWorkspaceSettingJson<Record<string, SyncConflictResolutionRecord>>(RESOLUTIONS_SETTING_KEY);
+  return saved && typeof saved === "object" && !Array.isArray(saved) ? { ...saved } : {};
+}
+
+function saveConflictResolutions(store: AgentStore, map: Record<string, SyncConflictResolutionRecord>): void {
+  const ordered: Record<string, SyncConflictResolutionRecord> = {};
+  for (const key of Object.keys(map).sort()) {
+    ordered[key] = map[key]!;
+  }
+  store.workspace.setWorkspaceSettingJson(RESOLUTIONS_SETTING_KEY, ordered);
+}
+
+function mergeConflictResolutions(
+  local: Record<string, SyncConflictResolutionRecord>,
+  incoming: Record<string, SyncConflictResolutionRecord>,
+): Record<string, SyncConflictResolutionRecord> {
+  const merged: Record<string, SyncConflictResolutionRecord> = { ...local };
+  for (const [key, rec] of Object.entries(incoming)) {
+    if (!rec?.logicalKey || !rec.winningHash || !Array.isArray(rec.supersededHashes)) continue;
+    const prev = merged[key];
+    if (!prev) {
+      merged[key] = {
+        ...rec,
+        supersededHashes: [...new Set(rec.supersededHashes)].slice(-32),
+      };
+      continue;
+    }
+    const unionSuperseded = [...new Set([...prev.supersededHashes, ...rec.supersededHashes])].slice(-32);
+    if (Number(rec.resolvedAt) > Number(prev.resolvedAt)) {
+      merged[key] = {
+        ...rec,
+        supersededHashes: unionSuperseded,
+      };
+    } else {
+      merged[key] = {
+        ...prev,
+        supersededHashes: unionSuperseded,
+      };
+    }
+  }
+  return merged;
+}
+
+export function listWorkspaceSyncConflicts(store: AgentStore): SyncConflictRecord[] {
+  const saved = store.workspace.getWorkspaceSettingJson<{ items?: SyncConflictRecord[] }>(CONFLICTS_SETTING_KEY);
+  const items = Array.isArray(saved?.items) ? saved.items : [];
+  return items
+    .filter((item) => Boolean(item?.id && item.entityType && item.logicalKey))
+    .sort((a, b) => b.detectedAt - a.detectedAt);
+}
+
+function saveWorkspaceSyncConflicts(store: AgentStore, items: SyncConflictRecord[]): SyncConflictRecord[] {
+  const deduped = new Map<string, SyncConflictRecord>();
+  for (const item of items) {
+    if (!item?.id) continue;
+    deduped.set(item.id, item);
+  }
+  const ordered = [...deduped.values()].sort((a, b) => b.detectedAt - a.detectedAt).slice(0, 200);
+  store.workspace.setWorkspaceSettingJson(CONFLICTS_SETTING_KEY, { items: ordered });
+  return ordered;
+}
+
+function safeSubpathInside(rootDir: string, relPath: string): string | null {
+  const clean = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!clean || clean.includes("..")) return null;
+  const full = resolve(rootDir, clean);
+  const root = resolve(rootDir);
+  if (full !== root && !full.startsWith(`${root}${sep}`)) return null;
+  return full;
+}
+
+function ensureConflictPlaceholderProvider(store: AgentStore, providerId?: string): string | undefined {
+  if (!providerId?.trim()) return undefined;
+  const existing = store.workspace.listProviders();
+  if (existing.some((p) => p.id === providerId)) return providerId;
+  const cleanId = providerId.trim();
+  const lower = cleanId.toLowerCase();
+  const presetGuess = (
+    ["claude", "codex", "gemini", "cursor", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
+  ).find((p) => lower === p || lower.includes(p));
+  try {
+    const created = store.workspace.upsertProvider({
+      id: cleanId,
+      name: presetGuess ? presetGuess.toUpperCase() : cleanId,
+      kind: "cli_process",
+      command: presetGuess || cleanId,
+      ...(presetGuess ? { preset: presetGuess } : {}),
+      available: false,
+      config: { syncedPlaceholder: true },
+    });
+    return created.id;
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveWorkspaceSyncConflict(
+  store: AgentStore,
+  conflictId: string,
+  strategy: SyncConflictResolutionStrategy,
+): {
+  resolved: boolean;
+  conflict: SyncConflictRecord;
+  remainingConflicts: SyncConflictRecord[];
+  message: string;
+} {
+  const conflicts = listWorkspaceSyncConflicts(store);
+  const conflict = conflicts.find((c) => c.id === conflictId);
+  if (!conflict) {
+    throw new Error("未找到该同步冲突记录，可能已在其他操作中自动解决。");
+  }
+
+  const cfg = getBackupSyncConfig(store);
+  const scopeKey = providerScopeKey(cfg);
+  const now = Date.now();
+  const allBaselines = readEntityBaselinesMap(store);
+  const scopeBaselines = { ...(allBaselines[scopeKey] ?? {}) };
+  const resolutions = readConflictResolutions(store);
+  const prevRes = resolutions[conflict.logicalKey];
+  const suffixTag = conflict.sourceDeviceName.replace(/[<>:"/\\|?*]/g, "_").trim().slice(0, 20) || "其他设备";
+  const activeOrgId = store.workspace.getActiveOrganizationId() ?? store.workspace.listOrganizations()[0]?.id;
+
+  const recordResolution = (winningHash: string, supersededHash: string) => {
+    scopeBaselines[conflict.logicalKey] = winningHash;
+    allBaselines[scopeKey] = scopeBaselines;
+    saveEntityBaselinesMap(store, allBaselines);
+    resolutions[conflict.logicalKey] = {
+      logicalKey: conflict.logicalKey,
+      entityType: conflict.entityType,
+      winningHash,
+      supersededHashes: [...new Set([...(prevRes?.supersededHashes ?? []), supersededHash])].slice(-32),
+      resolvedAt: now,
+      resolvedByDeviceId: cfg.deviceId,
+    };
+    saveConflictResolutions(store, resolutions);
+  };
+
+  let message = "";
+
+  if (strategy === "keep_local") {
+    if (conflict.entityType === "wiki_file" && conflict.wikiConflictPath && existsSync(conflict.wikiConflictPath)) {
+      try {
+        rmSync(conflict.wikiConflictPath, { force: true });
+      } catch { /* ignore */ }
+    }
+    recordResolution(conflict.localHash, conflict.remoteHash);
+    message = `已保留本机版本「${conflict.entityName}」，下次同步将自动对齐其他设备。`;
+  } else if (strategy === "use_remote") {
+    const p = conflict.remotePayload;
+    if (conflict.entityType === "agent") {
+      const existing = store.workspace.listAgents(true).find((a) => a.id === conflict.entityId)
+        ?? store.workspace.listAgents(true).find((a) => a.name === String(p.name ?? ""));
+      const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
+      const validFallbacks = Array.isArray(p.fallbackRuntimeProviderIds)
+        ? p.fallbackRuntimeProviderIds.filter((pid): pid is string =>
+            typeof pid === "string" && store.workspace.listProviders().some((prov) => prov.id === pid))
+        : undefined;
+      store.workspace.upsertAgent({
+        ...(existing ? { id: existing.id } : {}),
+        ...(existing?.orgId ? { orgId: existing.orgId } : activeOrgId ? { orgId: activeOrgId } : {}),
+        name: String(p.name ?? existing?.name ?? conflict.entityName),
+        ...(typeof p.roleTitle === "string" ? { roleTitle: p.roleTitle } : {}),
+        ...(typeof p.description === "string" ? { description: p.description } : {}),
+        systemPrompt: String(p.systemPrompt ?? existing?.systemPrompt ?? ""),
+        ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
+        ...(validFallbacks?.length ? { fallbackRuntimeProviderIds: validFallbacks } : {}),
+        ...(typeof p.runtimeModel === "string" && p.runtimeModel ? { runtimeOverride: { model: p.runtimeModel } } : {}),
+        ...(cfg.preserveLocalPaths && existing?.defaultCwd ? { defaultCwd: existing.defaultCwd } : {}),
+        ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),
+        ...(p.executionSafetyMode ? { executionSafetyMode: p.executionSafetyMode as AgentProfile["executionSafetyMode"] } : {}),
+        ...(p.memoryMode ? { memoryMode: p.memoryMode as AgentProfile["memoryMode"] } : {}),
+        ...(p.mcpPolicy ? { mcpPolicy: p.mcpPolicy as AgentProfile["mcpPolicy"] } : {}),
+        ...(p.avatar ? { avatar: p.avatar as AgentProfile["avatar"] } : {}),
+        ...(p.contextRules ? { contextRules: p.contextRules as AgentProfile["contextRules"] } : {}),
+        ...(Array.isArray(p.skillIds) ? { skillIds: p.skillIds as string[] } : {}),
+        ...(Array.isArray(p.extensionIds) ? { extensionIds: p.extensionIds as string[] } : {}),
+        ...(typeof p.monthlyBudgetUsd === "number" ? { monthlyBudgetUsd: p.monthlyBudgetUsd } : {}),
+      });
+    } else if (conflict.entityType === "project") {
+      const existing = store.workspace.listProjects(true).find((proj) => proj.id === conflict.entityId)
+        ?? store.workspace.listProjects(true).find((proj) => proj.name === String(p.name ?? ""));
+      store.workspace.upsertProject({
+        ...(existing ? { id: existing.id } : {}),
+        ...(existing?.orgId ? { orgId: existing.orgId } : activeOrgId ? { orgId: activeOrgId } : {}),
+        name: String(p.name ?? existing?.name ?? conflict.entityName),
+        description: String(p.description ?? ""),
+        color: String(p.color ?? existing?.color ?? "#4A80F0"),
+        ...(cfg.preserveLocalPaths && existing?.defaultCwd ? { defaultCwd: existing.defaultCwd } : {}),
+        ...(cfg.preserveLocalPaths && existing?.wikiDir ? { wikiDir: existing.wikiDir } : {}),
+        ...(cfg.preserveLocalPaths && existing?.referencePaths?.length ? { referencePaths: existing.referencePaths } : {}),
+        ...(typeof p.instructions === "string" ? { instructions: p.instructions } : {}),
+        ...(Array.isArray(p.contextUrls) ? { contextUrls: p.contextUrls as string[] } : {}),
+      });
+    } else if (conflict.entityType === "memory") {
+      store.memoryUpdate(
+        String(p.scope ?? "global"),
+        String(p.key ?? ""),
+        String(p.value ?? ""),
+        String(p.source ?? "sync_conflict_resolve"),
+      );
+    } else if (conflict.entityType === "playbook") {
+      const existing = store.workspace.listQuickActions().find((q) => q.id === conflict.entityId);
+      store.workspace.upsertQuickAction({
+        ...(existing ? { id: existing.id } : {}),
+        title: String(p.title ?? conflict.entityName),
+        description: String(p.description ?? ""),
+        kind: (p.kind as QuickAction["kind"]) ?? existing?.kind ?? "agent_prompt",
+        ...(typeof p.slashSlug === "string" ? { slashSlug: p.slashSlug } : {}),
+        defaultMode: (p.defaultMode as QuickAction["defaultMode"]) ?? existing?.defaultMode ?? "chat",
+        ...(existing?.agentId ? { agentId: existing.agentId } : {}),
+        promptTemplate: String(p.promptTemplate ?? ""),
+        autoSend: Boolean(p.autoSend),
+        showInLauncher: Boolean(p.showInLauncher),
+        showInContext: Boolean(p.showInContext),
+        acceptsInput: (typeof p.acceptsInput === "string" ? p.acceptsInput : existing?.acceptsInput ?? "none") as QuickAction["acceptsInput"],
+        pinned: Boolean(p.pinned),
+        ...(existing?.projectId ? { projectId: existing.projectId } : {}),
+      });
+    } else if (conflict.entityType === "mcp_server") {
+      const existing = store.workspace.listMcpServers(false).find((m) => m.id === conflict.entityId);
+      store.workspace.upsertMcpServer({
+        ...(existing ? { id: existing.id } : {}),
+        name: String(p.name ?? conflict.entityName),
+        transport: (p.transport as McpServerRecord["transport"]) ?? existing?.transport ?? "stdio",
+        ...(typeof p.command === "string" ? { command: p.command } : {}),
+        args: Array.isArray(p.args) ? p.args.map(String) : [],
+        ...(typeof p.url === "string" ? { url: p.url } : {}),
+        requireApprovalOnWrite: Boolean(p.requireApprovalOnWrite),
+        enabled: Boolean(p.enabled),
+      });
+    } else if (conflict.entityType === "skill") {
+      const skillId = String(p.id ?? conflict.entityId);
+      if (conflict.remoteFiles && store.skills.skillsDir && Object.keys(conflict.remoteFiles).length > 0) {
+        const destDir = join(store.skills.skillsDir, skillId);
+        mkdirSync(destDir, { recursive: true, mode: 0o700 });
+        for (const [rel, b64] of Object.entries(conflict.remoteFiles)) {
+          const target = safeSubpathInside(destDir, rel);
+          if (!target) continue;
+          mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+          writeFileSync(target, Buffer.from(b64, "base64"), { mode: 0o600 });
+        }
+        store.skills.reloadFromDisk();
+      } else {
+        const md = `---\nname: ${String(p.name ?? skillId)}\ndescription: ${String(p.description ?? "")}\n---\n\n${String(p.instructions ?? "")}\n`;
+        store.skills.import(md, true);
+      }
+      try {
+        store.skills.setEnabled(skillId, Boolean(p.enabled ?? true));
+      } catch { /* ignore */ }
+    } else if (conflict.entityType === "micro_tool") {
+      const slug = String(p.slug ?? conflict.entityId);
+      if (!conflict.remoteFiles || Object.keys(conflict.remoteFiles).length === 0) {
+        throw new Error("该微工具冲突快照缺少源码包文件，请稍后重新拉取后再试。");
+      }
+      const rootToolsDir = join(store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
+      const sourceDir = join(ensureToolSourcesRoot(store.dataDir), slug);
+      mkdirSync(sourceDir, { recursive: true, mode: 0o700 });
+      for (const [rel, b64] of Object.entries(conflict.remoteFiles)) {
+        const target = safeSubpathInside(sourceDir, rel);
+        if (!target) continue;
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+        writeFileSync(target, Buffer.from(b64, "base64"), { mode: 0o600 });
+      }
+      const imported = importMicroToolPackage(
+        sourceDir,
+        rootToolsDir,
+        p.sourceKind === "agent_authored" ? "agent_authored" : "community_package",
+      );
+      store.workspace.upsertTool({
+        ...imported,
+        ...(p.scopeMode ? { scopeMode: p.scopeMode as ToolRegistryRecord["scopeMode"] } : {}),
+        showInLauncher: Boolean(p.showInLauncher),
+        enabled: Boolean(p.enabled ?? true),
+      });
+    } else if (conflict.entityType === "wiki_file") {
+      if (conflict.wikiLocalPath) {
+        const contentBuf = conflict.wikiConflictPath && existsSync(conflict.wikiConflictPath)
+          ? readFileSync(conflict.wikiConflictPath)
+          : Buffer.from(String(p.content ?? ""), "utf8");
+        mkdirSync(dirname(conflict.wikiLocalPath), { recursive: true, mode: 0o700 });
+        writeFileSync(conflict.wikiLocalPath, contentBuf, { mode: 0o600 });
+      }
+      if (conflict.wikiConflictPath && existsSync(conflict.wikiConflictPath)) {
+        try {
+          rmSync(conflict.wikiConflictPath, { force: true });
+        } catch { /* ignore */ }
+      }
+    }
+    recordResolution(conflict.remoteHash, conflict.localHash);
+    message = `已采用「${conflict.sourceDeviceName}」的版本更新「${conflict.entityName}」。`;
+  } else {
+    // keep_both: preserve local original AND materialize remote as a cleanly named copy
+    if (!conflict.canKeepBoth) {
+      throw new Error("该类型实体因标识唯一暂不支持双份共存，请选择「保留本机」或「采用远端」。");
+    }
+    const p = conflict.remotePayload;
+    if (conflict.entityType === "agent") {
+      const existingNames = new Set(store.workspace.listAgents(true).map((a) => a.name));
+      let copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag}）`;
+      let idx = 2;
+      while (existingNames.has(copyName)) {
+        copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag} ${idx}）`;
+        idx += 1;
+      }
+      const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
+      store.workspace.upsertAgent({
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        name: copyName,
+        ...(typeof p.roleTitle === "string" ? { roleTitle: p.roleTitle } : {}),
+        ...(typeof p.description === "string" ? { description: p.description } : {}),
+        systemPrompt: String(p.systemPrompt ?? ""),
+        ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
+        ...(typeof p.runtimeModel === "string" && p.runtimeModel ? { runtimeOverride: { model: p.runtimeModel } } : {}),
+        ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),
+        ...(p.executionSafetyMode ? { executionSafetyMode: p.executionSafetyMode as AgentProfile["executionSafetyMode"] } : {}),
+        ...(p.memoryMode ? { memoryMode: p.memoryMode as AgentProfile["memoryMode"] } : {}),
+        ...(p.mcpPolicy ? { mcpPolicy: p.mcpPolicy as AgentProfile["mcpPolicy"] } : {}),
+        ...(p.avatar ? { avatar: p.avatar as AgentProfile["avatar"] } : {}),
+        ...(Array.isArray(p.skillIds) ? { skillIds: p.skillIds as string[] } : {}),
+        ...(Array.isArray(p.extensionIds) ? { extensionIds: p.extensionIds as string[] } : {}),
+      });
+    } else if (conflict.entityType === "project") {
+      const existingNames = new Set(store.workspace.listProjects(true).map((proj) => proj.name));
+      let copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag}）`;
+      let idx = 2;
+      while (existingNames.has(copyName)) {
+        copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag} ${idx}）`;
+        idx += 1;
+      }
+      store.workspace.upsertProject({
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        name: copyName,
+        description: String(p.description ?? ""),
+        color: String(p.color ?? "#4A80F0"),
+        ...(typeof p.instructions === "string" ? { instructions: p.instructions } : {}),
+        ...(Array.isArray(p.contextUrls) ? { contextUrls: p.contextUrls as string[] } : {}),
+      });
+    } else if (conflict.entityType === "memory") {
+      const copyKey = `${String(p.key ?? conflict.entityName)}（来自 ${suffixTag}）`;
+      store.memoryUpdate(String(p.scope ?? "global"), copyKey, String(p.value ?? ""), "sync_conflict_copy");
+    } else if (conflict.entityType === "playbook") {
+      const copyTitle = `${String(p.title ?? conflict.entityName)}（来自 ${suffixTag}）`;
+      const slugBase = typeof p.slashSlug === "string" && p.slashSlug.trim() ? `${p.slashSlug.trim()}-copy` : undefined;
+      store.workspace.upsertQuickAction({
+        title: copyTitle,
+        description: String(p.description ?? ""),
+        kind: (p.kind as QuickAction["kind"]) ?? "agent_prompt",
+        ...(slugBase ? { slashSlug: slugBase } : {}),
+        defaultMode: (p.defaultMode as QuickAction["defaultMode"]) ?? "chat",
+        promptTemplate: String(p.promptTemplate ?? ""),
+        autoSend: Boolean(p.autoSend),
+        showInLauncher: Boolean(p.showInLauncher),
+        showInContext: Boolean(p.showInContext),
+        acceptsInput: (typeof p.acceptsInput === "string" ? p.acceptsInput : "none") as QuickAction["acceptsInput"],
+        pinned: false,
+      });
+    } else if (conflict.entityType === "mcp_server") {
+      store.workspace.upsertMcpServer({
+        name: `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag}）`,
+        transport: (p.transport as McpServerRecord["transport"]) ?? "stdio",
+        ...(typeof p.command === "string" ? { command: p.command } : {}),
+        args: Array.isArray(p.args) ? p.args.map(String) : [],
+        ...(typeof p.url === "string" ? { url: p.url } : {}),
+        requireApprovalOnWrite: Boolean(p.requireApprovalOnWrite),
+        enabled: false,
+      });
+    }
+    // For wiki_file, both original and .conflict-* file are already preserved on disk!
+    recordResolution(conflict.localHash, conflict.remoteHash);
+    message = `已保留本机「${conflict.entityName}」并另存来自「${conflict.sourceDeviceName}」的副本。`;
+  }
+
+  const remainingConflicts = saveWorkspaceSyncConflicts(
+    store,
+    conflicts.filter((c) => c.id !== conflictId),
+  );
+  return {
+    resolved: true,
+    conflict,
+    remainingConflicts,
+    message,
   };
 }
 
@@ -1129,6 +1676,16 @@ export async function runWorkspaceByoSync(
       // Process peers oldest -> newest so latest edits win
       peerManifests.sort((a, b) => a.updatedAt - b.updatedAt);
 
+      const allBaselines = readEntityBaselinesMap(store);
+      const scopeBaselines: Record<string, string> = { ...(allBaselines[scopeKey] ?? {}) };
+      const scopeSelfPushedHashes: Record<string, string[]> = { ...(readSelfPushedHashesMap(store)[scopeKey] ?? {}) };
+      let mergedResolutions = readConflictResolutions(store);
+      let pendingConflicts = listWorkspaceSyncConflicts(store);
+      let baselinesDirty = false;
+      let resolutionsDirty = false;
+      let conflictsDirty = false;
+      let tookPreMergeSnapshot = false;
+
       for (const peer of peerManifests) {
         const cursorKey = `${scopeKey}::${peer.deviceId}`;
         const prevCursor = runtimeOpts?.forcePull ? undefined : allCursors[cursorKey];
@@ -1150,6 +1707,24 @@ export async function runWorkspaceByoSync(
         const peerPrefix = `devices/${peer.deviceId}/`;
         stats.pulledDevices += 1;
 
+        // 0. Automatic pre-merge safety snapshot before first-ever merge with a new peer device
+        if (!prevCursor && !tookPreMergeSnapshot && peer.files["workspace.json"]) {
+          tookPreMergeSnapshot = true;
+          try {
+            const hasExistingData = store.workspace.listAgents(true).length > 0
+              || store.workspace.listProjects(true).length > 0
+              || store.memory.list().length > 0;
+            if (hasExistingData) {
+              const recentPreMerge = listLocalSnapshots(store).some(
+                (s) => s.id.includes("-presyncmerge") && now - s.createdAt < 5 * 60 * 1000,
+              );
+              if (!recentPreMerge) {
+                await createLocalSnapshot(store, { reason: "presyncmerge" });
+              }
+            }
+          } catch { /* non-fatal safety snapshot */ }
+        }
+
         // 1. Pull & merge peer tombstones first
         let mergedTombstones = listSyncTombstones(store);
         if (peer.files["tombstones.json"]) {
@@ -1166,11 +1741,34 @@ export async function runWorkspaceByoSync(
         }
         const tombstoneMap = new Map(mergedTombstones.map((t) => [`${t.entityType}::${t.entityId}`, t]));
 
-        // 2. Pull workspace brain/assets if any non-thread file changed
-        const assetRelPaths = Object.keys(peer.files ?? {}).filter(
-          (rel) => !rel.startsWith("threads/") && rel !== "tombstones.json" && rel !== "ownership.json",
+        // 1b. Pull & merge causal conflict resolutions before evaluating workspace.json
+        const resolutionsChanged = Boolean(
+          peer.files["resolutions.json"]
+          && (!prevCursor || prevCursor.fileHashes?.["resolutions.json"] !== peer.files["resolutions.json"]?.sha256),
         );
-        const assetsChanged = !prevCursor || assetRelPaths.some(
+        if (resolutionsChanged) {
+          const resBuf = await driver.read(`${peerPrefix}resolutions.json`);
+          if (resBuf) {
+            stats.downloadedFiles += 1;
+            try {
+              const parsed = JSON.parse(resBuf.toString("utf8")) as Record<string, SyncConflictResolutionRecord>;
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                mergedResolutions = mergeConflictResolutions(mergedResolutions, parsed);
+                resolutionsDirty = true;
+              }
+            } catch { /* ignore */ }
+          }
+        }
+
+        // 2. Pull workspace brain/assets if any non-thread asset OR causal resolution changed
+        const assetRelPaths = Object.keys(peer.files ?? {}).filter(
+          (rel) =>
+            !rel.startsWith("threads/")
+            && rel !== "tombstones.json"
+            && rel !== "ownership.json"
+            && rel !== "resolutions.json",
+        );
+        const assetsChanged = !prevCursor || resolutionsChanged || assetRelPaths.some(
           (rel) => prevCursor.fileHashes?.[rel] !== peer.files[rel]?.sha256,
         );
 
@@ -1186,6 +1784,15 @@ export async function runWorkspaceByoSync(
             }
           }
           const filteredMap = buildFilterSafeFileMap(fileMap, tombstoneMap);
+          const threeWay: SyncThreeWayContext = {
+            sourceDeviceId: peer.deviceId,
+            sourceDeviceName: peer.deviceName || peer.deviceId,
+            baselines: scopeBaselines,
+            selfPushedHashes: scopeSelfPushedHashes,
+            resolutions: mergedResolutions,
+            detectedConflicts: [],
+            convergedLogicalKeys: new Set<string>(),
+          };
           lastRestoreResult = await restoreWorkspaceBackupV2FromFileMap(store, {
             fileMap: filteredMap,
             conflictMode: cfg.conflictMode,
@@ -1196,9 +1803,28 @@ export async function runWorkspaceByoSync(
               disableIncomingAutomations: cfg.preventAutomationDoubleRun,
               wikiConflictDeviceName: peer.deviceName,
               previousRemoteFileHashes: prevCursor?.fileHashes,
+              threeWay,
               onIdMaps: (maps) => { idMaps = maps; },
             },
           });
+          baselinesDirty = true;
+          if (threeWay.convergedLogicalKeys.size > 0) {
+            const beforeLen = pendingConflicts.length;
+            pendingConflicts = pendingConflicts.filter(
+              (c) => !(c.sourceDeviceId === peer.deviceId && threeWay.convergedLogicalKeys.has(c.logicalKey))
+                && !threeWay.convergedLogicalKeys.has(c.logicalKey),
+            );
+            if (pendingConflicts.length !== beforeLen) conflictsDirty = true;
+          }
+          if (threeWay.detectedConflicts.length > 0) {
+            const byId = new Map(pendingConflicts.map((c) => [c.id, c]));
+            for (const c of threeWay.detectedConflicts) {
+              byId.set(c.id, c);
+            }
+            pendingConflicts = [...byId.values()];
+            stats.detectedConflicts += threeWay.detectedConflicts.length;
+            conflictsDirty = true;
+          }
           pulled = true;
         }
 
@@ -1279,6 +1905,17 @@ export async function runWorkspaceByoSync(
         }
       }
 
+      if (baselinesDirty) {
+        allBaselines[scopeKey] = scopeBaselines;
+        saveEntityBaselinesMap(store, allBaselines);
+      }
+      if (resolutionsDirty) {
+        saveConflictResolutions(store, mergedResolutions);
+      }
+      if (conflictsDirty) {
+        saveWorkspaceSyncConflicts(store, pendingConflicts);
+      }
+
       store.workspace.setWorkspaceSettingJson(PEER_CURSORS_SETTING_KEY, allCursors);
     }
 
@@ -1317,6 +1954,12 @@ export async function runWorkspaceByoSync(
       // Execution ownership file
       const ownerships = refreshLocalOwnershipClaims(store, cfg);
       desiredFiles.set("ownership.json", Buffer.from(JSON.stringify(ownerships, null, 2), "utf8"));
+
+      // Causal conflict resolutions file (propagates keep_local / use_remote / keep_both decisions cleanly)
+      const currentResolutions = readConflictResolutions(store);
+      if (Object.keys(currentResolutions).length > 0) {
+        desiredFiles.set("resolutions.json", Buffer.from(JSON.stringify(currentResolutions, null, 2), "utf8"));
+      }
 
       // Optional E2EE encrypted secrets vault (re-encrypt ONLY when plaintext secrets actually change)
       let includesSecrets = false;
@@ -1420,10 +2063,12 @@ export async function runWorkspaceByoSync(
         await driver.finalizePush?.(
           `keyline sync (${cfg.deviceName}): +${stats.uploadedFiles} -${stats.deletedRemoteFiles}`,
         );
+        recordSelfPushedEntityHashes(store, scopeKey, collected);
         pushed = true;
       } else {
         // Nothing changed locally -> zero upload! Still mark pushed=true for explicit push calls if repo already up to date.
         await driver.finalizePush?.(`keyline sync (${cfg.deviceName})`);
+        recordSelfPushedEntityHashes(store, scopeKey, collected);
         pushed = true;
       }
 
@@ -1445,6 +2090,7 @@ export async function runWorkspaceByoSync(
       return b.updatedAt - a.updatedAt;
     });
 
+    const currentConflicts = listWorkspaceSyncConflicts(store);
     const summaryParts: string[] = [];
     if (pushed) {
       summaryParts.push(
@@ -1461,11 +2107,15 @@ export async function runWorkspaceByoSync(
           stats.importedDocuments > 0 ? `${stats.importedDocuments} 篇文档` : "",
           stats.appliedTombstones > 0 ? `${stats.appliedTombstones} 项删除` : "",
           stats.yieldedAutomations > 0 ? `${stats.yieldedAutomations} 项自动化已让渡` : "",
+          stats.detectedConflicts > 0 ? `${stats.detectedConflicts} 项双端冲突待确认` : "",
         ].filter(Boolean).join("、");
         summaryParts.push(`合并 ${stats.pulledDevices} 台设备${detail ? `（${detail}）` : ""}`);
       } else if (action === "pull") {
         summaryParts.push("已是最新状态");
       }
+    }
+    if (stats.detectedConflicts === 0 && currentConflicts.length > 0) {
+      summaryParts.push(`尚有 ${currentConflicts.length} 项同步冲突待处理`);
     }
     const message = summaryParts.join("；") || "同步完成。";
 
@@ -1489,6 +2139,7 @@ export async function runWorkspaceByoSync(
       ...(lastRestoreResult ? { restoreResult: lastRestoreResult } : {}),
       stats,
       knownDevices,
+      pendingConflicts: currentConflicts,
       message,
       syncedAt: now,
     };

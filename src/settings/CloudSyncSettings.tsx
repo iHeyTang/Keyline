@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import {
+  formatCloudRegionLabel,
+  formatCloudWsStatusLabel,
+  summarizeAvailableDeviceEngines,
+  type CloudRemoteApprovalView,
+  type CloudStatusSnapshotView,
+} from "../shared/cloud-presentation";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -107,6 +115,38 @@ interface SyncExecutionOwnershipView {
   enabled: boolean;
   isOwnedByCurrentDevice: boolean;
 }
+
+interface SyncConflictFieldDiffView {
+  field: string;
+  label: string;
+  localPreview: string;
+  remotePreview: string;
+}
+
+interface SyncConflictItemView {
+  id: string;
+  entityType: "agent" | "project" | "memory" | "playbook" | "mcp_server" | "skill" | "micro_tool" | "wiki_file";
+  entityId: string;
+  logicalKey: string;
+  entityName: string;
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  detectedAt: number;
+  diffs: SyncConflictFieldDiffView[];
+  canKeepBoth: boolean;
+  wikiConflictPath?: string;
+}
+
+const CONFLICT_TYPE_LABELS: Record<SyncConflictItemView["entityType"], string> = {
+  agent: "伙伴",
+  project: "项目",
+  memory: "长期记忆",
+  playbook: "剧本",
+  mcp_server: "MCP 服务",
+  skill: "技能",
+  micro_tool: "微工具",
+  wiki_file: "项目 Wiki",
+};
 
 const BYO_PROVIDERS: ReadonlyArray<{
   id: ByoProviderId;
@@ -262,6 +302,9 @@ export function CloudSyncPreferences() {
   const [config, setConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const [env, setEnv] = useState<SyncEnvironmentDetection | null>(null);
   const [ownerships, setOwnerships] = useState<SyncExecutionOwnershipView[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictItemView[]>([]);
+  const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
 
   // Explicit Draft vs Active state: clicking a tile only previews/configures a draft;
   // sync is NEVER turned on or switched until the user explicitly clicks "开启同步 / 切换".
@@ -269,7 +312,21 @@ export function CloudSyncPreferences() {
   const [switching, setSwitching] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [showKeylineCloudNote, setShowKeylineCloudNote] = useState(false);
+  const [showKeylineCloudPanel, setShowKeylineCloudPanel] = useState(false);
+
+  // Keyline Official Cloud login & custom server URL controls
+  const [cloudAuthMode, setCloudAuthMode] = useState<"otp" | "login" | "register" | "reset">("otp");
+  const [cloudEmail, setCloudEmail] = useState("");
+  const [cloudCode, setCloudCode] = useState("");
+  const [cloudPassword, setCloudPassword] = useState("");
+  const [cloudDisplayName, setCloudDisplayName] = useState("");
+  const [cloudInviteCode, setCloudInviteCode] = useState("");
+  const [showInviteCodeField, setShowInviteCodeField] = useState(false);
+  const [cloudServerUrlInput, setCloudServerUrlInput] = useState("");
+  const [showServerUrlAdvanced, setShowServerUrlAdvanced] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [codeCooldown, setCodeCooldown] = useState(0);
+  const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [enabling, setEnabling] = useState(false);
@@ -285,14 +342,21 @@ export function CloudSyncPreferences() {
 
   const load = useCallback(async () => {
     try {
-      const [cfg, detected, owners] = await Promise.all([
+      const [cfg, detected, owners, conflicts, cloud] = await Promise.all([
         workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_get"),
         workspaceRpc<SyncEnvironmentDetection>("workspace_sync_detect_providers").catch(() => null),
         workspaceRpc<SyncExecutionOwnershipView[]>("workspace_sync_ownership_list").catch(() => []),
+        workspaceRpc<SyncConflictItemView[]>("workspace_sync_conflicts_list").catch(() => []),
+        workspaceRpc<CloudStatusSnapshotView>("cloud_status_get", { refreshMeta: true, refreshDevices: true }).catch(() => null),
       ]);
       setConfig(cfg);
       if (detected) setEnv(detected);
       setOwnerships(Array.isArray(owners) ? owners : []);
+      setSyncConflicts(Array.isArray(conflicts) ? conflicts : []);
+      if (cloud) {
+        setCloudStatus(cloud);
+        setCloudServerUrlInput((prev) => prev || cloud.serverUrl);
+      }
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "读取云同步配置失败。");
     }
@@ -301,6 +365,28 @@ export function CloudSyncPreferences() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let mounted = true;
+    let dispose: UnlistenFn | undefined;
+    void listen<CloudStatusSnapshotView>("cloud-state-update", ({ payload }) => {
+      if (!mounted || !payload) return;
+      setCloudStatus(payload);
+    }).then((unlisten) => {
+      if (mounted) dispose = unlisten;
+      else unlisten();
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      dispose?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (codeCooldown <= 0) return;
+    const t = setTimeout(() => setCodeCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [codeCooldown]);
 
   const patchConfig = async (patch: Partial<WorkspaceBackupSyncConfig>) => {
     setError("");
@@ -318,15 +404,291 @@ export function CloudSyncPreferences() {
     if (providerId === "keyline_cloud") {
       setError("");
       setNotice("");
-      setShowKeylineCloudNote((prev) => !prev);
+      setDraft(null);
+      setTestResult(null);
+      setShowKeylineCloudPanel(true);
       return;
     }
     if (draft?.provider === providerId) return;
     setError("");
     setNotice("");
     setTestResult(null);
-    setShowKeylineCloudNote(false);
+    setShowKeylineCloudPanel(false);
     setDraft(buildDraftForProvider(providerId, config, env));
+  };
+
+  const handleSaveCloudServerUrl = async () => {
+    const trimmed = cloudServerUrlInput.trim();
+    if (!trimmed) {
+      setError("请输入有效的服务器地址（如 https://cloud.keyline.ai 或 http://127.0.0.1:8787）。");
+      return;
+    }
+    setCloudBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_server_url_set", { serverUrl: trimmed });
+      setCloudStatus(next);
+      setCloudServerUrlInput(next.serverUrl);
+      setNotice(`已切换云服务地址至 ${next.serverUrl}（凭据与同步游标已按域名独立隔离）。`);
+      await load();
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "保存服务器地址失败。");
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleSendCloudEmailCode = async () => {
+    const email = cloudEmail.trim();
+    if (!email || !email.includes("@")) {
+      setError("请输入有效的邮箱地址。");
+      return;
+    }
+    setCloudBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const purpose =
+        cloudAuthMode === "reset"
+          ? "reset_password"
+          : cloudAuthMode === "register"
+            ? "register"
+            : "login";
+      const res = await workspaceRpc<{ sent: boolean; expiresInSeconds: number; devCode?: string }>("cloud_auth_send_code", {
+        email,
+        purpose,
+        ...(cloudInviteCode.trim() ? { inviteCode: cloudInviteCode.trim() } : {}),
+        ...(cloudServerUrlInput.trim() ? { serverUrl: cloudServerUrlInput.trim() } : {}),
+      });
+      setCodeCooldown(60);
+      if (res.devCode) {
+        setCloudCode(res.devCode);
+        setNotice(`验证码已发送（本地开发模式直出：${res.devCode}）。`);
+      } else {
+        setNotice(
+          purpose === "reset_password"
+            ? "6 位重置密码验证码已发送至你的邮箱，请查收。"
+            : "6 位验证码已发送至你的邮箱，请查收。",
+        );
+      }
+    } catch (failure) {
+      const msg = typeof failure === "string" ? failure : "发送验证码失败。";
+      if (msg.includes("邀请码")) {
+        setShowInviteCodeField(true);
+      }
+      setError(msg);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleCloudAuthSubmit = async () => {
+    const email = cloudEmail.trim();
+    const policy = cloudStatus?.registrationPolicy;
+    if (!email || !email.includes("@")) {
+      setError("请输入有效的邮箱地址。");
+      return;
+    }
+    if ((cloudAuthMode === "otp" || cloudAuthMode === "reset") && !/^\d{6}$/.test(cloudCode.trim())) {
+      setError("请输入 6 位数字验证码。");
+      return;
+    }
+    if (cloudAuthMode === "register" && policy?.requireEmailCodeOnRegister && !/^\d{6}$/.test(cloudCode.trim())) {
+      setError("当前服务要求注册时填写 6 位邮箱验证码，请先点击获取验证码。");
+      return;
+    }
+    if ((cloudAuthMode === "login" || cloudAuthMode === "register" || cloudAuthMode === "reset") && cloudPassword.length < 8) {
+      setError(
+        cloudAuthMode === "reset"
+          ? "新密码至少需要 8 位字符。"
+          : cloudAuthMode === "register"
+            ? "密码至少需要 8 位字符。"
+            : "请输入登录密码。",
+      );
+      return;
+    }
+    setCloudBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const serverUrl = cloudServerUrlInput.trim() || undefined;
+      const inviteCode = cloudInviteCode.trim() || undefined;
+      let nextStatus: CloudStatusSnapshotView;
+      if (cloudAuthMode === "otp") {
+        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_verify_code", {
+          email,
+          code: cloudCode.trim(),
+          ...(inviteCode ? { inviteCode } : {}),
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      } else if (cloudAuthMode === "register") {
+        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_register", {
+          email,
+          password: cloudPassword,
+          ...(cloudCode.trim() ? { code: cloudCode.trim() } : {}),
+          ...(cloudDisplayName.trim() ? { displayName: cloudDisplayName.trim() } : {}),
+          ...(inviteCode ? { inviteCode } : {}),
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      } else if (cloudAuthMode === "reset") {
+        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_reset_password", {
+          email,
+          code: cloudCode.trim(),
+          newPassword: cloudPassword,
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      } else {
+        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_login", {
+          email,
+          password: cloudPassword,
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      }
+      setCloudStatus(nextStatus);
+      setCloudCode("");
+      setCloudPassword("");
+      setNotice(
+        cloudAuthMode === "reset"
+          ? `密码已重置并登录 Keyline 官方云（${nextStatus.user?.email ?? email}），旧设备会话已自动注销。`
+          : `已登录 Keyline 官方云（${nextStatus.user?.email ?? email}），凭据已安全存入系统钥匙串。`,
+      );
+      await load();
+    } catch (failure) {
+      const msg = typeof failure === "string" ? failure : "登录 Keyline 官方云失败。";
+      if (msg.includes("邀请码")) {
+        setShowInviteCodeField(true);
+      }
+      setError(msg);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleStartCloudOAuth = async (provider: "github" | "google") => {
+    setCloudBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{ authorizationUrl: string }>("cloud_auth_oauth_start", {
+        provider,
+        ...(cloudServerUrlInput.trim() ? { serverUrl: cloudServerUrlInput.trim() } : {}),
+      });
+      await invoke("agent_runtime_open_url", { url: res.authorizationUrl });
+      setNotice(`已在浏览器打开 ${provider === "github" ? "GitHub" : "Google"} 授权页，完成后将自动返回 Keyline。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "发起第三方登录失败。");
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleCloudLogout = async () => {
+    setCloudBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_logout");
+      setCloudStatus(next);
+      if (config?.provider === "keyline_cloud") {
+        const nextCfg = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", {
+          config: { provider: "none" },
+        });
+        setConfig(nextCfg);
+      }
+      setNotice("已退出 Keyline 官方云登录并清除本机钥匙串令牌。");
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "退出登录失败。");
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleActivateKeylineCloudSync = async () => {
+    if (!cloudStatus?.signedIn || enabling || busy) return;
+    setEnabling(true);
+    setError("");
+    setNotice("");
+    setTestResult(null);
+    try {
+      const check = await workspaceRpc<SyncConnectionTestResult>("workspace_sync_test_connection", {
+        config: { ...(config ?? {}), provider: "keyline_cloud", cloudServerUrl: cloudStatus.serverUrl },
+      });
+      setTestResult(check);
+      if (!check.ok) {
+        setError(`Keyline 官方云连接校验未通过：${check.message}`);
+        return;
+      }
+      const activated = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", {
+        config: { provider: "keyline_cloud", cloudServerUrl: cloudStatus.serverUrl },
+      });
+      setConfig(activated);
+      setDraft(null);
+      setSwitching(false);
+      setShowKeylineCloudPanel(false);
+      setConfirmDisable(false);
+      const syncRes = await workspaceRpc<{ ok: boolean; message: string }>("workspace_sync_run", { action: "both" });
+      await load();
+      setNotice(syncRes.ok
+        ? `已开启 Keyline 官方云同步：${syncRes.message}`
+        : `已开启 Keyline 官方云同步，首次同步提示：${syncRes.message}`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "开启 Keyline 官方云同步失败。");
+    } finally {
+      setEnabling(false);
+    }
+  };
+
+  const handleRefreshCloudDevices = async () => {
+    setCloudBusy(true);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_devices_refresh");
+      if (res?.status) setCloudStatus(res.status);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "刷新在线设备失败。");
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleKickCloudDevice = async (deviceId: string, deviceName: string) => {
+    setKickingDeviceId(deviceId);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_device_kick", { deviceId });
+      if (res?.status) setCloudStatus(res.status);
+      setNotice(`已将设备「${deviceName}」踢出下线并吊销其令牌。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "踢出设备失败。");
+    } finally {
+      setKickingDeviceId(null);
+    }
+  };
+
+  const handleResolveRemoteApproval = async (
+    ap: CloudRemoteApprovalView,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+  ) => {
+    setCloudBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_approval_resolve", {
+        approvalId: ap.approvalId,
+        targetDeviceId: ap.requestDeviceId,
+        status,
+        ...(chosenOptionId ? { chosenOptionId } : {}),
+      });
+      if (res?.status) setCloudStatus(res.status);
+      setNotice(status === "approved" ? `已远程批准「${ap.title}」。` : `已远程拒绝「${ap.title}」。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "处理异机审批失败。");
+    } finally {
+      setCloudBusy(false);
+    }
   };
 
   const handlePickFolderForDraft = async (field: "syncFolderPath" | "gitRepoDir", title: string) => {
@@ -597,11 +959,38 @@ export function CloudSyncPreferences() {
     }
   };
 
+  const handleResolveSyncConflict = async (
+    conflict: SyncConflictItemView,
+    strategy: "keep_local" | "use_remote" | "keep_both",
+  ) => {
+    if (resolvingConflictId) return;
+    setResolvingConflictId(conflict.id);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{
+        resolved: boolean;
+        remainingConflicts: SyncConflictItemView[];
+        message: string;
+      }>("workspace_sync_conflict_resolve", {
+        conflictId: conflict.id,
+        strategy,
+      });
+      setSyncConflicts(Array.isArray(res?.remainingConflicts) ? res.remainingConflicts : []);
+      setNotice(res?.message || `已解决「${conflict.entityName}」的同步冲突。`);
+      await load();
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "处理同步冲突失败。");
+    } finally {
+      setResolvingConflictId(null);
+    }
+  };
+
   if (!config) {
     return <p className="settings-note" role="status">正在读取云同步配置…</p>;
   }
 
-  const isActive = config.provider !== "none" && config.provider !== "keyline_cloud";
+  const isActive = config.provider !== "none";
   const showPicker = !isActive || switching;
   const activeIntervalLabel = INTERVAL_OPTIONS.find((o) => o.value === config.autoSyncIntervalMinutes)?.label
     ?? `每 ${config.autoSyncIntervalMinutes} 分钟`;
@@ -617,6 +1006,8 @@ export function CloudSyncPreferences() {
   const remoteOwnedAutomations = config.preventAutomationDoubleRun
     ? ownerships.filter((o) => !o.isOwnedByCurrentDevice)
     : [];
+
+  const activeIsKeylineCloud = config.provider === "keyline_cloud";
 
   const activeIsFolder =
     config.provider === "icloud"
@@ -645,6 +1036,9 @@ export function CloudSyncPreferences() {
     ),
   );
   const draftIsGit = Boolean(draft && draft.provider === "self_hosted" && draft.selfHostedTransport === "git");
+  const cloudSignedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  const shouldShowCloudLoginCard = !cloudSignedIn && (showKeylineCloudPanel || activeIsKeylineCloud);
+  const configuredOAuthProviders = (cloudStatus?.oauthProviders ?? []).filter((p) => p.configured);
 
   return (
     <div className="settings-page sync-page">
@@ -672,11 +1066,24 @@ export function CloudSyncPreferences() {
                         ? `已开启 · ${formatRelativeTime(config.lastSyncAt)}同步`
                         : "已开启"}
                   </span>
+                  {activeIsKeylineCloud && cloudStatus && (
+                    <span className={`sync-dot-pill ${cloudStatus.wsStatus === "connected" ? "is-ok" : "is-idle"}`}>
+                      <span className="sync-dot" aria-hidden="true" />
+                      {formatCloudWsStatusLabel(cloudStatus.wsStatus)}
+                    </span>
+                  )}
+                  {syncConflicts.length > 0 && (
+                    <span className="sync-pill is-warm">
+                      {syncConflicts.length} 项双端冲突待确认
+                    </span>
+                  )}
                 </div>
                 <div className="sync-hero-sub">
                   {config.lastSyncMessage
                     ? config.lastSyncMessage
-                    : `本机「${config.deviceName}」· ${advancedSummary}`}
+                    : activeIsKeylineCloud && cloudStatus?.user
+                      ? `${cloudStatus.user.email} · ${formatCloudRegionLabel(cloudStatus.user.region)} · 本机「${config.deviceName}」`
+                      : `本机「${config.deviceName}」· ${advancedSummary}`}
                 </div>
               </div>
             </div>
@@ -725,6 +1132,84 @@ export function CloudSyncPreferences() {
         </SettingsGroup>
       )}
 
+      {syncConflicts.length > 0 && (
+        <SettingsGroup
+          title={`双端同步冲突待确认（${syncConflicts.length}）`}
+          actions={
+            <span className="sync-pill is-warm">已保护本机，未自动覆盖</span>
+          }
+        >
+          <div className="sync-conflict-list">
+            <div className="sync-conflict-hint">
+              以下条目在两端设备均发生过修改（或首次汇合时存在差异）。其他未冲突的对话、事项与配置仍照常同步；请逐项选择保留方式，解决后其他设备将在下次同步时自动对齐。
+            </div>
+            {syncConflicts.map((item) => {
+              const isResolving = resolvingConflictId === item.id;
+              return (
+                <div key={item.id} className="sync-conflict-card">
+                  <div className="sync-conflict-head">
+                    <div className="sync-conflict-title-wrap">
+                      <span className="sync-pill is-accent">{CONFLICT_TYPE_LABELS[item.entityType] ?? item.entityType}</span>
+                      <span className="sync-conflict-name">{item.entityName}</span>
+                      <span className="sync-conflict-meta">
+                        来自「{item.sourceDeviceName}」· {formatRelativeTime(item.detectedAt)}
+                      </span>
+                    </div>
+                    <div className="sync-inline-controls">
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        disabled={Boolean(resolvingConflictId)}
+                        onClick={() => void handleResolveSyncConflict(item, "keep_local")}
+                      >
+                        {isResolving ? "处理中…" : "保留本机"}
+                      </Button>
+                      <Button
+                        variant="filled"
+                        size="small"
+                        disabled={Boolean(resolvingConflictId)}
+                        onClick={() => void handleResolveSyncConflict(item, "use_remote")}
+                      >
+                        采用远端
+                      </Button>
+                      {item.canKeepBoth && (
+                        <Button
+                          variant="text"
+                          size="small"
+                          disabled={Boolean(resolvingConflictId)}
+                          onClick={() => void handleResolveSyncConflict(item, "keep_both")}
+                        >
+                          两边都保留
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {item.diffs.length > 0 && (
+                    <div className="sync-conflict-diffs">
+                      {item.diffs.map((d) => (
+                        <div key={d.field} className="sync-conflict-diff-row">
+                          <div className="sync-conflict-diff-field">{d.label}</div>
+                          <div className="sync-conflict-diff-cols">
+                            <div className="sync-conflict-diff-box is-local">
+                              <span className="sync-conflict-diff-tag">本机版本</span>
+                              <div className="sync-conflict-diff-val">{d.localPreview}</div>
+                            </div>
+                            <div className="sync-conflict-diff-box is-remote">
+                              <span className="sync-conflict-diff-tag">{item.sourceDeviceName}</span>
+                              <div className="sync-conflict-diff-val">{d.remotePreview}</div>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </SettingsGroup>
+      )}
+
       {showPicker && (
         <SettingsGroup
           title={isActive ? "更换同步云盘（单选）" : "选择同步云盘（单选）"}
@@ -742,7 +1227,7 @@ export function CloudSyncPreferences() {
           <div className="sync-picker-body">
             <button
               type="button"
-              className={`sync-featured-card${showKeylineCloudNote ? " is-expanded" : ""}`}
+              className={`sync-featured-card${showKeylineCloudPanel || activeIsKeylineCloud ? " is-expanded" : ""}`}
               onClick={() => handleSelectTile("keyline_cloud")}
             >
               <div className="sync-glyph-well is-keyline_cloud">
@@ -751,17 +1236,34 @@ export function CloudSyncPreferences() {
               <div className="sync-featured-copy">
                 <div className="sync-provider-card-head">
                   <span className="sync-provider-card-title">Keyline 官方云</span>
-                  <span className="sync-pill is-accent">即将推出</span>
+                  <span className="sync-provider-card-head-right">
+                    {activeIsKeylineCloud ? (
+                      <span className="sync-pill is-accent">当前使用</span>
+                    ) : cloudSignedIn ? (
+                      <span className="sync-pill is-green">
+                        {cloudStatus?.wsStatus === "connected" ? "已登录 · 实时在线" : "已登录"}
+                      </span>
+                    ) : (
+                      <span className="sync-pill is-accent">官方云 · 实时协同</span>
+                    )}
+                  </span>
                 </div>
                 <span className="sync-provider-card-desc">
-                  免配第三方网盘，开箱即用自动同步，后续支持跨电脑实时协同。
+                  {cloudSignedIn && cloudStatus?.user
+                    ? `已登录 ${cloudStatus.user.email}（${formatCloudRegionLabel(cloudStatus.user.region)}），支持秒级增量同步、同事工位遥控与异机审批。`
+                    : "免配第三方网盘，支持邮箱验证码/密码登录、自定义服务器地址、秒级增量同步与跨电脑同事工位协同。"}
                 </span>
               </div>
             </button>
 
-            {showKeylineCloudNote && (
-              <div className="sync-reserved-note">
-                当前所有云盘均采用统一分片格式，你可以先免费使用下方任意自带云盘；Keyline 官方云上线后可一键无损切换过来，无需重新配置。
+            {showKeylineCloudPanel && cloudSignedIn && !activeIsKeylineCloud && (
+              <div className="sync-confirm-bar">
+                <span>已登录 Keyline 官方云，可将当前同步渠道无损切换为官方云（原网盘数据完整保留）。</span>
+                <div className="sync-inline-controls">
+                  <Button variant="filled" size="small" disabled={enabling || busy} onClick={() => void handleActivateKeylineCloudSync()}>
+                    {enabling ? "正在切换…" : "切换到 Keyline 官方云"}
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -811,6 +1313,382 @@ export function CloudSyncPreferences() {
             )}
           </div>
         </SettingsGroup>
+      )}
+
+      {/* Keyline Official Cloud: Account Login & Configurable Server URL */}
+      {shouldShowCloudLoginCard && (
+        <SettingsGroup
+          title="登录 Keyline 官方云"
+          actions={
+            <Button
+              variant="text"
+              size="small"
+              disabled={cloudBusy}
+              onClick={() => {
+                setShowKeylineCloudPanel(false);
+                setError("");
+              }}
+            >
+              收起
+            </Button>
+          }
+        >
+          <SettingsRow label="登录方式" description="支持 6 位邮箱验证码快捷登录、邮箱密码登录/注册，以及通过验证码找回重置密码。">
+            <SettingsSelect
+              value={cloudAuthMode}
+              selectedLabel={
+                cloudAuthMode === "otp"
+                  ? "邮箱验证码（免密快捷）"
+                  : cloudAuthMode === "login"
+                    ? "邮箱密码登录"
+                    : cloudAuthMode === "register"
+                      ? "邮箱密码注册"
+                      : "忘记密码 / 重置密码"
+              }
+              onChange={(e) => {
+                setCloudAuthMode(e.target.value as "otp" | "login" | "register" | "reset");
+                setError("");
+              }}
+            >
+              <option value="otp">邮箱验证码（免密快捷）</option>
+              <option value="login">邮箱密码登录</option>
+              <option value="register">邮箱密码注册</option>
+              <option value="reset">忘记密码 / 重置密码</option>
+            </SettingsSelect>
+          </SettingsRow>
+
+          <SettingsRow label="邮箱地址" description="作为 Keyline 官方云账号标识，登录后自动注册本机设备节点。">
+            <SettingsInput
+              type="email"
+              value={cloudEmail}
+              onChange={(e) => setCloudEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="sync-input-wide"
+            />
+          </SettingsRow>
+
+          {(cloudAuthMode === "otp" || cloudAuthMode === "register")
+            && (cloudStatus?.registrationPolicy?.inviteCodeRequired || showInviteCodeField) && (
+            <SettingsRow
+              label={cloudStatus?.registrationPolicy?.inviteCodeRequired ? "内测邀请码" : "内测邀请码（可选）"}
+              description={
+                cloudStatus?.registrationPolicy?.emailAllowlistActive
+                  ? "白名单内邮箱与已注册老用户可留空；其他新用户请填写内测邀请码。"
+                  : "已注册老用户登录无需邀请码；新用户注册请填写服务端配置的内测邀请码。"
+              }
+            >
+              <SettingsInput
+                value={cloudInviteCode}
+                onChange={(e) => setCloudInviteCode(e.target.value)}
+                placeholder="例如：KEYLINE-BETA-2026"
+                className="sync-input-medium"
+              />
+            </SettingsRow>
+          )}
+
+          {(cloudAuthMode === "otp"
+            || cloudAuthMode === "reset"
+            || (cloudAuthMode === "register" && cloudStatus?.registrationPolicy?.requireEmailCodeOnRegister)) && (
+            <SettingsRow
+              label={cloudAuthMode === "reset" ? "重置验证码" : "6 位验证码"}
+              description={
+                cloudAuthMode === "reset"
+                  ? "发送 6 位重置验证码至已注册邮箱，验证通过后将更新密码并注销旧会话。"
+                  : "点击发送验证码至邮箱；本地联调模式自动回填开发验证码。"
+              }
+            >
+              <div className="sync-inline-controls">
+                <SettingsInput
+                  value={cloudCode}
+                  onChange={(e) => setCloudCode(e.target.value)}
+                  placeholder="输入 6 位数字"
+                  className="sync-input-medium"
+                />
+                <Button
+                  variant="capsule"
+                  size="small"
+                  disabled={cloudBusy || codeCooldown > 0 || !cloudEmail.trim()}
+                  onClick={() => void handleSendCloudEmailCode()}
+                >
+                  {codeCooldown > 0
+                    ? `${codeCooldown}s 后重发`
+                    : cloudAuthMode === "reset"
+                      ? "获取重置验证码"
+                      : "获取验证码"}
+                </Button>
+              </div>
+            </SettingsRow>
+          )}
+
+          {cloudAuthMode !== "otp" && (
+            <>
+              {cloudAuthMode === "register" && (
+                <SettingsRow label="昵称（可选）" description="用于在多设备与审批记录中展示。">
+                  <SettingsInput
+                    value={cloudDisplayName}
+                    onChange={(e) => setCloudDisplayName(e.target.value)}
+                    placeholder="例如：阿辉"
+                    className="sync-input-medium"
+                  />
+                </SettingsRow>
+              )}
+              <SettingsRow
+                label={cloudAuthMode === "reset" ? "新密码" : "密码"}
+                description={
+                  cloudAuthMode === "reset"
+                    ? "设置至少 8 位新密码，重置成功后自动使用新会话登录本机。"
+                    : cloudAuthMode === "register"
+                      ? "至少 8 位字符，仅以强哈希存储于服务端。"
+                      : "输入账号密码登录，令牌将安全存入系统钥匙串。"
+                }
+              >
+                <div className="sync-inline-controls">
+                  <SettingsInput
+                    type="password"
+                    value={cloudPassword}
+                    onChange={(e) => setCloudPassword(e.target.value)}
+                    placeholder={
+                      cloudAuthMode === "reset"
+                        ? "设置至少 8 位新密码"
+                        : cloudAuthMode === "register"
+                          ? "设置至少 8 位密码"
+                          : "输入登录密码"
+                    }
+                    className="sync-input-medium"
+                  />
+                  {cloudAuthMode === "login" && (
+                    <Button
+                      variant="text"
+                      size="small"
+                      disabled={cloudBusy}
+                      onClick={() => {
+                        setCloudAuthMode("reset");
+                        setCloudPassword("");
+                        setError("");
+                      }}
+                    >
+                      忘记密码？
+                    </Button>
+                  )}
+                </div>
+              </SettingsRow>
+            </>
+          )}
+
+          {(cloudAuthMode === "otp" || cloudAuthMode === "register")
+            && !cloudStatus?.registrationPolicy?.inviteCodeRequired
+            && !showInviteCodeField && (
+            <SettingsRow label="内测邀请码" description="如果你连接的自建服务器开启了内测邀请码限制，可点击此处填写。">
+              <Button
+                variant="text"
+                size="small"
+                disabled={cloudBusy}
+                onClick={() => setShowInviteCodeField(true)}
+              >
+                填写邀请码
+              </Button>
+            </SettingsRow>
+          )}
+
+          {configuredOAuthProviders.length > 0 && (
+            <SettingsRow label="第三方授权登录" description="在默认浏览器完成 PKCE 授权后自动通过 keyline://auth/callback 返回。">
+              <div className="sync-inline-controls">
+                {configuredOAuthProviders.map((p) => (
+                  <Button
+                    key={p.provider}
+                    variant="capsule"
+                    size="small"
+                    disabled={cloudBusy}
+                    onClick={() => void handleStartCloudOAuth(p.provider)}
+                  >
+                    {p.provider === "github" ? "GitHub 登录" : "Google 登录"}
+                  </Button>
+                ))}
+              </div>
+            </SettingsRow>
+          )}
+
+          <button
+            type="button"
+            className="sync-disclosure-trigger"
+            aria-expanded={showServerUrlAdvanced}
+            onClick={() => setShowServerUrlAdvanced((v) => !v)}
+          >
+            <div className="sync-disclosure-copy">
+              <span className="settings-row-label">高级：自定义服务器地址（Server URL）</span>
+              <span className="settings-row-description">
+                当前：{cloudServerUrlInput || cloudStatus?.serverUrl || "https://cloud.keyline.ai"}（切换地址自动隔离凭据与游标）
+              </span>
+            </div>
+            <svg
+              className={`sync-chevron${showServerUrlAdvanced ? " is-open" : ""}`}
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 3.8 4.2 4.2L6 12.2" />
+            </svg>
+          </button>
+
+          {showServerUrlAdvanced && (
+            <SettingsRow
+              label="服务器地址"
+              description="支持官方地址、国内自建二级域名或本地联调地址（如 http://127.0.0.1:8787）。"
+            >
+              <div className="sync-inline-controls">
+                <SettingsInput
+                  type="url"
+                  value={cloudServerUrlInput}
+                  onChange={(e) => setCloudServerUrlInput(e.target.value)}
+                  placeholder="https://cloud.keyline.ai"
+                  className="sync-input-wide"
+                />
+                <Button variant="capsule" size="small" disabled={cloudBusy} onClick={() => void handleSaveCloudServerUrl()}>
+                  保存地址
+                </Button>
+              </div>
+            </SettingsRow>
+          )}
+
+          <SettingsRow
+            label={cloudAuthMode === "reset" ? "重置并登录" : "连接并登录"}
+            description="Access / Refresh Token 仅存入系统钥匙串（macOS Keychain / Windows 凭据管理器），绝不落入明文配置。"
+          >
+            <Button variant="filled" size="small" disabled={cloudBusy} onClick={() => void handleCloudAuthSubmit()}>
+              {cloudBusy
+                ? "正在连接…"
+                : cloudAuthMode === "reset"
+                  ? "重置密码并登录"
+                  : cloudAuthMode === "register"
+                    ? "注册并连接官方云"
+                    : "登录并连接官方云"}
+            </Button>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
+
+      {/* Signed-in Keyline Official Cloud Account, Devices & Cross-Device Approvals */}
+      {cloudSignedIn && cloudStatus?.user && (
+        <>
+          <SettingsGroup
+            title="Keyline 官方云账号与实时协同"
+            actions={
+              <span className={`sync-dot-pill ${cloudStatus.wsStatus === "connected" ? "is-ok" : "is-idle"}`}>
+                <span className="sync-dot" aria-hidden="true" />
+                WSS {formatCloudWsStatusLabel(cloudStatus.wsStatus)}
+              </span>
+            }
+          >
+            <SettingsRow
+              label={
+                <span className="sync-device-label">
+                  <span>{cloudStatus.user.email}</span>
+                  <span className="sync-pill is-accent">{formatCloudRegionLabel(cloudStatus.user.region)}</span>
+                </span>
+              }
+              description={`服务地址：${cloudStatus.serverUrl} · 同步游标 seq #${cloudStatus.latestSyncSeq}`}
+            >
+              <div className="sync-inline-controls">
+                {!activeIsKeylineCloud && (
+                  <Button variant="filled" size="small" disabled={enabling || busy} onClick={() => void handleActivateKeylineCloudSync()}>
+                    {enabling ? "切换中…" : "设为官方云同步"}
+                  </Button>
+                )}
+                <Button variant="capsule" size="small" disabled={cloudBusy} onClick={() => void handleRefreshCloudDevices()}>
+                  刷新设备
+                </Button>
+                <Button variant="text" size="small" disabled={cloudBusy} onClick={() => void handleCloudLogout()}>
+                  退出登录
+                </Button>
+              </div>
+            </SettingsRow>
+          </SettingsGroup>
+
+          {cloudStatus.devices.length > 0 && (
+            <SettingsGroup title={`官方云设备与同事工位（${cloudStatus.devices.length}）`}>
+              {cloudStatus.devices.map((dev) => {
+                const engines = summarizeAvailableDeviceEngines(dev);
+                return (
+                  <SettingsRow
+                    key={dev.deviceId}
+                    label={
+                      <span className="sync-device-label">
+                        <span className={`sync-dot-pill ${dev.online ? "is-ok" : "is-idle"}`}>
+                          <span className="sync-dot" aria-hidden="true" />
+                          {dev.online ? "在线" : "离线"}
+                        </span>
+                        <span>{dev.name}</span>
+                        {dev.isCurrentDevice && <span className="sync-pill is-accent">本机</span>}
+                      </span>
+                    }
+                    description={[
+                      `${formatPlatformLabel(dev.platform)}${dev.arch ? ` (${dev.arch})` : ""}`,
+                      engines.length > 0 ? `引擎：${engines.join(" / ")}` : "本机未检测到外部 CLI",
+                      `最近活跃：${formatRelativeTime(dev.lastSeenAt)}`,
+                    ].join(" · ")}
+                  >
+                    {!dev.isCurrentDevice && (
+                      <Button
+                        variant="text"
+                        size="small"
+                        disabled={kickingDeviceId === dev.deviceId}
+                        onClick={() => void handleKickCloudDevice(dev.deviceId, dev.name)}
+                      >
+                        {kickingDeviceId === dev.deviceId ? "踢出中…" : "踢出设备"}
+                      </Button>
+                    )}
+                  </SettingsRow>
+                );
+              })}
+            </SettingsGroup>
+          )}
+
+          {cloudStatus.remotePendingApprovals.length > 0 && (
+            <SettingsGroup title={`异机待办审批（${cloudStatus.remotePendingApprovals.length}）`}>
+              {cloudStatus.remotePendingApprovals.map((ap) => (
+                <SettingsRow
+                  key={ap.approvalId}
+                  label={
+                    <span className="sync-device-label">
+                      <span className="sync-pill is-warm">来自「{ap.requestDeviceName}」</span>
+                      <span>{ap.title}</span>
+                    </span>
+                  }
+                  description={ap.summary || "远端工位伙伴等待你的确认后继续执行。"}
+                >
+                  {ap.actionKind === "secret_input" ? (
+                    <span className="sync-pill is-idle">机密项仅限发起本机录入</span>
+                  ) : (
+                    <div className="sync-inline-controls">
+                      <Button
+                        variant="filled"
+                        size="small"
+                        disabled={cloudBusy}
+                        onClick={() => void handleResolveRemoteApproval(ap, "approved", ap.options?.[0]?.id)}
+                      >
+                        批准
+                      </Button>
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        disabled={cloudBusy}
+                        onClick={() => void handleResolveRemoteApproval(ap, "rejected", "cancel")}
+                      >
+                        拒绝
+                      </Button>
+                    </div>
+                  )}
+                </SettingsRow>
+              ))}
+            </SettingsGroup>
+          )}
+        </>
       )}
 
       {/* Explicit Setup / Switch Draft Card: nothing is enabled until user clicks the primary button */}
