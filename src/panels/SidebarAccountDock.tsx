@@ -176,6 +176,7 @@ export function SidebarAccountDock({
       <Tooltip
         content={view.tooltip}
         placement="up"
+        className="pp-account-dock-anchor"
         renderAnchor={(anchorProps) => (
           <button
             {...anchorProps}
@@ -335,8 +336,9 @@ export function SidebarAccountDock({
   return (
     <>
       <Tooltip
-        content={open ? "" : view.tooltip}
+        content={view.tooltip}
         placement="up"
+        className="pp-account-dock-anchor"
         renderAnchor={(anchorProps) => (
           <button
             {...anchorProps}

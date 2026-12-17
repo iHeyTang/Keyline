@@ -109,13 +109,22 @@ test("describeSidebarAccountDock formats guest, online solo, online peer worksta
 
 test("SidebarAccountDock renders in-place popover with quick actions and two-step logout confirmation", () => {
   const src = readFileSync(new URL("./SidebarAccountDock.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("./sidebar-account-dock.css", import.meta.url), "utf8");
+  const shellCss = readFileSync(new URL("./styles/desk-shell.css", import.meta.url), "utf8");
   const windowSrc = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
 
   assert.match(src, /className="pp-account-popover"/);
+  assert.match(src, /className="pp-account-dock-anchor"/);
   assert.match(src, /账号与在线设备/);
   assert.match(src, /云同步设置/);
   assert.match(src, /刷新在线状态/);
   assert.match(src, /再次点击确认退出/);
   assert.match(windowSrc, /className="pp-sidebar-foot-utilities"/);
   assert.match(windowSrc, /<SidebarAccountDock/);
+
+  // Tooltip anchor wrappers must stretch full-width inside sidebar footer grid & account slot
+  assert.match(css, /\.pp-account-dock-anchor\s*\{[^}]*width:\s*100%/s);
+  assert.match(shellCss, /\.pp-sidebar-foot-utilities\s*>\s*\.keyline-tooltip-anchor\s*\{[^}]*width:\s*100%/s);
+  assert.match(shellCss, /\.pp-foot-util-btn\s*\{[^}]*width:\s*100%/s);
+  assert.match(shellCss, /\.pp-sidebar-account-slot\s*>\s*\.keyline-tooltip-anchor\s*\{[^}]*width:\s*100%/s);
 });

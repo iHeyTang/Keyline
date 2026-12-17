@@ -1,10 +1,17 @@
 /* Sidebar bottom Account Dock + in-place floating profile popover */
 
+.pp-account-dock-anchor {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
 .pp-account-dock {
   appearance: none;
   width: 100%;
-  min-height: 44px;
-  padding: 6px 8px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 5px 8px;
   border: 0;
   border-radius: 10px;
   display: flex;
@@ -84,13 +91,13 @@
 
 .pp-account-dock-dot {
   position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 7px;
-  height: 7px;
+  right: 0;
+  bottom: 0;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 999px;
   background: var(--pp-ink-faint);
-  box-shadow: 0 0 0 1.6px var(--keyline-surface-sidebar, #f5f5f7);
+  box-shadow: 0 0 0 1.8px var(--keyline-surface-sidebar, #f5f5f7);
 }
 
 .pp-account-dock-badge.is-lg .pp-account-dock-dot {
