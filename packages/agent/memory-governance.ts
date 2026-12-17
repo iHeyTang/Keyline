@@ -9,7 +9,8 @@ import {
   PROJECT_AGENTS_FILENAME,
   writeProjectWikiFile,
 } from "./project-wiki.ts";
-import { boundText, type Memory, type VibeMicroToolDraft } from "./protocol.ts";
+import { boundText, type Memory, type TaskProject, type VibeMicroToolDraft } from "./protocol.ts";
+import { findMisplacedProjectMemories, type MemoryMisplacedProjectEntry } from "./memory-write-guard.ts";
 
 export interface MemoryConflictEntry {
   normalizedKey: string;
@@ -41,6 +42,7 @@ export interface MemoryHealthAuditReport {
   conflicts: MemoryConflictEntry[];
   duplicates: MemoryDuplicatePair[];
   staleEntries: MemoryStaleEntry[];
+  misplacedProjectEntries: MemoryMisplacedProjectEntry[];
   recommendations: string[];
 }
 
@@ -84,7 +86,12 @@ function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
  */
 export function auditMemoryHealth(
   memories: readonly Memory[],
-  options: { now?: number; staleDays?: number; allowedScopes?: ReadonlySet<string> } = {},
+  options: {
+    now?: number;
+    staleDays?: number;
+    allowedScopes?: ReadonlySet<string>;
+    projects?: readonly Pick<TaskProject, "id" | "name" | "slug" | "defaultCwd" | "wikiDir">[];
+  } = {},
 ): MemoryHealthAuditReport {
   const now = options.now ?? Date.now();
   const staleDays = Math.max(1, options.staleDays ?? 30);
@@ -178,6 +185,10 @@ export function auditMemoryHealth(
     }
   }
 
+  const misplacedProjectEntries = options.projects?.length
+    ? findMisplacedProjectMemories(filtered, options.projects)
+    : [];
+
   const recommendations: string[] = [];
   if (conflicts.length > 0) {
     recommendations.push(`发现 ${conflicts.length} 组跨作用域冲突，可调用 memory_consolidate 合并，或向老板发起决策卡确认最终偏好。`);
@@ -188,12 +199,16 @@ export function auditMemoryHealth(
   if (staleEntries.length > 0) {
     recommendations.push(`发现 ${staleEntries.length} 条过期/陈旧的临时情境记忆，建议归档清理。`);
   }
+  if (misplacedProjectEntries.length > 0) {
+    recommendations.push(`发现 ${misplacedProjectEntries.length} 条疑似属于特定项目的记忆误存于跨项目长期记忆中，建议迁入对应项目资料库（project_wiki_write）后清理，避免跨项目串台。`);
+  }
 
   return {
     totalChecked: filtered.length,
     conflicts,
     duplicates,
     staleEntries,
+    misplacedProjectEntries,
     recommendations,
   };
 }

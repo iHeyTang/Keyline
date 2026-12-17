@@ -73,6 +73,11 @@ import {
 } from "./independent-verify.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
 import {
+  buildProjectLivePulseHint,
+  detectStaleWikiDrifts,
+  formatStaleWikiDriftWarning,
+} from "./project-pulse.ts";
+import {
   buildProjectBootstrapTaskPrompt,
   buildProjectContextPromptSection,
   buildProjectWikiTree,
@@ -12855,6 +12860,31 @@ export class AgentEngine {
         memories: allMemories,
         query: request.text,
       });
+      let projectLivePulseHint: string | undefined;
+      let staleWikiDriftWarning: string | undefined;
+      if (earlyProject && rootTaskId) {
+        const drifts = detectStaleWikiDrifts({
+          versionStore: this.store.wikiVersions,
+          rootTaskId,
+          projectId: earlyProject.id,
+          orgWorkspaceDir,
+          project: earlyProject,
+        });
+        staleWikiDriftWarning = formatStaleWikiDriftWarning(drifts);
+        const agentsHead = this.store.wikiVersions.getFileHead(earlyProject.id, PROJECT_AGENTS_FILENAME);
+        if (agentsHead && !drifts.some((d) => d.relativePath === PROJECT_AGENTS_FILENAME)) {
+          this.store.wikiVersions.recordTaskWikiRead(rootTaskId, earlyProject.id, PROJECT_AGENTS_FILENAME, agentsHead.latestSeq);
+        }
+        const siblingMatters = this.store.listMatters({ projectId: earlyProject.id, limit: 12 });
+        const recentRevs = this.store.wikiVersions.listRevisions({ projectId: earlyProject.id, limit: 8 });
+        projectLivePulseHint = buildProjectLivePulseHint({
+          project: earlyProject,
+          currentRootTaskId: rootTaskId,
+          siblingMatters,
+          recentRevisions: recentRevs,
+          resolveAgentName: (aid) => (aid ? this.store.workspace.findAgent(aid)?.name : undefined),
+        });
+      }
       const relayInfoEarly = rootTaskIdEarly && (task?.taskKind === "subtask" || task?.taskKind === "review")
         ? findRelayInfoForTask(
             this.store.workspace.listMail({ rootTaskId: rootTaskIdEarly, limit: 120 }),
@@ -13334,6 +13364,8 @@ export class AgentEngine {
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
           ...(activeWakeupWatchesNote ? [activeWakeupWatchesNote] : []),
           ...(workingLedgerGuidance ? [workingLedgerGuidance] : []),
+          ...(staleWikiDriftWarning ? [staleWikiDriftWarning] : []),
+          ...(projectLivePulseHint ? [projectLivePulseHint] : []),
           ...(turnRelevantMemoryHint ? [turnRelevantMemoryHint] : []),
           ...explicitSkillBlocks,
           ...connectorGuidance,
@@ -13855,6 +13887,7 @@ export class AgentEngine {
           channelId: channel.id,
           trustScope: effectiveTrustScope,
           store: this.store,
+          ...(earlyProject ? { project: earlyProject, orgWorkspaceDir } : {}),
         });
         if (memSync.applied > 0 || memSync.forgotten > 0 || memSync.rejected > 0) {
           this.store.event(runId, "memory_sync", { source: "cli_file", ...memSync });

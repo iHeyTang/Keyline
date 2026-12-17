@@ -400,6 +400,17 @@ export class ProjectWikiVersionStore {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (project_id, relative_path)
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS task_wiki_watermarks (
+        root_task_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        read_seq INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (root_task_id, project_id, relative_path)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_task_wiki_watermarks_task
+        ON task_wiki_watermarks(root_task_id, project_id);
     `);
   }
 
@@ -460,6 +471,51 @@ export class ProjectWikiVersionStore {
       .prepare("SELECT MAX(seq) AS max_seq FROM wiki_revisions WHERE project_id = ?")
       .get(projectId) as { max_seq: number | null } | undefined;
     return row?.max_seq != null ? Number(row.max_seq) : 0;
+  }
+
+  recordTaskWikiRead(
+    rootTaskId: string,
+    projectId: string,
+    relativePath: string,
+    readSeq: number,
+    now = Date.now(),
+  ): void {
+    const cleanTaskId = rootTaskId.trim();
+    const cleanProjectId = projectId.trim();
+    if (!cleanTaskId || !cleanProjectId || !Number.isFinite(readSeq) || readSeq < 0) return;
+    const normalized = normalizeWikiRelativePath(relativePath);
+    this.db
+      .prepare(
+        `INSERT INTO task_wiki_watermarks (root_task_id, project_id, relative_path, read_seq, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(root_task_id, project_id, relative_path) DO UPDATE SET
+           read_seq = CASE WHEN excluded.read_seq > read_seq THEN excluded.read_seq ELSE read_seq END,
+           updated_at = excluded.updated_at`,
+      )
+      .run(cleanTaskId, cleanProjectId, normalized, Math.floor(readSeq), now);
+  }
+
+  listTaskWikiWatermarks(
+    rootTaskId: string,
+    projectId: string,
+  ): Array<{ relativePath: string; readSeq: number; updatedAt: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT relative_path, read_seq, updated_at
+         FROM task_wiki_watermarks
+         WHERE root_task_id = ? AND project_id = ?
+         ORDER BY updated_at DESC`,
+      )
+      .all(rootTaskId.trim(), projectId.trim()) as Array<{
+        relative_path: string;
+        read_seq: number;
+        updated_at: number;
+      }>;
+    return rows.map((r) => ({
+      relativePath: r.relative_path,
+      readSeq: Number(r.read_seq),
+      updatedAt: Number(r.updated_at),
+    }));
   }
 
   getFileHead(projectId: string, relativePath: string): WikiFileHeadRecord | undefined {

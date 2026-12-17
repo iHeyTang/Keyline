@@ -6,7 +6,9 @@ import type {
   ConnectorTrustScope,
   Memory,
   RuntimeProviderRecord,
+  TaskProject,
 } from "./protocol.ts";
+import { evaluateMemoryWriteInProjectContext } from "./memory-write-guard.ts";
 import { findRuntimeCatalogEntry } from "./runtime-catalog.ts";
 
 const memoryWordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
@@ -211,9 +213,10 @@ export function buildUnifiedMemoryPrompt(options: {
 
     if (supportsMcp) {
       lines.push(
-        "【记忆自主沉淀规则】",
-        "- 当用户在对话中透露可长期复用的个人偏好、常用仓库/目录路径、固定工作流、身份背景，或纠正你之前的做法时，由你在本轮顺手调用 `memory_write({ action: \"save\", scope, key, value })` 提炼写入 Keyline 统一记忆（不要只写入 `~/.codex/memories/`、`~/.claude/` 等单个 CLI 的本地私有文件）。",
-        "- 若用户要求遗忘某条记忆或某项信息已过时，请调用 `memory_write({ action: \"forget\", scope, key })` 删除，或用相同 `key` 调用 `memory_write({ action: \"save\", ... })` 覆盖更新。",
+        "【记忆自主沉淀规则与三层边界】",
+        "- **只存跨项目通用的个人偏好、沟通风格、身份背景或岗位通用方法论**，由你在本轮顺手调用 `memory_write({ action: \"save\", scope, key, value })` 提炼写入 Keyline 统一记忆（不要只写入 `~/.codex/memories/`、`~/.claude/` 等单个 CLI 的本地私有文件）。",
+        "- **严禁将特定项目的仓库目录、接口路径、表结构、架构方案或业务决策写入跨项目记忆**：这类项目专属知识必须用 `project_wiki_write` 写入当前项目资料库。",
+        "- **冲突仲裁铁律**：若已加载的个人记忆与当前项目资料库（最新版）冲突，**无条件以项目资料库为准**，并调用 `memory_write({ action: \"forget\", scope, key })` 清理过期/错放条目。",
         `- ${scopeHint}`,
         "- 严禁将密钥、Token、密码或一次性临时闲聊写入长期记忆；写入记忆后保持回复自然，不必刻意汇报内部工具调用细节（除非用户明确要求「记住/忘记」）。",
       );
@@ -299,8 +302,10 @@ export function applyCliMemoryUpdatesFile(options: {
   channelId: string;
   trustScope: ConnectorTrustScope;
   store: MemoryUpdatesStore;
+  project?: Pick<TaskProject, "id" | "name" | "slug" | "defaultCwd" | "wikiDir">;
+  orgWorkspaceDir?: string;
 }): ApplyMemoryUpdatesResult {
-  const { filePath, agent, channelId, trustScope, store } = options;
+  const { filePath, agent, channelId, trustScope, store, project, orgWorkspaceDir } = options;
   if (!existsSync(filePath)) return { applied: 0, forgotten: 0, rejected: 0 };
 
   let raw = "";
@@ -380,6 +385,20 @@ export function applyCliMemoryUpdatesFile(options: {
       if (!target.allowed) {
         rejected += 1;
         continue;
+      }
+      if (project) {
+        const guard = evaluateMemoryWriteInProjectContext({
+          project,
+          orgWorkspaceDir,
+          scope: target.scope,
+          key,
+          value,
+          scopeIntent: typeof item.scopeIntent === "string" ? item.scopeIntent : undefined,
+        });
+        if (guard.blocked) {
+          rejected += 1;
+          continue;
+        }
       }
       try {
         store.memoryUpdate(target.scope, key, value, `agent:${agent.id}`);
