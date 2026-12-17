@@ -84,12 +84,28 @@ button.kl-plugin-badge:hover {
 }
 
 .kl-bottom-drawer-resize {
-  height: 4px;
+  height: 6px;
+  margin-top: -3px;
   cursor: row-resize;
   background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 2;
 }
-.kl-bottom-drawer-resize:hover {
-  background: color-mix(in srgb, var(--keyline-accent, #38bdf8) 35%, transparent);
+
+.kl-bottom-drawer-resize-pill {
+  width: 34px;
+  height: 3px;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.kl-bottom-drawer-resize:hover .kl-bottom-drawer-resize-pill {
+  width: 44px;
+  background: color-mix(in srgb, var(--keyline-accent, #007aff) 55%, transparent);
 }
 
 .kl-bottom-drawer-bar {
@@ -97,10 +113,14 @@ button.kl-plugin-badge:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 30px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 10px;
   font-size: 11.5px;
   background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.05));
+}
+
+.kl-bottom-drawer[data-open="true"] .kl-bottom-drawer-bar {
+  border-bottom: 1px solid var(--pp-hairline, var(--keyline-surface-border, rgba(128, 128, 128, 0.14)));
 }
 
 .kl-bottom-drawer-tabs {
@@ -113,25 +133,67 @@ button.kl-plugin-badge:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  height: 23px;
+  padding: 0 8px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--keyline-text-secondary, inherit);
+  font-family: var(--keyline-font-sans, inherit);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
 }
+
+.kl-bottom-drawer-tab:hover {
+  background: var(--pp-row-hover, rgba(128, 128, 128, 0.09));
+  color: var(--keyline-text-primary, inherit);
+}
+
 .kl-bottom-drawer-tab[data-active="true"] {
   background: var(--pp-paper-bg, rgba(128, 128, 128, 0.14));
   border-color: var(--pp-hairline-strong, rgba(128, 128, 128, 0.22));
   color: var(--keyline-text-primary, inherit);
 }
 
+.kl-bottom-drawer-tab-icon {
+  flex: none;
+  opacity: 0.78;
+}
+
+.kl-bottom-drawer-tab[data-active="true"] .kl-bottom-drawer-tab-icon {
+  color: var(--keyline-accent, currentColor);
+  opacity: 1;
+}
+
 .kl-bottom-drawer-kbd {
   font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 10px;
-  opacity: 0.6;
+  opacity: 0.58;
+}
+
+.kl-bottom-drawer-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--keyline-text-secondary, inherit);
+  font-family: var(--keyline-font-sans, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.kl-bottom-drawer-toggle:hover {
+  background: var(--pp-row-hover, rgba(128, 128, 128, 0.11));
+  color: var(--keyline-text-primary, inherit);
 }
 
 .kl-bottom-drawer-body {
@@ -597,6 +659,28 @@ button.kl-plugin-badge:hover {
   flex: 1 1 auto;
 }
 
+.kplugin-item-lead-btn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.kplugin-item-lead-btn:hover .kplugin-item-name {
+  color: var(--keyline-accent, #007aff);
+}
+
+.kplugin-item-lead-btn:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 3px;
+}
+
 .kplugin-item-icon-wrap {
   position: relative;
   flex: none;
@@ -888,4 +972,338 @@ button.kl-plugin-badge:hover {
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kplugin-pill:not([data-tone]) {
   background: rgb(255 255 255 / 6%);
   box-shadow: none;
+}
+
+/* ============================================================================
+   Plugin Detail Modal — Markdown Guide, Capabilities & Runtime Inspector
+   ============================================================================ */
+
+.kplugin-detail-modal {
+  --keyline-modal-width: min(650px, calc(100vw - 40px));
+}
+
+.kplugin-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+
+.kplugin-detail-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.08));
+  border: 0.5px solid var(--pp-hairline, rgba(128, 128, 128, 0.12));
+  align-self: flex-start;
+}
+
+.kplugin-detail-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 6.5px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+
+.kplugin-detail-tab:hover {
+  color: var(--keyline-text-primary);
+}
+
+.kplugin-detail-tab[data-active="true"] {
+  background: var(--pp-paper-bg, #ffffff);
+  color: var(--keyline-text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px var(--pp-hairline-strong, rgb(0 0 0 / 6%));
+}
+
+.kplugin-detail-tab-count {
+  font-family: var(--keyline-font-mono);
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  color: var(--keyline-text-secondary);
+}
+
+.kplugin-detail-panel {
+  max-height: min(56vh, 460px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.kplugin-detail-overview,
+.kplugin-detail-caps,
+.kplugin-detail-runtime {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kplugin-detail-loading {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.kplugin-detail-markdown {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.05));
+  border: 0.5px solid var(--pp-hairline, rgba(128, 128, 128, 0.14));
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--keyline-text-primary);
+}
+
+.kplugin-detail-markdown h1 {
+  font-size: 16px;
+  font-weight: 650;
+  margin: 0 0 10px;
+  line-height: 1.35;
+}
+
+.kplugin-detail-markdown h2 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin: 16px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--pp-hairline, rgba(128, 128, 128, 0.14));
+}
+
+.kplugin-detail-markdown h3 {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin: 12px 0 6px;
+}
+
+.kplugin-detail-markdown p {
+  margin: 0 0 8px;
+}
+
+.kplugin-detail-markdown p:last-child,
+.kplugin-detail-markdown ul:last-child,
+.kplugin-detail-markdown ol:last-child {
+  margin-bottom: 0;
+}
+
+.kplugin-detail-markdown ul,
+.kplugin-detail-markdown ol {
+  margin: 0 0 10px;
+  padding-left: 18px;
+}
+
+.kplugin-detail-markdown li {
+  margin: 3px 0;
+}
+
+.kplugin-detail-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin: 8px 0 10px;
+}
+
+.kplugin-detail-markdown th,
+.kplugin-detail-markdown td {
+  padding: 6px 8px;
+  border: 1px solid var(--pp-hairline-strong, rgba(128, 128, 128, 0.18));
+  text-align: left;
+}
+
+.kplugin-detail-markdown th {
+  background: color-mix(in srgb, var(--keyline-text-primary) 4%, transparent);
+  font-weight: 600;
+}
+
+.kplugin-detail-markdown blockquote {
+  margin: 8px 0;
+  padding: 7px 11px;
+  border-left: 3px solid var(--keyline-status-warning, #f59e0b);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 8%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.kplugin-detail-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.05));
+  border: 0.5px solid var(--pp-hairline, rgba(128, 128, 128, 0.14));
+}
+
+.kplugin-detail-fallback-hint {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--keyline-text-secondary);
+}
+
+.kplugin-cap-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kplugin-cap-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.05));
+  border: 0.5px solid var(--pp-hairline, rgba(128, 128, 128, 0.14));
+}
+
+.kplugin-cap-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kplugin-cap-row-title {
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+}
+
+.kplugin-cap-tool-name {
+  font-family: var(--keyline-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--keyline-accent, #007aff) 10%, transparent);
+  color: var(--keyline-accent, #007aff);
+}
+
+.kplugin-cap-row-sub {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+}
+
+.kplugin-cap-row-sub code {
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.kplugin-cap-field-list {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--keyline-text-secondary);
+}
+
+.kplugin-cap-field-list strong {
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+}
+
+.kplugin-detail-kv-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.05));
+  border: 0.5px solid var(--pp-hairline, rgba(128, 128, 128, 0.14));
+  overflow: hidden;
+}
+
+.kplugin-detail-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  font-size: 12px;
+}
+
+.kplugin-detail-kv-row + .kplugin-detail-kv-row {
+  border-top: 0.5px solid var(--pp-hairline, rgba(128, 128, 128, 0.12));
+}
+
+.kplugin-detail-kv-k {
+  flex: none;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.kplugin-detail-kv-v {
+  color: var(--keyline-text-primary);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kplugin-detail-path-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.kplugin-detail-kv-code {
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  color: var(--keyline-text-primary);
+  word-break: break-all;
+  text-align: right;
+}
+
+.kplugin-copy-mini {
+  appearance: none;
+  flex: none;
+  height: 21px;
+  padding: 0 7px;
+  border: 0.5px solid var(--pp-hairline-strong, rgba(128, 128, 128, 0.22));
+  border-radius: 5px;
+  background: var(--pp-paper-bg, transparent);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.kplugin-copy-mini:hover {
+  background: var(--pp-row-hover, rgba(128, 128, 128, 0.12));
+  color: var(--keyline-text-primary);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kplugin-detail-tab[data-active="true"] {
+    background: var(--pp-surface-control, #2e2e32);
+    box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 28%);
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kplugin-detail-tab[data-active="true"] {
+  background: var(--pp-surface-control, #2e2e32);
+  box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 28%);
 }

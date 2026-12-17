@@ -349,3 +349,55 @@ test("Stage 2 end-to-end: Keyline-Terminal bundles xterm.js safely, streams mono
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("readPluginReadme reads bundled README.md safely and returns null when absent", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "keyline-plugin-readme-"));
+  const dataDir = join(tmp, "data");
+  const pkgWithReadme = join(tmp, "pkg-with-readme");
+  const pkgNoReadme = join(tmp, "pkg-no-readme");
+  mkdirSync(pkgWithReadme, { recursive: true });
+  mkdirSync(pkgNoReadme, { recursive: true });
+
+  const makeManifest = (slug) => ({
+    schemaVersion: 1,
+    kind: "plugin",
+    slug,
+    name: `Plugin ${slug}`,
+    version: "1.0.0",
+    category: "研发增强",
+    tagline: "Test plugin",
+    riskLevel: "standard",
+    runtime: {
+      mode: "daemon",
+      transport: "stdio",
+      entry: "plugin.mjs",
+      permissions: ["fs:data"],
+    },
+    contributes: {},
+  });
+
+  writeFileSync(join(pkgWithReadme, "manifest.json"), JSON.stringify(makeManifest("readme-demo")));
+  writeFileSync(join(pkgWithReadme, "plugin.mjs"), "process.stdin.resume();\n");
+  writeFileSync(join(pkgWithReadme, "README.md"), "# Readme Demo\n\nHello **Keyline**!\n");
+
+  writeFileSync(join(pkgNoReadme, "manifest.json"), JSON.stringify(makeManifest("bare-demo")));
+  writeFileSync(join(pkgNoReadme, "plugin.mjs"), "process.stdin.resume();\n");
+
+  const registry = new KeylinePluginRegistry({ dataDir, disableSandbox: true });
+  try {
+    await registry.importPlugin({ directoryPath: pkgWithReadme, enable: false });
+    await registry.importPlugin({ directoryPath: pkgNoReadme, enable: false });
+
+    const withDoc = registry.readPluginReadme("readme-demo");
+    assert.equal(withDoc.slug, "readme-demo");
+    assert.equal(withDoc.filename, "README.md");
+    assert.match(withDoc.markdown ?? "", /Hello \*\*Keyline\*\*/);
+
+    const noDoc = registry.readPluginReadme("bare-demo");
+    assert.equal(noDoc.slug, "bare-demo");
+    assert.equal(noDoc.markdown, null);
+  } finally {
+    await registry.stopAll({ preserveDetachedSidecars: false });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
