@@ -1345,47 +1345,83 @@
   flex: none;
   margin-top: auto;
   padding: 6px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.pp-foot-shortcut {
-  font-family: var(--keyline-font-mono);
-  font-size: 10.5px;
-  color: var(--pp-ink-faint);
+.pp-sidebar-foot > .pp-update-strip {
+  margin-bottom: 0;
 }
 
-.pp-sidebar-account-btn {
-  margin-bottom: 2px;
+.pp-sidebar-foot-utilities {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
 }
 
-.pp-sidebar-account-avatar {
-  position: relative;
-  flex: none;
+.pp-foot-util-btn {
+  appearance: none;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
-  color: var(--keyline-accent);
-  font-size: 10px;
-  font-weight: 650;
-  line-height: 1;
+  gap: 5px;
+  background: transparent;
+  color: var(--pp-glass-ink-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-regular);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
-.pp-sidebar-account-dot {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--pp-ink-faint);
-  box-shadow: 0 0 0 1.5px var(--keyline-surface-sidebar);
+.pp-foot-util-btn svg {
+  flex: none;
+  opacity: 0.72;
+  transition: opacity 110ms ease;
 }
 
-.pp-sidebar-account-dot.is-online {
-  background: var(--keyline-status-success, #22c55e);
+.pp-foot-util-btn:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-foot-util-btn:hover svg {
+  opacity: 0.94;
+}
+
+.pp-foot-util-btn[aria-current="page"] {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-foot-util-btn[aria-current="page"] svg {
+  color: var(--keyline-text-primary);
+  opacity: 1;
+}
+
+.pp-foot-util-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, transparent);
+}
+
+.pp-foot-util-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.pp-sidebar-account-slot {
+  padding-top: 6px;
+  border-top: 1px solid var(--pp-hairline);
 }
 
 /* ============================================================================

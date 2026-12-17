@@ -25,10 +25,10 @@ import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
 import {
   AccountAuthModal,
-  openKeylineAccountAuthModal,
   subscribeKeylineAccountAuthModal,
   type OpenAccountAuthOptions,
 } from "../shared/AccountAuthModal";
+import { SidebarAccountDock } from "./SidebarAccountDock";
 import {
   formatExternalChannelBadge,
   type ExternalOriginScopeKind,
@@ -5979,7 +5979,7 @@ export function AgentWorkspaceWindow({
           )}
         </nav>
 
-        {/* Bottom App Controls: Background Runtime Updates + App Staged Update Card + Unified Guide & Settings */}
+        {/* Bottom App Controls: Updates + Compact Utility Bar (Guide / Settings) + Account Profile Dock */}
         <div className="pp-sidebar-foot">
           <RuntimeBackgroundUpdateCard />
           <StagedUpdateBanner
@@ -5989,93 +5989,76 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
-          {cloudStatus?.signedIn && cloudStatus.user ? (
-            <button
-              type="button"
-              className="pp-nav-item pp-sidebar-account-btn"
-              title={`${cloudStatus.user.displayName || cloudStatus.user.email} · Keyline 账号与在线设备`}
-              aria-current={section === "settings" && settingsPage === "account" ? "page" : undefined}
-              onClick={() => {
-                if (section === "settings" && settingsPage === "account") {
-                  setSection("tasks");
-                } else {
-                  setSettingsPage("account");
-                  setSection("settings");
-                }
-              }}
-            >
-              <span className="pp-sidebar-account-avatar" aria-hidden="true">
-                {(cloudStatus.user.displayName || cloudStatus.user.email || "K").trim().slice(0, 1).toUpperCase()}
-                <span
-                  className={`pp-sidebar-account-dot${cloudStatus.wsStatus === "connected" ? " is-online" : ""}`}
-                />
-              </span>
-              <span className="pp-nav-label">
-                {cloudStatus.user.displayName || cloudStatus.user.email}
-              </span>
-              {cloudStatus.remotePendingApprovals.length > 0 && (
-                <span className="pp-tab-badge" data-tone="warn" title="待处理的异机审批">
-                  {cloudStatus.remotePendingApprovals.length}
-                </span>
+          <div className="pp-sidebar-foot-utilities" role="group" aria-label="帮助与设置">
+            <Tooltip
+              content={`使用指南与快捷键 (${macShortcut}/)`}
+              placement="up"
+              renderAnchor={(anchorProps) => (
+                <button
+                  {...anchorProps}
+                  type="button"
+                  className="pp-foot-util-btn"
+                  onClick={() => {
+                    const showQuickStartFirst = !quickStartState.dismissed && !quickStartProgress.allDone;
+                    setGuideInitialStep("flash_launcher");
+                    setGuideModalTab(showQuickStartFirst ? "quickstart" : "shortcuts");
+                  }}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M2.5 3.6A1.6 1.6 0 0 1 4.1 2H8v11.5H4.1a1.6 1.6 0 0 0-1.6 1.2V3.6Z" />
+                    <path d="M13.5 3.6A1.6 1.6 0 0 0 11.9 2H8v11.5h3.9a1.6 1.6 0 0 1 1.6 1.2V3.6Z" />
+                  </svg>
+                  <span className="pp-foot-util-label">
+                    <span>指南</span>
+                    {!showFirstAgentOnboarding && activeAgents.length > 0 && !quickStartState.dismissed && !quickStartProgress.allDone && matters.length > 0 && (
+                      <span className="qs-sidebar-dot" aria-label={`快速上手 ${quickStartProgress.done}/${quickStartProgress.total}`} />
+                    )}
+                  </span>
+                </button>
               )}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="pp-nav-item pp-sidebar-account-btn is-guest"
-              title="登录统一的 Keyline 账号"
-              onClick={() => openKeylineAccountAuthModal()}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="8" cy="5.4" r="2.6" />
-                <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
-              </svg>
-              <span className="pp-nav-label">登录 Keyline 账号</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`使用指南与快捷键 (${macShortcut}/)`}
-            onClick={() => {
-              const showQuickStartFirst = !quickStartState.dismissed && !quickStartProgress.allDone;
-              setGuideInitialStep("flash_launcher");
-              setGuideModalTab(showQuickStartFirst ? "quickstart" : "shortcuts");
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2.5 3.6A1.6 1.6 0 0 1 4.1 2H8v11.5H4.1a1.6 1.6 0 0 0-1.6 1.2V3.6Z" />
-              <path d="M13.5 3.6A1.6 1.6 0 0 0 11.9 2H8v11.5h3.9a1.6 1.6 0 0 1 1.6 1.2V3.6Z" />
-            </svg>
-            <span className="pp-nav-label qs-sidebar-label">
-              <span>使用指南</span>
-              {!showFirstAgentOnboarding && activeAgents.length > 0 && !quickStartState.dismissed && !quickStartProgress.allDone && matters.length > 0 && (
-                <span className="qs-sidebar-dot" aria-label={`快速上手 ${quickStartProgress.done}/${quickStartProgress.total}`} />
+            />
+            <Tooltip
+              content={`系统设置 (${macShortcut},)`}
+              placement="up"
+              renderAnchor={(anchorProps) => (
+                <button
+                  {...anchorProps}
+                  type="button"
+                  className="pp-foot-util-btn"
+                  aria-current={section === "settings" && settingsPage !== "account" ? "page" : undefined}
+                  onClick={() => {
+                    if (section === "settings" && settingsPage !== "account") {
+                      setSection("tasks");
+                    } else {
+                      if (settingsPage === "account") setSettingsPage("runtimes");
+                      setSection("settings");
+                    }
+                  }}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                  <span className="pp-foot-util-label">设置</span>
+                </button>
               )}
-            </span>
-            <span className="pp-foot-shortcut">{macShortcut}/</span>
-          </button>
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`系统设置 (${macShortcut},)`}
-            aria-current={section === "settings" && settingsPage !== "account" ? "page" : undefined}
-            onClick={() => {
-              if (section === "settings") {
-                setSection("tasks");
-              } else {
-                if (settingsPage === "account") setSettingsPage("runtimes");
+            />
+          </div>
+          <div className="pp-sidebar-account-slot">
+            <SidebarAccountDock
+              cloudStatus={cloudStatus}
+              isAccountSettingsActive={section === "settings" && settingsPage === "account"}
+              onCloudStatusChange={setCloudStatus}
+              onOpenAccountSettings={() => {
+                setSettingsPage("account");
                 setSection("settings");
-              }
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-            <span className="pp-nav-label">设置</span>
-            <span className="pp-foot-shortcut">{macShortcut},</span>
-          </button>
+              }}
+              onOpenCloudSyncSettings={() => {
+                setSettingsPage("sync");
+                setSection("settings");
+              }}
+            />
+          </div>
         </div>
       </aside>
       )}
