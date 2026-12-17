@@ -7,7 +7,11 @@ import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";
 
-export const DEFAULT_KEYLINE_CLOUD_SERVER_URL = "https://cloud.keyline.ai";
+export const DEFAULT_KEYLINE_CLOUD_SERVER_URL = (
+  process.env.KEYLINE_CLOUD_SERVER_URL?.trim() || "https://keyline.iheytang.com"
+).replace(/\/+$/, "");
+
+const LEGACY_PLACEHOLDER_CLOUD_URLS = new Set(["https://cloud.keyline.ai"]);
 
 const CLOUD_STATE_SETTING_KEY = "keyline_cloud_state_v1";
 const CLOUD_DEVICE_PUBKEY_SETTING_KEY = "keyline_cloud_device_pubkey_v1";
@@ -334,7 +338,8 @@ export class KeylineCloudService {
     const syncCfg = getBackupSyncConfig(this.store);
     let serverUrl = DEFAULT_KEYLINE_CLOUD_SERVER_URL;
     try {
-      serverUrl = normalizeCloudServerUrl(saved?.serverUrl || syncCfg.cloudServerUrl || DEFAULT_KEYLINE_CLOUD_SERVER_URL);
+      const candidate = normalizeCloudServerUrl(saved?.serverUrl || syncCfg.cloudServerUrl || DEFAULT_KEYLINE_CLOUD_SERVER_URL);
+      serverUrl = LEGACY_PLACEHOLDER_CLOUD_URLS.has(candidate) ? DEFAULT_KEYLINE_CLOUD_SERVER_URL : candidate;
     } catch {
       serverUrl = DEFAULT_KEYLINE_CLOUD_SERVER_URL;
     }

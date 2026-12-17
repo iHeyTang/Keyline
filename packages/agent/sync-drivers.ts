@@ -875,7 +875,8 @@ export class KeylineCloudSyncDriver implements SyncStorageDriver {
 
   constructor(opts?: { serverUrl?: string; cloud?: KeylineCloudDriverTransport; fetchImpl?: typeof fetch }) {
     this.cloud = opts?.cloud;
-    this.serverUrl = (opts?.cloud?.serverUrl || opts?.serverUrl || "https://cloud.keyline.ai").trim().replace(/\/+$/, "");
+    const rawUrl = (opts?.cloud?.serverUrl || opts?.serverUrl || "https://keyline.iheytang.com").trim().replace(/\/+$/, "");
+    this.serverUrl = rawUrl === "https://cloud.keyline.ai" ? "https://keyline.iheytang.com" : rawUrl;
     this.locationLabel = this.serverUrl;
     this.fetchImpl = opts?.cloud?.fetchImpl ?? opts?.fetchImpl ?? fetch;
   }
