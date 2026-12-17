@@ -36,14 +36,28 @@ function maxRisk(a: ShellRmRiskLevel, b: ShellRmRiskLevel): ShellRmRiskLevel {
   return RISK_ORDER[a] >= RISK_ORDER[b] ? a : b;
 }
 
-const NON_RM_HIGH_RISK_PATTERNS: readonly RegExp[] = [
-  /\b(sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout))\b/,
-  /\b(chmod\s+-r|chown\s+-r)\b/,
-  /\bgit\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f)\b/,
-  /\b(drop\s+(?:table|database)|truncate\s+table)\b/,
-  /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z)?sh\b/,
-  /(?:^|[\s"'=])(?:\/etc\/|\/system\/|\/library\/launch|\/usr\/local\/bin\/|~\/\.ssh\/)/,
-];
+const SENSITIVE_CREDENTIAL_PATH_RE =
+  /(?:^|[\s"'=:(])(?:~\/\.ssh(?:\/|$|[\s"'])|\$\{?HOME\}?\/\.ssh(?:\/|$|[\s"'])|\/(?:users|home)\/[^/\s"']+\/\.ssh(?:\/|$|[\s"'])|\/root\/\.ssh(?:\/|$|[\s"'])|\/etc\/(?:shadow|gshadow|sudoers(?:\.d)?|master\.passwd|ssh\/ssh_host_))/i;
+
+const SQL_DESTRUCTIVE_DDL_RE = /\b(?:drop\s+(?:table|database)|truncate\s+table)\b/i;
+
+const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[^\n|]*\|\s*(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\b/i;
+
+const PROTECTED_SYSTEM_PATH_RE = /^\/(?:(?:etc|system|usr\/local\/bin)(?:\/|$)|library\/launch)/i;
+
+const PROTECTED_SYSTEM_PATH_INLINE_RE =
+  /["'`](\/(?:(?:etc|system|usr\/local\/bin)(?:\/[^"'`\n]*)?|library\/launch[^"'`\n]*))["'`]/gi;
+
+const EMBEDDED_SUBPROCESS_HIGH_RISK_RE =
+  /\b(?:os\.system|os\.popen|subprocess\.(?:run|call|check_call|check_output|popen)|execsync|spawnsync|child_process\.(?:exec|spawn|execsync|spawnsync)|system)\s*\([^)\n]{0,240}\b(?:sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout)|chmod\s+-[a-z]*r|chown\s+-[a-z]*r|git\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f))\b/i;
+
+const EMBEDDED_WRITE_CALL_RE =
+  /(?:\bopen\s*\([^)\n]*?,\s*(?:mode\s*=\s*)?["'][^"']*[wax+][^"']*["']|\.(?:write_text|write_bytes|unlink|chmod|rename|replace)\s*\(|\b(?:writefile|writefilesync|appendfile|appendfilesync|createwritestream|unlinksync|rmsync|renamesync|copyfilesync|chmodsync|chownsync)\s*\(|\b(?:shutil\.(?:copy\w*|move|rmtree)|os\.(?:remove|unlink|rename|replace|chmod|chown))\s*\()/i;
+
+interface PreprocessedHeredoc {
+  isShell: boolean;
+  body: string;
+}
 
 /**
  * Raw fail-closed detector for any `rm` invocation carrying recursive or force flags
@@ -219,21 +233,26 @@ export function unwrapSingleOuterShellInvocation(command: string): string {
  */
 function preprocessShellSource(source: string): {
   shellLines: string[];
+  heredocs: PreprocessedHeredoc[];
   commentStrippedFull: string;
 } {
   const normalized = source.replace(/\r\n/g, "\n");
   const rawLines = normalized.split("\n");
   const rawShellLines: string[] = [];
   const fullLines: string[] = [];
-  const pendingHeredocs: string[] = [];
+  const pendingHeredocs: { delim: string; isShell: boolean; lines: string[] }[] = [];
+  const heredocs: PreprocessedHeredoc[] = [];
 
   for (const rawLine of rawLines) {
     if (pendingHeredocs.length > 0) {
       fullLines.push(rawLine);
-      const target = pendingHeredocs[0]!;
+      const current = pendingHeredocs[0]!;
       const strippedLine = rawLine.replace(/^\t+/, "").trim();
-      if (strippedLine === target) {
+      if (strippedLine === current.delim) {
+        heredocs.push({ isShell: current.isShell, body: current.lines.join("\n") });
         pendingHeredocs.shift();
+      } else {
+        current.lines.push(rawLine);
       }
       continue;
     }
@@ -271,16 +290,20 @@ function preprocessShellSource(source: string): {
     }
 
     const heredocRe = /(?<!<)<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_-]*))/g;
+    const isShellHeredocLine = /(?:^|[;&|]\s*)(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)\b/.test(codePart);
     let hm: RegExpExecArray | null;
     while ((hm = heredocRe.exec(codePart)) !== null) {
       const delim = hm[2] ?? hm[3] ?? hm[4];
-      if (delim) pendingHeredocs.push(delim);
+      if (delim) pendingHeredocs.push({ delim, isShell: isShellHeredocLine, lines: [] });
     }
 
     fullLines.push(codePart);
     if (codePart.trim()) {
       rawShellLines.push(codePart);
     }
+  }
+  for (const unclosed of pendingHeredocs) {
+    heredocs.push({ isShell: unclosed.isShell, body: unclosed.lines.join("\n") });
   }
 
   // Join backslash line continuations
@@ -299,6 +322,7 @@ function preprocessShellSource(source: string): {
 
   return {
     shellLines,
+    heredocs,
     commentStrippedFull: fullLines.join("\n"),
   };
 }
@@ -1659,6 +1683,433 @@ function detectOpaqueDestructiveRmWrapper(segments: RawShellSegment[], rawScript
   return undefined;
 }
 
+function isProtectedSystemPath(path: string): boolean {
+  const cleaned = path.trim();
+  return Boolean(cleaned) && PROTECTED_SYSTEM_PATH_RE.test(cleaned);
+}
+
+function collectNonFlagOperands(tokens: ShellToken[], startIndex = 1, flagsWithArg?: ReadonlySet<string>): ShellToken[] {
+  const out: ShellToken[] = [];
+  let afterDoubleDash = false;
+  for (let i = startIndex; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (!afterDoubleDash && !tok.quoted) {
+      if (tok.text === "--") {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (/^(?:\d*>>?|\d*>\|?&?>>?|&>>?)$/.test(tok.text)) {
+        i += 1;
+        continue;
+      }
+      if (/^(?:\d*>>?|\d*>\|?&?>>?|&>>?).+$/.test(tok.text)) {
+        continue;
+      }
+      if (flagsWithArg?.has(tok.text)) {
+        i += 1;
+        continue;
+      }
+      if (tok.text.startsWith("-") && tok.text.length > 1) {
+        continue;
+      }
+    }
+    out.push(tok);
+  }
+  return out;
+}
+
+function extractInlineCommandSubstitutions(segmentText: string): string[] {
+  const out: string[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < segmentText.length; i += 1) {
+    const ch = segmentText[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && ch === "$" && segmentText[i + 1] === "(") {
+      let depth = 1;
+      let subSingle = false;
+      let subDouble = false;
+      let subEsc = false;
+      const start = i + 2;
+      let j = start;
+      for (; j < segmentText.length; j += 1) {
+        const sc = segmentText[j]!;
+        if (subEsc) {
+          subEsc = false;
+          continue;
+        }
+        if (sc === "\\" && !subSingle) {
+          subEsc = true;
+          continue;
+        }
+        if (sc === "'" && !subDouble) {
+          subSingle = !subSingle;
+          continue;
+        }
+        if (sc === '"' && !subSingle) {
+          subDouble = !subDouble;
+          continue;
+        }
+        if (!subSingle && !subDouble) {
+          if (sc === "(") depth += 1;
+          else if (sc === ")") {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+        }
+      }
+      if (depth === 0) {
+        const inner = segmentText.slice(start, j).trim();
+        if (inner) out.push(inner);
+        i = j;
+      }
+      continue;
+    }
+    if (!inSingle && ch === "`") {
+      const start = i + 1;
+      let j = start;
+      let subEsc = false;
+      for (; j < segmentText.length; j += 1) {
+        const sc = segmentText[j]!;
+        if (subEsc) {
+          subEsc = false;
+          continue;
+        }
+        if (sc === "\\") {
+          subEsc = true;
+          continue;
+        }
+        if (sc === "`") break;
+      }
+      if (j < segmentText.length) {
+        const inner = segmentText.slice(start, j).trim();
+        if (inner) out.push(inner);
+        i = j;
+      }
+    }
+  }
+  return out;
+}
+
+function detectEmbeddedCodeHighRisk(code: string): string | undefined {
+  if (!code.trim()) return undefined;
+  if (SENSITIVE_CREDENTIAL_PATH_RE.test(code)) {
+    return "内嵌脚本涉及 SSH 密钥或系统认证敏感文件";
+  }
+  if (EMBEDDED_SUBPROCESS_HIGH_RISK_RE.test(code)) {
+    return "内嵌脚本通过子进程调用提权、强推或高危系统命令";
+  }
+  if (PIPE_TO_SHELL_RE.test(code)) {
+    return "内嵌脚本包含远程下载并直接通过 shell 管道执行";
+  }
+
+  // Track variables explicitly assigned to protected system paths (e.g. `p = "/etc/hosts"`)
+  const protectedPathVars = new Set<string>();
+  const lines = code.replace(/\r\n/g, "\n").split("\n");
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    // 1. Direct write/mutation call on the same line referencing a protected system path
+    PROTECTED_SYSTEM_PATH_INLINE_RE.lastIndex = 0;
+    const hasInlineProtectedPath = PROTECTED_SYSTEM_PATH_INLINE_RE.test(trimmed);
+    if (hasInlineProtectedPath && EMBEDDED_WRITE_CALL_RE.test(trimmed)) {
+      return "内嵌脚本包含对系统目录的直接写入或删除操作";
+    }
+
+    // 2. Variable assignment to a protected system path (excluding harmless list literals of font paths)
+    const assignMatch = trimmed.match(/^(?:(?:const|let|var)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["'`](\/(?:(?:etc|system|usr\/local\/bin)(?:\/[^"'`\n]*)?|library\/launch[^"'`\n]*))["'`]/i);
+    if (assignMatch) {
+      protectedPathVars.add(assignMatch[1]!);
+    }
+
+    // 3. Variable holding a protected system path used inside a write/mutation call
+    if (protectedPathVars.size > 0 && EMBEDDED_WRITE_CALL_RE.test(trimmed)) {
+      for (const varName of protectedPathVars) {
+        const varRe = new RegExp(`\\b${varName}\\b`);
+        if (varRe.test(trimmed)) {
+          return "内嵌脚本通过变量对系统目录执行写入或删除操作";
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): string | undefined {
+  if (depth > 3) return undefined;
+
+  // Check command substitutions inside this segment (`$(...)` / backticks)
+  for (const sub of extractInlineCommandSubstitutions(seg.text)) {
+    const subReason = detectNonRmHighRiskFromSource(sub, depth + 1);
+    if (subReason) return subReason;
+  }
+
+  const rawTokens = tokenizeShellSegment(seg.text);
+  const { tokens } = stripLeadingControlPrefixes(rawTokens);
+  if (tokens.length === 0) return undefined;
+
+  // 1. Shell write redirection to protected system paths (`> /etc/hosts`, `>> /etc/hosts`, `>>/etc/hosts`)
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok.quoted) continue;
+    if (/^(?:\d*>>?|\d*>\|?&?>>?|&>>?)$/.test(tok.text)) {
+      const target = tokens[i + 1]?.text ?? "";
+      if (isProtectedSystemPath(target)) {
+        return "包含向系统目录的重定向写入";
+      }
+      continue;
+    }
+    const attached = tok.text.match(/^(?:\d*>>?|\d*>\|?&?>>?|&>>?)(.+)$/);
+    if (attached && isProtectedSystemPath(attached[1]!)) {
+      return "包含向系统目录的重定向写入";
+    }
+  }
+
+  // Strip leading env assignments (`FOO=bar cmd`) and wrapper binaries (`env`, `command`, `nohup`, `time`, `builtin`)
+  let idx = 0;
+  while (idx < tokens.length) {
+    const t = tokens[idx]!;
+    if (!t.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text)) {
+      idx += 1;
+      continue;
+    }
+    const base = basenameBinary(t.text);
+    if (!t.quoted && WRAPPER_BINS.has(base)) {
+      idx += 1;
+      while (idx < tokens.length && !tokens[idx]!.quoted && tokens[idx]!.text.startsWith("-")) {
+        idx += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  const cmdTokens = tokens.slice(idx);
+  if (cmdTokens.length === 0) return undefined;
+  const bin = basenameBinary(cmdTokens[0]!.text);
+
+  // 2. Privilege escalation, disk destruction, power control, daemon unload, batch kill
+  if (bin === "sudo") {
+    return "包含提权执行命令（sudo）";
+  }
+  if (bin === "su" && cmdTokens.slice(1).some((t) => t.text === "-" || t.text === "-l" || t.text === "--login" || t.text === "-c" || t.text === "root")) {
+    return "包含切换用户提权命令（su）";
+  }
+  if (bin === "mkfs" || bin.startsWith("mkfs.") || bin === "fdisk") {
+    return "包含磁盘格式化或分区命令";
+  }
+  if (bin === "diskutil" && cmdTokens.slice(1).some((t) => /^(?:erase|erasedisk|erasevolume|zerodisk|randomdisk|secureerase)$/i.test(t.text))) {
+    return "包含磁盘擦除命令（diskutil）";
+  }
+  if (bin === "dd" && cmdTokens.slice(1).some((t) => /^(?:if|of)=/i.test(t.text))) {
+    return "包含底层块设备读写命令（dd）";
+  }
+  if (bin === "shutdown" || bin === "reboot" || bin === "halt" || bin === "poweroff" || bin === "killall") {
+    return "包含系统关机、重启或批量终止进程命令";
+  }
+  if (bin === "launchctl" && cmdTokens.slice(1).some((t) => /^(?:unload|remove|bootout)$/i.test(t.text))) {
+    return "包含卸载系统服务命令（launchctl）";
+  }
+
+  // 3. Recursive permission/ownership mutation
+  if ((bin === "chmod" || bin === "chown") && cmdTokens.slice(1).some((t) => !t.quoted && (t.text === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t.text)))) {
+    return "包含递归修改文件权限或归属命令";
+  }
+
+  // 4. Destructive Git history/working-tree commands (respecting leading `git -C <dir>` flags)
+  if (bin === "git") {
+    const gitFlagsWithArg = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+    let g = 1;
+    while (g < cmdTokens.length) {
+      const gt = cmdTokens[g]!.text;
+      if (gitFlagsWithArg.has(gt)) {
+        g += 2;
+        continue;
+      }
+      if (gt.startsWith("-")) {
+        g += 1;
+        continue;
+      }
+      break;
+    }
+    const sub = cmdTokens[g]?.text.toLowerCase();
+    const subArgs = cmdTokens.slice(g + 1);
+    if (sub === "push" && subArgs.some((t) => !t.quoted && (t.text === "--force" || t.text === "-f"))) {
+      return "包含 Git 强制推送命令（git push --force）";
+    }
+    if (sub === "reset" && subArgs.some((t) => !t.quoted && t.text === "--hard")) {
+      return "包含 Git 硬重置命令（git reset --hard）";
+    }
+    if (sub === "clean" && subArgs.some((t) => !t.quoted && (t.text === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(t.text)))) {
+      return "包含 Git 强制清理工作区命令（git clean -f）";
+    }
+  }
+
+  // 5. System-directory mutating shell commands (read-only inspection & executing `/usr/local/bin/<tool>` stay allowed!)
+  if (bin === "tee") {
+    const operands = collectNonFlagOperands(cmdTokens, 1);
+    if (operands.some((op) => isProtectedSystemPath(op.text))) {
+      return "包含通过 tee 写入系统目录";
+    }
+  } else if (bin === "rm" || bin === "rmdir" || bin === "unlink" || bin === "shred" || bin === "touch" || bin === "mkdir" || bin === "truncate" || bin === "chmod" || bin === "chown" || bin === "chgrp" || bin === "patch") {
+    const operands = collectNonFlagOperands(cmdTokens, 1);
+    if (operands.some((op) => isProtectedSystemPath(op.text))) {
+      return "包含修改或删除系统目录文件的命令";
+    }
+  } else if (bin === "mv") {
+    // `mv` mutates BOTH source and destination
+    const operands = collectNonFlagOperands(cmdTokens, 1, new Set(["-t", "--target-directory"]));
+    if (operands.some((op) => isProtectedSystemPath(op.text))) {
+      return "包含移动或覆盖系统目录文件的命令";
+    }
+    for (let i = 1; i < cmdTokens.length - 1; i += 1) {
+      if ((cmdTokens[i]!.text === "-t" || cmdTokens[i]!.text === "--target-directory") && isProtectedSystemPath(cmdTokens[i + 1]!.text)) {
+        return "包含向系统目录移动文件的命令";
+      }
+    }
+  } else if (bin === "cp" || bin === "ln" || bin === "install" || bin === "rsync") {
+    // Reading from `/System/Library/Fonts/...` or symlinking from `/usr/local/bin/node` into cwd is safe;
+    // writing INTO a protected system destination is high risk!
+    const flagsWithArg = new Set(["-t", "--target-directory", "-m", "-o", "-g", "-S", "--suffix"]);
+    for (let i = 1; i < cmdTokens.length - 1; i += 1) {
+      if ((cmdTokens[i]!.text === "-t" || cmdTokens[i]!.text === "--target-directory") && isProtectedSystemPath(cmdTokens[i + 1]!.text)) {
+        return "包含向系统目录写入或安装文件的命令";
+      }
+    }
+    const operands = collectNonFlagOperands(cmdTokens, 1, flagsWithArg);
+    const dest = operands.length >= 2 ? operands[operands.length - 1] : undefined;
+    if (dest && isProtectedSystemPath(dest.text)) {
+      return "包含向系统目录写入或安装文件的命令";
+    }
+  } else if (bin === "sed" || bin === "perl") {
+    const hasInPlace = cmdTokens.slice(1).some((t) => !t.quoted && (t.text === "-i" || t.text.startsWith("-i") || t.text === "--in-place" || t.text.startsWith("--in-place=")));
+    if (hasInPlace && cmdTokens.slice(1).some((t) => isProtectedSystemPath(t.text))) {
+      return "包含原地修改系统目录配置文件的命令";
+    }
+  } else if (bin === "curl" || bin === "wget") {
+    for (let i = 1; i < cmdTokens.length; i += 1) {
+      const t = cmdTokens[i]!.text;
+      if ((t === "-o" || t === "--output" || t === "-O" || t === "--output-document") && cmdTokens[i + 1] && isProtectedSystemPath(cmdTokens[i + 1]!.text)) {
+        return "包含直接下载写入系统目录的命令";
+      }
+      const eq = t.match(/^--(?:output|output-document)=(.+)$/);
+      if (eq && isProtectedSystemPath(eq[1]!)) {
+        return "包含直接下载写入系统目录的命令";
+      }
+    }
+  } else if (bin === "tar" || bin === "unzip") {
+    for (let i = 1; i < cmdTokens.length - 1; i += 1) {
+      const t = cmdTokens[i]!.text;
+      if ((t === "-C" || t === "--directory" || (bin === "unzip" && t === "-d")) && isProtectedSystemPath(cmdTokens[i + 1]!.text)) {
+        return "包含直接解压写入系统目录的命令";
+      }
+    }
+  } else if (bin === "defaults" || bin === "plutil") {
+    const isMutating = bin === "defaults"
+      ? cmdTokens.slice(1).some((t) => /^(?:write|delete|import)$/i.test(t.text))
+      : cmdTokens.slice(1).some((t) => /^-(?:replace|insert|remove|convert|create)$/i.test(t.text));
+    if (isMutating && cmdTokens.slice(1).some((t) => isProtectedSystemPath(t.text))) {
+      return "包含修改系统配置或启动项的命令";
+    }
+  }
+
+  // 6. Nested shell (`bash -c`, `sh -c`, `zsh -c`), `eval`, `trap`, or inline interpreter (`python -c`, `node -e`)
+  if ((bin === "bash" || bin === "sh" || bin === "zsh") && cmdTokens.length >= 3) {
+    for (let i = 1; i < cmdTokens.length - 1; i += 1) {
+      if (!cmdTokens[i]!.quoted && /^-[a-zA-Z]*c$/.test(cmdTokens[i]!.text)) {
+        const inner = cmdTokens[i + 1]!.text;
+        const innerReason = detectNonRmHighRiskFromSource(inner, depth + 1);
+        if (innerReason) return innerReason;
+        break;
+      }
+    }
+  } else if (bin === "eval" && cmdTokens.length >= 2) {
+    const inner = cmdTokens.slice(1).map((t) => t.text).join(" ");
+    const innerReason = detectNonRmHighRiskFromSource(inner, depth + 1);
+    if (innerReason) return innerReason;
+  } else if (bin === "trap") {
+    const action = extractTrapActionString(cmdTokens);
+    if (action) {
+      const innerReason = detectNonRmHighRiskFromSource(action, depth + 1);
+      if (innerReason) return innerReason;
+    }
+  } else if (bin === "python" || bin === "python3" || bin === "node" || bin === "ruby" || bin === "perl") {
+    const codeFlag = bin.startsWith("python") ? "-c" : "-e";
+    for (let i = 1; i < cmdTokens.length - 1; i += 1) {
+      if (!cmdTokens[i]!.quoted && cmdTokens[i]!.text === codeFlag) {
+        const embeddedReason = detectEmbeddedCodeHighRisk(cmdTokens[i + 1]!.text);
+        if (embeddedReason) return embeddedReason;
+        break;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function detectNonRmHighRiskFromPreprocessed(
+  shellLines: readonly string[],
+  segments: readonly RawShellSegment[],
+  heredocs: readonly PreprocessedHeredoc[],
+  commentStrippedFull: string,
+  depth = 0,
+): string | undefined {
+  if (depth > 3) return undefined;
+
+  if (SENSITIVE_CREDENTIAL_PATH_RE.test(commentStrippedFull)) {
+    return "涉及 SSH 密钥或系统认证敏感文件";
+  }
+  if (SQL_DESTRUCTIVE_DDL_RE.test(commentStrippedFull)) {
+    return "包含破坏性数据库删除或清空语句";
+  }
+  for (const line of shellLines) {
+    if (PIPE_TO_SHELL_RE.test(line)) {
+      return "包含远程下载并直接通过 shell 管道执行";
+    }
+  }
+  for (const seg of segments) {
+    const reason = detectShellSegmentNonRmHighRisk(seg, depth);
+    if (reason) return reason;
+  }
+  for (const hd of heredocs) {
+    if (hd.isShell) {
+      const shellReason = detectNonRmHighRiskFromSource(hd.body, depth + 1);
+      if (shellReason) return shellReason;
+    } else {
+      const codeReason = detectEmbeddedCodeHighRisk(hd.body);
+      if (codeReason) return codeReason;
+    }
+  }
+  return undefined;
+}
+
+function detectNonRmHighRiskFromSource(source: string, depth: number): string | undefined {
+  if (depth > 3 || !source.trim()) return undefined;
+  const unwrapped = unwrapSingleOuterShellInvocation(source.trim());
+  const { shellLines, heredocs, commentStrippedFull } = preprocessShellSource(unwrapped);
+  const segments: RawShellSegment[] = [];
+  shellLines.forEach((line, li) => {
+    segments.push(...splitLineIntoSegmentsWithOps(line, li));
+  });
+  return detectNonRmHighRiskFromPreprocessed(shellLines, segments, heredocs, commentStrippedFull, depth);
+}
+
 function analyzeDestructiveCommandInternal(
   command: string,
   opts?: DestructiveCommandRiskOptions,
@@ -1674,11 +2125,21 @@ function analyzeDestructiveCommandInternal(
     };
   }
 
-  const lower = trimmed.toLowerCase();
-  const hasOtherHighRisk = NON_RM_HIGH_RISK_PATTERNS.some((re) => re.test(lower));
-
   const unwrapped = unwrapSingleOuterShellInvocation(trimmed);
-  const { shellLines, commentStrippedFull } = preprocessShellSource(unwrapped);
+  const { shellLines, heredocs, commentStrippedFull } = preprocessShellSource(unwrapped);
+  const segments: RawShellSegment[] = [];
+  shellLines.forEach((line, li) => {
+    segments.push(...splitLineIntoSegmentsWithOps(line, li));
+  });
+
+  const nonRmHighRiskReason = detectNonRmHighRiskFromPreprocessed(
+    shellLines,
+    segments,
+    heredocs,
+    commentStrippedFull,
+    0,
+  );
+  const hasOtherHighRisk = Boolean(nonRmHighRiskReason);
   const rawDestructiveRmCount = countRawDestructiveRmOccurrences(commentStrippedFull);
 
   if (rawDestructiveRmCount === 0) {
@@ -1689,16 +2150,11 @@ function analyzeDestructiveCommandInternal(
         hasOtherHighRisk,
         level: hasOtherHighRisk ? "high_risk" : "none",
       },
-      hardRedline: hasOtherHighRisk
-        ? { blocked: true, reason: "命中提权、强制推送、系统目录或远程管道执行红线" }
+      hardRedline: nonRmHighRiskReason
+        ? { blocked: true, reason: nonRmHighRiskReason }
         : { blocked: false },
     };
   }
-
-  const segments: RawShellSegment[] = [];
-  shellLines.forEach((line, li) => {
-    segments.push(...splitLineIntoSegmentsWithOps(line, li));
-  });
 
   const { counts, singleMktempCandidates, tmpdirMutated } = collectVariableMutationCounts(segments);
 
@@ -1731,8 +2187,8 @@ function analyzeDestructiveCommandInternal(
   const level: DestructiveCommandRiskLevel = hasOtherHighRisk ? "high_risk" : rmRisk;
 
   let hardRedlineReason: string | undefined;
-  if (hasOtherHighRisk) {
-    hardRedlineReason = "命中提权、强制推送、系统目录或远程管道执行红线";
+  if (nonRmHighRiskReason) {
+    hardRedlineReason = nonRmHighRiskReason;
   } else {
     hardRedlineReason = detectOpaqueDestructiveRmWrapper(segments, commentStrippedFull)
       ?? state.hardRedlineReason;
