@@ -111,95 +111,246 @@ function ThemeModalPreview({
         ? (isDark ? 0.08 : 0.065)
         : (isDark ? 0.13 : 0.1),
   );
+  const hairlineStrong = hexWithAlpha(
+    palette.textPrimary,
+    borderStrength === "strong"
+      ? (isDark ? 0.42 : 0.36)
+      : borderStrength === "subtle"
+        ? (isDark ? 0.14 : 0.11)
+        : (isDark ? 0.2 : 0.16),
+  );
+  const hoverFill = hexWithAlpha(palette.textPrimary, isDark ? 0.08 : 0.055);
+  const selectedFill = hexWithAlpha(palette.textPrimary, isDark ? 0.13 : 0.085);
   const statusSuccess = palette.statusSuccess ?? (isDark ? "#4ade80" : "#22c55e");
   const statusWarning = palette.statusWarning ?? (isDark ? "#fbbf24" : "#f59e0b");
   const statusError = palette.statusError ?? (isDark ? "#f87171" : "#ef4444");
   const statusInfo = palette.statusInfo ?? (isDark ? "#60a5fa" : "#3b82f6");
+  const textRatio = Math.round(contrastRatio(palette.textPrimary, palette.canvas) * 10) / 10;
+  const ratioGrade = textRatio >= 7 ? "AAA" : textRatio >= 4.5 ? "AA" : tr("偏低", "Low");
 
   return (
-    <div
-      className="kl-modal-preview"
-      style={{
-        background: palette.canvas,
-        color: palette.textPrimary,
-        borderColor: hairline,
-      }}
-      aria-label={tr("主题实时预览", "Live theme preview")}
-    >
+    <div className="kl-preview-pane" aria-label={tr("主题实时预览", "Live theme preview")}>
       <div
-        className="kl-modal-preview-side"
+        className="kl-showcase-window"
         style={{
-          background: palette.sidebar,
-          borderRightColor: hairline,
+          background: palette.canvas,
+          color: palette.textPrimary,
+          borderColor: hairlineStrong,
         }}
       >
-        <div className="kl-modal-preview-lights" aria-hidden="true">
-          <span style={{ background: palette.textSecondary }} />
-          <span style={{ background: palette.textSecondary }} />
-          <span style={{ background: palette.textSecondary }} />
-        </div>
+        {/* Left Sidebar */}
         <div
-          className="kl-modal-preview-nav is-active"
+          className="kl-showcase-sidebar"
           style={{
-            background: `color-mix(in srgb, ${accentCss} ${isDark ? 20 : 13}%, transparent)`,
-            color: accentCss,
+            background: palette.sidebar,
+            borderRightColor: hairline,
           }}
         >
-          <span className="kl-modal-preview-nav-dot" style={{ background: accentCss }} />
-          <span>{tr("指挥台", "Workspace")}</span>
+          <div className="kl-showcase-lights" aria-hidden="true">
+            <span className="is-red" />
+            <span className="is-yellow" />
+            <span className="is-green" />
+          </div>
+          <div className="kl-showcase-brand">Keyline</div>
+          <div className="kl-showcase-nav-list">
+            <div
+              className="kl-showcase-nav-item is-active"
+              style={{
+                background: `color-mix(in srgb, ${accentCss} ${isDark ? 20 : 12}%, transparent)`,
+                color: accentCss,
+              }}
+            >
+              <span className="kl-showcase-dot" style={{ background: accentCss }} />
+              <span>{tr("指挥台", "Desk")}</span>
+            </div>
+            <div className="kl-showcase-nav-item" style={{ color: palette.textSecondary }}>
+              <span>{tr("伙伴对话", "Chat")}</span>
+              <span
+                className="kl-showcase-count"
+                style={{ background: selectedFill, color: palette.textPrimary }}
+              >
+                3
+              </span>
+            </div>
+            <div className="kl-showcase-nav-item" style={{ color: palette.textSecondary }}>
+              <span>{tr("工具箱", "Tools")}</span>
+            </div>
+            <div className="kl-showcase-nav-item" style={{ color: palette.textSecondary }}>
+              <span>{tr("外观设置", "Appearance")}</span>
+            </div>
+          </div>
+
+          <div
+            className="kl-showcase-account"
+            style={{ borderTopColor: hairline, color: palette.textSecondary }}
+          >
+            <span className="kl-showcase-dot" style={{ background: statusSuccess }} />
+            <span>{tr("在线 · 已同步", "Online · Synced")}</span>
+          </div>
         </div>
-        <div className="kl-modal-preview-nav" style={{ color: palette.textSecondary }}>
-          <span>{tr("伙伴对话", "Partner Chat")}</span>
-        </div>
-        <div className="kl-modal-preview-nav" style={{ color: palette.textSecondary }}>
-          <span>{tr("工具", "Tools")}</span>
+
+        {/* Right Main Desk */}
+        <div className="kl-showcase-main">
+          <div className="kl-showcase-topbar" style={{ borderBottomColor: hairline }}>
+            <div className="kl-showcase-topbar-left">
+              <span className="kl-showcase-title">{name.trim() || tr("未命名主题", "Untitled Theme")}</span>
+              <span
+                className="kl-showcase-mode-tag"
+                style={{ background: hoverFill, color: palette.textSecondary }}
+              >
+                {isDark ? tr("深色", "Dark") : tr("浅色", "Light")}
+              </span>
+            </div>
+            <span
+              className="kl-showcase-mini-pill"
+              style={{
+                background: palette.surface,
+                color: palette.textPrimary,
+                borderColor: hairline,
+              }}
+            >
+              {tr("筛选", "Filter")}
+            </span>
+          </div>
+
+          {/* Semantic Status Strip */}
+          <div className="kl-showcase-statuses">
+            {[
+              { label: tr("运行中", "Running"), color: statusInfo },
+              { label: tr("已完成", "Done"), color: statusSuccess },
+              { label: tr("待确认", "Review"), color: statusWarning },
+              { label: tr("异常", "Error"), color: statusError },
+            ].map((item) => (
+              <span
+                key={item.label}
+                className="kl-showcase-status-pill"
+                style={{
+                  background: hexWithAlpha(item.color, isDark ? 0.16 : 0.11),
+                  color: item.color,
+                }}
+              >
+                <span className="kl-showcase-dot" style={{ background: item.color }} />
+                {item.label}
+              </span>
+            ))}
+          </div>
+
+          {/* Chat & Card Hierarchy */}
+          <div className="kl-showcase-thread">
+            <div className="kl-showcase-user-row">
+              <span
+                className="kl-showcase-user-bubble"
+                style={{
+                  background: selectedFill,
+                  color: palette.textPrimary,
+                }}
+              >
+                {tr("帮我整理今天的关键进展", "Summarize today's key progress")}
+              </span>
+            </div>
+
+            <div
+              className="kl-showcase-card"
+              style={{
+                background: palette.surface,
+                borderColor: hairline,
+              }}
+            >
+              <div className="kl-showcase-card-head">
+                <span className="kl-showcase-card-title">{tr("交付摘要卡片", "Delivery Summary")}</span>
+                <span className="kl-showcase-card-link" style={{ color: accentCss }}>
+                  {tr("查看详情 →", "Details →")}
+                </span>
+              </div>
+              <p className="kl-showcase-card-body" style={{ color: palette.textSecondary }}>
+                {tr("主画布与表面层次自然过渡，支持", "Clean surface hierarchy with ")}{" "}
+                <span
+                  className="kl-showcase-selection"
+                  style={{
+                    background: `color-mix(in srgb, ${accentCss} 26%, transparent)`,
+                    color: palette.textPrimary,
+                  }}
+                >
+                  {tr("选中文本高亮", "selection highlight")}
+                </span>{" "}
+                {tr("与清晰分隔线。", "and crisp hairlines.")}
+              </p>
+              <div className="kl-showcase-card-actions">
+                <span
+                  className="kl-showcase-btn-sec"
+                  style={{
+                    background: palette.canvas,
+                    color: palette.textPrimary,
+                    borderColor: hairlineStrong,
+                  }}
+                >
+                  {tr("复制结果", "Copy")}
+                </span>
+                <span
+                  className="kl-showcase-btn-pri"
+                  style={{ background: primaryBg, color: primary.fg }}
+                >
+                  {tr("立即执行", "Run Now")}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Mini Interactive Controls Row */}
+          <div
+            className="kl-showcase-controls-strip"
+            style={{ borderTopColor: hairline }}
+          >
+            <div className="kl-showcase-ctrl">
+              <span className="kl-showcase-switch" style={{ background: accentCss }}>
+                <span className="kl-showcase-switch-thumb" />
+              </span>
+              <span style={{ color: palette.textSecondary }}>{tr("开关", "Switch")}</span>
+            </div>
+            <div className="kl-showcase-ctrl">
+              <span className="kl-showcase-check" style={{ background: accentCss }}>
+                ✓
+              </span>
+              <span style={{ color: palette.textSecondary }}>{tr("已勾选", "Checked")}</span>
+            </div>
+            <span
+              className="kl-showcase-selected-chip"
+              style={{ background: selectedFill, color: palette.textPrimary }}
+            >
+              {tr("选中态", "Selected")}
+            </span>
+          </div>
+
+          {/* Bottom Composer */}
+          <div className="kl-showcase-composer" style={{ borderTopColor: hairline }}>
+            <div
+              className="kl-showcase-input"
+              style={{
+                background: palette.surface,
+                color: palette.textSecondary,
+                borderColor: hairline,
+              }}
+            >
+              {tr("输入消息或 / 指令…", "Message or / command…")}
+            </div>
+            <span
+              className="kl-showcase-send"
+              style={{ background: primaryBg, color: primary.fg }}
+            >
+              {tr("发送", "Send")}
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="kl-modal-preview-main">
-        <div className="kl-modal-preview-head" style={{ borderBottomColor: hairline }}>
-          <span className="kl-modal-preview-title">{name.trim() || tr("未命名主题", "Untitled Theme")}</span>
-          <div className="kl-modal-preview-dots" aria-hidden="true">
-            <span style={{ background: statusSuccess }} />
-            <span style={{ background: statusInfo }} />
-            <span style={{ background: statusWarning }} />
-            <span style={{ background: statusError }} />
-          </div>
-        </div>
-
-        <div
-          className="kl-modal-preview-card"
-          style={{
-            background: palette.surface,
-            borderColor: hairline,
-          }}
-        >
-          <span className="kl-modal-preview-card-title">{tr("主文字与表面层次", "Primary Text & Surface Hierarchy")}</span>
-          <span className="kl-modal-preview-card-sub" style={{ color: palette.textSecondary }}>
-            {tr("辅助说明 · {mode}", "Secondary text · {mode}", {
-              mode: isDark ? tr("深色模式", "Dark Mode") : tr("浅色模式", "Light Mode"),
-            })}
-          </span>
-        </div>
-
-        <div className="kl-modal-preview-bar">
-          <div
-            className="kl-modal-preview-input"
-            style={{
-              background: palette.surface,
-              color: palette.textSecondary,
-              borderColor: hairline,
-            }}
-          >
-            {tr("输入指令…", "Type a message…")}
-          </div>
-          <span
-            className="kl-modal-preview-cta"
-            style={{ background: primaryBg, color: primary.fg }}
-          >
-            {tr("发送", "Send")}
-          </span>
-        </div>
+      <div className="kl-preview-foot">
+        <span>{tr("实时同步当前窗口", "Synced live with window")}</span>
+        <span className={textRatio < 4.5 ? "is-warn" : undefined}>
+          {tr("正文对比度 {ratio}:1 · {grade}", "Contrast {ratio}:1 · {grade}", {
+            ratio: textRatio,
+            grade: ratioGrade,
+          })}
+        </span>
       </div>
     </div>
   );
@@ -843,20 +994,16 @@ export function AppearanceSettings() {
         }
       >
         {editingTheme && editorPalette && (
-          <div className="kl-editor-form">
-            {editorError && (
-              <p className="settings-error keyline-error-text" role="alert">
-                {editorError}
-              </p>
-            )}
+          <div className="kl-editor-split">
+            <div className="kl-editor-controls-col">
+              <div className="kl-editor-form">
+                {editorError && (
+                  <p className="settings-error keyline-error-text" role="alert">
+                    {editorError}
+                  </p>
+                )}
 
-            <ThemeModalPreview
-              name={editingTheme.name}
-              palette={editorPalette}
-              mode={editorMode}
-            />
-
-            {/* Basic Identity */}
+                {/* Basic Identity */}
             <div className="kl-editor-section">
               <div className="kl-editor-rows">
                 <div className="kl-editor-row">
@@ -1148,6 +1295,16 @@ export function AppearanceSettings() {
                 </button>
               </div>
             </details>
+              </div>
+            </div>
+
+            <div className="kl-editor-preview-col">
+              <ThemeModalPreview
+                name={editingTheme.name}
+                palette={editorPalette}
+                mode={editorMode}
+              />
+            </div>
           </div>
         )}
       </Modal>
