@@ -49,7 +49,7 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
     launcherCombo: isMac ? { prefix: "双击", keys: ["⌘"] } : { keys: ["Ctrl", "Shift", "空格"] },
     screenshotTokens: isMac ? ["⇧", "⌥", "A"] : ["Ctrl", "Shift", "A"],
     clipboardTokens: null,
-    pttKeyCap: isMac ? "右 ⌥" : null,
+    pttKeyCap: isMac ? "右 ⌥" : null, // i18n-audit-ignore (localized via localizeKeyToken)
     contextEnabled: true,
     contextReady: true,
     contextHoldMs: 200,

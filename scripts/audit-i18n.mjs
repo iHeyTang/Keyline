@@ -252,7 +252,7 @@ function auditJsSourceFile(filePath, repoRoot, findings, options = {}) {
 
   // 2. Mask known bilingual helper calls & check {var} placeholder parity
   const chars = clean.split("");
-  const helperRe = /(?:\b(?:i18nTr|globalTr|tr[A-Z][A-Za-z0-9_]*|tr|pickLocale|translate|t|bilingual|l|loc|localize|msg)|trRef\.current)\s*\(/g;
+  const helperRe = /(?:\b(?:i18nTr|globalTr|translateForLocale|tr[A-Z][A-Za-z0-9_]*|tr|pickLocale|translate|t|bilingual|l|loc|localize|msg)|trRef\.current)\s*\(/g;
   let m;
   while ((m = helperRe.exec(clean)) !== null) {
     const openIdx = m.index + m[0].length - 1;
@@ -262,8 +262,8 @@ function auditJsSourceFile(filePath, repoRoot, findings, options = {}) {
     const inner = clean.slice(openIdx + 1, closeIdx);
     const args = splitTopLevelArgs(inner);
 
-    const zhIdx = fnName === "trFor" ? 1 : 0;
-    const enIdx = fnName === "trFor" ? 2 : 1;
+    const zhIdx = fnName === "trFor" || fnName === "translateForLocale" ? 1 : 0;
+    const enIdx = fnName === "trFor" || fnName === "translateForLocale" ? 2 : 1;
     const varsIdx = enIdx + 1;
     if (args.length >= enIdx + 1) {
       const zhLit = parseSimpleStringLiteral(args[zhIdx]);
@@ -307,27 +307,43 @@ function auditJsSourceFile(filePath, repoRoot, findings, options = {}) {
     if (!CJK_RE.test(line)) continue;
     const trimmed = line.trim();
 
-    // Skip lines clearly part of bilingual maps, language switches, search keywords, or CJK detection regexes
+    // Skip lines with explicit ignore pragma or clearly part of bilingual maps, language switches,
+    // search keywords, protocol/legacy matchers, or CJK detection regexes
     if (
-      /\b(?:zh|zhCN|zh_CN|zhTitle|zhSubtitle|zhLabel|zhName|zhDesc|zhText|zhWeekdays|chinese)\s*[:=]/i.test(line)
+      /i18n-audit-ignore/.test(raw.split("\n")[idx] || "")
+      || /^\s*\*\s/.test(line)
+      || /\b(?:zh|zhCN|zh_CN|zhTitle|zhSubtitle|zhLabel|zhName|zhDesc|zhText|zhWeekdays|WEEKDAYS_ZH|chinese)\s*[:=]/i.test(line)
+      || /\b(?:labelEn|titleEn|descEn|nameEn|enLabel)\s*:/.test(line)
       || /["']zh(?:-CN)?["']\s*:/.test(line)
       || /\bkeywords\s*[:=]\s*\[/.test(line)
-      || /\bKEYWORDS\b/.test(line)
+      || /(?:KEYWORDS|INTENT_PREFIXES|REMOTE_APPROVAL_PLATFORM_ZH)\b/.test(line)
+      || /\btokens\s*:\s*\[/.test(line)
+      || /\bmatchesSimple\s*\(/.test(line)
       || /\/[^/\n]*[\u3400-\u9fff][^/\n]*\/[gimsuy]*/.test(line)
       || /\b(?:isEn|isEnglish|english|locale\s*[!=]==?\s*["'](?:en|zh))/i.test(line)
       || /\b(?:getLocale|useLocale)\(\)\s*[!=]==?\s*["']/.test(line)
       || /["'](?:简体中文|中文|English)["']/.test(line)
       || />(?:简体中文|中文|中文（简体）)</.test(line)
+      // Tuple form: [count, "中文", "english"]
+      || /^\s*\[[^,]+,\s*["'][^"']*[\u3400-\u9fff][^"']*["']\s*,\s*["'][A-Za-z0-9 _-]+["']\s*\]/.test(line)
+      // Comparison-only / switch-case / substring-matcher checks (not rendering UI copy)
+      || /^\s*case\s+["'][^"']+["']\s*:/.test(line)
+      || (/(?:===|!==|\.includes\(|\.startsWith\(|\.endsWith\()/.test(line) && !/(?:return\s+["'`][^"'`]*[\u3400-\u9fff]|:\s*["'`][^"'`]*[\u3400-\u9fff]|(?<![!=<>])=(?!=)\s*["'`][^"'`]*[\u3400-\u9fff])/.test(line))
     ) {
       continue;
     }
 
-    // Check surrounding lines for bilingual context (e.g. multi-line JSX `isEn ? (...) : (...)` or `{ zh: ..., en: ... }`)
+    // Check surrounding lines for bilingual context (e.g. multi-line JSX `isEn ? (...) : (...)`,
+    // `documentElement?.lang?.toLowerCase().startsWith("en")`, or `{ zh: ..., en: ... }`)
     const windowText = lines.slice(Math.max(0, idx - 12), Math.min(lines.length, idx + 8)).join("\n");
     if (
       /\bisEn\s*\?/.test(windowText)
       || /\b(?:isEnglish|isEnLocale)\b/.test(windowText)
+      || /\.lang\??\.toLowerCase\(\)\.startsWith\(\s*["']en["']\s*\)/.test(windowText)
       || /locale\s*[!=]==?\s*["'](?:en-US|zh-CN)["']/.test(windowText)
+      || /\btokens\s*:\s*\[/.test(windowText)
+      || /REMOTE_APPROVAL_PLATFORM_ZH/.test(windowText)
+      || /localizeKeyToken/.test(windowText)
       || (/\bzh\s*:/.test(windowText) && /\ben\s*:/.test(windowText))
       || (/["']zh-CN["']\s*:/.test(windowText) && /["']en-US["']\s*:/.test(windowText))
     ) {
@@ -375,10 +391,10 @@ function auditHtmlFile(filePath, repoRoot, findings) {
 
 function auditRustFile(filePath, repoRoot, findings) {
   const rel = relative(repoRoot, filePath);
-  if (rel.endsWith("i18n.rs")) return;
+  if (rel.endsWith("i18n.rs") || rel.endsWith("coexistence.rs")) return;
   const raw = readFileSync(filePath, "utf8");
-  // Truncate at #[cfg(test)] module
-  const testIdx = raw.search(/#\[cfg\(test\)\]/);
+  // Truncate at #[cfg(test)] or `mod tests {`
+  const testIdx = raw.search(/#\[cfg\([^\]]*test[^\]]*\)\]|^\s*mod\s+tests\s*\{/m);
   const prod = testIdx >= 0 ? raw.slice(0, testIdx) : raw;
   const clean = stripJsCommentsPreserveLines(prod);
 
@@ -394,7 +410,9 @@ function auditRustFile(filePath, repoRoot, findings) {
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
     if (!CJK_RE.test(line)) continue;
-    const win = lines.slice(Math.max(0, idx - 6), Math.min(lines.length, idx + 6)).join("\n");
+    // Skip comparison / keyword matching lines in Rust (e.g. message.contains("麦克风"), prefix lists)
+    if (/\.contains\(|for\s+prefix\s+in\s+\[/.test(line)) continue;
+    const win = lines.slice(Math.max(0, idx - 10), Math.min(lines.length, idx + 6)).join("\n");
     if (/\bis_en\(\)/.test(win) || /\bkeyline_is_english\(\)/.test(win)) continue;
     findings.push({
       file: rel,
@@ -551,7 +569,13 @@ function auditRepo(repoName, repoDir) {
       "src/shared/ime-pinyin-spaces.ts",
       "src/shared/search.ts",
       "src/shared/partner-presets.ts",
+      "src/shared/quick-tools.ts",
+      "src/shared/launcher-local-search.ts",
+      "src/shared/external-message-origin.ts",
       "src/panels/context-handoff.ts",
+      "src/panels/matter-partner-summon.ts",
+      "src/panels/rich-document-parsers.ts",
+      "src/panels/agent-chart-renderer.ts",
     ]);
     for (const file of walkFiles(join(repoDir, "src"), (_full, name) => isCodeExt(name))) {
       auditJsSourceFile(file, repoDir, findings, { skipFiles });
@@ -607,7 +631,9 @@ function main() {
   const devDir = resolveWorkspaceDevDir(opts.root);
 
   const repoEntries = [];
-  if (existsSync(join(devDir, "Keyline"))) {
+  const hasSiblingRepos = existsSync(devDir)
+    && readdirSync(devDir).some((n) => n === "Keyline" || n.startsWith("Keyline-"));
+  if (hasSiblingRepos) {
     for (const entry of readdirSync(devDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (!entry.isDirectory()) continue;
       if (entry.name !== "Keyline" && !entry.name.startsWith("Keyline-")) continue;

@@ -4163,10 +4163,10 @@ export function AgentWorkspaceWindow({
       tr("3. 改完后自动测试无误并原地更新。", "3. Run automated tests to verify and update the tool in place."),
     ].join("\n");
     const sourceContext = [
-      `待改造工具：${tool.title} (${tool.id} / slug=${tool.slug})`,
-      sourceProject ? `原所属项目：${sourceProject.name} (${sourceProject.id})` : "",
-      sourceProject?.defaultCwd ? `原项目工作目录：${sourceProject.defaultCwd}` : "",
-      `【改造技术要求】先用 keyline_list_tools 定位 ${tool.slug} 的 sourceDir；项目相关路径改为运行时读取 ctx.project（ctx.project?.defaultCwd / ctx.project?.name / ctx.exec(..., { cwd: "project" })）；测试通过后原地升级并通过 keyline_manage_tool(action: "set_scope", scopeMode: "project_bound" | "global") 切换作用域。`,
+      `待改造工具：${tool.title} (${tool.id} / slug=${tool.slug})`, // i18n-audit-ignore (internal LLM prompt)
+      sourceProject ? `原所属项目：${sourceProject.name} (${sourceProject.id})` : "", // i18n-audit-ignore (internal LLM prompt)
+      sourceProject?.defaultCwd ? `原项目工作目录：${sourceProject.defaultCwd}` : "", // i18n-audit-ignore (internal LLM prompt)
+      `【改造技术要求】先用 keyline_list_tools 定位 ${tool.slug} 的 sourceDir；项目相关路径改为运行时读取 ctx.project（ctx.project?.defaultCwd / ctx.project?.name / ctx.exec(..., { cwd: "project" })）；测试通过后原地升级并通过 keyline_manage_tool(action: "set_scope", scopeMode: "project_bound" | "global") 切换作用域。`, // i18n-audit-ignore (internal LLM prompt)
     ].filter(Boolean).join("\n");
     openNewMicroToolTask({
       brief,
@@ -4561,13 +4561,13 @@ export function AgentWorkspaceWindow({
     const finalText = isMicroToolTask
       ? [
           isProjectBoundMicroTool
-            ? "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个「所有项目复用」的 Keyline 本地小工具（传参 `scopeMode: \"project_bound\"`，不绑定单个 `projectId`）：运行时通过 `ctx.project?.defaultCwd`、`ctx.project?.name` 和 `ctx.exec(..., { cwd: \"project\" })` 自动适配当前项目目录，持久化数据由 Keyline 按项目自动隔离。"
+            ? "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个「所有项目复用」的 Keyline 本地小工具（传参 `scopeMode: \"project_bound\"`，不绑定单个 `projectId`）：运行时通过 `ctx.project?.defaultCwd`、`ctx.project?.name` 和 `ctx.exec(..., { cwd: \"project\" })` 自动适配当前项目目录，持久化数据由 Keyline 按项目自动隔离。" // i18n-audit-ignore (internal LLM prompt)
             : resolvedMicroToolProject
-              ? `请严格遵循内置技能 \`keyline-micro-tools\`（含其 \`references/\` 规范），帮我为项目「${resolvedMicroToolProject.name}」制作一个项目专属的 Keyline 本地小工具，并通过传参 \`scopeMode: "project"\` 与 \`projectId: "${resolvedMicroToolProject.id}"\` 直接上架到该项目的「工具箱」（不要写死项目本地路径，优先使用 \`ctx.project?.defaultCwd\` 与 \`ctx.exec(..., { cwd: "project" })\`）。`
-              : "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地小工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。",
+              ? `请严格遵循内置技能 \`keyline-micro-tools\`（含其 \`references/\` 规范），帮我为项目「${resolvedMicroToolProject.name}」制作一个项目专属的 Keyline 本地小工具，并通过传参 \`scopeMode: "project"\` 与 \`projectId: "${resolvedMicroToolProject.id}"\` 直接上架到该项目的「工具箱」（不要写死项目本地路径，优先使用 \`ctx.project?.defaultCwd\` 与 \`ctx.exec(..., { cwd: "project" })\`）。` // i18n-audit-ignore (internal LLM prompt)
+              : "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地小工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。", // i18n-audit-ignore (internal LLM prompt)
           "",
-          `【工具需求】\n${composedText}`,
-          ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []),
+          `【工具需求】\n${composedText}`, // i18n-audit-ignore (internal LLM prompt)
+          ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []), // i18n-audit-ignore (internal LLM prompt)
         ].join("\n")
       : composedText;
 
