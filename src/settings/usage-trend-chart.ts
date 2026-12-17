@@ -1,4 +1,7 @@
 export type UsageChartMetric = "tokens" | "runs";
+export type UsageRangeDays = 1 | 7 | 30 | 90;
+
+export const DEFAULT_USAGE_RANGE_DAYS: UsageRangeDays = 1;
 
 export interface UsageTrendPoint {
   key: string;
