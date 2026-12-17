@@ -682,6 +682,12 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "matter_workspace_diff"
         | "matter_workspace_apply"
         | "matter_workspace_discard"
+        | "matter_workspace_delivery_profile"
+        | "matter_workspace_create_pr"
+        | "matter_workspace_ci_checks"
+        | "matter_workspace_undo_list"
+        | "matter_workspace_undo_restore"
+        | "channel_rewind_to_run"
         | "workspace_files_search"
         | "workspace_backup_export"
         | "workspace_backup_restore"
@@ -690,6 +696,9 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "browser_tabs_close_scope"
         | "browser_tabs_close_all"
         | "browser_extract_context"
+        | "browser_element_picker_start"
+        | "browser_element_picker_poll"
+        | "browser_element_picker_stop"
         | "browser_takeover_begin"
         | "browser_takeover_resume"
         | "apple_ecosystem_status"
@@ -2075,6 +2084,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_workspace_diff",
     "matter_workspace_apply",
     "matter_workspace_discard",
+    "matter_workspace_delivery_profile",
+    "matter_workspace_create_pr",
+    "matter_workspace_ci_checks",
+    "matter_workspace_undo_list",
+    "matter_workspace_undo_restore",
+    "channel_rewind_to_run",
     "context_quick_run",
     "context_quick_abort",
     "quick_action_routing_get",
@@ -2167,6 +2182,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_takeover_begin",
     "browser_takeover_resume",
     "browser_extract_context",
+    "browser_element_picker_start",
+    "browser_element_picker_poll",
+    "browser_element_picker_stop",
     "browser_watch_page",
     "browser_record_start",
     "browser_record_stop",
@@ -2767,6 +2785,43 @@ pub(crate) async fn agent_open_link(window: WebviewWindow, url: String) -> Resul
     })
     .await
     .map_err(|_| "无法打开链接。".to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_open_terminal_dir(
+    window: WebviewWindow,
+    path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("缺少目标目录路径。".into());
+    }
+    let target = std::fs::canonicalize(PathBuf::from(trimmed))
+        .map_err(|_| "找不到目标工作目录。".to_owned())?;
+    if !target.is_dir() || target.parent().is_none() {
+        return Err("目标路径不是可打开的工作目录。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .args(["-a", "Terminal"])
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = Command::new("cmd")
+            .args(["/C", "start", "", "/D"])
+            .arg(&target)
+            .arg("cmd")
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let opened = false;
+        opened.then_some(()).ok_or_else(|| "无法在系统终端中打开该目录。".into())
+    })
+    .await
+    .map_err(|_| "无法在系统终端中打开该目录。".to_owned())?
 }
 
 #[tauri::command]

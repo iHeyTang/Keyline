@@ -89,6 +89,7 @@ import { useConversationFilesExtension, type SharedArtifactItem } from "./Conver
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
+import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
@@ -2904,6 +2905,19 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <div className="pp-user-foot">
                     {bossText.trim() && (
                       <div className="pp-user-actions">
+                        <Tooltip content="填入输入框修改重问" placement="up" renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-msg-action-btn pp-msg-icon-btn"
+                            aria-label="填入输入框修改重问"
+                            onClick={() => { dispatchComposerTextInsert(bossText); }}
+                          >
+                            <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z" />
+                            </svg>
+                          </button>
+                        )} />
                         <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
                           <button
                             {...props}

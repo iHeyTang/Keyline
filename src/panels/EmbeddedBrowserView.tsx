@@ -14,6 +14,12 @@ import type {
   BrowserTakeoverReason,
   BrowserWorkspaceSnapshot,
 } from "../../packages/agent/protocol.ts";
+import type {
+  BrowserElementPickerPollResult,
+  BrowserPickedElement,
+} from "../../packages/agent/browser/types.ts";
+import { reviewQueueStore } from "../shared/review-queue";
+import "./review-queue.css";
 import {
   addQuickSiteItem,
   browserTabMatchesScope,
@@ -244,6 +250,52 @@ export function EmbeddedBrowserView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [domModalOpen, setDomModalOpen] = useState(false);
+  const [designModeTabId, setDesignModeTabId] = useState<string | null>(null);
+  const [pickedElement, setPickedElement] = useState<BrowserPickedElement | null>(null);
+  const [pickedComment, setPickedComment] = useState("");
+  const pickedInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!designModeTabId) return;
+    let active = true;
+    let inFlight = false;
+    const poll = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await invoke<BrowserElementPickerPollResult>("agent_workspace_rpc", {
+          method: "browser_element_picker_poll",
+          args: { tabId: designModeTabId },
+        });
+        if (!active) return;
+        if (res?.picked) {
+          setDesignModeTabId(null);
+          setPickedElement(res.picked);
+          setPickedComment("");
+          requestAnimationFrame(() => pickedInputRef.current?.focus());
+          return;
+        }
+        if (res?.cancelled || !res?.active) {
+          setDesignModeTabId(null);
+        }
+      } catch {
+        if (active) setDesignModeTabId(null);
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 320);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      void invoke("agent_workspace_rpc", {
+        method: "browser_element_picker_stop",
+        args: { tabId: designModeTabId },
+      }).catch(() => {});
+    };
+  }, [designModeTabId]);
 
   // Track stage width to switch cleanly between narrow overlay drawer and side-by-side drawer
   useEffect(() => {
@@ -1304,6 +1356,38 @@ export function EmbeddedBrowserView({
               <button
                 type="button"
                 className="eb-omnibox-star"
+                data-bookmarked={designModeTabId === activeTab.tabId ? "true" : undefined}
+                title={designModeTabId === activeTab.tabId ? "退出页面元素点选（Design Mode）" : "点选页面元素添加批注（指哪改哪）"}
+                aria-label="点选页面元素添加批注"
+                aria-pressed={designModeTabId === activeTab.tabId}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (designModeTabId === activeTab.tabId) {
+                    setDesignModeTabId(null);
+                    void invoke("agent_workspace_rpc", {
+                      method: "browser_element_picker_stop",
+                      args: { tabId: activeTab.tabId },
+                    }).catch(() => {});
+                  } else {
+                    setPickedElement(null);
+                    setPickedComment("");
+                    void invoke<{ ok?: boolean }>("agent_workspace_rpc", {
+                      method: "browser_element_picker_start",
+                      args: { tabId: activeTab.tabId },
+                    }).then((res) => {
+                      if (res?.ok) setDesignModeTabId(activeTab.tabId);
+                    }).catch(() => {});
+                  }
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 2.5 13 7.2 8.6 8.8 7 13.2 3 2.5Z" />
+                  <path d="M9.5 9.5 13 13" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="eb-omnibox-star"
                 title="引用当前网页或选中内容到输入框"
                 aria-label="引用当前网页到对话"
                 onMouseDown={(e) => e.preventDefault()}
@@ -1451,6 +1535,103 @@ export function EmbeddedBrowserView({
           >
             全部 ({library.bookmarks.length})
           </button>
+        </div>
+      )}
+
+      {/* In-Flow Design Mode Status & Picked Element Annotation Card (always above WKWebView) */}
+      {designModeTabId && activeTab?.tabId === designModeTabId && (
+        <div className="kl-browser-picker-bar" role="status">
+          <span>指哪改哪已开启：点击下方网页任意元素即可添加定点修订批注（按 Esc 退出）</span>
+          <button
+            type="button"
+            className="kl-review-dock-link"
+            onClick={() => {
+              const tid = designModeTabId;
+              setDesignModeTabId(null);
+              void invoke("agent_workspace_rpc", {
+                method: "browser_element_picker_stop",
+                args: { tabId: tid },
+              }).catch(() => {});
+            }}
+          >
+            退出点选
+          </button>
+        </div>
+      )}
+
+      {pickedElement && (
+        <div className="kl-browser-picked-card" role="region" aria-label="网页元素批注">
+          <div className="kl-browser-picked-head">
+            <span className="kl-review-kind-pill" data-kind="web_element">网页元素</span>
+            <span className="kl-browser-picked-selector" title={pickedElement.cssSelector}>
+              {pickedElement.cssSelector || `<${pickedElement.tagName}>`}
+            </span>
+            {pickedElement.rect.width > 0 && (
+              <span className="kl-browser-picked-meta">
+                {pickedElement.rect.width}×{pickedElement.rect.height}
+              </span>
+            )}
+            <button
+              type="button"
+              className="kl-review-item-remove"
+              aria-label="取消元素批注"
+              onClick={() => {
+                setPickedElement(null);
+                setPickedComment("");
+              }}
+            >
+              ×
+            </button>
+          </div>
+          {pickedElement.textPreview && (
+            <div className="kl-review-item-excerpt">“{pickedElement.textPreview}”</div>
+          )}
+          <form
+            className="kl-browser-picked-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!pickedComment.trim()) return;
+              reviewQueueStore.add({
+                locator: {
+                  kind: "web_element",
+                  url: pickedElement.url || activeTab?.url || "",
+                  pageTitle: pickedElement.pageTitle || activeTab?.title || undefined,
+                  cssSelector: pickedElement.cssSelector,
+                  tagName: pickedElement.tagName,
+                  textPreview: pickedElement.textPreview || undefined,
+                  outerHtmlSnippet: pickedElement.outerHtmlSnippet || undefined,
+                  computedStyles: pickedElement.computedStyles,
+                  rect: pickedElement.rect,
+                },
+                comment: pickedComment.trim(),
+              });
+              setPickedElement(null);
+              setPickedComment("");
+            }}
+          >
+            <input
+              ref={pickedInputRef}
+              type="text"
+              className="kl-review-inline-input"
+              placeholder="告诉伙伴这个元素要怎么改（如：圆角改 8px、间距调宽）…"
+              value={pickedComment}
+              onChange={(e) => setPickedComment(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setPickedElement(null);
+                  setPickedComment("");
+                }
+              }}
+            />
+            <button
+              type="submit"
+              className="kl-sel-popover-trigger"
+              disabled={!pickedComment.trim()}
+            >
+              加入修订篮
+            </button>
+          </form>
         </div>
       )}
 

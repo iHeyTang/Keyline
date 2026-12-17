@@ -193,11 +193,11 @@ type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo" | "channel
 const messageColumns = `m.id, m.run_id AS runId, m.role, m.text, m.attachments, m.created_at AS createdAt, m.reply_to AS replyTo,
   m.channel_id AS channelId, m.sender_type AS senderType, m.sender_agent_id AS senderAgentId, m.mentions_json AS mentions, m.external_origin_json AS externalOrigin`;
 
-const REINJECTABLE_RUN = `r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
+const REINJECTABLE_RUN = `r.reinject = 1 AND r.rewound_at IS NULL AND r.status != 'running' AND NOT EXISTS (
   SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
   WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?)
 )`;
-const MAIN_DISPLAY_RUN = "r.background_only = 0 AND r.topic_id IS NULL";
+const MAIN_DISPLAY_RUN = "r.background_only = 0 AND r.topic_id IS NULL AND r.rewound_at IS NULL";
 const LEGACY_MODEL_STATUS = new Set([
   "整理了本轮的回答。",
   "本轮未生成答复正文。",
@@ -504,6 +504,7 @@ export class AgentStore {
         ["external_session_id", "TEXT"],
         ["workspace_path", "TEXT"],
         ["parent_run_id", "TEXT REFERENCES runs(id)"],
+        ["rewound_at", "INTEGER"],
       ];
       for (const [col, def] of runsV2Columns) {
         if (!runColumns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${col} ${def}`);
@@ -1385,6 +1386,58 @@ export class AgentStore {
         SELECT r.id, ? FROM runs r WHERE ${MAIN_DISPLAY_RUN} AND r.channel_id = ? ORDER BY r.rowid DESC LIMIT 1`)
         .run(now, channel.id);
       this.workspace.resetChannelSessions(channel.id, undefined, now);
+    });
+  }
+
+  /**
+   * Soft-rewind a foreground channel conversation from `targetRunId` onward (for "编辑并重发"):
+   * marks the target run and any subsequent main-display runs in that channel as rewound,
+   * resets external CLI session handles so stale CLI state cannot leak, and preserves all
+   * SQLite foreign keys and audit integrity cleanly.
+   */
+  rewindChannelFromRun(
+    channelId: string,
+    targetRunId: string,
+  ): {
+    rewoundRunIds: string[];
+    rewoundCount: number;
+    originalText: string;
+    originalAttachments: Artifact[];
+  } {
+    this.invalidateRunCache();
+    return this.transaction(() => {
+      const channel = this.workspace.getChannel(channelId);
+      if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' AND background_task_id IS NULL AND channel_id = ? AND rewound_at IS NULL LIMIT 1").get(channel.id)) {
+        throw new Error("请等待当前回复结束后再编辑重发。");
+      }
+      const target = this.db.prepare(`
+        SELECT r.rowid AS seq, r.id, u.text AS userText, u.attachments
+        FROM runs r
+        JOIN messages u ON u.id = r.user_id
+        WHERE r.id = ? AND r.channel_id = ? AND ${MAIN_DISPLAY_RUN}
+      `).get(targetRunId, channel.id) as { seq: number; id: string; userText: string; attachments: string } | undefined;
+      if (!target) {
+        throw new Error("找不到可编辑重发的对话轮次。");
+      }
+      const affected = this.db.prepare(`
+        SELECT r.id
+        FROM runs r
+        WHERE r.channel_id = ? AND ${MAIN_DISPLAY_RUN} AND r.rowid >= ?
+        ORDER BY r.rowid ASC
+      `).all(channel.id, target.seq) as { id: string }[];
+      const now = Date.now();
+      this.db.prepare(`
+        UPDATE runs
+        SET rewound_at = ?, reinject = 0, updated_at = ?
+        WHERE channel_id = ? AND background_only = 0 AND topic_id IS NULL AND rewound_at IS NULL AND rowid >= ?
+      `).run(now, now, channel.id, target.seq);
+      this.workspace.resetChannelSessions(channel.id, undefined, now);
+      return {
+        rewoundRunIds: affected.map((row) => String(row.id)),
+        rewoundCount: affected.length,
+        originalText: String(target.userText ?? ""),
+        originalAttachments: unpack<Artifact[]>(target.attachments),
+      };
     });
   }
 
@@ -4317,8 +4370,8 @@ export class AgentStore {
   private historyLane(topicId?: string, channelId?: string) {
     if (!topicId) {
       return channelId
-        ? { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL AND r.channel_id = ?", params: [channelId] }
-        : { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL", params: [] };
+        ? { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL AND r.rewound_at IS NULL AND r.channel_id = ?", params: [channelId] }
+        : { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL AND r.rewound_at IS NULL", params: [] };
     }
     return {
       condition: "(r.topic_id = ? OR r.id = ?)",
@@ -4340,7 +4393,7 @@ export class AgentStore {
     const channelId = this.channelForRun(runId);
     const lane = this.historyLane(topicId, channelId);
     const selectRecent = topicId ? "" : `AND (tr.task_id = ? OR (? AND r.rowid IN (
-      SELECT rowid FROM runs WHERE topic_id IS NULL AND background_task_id IS NULL AND channel_id = ? ORDER BY rowid DESC LIMIT ?)))`;
+      SELECT rowid FROM runs WHERE topic_id IS NULL AND background_task_id IS NULL AND rewound_at IS NULL AND channel_id = ? ORDER BY rowid DESC LIMIT ?)))`;
     const rows = this.db.prepare(`
       SELECT r.id, r.status, r.error, r.rowid AS chronology, r.created_at AS createdAt, r.updated_at AS updatedAt,
              r.foreground_task_id AS taskId, r.topic_id AS topicId, r.agent_id AS agentId,
@@ -4384,7 +4437,7 @@ export class AgentStore {
     // Pick the immediately preceding visible turn first. An intervening turn
     // about something else must not revive a more distant history lookup.
     const prior = this.db.prepare(`WITH prior AS (
-      SELECT r.id FROM runs r WHERE r.background_only = 0 AND r.topic_id IS ? AND r.channel_id = ? AND r.rowid > ?
+      SELECT r.id FROM runs r WHERE r.background_only = 0 AND r.rewound_at IS NULL AND r.topic_id IS ? AND r.channel_id = ? AND r.rowid > ?
         AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY r.rowid DESC LIMIT 1
     ) SELECT u.text FROM prior JOIN runs r ON r.id = prior.id JOIN messages u ON u.id = r.user_id
       WHERE r.reinject = 1 AND r.background_task_id IS NULL AND history_safe(u.text)
@@ -4594,7 +4647,7 @@ export class AgentStore {
     const list = this.db.prepare(`SELECT ${runFields}, (
       SELECT MAX(marker.created_at) FROM conversation_restarts marker JOIN runs after ON after.id = marker.after_run_id
       WHERE after.channel_id = r.channel_id AND after.rowid >= r.rowid AND after.rowid < COALESCE((
-        SELECT next.rowid FROM runs next WHERE next.channel_id = r.channel_id AND next.rowid > r.rowid AND next.background_only = 0 AND next.topic_id IS NULL
+        SELECT next.rowid FROM runs next WHERE next.channel_id = r.channel_id AND next.rowid > r.rowid AND next.background_only = 0 AND next.topic_id IS NULL AND next.rewound_at IS NULL
         ORDER BY next.rowid LIMIT 1
       ), 9223372036854775807)
     ) AS restartAfter FROM runs r

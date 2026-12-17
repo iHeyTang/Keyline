@@ -3245,6 +3245,7 @@ pub fn run() {
             agent::agent_tool_output,
             agent::agent_open_link,
             agent::agent_open_org_dir,
+            agent::agent_open_terminal_dir,
             agent::agent_workspace_reveal,
             agent::agent_workspace_open_file,
             agent::agent_workspace_preview_html,

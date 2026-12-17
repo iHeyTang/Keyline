@@ -10,6 +10,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { WorkspaceFilePreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
 import { agentInternalLink } from "./agent-links";
 import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
@@ -1383,17 +1384,26 @@ export function ProjectWikiView({
             <div className="pw-doc-loading">从左侧选择一份文档查看或编辑</div>
           ) : viewMode === "read" ? (
             <div className="pw-read-scroll">
-              <article className="pw-read-article">
-                <AgentMarkdown
-                  text={renderedMarkdown}
-                  incomplete={false}
-                  onOpenLink={handleMarkdownLink}
-                />
-                <footer className="pw-doc-meta-foot">
-                  <span>{doc.absolutePath}</span>
-                  {doc.updatedAt > 0 && <span>更新于 {formatUpdatedLabel(doc.updatedAt)}</span>}
-                </footer>
-              </article>
+              <SelectionAnnotationRegion
+                buildLocator={(selectedText) => ({
+                  kind: "wiki",
+                  wikiPath: doc.relativePath,
+                  wikiTitle: doc.title || doc.relativePath,
+                  selectedText,
+                })}
+              >
+                <article className="pw-read-article">
+                  <AgentMarkdown
+                    text={renderedMarkdown}
+                    incomplete={false}
+                    onOpenLink={handleMarkdownLink}
+                  />
+                  <footer className="pw-doc-meta-foot">
+                    <span>{doc.absolutePath}</span>
+                    {doc.updatedAt > 0 && <span>更新于 {formatUpdatedLabel(doc.updatedAt)}</span>}
+                  </footer>
+                </article>
+              </SelectionAnnotationRegion>
             </div>
           ) : viewMode === "edit" ? (
             <div className="pw-editor-wrap">

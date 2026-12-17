@@ -199,6 +199,16 @@ import {
   isGitWorktreeOfTarget,
 } from "./workspace-diff.ts";
 import {
+  createWorkspacePullRequest,
+  inspectWorkspaceCiChecks,
+  inspectWorkspaceDeliveryProfile,
+} from "./workspace-delivery.ts";
+import {
+  createWorkspaceUndoSnapshot,
+  listWorkspaceUndoSnapshots,
+  restoreWorkspaceUndoSnapshot,
+} from "./workspace-undo.ts";
+import {
   BUDGET_ROUTING_SETTING_KEY,
   evaluateBudgetAndRoute,
   normalizeBudgetRoutingPolicy,
@@ -5788,6 +5798,27 @@ export class AgentEngine {
           context: { actor: "human" },
         });
       }
+      case "browser_element_picker_start": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.browser.startElementPicker({
+          ...(tabId ? { tabId } : {}),
+          context: { actor: "human" },
+        });
+      }
+      case "browser_element_picker_poll": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.browser.pollElementPicker({
+          ...(tabId ? { tabId } : {}),
+          context: { actor: "human" },
+        });
+      }
+      case "browser_element_picker_stop": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.browser.stopElementPicker({
+          ...(tabId ? { tabId } : {}),
+          context: { actor: "human" },
+        });
+      }
       case "browser_diagnostics": {
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         return this.browser.getDiagnostics({
@@ -5946,6 +5977,32 @@ export class AgentEngine {
           const { workspaceDir, targetDir: resolvedTarget } = await this.resolveMatterDiffDirs(taskId);
           const targetDir = rawTargetDir ?? resolvedTarget;
           if (!targetDir) throw new Error("未找到可应用改动的目标目录。");
+
+          // Capture lightweight pre-apply undo snapshot for direct folder/repo applies
+          let undoSnapshotId: string | undefined;
+          let preSnapshotPaths: string[] = [];
+          if (!branchName) {
+            try {
+              const preview = await inspectWorkspaceDiff(workspaceDir, targetDir);
+              const selectedSet = selectedPaths && selectedPaths.length > 0 ? new Set(selectedPaths) : null;
+              preSnapshotPaths = (selectedSet
+                ? preview.files.filter((f) => selectedSet.has(f.path))
+                : preview.files).map((f) => f.path);
+              if (preSnapshotPaths.length > 0) {
+                const task = this.store.background.task(taskId);
+                const stateDir = this.store.orgStateRoot(task.orgId);
+                const snap = createWorkspaceUndoSnapshot({
+                  stateDir,
+                  taskId,
+                  targetDir,
+                  relPaths: preSnapshotPaths,
+                  label: `应用 ${preSnapshotPaths.length} 个文件改动前的快照`,
+                });
+                undoSnapshotId = snap.id;
+              }
+            } catch { /* non-fatal; apply still proceeds */ }
+          }
+
           const result = await applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths, {
             force,
             ...(branchName ? { branchName } : {}),
@@ -5963,7 +6020,10 @@ export class AgentEngine {
               await discardWorkspaceChanges(workspaceDir, targetDir);
             }
           }
-          return result;
+          return {
+            ...result,
+            ...(!result.conflicts?.length && !result.branchName && undoSnapshotId ? { undoSnapshotId } : {}),
+          };
         })();
       }
       case "matter_workspace_discard": {
@@ -5972,6 +6032,71 @@ export class AgentEngine {
           const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
           return discardWorkspaceChanges(workspaceDir, targetDir);
         })();
+      }
+      case "matter_workspace_delivery_profile": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        return (async () => {
+          const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
+          return inspectWorkspaceDeliveryProfile({ workspaceDir, targetDir });
+        })();
+      }
+      case "matter_workspace_create_pr": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const branchName = validation(args.branchName, "分支名称", 80);
+        const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : `feat: ${branchName}`;
+        const body = typeof args.body === "string" ? args.body.trim() : undefined;
+        const baseBranch = typeof args.baseBranch === "string" && args.baseBranch.trim() ? args.baseBranch.trim() : undefined;
+        return (async () => {
+          const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
+          const repoDir = targetDir || workspaceDir;
+          if (!repoDir) throw new Error("找不到关联的代码仓库目录。");
+          return createWorkspacePullRequest({
+            repoDir,
+            branchName,
+            title,
+            ...(body ? { body } : {}),
+            ...(baseBranch ? { baseBranch } : {}),
+          });
+        })();
+      }
+      case "matter_workspace_ci_checks": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const branchOrPr = validation(args.branchOrPr, "分支或 PR 标识", 120);
+        return (async () => {
+          const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
+          const repoDir = targetDir || workspaceDir;
+          if (!repoDir) throw new Error("找不到关联的代码仓库目录。");
+          return inspectWorkspaceCiChecks({ repoDir, branchOrPr });
+        })();
+      }
+      case "matter_workspace_undo_list": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const task = this.store.background.task(taskId);
+        const stateDir = this.store.orgStateRoot(task.orgId);
+        return { snapshots: listWorkspaceUndoSnapshots(stateDir, taskId) };
+      }
+      case "matter_workspace_undo_restore": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const snapshotId = validation(args.snapshotId, "快照标识", 128);
+        const task = this.store.background.task(taskId);
+        const stateDir = this.store.orgStateRoot(task.orgId);
+        return restoreWorkspaceUndoSnapshot(stateDir, taskId, snapshotId);
+      }
+      case "channel_rewind_to_run": {
+        const channelId = typeof args.channelId === "string" && args.channelId.trim()
+          ? args.channelId.trim()
+          : DEFAULT_CHANNEL_ID;
+        const runId = validation(args.runId, "轮次标识", 80);
+        if (this.foregroundRuns.has(channelId)) {
+          throw new Error("请等待当前回复结束后再编辑重发。");
+        }
+        const rewound = this.store.rewindChannelFromRun(channelId, runId);
+        const snapshot = this.snapshot(undefined, channelId);
+        this.publish(snapshot);
+        return {
+          ...rewound,
+          snapshot,
+        };
       }
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
