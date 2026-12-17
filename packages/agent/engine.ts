@@ -167,6 +167,7 @@ import {
 } from "./project-wiki-curator.ts";
 import {
   SYSTEM_ASSISTANT_SETTING_KEY,
+  buildSystemAssistantSyntheticAgent,
   mergeSystemAssistantSettingsPatch,
   normalizeSystemAssistantSettings,
   resolveSystemAssistantRuntime,
@@ -588,6 +589,7 @@ export class AgentEngine {
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private readonly sessionRuntimeCommandGrants = new Map<string, Set<string>>();
   private readonly aiAutoApproveCache = new Map<string, { expiresAt: number; reason: string; reviewerProvider: string; reviewerModel?: string }>();
+  private readonly quickRuntimeHealth = new Map<string, { consecutiveFailures: number; cooldownUntil: number; reason?: string }>();
   private readonly runEphemeralSecretHandles = new Map<string, Set<string>>();
   private readonly curatingOverviewMatterIds = new Set<string>();
   private readonly overviewCurationControllers = new Map<string, AbortController>();
@@ -3218,8 +3220,11 @@ export class AgentEngine {
         );
       case "runtime_providers_list":
         return this.listExternalProviders();
-      case "runtime_provider_upsert":
-        return this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
+      case "runtime_provider_upsert": {
+        const saved = this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
+        this.quickRuntimeHealth.clear();
+        return saved;
+      }
       case "runtime_provider_delete":
         return this.store.workspace.deleteProvider(validation(args.id, "执行器标识", 64));
       case "organizations_list":
@@ -6598,6 +6603,7 @@ export class AgentEngine {
         const current = this.readSystemAssistantSettings();
         const next = mergeSystemAssistantSettingsPatch(current, rawPatch);
         this.store.workspace.setWorkspaceSettingJson(SYSTEM_ASSISTANT_SETTING_KEY, next);
+        this.quickRuntimeHealth.clear();
         this.store.audit.record({
           category: "budget_guardrail",
           action: "system_assistant_settings_update",
@@ -7413,6 +7419,195 @@ export class AgentEngine {
     };
   }
 
+  private quickRuntimeCandidateKey(providerId: string, model?: string): string {
+    return `${providerId}\0${model?.trim() ?? ""}`;
+  }
+
+  private buildQuickExternalRuntimeCandidates(preferredAgentId?: string): {
+    agent: AgentProfile;
+    provider: RuntimeProviderRecord;
+    model?: string;
+    key: string;
+  }[] {
+    const primary = this.pickQuickExternalRuntime(preferredAgentId);
+    if (!primary) return [];
+
+    const out: {
+      agent: AgentProfile;
+      provider: RuntimeProviderRecord;
+      model?: string;
+      key: string;
+    }[] = [];
+    const seen = new Set<string>();
+    const pushCandidate = (provider: RuntimeProviderRecord, agent: AgentProfile, model?: string) => {
+      const cleanModel = model?.trim() || undefined;
+      const key = this.quickRuntimeCandidateKey(provider.id, cleanModel);
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ provider, agent, ...(cleanModel ? { model: cleanModel } : {}), key });
+    };
+
+    pushCandidate(primary.provider, primary.agent, primary.model);
+
+    // If the configured primary specifies an explicit model override (e.g. a third-party model
+    // that hits quota on agy), allow falling back to that provider's default model as well as
+    // other available fast local CLI providers.
+    const primaryProviderDefaultModel = typeof (primary.provider.config as Record<string, unknown> | undefined)?.model === "string"
+      ? String((primary.provider.config as Record<string, unknown>).model).trim() || undefined
+      : undefined;
+    if (primary.model && primary.model !== primaryProviderDefaultModel) {
+      pushCandidate(
+        primary.provider,
+        buildSystemAssistantSyntheticAgent(primary.provider, primaryProviderDefaultModel),
+        primaryProviderDefaultModel,
+      );
+    }
+
+    const fallbackOrder: Record<string, number> = {
+      claude: 1,
+      codex: 2,
+      gemini: 3,
+      agy: 4,
+      dsh: 5,
+    };
+    const fallbackProviders = this.store.workspace
+      .listProviders()
+      .filter((p) => p.available && p.id !== primary.provider.id)
+      .sort((a, b) => (fallbackOrder[a.preset ?? ""] ?? 99) - (fallbackOrder[b.preset ?? ""] ?? 99));
+    for (const provider of fallbackProviders) {
+      const defaultModel = typeof (provider.config as Record<string, unknown> | undefined)?.model === "string"
+        ? String((provider.config as Record<string, unknown>).model).trim() || undefined
+        : undefined;
+      pushCandidate(provider, buildSystemAssistantSyntheticAgent(provider, defaultModel), defaultModel);
+    }
+
+    return out;
+  }
+
+  private getHealthyQuickExternalRuntimes(preferredAgentId?: string, now = Date.now()) {
+    const candidates = this.buildQuickExternalRuntimeCandidates(preferredAgentId);
+    const healthy = candidates.filter((candidate) => {
+      const health = this.quickRuntimeHealth.get(candidate.key);
+      if (!health) return true;
+      if (health.cooldownUntil > now) return false;
+      this.quickRuntimeHealth.delete(candidate.key);
+      return true;
+    });
+    return { candidates, healthy };
+  }
+
+  private recordQuickRuntimeSuccess(key: string): void {
+    this.quickRuntimeHealth.delete(key);
+  }
+
+  private recordQuickRuntimeFailure(key: string, errorText: string, isRateLimited: boolean): void {
+    const now = Date.now();
+    const prev = this.quickRuntimeHealth.get(key);
+    const rl = errorText ? detectRateLimitFromErrorText(errorText, now) : undefined;
+    if (rl || isRateLimited) {
+      const cooldownUntil = rl?.resetsAt
+        ? Math.min(now + 30 * 60_000, Math.max(now + 5 * 60_000, rl.resetsAt))
+        : now + 10 * 60_000;
+      this.quickRuntimeHealth.set(key, {
+        consecutiveFailures: (prev?.consecutiveFailures ?? 0) + 1,
+        cooldownUntil,
+        reason: rl?.message ?? errorText.slice(0, 140),
+      });
+      return;
+    }
+    const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+    const cooldownUntil = consecutiveFailures >= 2 ? now + 2 * 60_000 : 0;
+    this.quickRuntimeHealth.set(key, {
+      consecutiveFailures,
+      cooldownUntil,
+      ...(errorText ? { reason: errorText.slice(0, 140) } : {}),
+    });
+  }
+
+  private async completeQuickExternalTextDetailed(
+    systemPrompt: string,
+    userPrompt: string,
+    signal?: AbortSignal,
+    preferredAgentId?: string,
+    opts?: { timeoutMs?: number },
+  ): Promise<{ text: string | null; providerName?: string; model?: string; allInCooldown?: boolean }> {
+    const { candidates, healthy } = this.getHealthyQuickExternalRuntimes(preferredAgentId);
+    if (candidates.length === 0) return { text: null };
+    if (healthy.length === 0) return { text: null, allInCooldown: true };
+
+    const timeoutMs = opts?.timeoutMs ?? 25_000;
+    const deadline = Date.now() + timeoutMs;
+    const maxAttempts = Math.min(healthy.length, 2);
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (signal?.aborted) return { text: null };
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 1_500) break;
+
+      const picked = healthy[attempt]!;
+      const { agent, provider } = picked;
+      const attemptTimeoutMs = maxAttempts > 1 && attempt === 0
+        ? Math.min(remainingMs, Math.max(6_000, Math.floor(timeoutMs * 0.7)))
+        : remainingMs;
+      const attemptController = new AbortController();
+      const onParentAbort = () => attemptController.abort();
+      signal?.addEventListener("abort", onParentAbort, { once: true });
+      const attemptTimer = setTimeout(() => attemptController.abort(), attemptTimeoutMs);
+      attemptTimer.unref?.();
+
+      const tempDir = join(this.store.dataDir, "quick-runs", randomUUID().slice(0, 12));
+      mkdirSync(tempDir, { recursive: true, mode: 0o700 });
+      try {
+        const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+        let output = "";
+        let finalText = "";
+        let failedError = "";
+        let rateLimitMsg = "";
+        await adapter.run({
+          runId: `quick:${randomUUID().slice(0, 12)}`,
+          channelId: DEFAULT_CHANNEL_ID,
+          agent,
+          provider,
+          cwd: tempDir,
+          prompt: userPrompt,
+          systemContext: systemPrompt,
+          attachments: [],
+          quickMode: true,
+          executionSafetyMode: "readonly",
+          taskDir: tempDir,
+          timeoutMs: attemptTimeoutMs,
+          signal: attemptController.signal,
+        }, (event) => {
+          if (event.type === "text_delta" && event.text) output += event.text;
+          else if (event.type === "completed" && event.finalText) finalText = event.finalText;
+          else if (event.type === "failed" && event.error) failedError = event.error;
+          else if (event.type === "rate_limit") rateLimitMsg = event.message || "rate_limit";
+        });
+        if (signal?.aborted) return { text: null };
+        const candidate = output.trim() || finalText.trim();
+        if (candidate && candidate !== "本地 CLI 已完成执行。") {
+          this.recordQuickRuntimeSuccess(picked.key);
+          return {
+            text: candidate,
+            providerName: provider.name,
+            ...(picked.model ? { model: picked.model } : {}),
+          };
+        }
+        const errText = rateLimitMsg || failedError || "quick_runtime_empty";
+        this.recordQuickRuntimeFailure(picked.key, errText, Boolean(rateLimitMsg));
+      } catch (err) {
+        if (signal?.aborted) return { text: null };
+        const errText = errorMessage(err);
+        this.recordQuickRuntimeFailure(picked.key, errText, false);
+      } finally {
+        clearTimeout(attemptTimer);
+        signal?.removeEventListener("abort", onParentAbort);
+        try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    }
+    return { text: null };
+  }
+
   private async completeQuickExternalText(
     systemPrompt: string,
     userPrompt: string,
@@ -7420,42 +7615,8 @@ export class AgentEngine {
     preferredAgentId?: string,
     opts?: { timeoutMs?: number },
   ): Promise<string | null> {
-    const picked = this.pickQuickExternalRuntime(preferredAgentId);
-    if (!picked) return null;
-    const { agent, provider } = picked;
-    const timeoutMs = opts?.timeoutMs ?? 25_000;
-    const tempDir = join(this.store.dataDir, "quick-runs", randomUUID().slice(0, 12));
-    mkdirSync(tempDir, { recursive: true, mode: 0o700 });
-    try {
-      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
-      let output = "";
-      let finalText = "";
-      await adapter.run({
-        runId: `quick:${randomUUID().slice(0, 12)}`,
-        channelId: DEFAULT_CHANNEL_ID,
-        agent,
-        provider,
-        cwd: tempDir,
-        prompt: userPrompt,
-        systemContext: systemPrompt,
-        attachments: [],
-        quickMode: true,
-        executionSafetyMode: "readonly",
-        taskDir: tempDir,
-        timeoutMs,
-        signal: signal ?? AbortSignal.timeout(timeoutMs),
-      }, (event) => {
-        if (event.type === "text_delta" && event.text) output += event.text;
-        else if (event.type === "completed" && event.finalText) finalText = event.finalText;
-      });
-      const candidate = output.trim() || finalText.trim();
-      if (!candidate || candidate === "本地 CLI 已完成执行。") return null;
-      return candidate;
-    } catch {
-      return null;
-    } finally {
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
-    }
+    const res = await this.completeQuickExternalTextDetailed(systemPrompt, userPrompt, signal, preferredAgentId, opts);
+    return res.text;
   }
 
   /**
@@ -8289,11 +8450,12 @@ export class AgentEngine {
 
     // Mode 1: AI auto-review (decides allow vs ask AND produces plain-language explanation in a single call)
     const now = Date.now();
-    const actionFingerprint = command
+    const rawFingerprint = command
       || (paths && paths.length > 0 ? `paths:${paths.join("|")}` : "")
       || (networkHost ? `host:${networkHost}` : "")
       || toolInput
       || input.perm.title;
+    const actionFingerprint = rawFingerprint.replace(/\s+/g, " ").trim();
     const cacheKey = `${input.sessionScopeKey}\0${cwd}\0${input.perm.actionKind}\0${actionFingerprint}`;
     const cached = this.aiAutoApproveCache.get(cacheKey);
     const taskProjectId = input.taskId ? this.store.background.findTask(input.taskId)?.projectId : undefined;
@@ -8331,12 +8493,42 @@ export class AgentEngine {
       this.aiAutoApproveCache.delete(cacheKey);
     }
 
-    const picked = this.pickQuickExternalRuntime();
-    if (!picked) {
+    const { candidates: quickCandidates, healthy: healthyQuickRuntimes } = this.getHealthyQuickExternalRuntimes(undefined, now);
+    if (quickCandidates.length === 0) {
       return staticAutoApproveDecision === "allow"
         ? { decision: "approved" }
         : { decision: "ask" };
     }
+    if (healthyQuickRuntimes.length === 0) {
+      if (staticAutoApproveDecision === "allow") {
+        this.store.event(input.runId, "cli_log", {
+          stream: "stderr",
+          line: "[auto-approve] AI 安全审查冷却中，按本地安全基线即时放行",
+        });
+        this.store.audit.record({
+          category: "approval",
+          action: "auto_approve_fallback_allow",
+          actorType: "system",
+          actorId: input.agent.id,
+          actorName: input.agent.name,
+          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          runId: input.runId,
+          target: targetPreview,
+          riskLevel: "low",
+          outcome: "allowed",
+          detail: {
+            engine: input.engineLabel,
+            cwd,
+            fallbackReason: "cooldown",
+          },
+        });
+        return { decision: "approved" };
+      }
+      return { decision: "ask" };
+    }
+    let pickedProviderName = healthyQuickRuntimes[0]!.provider.name;
+    let pickedModel = healthyQuickRuntimes[0]!.model;
 
     const reviewTimeoutMs = 15_000;
     const controller = new AbortController();
@@ -8347,7 +8539,12 @@ export class AgentEngine {
 
     try {
       const review = await reviewAutoApprovalWithCompleter(
-        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: reviewTimeoutMs }),
+        async (sys, usr, sig) => {
+          const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, { timeoutMs: reviewTimeoutMs });
+          if (detailed.providerName) pickedProviderName = detailed.providerName;
+          if (detailed.model !== undefined) pickedModel = detailed.model;
+          return detailed.text;
+        },
         {
           actionKind: input.perm.actionKind,
           title: input.perm.title,
@@ -8375,15 +8572,15 @@ export class AgentEngine {
 
       if (review.decision === "allow" && review.outcome === "ai_allowed") {
         const reason = review.reason ?? "低风险局部操作，AI 安全审查通过";
-        if (this.aiAutoApproveCache.size >= 128) {
+        if (this.aiAutoApproveCache.size >= 256) {
           const oldestKey = this.aiAutoApproveCache.keys().next().value;
           if (oldestKey) this.aiAutoApproveCache.delete(oldestKey);
         }
         this.aiAutoApproveCache.set(cacheKey, {
-          expiresAt: Date.now() + 5 * 60_000,
+          expiresAt: Date.now() + 15 * 60_000,
           reason,
-          reviewerProvider: picked.provider.name,
-          ...(picked.model ? { reviewerModel: picked.model } : {}),
+          reviewerProvider: pickedProviderName,
+          ...(pickedModel ? { reviewerModel: pickedModel } : {}),
         });
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
@@ -8407,8 +8604,8 @@ export class AgentEngine {
             reason,
             ...(review.explanation?.whatItDoes ? { whatItDoes: review.explanation.whatItDoes } : {}),
             ...(review.explanation?.impact ? { impact: review.explanation.impact } : {}),
-            reviewerProvider: picked.provider.name,
-            ...(picked.model ? { reviewerModel: picked.model } : {}),
+            reviewerProvider: pickedProviderName,
+            ...(pickedModel ? { reviewerModel: pickedModel } : {}),
             cached: false,
           },
         });
@@ -8435,8 +8632,8 @@ export class AgentEngine {
             engine: input.engineLabel,
             cwd,
             ...(review.reason ? { reason: review.reason } : {}),
-            reviewerProvider: picked.provider.name,
-            ...(picked.model ? { reviewerModel: picked.model } : {}),
+            reviewerProvider: pickedProviderName,
+            ...(pickedModel ? { reviewerModel: pickedModel } : {}),
           },
         });
         const detailOverrides: Record<string, unknown> = {
@@ -8446,8 +8643,8 @@ export class AgentEngine {
             ...(review.riskLevel ? { riskLevel: review.riskLevel } : {}),
             ...(review.reason ? { reason: review.reason } : {}),
             reviewedAt: Date.now(),
-            providerName: picked.provider.name,
-            ...(picked.model ? { model: picked.model } : {}),
+            providerName: pickedProviderName,
+            ...(pickedModel ? { model: pickedModel } : {}),
           },
         };
         if (review.reason) {
@@ -9540,6 +9737,12 @@ export class AgentEngine {
     return Boolean(failedTask && failedTask.status !== "failed" && failedTask.status !== "interrupted");
   }
 
+  private isSupersededInterruptedRelayParent(rootId: string | undefined, task: BackgroundTask): boolean {
+    if (!rootId) return false;
+    const runStartedAt = task.runId ? (this.store.getRunCreatedAt(task.runId) ?? task.createdAt) : task.createdAt;
+    return this.store.hasDispatchedRelayChildSince(rootId, task.id, runStartedAt, { includeInterrupted: true });
+  }
+
   private stopActiveRecoveries(
     rootTaskId: string,
     reason: string,
@@ -9989,6 +10192,7 @@ export class AgentEngine {
         const rootId = item.rootTaskId;
         const taskIds = item.interruptedTaskIds ?? [];
         let retriedCount = 0;
+        let supersededRelayParents = 0;
         const retriedTaskIds: string[] = [];
         let lastError: unknown = null;
 
@@ -9996,7 +10200,12 @@ export class AgentEngine {
           const current = this.store.background.findTask(tid);
           if (!current || current.status !== "interrupted" || current.mode) continue;
           if (current.taskKind === "recovery" && this.isSupersededInterruptedRecovery(tid, taskIds)) {
-            this.store.stopOrphanBackgroundTask(tid);
+            this.store.supersedeInterruptedTask(tid, "stopped");
+            continue;
+          }
+          if (this.isSupersededInterruptedRelayParent(rootId, current)) {
+            this.store.supersedeInterruptedTask(tid, "completed");
+            supersededRelayParents += 1;
             continue;
           }
           try {
@@ -10032,6 +10241,15 @@ export class AgentEngine {
               bossSummary: resumeLabel,
             });
           }
+          hasRetriedBackground = true;
+          resumedIds.push(item.id);
+        } else if (supersededRelayParents > 0 && rootId && this.store.hasActiveMatterWork(rootId)) {
+          this.store.updateMatterMeta(rootId, {
+            matterPhase: "running",
+            disposition: "in_progress",
+            waitingMeta: null,
+            closedAt: null,
+          });
           hasRetriedBackground = true;
           resumedIds.push(item.id);
         } else if (lastError) {
@@ -15962,13 +16180,19 @@ export class AgentEngine {
           const rootId = item.rootTaskId;
           const taskIds = item.interruptedTaskIds ?? [];
           let retriedCount = 0;
+          let supersededRelayParents = 0;
           const retriedTaskIds: string[] = [];
           let lastError: unknown = null;
           for (const tid of taskIds) {
             const current = this.store.background.findTask(tid);
             if (!current || current.status !== "interrupted" || current.mode) continue;
             if (current.taskKind === "recovery" && this.isSupersededInterruptedRecovery(tid, taskIds)) {
-              this.store.stopOrphanBackgroundTask(tid);
+              this.store.supersedeInterruptedTask(tid, "stopped");
+              continue;
+            }
+            if (this.isSupersededInterruptedRelayParent(rootId, current)) {
+              this.store.supersedeInterruptedTask(tid, "completed");
+              supersededRelayParents += 1;
               continue;
             }
             try {
@@ -16010,6 +16234,15 @@ export class AgentEngine {
                 bossSummary: resumeLabel,
               });
             }
+            hasRetriedBackground = true;
+            resumedCount += 1;
+          } else if (supersededRelayParents > 0 && rootId && this.store.hasActiveMatterWork(rootId)) {
+            this.store.updateMatterMeta(rootId, {
+              matterPhase: "running",
+              disposition: "in_progress",
+              waitingMeta: null,
+              closedAt: null,
+            });
             hasRetriedBackground = true;
             resumedCount += 1;
           } else if (lastError) {
@@ -16213,6 +16446,7 @@ export class AgentEngine {
     this.titleGenerationControllers.clear();
     this.generatingTitleMatterIds.clear();
     this.aiAutoApproveCache.clear();
+    this.quickRuntimeHealth.clear();
     this.sessionRuntimeCommandGrants.clear();
     for (const timer of this.wikiCurationTimers.values()) {
       clearTimeout(timer);

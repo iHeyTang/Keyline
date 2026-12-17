@@ -729,11 +729,394 @@ export function classifyRuntimePermissionAction(
   return { decision: "ask", actionKind };
 }
 
+const SAFE_READONLY_ENV_VARS = new Set([
+  "GIT_OPTIONAL_LOCKS",
+  "GIT_PAGER",
+  "GIT_TERMINAL_PROMPT",
+  "LC_ALL",
+  "LANG",
+  "TZ",
+  "NO_COLOR",
+  "PAGER",
+  "CLICOLOR",
+]);
+
+const SAFE_READONLY_SHELL_COMMANDS = new Set([
+  "pwd",
+  "ls",
+  "stat",
+  "file",
+  "wc",
+  "head",
+  "tail",
+  "cat",
+  "nl",
+  "shasum",
+  "sha256sum",
+  "sha1sum",
+  "md5",
+  "md5sum",
+  "cksum",
+  "rg",
+  "grep",
+  "egrep",
+  "fgrep",
+  "sort",
+  "uniq",
+  "cut",
+  "tr",
+  "diff",
+  "cmp",
+  "comm",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "which",
+  "type",
+  "date",
+  "uname",
+  "hostname",
+  "whoami",
+  "id",
+  "ps",
+  "pgrep",
+  "tree",
+  "du",
+  "df",
+  "jq",
+]);
+
+const SAFE_AUXILIARY_SHELL_COMMANDS = new Set([
+  "cd",
+  "echo",
+  "printf",
+  "true",
+  "false",
+]);
+
+const SAFE_READONLY_GIT_SUBCOMMANDS = new Set([
+  "status",
+  "log",
+  "diff",
+  "show",
+  "rev-parse",
+  "ls-files",
+  "ls-tree",
+  "cat-file",
+  "merge-base",
+  "describe",
+  "shortlog",
+  "blame",
+  "grep",
+  "reflog",
+  "rev-list",
+  "for-each-ref",
+  "name-rev",
+  "show-ref",
+  "count-objects",
+  "fsck",
+  "verify-commit",
+]);
+
+const SENSITIVE_READONLY_PATH_RE =
+  /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|id_ecdsa|known_hosts|authorized_keys|keychain|\.env(?:\.[a-z0-9._-]+)?|credentials\.json|secrets?\.json|\/etc\/(?:shadow|passwd|sudoers))(?=$|[\s"'/:;,])/i;
+
+function splitSafeShellSegments(command: string): string[] | null {
+  const segments: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    const next = command[i + 1] ?? "";
+
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+
+    if (quote === "'") {
+      current += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (ch === "\\") {
+        current += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === "`" || (ch === "$" && next === "(")) {
+        return null;
+      }
+      current += ch;
+      if (ch === '"') quote = null;
+      continue;
+    }
+
+    if (ch === "\\") {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r" || ch === "`" || ch === "(" || ch === ")" || ch === "<") {
+      return null;
+    }
+    if (ch === "$" && (next === "(" || next === "{")) {
+      return null;
+    }
+    if (ch === ">") {
+      // Allow only benign stderr redirections (`2>/dev/null`, `2>&1`); reject all other redirections.
+      const prevChar = i > 0 ? command[i - 1]! : "";
+      const prevBefore = i > 1 ? command[i - 2]! : " ";
+      const rest = command.slice(i);
+      if (prevChar === "2" && /\s/.test(prevBefore)) {
+        if (/^>\/dev\/null(?=$|[\s;&|])/.test(rest)) {
+          current = current.slice(0, -1);
+          i += ">/dev/null".length - 1;
+          continue;
+        }
+        if (/^>&1(?=$|[\s;&|])/.test(rest)) {
+          current = current.slice(0, -1);
+          i += ">&1".length - 1;
+          continue;
+        }
+      }
+      return null;
+    }
+    if (ch === ";") {
+      segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if (ch === "&") {
+      if (next === "&") {
+        segments.push(current.trim());
+        current = "";
+        i += 1;
+        continue;
+      }
+      return null;
+    }
+    if (ch === "|") {
+      segments.push(current.trim());
+      current = "";
+      if (next === "|") i += 1;
+      continue;
+    }
+    current += ch;
+  }
+
+  if (quote !== null || escaped) return null;
+  if (current.trim()) segments.push(current.trim());
+  return segments.filter(Boolean);
+}
+
+function tokenizeSimpleShellSegment(segment: string): string[] | null {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let hasToken = false;
+
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      hasToken = true;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      hasToken = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (quote !== null || escaped) return null;
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
+  let idx = 0;
+  while (idx < args.length) {
+    const tok = args[idx]!;
+    if (tok === "-C") {
+      idx += 2;
+      continue;
+    }
+    if (
+      tok === "--no-pager"
+      || tok === "--no-optional-locks"
+      || tok === "--literal-pathspecs"
+      || tok === "--paginate"
+      || tok.startsWith("--git-dir=")
+      || tok.startsWith("--work-tree=")
+    ) {
+      idx += 1;
+      continue;
+    }
+    if (tok.startsWith("-")) {
+      // Reject arbitrary git global flags such as `-c` (can execute hooks/pagers).
+      return false;
+    }
+    break;
+  }
+  const sub = args[idx]?.toLowerCase();
+  if (!sub) return false;
+  const rest = args.slice(idx + 1);
+  if (SAFE_READONLY_GIT_SUBCOMMANDS.has(sub)) return true;
+  if (sub === "branch") {
+    return rest.every((arg) => (
+      arg === "--show-current"
+      || arg === "-a"
+      || arg === "--all"
+      || arg === "-r"
+      || arg === "--remotes"
+      || arg === "-v"
+      || arg === "-vv"
+      || arg === "--list"
+      || arg === "--contains"
+      || arg === "--merged"
+      || arg === "--no-merged"
+      || arg.startsWith("--format=")
+      || arg.startsWith("--sort=")
+      || (!arg.startsWith("-") && rest.includes("--list"))
+    )) && !rest.some((arg) => /^-(?:[dDmMcCf]|-[a-z-]*delete|-[a-z-]*move|-[a-z-]*copy|-[a-z-]*force|-[a-z-]*set-upstream|-[a-z-]*unset-upstream)/.test(arg));
+  }
+  if (sub === "tag") {
+    return rest.length === 0 || rest.every((arg) => arg === "-l" || arg === "--list" || arg.startsWith("--sort=") || (!arg.startsWith("-") && (rest.includes("-l") || rest.includes("--list"))));
+  }
+  if (sub === "remote") {
+    return rest.length === 0
+      || rest.every((arg) => arg === "-v" || arg === "--verbose")
+      || rest[0] === "show"
+      || rest[0] === "get-url";
+  }
+  if (sub === "worktree") {
+    return rest[0] === "list";
+  }
+  if (sub === "stash") {
+    return rest[0] === "list" || rest[0] === "show";
+  }
+  if (sub === "config") {
+    return rest.some((arg) => arg === "--get" || arg === "--get-all" || arg === "--list" || arg === "-l")
+      && !rest.some((arg) => /^--(?:unset|remove|replace|add|edit|rename-section|remove-section)/.test(arg));
+  }
+  return false;
+}
+
 /**
- * In Codex `auto_review` / Claude `auto` parity mode, only pure read-only operations,
- * Keyline's own native MCP tools, and standard non-sensitive in-workspace file edits
- * bypass the AI safety classifier at 0ms. Every shell command execution and every other
- * action defers to the AI safety classifier.
+ * Conservative, zero-false-positive check for strictly read-only single-line shell
+ * inspection commands (e.g. `git status`, `cd repo && rg foo src/`, `cat file | head -n 50`,
+ * `ls -la dir && shasum -a 256 file`). Any multi-line script, redirection, command
+ * substitution, sensitive credential path, or non-allowlisted binary returns `false`
+ * so it still goes through AI safety review.
+ */
+export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
+  const trimmed = command?.trim() ?? "";
+  if (!trimmed || trimmed.length > 2_000) return false;
+  if (SENSITIVE_READONLY_PATH_RE.test(trimmed)) return false;
+
+  const segments = splitSafeShellSegments(trimmed);
+  if (!segments || segments.length === 0 || segments.length > 10) return false;
+
+  let hasSubstantiveReadOnlyCmd = false;
+  for (const seg of segments) {
+    const tokens = tokenizeSimpleShellSegment(seg);
+    if (!tokens || tokens.length === 0) return false;
+
+    let cmdIdx = 0;
+    while (cmdIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[cmdIdx]!)) {
+      const envName = tokens[cmdIdx]!.slice(0, tokens[cmdIdx]!.indexOf("="));
+      if (!SAFE_READONLY_ENV_VARS.has(envName)) return false;
+      cmdIdx += 1;
+    }
+    const rawCmd = tokens[cmdIdx];
+    if (!rawCmd) return false;
+    const baseCmd = rawCmd.replace(/^\/(?:usr\/|opt\/homebrew\/)?(?:s?bin)\//, "");
+    const args = tokens.slice(cmdIdx + 1);
+
+    if (baseCmd === "git") {
+      if (!isSafeReadOnlyGitTokens(args)) return false;
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
+    }
+    if (baseCmd === "find") {
+      const unsafeFind = args.some((arg) => /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(arg));
+      if (unsafeFind) return false;
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
+    }
+    if (baseCmd === "sed") {
+      const hasQuiet = args.includes("-n") || args.includes("--quiet") || args.includes("--silent");
+      const hasInPlace = args.some((arg) => arg === "-i" || arg.startsWith("-i") || arg === "--in-place" || arg.startsWith("--in-place="));
+      const hasWriteAction = args.some((arg) => /\b[wW]\s+\S/.test(arg));
+      if (!hasQuiet || hasInPlace || hasWriteAction) return false;
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
+    }
+    if (SAFE_READONLY_SHELL_COMMANDS.has(baseCmd)) {
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
+    }
+    if (SAFE_AUXILIARY_SHELL_COMMANDS.has(baseCmd)) {
+      continue;
+    }
+    return false;
+  }
+
+  return hasSubstantiveReadOnlyCmd;
+}
+
+/**
+ * In Codex `auto_review` / Claude `auto` parity mode, pure read-only operations
+ * (including strictly verified read-only shell inspection commands), Keyline's own
+ * native MCP tools, and standard non-sensitive in-workspace file edits bypass the
+ * AI safety classifier at 0ms. Every mutating/arbitrary shell command and every
+ * other action defers to the AI safety classifier.
  */
 export function shouldDeferAutoApproveToAiReviewer(
   title: string,
@@ -769,6 +1152,14 @@ export function shouldDeferAutoApproveToAiReviewer(
       && /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
       && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
   if (isEditOp && !EXTENSION_WRITE_ACTION_RE.test(titleLower) && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
+    return false;
+  }
+
+  if (
+    effectiveShellCommand
+    && !CROSS_CHANNEL_ACTION_RE.test(titleLower)
+    && isStrictlySafeReadOnlyShellCommand(effectiveShellCommand)
+  ) {
     return false;
   }
 

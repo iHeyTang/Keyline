@@ -1973,19 +1973,47 @@ export class TeamOrchestrator {
     const candidates = this.store.queuedBackgroundTasks(200);
     const chosen: { task: BackgroundTask; attachments: string[] }[] = [];
     const chosenMatterRoots = new Set<string>();
+    const chosenMatterAgents = new Set<string>();
 
     for (const candidate of candidates) {
       if (!this.store.workspace.areDependenciesMet(candidate.task.id)) continue;
       // Enforce strict single-flight execution for lead-owner turns (matter / followup / recovery)
-      // within the same Matter so root + follow-ups never race, duplicate agents, or fight over UI.
+      // within the same Matter, AND strict single-flight per (Matter, Agent) across ALL task kinds
+      // (including relay subtasks and reviews) so the same partner never runs two concurrent turns
+      // on the same worktree or ACP session, while cross-Matter and cross-Agent parallelism stay uncapped.
       const kind = candidate.task.taskKind ?? "matter";
       const isLeadTurn = kind === "matter" || kind === "followup" || kind === "recovery";
       const rootKey = kind === "matter" ? candidate.task.id : (candidate.task.rootTaskId ?? candidate.task.id);
+      const channelId = candidate.task.channelId ?? "channel:general";
+      let fallbackPrimaryAgentId: string | undefined;
+      if (!candidate.task.assigneeAgentId && !candidate.task.ownerAgentId) {
+        try {
+          fallbackPrimaryAgentId = this.store.workspace.getChannel(channelId).primaryAgentId;
+        } catch {
+          fallbackPrimaryAgentId = undefined;
+        }
+      }
+      const effectiveAgentId = candidate.task.assigneeAgentId
+        ?? candidate.task.ownerAgentId
+        ?? fallbackPrimaryAgentId
+        ?? "agent:general";
+      const matterAgentKey = rootKey && effectiveAgentId ? `${rootKey}::${effectiveAgentId}` : "";
       if (isLeadTurn && rootKey) {
         if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
       }
+      if (matterAgentKey) {
+        if (
+          chosenMatterAgents.has(matterAgentKey)
+          || this.store.hasActiveMatterAgentTurn(rootKey, effectiveAgentId)
+        ) {
+          continue;
+        }
+      }
       if (isLeadTurn && rootKey) {
         chosenMatterRoots.add(rootKey);
+      }
+      if (matterAgentKey) {
+        chosenMatterAgents.add(matterAgentKey);
       }
       chosen.push(candidate);
     }

@@ -860,6 +860,15 @@ export class BackgroundStore {
       LIMIT 1`).get(rootTaskId, rootTaskId));
   }
 
+  hasActiveMatterAgentTurn(rootTaskId: string, agentId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
+        AND status = 'running'
+        AND COALESCE(assignee_agent_id, owner_agent_id) = ?
+      LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
+  }
+
   listRunningLeadTaskIds(rootTaskId: string): string[] {
     const rows = this.db.prepare(`SELECT id FROM background_tasks
       WHERE (id = ? OR root_task_id = ?)
@@ -947,20 +956,35 @@ export class BackgroundStore {
     return rows.map(taskFromRow);
   }
 
-  hasDispatchedRelayChildSince(rootTaskId: string, parentTaskId: string, sinceAt: number): boolean {
+  hasDispatchedRelayChildSince(
+    rootTaskId: string,
+    parentTaskId: string,
+    sinceAt: number,
+    opts?: { includeInterrupted?: boolean },
+  ): boolean {
+    const statusClause = opts?.includeInterrupted
+      ? "status IN ('queued', 'running', 'completed', 'interrupted')"
+      : "status IN ('queued', 'running', 'completed')";
     return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
       WHERE root_task_id = ?
         AND parent_task_id = ?
         AND id != ?
         AND id != ?
         AND created_at >= ?
-        AND status IN ('queued', 'running', 'completed')
+        AND ${statusClause}
         AND (
           task_kind = 'review'
           OR substr(request_id, 1, 6) = 'relay:'
           OR substr(request_id, 1, 5) = 'mail:'
         )
       LIMIT 1`).get(rootTaskId, parentTaskId, rootTaskId, parentTaskId, sinceAt));
+  }
+
+  supersedeInterruptedTask(id: string, nextStatus: "completed" | "stopped", at: number): boolean {
+    const info = this.db.prepare(`UPDATE background_tasks
+      SET status = ?, error = NULL, finished_at = COALESCE(finished_at, ?), updated_at = ?
+      WHERE id = ? AND status = 'interrupted'`).run(nextStatus, at, at, id);
+    return Number(info.changes ?? 0) > 0;
   }
 
   hasActiveReviews(rootTaskId: string, excludeTaskId?: string): boolean {

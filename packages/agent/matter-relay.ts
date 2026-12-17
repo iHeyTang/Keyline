@@ -336,6 +336,16 @@ export function formatRelayHopGuidance(params: {
     chainDisplay ? `- 交接链路：${chainDisplay}` : `- 交接来源：${fromDisplay}`,
   ];
 
+  if (params.intent === "review") {
+    lines.push(
+      "- 复核质量准则：首轮请做全方位系统排查，一次性列全真正影响正确性、完整性、兼容性或安全性的实质问题；现实场景极难触发的纯理论极端边界、风格/偏好类意见只列为非阻塞建议，避免反复揪无意义细枝末节；若是复审，优先验证前序阻塞项是否闭环及本次改动有无新回归。",
+    );
+  } else if (params.intent === "revision") {
+    lines.push(
+      "- 整改质量准则：修复反馈问题时请一并通盘检查同类路径、上下游衔接与边界回归，一次性改彻底并做完关键验证，避免只打局部补丁导致反复返工。",
+    );
+  }
+
   if (params.returnToAgentId) {
     const returnDisplay = params.returnToAgentName
       ? `「${params.returnToAgentName}」(agentId: ${params.returnToAgentId})`
