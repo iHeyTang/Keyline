@@ -69,6 +69,8 @@ function summarizeCountsChips(counts: KpackCounts): string[] {
 export interface MarketplaceWorkspaceViewProps {
   cloudSignedIn: boolean;
   refreshSeq: number;
+  initialKind?: string;
+  onConsumeInitialKind?: () => void;
   onOpenInspect: (target: TemplateInspectTarget) => void;
   onOpenShare: (initial?: TemplateShareInitialSelection) => void;
   onOpenCloudSignIn?: () => void;
@@ -77,15 +79,24 @@ export interface MarketplaceWorkspaceViewProps {
 export function MarketplaceWorkspaceView({
   cloudSignedIn,
   refreshSeq,
+  initialKind,
+  onConsumeInitialKind,
   onOpenInspect,
   onOpenShare,
   onOpenCloudSignIn,
 }: MarketplaceWorkspaceViewProps) {
   const [tab, setTab] = useState<MarketplaceTab>("discover");
   const [query, setQuery] = useState("");
-  const [kindFilter, setKindFilter] = useState("all");
+  const [kindFilter, setKindFilter] = useState(initialKind || "all");
   const [categoryFilter, setCategoryFilter] = useState<"all" | KpackCategory>("all");
   const [sortMode, setSortMode] = useState<MarketplaceSortMode>("popular");
+
+  useEffect(() => {
+    if (!initialKind) return;
+    setTab("discover");
+    setKindFilter(initialKind);
+    onConsumeInitialKind?.();
+  }, [initialKind, onConsumeInitialKind]);
 
   const [loading, setLoading] = useState(false);
   const [catalog, setCatalog] = useState<MarketplaceCatalogItem[]>([]);

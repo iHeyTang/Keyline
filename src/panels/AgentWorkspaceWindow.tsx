@@ -422,6 +422,7 @@ export function AgentWorkspaceWindow({
   const [marketplaceShareOpen, setMarketplaceShareOpen] = useState(false);
   const [marketplaceShareInitial, setMarketplaceShareInitial] = useState<TemplateShareInitialSelection | null>(null);
   const [marketplaceRefreshSeq, setMarketplaceRefreshSeq] = useState(0);
+  const [marketplaceInitialKind, setMarketplaceInitialKind] = useState<string | null>(null);
   const [marketplaceSkills, setMarketplaceSkills] = useState<AgentSkill[]>([]);
 
   const openTemplateShareModal = useCallback((initial?: TemplateShareInitialSelection) => {
@@ -5929,6 +5930,7 @@ export function AgentWorkspaceWindow({
               onClick={() => {
                 setXrayMatterId(null);
                 setPartnerConfigMode(null);
+                setMarketplaceInitialKind(null);
                 setSection("marketplace");
               }}
             >
@@ -6438,6 +6440,10 @@ export function AgentWorkspaceWindow({
               setPendingConnectorConnectRequest({ platform, nonce: Date.now() });
               setSettingsPage("connections");
             }}
+            onOpenMarketplace={(kind) => {
+              setMarketplaceInitialKind(kind ?? null);
+              setSection("marketplace");
+            }}
           />
         )}
 
@@ -6478,6 +6484,8 @@ export function AgentWorkspaceWindow({
           <MarketplaceWorkspaceView
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
             refreshSeq={marketplaceRefreshSeq}
+            initialKind={marketplaceInitialKind ?? undefined}
+            onConsumeInitialKind={() => setMarketplaceInitialKind(null)}
             onOpenInspect={(target) => setMarketplaceInspectTarget(target)}
             onOpenShare={(initial) => openTemplateShareModal(initial)}
             onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
