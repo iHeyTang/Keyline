@@ -7865,9 +7865,13 @@ export function AgentWorkspaceWindow({
             : platform === "dingtalk" ? "钉钉"
               : platform === "wechat" ? "微信"
                 : platform === "wecom" ? "企业微信"
-                  : platform === "github" ? "GitHub"
-                    : platform === "webhook" ? "Webhook"
-                      : "Reddit"
+                  : platform === "slack" ? "Slack"
+                    : platform === "telegram" ? "Telegram"
+                      : platform === "github" ? "GitHub"
+                        : platform === "webhook" ? "Webhook"
+                          : platform === "reddit" ? "Reddit"
+                            : platform.startsWith("ext:") ? platform.slice(4)
+                              : platform
         );
         const advancedCount = countScheduleAdvancedOptions({
           notifyConnectorBindingId: schedNotifyBindingId,
@@ -8180,9 +8184,13 @@ export function AgentWorkspaceWindow({
             : platform === "dingtalk" ? "钉钉"
               : platform === "wechat" ? "微信"
                 : platform === "wecom" ? "企业微信"
-                  : platform === "github" ? "GitHub"
-                    : platform === "webhook" ? "Webhook"
-                      : "Reddit"
+                  : platform === "slack" ? "Slack"
+                    : platform === "telegram" ? "Telegram"
+                      : platform === "github" ? "GitHub"
+                        : platform === "webhook" ? "Webhook"
+                          : platform === "reddit" ? "Reddit"
+                            : platform.startsWith("ext:") ? platform.slice(4)
+                              : platform
         );
         const normalizedExtKey = normalizeExtensionListKey(watchExtensionsText);
         const hasCustomExt = Boolean(watchExtensionsText.trim() && !isPresetWatcherExtensions(watchExtensionsText));

@@ -31,6 +31,7 @@ import type {
   PartnerConnectorRecord,
 } from "../../packages/agent/connectors/types.ts";
 import type { ExternalOriginScopeKind } from "../shared/external-message-origin";
+import { makeExtensionMonogramSvg } from "../shared/connector-extension-ui";
 import type { DraftUpdate } from "./AgentComposer";
 import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
 import type { SettingsPageId } from "./PaperclipViews";
@@ -306,9 +307,10 @@ export function ExternalPlatformIcon({
   size?: number;
 }) {
   if (platformKey !== "external") {
+    const logoSrc = CONNECTOR_PLATFORM_LOGO_URLS[platformKey] ?? makeExtensionMonogramSvg(platformKey);
     return (
       <img
-        src={CONNECTOR_PLATFORM_LOGO_URLS[platformKey]}
+        src={logoSrc}
         alt=""
         width={size}
         height={size}

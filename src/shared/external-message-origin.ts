@@ -75,10 +75,13 @@ function resolvePlatformKey(platform?: string, platformLabel?: string): Connecto
     || platform === "dingtalk"
     || platform === "wechat"
     || platform === "wecom"
+    || platform === "slack"
+    || platform === "telegram"
     || platform === "reddit"
     || platform === "webhook"
+    || (typeof platform === "string" && platform.startsWith("ext:"))
   ) {
-    return platform;
+    return platform as ConnectorPlatform;
   }
   const key = (platformLabel ?? platform ?? "").trim().toLowerCase();
   return KNOWN_PLATFORMS[key] ?? KNOWN_PLATFORMS[(platformLabel ?? "").trim()] ?? "external";
@@ -89,8 +92,19 @@ function platformLabelFromId(channelId?: string): { platformKey: ConnectorPlatfo
   if (channelId?.startsWith("ext:dingtalk:")) return { platformKey: "dingtalk", platformLabel: "钉钉" };
   if (channelId?.startsWith("ext:wechat:")) return { platformKey: "wechat", platformLabel: "微信" };
   if (channelId?.startsWith("ext:wecom:")) return { platformKey: "wecom", platformLabel: "企业微信" };
+  if (channelId?.startsWith("ext:slack:")) return { platformKey: "slack", platformLabel: "Slack" };
+  if (channelId?.startsWith("ext:telegram:")) return { platformKey: "telegram", platformLabel: "Telegram" };
   if (channelId?.startsWith("ext:reddit:")) return { platformKey: "reddit", platformLabel: "Reddit" };
   if (channelId?.startsWith("ext:webhook:")) return { platformKey: "webhook", platformLabel: "Webhook" };
+  if (channelId?.startsWith("ext:ext:")) {
+    const rest = channelId.slice("ext:".length);
+    const secondColon = rest.indexOf(":", 4);
+    const extPlatform = secondColon > 4 ? rest.slice(0, secondColon) : rest;
+    return {
+      platformKey: extPlatform as ConnectorPlatform,
+      platformLabel: extPlatform.slice(4) || "外部",
+    };
+  }
   return { platformKey: "external", platformLabel: "外部" };
 }
 
@@ -111,9 +125,13 @@ function buildBadgeFromOrigin(origin: MessageExternalOrigin): ExternalOriginBadg
       : platformKey === "dingtalk" ? "钉钉"
         : platformKey === "wechat" ? "微信"
           : platformKey === "wecom" ? "企业微信"
-            : platformKey === "reddit" ? "Reddit"
-              : platformKey === "webhook" ? "Webhook"
-                : "外部"
+            : platformKey === "slack" ? "Slack"
+              : platformKey === "telegram" ? "Telegram"
+                : platformKey === "reddit" ? "Reddit"
+                  : platformKey === "webhook" ? "Webhook"
+                    : typeof platformKey === "string" && platformKey.startsWith("ext:")
+                      ? platformKey.slice(4)
+                      : "外部"
   );
   const cleanTitle = cleanExternalChannelTitle(origin.chatTitle, platformLabel);
 

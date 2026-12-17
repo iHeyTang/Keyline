@@ -39,17 +39,21 @@ import { inspectGhCliStatus, parseGitHubRepoSlug, readGhCliToken } from "./conne
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./connectors/media-utils.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
+import { ConnectorExtensionRegistry } from "./connectors/extension-registry.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import {
   isExternalMessageInThread,
+  isValidConnectorPlatformId,
   normalizeRemoteApprovalDeliverySettings,
   type ConnectorPlatform,
   type ConnectorReplyMode,
+  type ConnectorSecretPayload,
   type ConnectorTrustScope,
   type ExternalChannelLink,
   type ExternalEventRecord,
   type OutboundAttachment,
   type PartnerConnectorUpsertInput,
+  type PlatformEndpointConfig,
   type PlatformEndpointUpsertInput,
   type ReferencedExternalContextMessage,
   type RelayRuntimeContext,
@@ -470,6 +474,7 @@ export class AgentEngine {
   readonly asyncCommands: AsyncCommandManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
+  readonly connectorExtensions: ConnectorExtensionRegistry;
   readonly cloudService: KeylineCloudService;
   private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
   private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
@@ -867,6 +872,19 @@ export class AgentEngine {
           void host("connector.notify", notice).catch(() => { /* optional native desktop toast */ });
         }
       },
+    });
+    this.connectorExtensions = new ConnectorExtensionRegistry({
+      dataDir: store.dataDir,
+      connectorManager: this.connectors,
+    });
+    this.connectorExtensions.loadAllEnabled();
+    this.qrOnboarding.setPluginResolver((platform) => {
+      const plugin = this.connectors.tryGetPlugin(platform);
+      if (!plugin) return undefined;
+      return {
+        plugin,
+        meta: this.connectors.getPlatformMeta(platform),
+      };
     });
     this.browser = new ControlledBrowserManager({
       hostCall: host,
@@ -2115,11 +2133,54 @@ export class AgentEngine {
       }
       case "endpoints_list": {
         const rawPlatform = typeof args.platform === "string" && args.platform.trim() ? args.platform.trim() : undefined;
-        const platform = rawPlatform === "feishu" || rawPlatform === "dingtalk" || rawPlatform === "wechat"
-          || rawPlatform === "wecom" || rawPlatform === "github" || rawPlatform === "reddit" || rawPlatform === "webhook"
-          ? rawPlatform as ConnectorPlatform
+        const platform = rawPlatform && isValidConnectorPlatformId(rawPlatform)
+          ? rawPlatform
           : undefined;
         return this.connectors.listEndpointSummaries(platform);
+      }
+      case "connector_platforms_list": {
+        return this.connectors.listPlatformCatalog();
+      }
+      case "connector_extensions_list": {
+        return this.connectorExtensions.listExtensions();
+      }
+      case "connector_extension_inspect": {
+        return this.connectorExtensions.inspectImport({
+          ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
+            ? { archiveBase64: args.archiveBase64.trim() }
+            : {}),
+          ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
+            ? { directoryPath: args.directoryPath.trim() }
+            : {}),
+        });
+      }
+      case "connector_extension_import": {
+        return this.connectorExtensions.importExtension({
+          ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
+            ? { archiveBase64: args.archiveBase64.trim() }
+            : {}),
+          ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
+            ? { directoryPath: args.directoryPath.trim() }
+            : {}),
+          ...(typeof args.enable === "boolean" ? { enable: args.enable } : {}),
+        }).then((saved) => {
+          this.publish(this.snapshot());
+          return saved;
+        });
+      }
+      case "connector_extension_toggle": {
+        const slug = validation(args.slug, "扩展标识", 80);
+        return this.connectorExtensions.toggleExtension(slug, Boolean(args.enabled)).then((updated) => {
+          this.publish(this.snapshot());
+          return updated;
+        });
+      }
+      case "connector_extension_uninstall": {
+        const slug = validation(args.slug, "扩展标识", 80);
+        return this.connectorExtensions.uninstallExtension(slug, args.purgeData === true).then((res) => {
+          this.publish(this.snapshot());
+          return res;
+        });
       }
       case "endpoint_upsert": {
         const input = args as unknown as PlatformEndpointUpsertInput;
@@ -2247,12 +2308,24 @@ export class AgentEngine {
         return this.connectors.testConnector(args as Parameters<ConnectorManager["testConnector"]>[0]);
       }
       case "connector_qr_begin": {
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat"
-          ? args.platform
+        const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
+        const platform = rawPlatform && isValidConnectorPlatformId(rawPlatform) && this.connectors.hasPlatform(rawPlatform)
+          ? rawPlatform
           : null;
         if (!platform) throw new Error("当前平台不支持扫码快速接入。");
         const feishuRegion = args.feishuRegion === "lark" ? "lark" : "feishu";
-        return this.qrOnboarding.begin({ platform, feishuRegion });
+        const config = args.config && typeof args.config === "object" && !Array.isArray(args.config)
+          ? (args.config as PlatformEndpointConfig)
+          : undefined;
+        const secrets = args.secrets && typeof args.secrets === "object" && !Array.isArray(args.secrets)
+          ? (args.secrets as ConnectorSecretPayload)
+          : undefined;
+        return this.qrOnboarding.begin({
+          platform,
+          feishuRegion,
+          ...(config ? { config } : {}),
+          ...(secrets ? { secrets } : {}),
+        });
       }
       case "connector_qr_poll": {
         const sessionId = validation(args.sessionId, "扫码会话标识", 120);
@@ -2339,9 +2412,9 @@ export class AgentEngine {
       }
       case "connector_channels_list": {
         const agentId = validation(args.agentId, "伙伴标识", 120);
-        const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
-          ? args.platform
+        const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
+        const platform = rawPlatform === "desktop" || isValidConnectorPlatformId(rawPlatform)
+          ? (rawPlatform as "desktop" | ConnectorPlatform)
           : undefined;
         return this.store.listPartnerChannelThreads(agentId, platform);
       }
@@ -2359,9 +2432,9 @@ export class AgentEngine {
       }
       case "connector_channel_history_search": {
         const agentId = validation(args.agentId, "伙伴标识", 120);
-        const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
-          ? args.platform
+        const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
+        const platform = rawPlatform === "desktop" || isValidConnectorPlatformId(rawPlatform)
+          ? (rawPlatform as "desktop" | ConnectorPlatform)
           : undefined;
         const threads = this.store.listPartnerChannelThreads(agentId, platform);
         const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
@@ -14007,6 +14080,7 @@ export class AgentEngine {
     this.runtimeLifecycle.shutdown();
     this.cliAdapter.dispose();
     this.acpAdapter.dispose();
+    void this.connectorExtensions.close();
     this.connectors.close();
     this.orchestrator.close();
     for (const run of this.allActiveRuns()) this.interruptRunForShutdown(run);
