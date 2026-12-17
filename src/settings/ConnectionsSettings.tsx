@@ -14,9 +14,12 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import {
   buildDefaultExternalConfig,
+  CalloutAlertIcon,
   CONNECTOR_EXTENSION_PERMISSION_LABELS,
   DynamicConnectorFields,
+  formatExtensionBytes,
   isExternalPlatformId,
+  normalizeDisplayPermissions,
   resolvePlatformDisplayLabel,
   resolvePlatformLogoSrc,
   resolvePlatformShortLabel,
@@ -572,6 +575,18 @@ export function ConnectionsSettings({
     return () => { cancelled = true; };
   }, [modalOpen, form.platform]);
 
+  // Keep latest form values in a ref so typing into alias / baseUrl never re-fires QR begin on each keystroke
+  const qrLatestFormRef = useRef({
+    label: form.label,
+    extConfig: form.extConfig,
+    extSecrets: form.extSecrets,
+  });
+  qrLatestFormRef.current = {
+    label: form.label,
+    extConfig: form.extConfig,
+    extSecrets: form.extSecrets,
+  };
+
   // Software-level QR onboarding (creates standalone endpoint with 0 forced partner bindings!)
   const isQrFlowActive = modalOpen
     && !form.endpointId
@@ -592,12 +607,13 @@ export function ConnectionsSettings({
     const run = async () => {
       setQrState({ phase: "loading" });
       try {
+        const snapshot = qrLatestFormRef.current;
         const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
           platform,
           ...(platform === "feishu" ? { feishuRegion } : {}),
           ...(isExt ? {
-            config: serializeExternalConfigPayload(form.extConfig, extMeta?.configFields),
-            secrets: serializeExternalSecretsPayload(form.extSecrets),
+            config: serializeExternalConfigPayload(snapshot.extConfig, extMeta?.configFields),
+            secrets: serializeExternalSecretsPayload(snapshot.extSecrets),
           } : {}),
         });
         if (cancelled) return;
@@ -617,7 +633,7 @@ export function ConnectionsSettings({
             try {
               const polled = await workspaceRpc<QrPollResponse>("connector_qr_poll", {
                 sessionId: begun.sessionId,
-                label: form.label.trim() || undefined,
+                label: qrLatestFormRef.current.label.trim() || undefined,
               });
               if (cancelled) return;
               if (polled.status === "pending") {
@@ -658,7 +674,7 @@ export function ConnectionsSettings({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [catalogByPlatform, feishuRegion, form.extConfig, form.extSecrets, form.label, form.platform, getLabel, isQrFlowActive, loadSummaries, qrNonce, showToast]);
+  }, [catalogByPlatform, feishuRegion, form.platform, getLabel, isQrFlowActive, loadSummaries, qrNonce, showToast]);
 
   const countByPlatform = useMemo(() => {
     const map = new Map<ConnectorPlatform, number>();
@@ -1496,15 +1512,59 @@ export function ConnectionsSettings({
 
           {isQrFlowActive ? (
             <div className="pp-conn-qr-stage">
-              <div className="pp-onboard-field" style={{ width: "100%", maxWidth: 340, marginBottom: 12 }}>
-                <label className="pp-onboard-label">连接别名（选填）</label>
-                <input
-                  type="text"
-                  className="pp-onboard-input"
-                  value={form.label}
-                  onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
-                  placeholder="例如：工作飞书机器人"
-                />
+              <div className="klconn-qr-form">
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label">
+                    连接别名
+                    <span className="pp-onboard-optional">选填</span>
+                  </label>
+                  <input
+                    type="text"
+                    className="pp-onboard-input"
+                    value={form.label}
+                    onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
+                    placeholder={`例如：我的${getShort(form.platform)}`}
+                  />
+                </div>
+                {isExternalPlatformId(form.platform) && (() => {
+                  const extMeta = catalogByPlatform.get(form.platform);
+                  const urlField = extMeta?.configFields?.find((f) => f.type === "url");
+                  const sidecarField = extMeta?.supportsSidecar
+                    ? extMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))
+                    : undefined;
+                  return (
+                    <>
+                      {urlField && (
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label">{urlField.label}</label>
+                          <input
+                            type="url"
+                            className="pp-onboard-input"
+                            value={String(form.extConfig[urlField.key] ?? urlField.defaultValue ?? "")}
+                            placeholder={urlField.placeholder}
+                            onChange={(e) =>
+                              setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [urlField.key]: e.target.value } }))}
+                          />
+                        </div>
+                      )}
+                      {sidecarField && (
+                        <div className="klconn-qr-toggle-row">
+                          <div className="klconn-qr-toggle-copy">
+                            <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                            {sidecarField.help && <span className="klconn-qr-toggle-desc">{sidecarField.help}</span>}
+                          </div>
+                          <Switch
+                            checked={Boolean(form.extConfig[sidecarField.key])}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [sidecarField.key]: checked } }));
+                            }}
+                          />
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
               {form.platform === "feishu" && (
                 <div className="pp-set-pills" style={{ marginBottom: 12 }}>
@@ -1562,11 +1622,22 @@ export function ConnectionsSettings({
                 </p>
               )}
               {qrState.phase === "error" && (
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-                  <p className="keyline-error-text">{qrState.message}</p>
-                  <Button variant="capsule" size="small" onClick={() => setQrNonce((n) => n + 1)}>
-                    重新生成
-                  </Button>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 10, width: "100%" }}>
+                  <div className="klconn-callout" data-tone="error">
+                    <div className="klconn-callout-head">
+                      <CalloutAlertIcon tone="error" />
+                      <span>获取登录二维码失败</span>
+                    </div>
+                    <div className="klconn-callout-copy">{qrState.message}</div>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
+                    <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>
+                      重新获取二维码
+                    </Button>
+                    <Button variant="text" size="small" onClick={() => { setSetupMode("manual"); setModalError(null); }}>
+                      改用手动配置
+                    </Button>
+                  </div>
                 </div>
               )}
             </div>
@@ -2048,11 +2119,12 @@ export function ConnectionsSettings({
               )}
 
               {testResult && (
-                <div
-                  className="pp-conn-warn-banner"
-                  style={testResult.ok ? { borderColor: "var(--keyline-status-success, #22c55e)", color: "var(--keyline-status-success, #22c55e)" } : undefined}
-                >
-                  {testResult.ok ? `✅ ${testResult.message}` : `⚠ ${testResult.message}`}
+                <div className="klconn-callout" data-tone={testResult.ok ? "ok" : "warn"}>
+                  <div className="klconn-callout-head">
+                    <CalloutAlertIcon tone={testResult.ok ? "ok" : "warn"} />
+                    <span>{testResult.ok ? "连通性校验通过" : "连通性校验未通过"}</span>
+                  </div>
+                  <div className="klconn-callout-copy">{testResult.message}</div>
                 </div>
               )}
               {modalError && <p className="keyline-error-text">{modalError}</p>}
@@ -2077,120 +2149,167 @@ export function ConnectionsSettings({
       {/* Import .klconn Extension Preview Modal */}
       <Modal
         open={Boolean(importPreview)}
+        className="agent-form-modal klconn-install-modal"
         title={importPreview?.isUpgrade ? "升级连接器扩展" : "导入连接器扩展"}
         onCancel={() => { if (!importingExt) { setImportPreview(null); setPendingImportSource(null); } }}
+        actions={importPreview ? (
+          <div className="klconn-modal-actions">
+            <Button
+              variant="text"
+              disabled={importingExt}
+              onClick={() => { setImportPreview(null); setPendingImportSource(null); }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="filled"
+              disabled={importingExt}
+              onClick={() => { void handleConfirmImportExtension(); }}
+            >
+              {importingExt ? "正在安装…" : importPreview.isUpgrade ? "确认升级并启用" : "确认导入并启用"}
+            </Button>
+          </div>
+        ) : undefined}
       >
-        {importPreview && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <span className="pp-conn-brand-icon" data-platform={importPreview.platform}>
+        {importPreview && (() => {
+          const displayPerms = normalizeDisplayPermissions(importPreview.permissions);
+          const formatLabel = importPreview.format === "klconn-zip-v1" ? "扩展包 (.klconn)" : "本地开发目录";
+          return (
+            <div className="klconn-review-body">
+              <div className="klconn-review-hero">
                 <img
-                  className="pp-conn-brand-img"
+                  className="klconn-review-icon"
                   src={importPreview.iconDataUrl || getLogo(importPreview.platform)}
                   alt=""
                   draggable={false}
                 />
-              </span>
-              <div className="pp-conn-tile-titles">
-                <span className="pp-conn-tile-name">
-                  {importPreview.name}
-                  {" "}
-                  <span className="pp-skill-source">
-                    {importPreview.isUpgrade
-                      ? `v${importPreview.existingVersion} → v${importPreview.version}`
-                      : `v${importPreview.version}`}
-                  </span>
-                </span>
-                <span className="pp-conn-tile-cat">
-                  {importPreview.platform}
-                  {importPreview.author ? ` · 作者：${importPreview.author}` : ""}
-                  {` · ${importPreview.fileCount} 个文件 (${Math.max(1, Math.round(importPreview.totalBytes / 1024))} KB)`}
-                  {importPreview.checksumVerified ? " · SHA-256 已校验" : " · 本地开发包"}
-                </span>
-              </div>
-            </div>
-
-            <p className="pp-set-desc" style={{ margin: 0, lineHeight: 1.6 }}>{importPreview.tagline}</p>
-
-            {importPreview.riskNotice && (
-              <div className="pp-conn-warn-banner">
-                ⚠ 风险提示：{importPreview.riskNotice}
-              </div>
-            )}
-
-            <div className="pp-set-card" style={{ padding: "10px 12px" }}>
-              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>扩展声明权限</div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {importPreview.permissions.map((perm) => {
-                  const meta = CONNECTOR_EXTENSION_PERMISSION_LABELS[perm];
-                  return (
-                    <span
-                      key={perm}
-                      className="pp-conn-tile-tag"
-                      style={meta?.elevated ? { borderColor: "var(--keyline-status-warn, #d97706)", color: "var(--keyline-status-warn, #d97706)" } : undefined}
-                    >
-                      {meta?.label ?? perm}
+                <div className="klconn-review-head">
+                  <div className="klconn-review-title-row">
+                    <span className="klconn-review-title">{importPreview.name}</span>
+                    <span className="klconn-review-ver">
+                      {importPreview.isUpgrade
+                        ? `v${importPreview.existingVersion} → v${importPreview.version}`
+                        : `v${importPreview.version}`}
                     </span>
-                  );
-                })}
-                {importPreview.supportsSidecar && importPreview.sidecarCommand && (
-                  <span className="pp-conn-tile-tag">
-                    托管命令：{importPreview.sidecarCommand}
-                  </span>
-                )}
+                  </div>
+                  <div className="klconn-review-meta">
+                    <span>{importPreview.platform}</span>
+                    {importPreview.author && <span>· {importPreview.author}</span>}
+                    <span>· {importPreview.fileCount} 个文件（{formatExtensionBytes(importPreview.totalBytes)}）</span>
+                  </div>
+                  <div className="klconn-review-tags">
+                    <span className="klconn-review-tag">{formatLabel}</span>
+                    <span className="klconn-review-tag">{importPreview.category}</span>
+                    {importPreview.checksumVerified && (
+                      <span className="klconn-review-tag" data-tone="ok">SHA-256 校验通过</span>
+                    )}
+                    {importPreview.riskLevel === "elevated" && (
+                      <span className="klconn-review-tag" data-tone="warn">高权限 / 非官方协议</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <p className="klconn-review-desc">{importPreview.tagline}</p>
+
+              {importPreview.isUpgrade && (
+                <div className="klconn-callout" data-tone="info">
+                  <div className="klconn-callout-head">
+                    <CalloutAlertIcon tone="info" />
+                    <span>原地升级</span>
+                  </div>
+                  <div className="klconn-callout-copy">
+                    将从 v{importPreview.existingVersion} 升级到 v{importPreview.version}。仅更新扩展代码包，既有连接配置、钥匙串密钥与隔离数据目录将完整保留。
+                  </div>
+                </div>
+              )}
+
+              {importPreview.riskNotice && (
+                <div className="klconn-callout" data-tone="warn">
+                  <div className="klconn-callout-head">
+                    <CalloutAlertIcon tone="warn" />
+                    <span>安全与风控提示</span>
+                  </div>
+                  <div className="klconn-callout-copy">{importPreview.riskNotice}</div>
+                </div>
+              )}
+
+              <div className="klconn-review-section">
+                <div className="klconn-review-section-title">申请权限</div>
+                <div className="klconn-review-perms">
+                  {displayPerms.map((perm) => {
+                    const meta = CONNECTOR_EXTENSION_PERMISSION_LABELS[perm];
+                    return (
+                      <span
+                        key={perm}
+                        className="klconn-review-perm"
+                        data-elevated={meta?.elevated || undefined}
+                      >
+                        {meta?.label ?? perm}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {importPreview.supportsSidecar && importPreview.sidecarCommand && (
+                <div className="klconn-callout" data-tone="info">
+                  <div className="klconn-callout-head">
+                    <CalloutAlertIcon tone="info" />
+                    <span>可选托管后台服务（Sidecar）</span>
+                  </div>
+                  <div className="klconn-callout-copy">
+                    该扩展支持在连接配置中按需启用 Keyline 托管后台服务，不会自动开放任意 Shell。
+                  </div>
+                  <div className="klconn-callout-code-row">
+                    <span className="klconn-review-section-title">声明命令：</span>
+                    <code className="klconn-code">{importPreview.sidecarCommand}</code>
+                  </div>
+                </div>
+              )}
+
+              <div className="klconn-review-footnote">
+                扩展以独立子进程沙箱运行，持久化数据隔离托管在 <code>connector-extensions-data/{importPreview.slug}</code>，凭据仅加密写入系统钥匙串。
               </div>
             </div>
-
-            <div className="pp-org-modal-footer">
-              <Button
-                variant="text"
-                size="small"
-                disabled={importingExt}
-                onClick={() => { setImportPreview(null); setPendingImportSource(null); }}
-              >
-                取消
-              </Button>
-              <Button
-                variant="filled"
-                size="small"
-                disabled={importingExt}
-                onClick={() => { void handleConfirmImportExtension(); }}
-              >
-                {importingExt ? "正在安装…" : importPreview.isUpgrade ? "确认升级并启用" : "确认导入并启用"}
-              </Button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </Modal>
 
       {/* Uninstall Extension Confirmation Modal */}
       <Modal
         open={Boolean(confirmUninstallExt)}
-        title="卸载连接器扩展"
+        className="agent-form-modal klconn-uninstall-modal"
+        title={confirmUninstallExt ? `卸载「${confirmUninstallExt.name}」` : "卸载连接器扩展"}
         onCancel={() => setConfirmUninstallExt(null)}
+        actions={confirmUninstallExt ? (
+          <div className="klconn-modal-actions">
+            <Button variant="text" onClick={() => setConfirmUninstallExt(null)}>
+              取消
+            </Button>
+            <Button
+              variant="filled"
+              data-destructive="true"
+              onClick={() => { void handleConfirmUninstallExtension(); }}
+            >
+              确认卸载
+            </Button>
+          </div>
+        ) : undefined}
       >
         {confirmUninstallExt && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <p className="pp-set-desc" style={{ margin: 0, lineHeight: 1.6 }}>
-              确定卸载扩展「<strong>{confirmUninstallExt.name}</strong>」（<code>{confirmUninstallExt.platform}</code>）吗？
-              卸载后会停止正在运行的扩展进程与托管 Sidecar。
+          <div className="klconn-review-body">
+            <p className="klconn-review-desc">
+              卸载后会立即停止「{confirmUninstallExt.name}」（<code>{confirmUninstallExt.platform}</code>）正在运行的扩展子进程与托管 Sidecar。
             </p>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+            <label className="klconn-delete-checkbox">
               <input
                 type="checkbox"
                 checked={uninstallPurgeData}
                 onChange={(e) => setUninstallPurgeData(e.target.checked)}
               />
-              同时删除该扩展私有数据目录中的本地缓存
+              <span>同时删除扩展私有数据目录（<code>connector-extensions-data/{confirmUninstallExt.slug}</code>）中的本地缓存</span>
             </label>
-            <div className="pp-org-modal-footer">
-              <Button variant="text" size="small" onClick={() => setConfirmUninstallExt(null)}>
-                取消
-              </Button>
-              <Button variant="filled" size="small" onClick={() => { void handleConfirmUninstallExtension(); }}>
-                确认卸载
-              </Button>
-            </div>
           </div>
         )}
       </Modal>

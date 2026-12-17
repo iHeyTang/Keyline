@@ -458,9 +458,13 @@ export class ManagedSidecarSupervisor {
     });
 
     child.on("error", (err) => {
-      this.lastError = err.message;
-      earlyExitError = err;
-      this.onLog?.("error", `[sidecar] spawn error: ${err.message}`);
+      const errCode = (err as NodeJS.ErrnoException).code;
+      const friendly = errCode === "ENOENT"
+        ? `未在本机找到托管服务命令「${this.spec.command}」，请先安装对应 CLI 后重试，或关闭自动托管改用 Attach 模式连接已有服务。`
+        : err.message;
+      this.lastError = friendly;
+      earlyExitError = new Error(friendly);
+      this.onLog?.("error", `[sidecar] spawn error: ${friendly}`);
     });
 
     child.on("exit", (code, signal) => {
