@@ -20,19 +20,25 @@ import {
   type CliInstallProcessHandle,
 } from "../cli-package-installer.ts";
 import {
+  ExternalConnectorPluginAdapter,
   FORBIDDEN_SIDECAR_COMMANDS,
   resolveSidecarExecutable,
   sidecarManagedToolsDir,
 } from "../connectors/external-connector-adapter.ts";
-import { validateConnectorExtensionManifest } from "../connectors/extension-registry.ts";
+import { buildExternalPlatformMeta } from "../connectors/platform-catalog.ts";
+import type { ConnectorManager } from "../connectors/connector-manager.ts";
 import type {
+  ConnectorDefaultPolicies,
   ConnectorFieldSpec,
   ConnectorFieldType,
+  ConnectorPlatformRole,
   ConnectorSecretFieldSpec,
-  ConnectorSidecarInstallJob,
   ConnectorSidecarInstallManager,
   ExternalConnectorPlatform,
+  PluginConnectorContribution,
+  PluginSidecarInstallJob,
 } from "../connectors/types.ts";
+import { clearLoginShellPathCache, runVersionProbe } from "../runtime-adapter.ts";
 import {
   buildChecksumsDocument,
   createZipArchive,
@@ -136,6 +142,7 @@ const ALLOWED_ACTION_SLOTS = new Set<PluginContextActionSlot>([
   "desk.header",
 ]);
 const ALLOWED_ISOLATION = new Set<ExecutionIsolationStrength>(["process", "container", "remote_vm"]);
+const ALLOWED_CONNECTOR_ROLES = new Set<ConnectorPlatformRole>(["im_chat", "account_bridge", "feed"]);
 
 function currentOsTag(): KeylinePluginOs {
   if (process.platform === "darwin") return "macos";
@@ -304,52 +311,90 @@ function parseSidecarSpec(
   };
 }
 
+function parseConnectorContributions(rawConnectors: unknown): PluginConnectorContribution[] {
+  if (!Array.isArray(rawConnectors)) return [];
+  if (rawConnectors.length > 8) {
+    throw new Error("contributes.connectors 数量超过上限（8）。");
+  }
+  return rawConnectors.map((conn) => {
+    if (!isPlainObject(conn)) {
+      throw new Error("contributes.connectors 条目格式非法。");
+    }
+    const id = typeof conn.id === "string" && conn.id.trim() ? conn.id.trim() : undefined;
+    if (id && !SAFE_ID_RE.test(id)) {
+      throw new Error(`contributes.connectors.id 非法：${id}`);
+    }
+    const role = typeof conn.role === "string" && ALLOWED_CONNECTOR_ROLES.has(conn.role as ConnectorPlatformRole)
+      ? (conn.role as ConnectorPlatformRole)
+      : null;
+    if (!role) {
+      throw new Error("contributes.connectors.role 必须是 im_chat、account_bridge 或 feed。");
+    }
+    if (!isPlainObject(conn.capabilities)) {
+      throw new Error("contributes.connectors.capabilities 缺失。");
+    }
+    const rawCaps = conn.capabilities;
+    const ingestion = Array.isArray(rawCaps.ingestion)
+      ? rawCaps.ingestion.filter((v): v is "push_ws" | "pull_poll" => v === "push_ws" || v === "pull_poll")
+      : [];
+    if (ingestion.length === 0) {
+      throw new Error("contributes.connectors.capabilities.ingestion 至少包含 push_ws 或 pull_poll。");
+    }
+    const identities = Array.isArray(rawCaps.identities)
+      ? rawCaps.identities.filter((v): v is "bot" | "user_oauth" | "feed_public" =>
+        v === "bot" || v === "user_oauth" || v === "feed_public")
+      : ["bot" as const];
+    const rawOutbound = isPlainObject(rawCaps.outbound) ? rawCaps.outbound : {};
+    const maxTextCharsRaw = Number(rawOutbound.maxTextChars ?? 4_000);
+    const maxTextChars = Number.isFinite(maxTextCharsRaw) && maxTextCharsRaw >= 200
+      ? Math.min(Math.floor(maxTextCharsRaw), 64_000)
+      : 4_000;
+    const configFields = conn.configFields !== undefined ? parseFieldSpecs(conn.configFields, 32) : undefined;
+    const secretFields = conn.secretFields !== undefined ? parseSecretFieldSpecs(conn.secretFields, 16) : undefined;
+
+    return {
+      ...(id ? { id } : {}),
+      role,
+      capabilities: {
+        ingestion,
+        identities: identities.length > 0 ? identities : ["bot"],
+        outbound: {
+          canReply: rawOutbound.canReply !== false,
+          canSendProactive: Boolean(rawOutbound.canSendProactive),
+          supportsThreads: Boolean(rawOutbound.supportsThreads),
+          supportsInteractiveCard: Boolean(rawOutbound.supportsInteractiveCard),
+          maxTextChars,
+        },
+        role,
+        supportsGroups: Boolean(rawCaps.supportsGroups),
+        ...(typeof rawCaps.supportsRemoteApproval === "boolean" ? { supportsRemoteApproval: rawCaps.supportsRemoteApproval } : {}),
+        supportsQrOnboarding: Boolean(rawCaps.supportsQrOnboarding),
+        supportsChatDiscovery: Boolean(rawCaps.supportsChatDiscovery),
+        supportsMediaDownload: rawCaps.supportsMediaDownload !== false,
+        supportsTypingIndicator: Boolean(rawCaps.supportsTypingIndicator),
+      },
+      ...(isPlainObject(conn.defaultPolicies)
+        ? { defaultPolicies: conn.defaultPolicies as ConnectorDefaultPolicies }
+        : {}),
+      ...(configFields ? { configFields } : {}),
+      ...(secretFields ? { secretFields } : {}),
+    };
+  });
+}
+
 /**
- * Validates a unified Keyline Plugin v1 manifest (`kind: "plugin"`) OR transparently
- * normalizes a legacy `.klconn` (`kind: "connector"`) manifest into the unified schema.
+ * Validates a unified Keyline Plugin v1 manifest (`kind: "plugin"`).
  */
 export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManifest {
   if (!isPlainObject(raw)) {
     throw new Error("manifest.json 必须是合法的 JSON 对象。");
   }
 
-  // Seamless backwards compatibility with `.klconn` v1 (`kind: "connector"`)
-  if (raw.kind === "connector") {
-    const legacy = validateConnectorExtensionManifest(raw);
-    return {
-      schemaVersion: 1,
-      kind: "plugin",
-      sourceKind: "connector",
-      slug: legacy.slug,
-      name: legacy.name,
-      ...(legacy.shortName ? { shortName: legacy.shortName } : {}),
-      version: legacy.version,
-      ...(legacy.author ? { author: legacy.author } : {}),
-      category: legacy.category,
-      tagline: legacy.tagline,
-      ...(legacy.icon ? { icon: legacy.icon } : {}),
-      ...(legacy.os ? { os: legacy.os } : {}),
-      ...(legacy.engines ? { engines: legacy.engines } : {}),
-      riskLevel: legacy.riskLevel ?? (legacy.runtime.sidecar ? "elevated" : "standard"),
-      ...(legacy.riskNotice ? { riskNotice: legacy.riskNotice } : {}),
-      runtime: {
-        mode: "daemon",
-        transport: "stdio",
-        entry: legacy.runtime.entry,
-        permissions: [...legacy.runtime.permissions],
-        ...(legacy.runtime.sidecar ? { sidecar: { ...legacy.runtime.sidecar } } : {}),
-      },
-      contributes: {
-        connectors: [legacy.connector],
-      },
-    };
-  }
-
   if (raw.schemaVersion !== 1) {
     throw new Error("不支持的 Keyline Plugin schemaVersion（当前仅支持 1）。");
   }
   if (raw.kind !== "plugin") {
-    throw new Error("manifest.json 缺少 kind: \"plugin\"（或兼容的 kind: \"connector\"）。");
+    throw new Error("manifest.json 缺少 kind: \"plugin\"。");
   }
 
   const slug = typeof raw.slug === "string" ? raw.slug.trim().toLowerCase() : "";
@@ -419,6 +464,10 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   }
   const rawC = raw.contributes;
   const contributes: KeylinePluginContributes = {};
+
+  if (Array.isArray(rawC.connectors) && rawC.connectors.length > 0) {
+    contributes.connectors = parseConnectorContributions(rawC.connectors);
+  }
 
   if (Array.isArray(rawC.workspaceHooks) && rawC.workspaceHooks.length > 0) {
     if (!permissions.includes("workspace:hooks")) {
@@ -615,7 +664,6 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   return {
     schemaVersion: 1,
     kind: "plugin",
-    sourceKind: "plugin",
     slug,
     name,
     ...(shortName ? { shortName } : {}),
@@ -764,6 +812,7 @@ export interface KeylinePluginImportSource {
 
 export interface KeylinePluginRegistryOptions {
   dataDir: string;
+  connectorManager?: ConnectorManager;
   nodePath?: string;
   disableSandbox?: boolean;
   onEvent?: (event: PluginRuntimeEvent) => void;
@@ -982,6 +1031,7 @@ export class KeylinePluginRegistry {
   private readonly pluginDataRoot: string;
   private readonly registryPath: string;
   private readonly bindingsPath: string;
+  private readonly connectorManager?: ConnectorManager;
   private readonly nodePath: string;
   private readonly disableSandbox: boolean;
   private readonly onEvent?: (event: PluginRuntimeEvent) => void;
@@ -991,8 +1041,9 @@ export class KeylinePluginRegistry {
   readonly localBackend = new LocalExecutionBackend();
   private readonly state = new Map<string, PersistedPluginEntry>();
   private readonly hosts = new Map<string, PluginProcessHost>();
+  private readonly connectorAdapters = new Map<string, ExternalConnectorPluginAdapter[]>();
   private readonly manifests = new Map<string, KeylinePluginManifest>();
-  private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<ConnectorSidecarInstallJob>>();
+  private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<PluginSidecarInstallJob>>();
   private readonly eventListeners = new Set<(event: PluginRuntimeEvent) => void>();
   private bindings: PersistedProjectBindingsFile = {
     version: 1,
@@ -1006,6 +1057,7 @@ export class KeylinePluginRegistry {
     this.pluginDataRoot = join(options.dataDir, KEYLINE_PLUGINS_DATA_DIR_NAME);
     this.registryPath = join(this.pluginsRoot, KEYLINE_PLUGIN_REGISTRY_FILE);
     this.bindingsPath = join(this.pluginsRoot, KEYLINE_PLUGIN_BINDINGS_FILE);
+    this.connectorManager = options.connectorManager;
     this.nodePath = options.nodePath ?? process.execPath;
     this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
     this.onEvent = options.onEvent;
@@ -1169,6 +1221,101 @@ export class KeylinePluginRegistry {
     throw new Error(`未知宿主回调方法：${method}`);
   }
 
+  private resolveConnectorPlatform(
+    slug: string,
+    connector: PluginConnectorContribution,
+    totalCount: number,
+  ): ExternalConnectorPlatform {
+    if (totalCount > 1 && connector.id) {
+      return `ext:${slug}:${connector.id}` as ExternalConnectorPlatform;
+    }
+    return `ext:${slug}` as ExternalConnectorPlatform;
+  }
+
+  private connectorPlatformsForManifest(slug: string, manifest: KeylinePluginManifest): ExternalConnectorPlatform[] {
+    const connectors = manifest.contributes.connectors ?? [];
+    if (connectors.length === 0) return [];
+    return connectors.map((c) => this.resolveConnectorPlatform(slug, c, connectors.length));
+  }
+
+  private hasNonConnectorDaemonRuntime(manifest: KeylinePluginManifest): boolean {
+    if (manifest.runtime.mode !== "daemon") return false;
+    const c = manifest.contributes;
+    const hasConnectors = Boolean(c.connectors?.length);
+    const hasOther = Boolean(
+      c.workspaceHooks?.length
+      || c.workspacePanels?.length
+      || c.contextActions?.length
+      || c.executionBackends?.length
+      || c.agentTools?.length
+      || c.microTools?.length
+      || c.statusBadges?.length,
+    );
+    return hasOther || !hasConnectors;
+  }
+
+  private registerPluginConnectors(
+    slug: string,
+    manifest: KeylinePluginManifest,
+    options?: { restartEndpoints?: boolean },
+  ): void {
+    const connectors = manifest.contributes.connectors ?? [];
+    if (!this.connectorManager || connectors.length === 0) return;
+    const pkgDir = this.packageDirFor(slug);
+    const dataDir = this.dataDirFor(slug);
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
+    const sidecarProbe = manifest.runtime.sidecar
+      ? resolveSidecarExecutable(pkgDir, dataDir, manifest.runtime.sidecar.command, this.nodePath)
+      : undefined;
+
+    const adapters: ExternalConnectorPluginAdapter[] = [];
+    for (const connector of connectors) {
+      const platform = this.resolveConnectorPlatform(slug, connector, connectors.length);
+      const meta = buildExternalPlatformMeta(
+        manifest,
+        connector,
+        platform,
+        iconDataUrl,
+        sidecarProbe?.found,
+        sidecarProbe?.source,
+      );
+      const adapter = new ExternalConnectorPluginAdapter({
+        manifest,
+        connector,
+        platform,
+        packageDir: pkgDir,
+        dataDir,
+        nodePath: this.nodePath,
+        disableSandbox: this.disableSandbox,
+        onLog: this.onLog,
+      });
+      adapters.push(adapter);
+      this.connectorManager.registerPlugin(adapter, meta);
+      if (options?.restartEndpoints) {
+        for (const ep of this.connectorManager.store.listEndpoints(platform)) {
+          if (ep.enabled) {
+            void this.connectorManager.restartEndpoint(ep.id);
+          }
+        }
+      }
+    }
+    this.connectorAdapters.set(slug, adapters);
+  }
+
+  private async unregisterPluginConnectors(slug: string): Promise<void> {
+    const adapters = this.connectorAdapters.get(slug);
+    if (!adapters || adapters.length === 0) return;
+    this.connectorAdapters.delete(slug);
+    if (this.connectorManager) {
+      for (const adapter of adapters) {
+        await this.connectorManager.unregisterPlugin(adapter.platform);
+      }
+    } else {
+      await Promise.allSettled(adapters.map((a) => a.dispose()));
+    }
+  }
+
   private createHostForPlugin(slug: string, manifest: KeylinePluginManifest): PluginProcessHost {
     const host = new PluginProcessHost({
       manifest,
@@ -1190,17 +1337,20 @@ export class KeylinePluginRegistry {
       const manifest = this.readInstalledManifest(slug);
       if (!manifest) continue;
       this.manifests.set(slug, manifest);
-      if (entry.enabled && manifest.runtime.mode === "daemon") {
-        if (!this.hosts.has(slug)) {
-          this.createHostForPlugin(slug, manifest);
-        }
+      if (!entry.enabled) continue;
+      if (manifest.os && !manifest.os.includes(currentOsTag())) continue;
+      if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
+        this.createHostForPlugin(slug, manifest);
+      }
+      if (manifest.contributes.connectors?.length) {
+        this.registerPluginConnectors(slug, manifest);
       }
     }
     return this.listPlugins();
   }
 
   private readSourceEntries(source: KeylinePluginImportSource): {
-    format: "klplugin-zip-v1" | "klconn-zip-v1" | "directory";
+    format: "klplugin-zip-v1" | "directory";
     entries: ZipReadEntry[];
     manifest: KeylinePluginManifest;
     hasChecksums: boolean;
@@ -1208,14 +1358,14 @@ export class KeylinePluginRegistry {
     iconDataUrl?: string;
     totalBytes: number;
   } {
-    let format: "klplugin-zip-v1" | "klconn-zip-v1" | "directory";
+    let format: "klplugin-zip-v1" | "directory";
     let entries: ZipReadEntry[];
 
     if (source.archiveBuffer || source.archiveBase64) {
       const buf = source.archiveBuffer
         ?? Buffer.from(source.archiveBase64!.replace(/^data:[^;]+;base64,/, "").trim(), "base64");
       if (!isZipBuffer(buf)) {
-        throw new Error("导入的文件不是有效的 .klplugin / .klconn (ZIP) 插件包。");
+        throw new Error("导入的文件不是有效的 .klplugin (ZIP) 插件包。");
       }
       format = "klplugin-zip-v1";
       entries = extractZipArchive(buf, {
@@ -1254,9 +1404,6 @@ export class KeylinePluginRegistry {
       throw new Error("manifest.json 解析失败，不是合法的 JSON。");
     }
     const manifest = validateKeylinePluginManifest(rawManifest);
-    if (format === "klplugin-zip-v1" && manifest.sourceKind === "connector") {
-      format = "klconn-zip-v1";
-    }
 
     if (manifest.os && !manifest.os.includes(currentOsTag())) {
       throw new Error(`此插件仅支持 ${manifest.os.join(" / ")}，当前系统为 ${currentOsTag()}。`);
@@ -1316,7 +1463,6 @@ export class KeylinePluginRegistry {
       ...(manifest.author ? { author: manifest.author } : {}),
       category: manifest.category,
       tagline: manifest.tagline,
-      sourceKind: manifest.sourceKind ?? "plugin",
       runtimeMode: manifest.runtime.mode,
       permissions: manifest.runtime.permissions,
       elevatedPermissions,
@@ -1362,6 +1508,7 @@ export class KeylinePluginRegistry {
       await prevHost.stop({ preserveDetachedSidecar: false });
       this.hosts.delete(manifest.slug);
     }
+    await this.unregisterPluginConnectors(manifest.slug);
 
     mkdirSync(this.pluginsRoot, { recursive: true, mode: 0o700 });
     const pkgDir = this.packageDirFor(manifest.slug);
@@ -1386,7 +1533,7 @@ export class KeylinePluginRegistry {
 
     const now = Date.now();
     const existing = this.state.get(manifest.slug);
-    const enabled = source.enable !== false;
+    const enabled = source.enable ?? existing?.enabled ?? true;
     this.state.set(manifest.slug, {
       slug: manifest.slug,
       enabled,
@@ -1400,8 +1547,13 @@ export class KeylinePluginRegistry {
 
     this.manifests.set(manifest.slug, manifest);
     mkdirSync(this.dataDirFor(manifest.slug), { recursive: true, mode: 0o700 });
-    if (enabled && manifest.runtime.mode === "daemon") {
-      this.createHostForPlugin(manifest.slug, manifest);
+    if (enabled) {
+      if (this.hasNonConnectorDaemonRuntime(manifest)) {
+        this.createHostForPlugin(manifest.slug, manifest);
+      }
+      if (manifest.contributes.connectors?.length) {
+        this.registerPluginConnectors(manifest.slug, manifest, { restartEndpoints: true });
+      }
     }
 
     const record = this.getPlugin(manifest.slug);
@@ -1419,26 +1571,39 @@ export class KeylinePluginRegistry {
     entry.updatedAt = Date.now();
     this.saveRegistryFile();
 
-    if (enabled && manifest.runtime.mode === "daemon") {
-      if (!this.hosts.has(slug)) {
+    if (enabled) {
+      if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
         this.createHostForPlugin(slug, manifest);
       }
-    } else if (!enabled) {
+      if (manifest.contributes.connectors?.length) {
+        this.registerPluginConnectors(slug, manifest, { restartEndpoints: true });
+      }
+    } else {
       const host = this.hosts.get(slug);
       if (host) {
         await host.stop({ preserveDetachedSidecar: false });
         this.hosts.delete(slug);
       }
+      await this.unregisterPluginConnectors(slug);
     }
     return this.getPlugin(slug)!;
   }
 
+  private disposeSidecarInstallJob(slug: string): void {
+    const job = this.sidecarInstallJobs.get(slug);
+    if (!job) return;
+    job.dispose();
+    this.sidecarInstallJobs.delete(slug);
+  }
+
   async uninstallPlugin(slug: string, options?: { purgeData?: boolean }): Promise<{ removed: boolean }> {
+    this.disposeSidecarInstallJob(slug);
     const host = this.hosts.get(slug);
     if (host) {
       await host.stop({ preserveDetachedSidecar: false });
       this.hosts.delete(slug);
     }
+    await this.unregisterPluginConnectors(slug);
     this.manifests.delete(slug);
     const existed = this.state.delete(slug);
     this.saveRegistryFile();
@@ -1456,22 +1621,28 @@ export class KeylinePluginRegistry {
     const dataDir = this.dataDirFor(slug);
     const probe = resolveSidecarExecutable(pkgDir, dataDir, spec.command, this.nodePath);
     const host = this.hosts.get(slug);
+    const connectorSidecar = this.connectorAdapters.get(slug)?.[0]?.getSidecarStatus();
     const jobHandle = this.sidecarInstallJobs.get(slug);
+    const source = connectorSidecar?.source ?? probe.source;
+    const resolvedPath = connectorSidecar?.resolvedPath ?? probe.resolvedPath;
     return {
       slug,
       configured: true,
       command: spec.command,
       detached: Boolean(spec.detached),
-      installed: probe.found,
-      running: Boolean(host?.isRunning()),
-      ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
+      installed: connectorSidecar ? connectorSidecar.installed : probe.found,
+      running: Boolean(connectorSidecar?.running) || Boolean(host?.isRunning()),
+      ...(source ? { source } : {}),
+      ...(connectorSidecar?.pid ? { pid: connectorSidecar.pid } : {}),
+      ...(resolvedPath ? { resolvedPath } : {}),
       ...(host?.resolveSidecarSocketPath() ? { socketPath: host.resolveSidecarSocketPath() } : {}),
       canAutoInstall: Boolean(spec.install),
       ...(spec.install ? {
         installManager: spec.install.manager,
         installPackage: spec.install.packageName,
-        installDescription: spec.install.description,
+        ...(spec.install.description ? { installDescription: spec.install.description } : {}),
       } : {}),
+      ...(connectorSidecar?.lastError ? { lastError: connectorSidecar.lastError } : {}),
       ...(jobHandle ? { job: jobHandle.snapshot() } : {}),
     };
   }
@@ -1481,6 +1652,11 @@ export class KeylinePluginRegistry {
     const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
     if (!entry || !manifest) return null;
     const host = this.hosts.get(slug);
+    const connectorPlatforms = this.connectorPlatformsForManifest(slug, manifest);
+    const connectorEndpointCount = this.connectorManager && connectorPlatforms.length > 0
+      ? connectorPlatforms.reduce((sum, p) => sum + this.connectorManager!.store.listEndpoints(p).length, 0)
+      : undefined;
+    const sidecar = manifest.runtime.sidecar ? this.buildSidecarStatus(slug, manifest) : undefined;
     return {
       slug,
       enabled: entry.enabled,
@@ -1493,9 +1669,11 @@ export class KeylinePluginRegistry {
       totalBytes: entry.totalBytes,
       iconDataUrl: this.readInstalledIconDataUrl(slug, manifest),
       manifest,
-      running: Boolean(host?.isRunning()),
+      running: Boolean(host?.isRunning()) || Boolean(sidecar?.running),
       ...(host?.getLastError() ? { lastError: host.getLastError() } : {}),
-      ...(manifest.runtime.sidecar ? { sidecar: this.buildSidecarStatus(slug, manifest) } : {}),
+      ...(sidecar ? { sidecar } : {}),
+      ...(connectorPlatforms.length > 0 ? { connectorPlatforms } : {}),
+      ...(connectorEndpointCount !== undefined ? { connectorEndpointCount } : {}),
     };
   }
 
@@ -1508,7 +1686,27 @@ export class KeylinePluginRegistry {
     return out.sort((a, b) => b.installedAt - a.installedAt);
   }
 
-  async startSidecarInstall(slug: string): Promise<ConnectorSidecarInstallJob> {
+  cancelSidecarInstall(slug: string): PluginSidecarInstallJob | null {
+    const job = this.sidecarInstallJobs.get(slug);
+    if (!job) return null;
+    return job.cancel("已取消安装。");
+  }
+
+  listSidecarInstallJobs(options?: { activeOnly?: boolean }): PluginSidecarInstallJob[] {
+    const activeOnly = Boolean(options?.activeOnly);
+    const items: PluginSidecarInstallJob[] = [];
+    for (const handle of this.sidecarInstallJobs.values()) {
+      if (activeOnly && handle.record.status !== "running") continue;
+      items.push(handle.snapshot());
+    }
+    return items.sort((a, b) => {
+      if (a.status === "running" && b.status !== "running") return -1;
+      if (b.status === "running" && a.status !== "running") return 1;
+      return b.startedAt - a.startedAt;
+    });
+  }
+
+  async startSidecarInstall(slug: string): Promise<PluginSidecarInstallJob> {
     const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
     if (!manifest?.runtime.sidecar?.install) {
       throw new Error(`插件「${slug}」未声明可自动安装的 Sidecar。`);
@@ -1531,12 +1729,13 @@ export class KeylinePluginRegistry {
       managedPackageJsonName: `keyline-plugin-sidecar-${slug}`,
     });
     const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
-    const record: ConnectorSidecarInstallJob = {
+    const connectorPlatforms = this.connectorPlatformsForManifest(slug, manifest);
+    const record: PluginSidecarInstallJob = {
       jobId: `plugin-sidecar:${randomUUID().slice(0, 12)}`,
       slug,
-      platform: `ext:${slug}` as ExternalConnectorPlatform,
-      extensionName: manifest.name,
-      extensionShortName: manifest.shortName?.trim() || manifest.name,
+      ...(connectorPlatforms[0] ? { platform: connectorPlatforms[0] } : {}),
+      pluginName: manifest.name,
+      pluginShortName: manifest.shortName?.trim() || manifest.name,
       ...(iconDataUrl ? { iconDataUrl } : {}),
       command: sidecarSpec.command,
       manager: spec.manager,
@@ -1547,12 +1746,13 @@ export class KeylinePluginRegistry {
       logs: [`$ ${plan.commandLine}`],
       startedAt: Date.now(),
     };
-    const handle = spawnCliInstallJob<ConnectorSidecarInstallJob>({
+    const handle = spawnCliInstallJob<PluginSidecarInstallJob>({
       record,
       plan,
       timeoutMs: CLI_INSTALL_TIMEOUT_MS,
       maxLogLines: CLI_INSTALL_MAX_LOG_LINES,
       onVerifyAfterExit: async () => {
+        clearLoginShellPathCache();
         const probe = resolveSidecarExecutable(
           this.packageDirFor(slug),
           this.dataDirFor(slug),
@@ -1562,12 +1762,17 @@ export class KeylinePluginRegistry {
         if (!probe.found) {
           return {
             ok: false,
-            error: `安装包已下载，但未检测到可执行命令「${sidecarSpec.command}」。`,
+            error: `安装包已下载，但未检测到可执行命令「${sidecarSpec.command}」，请检查上方安装日志。`,
           };
         }
+        const detectedVersion = probe.resolvedPath
+          ? await runVersionProbe(probe.resolvedPath).catch(() => undefined)
+          : undefined;
+        this.onLog?.(slug, "info", `Sidecar CLI installed: ${sidecarSpec.command} -> ${probe.resolvedPath ?? ""}`);
         return {
           ok: true,
           installedPath: probe.resolvedPath,
+          ...(detectedVersion ? { detectedVersion } : {}),
           finalLogLine: `✓ 已安装 ${sidecarSpec.command}（${probe.resolvedPath ?? sidecarSpec.command}）`,
         };
       },
@@ -2056,11 +2261,20 @@ export class KeylinePluginRegistry {
   // ── Lifecycle ──
 
   async stopAll(options?: { preserveDetachedSidecars?: boolean }): Promise<void> {
+    for (const slug of [...this.sidecarInstallJobs.keys()]) {
+      this.disposeSidecarInstallJob(slug);
+    }
     const tasks: Promise<void>[] = [];
     for (const host of this.hosts.values()) {
       tasks.push(host.stop({ preserveDetachedSidecar: Boolean(options?.preserveDetachedSidecars) }));
     }
+    for (const adapters of this.connectorAdapters.values()) {
+      for (const adapter of adapters) {
+        tasks.push(adapter.dispose());
+      }
+    }
     await Promise.allSettled(tasks);
     this.hosts.clear();
+    this.connectorAdapters.clear();
   }
 }

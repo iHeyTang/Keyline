@@ -221,7 +221,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
   const installCanConnectNext = Boolean(
     !showBatchCompletedView
     && job?.status === "succeeded"
-    && sidecar
+    && sidecar?.platform
     && onRequestConnectorConnect,
   );
 
@@ -366,10 +366,10 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                   <span
                     className="rt-install-chip"
                     title={sidecar
-                      ? "安装于扩展私有隔离目录（免 sudo，卸载时可一并清理）"
+                      ? "安装于插件私有隔离目录（免 sudo，卸载时可一并清理）"
                       : "全局目录无写入权限，已自动安装到 Keyline 托管目录（免 sudo）"}
                   >
-                    {sidecar ? "扩展隔离目录" : "托管目录"}
+                    {sidecar ? "插件隔离目录" : "托管目录"}
                   </span>
                 )}
                 {batchTotal > 1 && (
@@ -468,7 +468,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                   立即登录
                 </Button>
               </>
-            ) : installCanConnectNext && sidecar ? (
+            ) : installCanConnectNext && sidecar?.platform ? (
               <>
                 <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
                   稍后
@@ -477,7 +477,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                   variant="filled"
                   className="rt-sheet-primary-btn"
                   onClick={() => {
-                    const targetPlatform = sidecar.platform;
+                    const targetPlatform = sidecar.platform!;
                     runtimeInstallManager.closeModal();
                     onRequestConnectorConnect?.(targetPlatform);
                   }}
@@ -627,7 +627,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                 <span className="rt-install-v">
                   {channelLabel}
                   {job.installScope === "managed"
-                    ? (sidecar ? " · Keyline 扩展隔离目录（免 sudo）" : " · Keyline 托管目录（免 sudo）")
+                    ? (sidecar ? " · Keyline 插件隔离目录（免 sudo）" : " · Keyline 托管目录（免 sudo）")
                     : ""}
                 </span>
               </div>

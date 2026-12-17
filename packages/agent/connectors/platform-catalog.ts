@@ -1,12 +1,13 @@
+import type { KeylinePluginManifest } from "../plugins/types.ts";
 import {
   getDynamicPlatformMetadata,
   isExternalConnectorPlatform,
   type BuiltinConnectorPlatform,
-  type ConnectorExtensionManifest,
   type ConnectorPlatform,
   type ConnectorPlatformMeta,
   type ConnectorSidecarSource,
   type ExternalConnectorPlatform,
+  type PluginConnectorContribution,
 } from "./types.ts";
 
 export const BUILTIN_CONNECTOR_PLATFORM_CATALOG: readonly ConnectorPlatformMeta[] = [
@@ -190,23 +191,24 @@ export function getBuiltinPlatformMeta(platform: BuiltinConnectorPlatform): Conn
 }
 
 export function buildExternalPlatformMeta(
-  manifest: ConnectorExtensionManifest,
+  manifest: KeylinePluginManifest,
+  connector: PluginConnectorContribution,
+  platform: ExternalConnectorPlatform,
   iconDataUrl?: string,
   sidecarInstalled?: boolean,
   sidecarSource?: ConnectorSidecarSource,
 ): ConnectorPlatformMeta {
-  const platform = `ext:${manifest.slug}` as ExternalConnectorPlatform;
-  const caps = manifest.connector.capabilities;
+  const caps = connector.capabilities;
   const supportsQrOnboarding = Boolean(caps.supportsQrOnboarding);
   const supportsGroups = Boolean(caps.supportsGroups);
-  const supportsRemoteApproval = caps.supportsRemoteApproval ?? (manifest.connector.role === "im_chat" && caps.outbound.canReply);
+  const supportsRemoteApproval = caps.supportsRemoteApproval ?? (connector.role === "im_chat" && caps.outbound.canReply);
   const sidecarSpec = manifest.runtime.sidecar;
   const supportsSidecar = Boolean(sidecarSpec);
 
   const badges: string[] = [];
   if (supportsQrOnboarding) badges.push("扫码接入");
   if (supportsGroups) badges.push("私聊 / 群聊");
-  else if (manifest.connector.role === "im_chat") badges.push("私聊对话");
+  else if (connector.role === "im_chat") badges.push("私聊对话");
   if (supportsRemoteApproval) badges.push("远程拍板");
   if (supportsSidecar) badges.push("支持托管服务");
   if (badges.length === 0) {
@@ -217,10 +219,10 @@ export function buildExternalPlatformMeta(
     platform,
     name: manifest.name,
     shortName: manifest.shortName?.trim() || manifest.name,
-    category: manifest.category || "第三方扩展",
+    category: manifest.category || "能力插件",
     tagline: manifest.tagline,
     capabilities: badges.slice(0, 4),
-    role: manifest.connector.role,
+    role: connector.role,
     isBuiltin: false,
     ...(iconDataUrl ? { iconDataUrl } : {}),
     supportsQrOnboarding,
@@ -239,14 +241,14 @@ export function buildExternalPlatformMeta(
         ...(sidecarSpec.install.description ? { description: sidecarSpec.install.description } : {}),
       },
     } : {}),
-    riskLevel: manifest.riskLevel ?? (manifest.runtime.permissions.includes("process:sidecar") ? "elevated" : "standard"),
+    riskLevel: manifest.riskLevel,
     ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
-    extensionSlug: manifest.slug,
-    extensionVersion: manifest.version,
-    ...(manifest.author ? { extensionAuthor: manifest.author } : {}),
-    ...(manifest.connector.configFields ? { configFields: manifest.connector.configFields } : {}),
-    ...(manifest.connector.secretFields ? { secretFields: manifest.connector.secretFields } : {}),
-    ...(manifest.connector.defaultPolicies ? { defaultPolicies: manifest.connector.defaultPolicies } : {}),
+    pluginSlug: manifest.slug,
+    pluginVersion: manifest.version,
+    ...(manifest.author ? { pluginAuthor: manifest.author } : {}),
+    ...(connector.configFields ? { configFields: connector.configFields } : {}),
+    ...(connector.secretFields ? { secretFields: connector.secretFields } : {}),
+    ...(connector.defaultPolicies ? { defaultPolicies: connector.defaultPolicies } : {}),
   };
 }
 

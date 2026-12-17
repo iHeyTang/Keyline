@@ -6401,6 +6401,10 @@ export function AgentWorkspaceWindow({
             onConsumePendingRuntimeLogin={() => setPendingRuntimeLoginRequest(null)}
             pendingConnectorConnectRequest={pendingConnectorConnectRequest}
             onConsumePendingConnectorConnect={() => setPendingConnectorConnectRequest(null)}
+            onRequestConnectorConnect={(platform) => {
+              setPendingConnectorConnectRequest({ platform, nonce: Date.now() });
+              setSettingsPage("connections");
+            }}
           />
         )}
 

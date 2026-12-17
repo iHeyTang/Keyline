@@ -372,21 +372,21 @@ test("buildRuntimeInstallCompletionNotification formats single upgrade version a
   assert.equal(notif.subtitle, "v0.175.0 → v0.177.1");
 });
 
-test("connector sidecar install shares global background manager: inline -> minimize to background -> desktop notify -> hydrate & cancel", async (t) => {
+test("plugin sidecar install shares global background manager: inline -> minimize to background -> desktop notify -> hydrate & cancel", async (t) => {
   const notifications = [];
   let sidecarJob = {
-    jobId: "sidecar-install:abc123",
+    jobId: "plugin-sidecar:abc123",
     slug: "agent-wechat",
     platform: "ext:agent-wechat",
-    extensionName: "微信（Agent WeChat）",
-    extensionShortName: "微信扩展",
+    pluginName: "微信（Agent WeChat）",
+    pluginShortName: "微信插件",
     command: "wx",
     manager: "npm",
     packageName: "@agent-wechat/cli",
     installScope: "managed",
-    commandLine: "npm install --prefix <Keyline 扩展隔离目录> @agent-wechat/cli@latest",
+    commandLine: "npm install --prefix <Keyline 插件隔离目录> @agent-wechat/cli@latest",
     status: "running",
-    logs: ["$ npm install --prefix <Keyline 扩展隔离目录> @agent-wechat/cli@latest"],
+    logs: ["$ npm install --prefix <Keyline 插件隔离目录> @agent-wechat/cli@latest"],
     startedAt: 1000,
   };
 
@@ -394,16 +394,16 @@ test("connector sidecar install shares global background manager: inline -> mini
     pollIntervalMs: 15,
     notify: (payload) => notifications.push(payload),
     rpc: async (method) => {
-      if (method === "connector_extension_sidecar_install") return { ...sidecarJob, logs: [...sidecarJob.logs] };
-      if (method === "connector_extension_sidecar_install_status") {
+      if (method === "plugin_sidecar_install") return { ...sidecarJob, logs: [...sidecarJob.logs] };
+      if (method === "plugin_sidecar_status") {
         return { slug: "agent-wechat", installed: sidecarJob.status === "succeeded", job: { ...sidecarJob, logs: [...sidecarJob.logs] } };
       }
-      if (method === "connector_extension_sidecar_install_cancel") {
+      if (method === "plugin_sidecar_install_cancel") {
         sidecarJob = { ...sidecarJob, status: "cancelled", finishedAt: 2000 };
         return { ...sidecarJob, logs: [...sidecarJob.logs] };
       }
       if (method === "runtime_install_list") return [];
-      if (method === "connector_extension_sidecar_install_list") {
+      if (method === "plugin_sidecar_install_list") {
         return sidecarJob.status === "running" ? [{ ...sidecarJob, logs: [...sidecarJob.logs] }] : [];
       }
       return null;
@@ -417,7 +417,7 @@ test("connector sidecar install shares global background manager: inline -> mini
       slug: "agent-wechat",
       platform: "ext:agent-wechat",
       name: "微信（Agent WeChat）",
-      shortName: "微信扩展",
+      shortName: "微信插件",
       command: "wx",
       manager: "npm",
       packageName: "@agent-wechat/cli",
@@ -428,7 +428,7 @@ test("connector sidecar install shares global background manager: inline -> mini
   assert.equal(isSidecarRunning(snap, "agent-wechat"), true);
   assert.equal(snap.inlineHosted, true);
   assert.equal(isBackgroundBannerVisible(snap), false);
-  assert.equal(findSidecarJob(snap, "agent-wechat")?.jobId, "sidecar-install:abc123");
+  assert.equal(findSidecarJob(snap, "agent-wechat")?.jobId, "plugin-sidecar:abc123");
 
   // 2. Click "后台安装" -> sidebar background card immediately lights up
   mgr.minimizeToBackground();
@@ -452,7 +452,7 @@ test("connector sidecar install shares global background manager: inline -> mini
   assert.equal(snap.activeJob?.status, "succeeded");
   assert.equal(snap.completionSeq, 1);
   assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].title, "微信扩展 (wx) 安装完成");
+  assert.equal(notifications[0].title, "微信插件 (wx) 安装完成");
   assert.deepEqual(notifications[0].target, {
     section: "settings",
     settingsPage: "connections",
@@ -467,9 +467,9 @@ test("connector sidecar install shares global background manager: inline -> mini
     notify: () => {},
     rpc: async (method) => {
       if (method === "runtime_install_list") return [];
-      if (method === "connector_extension_sidecar_install_list") return [{ ...sidecarJob, logs: [...sidecarJob.logs] }];
-      if (method === "connector_extension_sidecar_install_status") return { slug: "agent-wechat", job: sidecarJob };
-      if (method === "connector_extension_sidecar_install_cancel") {
+      if (method === "plugin_sidecar_install_list") return [{ ...sidecarJob, logs: [...sidecarJob.logs] }];
+      if (method === "plugin_sidecar_status") return { slug: "agent-wechat", job: sidecarJob };
+      if (method === "plugin_sidecar_install_cancel") {
         cancelCalled = true;
         return { ...sidecarJob, status: "cancelled", finishedAt: 4000 };
       }

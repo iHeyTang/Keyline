@@ -521,7 +521,7 @@ export function PartnerConnectorsSection({
       .map((m) => ({
         platform: m.platform,
         name: m.name,
-        category: m.category || "连接器扩展",
+        category: m.category || "连接器插件",
         tagline: m.tagline,
         capabilities: m.capabilities,
       }));
@@ -586,7 +586,7 @@ export function PartnerConnectorsSection({
   useEffect(() => {
     if (installSnapshot.completionSeq === installCompletionSeqRef.current) return;
     installCompletionSeqRef.current = installSnapshot.completionSeq;
-    if (installSnapshot.lastCompletedJob?.providerId?.startsWith("ext-sidecar:")) {
+    if (installSnapshot.lastCompletedJob?.providerId?.startsWith("plugin-sidecar:")) {
       void loadData();
     }
   }, [installSnapshot.completionSeq, installSnapshot.lastCompletedJob?.providerId, loadData]);
@@ -1363,7 +1363,7 @@ export function PartnerConnectorsSection({
         }}
         onCancel={handleCloseConnectorModal}
         actions={isQrFlowActive ? (
-          <div className="klconn-modal-actions">
+          <div className="klplugin-modal-actions">
             <Button variant="text" size="small" onClick={handleCloseConnectorModal}>
               关闭
             </Button>
@@ -1385,7 +1385,7 @@ export function PartnerConnectorsSection({
                   {form.bindingId
                     ? (editTab === "sessions" ? "该连接下已接入的群聊与私聊" : "调整该连接的策略与凭证")
                     : isExternalPlatformId(form.platform)
-                      ? (catalogByPlatform.get(form.platform)?.tagline || "通过连接器扩展接入")
+                      ? (catalogByPlatform.get(form.platform)?.tagline || "通过连接器插件接入")
                       : form.platform === "reddit"
                         ? "输入子版块即可免登录订阅动态"
                         : form.platform === "webhook"
@@ -1674,7 +1674,7 @@ export function PartnerConnectorsSection({
                 const sidecarBadge = formatSidecarDetectionBadge(activeExtMeta);
                 if (!urlField && !sidecarField) return null;
                 return (
-                  <div className="klconn-qr-form">
+                  <div className="klplugin-qr-form">
                     {urlField && (
                       <div className="pp-onboard-field">
                         <label className="pp-onboard-label">{urlField.label}</label>
@@ -1696,17 +1696,17 @@ export function PartnerConnectorsSection({
                       </div>
                     )}
                     {sidecarField && (
-                      <div className="klconn-qr-toggle-row">
-                        <div className="klconn-qr-toggle-copy">
-                          <span className="klconn-qr-toggle-label-row">
-                            <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                      <div className="klplugin-qr-toggle-row">
+                        <div className="klplugin-qr-toggle-copy">
+                          <span className="klplugin-qr-toggle-label-row">
+                            <span className="klplugin-qr-toggle-label">{sidecarField.label}</span>
                             {sidecarBadge && (
-                              <span className="klconn-qr-toggle-badge" data-tone={sidecarBadge.tone}>
+                              <span className="klplugin-qr-toggle-badge" data-tone={sidecarBadge.tone}>
                                 {sidecarBadge.label}
                               </span>
                             )}
                           </span>
-                          {sidecarField.help && <span className="klconn-qr-toggle-desc">{sidecarField.help}</span>}
+                          {sidecarField.help && <span className="klplugin-qr-toggle-desc">{sidecarField.help}</span>}
                         </div>
                         <Switch
                           checked={Boolean(form.extConfig[sidecarField.key])}
@@ -1746,12 +1746,12 @@ export function PartnerConnectorsSection({
                       onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                     />
                   )}
-                  <div className="klconn-callout" data-tone="error">
-                    <div className="klconn-callout-head">
+                  <div className="klplugin-callout" data-tone="error">
+                    <div className="klplugin-callout-head">
                       <CalloutAlertIcon tone="error" />
                       <span>获取登录二维码失败</span>
                     </div>
-                    <div className="klconn-callout-copy">{qrState.message}</div>
+                    <div className="klplugin-callout-copy">{qrState.message}</div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
                     <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>

@@ -19,8 +19,8 @@ const PARENT_WORKSPACE = resolve(REPO_ROOT, "..", "..", "..");
 
 function resolveSiblingPluginDir(name) {
   const candidates = [
-    join(PARENT_WORKSPACE, name),
     join(resolve(REPO_ROOT, ".."), name),
+    join(PARENT_WORKSPACE, name),
   ];
   for (const dir of candidates) {
     if (existsSync(join(dir, "manifest.json"))) return dir;
@@ -57,17 +57,22 @@ test("evaluateWhenClause evaluates organic visibility expressions safely without
   assert.equal(evaluateWhenClause("project.hasWorkspace ; true", codeCtx), false);
 });
 
-test("validateKeylinePluginManifest transparently normalizes legacy .klconn (Keyline-Agent-WeChat) manifests", () => {
+test("validateKeylinePluginManifest validates unified .klplugin connector manifests and rejects legacy kind: connector", () => {
   const wechatDir = resolveSiblingPluginDir("Keyline-Agent-WeChat");
-  if (!wechatDir) return;
+  assert.ok(wechatDir, "Keyline-Agent-WeChat sibling repo must exist");
   const raw = JSON.parse(readFileSync(join(wechatDir, "manifest.json"), "utf8"));
-  const normalized = validateKeylinePluginManifest(raw);
-  assert.equal(normalized.kind, "plugin");
-  assert.equal(normalized.sourceKind, "connector");
-  assert.equal(normalized.slug, "agent-wechat");
-  assert.equal(normalized.runtime.mode, "daemon");
-  assert.equal(normalized.contributes.connectors?.length, 1);
-  assert.equal(normalized.runtime.sidecar?.command, "wx");
+  const validated = validateKeylinePluginManifest(raw);
+  assert.equal(validated.kind, "plugin");
+  assert.equal(validated.slug, "agent-wechat");
+  assert.equal(validated.runtime.mode, "daemon");
+  assert.equal(validated.contributes.connectors?.length, 1);
+  assert.equal(validated.runtime.sidecar?.command, "wx");
+
+  // Legacy kind: "connector" must be rejected with zero compatibility fallback
+  assert.throws(() => validateKeylinePluginManifest({
+    ...raw,
+    kind: "connector",
+  }), /kind: "plugin"/);
 });
 
 test("Stage 1 end-to-end: Keyline-Worktree-Env plugin integrates into prepareExecutionWorkspace hooks, env propagation, project settings, and teardown", async () => {

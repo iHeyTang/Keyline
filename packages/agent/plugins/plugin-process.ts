@@ -57,9 +57,9 @@ export function expandPluginTemplate(
   template: string,
   vars: { dataDir: string; packageDir: string; sidecarSocket?: string; config?: Record<string, unknown> },
 ): string {
-  return template.replace(/\$\{(KEYLINE_EXT_DATA_DIR|KEYLINE_PLUGIN_DATA_DIR|KEYLINE_EXT_PACKAGE_DIR|KEYLINE_PLUGIN_DIR|KEYLINE_SIDECAR_SOCKET|config\.[a-zA-Z0-9_.-]+)\}/g, (_match, expr: string) => {
-    if (expr === "KEYLINE_EXT_DATA_DIR" || expr === "KEYLINE_PLUGIN_DATA_DIR") return vars.dataDir;
-    if (expr === "KEYLINE_EXT_PACKAGE_DIR" || expr === "KEYLINE_PLUGIN_DIR") return vars.packageDir;
+  return template.replace(/\$\{(KEYLINE_PLUGIN_DATA_DIR|KEYLINE_PLUGIN_DIR|KEYLINE_SIDECAR_SOCKET|config\.[a-zA-Z0-9_.-]+)\}/g, (_match, expr: string) => {
+    if (expr === "KEYLINE_PLUGIN_DATA_DIR") return vars.dataDir;
+    if (expr === "KEYLINE_PLUGIN_DIR") return vars.packageDir;
     if (expr === "KEYLINE_SIDECAR_SOCKET") return vars.sidecarSocket ?? "";
     if (expr.startsWith("config.")) {
       const key = expr.slice("config.".length);
@@ -123,11 +123,8 @@ function buildSanitizedPluginEnv(params: {
   const pathParts = [managedBin, ...hostPath.split(delimiter).filter(Boolean), dirname(process.execPath)];
   env.PATH = [...new Set(pathParts)].join(delimiter);
 
-  env.KEYLINE_EXT_SLUG = params.slug;
   env.KEYLINE_PLUGIN_SLUG = params.slug;
-  env.KEYLINE_EXT_PACKAGE_DIR = params.packageDir;
   env.KEYLINE_PLUGIN_DIR = params.packageDir;
-  env.KEYLINE_EXT_DATA_DIR = params.dataDir;
   env.KEYLINE_PLUGIN_DATA_DIR = params.dataDir;
   env.KEYLINE_PLUGIN_PROTOCOL_VERSION = String(PLUGIN_PROTOCOL_VERSION);
 

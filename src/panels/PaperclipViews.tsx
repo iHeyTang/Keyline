@@ -3297,7 +3297,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
-      { id: "plugins", label: "能力插件", summary: "按需安装与管理 .klplugin 能力扩展（交互终端、Worktree 环境与端口隔离、容器 / SSH 执行后端等）。" },
+      { id: "plugins", label: "能力插件", summary: "按需安装与管理 .klplugin 能力插件（交互终端、Worktree 环境与端口隔离、容器 / SSH 执行后端、外部连接器等）。" },
       { id: "connections", label: "外部连接", summary: "在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。" },
       { id: "browser", label: "浏览器", summary: "统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。" },
     ],
@@ -3449,6 +3449,7 @@ export function SettingsView({
   onConsumePendingRuntimeLogin,
   pendingConnectorConnectRequest,
   onConsumePendingConnectorConnect,
+  onRequestConnectorConnect,
 }: {
   page: SettingsPageId;
   onChangePage: (next: SettingsPageId) => void;
@@ -3460,6 +3461,7 @@ export function SettingsView({
   onConsumePendingRuntimeLogin?: () => void;
   pendingConnectorConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
   onConsumePendingConnectorConnect?: () => void;
+  onRequestConnectorConnect?: (platform: ConnectorPlatform) => void;
 }) {
   const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
   const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
@@ -3527,13 +3529,16 @@ export function SettingsView({
               )}
               {activePage === "plugins" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取能力插件…</p>}>
-                  <PluginsSettings />
+                  <PluginsSettings
+                    onConnectPlatform={onRequestConnectorConnect}
+                  />
                 </Suspense>
               )}
               {activePage === "connections" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取外部连接…</p>}>
                   <ConnectionsSettings
                     onOpenNotifications={() => onChangePage("notifications")}
+                    onOpenPlugins={() => onChangePage("plugins")}
                     pendingConnectRequest={pendingConnectorConnectRequest}
                     onConsumePendingConnect={onConsumePendingConnectorConnect}
                   />

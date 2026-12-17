@@ -649,20 +649,14 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_send_to_channel"
         | "connector_digest_now"
         | "connector_channel_history_search"
-        | "connector_extension_inspect"
-        | "connector_extension_import"
-        | "connector_extension_toggle"
-        | "connector_extension_uninstall"
-        | "connector_extension_sidecar_install"
-        | "connector_extension_sidecar_install_status"
-        | "connector_extension_sidecar_install_cancel"
-        | "connector_extension_sidecar_install_list"
         | "plugin_inspect"
         | "plugin_import"
         | "plugin_toggle"
         | "plugin_uninstall"
         | "plugin_sidecar_install"
         | "plugin_sidecar_status"
+        | "plugin_sidecar_install_cancel"
+        | "plugin_sidecar_install_list"
         | "plugin_rpc"
         | "plugin_action_invoke"
         | "execution_backend_probe"
@@ -1954,15 +1948,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "endpoint_delete",
     "endpoint_sync_now",
     "connector_platforms_list",
-    "connector_extensions_list",
-    "connector_extension_inspect",
-    "connector_extension_import",
-    "connector_extension_toggle",
-    "connector_extension_uninstall",
-    "connector_extension_sidecar_install",
-    "connector_extension_sidecar_install_status",
-    "connector_extension_sidecar_install_cancel",
-    "connector_extension_sidecar_install_list",
     "plugins_list",
     "plugin_inspect",
     "plugin_import",
@@ -1970,6 +1955,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "plugin_uninstall",
     "plugin_sidecar_install",
     "plugin_sidecar_status",
+    "plugin_sidecar_install_cancel",
+    "plugin_sidecar_install_list",
     "plugin_project_settings_list",
     "plugin_project_settings_set",
     "plugin_workspace_contributions",
