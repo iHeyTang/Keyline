@@ -51,12 +51,12 @@ export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSa
     id: "auto_approve",
     shortLabel: "帮我批准",
     optionLabel: "帮我批准（安全审查自动评估放行）",
-    description: "由引擎内置安全审查自动评估常规操作，仅高危动作拦截",
+    description: "由安全审查模型自动评估常规与灰区操作，仅高危与外发动作拦截",
     tone: "auto",
     engineHints: {
       codex: "Codex --approve-for-me (auto_review)",
       claude: "Claude auto · 自动安全分类器",
-      other: "常规读写与命令自动放行，破坏性命令拦截",
+      other: "常规读写放行 · 灰区命令由系统辅助模型安全审查，高危/外发拦截",
     },
   },
   full_auto: {

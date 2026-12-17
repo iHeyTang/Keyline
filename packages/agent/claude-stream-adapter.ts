@@ -289,6 +289,7 @@ export async function runClaudeStreamControl(
       described.kindHint,
       toolInput,
       safetyMode,
+      { cwd: request.cwd },
     );
 
     const command = typeof described.detail.command === "string" ? described.detail.command : undefined;
@@ -308,7 +309,7 @@ export async function runClaudeStreamControl(
       networkHost,
     });
 
-    const commandRisk = command ? classifyDestructiveCommandRisk(command) : undefined;
+    const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
     const isHighRiskCmd = commandRisk?.level === "high_risk";
     const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
     const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";

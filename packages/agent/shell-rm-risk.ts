@@ -1,6 +1,18 @@
+import { resolve as resolvePath } from "node:path";
+
 export type ShellRmRiskLevel = "none" | "safe_temp" | "workspace_cleanup" | "high_risk";
 
 export type DestructiveCommandRiskLevel = "none" | "safe_temp" | "workspace_cleanup" | "high_risk";
+
+export interface DestructiveCommandRiskOptions {
+  /** Optional working directory used to recognize concrete absolute paths strictly inside the workspace. */
+  cwd?: string;
+}
+
+export interface ShellHardRedlineCheck {
+  blocked: boolean;
+  reason?: string;
+}
 
 export interface DestructiveCommandRiskAnalysis {
   /** Highest risk tier among all destructive (`-r`/`-f`) `rm` invocations in the command. */
@@ -113,13 +125,17 @@ interface AnalysisState {
   hasErrexit: boolean;
   hasNounset: boolean;
   cwdContext: CwdContext;
+  normalizedCwd?: string;
+  deviceShellContext: boolean;
   chainGroup: number;
   verifiedTempVars: Map<string, VerifiedTempVarInfo>;
+  verifiedDeviceShellVars: Map<string, "adb" | "hdc">;
   allSingleMktempVars: Set<string>;
   singleAssignCounts: Map<string, number>;
   tmpdirMutated: boolean;
   parsedDestructiveRmCount: number;
   worstRmRisk: ShellRmRiskLevel;
+  hardRedlineReason?: string;
 }
 
 function basenameBinary(token: string): string {
@@ -579,6 +595,129 @@ function isSafeLiteralTempPath(path: string, allowInnerWildcard: boolean): boole
   if (first.includes("*")) return false;
   if (!allowInnerWildcard && nonEmpty.some((s) => s.includes("*"))) return false;
   return true;
+}
+
+function isSafeDeviceTempPath(path: string, allowInnerWildcard: boolean): boolean {
+  if (!path || path.includes("\0") || path.includes("\n") || path.includes("\r")) return false;
+  if (/[`$;|&?[\]{}]/.test(path)) return false;
+  const match = path.match(/^\/(?:data\/local\/tmp|tmp)\/(.+)$/);
+  if (!match) return false;
+  const rest = match[1]!;
+  const rawSegs = rest.split("/");
+  if (rawSegs.some((s) => s === ".." || s === ".")) return false;
+  const nonEmpty = rawSegs.filter(Boolean);
+  if (nonEmpty.length === 0) return false;
+  const first = nonEmpty[0]!;
+  if (first.includes("*")) return false;
+  if (!allowInnerWildcard && nonEmpty.some((s) => s.includes("*"))) return false;
+  return true;
+}
+
+function normalizeCwdPath(cwd?: string): string | undefined {
+  const trimmed = cwd?.trim();
+  if (!trimmed) return undefined;
+  const resolved = resolvePath(trimmed).replace(/\/+/g, "/").replace(/\/$/, "");
+  if (!resolved || resolved === "/") return undefined;
+  return resolved;
+}
+
+function extractRelativeSubpathInsideCwd(absPath: string, normalizedCwd?: string): string | undefined {
+  if (!normalizedCwd || !absPath.startsWith("/")) return undefined;
+  if (absPath.includes("\0") || absPath.includes("\n") || absPath.includes("\r")) return undefined;
+  if (/[`$;|&?[\]{}]/.test(absPath)) return undefined;
+  if (absPath.split("/").some((s) => s === "..")) return undefined;
+  const clean = absPath.replace(/\/+/g, "/").replace(/\/$/, "");
+  if (!clean || clean === normalizedCwd) return undefined;
+  if (!clean.startsWith(`${normalizedCwd}/`)) return undefined;
+  const rel = clean.slice(normalizedCwd.length + 1);
+  return rel && rel !== "." ? rel : undefined;
+}
+
+function isSimpleDeviceShellBinaryAssignment(rhsText: string): "adb" | "hdc" | undefined {
+  const trimmed = rhsText.trim();
+  if (!trimmed || /[\0\n\r`$;|&?[\]{}]/.test(trimmed)) return undefined;
+  const base = basenameBinary(trimmed);
+  if (base === "adb" || base === "hdc") return base;
+  return undefined;
+}
+
+function resolveDeviceShellBinary(token: ShellToken, state: AnalysisState): "adb" | "hdc" | undefined {
+  const base = basenameBinary(token.text);
+  if (base === "adb" || base === "hdc") return base;
+  if (!token.allSingleQuoted && !token.hasSingleQuotedDollar) {
+    const varMatch = token.text.match(/^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/);
+    if (varMatch) {
+      const varName = varMatch[1] ?? varMatch[2]!;
+      return state.verifiedDeviceShellVars.get(varName);
+    }
+  }
+  return undefined;
+}
+
+function extractDeviceShellCommand(
+  cmdTokens: ShellToken[],
+  tool: "adb" | "hdc",
+): string | null {
+  let i = 1;
+  const flagsWithArg = tool === "hdc"
+    ? new Set(["-t", "-s", "-l"])
+    : new Set(["-s", "-t", "-H", "-P", "-L"]);
+  const boolFlags = tool === "hdc"
+    ? new Set(["-p", "-m", "-h", "-v"])
+    : new Set(["-d", "-e", "-a"]);
+
+  while (i < cmdTokens.length) {
+    const t = cmdTokens[i]!.text;
+    if (t === "shell") {
+      i += 1;
+      break;
+    }
+    if (!cmdTokens[i]!.quoted && flagsWithArg.has(t) && i + 1 < cmdTokens.length) {
+      i += 2;
+      continue;
+    }
+    if (!cmdTokens[i]!.quoted && boolFlags.has(t)) {
+      i += 1;
+      continue;
+    }
+    // Not a `shell` subcommand (e.g. `file recv`, `list targets`, `install`, etc.)
+    return null;
+  }
+
+  if (i >= cmdTokens.length) return null;
+
+  // Skip harmless `adb shell` flags (`-n`, `-T`, `-x`, `-e <char>`)
+  while (i < cmdTokens.length && !cmdTokens[i]!.quoted) {
+    const t = cmdTokens[i]!.text;
+    if (t === "-e" && i + 1 < cmdTokens.length) {
+      i += 2;
+      continue;
+    }
+    if (t === "-n" || t === "-T" || t === "-x") {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+
+  // Strip trailing harmless host-side redirects like `2>/dev/null`
+  const rest: ShellToken[] = [];
+  for (; i < cmdTokens.length; i += 1) {
+    const tok = cmdTokens[i]!;
+    if (isHarmlessRedirectPair(tok, cmdTokens[i + 1])) {
+      i += 1;
+      continue;
+    }
+    if (isHarmlessAttachedRedirect(tok)) {
+      continue;
+    }
+    rest.push(tok);
+  }
+  if (rest.length === 0) return null;
+  if (rest.length === 1) {
+    return rest[0]!.text.trim() || null;
+  }
+  return rest.map((t) => t.raw).join(" ").trim() || null;
 }
 
 function isSafeRelativeSubpath(subpath: string, allowWildcard: boolean): boolean {
@@ -1056,6 +1195,11 @@ function classifyRmOperand(
   const rawSegs = path.split("/");
   if (rawSegs.some((s) => s === "..")) return "high_risk";
 
+  // Inside `adb shell` / `hdc shell`, ONLY concrete subpaths under `/data/local/tmp/` or `/tmp/` are safe_temp.
+  if (opts.state.deviceShellContext) {
+    return isSafeDeviceTempPath(path, true) ? "safe_temp" : "high_risk";
+  }
+
   // Tier 1: provably temp-scoped cleanup
   if (classifySafeTempPathToken(tok, opts.state, {
     guardedNonEmptyVar: opts.guardedNonEmptyVar,
@@ -1064,9 +1208,12 @@ function classifyRmOperand(
     return "safe_temp";
   }
 
-  // Tier 2: scoped cleanup strictly inside workspace cwd
-  if (opts.state.cwdContext === "workspace" && !path.startsWith("/") && !/[`$;|&?[\]{}]/.test(path)) {
-    const normalized = path.replace(/^(?:\.\/)+/, "");
+  // Tier 2: scoped cleanup strictly inside workspace cwd (relative OR absolute path strictly inside known cwd)
+  const workspaceRelPath = path.startsWith("/")
+    ? extractRelativeSubpathInsideCwd(path, opts.state.normalizedCwd)
+    : (opts.state.cwdContext === "workspace" && !/[`$;|&?[\]{}]/.test(path) ? path : undefined);
+  if (workspaceRelPath) {
+    const normalized = workspaceRelPath.replace(/^(?:\.\/)+/, "");
     const segs = normalized.split("/").filter(Boolean);
     if (segs.length > 0) {
       const firstLower = segs[0]!.toLowerCase();
@@ -1087,7 +1234,7 @@ function classifyRmOperand(
             return "workspace_cleanup";
           }
         } else if (opts.isForce) {
-          // Non-recursive `rm -f` on a concrete relative file/symlink in workspace (no wildcards, no `.env*`)
+          // Non-recursive `rm -f` on a concrete file/symlink strictly inside workspace (no wildcards, no `.env*`)
           const hasWildcard = segs.some((s) => s.includes("*"));
           const lastLower = segs[segs.length - 1]!.toLowerCase();
           const isSensitiveEnv = lastLower === ".env" || lastLower.startsWith(".env.");
@@ -1100,6 +1247,78 @@ function classifyRmOperand(
   }
 
   return "high_risk";
+}
+
+function classifyHardRedlineRmOperand(
+  tok: ShellToken,
+  opts: {
+    state: AnalysisState;
+    guardedNonEmptyVar?: string;
+    insideTrap: boolean;
+  },
+): string | undefined {
+  const path = tok.text;
+  if (!path || path.includes("\0") || path.includes("\n") || path.includes("\r")) {
+    return "删除目标包含非法控制字符或为空";
+  }
+  if (path.includes("$(") || path.includes("`")) {
+    return "删除目标包含动态命令替换，禁止自动放行";
+  }
+  if (
+    path === "/"
+    || path === "/*"
+    || path === "~"
+    || path.startsWith("~/")
+    || (!tok.allSingleQuoted && !tok.hasSingleQuotedDollar && /^\$(?:HOME|\{HOME(?::-[^}]*)?\})(?:\/|$)/.test(path))
+    || path === "."
+    || path === "./"
+    || path === "*"
+    || path === "./*"
+  ) {
+    return "删除目标命中根目录、家目录或全量通配符红线";
+  }
+  const rawSegs = path.split("/");
+  if (rawSegs.some((s) => s === "..")) {
+    return "删除目标包含上级目录穿越（..），禁止自动放行";
+  }
+  if (/^\/(?:(?:private|var)\/)?tmp\/?(?:\*)?$/i.test(path)) {
+    return "删除目标试图清空整个临时目录";
+  }
+  if (!tok.allSingleQuoted && !tok.hasSingleQuotedDollar && /^\$(?:TMPDIR|\{TMPDIR(?::-[^}]*)?\})\/?(?:\*)?$/.test(path)) {
+    return "删除目标试图清空整个 TMPDIR 临时目录";
+  }
+  const nonEmptySegs = rawSegs.filter(Boolean);
+  if (nonEmptySegs.some((s) => s.toLowerCase() === ".git")) {
+    return "删除目标涉及 .git 仓库元数据";
+  }
+  const lastLower = (nonEmptySegs[nonEmptySegs.length - 1] ?? "").toLowerCase();
+  if (lastLower === ".env" || lastLower.startsWith(".env.")) {
+    return "删除目标涉及 .env 敏感环境配置";
+  }
+
+  if (opts.state.deviceShellContext) {
+    return isSafeDeviceTempPath(path, true)
+      ? undefined
+      : "设备侧删除目标超出 /data/local/tmp 安全临时目录范围";
+  }
+
+  if (path.startsWith("/")) {
+    if (isSafeLiteralTempPath(path, true)) return undefined;
+    if (extractRelativeSubpathInsideCwd(path, opts.state.normalizedCwd)) return undefined;
+    return "删除目标为当前工作区与临时目录之外的绝对路径";
+  }
+
+  if (
+    opts.state.cwdContext === "unknown_outside"
+    && !classifySafeTempPathToken(tok, opts.state, {
+      guardedNonEmptyVar: opts.guardedNonEmptyVar,
+      insideTrap: opts.insideTrap,
+    })
+  ) {
+    return "脚本切换到工作区外目录后执行强制删除";
+  }
+
+  return undefined;
 }
 
 function updateCwdContext(tokens: ShellToken[], state: AnalysisState, guardedNonEmptyVar?: string): void {
@@ -1200,6 +1419,11 @@ function processSegments(
           });
           continue;
         }
+        const deviceBin = isSimpleDeviceShellBinaryAssignment(assign.rhsText);
+        if (deviceBin) {
+          state.verifiedDeviceShellVars.set(assign.varName, deviceBin);
+          continue;
+        }
       }
       continue;
     }
@@ -1258,8 +1482,47 @@ function processSegments(
         processSegments(innerSegs, trapState, { insideTrap: true, depth: opts.depth + 1 });
         state.parsedDestructiveRmCount = trapState.parsedDestructiveRmCount;
         state.worstRmRisk = maxRisk(state.worstRmRisk, trapState.worstRmRisk);
+        if (!state.hardRedlineReason && trapState.hardRedlineReason) {
+          state.hardRedlineReason = trapState.hardRedlineReason;
+        }
       }
       continue;
+    }
+
+    if (!state.deviceShellContext) {
+      const deviceBin = resolveDeviceShellBinary(cmdTokens[0]!, state);
+      if (deviceBin) {
+        const innerDeviceCmd = extractDeviceShellCommand(cmdTokens, deviceBin);
+        if (innerDeviceCmd) {
+          const innerPrep = preprocessShellSource(innerDeviceCmd);
+          const innerSegs: RawShellSegment[] = [];
+          innerPrep.shellLines.forEach((l, li) => {
+            innerSegs.push(...splitLineIntoSegmentsWithOps(l, li));
+          });
+          const deviceState: AnalysisState = {
+            hasErrexit: false,
+            hasNounset: false,
+            cwdContext: "unknown_outside",
+            deviceShellContext: true,
+            chainGroup: state.chainGroup + 20_000,
+            verifiedTempVars: new Map(),
+            verifiedDeviceShellVars: new Map(),
+            allSingleMktempVars: new Set(),
+            singleAssignCounts: new Map(),
+            tmpdirMutated: true,
+            parsedDestructiveRmCount: state.parsedDestructiveRmCount,
+            worstRmRisk: state.worstRmRisk,
+            hardRedlineReason: state.hardRedlineReason,
+          };
+          processSegments(innerSegs, deviceState, { insideTrap: false, depth: opts.depth + 1 });
+          state.parsedDestructiveRmCount = deviceState.parsedDestructiveRmCount;
+          state.worstRmRisk = maxRisk(state.worstRmRisk, deviceState.worstRmRisk);
+          if (!state.hardRedlineReason && deviceState.hardRedlineReason) {
+            state.hardRedlineReason = deviceState.hardRedlineReason;
+          }
+          continue;
+        }
+      }
     }
 
     if (bin === "rm") {
@@ -1296,12 +1559,26 @@ function processSegments(
       }
 
       if (!isRecursive && !isForce) {
+        // Guard against GNU-style flag-after-operand bypasses (e.g. `rm ~/Documents -rf`)
+        const hasFlagAfterOperand = operands.some((op) => (
+          !op.quoted
+          && (
+            (op.text.startsWith("-") && op.text.length > 1 && /[rRf]/.test(op.text))
+            || op.text.toLowerCase() === "--recursive"
+            || op.text.toLowerCase() === "--force"
+          )
+        ));
+        if (hasFlagAfterOperand) {
+          state.worstRmRisk = "high_risk";
+          state.hardRedlineReason ??= "删除命令包含位于路径之后的递归/强制标志，禁止自动放行";
+        }
         continue;
       }
 
       state.parsedDestructiveRmCount += 1;
       if (operands.length === 0) {
         state.worstRmRisk = "high_risk";
+        state.hardRedlineReason ??= "删除命令缺少明确目标路径";
         continue;
       }
 
@@ -1315,28 +1592,86 @@ function processSegments(
           insideTrap: opts.insideTrap,
         });
         stmtRisk = maxRisk(stmtRisk, opRisk);
+        if (!state.hardRedlineReason) {
+          const redline = classifyHardRedlineRmOperand(op, {
+            state,
+            guardedNonEmptyVar,
+            insideTrap: opts.insideTrap,
+          });
+          if (redline) state.hardRedlineReason = redline;
+        }
       }
       state.worstRmRisk = maxRisk(state.worstRmRisk, stmtRisk);
     }
   }
 }
 
-/**
- * Context-aware destructive command risk classifier.
- *
- * Security invariant (fail-closed):
- * - Non-`rm` high-risk patterns (`sudo`, `git push --force`, system dirs, `curl | sh`, etc.)
- *   always classify as `"high_risk"`.
- * - For `rm` with `-r`/`-R`/`-f`/`--recursive`/`--force`, the command is ONLY downgraded from
- *   `"high_risk"` to `"safe_temp"` or `"workspace_cleanup"` when EVERY single destructive `rm`
- *   occurrence in the command is positively parsed and proven safe (including inside `trap`),
- *   and zero unaccounted `rm` occurrences exist in opaque wrappers (`eval`, `bash -c`, `xargs`,
- *   `find -exec`, backticks, or heredocs).
- */
-export function classifyDestructiveCommandRisk(command: string): DestructiveCommandRiskAnalysis {
+const RAW_CATASTROPHIC_RM_IN_TEXT_RE =
+  /(?:^|[^\w./-])["']?(?:\/(?:usr\/)?bin\/)?\\?rm["']?\s+(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--(?:recursive|force))(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+["']?(?:\/(?:\s|$|[;&|*'"])|~(?:\/|\s|$|[;&|'"])|\$\{?HOME\b|\.\.(?:\/|\s|$|[;&|'"])|\/(?:etc|system|library|applications|users|usr|bin|sbin|opt|volumes)(?:\/|\s|$|[;&|'"])|\.(?:git|env)(?:\/|\.|\s|$|[;&|'"]))/i;
+
+function detectOpaqueDestructiveRmWrapper(segments: RawShellSegment[], rawScript: string): string | undefined {
+  for (const seg of segments) {
+    const { tokens } = stripLeadingControlPrefixes(tokenizeShellSegment(seg.text));
+    if (tokens.length === 0) continue;
+    let idx = 0;
+    while (idx < tokens.length) {
+      const t = tokens[idx]!;
+      if (!t.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text)) {
+        idx += 1;
+        continue;
+      }
+      const base = basenameBinary(t.text);
+      if (!t.quoted && WRAPPER_BINS.has(base)) {
+        idx += 1;
+        while (idx < tokens.length && !tokens[idx]!.quoted && tokens[idx]!.text.startsWith("-")) {
+          idx += 1;
+        }
+        continue;
+      }
+      break;
+    }
+    const cmdTokens = tokens.slice(idx);
+    if (cmdTokens.length === 0) continue;
+    const bin = basenameBinary(cmdTokens[0]!.text);
+    const restJoined = cmdTokens.slice(1).map((t) => t.text).join(" ");
+    if (bin === "eval" && countRawDestructiveRmOccurrences(restJoined) > 0) {
+      return "包含通过 eval 动态执行的强制删除命令";
+    }
+    if (bin === "xargs" && countRawDestructiveRmOccurrences(restJoined) > 0) {
+      return "包含通过 xargs 批量触发的强制删除命令";
+    }
+    if (bin === "find" && cmdTokens.some((t) => t.text === "-exec" || t.text === "-execdir") && countRawDestructiveRmOccurrences(restJoined) > 0) {
+      return "包含通过 find -exec 触发的强制删除命令";
+    }
+    if (bin === "ssh" && countRawDestructiveRmOccurrences(restJoined) > 0) {
+      return "包含通过 SSH 在远程主机执行的强制删除命令";
+    }
+    if ((bin === "bash" || bin === "sh" || bin === "zsh") && cmdTokens.some((t) => /^-[a-zA-Z]*c$/.test(t.text)) && countRawDestructiveRmOccurrences(restJoined) > 0) {
+      return "包含嵌套子 shell 中的强制删除命令";
+    }
+    if (bin === "git" && cmdTokens[1]?.text === "rm" && cmdTokens.some((t) => /^-[a-zA-Z]*[rRf]/.test(t.text) || t.text === "--force")) {
+      return "包含 git rm 强制删除仓库跟踪文件";
+    }
+  }
+  if (/\b(?:bash|sh|zsh)\b[^\n]*<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_-]*['"]?/i.test(rawScript)) {
+    return "包含内联 shell heredoc 中的强制删除命令";
+  }
+  return undefined;
+}
+
+function analyzeDestructiveCommandInternal(
+  command: string,
+  opts?: DestructiveCommandRiskOptions,
+): {
+  analysis: DestructiveCommandRiskAnalysis;
+  hardRedline: ShellHardRedlineCheck;
+} {
   const trimmed = command.trim();
   if (!trimmed) {
-    return { rmRisk: "none", destructiveRmCount: 0, hasOtherHighRisk: false, level: "none" };
+    return {
+      analysis: { rmRisk: "none", destructiveRmCount: 0, hasOtherHighRisk: false, level: "none" },
+      hardRedline: { blocked: false },
+    };
   }
 
   const lower = trimmed.toLowerCase();
@@ -1348,10 +1683,15 @@ export function classifyDestructiveCommandRisk(command: string): DestructiveComm
 
   if (rawDestructiveRmCount === 0) {
     return {
-      rmRisk: "none",
-      destructiveRmCount: 0,
-      hasOtherHighRisk,
-      level: hasOtherHighRisk ? "high_risk" : "none",
+      analysis: {
+        rmRisk: "none",
+        destructiveRmCount: 0,
+        hasOtherHighRisk,
+        level: hasOtherHighRisk ? "high_risk" : "none",
+      },
+      hardRedline: hasOtherHighRisk
+        ? { blocked: true, reason: "命中提权、强制推送、系统目录或远程管道执行红线" }
+        : { blocked: false },
     };
   }
 
@@ -1366,8 +1706,11 @@ export function classifyDestructiveCommandRisk(command: string): DestructiveComm
     hasErrexit: false,
     hasNounset: false,
     cwdContext: "workspace",
+    normalizedCwd: normalizeCwdPath(opts?.cwd),
+    deviceShellContext: false,
     chainGroup: 1,
     verifiedTempVars: new Map(),
+    verifiedDeviceShellVars: new Map(),
     allSingleMktempVars: singleMktempCandidates,
     singleAssignCounts: counts,
     tmpdirMutated,
@@ -1387,10 +1730,56 @@ export function classifyDestructiveCommandRisk(command: string): DestructiveComm
 
   const level: DestructiveCommandRiskLevel = hasOtherHighRisk ? "high_risk" : rmRisk;
 
+  let hardRedlineReason: string | undefined;
+  if (hasOtherHighRisk) {
+    hardRedlineReason = "命中提权、强制推送、系统目录或远程管道执行红线";
+  } else {
+    hardRedlineReason = detectOpaqueDestructiveRmWrapper(segments, commentStrippedFull)
+      ?? state.hardRedlineReason;
+    if (!hardRedlineReason && state.parsedDestructiveRmCount < rawDestructiveRmCount && RAW_CATASTROPHIC_RM_IN_TEXT_RE.test(commentStrippedFull)) {
+      hardRedlineReason = "脚本内嵌片段包含指向系统、家目录或敏感路径的强制删除";
+    }
+  }
+
   return {
-    rmRisk,
-    destructiveRmCount: Math.max(rawDestructiveRmCount, state.parsedDestructiveRmCount),
-    hasOtherHighRisk,
-    level,
+    analysis: {
+      rmRisk,
+      destructiveRmCount: Math.max(rawDestructiveRmCount, state.parsedDestructiveRmCount),
+      hasOtherHighRisk,
+      level,
+    },
+    hardRedline: hardRedlineReason
+      ? { blocked: true, reason: hardRedlineReason }
+      : { blocked: false },
   };
+}
+
+/**
+ * Checks whether a shell command crosses an absolute catastrophic redline that must NEVER
+ * be auto-approved by an AI safety reviewer (immune to prompt injection).
+ */
+export function checkShellCommandHardRedline(
+  command: string,
+  opts?: DestructiveCommandRiskOptions,
+): ShellHardRedlineCheck {
+  return analyzeDestructiveCommandInternal(command, opts).hardRedline;
+}
+
+/**
+ * Context-aware destructive command risk classifier.
+ *
+ * Security invariant (fail-closed):
+ * - Non-`rm` high-risk patterns (`sudo`, `git push --force`, system dirs, `curl | sh`, etc.)
+ *   always classify as `"high_risk"`.
+ * - For `rm` with `-r`/`-R`/`-f`/`--recursive`/`--force`, the command is ONLY downgraded from
+ *   `"high_risk"` to `"safe_temp"` or `"workspace_cleanup"` when EVERY single destructive `rm`
+ *   occurrence in the command is positively parsed and proven safe (including inside `trap` and
+ *   verified `adb`/`hdc shell` temp cleanup), and zero unaccounted `rm` occurrences exist in
+ *   opaque wrappers (`eval`, `bash -c`, `xargs`, `find -exec`, backticks, or heredocs).
+ */
+export function classifyDestructiveCommandRisk(
+  command: string,
+  opts?: DestructiveCommandRiskOptions,
+): DestructiveCommandRiskAnalysis {
+  return analyzeDestructiveCommandInternal(command, opts).analysis;
 }

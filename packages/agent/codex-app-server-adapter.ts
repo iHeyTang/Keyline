@@ -922,6 +922,7 @@ export async function runCodexViaAppServer(
 
   const sessionAllowedMcpServers = new Set<string>();
   const alwaysAllowedMcpKeys = new Set<string>();
+  let activeApprovalsReviewer: "user" | "auto_review" | undefined;
 
   const handleServerRequest = async (rpcId: string | number, method: string, params: Record<string, unknown>) => {
     const askUser = async (promptInput: {
@@ -1018,10 +1019,11 @@ export async function runCodexViaAppServer(
             ...(cwd ? { cwd } : {}),
             ...(reason ? { reason } : {}),
             ...(networkHost ? { networkHost, networkProtocol: netCtx?.protocol } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
             ...buildInspectionDetailFields(inspection),
           },
         });
-        const commandRisk = command ? classifyDestructiveCommandRisk(command) : undefined;
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
         const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
         let codexDecision: unknown = "decline";
         if (decision.status === "approved") {
@@ -1568,7 +1570,7 @@ export async function runCodexViaAppServer(
       ...(request.quickMode ? { model_reasoning_effort: "low" } : {}),
     };
 
-    let activeApprovalsReviewer = policy.approvalsReviewer;
+    activeApprovalsReviewer = policy.approvalsReviewer;
     const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
     let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
     let useQuickEffort = Boolean(request.quickMode);

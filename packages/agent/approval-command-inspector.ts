@@ -910,6 +910,7 @@ function isRawShellLikeTitle(rawTitle?: string): boolean {
 export function deriveRuntimePermissionGrantRule(input: {
   actionKind: ApprovalActionKind;
   command?: string;
+  cwd?: string;
   networkHost?: string;
   toolName?: string;
 }): ApprovalCommandGrantRule | undefined {
@@ -940,7 +941,7 @@ export function deriveRuntimePermissionGrantRule(input: {
   const trimmedCmd = command?.trim() ?? "";
   if (!trimmedCmd) return undefined;
 
-  const risk = classifyDestructiveCommandRisk(trimmedCmd);
+  const risk = classifyDestructiveCommandRisk(trimmedCmd, { cwd: input.cwd });
   const highRisk = risk.level === "high_risk";
   const { statements } = parseShellStatements(trimmedCmd);
 
@@ -1037,6 +1038,7 @@ export function inspectRuntimePermissionRequest(input: {
   const grantRule = deriveRuntimePermissionGrantRule({
     actionKind: input.actionKind,
     command: command || undefined,
+    cwd: input.cwd,
     networkHost: input.networkHost,
     toolName: input.toolName,
   });
@@ -1069,7 +1071,7 @@ export function inspectRuntimePermissionRequest(input: {
     };
   }
 
-  const risk = classifyDestructiveCommandRisk(command);
+  const risk = classifyDestructiveCommandRisk(command, { cwd: input.cwd });
   const highRisk = risk.level === "high_risk";
   const { statements, commentsAndEchoText, hasHeredoc } = parseShellStatements(command);
   const meaningfulStmts = statements.filter((s) => !s.isPlumbing);
