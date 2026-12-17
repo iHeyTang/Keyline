@@ -245,10 +245,12 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--keyline-state-hover);
   color: var(--keyline-text-secondary);
 }
@@ -508,10 +510,84 @@
   gap: 8px;
 }
 
-/* Share Modal sizing & icon picker */
+/* Share Modal sizing, two-column layout & icon picker */
 .kl-market-share-modal.keyline-modal {
-  --keyline-modal-width: 680px;
+  --keyline-modal-width: 840px;
   inline-size: min(var(--keyline-modal-width), calc(100vw - 48px));
+}
+
+.kl-market-share-modal .keyline-modal-body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.kl-share-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 66vh;
+  overflow: hidden;
+  border-top: 1px solid var(--keyline-surface-border, rgb(128 128 128 / 12%));
+}
+
+.kl-share-col-left {
+  padding: 16px 20px 20px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: thin;
+}
+
+.kl-share-col-right {
+  padding: 16px 24px 20px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--keyline-surface-border, rgb(128 128 128 / 12%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 1.8%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: thin;
+}
+
+.kl-share-result-wrap {
+  padding: 16px 24px 20px;
+}
+
+.kl-share-col-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kl-share-col-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+@media (max-width: 720px) {
+  .kl-share-grid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .kl-share-col-left,
+  .kl-share-col-right {
+    overflow: visible;
+  }
+  .kl-share-col-right {
+    border-left: 0;
+    border-top: 1px solid var(--keyline-surface-border, rgb(128 128 128 / 12%));
+  }
 }
 
 .kl-pack-icon-picker {
