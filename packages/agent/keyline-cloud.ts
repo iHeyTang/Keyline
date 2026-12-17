@@ -65,8 +65,19 @@ export interface KeylineCloudEngineCapability {
   detectedVersion?: string;
 }
 
+export interface KeylineCloudAgentCapability {
+  id: string;
+  name: string;
+  slug: string;
+  role?: string;
+  channelId?: string;
+  runtimeProviderId?: string;
+  runtimePreset?: string;
+}
+
 export interface KeylineCloudDeviceCapabilities {
   engines: KeylineCloudEngineCapability[];
+  agents?: KeylineCloudAgentCapability[];
   projects: Array<{ id: string; name: string; hasLocalCwd: boolean }>;
   supportsWorkstation: boolean;
   appVersion: string;
@@ -268,7 +279,29 @@ export function deriveWsUrlFromServerUrl(serverUrl: string, routingWsUrl?: strin
 
 export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloudDeviceCapabilities {
   const providers: RuntimeProviderRecord[] = store.workspace.listProviders();
+  const providerById = new Map(providers.map((p) => [p.id, p]));
   const projects = store.workspace.listProjects(false);
+  const channels = store.workspace.listChannels(false);
+  const directChannelByAgentId = new Map<string, string>();
+  for (const ch of channels) {
+    if (ch.kind === "direct" && ch.primaryAgentId && !directChannelByAgentId.has(ch.primaryAgentId)) {
+      directChannelByAgentId.set(ch.primaryAgentId, ch.id);
+    }
+  }
+  const agents = store.workspace.listAgents(false).slice(0, 40).map((ag) => {
+    const provider = ag.runtimeProviderId ? providerById.get(ag.runtimeProviderId) : undefined;
+    const directChannelId = directChannelByAgentId.get(ag.id);
+    const roleLabel = (ag.roleTitle?.trim() || ag.description?.trim() || "").slice(0, 80);
+    return {
+      id: ag.id,
+      name: ag.name,
+      slug: ag.slug,
+      ...(roleLabel ? { role: roleLabel } : {}),
+      ...(directChannelId ? { channelId: directChannelId } : {}),
+      ...(ag.runtimeProviderId ? { runtimeProviderId: ag.runtimeProviderId } : {}),
+      ...(provider?.preset ? { runtimePreset: provider.preset } : {}),
+    };
+  });
   return {
     engines: providers.map((p) => ({
       id: p.id,
@@ -278,6 +311,7 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
       available: Boolean(p.available),
       ...(p.detectedVersion ? { detectedVersion: p.detectedVersion } : {}),
     })),
+    agents,
     projects: projects.map((proj) => ({
       id: proj.id,
       name: proj.name,

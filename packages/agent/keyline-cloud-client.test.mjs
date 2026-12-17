@@ -836,3 +836,21 @@ test("sendEmailCode translates legacy INVITE_CODE_REQUIRED responses for both mi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("buildDeviceCapabilitiesSnapshot reports active partners and direct channels for Web/PWA workstation targeting", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-cap-agents-"));
+  const store = new AgentStore(dir);
+  const { buildDeviceCapabilitiesSnapshot } = await import("./keyline-cloud.ts");
+  const { seedTestTeam } = await import("./test-team-fixture.mjs");
+  try {
+    seedTestTeam(store.workspace);
+    const snap = buildDeviceCapabilitiesSnapshot(store);
+    assert.equal(snap.supportsWorkstation, true);
+    assert.ok(Array.isArray(snap.agents) && snap.agents.length > 0, "expected active partners in device capabilities");
+    const first = snap.agents[0];
+    assert.ok(first.id && first.name && first.slug);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
