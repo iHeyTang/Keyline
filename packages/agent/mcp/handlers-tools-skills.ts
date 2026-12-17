@@ -114,28 +114,47 @@ import {
   type McpToolContext,
 } from "./types.ts";
 
-const BUILTIN_RENDER_TOOL_ALIASES: Record<string, string> = {
-  json: "keyline.json-viewer",
-  "json-tool": "keyline.json-viewer",
-  "json-viewer": "keyline.json-viewer",
-  "json_viewer": "keyline.json-viewer",
-  diff: "keyline.diff",
-  "text-diff": "keyline.diff",
-  qr: "keyline.qr-code",
-  qrcode: "keyline.qr-code",
-  "qr-code": "keyline.qr-code",
-  color: "keyline.color-picker",
-  "color-picker": "keyline.color-picker",
-  calc: "keyline.calc-converter",
-  calculator: "keyline.calc-converter",
-  "calc-converter": "keyline.calc-converter",
-  clipboard: "keyline.clipboard-history",
-  "clipboard-history": "keyline.clipboard-history",
-  image: "keyline.image-compressor",
-  "image-compressor": "keyline.image-compressor",
-  files: "keyline.quick-files",
-  "quick-files": "keyline.quick-files",
+const RENDER_TOOL_SLUG_ALIASES: Record<string, readonly string[]> = {
+  json: ["json-viewer", "keyline.json-viewer"],
+  "json-tool": ["json-viewer", "keyline.json-viewer"],
+  "json-viewer": ["json-viewer", "keyline.json-viewer"],
+  "json_viewer": ["json-viewer", "keyline.json-viewer"],
+  "keyline.json-viewer": ["json-viewer", "keyline.json-viewer"],
+  diff: ["text-diff", "diff", "keyline.diff"],
+  "text-diff": ["text-diff", "diff", "keyline.diff"],
+  "keyline.diff": ["text-diff", "diff", "keyline.diff"],
+  qr: ["qr-code", "keyline.qr-code"],
+  qrcode: ["qr-code", "keyline.qr-code"],
+  "qr-code": ["qr-code", "keyline.qr-code"],
+  "keyline.qr-code": ["qr-code", "keyline.qr-code"],
+  color: ["color-picker", "keyline.color-picker"],
+  "color-picker": ["color-picker", "keyline.color-picker"],
+  "keyline.color-picker": ["color-picker", "keyline.color-picker"],
+  calc: ["calc-converter", "keyline.calc-converter"],
+  calculator: ["calc-converter", "keyline.calc-converter"],
+  "calc-converter": ["calc-converter", "keyline.calc-converter"],
+  "keyline.calc-converter": ["calc-converter", "keyline.calc-converter"],
+  clipboard: ["keyline.clipboard-history", "clipboard-history"],
+  "clipboard-history": ["keyline.clipboard-history", "clipboard-history"],
+  image: ["image-compressor", "keyline.image-compressor"],
+  "image-compressor": ["image-compressor", "keyline.image-compressor"],
+  "keyline.image-compressor": ["image-compressor", "keyline.image-compressor"],
+  files: ["quick-files", "keyline.quick-files"],
+  "quick-files": ["quick-files", "keyline.quick-files"],
+  "keyline.quick-files": ["quick-files", "keyline.quick-files"],
 };
+
+function matchesOfficialToolRole(tool: { id: string; slug: string; triggers?: string[] }, role: "json" | "diff" | "qr" | "color" | "calc"): boolean {
+  const s = tool.slug.toLowerCase();
+  const id = tool.id.toLowerCase();
+  const tr = tool.triggers ?? [];
+  if (role === "json") return tr.includes("json") || s === "json-viewer" || id === "keyline.json-viewer";
+  if (role === "diff") return tr.includes("diff") || s === "text-diff" || s === "diff" || id === "keyline.diff";
+  if (role === "qr") return tr.includes("qr_generate") || tr.includes("qr_decode") || s === "qr-code" || id === "keyline.qr-code";
+  if (role === "color") return tr.includes("color") || s === "color-picker" || id === "keyline.color-picker";
+  if (role === "calc") return tr.includes("calc") || s === "calc-converter" || id === "keyline.calc-converter";
+  return false;
+}
 
 function formatCompactByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
@@ -158,7 +177,7 @@ export async function handleToolsAndSkillsMcpTool(
         const allowedSet = new Set(latestAgent.extensionIds);
         const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
         const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
-          || rawSource === "community_package" || rawSource === "community_mcp"
+          || rawSource === "community_package" || rawSource === "community_mcp" || rawSource === "plugin"
           ? rawSource : undefined;
         const includeDisabled = args.includeDisabled === true;
         const includeAllProjects = args.includeAllProjects === true;
@@ -233,12 +252,29 @@ export async function handleToolsAndSkillsMcpTool(
 
       case "keyline_render_tool": {
         const rawToolId = String(args.toolId ?? "").trim();
-        if (!rawToolId) throw new Error("请提供要渲染的 A2UI 工具标识（toolId 或 slug，例如 keyline.json-viewer）。");
-        const canonicalId = BUILTIN_RENDER_TOOL_ALIASES[rawToolId.toLowerCase()] ?? rawToolId;
-        const tool = ws.findTool(canonicalId) ?? ws.findTool(rawToolId);
+        if (!rawToolId) throw new Error("请提供要渲染的 A2UI 工具标识（toolId 或 slug，例如 json-viewer）。");
+        const candidates = [rawToolId, ...(RENDER_TOOL_SLUG_ALIASES[rawToolId.toLowerCase()] ?? [])];
+        let tool = candidates.map((c) => ws.findTool(c)).find(Boolean);
+        if (!tool) {
+          const aliasKey = rawToolId.toLowerCase();
+          const roleForAlias = aliasKey === "json" || aliasKey === "json-tool" || aliasKey === "json-viewer"
+            ? "json"
+            : aliasKey === "diff" || aliasKey === "text-diff"
+              ? "diff"
+              : aliasKey === "qr" || aliasKey === "qrcode" || aliasKey === "qr-code"
+                ? "qr"
+                : aliasKey === "color" || aliasKey === "color-picker"
+                  ? "color"
+                  : aliasKey === "calc" || aliasKey === "calculator" || aliasKey === "calc-converter"
+                    ? "calc"
+                    : null;
+          if (roleForAlias) {
+            tool = ws.listTools({ enabledOnly: true }).find((t) => matchesOfficialToolRole(t, roleForAlias));
+          }
+        }
         if (!tool) {
           throw new Error(
-            `找不到工具「${rawToolId}」。可用内置 A2UI 工具：keyline.json-viewer、keyline.diff、keyline.qr-code、keyline.color-picker、keyline.calc-converter；或先调用 keyline_list_tools 查看已安装小工具。`,
+            `找不到工具「${rawToolId}」。可调用 keyline_list_tools 查看已安装小工具，或在模板广场安装对应官方小工具（如 json-viewer、text-diff、qr-code、color-picker、calc-converter）。`,
           );
         }
         if (!tool.enabled) {
@@ -278,7 +314,7 @@ export async function handleToolsAndSkillsMcpTool(
             throw new Error("输入文件超过 512 KiB 上限，请改用 artifact_publish 或截取关键片段后再渲染工具小窗。");
           }
           const fileText = readFileSync(resolvedFile, "utf8");
-          if (tool.id === "keyline.diff") {
+          if (matchesOfficialToolRole(tool, "diff")) {
             if (typeof rawInput.before !== "string" && typeof rawInput.after !== "string") {
               rawInput.before = fileText;
             }
@@ -293,7 +329,7 @@ export async function handleToolsAndSkillsMcpTool(
         let subtitle: string | undefined;
         let fallbackMarkdown: string | undefined;
 
-        if (tool.id === "keyline.json-viewer") {
+        if (matchesOfficialToolRole(tool, "json")) {
           if (typeof rawInput.text !== "string") {
             if (rawInput.data !== undefined) {
               rawInput.text = typeof rawInput.data === "string" ? rawInput.data : JSON.stringify(rawInput.data, null, 2);
@@ -330,7 +366,7 @@ export async function handleToolsAndSkillsMcpTool(
             const clipped = jsonSource.length > 3_800 ? `${jsonSource.slice(0, 3_800)}\n…` : jsonSource;
             fallbackMarkdown = `${title ? `**${title}**（${subtitle}）\n` : ""}\`\`\`json\n${clipped}\n\`\`\``;
           }
-        } else if (tool.id === "keyline.diff") {
+        } else if (matchesOfficialToolRole(tool, "diff")) {
           if (typeof rawInput.before !== "string") {
             if (typeof rawInput.left === "string") { rawInput.before = rawInput.left; delete rawInput.left; }
             else if (typeof rawInput.old === "string") { rawInput.before = rawInput.old; delete rawInput.old; }
@@ -351,7 +387,7 @@ export async function handleToolsAndSkillsMcpTool(
           } else {
             fallbackMarkdown = `**${title || tool.title}**（${subtitle}）`;
           }
-        } else if (tool.id === "keyline.qr-code") {
+        } else if (matchesOfficialToolRole(tool, "qr")) {
           const qrText = typeof rawInput.text === "string" ? rawInput.text.trim() : "";
           if (qrText) {
             const byteLen = Buffer.byteLength(qrText, "utf8");
@@ -363,7 +399,7 @@ export async function handleToolsAndSkillsMcpTool(
           } else {
             fallbackMarkdown = `**${title || tool.title}**（请在 Keyline 桌面端使用二维码小窗）`;
           }
-        } else if (tool.id === "keyline.color-picker") {
+        } else if (matchesOfficialToolRole(tool, "color")) {
           const colorStr = typeof rawInput.color === "string" && rawInput.color.trim() ? rawInput.color.trim() : "#2563EB";
           rawInput.color = colorStr;
           const parsed = parseColorString(colorStr);
@@ -371,7 +407,7 @@ export async function handleToolsAndSkillsMcpTool(
             subtitle = `${parsed.hex} · ${parsed.rgb}`;
             fallbackMarkdown = `**${title || "色值与对比度"}**：\`${parsed.hex}\` / \`${parsed.rgb}\` / \`${parsed.hsl}\`（白底 ${parsed.contrastWhite}:1 ${parsed.wcagOnWhite}，黑底 ${parsed.contrastBlack}:1 ${parsed.wcagOnBlack}）`;
           }
-        } else if (tool.id === "keyline.calc-converter") {
+        } else if (matchesOfficialToolRole(tool, "calc")) {
           const expr = typeof rawInput.expression === "string" ? rawInput.expression.trim() : "";
           if (expr) {
             const evaluated = evaluateSafeMathExpression(expr);

@@ -37,7 +37,6 @@ import { encodeQrDataUrl } from "../shared/qr-svg";
 import dingtalkLogoUrl from "../panels/assets/connectors/dingtalk.png";
 import feishuLogoUrl from "../panels/assets/connectors/feishu.svg";
 import githubLogoUrl from "../panels/assets/connectors/github.svg";
-import redditLogoUrl from "../panels/assets/connectors/reddit.svg";
 import wechatLogoUrl from "../panels/assets/connectors/wechat.svg";
 import wecomLogoUrl from "../panels/assets/connectors/wecom.svg";
 import { SettingsHeading } from "./controls";
@@ -99,37 +98,11 @@ interface EndpointFormState {
   wecomBotId: string;
   wecomBotSecret: string;
   wecomWsUrl: string;
-  // Reddit
-  redditMode: "rss" | "oauth";
-  redditClientId: string;
-  redditClientSecret: string;
-  redditRefreshToken: string;
-  subreddits: string;
-  keywords: string;
   // Webhook
   webhookUrl: string;
   webhookSecret: string;
   webhookFormat: "generic" | "slack" | "discord" | "wecom";
   webhookPollUrl: string;
-  // Slack / Telegram
-  slackBotToken: string;
-  slackAllowChatIds: string;
-  telegramBotToken: string;
-  // Universal Email (IMAP/SMTP)
-  imapHost: string;
-  imapPort: string;
-  smtpHost: string;
-  smtpPort: string;
-  emailUsername: string;
-  emailPassword: string;
-  mailbox: string;
-  // CalDAV
-  caldavUrl: string;
-  caldavUsername: string;
-  caldavPassword: string;
-  // Notion / Linear
-  notionToken: string;
-  linearApiKey: string;
   // Owner IDs
   ownerCanonicalIds: string;
   // External connector extension dynamic fields
@@ -141,19 +114,12 @@ const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 )}`;
 
-const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
+const PLATFORM_LOGOS: Record<string, string> = {
   github: githubLogoUrl,
   feishu: feishuLogoUrl,
   wechat: wechatLogoUrl,
   wecom: wecomLogoUrl,
   dingtalk: dingtalkLogoUrl,
-  slack: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#4A154B"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">S</text></svg>')}`,
-  telegram: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#229ED9"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">T</text></svg>')}`,
-  email: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2563EB"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">@</text></svg>')}`,
-  caldav: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#059669"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">C</text></svg>')}`,
-  notion: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#111827"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">N</text></svg>')}`,
-  linear: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#5E6AD2"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L</text></svg>')}`,
-  reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
 
@@ -164,13 +130,6 @@ function getPlatformLabels(trFn: typeof tr): Record<string, string> {
     wechat: trFn("微信（个人号）", "WeChat (Personal)"),
     wecom: trFn("企业微信", "WeCom"),
     dingtalk: trFn("钉钉", "DingTalk"),
-    slack: "Slack",
-    telegram: "Telegram",
-    email: trFn("通用邮箱 (IMAP/SMTP)", "Email (IMAP/SMTP)"),
-    caldav: trFn("CalDAV 日历", "CalDAV Calendar"),
-    notion: "Notion",
-    linear: "Linear",
-    reddit: "Reddit",
     webhook: trFn("通用 Webhook", "Generic Webhook"),
   };
 }
@@ -182,13 +141,6 @@ function getPlatformShortLabels(trFn: typeof tr): Record<string, string> {
     wechat: trFn("微信", "WeChat"),
     wecom: trFn("企业微信", "WeCom"),
     dingtalk: trFn("钉钉", "DingTalk"),
-    slack: "Slack",
-    telegram: "Telegram",
-    email: trFn("邮箱", "Email"),
-    caldav: "CalDAV",
-    notion: "Notion",
-    linear: "Linear",
-    reddit: "Reddit",
     webhook: "Webhook",
   };
 }
@@ -274,103 +226,6 @@ function getPlatformCatalog(trFn: typeof tr): readonly PlatformCatalogItem[] {
       ],
     },
     {
-      platform: "slack",
-      name: "Slack",
-      category: trFn("国际 IM", "Global Messaging"),
-      tagline: trFn(
-        "通过 Bot Token 双向接入 Slack 频道与私聊，支持线程回复、历史轮询与远程拍板",
-        "Two-way Slack channel and DM integration via Bot Token with thread replies, history polling, and remote approvals.",
-      ),
-      capabilities: [
-        trFn("频道 / 私聊", "Channels / DMs"),
-        trFn("线程回复", "Thread Replies"),
-        trFn("远程拍板", "Remote Approval"),
-      ],
-    },
-    {
-      platform: "telegram",
-      name: "Telegram",
-      category: trFn("国际 IM", "Global Messaging"),
-      tagline: trFn(
-        "通过 @BotFather Token 双向接入 Telegram 机器人，免公网部署支持私聊、群组与审批",
-        "Two-way Telegram bot via @BotFather Token — no public server required, supporting DMs, groups, and approvals.",
-      ),
-      capabilities: [
-        trFn("免公网轮询", "No Public Server"),
-        trFn("私聊 / 群组", "DMs / Groups"),
-        trFn("远程拍板", "Remote Approval"),
-      ],
-    },
-    {
-      platform: "email",
-      name: trFn("通用邮箱 (IMAP/SMTP)", "Email (IMAP/SMTP)"),
-      category: trFn("通用协议", "Standard Protocols"),
-      tagline: trFn(
-        "直连 Gmail / Outlook / iCloud / QQ / 企业邮箱，支持未读邮件收件与自动回信",
-        "Connect directly to Gmail, Outlook, iCloud, QQ, or custom mail servers for reading unread mail and sending replies.",
-      ),
-      capabilities: [
-        trFn("纯 TLS IMAP", "TLS IMAP"),
-        trFn("SMTP 发信", "SMTP Send"),
-        trFn("跨厂商通用", "Cross-Provider"),
-      ],
-    },
-    {
-      platform: "caldav",
-      name: trFn("CalDAV 日历", "CalDAV Calendar"),
-      category: trFn("通用协议", "Standard Protocols"),
-      tagline: trFn(
-        "连接 Apple iCloud / Nextcloud / Fastmail 等标准 CalDAV 日历，读取与创建日程",
-        "Connect standard CalDAV calendars like Apple iCloud, Nextcloud, or Fastmail to read and create events.",
-      ),
-      capabilities: [
-        trFn("WebDAV 标准", "WebDAV Standard"),
-        trFn("日程查询", "Read Events"),
-        trFn("创建事件", "Create Events"),
-      ],
-    },
-    {
-      platform: "notion",
-      name: "Notion",
-      category: trFn("知识协作", "Knowledge & Docs"),
-      tagline: trFn(
-        "接入 Notion Integration，支持伙伴检索、读取、创建页面并在更新时自动同步",
-        "Connect a Notion Integration so Partners can search, read, create pages, and sync on updates.",
-      ),
-      capabilities: [
-        trFn("全文检索", "Full-Text Search"),
-        trFn("读写页面", "Read & Write Pages"),
-        trFn("变更监听", "Change Watch"),
-      ],
-    },
-    {
-      platform: "linear",
-      name: "Linear",
-      category: trFn("研发协作", "Engineering"),
-      tagline: trFn(
-        "接入 Linear GraphQL API，支持伙伴拉取 Issue、创建任务与自动发表评审评论",
-        "Connect the Linear GraphQL API so Partners can fetch Issues, create tasks, and post review comments.",
-      ),
-      capabilities: [
-        trFn("Issue 管理", "Issue Tracking"),
-        trFn("评论同步", "Comment Sync"),
-        trFn("研发动态", "Dev Activity"),
-      ],
-    },
-    {
-      platform: "reddit",
-      name: "Reddit",
-      category: trFn("社区信息流", "Community Feeds"),
-      tagline: trFn(
-        "免凭证 RSS 或 OAuth 监听子版块与关键词动态",
-        "Watch subreddits and keywords via credential-free RSS or OAuth.",
-      ),
-      capabilities: [
-        trFn("子版块监听", "Subreddit Watch"),
-        "RSS / OAuth",
-      ],
-    },
-    {
       platform: "webhook",
       name: trFn("通用 Webhook", "Generic Webhook"),
       category: trFn("开放集成", "Open Integration"),
@@ -446,21 +301,7 @@ function createEmptyForm(
             ? `${trFn("企业微信机器人", "WeCom Bot")}${suffix}`
             : platform === "dingtalk"
               ? `${trFn("钉钉机器人", "DingTalk Bot")}${suffix}`
-              : platform === "slack"
-                ? `${trFn("Slack 机器人", "Slack Bot")}${suffix}`
-                : platform === "telegram"
-                  ? `${trFn("Telegram 机器人", "Telegram Bot")}${suffix}`
-                  : platform === "email"
-                    ? `${trFn("通用邮箱", "Email")}${suffix}`
-                    : platform === "caldav"
-                      ? `${trFn("CalDAV 日历", "CalDAV Calendar")}${suffix}`
-                      : platform === "notion"
-                        ? `${trFn("Notion 工作区", "Notion Workspace")}${suffix}`
-                        : platform === "linear"
-                          ? `${trFn("Linear 团队", "Linear Team")}${suffix}`
-                          : platform === "webhook"
-                            ? `${trFn("Webhook 推送", "Webhook Push")}${suffix}`
-                            : `${trFn("Reddit 监听", "Reddit Watcher")}${suffix}`;
+              : `${trFn("Webhook 推送", "Webhook Push")}${suffix}`;
   return {
     platform,
     label: defaultLabel,
@@ -482,31 +323,10 @@ function createEmptyForm(
     wecomBotId: "",
     wecomBotSecret: "",
     wecomWsUrl: "wss://openws.work.weixin.qq.com",
-    redditMode: "rss",
-    redditClientId: "",
-    redditClientSecret: "",
-    redditRefreshToken: "",
-    subreddits: "LocalLLaMA",
-    keywords: "",
     webhookUrl: "",
     webhookSecret: "",
     webhookFormat: "generic",
     webhookPollUrl: "",
-    slackBotToken: "",
-    slackAllowChatIds: "",
-    telegramBotToken: "",
-    imapHost: "imap.gmail.com",
-    imapPort: "993",
-    smtpHost: "smtp.gmail.com",
-    smtpPort: "465",
-    emailUsername: "",
-    emailPassword: "",
-    mailbox: "INBOX",
-    caldavUrl: "",
-    caldavUsername: "",
-    caldavPassword: "",
-    notionToken: "",
-    linearApiKey: "",
     ownerCanonicalIds: "",
     extConfig: isExternalPlatformId(platform)
       ? loadExternalConnectorDraft(platform, meta)
@@ -539,31 +359,10 @@ function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): E
     wecomBotId: ep.platform === "wecom" ? (ep.externalAppId ?? "") : "",
     wecomBotSecret: "",
     wecomWsUrl: ep.platform === "wecom" ? (ep.config.domain || "wss://openws.work.weixin.qq.com") : "wss://openws.work.weixin.qq.com",
-    redditMode: ep.identityKind === "user_oauth" && !ep.config.useRssFallback ? "oauth" : "rss",
-    redditClientId: ep.platform === "reddit" ? (ep.externalAppId ?? "") : "",
-    redditClientSecret: "",
-    redditRefreshToken: "",
-    subreddits: (ep.config.subreddits ?? []).join(", "),
-    keywords: (ep.config.keywords ?? []).join(", "),
     webhookUrl: ep.config.webhookUrl ?? "",
     webhookSecret: "",
     webhookFormat: ep.config.webhookFormat ?? "generic",
     webhookPollUrl: ep.config.pollUrl ?? "",
-    slackBotToken: "",
-    slackAllowChatIds: (ep.config.allowChatIds ?? []).join(", "),
-    telegramBotToken: "",
-    imapHost: ep.config.imapHost ?? "imap.gmail.com",
-    imapPort: String(ep.config.imapPort ?? 993),
-    smtpHost: ep.config.smtpHost ?? "smtp.gmail.com",
-    smtpPort: String(ep.config.smtpPort ?? 465),
-    emailUsername: ep.config.emailUsername ?? "",
-    emailPassword: "",
-    mailbox: ep.config.mailbox ?? "INBOX",
-    caldavUrl: ep.config.caldavUrl ?? "",
-    caldavUsername: ep.config.caldavUsername ?? "",
-    caldavPassword: "",
-    notionToken: "",
-    linearApiKey: "",
     ownerCanonicalIds: (ep.config.ownerCanonicalIds ?? []).join(", "),
     extConfig: isExternalPlatformId(ep.platform) ? { ...extDefaults, ...(ep.config ?? {}) } : {},
     extSecrets: {},
@@ -1028,120 +827,6 @@ export function ConnectionsSettings({
           : {}),
       };
     }
-    if (form.platform === "slack") {
-      const allowChatIds = splitCsv(form.slackAllowChatIds);
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "slack",
-        identityKind: "bot",
-        label: form.label.trim() || t("Slack 机器人", "Slack Bot"),
-        enabled: form.enabled,
-        config: {
-          ...(allowChatIds.length ? { allowChatIds } : {}),
-          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
-        },
-        ...(form.slackBotToken.trim() ? { secrets: { slackBotToken: form.slackBotToken.trim() } } : {}),
-      };
-    }
-    if (form.platform === "telegram") {
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "telegram",
-        identityKind: "bot",
-        label: form.label.trim() || t("Telegram 机器人", "Telegram Bot"),
-        enabled: form.enabled,
-        config: {
-          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
-        },
-        ...(form.telegramBotToken.trim() ? { secrets: { telegramBotToken: form.telegramBotToken.trim() } } : {}),
-      };
-    }
-    if (form.platform === "email") {
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "email",
-        identityKind: "user_oauth",
-        label: form.label.trim() || t("通用邮箱", "Email"),
-        enabled: form.enabled,
-        config: {
-          imapHost: form.imapHost.trim(),
-          imapPort: Number(form.imapPort) || 993,
-          imapTls: true,
-          smtpHost: form.smtpHost.trim() || form.imapHost.trim().replace(/^imap\./i, "smtp."),
-          smtpPort: Number(form.smtpPort) || 465,
-          smtpTls: true,
-          emailUsername: form.emailUsername.trim(),
-          mailbox: form.mailbox.trim() || "INBOX",
-        },
-        ...(form.emailPassword.trim()
-          ? { secrets: { emailUsername: form.emailUsername.trim() || undefined, emailPassword: form.emailPassword.trim() } }
-          : {}),
-      };
-    }
-    if (form.platform === "caldav") {
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "caldav",
-        identityKind: "user_oauth",
-        label: form.label.trim() || t("CalDAV 日历", "CalDAV Calendar"),
-        enabled: form.enabled,
-        config: {
-          caldavUrl: form.caldavUrl.trim(),
-          caldavUsername: form.caldavUsername.trim(),
-        },
-        ...(form.caldavPassword.trim()
-          ? { secrets: { caldavUsername: form.caldavUsername.trim() || undefined, caldavPassword: form.caldavPassword.trim() } }
-          : {}),
-      };
-    }
-    if (form.platform === "notion") {
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "notion",
-        identityKind: "user_oauth",
-        label: form.label.trim() || t("Notion 工作区", "Notion Workspace"),
-        enabled: form.enabled,
-        config: {},
-        ...(form.notionToken.trim() ? { secrets: { notionToken: form.notionToken.trim() } } : {}),
-      };
-    }
-    if (form.platform === "linear") {
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "linear",
-        identityKind: "user_oauth",
-        label: form.label.trim() || t("Linear 团队", "Linear Team"),
-        enabled: form.enabled,
-        config: {},
-        ...(form.linearApiKey.trim() ? { secrets: { linearApiKey: form.linearApiKey.trim() } } : {}),
-      };
-    }
-    if (form.platform === "reddit") {
-      const subs = splitCsv(form.subreddits);
-      const kws = splitCsv(form.keywords);
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "reddit",
-        identityKind: form.redditMode === "oauth" ? "user_oauth" : "feed_public",
-        label: form.label.trim() || t("Reddit 监听", "Reddit Watcher"),
-        enabled: form.enabled,
-        externalAppId: form.redditClientId.trim() || undefined,
-        config: {
-          useRssFallback: form.redditMode !== "oauth",
-          subreddits: subs,
-          keywords: kws,
-        },
-        ...(form.redditMode === "oauth" && (form.redditClientId.trim() || form.redditClientSecret.trim() || form.redditRefreshToken.trim())
-          ? {
-              secrets: {
-                redditClientId: form.redditClientId.trim() || undefined,
-                redditClientSecret: form.redditClientSecret.trim() || undefined,
-                redditRefreshToken: form.redditRefreshToken.trim() || undefined,
-              },
-            }
-          : {}),
-      };
-    }
     return {
       ...(form.endpointId ? { endpointId: form.endpointId } : {}),
       platform: "webhook",
@@ -1398,7 +1083,7 @@ export function ConnectionsSettings({
                           >
                             {endpoint.platform === "github"
                               ? t("验证", "Verify")
-                              : endpoint.platform === "reddit" || endpoint.platform === "webhook"
+                              : endpoint.platform === "webhook"
                                 ? t("同步", "Sync")
                                 : t("重连", "Reconnect")}
                           </button>
@@ -1964,218 +1649,6 @@ export function ConnectionsSettings({
                       className="pp-onboard-input"
                       value={form.wecomBotSecret}
                       onChange={(e) => setForm((p) => ({ ...p, wecomBotSecret: e.target.value }))}
-                    />
-                  </div>
-                </>
-              )}
-
-              {form.platform === "slack" && (
-                <>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">
-                      Slack Bot Token (xoxb-...)
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
-                    </label>
-                    <input
-                      type="password"
-                      className="pp-onboard-input"
-                      value={form.slackBotToken}
-                      onChange={(e) => setForm((p) => ({ ...p, slackBotToken: e.target.value }))}
-                      placeholder={form.hasExistingSecret ? t("已保存在系统钥匙串", "Saved in system keychain") : "xoxb-..."}
-                    />
-                  </div>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">{t("限定监听频道 ID（选填，逗号分隔）", "Restrict to Channel IDs (Optional, comma-separated)")}</label>
-                    <input
-                      type="text"
-                      className="pp-onboard-input"
-                      value={form.slackAllowChatIds}
-                      onChange={(e) => setForm((p) => ({ ...p, slackAllowChatIds: e.target.value }))}
-                      placeholder={t("留空则自动拉取 Bot 加入的频道，例如 C01234567", "Leave blank to watch all channels the bot joins, e.g., C01234567")}
-                    />
-                  </div>
-                </>
-              )}
-
-              {form.platform === "telegram" && (
-                <div className="pp-onboard-field">
-                  <label className="pp-onboard-label">
-                    Telegram Bot Token (@BotFather)
-                    {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
-                  </label>
-                  <input
-                    type="password"
-                    className="pp-onboard-input"
-                    value={form.telegramBotToken}
-                    onChange={(e) => setForm((p) => ({ ...p, telegramBotToken: e.target.value }))}
-                    placeholder={form.hasExistingSecret ? t("已保存在系统钥匙串", "Saved in system keychain") : "123456:ABC-DEF..."}
-                  />
-                </div>
-              )}
-
-              {form.platform === "email" && (
-                <>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">{t("邮箱账号", "Email Address")}</label>
-                    <input
-                      type="email"
-                      className="pp-onboard-input"
-                      value={form.emailUsername}
-                      onChange={(e) => setForm((p) => ({ ...p, emailUsername: e.target.value }))}
-                      placeholder="you@example.com"
-                    />
-                  </div>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">
-                      {t("应用专用密码 / 授权码", "App Password / Auth Code")}
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
-                    </label>
-                    <input
-                      type="password"
-                      className="pp-onboard-input"
-                      value={form.emailPassword}
-                      onChange={(e) => setForm((p) => ({ ...p, emailPassword: e.target.value }))}
-                      placeholder={form.hasExistingSecret
-                        ? t("已保存在系统钥匙串", "Saved in system keychain")
-                        : t("应用专用密码", "App-specific password")}
-                    />
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">{t("IMAP 服务器", "IMAP Server")}</label>
-                      <input
-                        type="text"
-                        className="pp-onboard-input"
-                        value={form.imapHost}
-                        onChange={(e) => setForm((p) => ({ ...p, imapHost: e.target.value }))}
-                        placeholder="imap.gmail.com"
-                      />
-                    </div>
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">{t("IMAP 端口", "IMAP Port")}</label>
-                      <input
-                        type="text"
-                        className="pp-onboard-input"
-                        value={form.imapPort}
-                        onChange={(e) => setForm((p) => ({ ...p, imapPort: e.target.value }))}
-                        placeholder="993"
-                      />
-                    </div>
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">{t("SMTP 服务器", "SMTP Server")}</label>
-                      <input
-                        type="text"
-                        className="pp-onboard-input"
-                        value={form.smtpHost}
-                        onChange={(e) => setForm((p) => ({ ...p, smtpHost: e.target.value }))}
-                        placeholder="smtp.gmail.com"
-                      />
-                    </div>
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">{t("SMTP 端口", "SMTP Port")}</label>
-                      <input
-                        type="text"
-                        className="pp-onboard-input"
-                        value={form.smtpPort}
-                        onChange={(e) => setForm((p) => ({ ...p, smtpPort: e.target.value }))}
-                        placeholder="465"
-                      />
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {form.platform === "caldav" && (
-                <>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">{t("CalDAV 日历 URL", "CalDAV Calendar URL")}</label>
-                    <input
-                      type="url"
-                      className="pp-onboard-input"
-                      value={form.caldavUrl}
-                      onChange={(e) => setForm((p) => ({ ...p, caldavUrl: e.target.value }))}
-                      placeholder="https://caldav.icloud.com/..."
-                    />
-                  </div>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">{t("用户名", "Username")}</label>
-                    <input
-                      type="text"
-                      className="pp-onboard-input"
-                      value={form.caldavUsername}
-                      onChange={(e) => setForm((p) => ({ ...p, caldavUsername: e.target.value }))}
-                    />
-                  </div>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">
-                      {t("密码 / 应用专用密码", "Password / App Password")}
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
-                    </label>
-                    <input
-                      type="password"
-                      className="pp-onboard-input"
-                      value={form.caldavPassword}
-                      onChange={(e) => setForm((p) => ({ ...p, caldavPassword: e.target.value }))}
-                    />
-                  </div>
-                </>
-              )}
-
-              {form.platform === "notion" && (
-                <div className="pp-onboard-field">
-                  <label className="pp-onboard-label">
-                    Notion Integration Token
-                    {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
-                  </label>
-                  <input
-                    type="password"
-                    className="pp-onboard-input"
-                    value={form.notionToken}
-                    onChange={(e) => setForm((p) => ({ ...p, notionToken: e.target.value }))}
-                    placeholder={form.hasExistingSecret
-                      ? t("已保存在系统钥匙串", "Saved in system keychain")
-                      : t("ntn_... 或 secret_...", "ntn_... or secret_...")}
-                  />
-                </div>
-              )}
-
-              {form.platform === "linear" && (
-                <div className="pp-onboard-field">
-                  <label className="pp-onboard-label">
-                    Linear Personal API Key
-                    {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
-                  </label>
-                  <input
-                    type="password"
-                    className="pp-onboard-input"
-                    value={form.linearApiKey}
-                    onChange={(e) => setForm((p) => ({ ...p, linearApiKey: e.target.value }))}
-                    placeholder={form.hasExistingSecret ? t("已保存在系统钥匙串", "Saved in system keychain") : "lin_api_..."}
-                  />
-                </div>
-              )}
-
-              {form.platform === "reddit" && (
-                <>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">{t("监听子版块（逗号分隔）", "Subreddits to Watch (comma-separated)")}</label>
-                    <input
-                      type="text"
-                      className="pp-onboard-input"
-                      value={form.subreddits}
-                      onChange={(e) => setForm((p) => ({ ...p, subreddits: e.target.value }))}
-                      placeholder="LocalLLaMA, programming"
-                    />
-                  </div>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">{t("关键词过滤（选填）", "Keyword Filter (Optional)")}</label>
-                    <input
-                      type="text"
-                      className="pp-onboard-input"
-                      value={form.keywords}
-                      onChange={(e) => setForm((p) => ({ ...p, keywords: e.target.value }))}
                     />
                   </div>
                 </>

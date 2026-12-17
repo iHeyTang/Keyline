@@ -383,7 +383,7 @@ function auditRustFile(filePath, repoRoot, findings) {
   const clean = stripJsCommentsPreserveLines(prod);
 
   const chars = clean.split("");
-  const trRe = /\b(?:crate::i18n::|i18n::)?(?:tr|localized)\s*\(/g;
+  const trRe = /\b(?:crate::i18n::|i18n::)?(?:tr|localized|KL_TR)\s*\(/g;
   let m;
   while ((m = trRe.exec(clean)) !== null) {
     const openIdx = m.index + m[0].length - 1;

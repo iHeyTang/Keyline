@@ -3,14 +3,7 @@ export type BuiltinConnectorPlatform =
   | "dingtalk"
   | "wechat"
   | "wecom"
-  | "slack"
-  | "telegram"
-  | "email"
-  | "caldav"
-  | "notion"
-  | "linear"
   | "github"
-  | "reddit"
   | "webhook";
 
 export type ExternalConnectorPlatform = `ext:${string}`;
@@ -23,14 +16,7 @@ export const BUILTIN_CONNECTOR_PLATFORMS: readonly BuiltinConnectorPlatform[] = 
   "dingtalk",
   "wechat",
   "wecom",
-  "slack",
-  "telegram",
-  "email",
-  "caldav",
-  "notion",
-  "linear",
   "github",
-  "reddit",
   "webhook",
 ] as const;
 
@@ -79,8 +65,6 @@ export function isImChatPlatform(platform: ConnectorPlatform): boolean {
     || platform === "dingtalk"
     || platform === "wechat"
     || platform === "wecom"
-    || platform === "slack"
-    || platform === "telegram"
   ) {
     return true;
   }
@@ -88,13 +72,7 @@ export function isImChatPlatform(platform: ConnectorPlatform): boolean {
 }
 
 export function isAccountBridgePlatform(platform: ConnectorPlatform): boolean {
-  if (
-    platform === "github"
-    || platform === "email"
-    || platform === "caldav"
-    || platform === "notion"
-    || platform === "linear"
-  ) {
+  if (platform === "github") {
     return true;
   }
   return dynamicPlatformRegistry.get(platform)?.role === "account_bridge";

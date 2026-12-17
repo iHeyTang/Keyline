@@ -72,11 +72,34 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
   });
   t.after(() => bridge.close());
 
+  const allowedToolDir = join(dir, "allowed-json-tool");
+  mkdirSync(allowedToolDir, { recursive: true });
+  writeFileSync(join(allowedToolDir, "manifest.json"), JSON.stringify({
+    slug: "json-minify-test",
+    title: "JSON 压缩测试",
+    description: "测试授权小工具",
+    version: "1.0.0",
+    entry: "tool.mjs",
+    ui: "schema",
+    permissions: [],
+  }), "utf8");
+  writeFileSync(join(allowedToolDir, "tool.mjs"), `
+export default async function run(input) {
+  return { output: { formatted: JSON.stringify(JSON.parse(String(input.text || "{}"))) } };
+}
+`, "utf8");
+  const allowedTool = store.workspace.upsertTool({
+    slug: "json-minify-test",
+    title: "JSON 压缩测试",
+    sourceKind: "community_package",
+    packageDir: allowedToolDir,
+  });
+
   const workerAgent = store.workspace.upsertAgent({
     id: "agent:limited-worker",
     slug: "limited-worker",
     name: "受限执行员",
-    extensionIds: ["keyline.json-viewer"],
+    extensionIds: [allowedTool.id],
   });
 
   const run = store.begin({
@@ -142,14 +165,14 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
     params: { name: "keyline_list_tools", arguments: {} },
   });
   const listedTools = JSON.parse(toolListRes.json.result.content[0].text).tools;
-  assert.deepEqual(listedTools.map((t) => t.id), ["keyline.json-viewer"]);
+  assert.deepEqual(listedTools.map((t) => t.id), [allowedTool.id]);
 
-  // 5. keyline_run_tool executes 0-token builtin JSON tool; unauthorized builtin tool is blocked!
+  // 5. keyline_run_tool executes authorized sandbox tool; unauthorized tool is blocked!
   const jsonRes = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0", id: 6, method: "tools/call",
     params: {
       name: "keyline_run_tool",
-      arguments: { toolId: "keyline.json-viewer", input: { text: "{\"b\":2,\"a\":1}", operation: "minify" } },
+      arguments: { toolId: allowedTool.id, input: { text: "{\"b\":2,\"a\":1}", operation: "minify" } },
     },
   });
   assert.equal(JSON.parse(jsonRes.json.result.content[0].text).output.formatted, "{\"b\":2,\"a\":1}");
@@ -158,7 +181,7 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
     jsonrpc: "2.0", id: 7, method: "tools/call",
     params: {
       name: "keyline_run_tool",
-      arguments: { toolId: "keyline.diff", input: { before: "a", after: "b" } },
+      arguments: { toolId: "keyline.clipboard-history", input: {} },
     },
   });
   assert.match(deniedTool.json.error.message, /未被授权/);

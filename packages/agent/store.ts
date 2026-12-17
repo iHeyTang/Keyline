@@ -5146,7 +5146,7 @@ export class AgentStore {
         runId: row.runId,
         channelId: row.channelId,
         channelTitle: row.extTitle || row.channelTitle,
-        platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook",
+        platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "webhook" | `ext:${string}`,
         sourceKind: row.extSourceKind || "desktop",
         ...(externalChatId ? { externalChatId } : {}),
         ...(origin.senderName?.trim() ? { senderName: origin.senderName.trim() } : {}),

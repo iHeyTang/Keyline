@@ -291,20 +291,27 @@ export const CALDAV_LOGO_DATA_URL = makeMonogramSvg("#059669", "C");
 export const NOTION_LOGO_DATA_URL = makeMonogramSvg("#111827", "N");
 export const LINEAR_LOGO_DATA_URL = makeMonogramSvg("#5E6AD2", "L");
 
-export const CONNECTOR_PLATFORM_LOGO_URLS: Record<ConnectorPlatform, string> = {
+export const CONNECTOR_PLATFORM_LOGO_URLS: Record<string, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
   wecom: wecomLogoUrl,
-  slack: SLACK_LOGO_DATA_URL,
-  telegram: TELEGRAM_LOGO_DATA_URL,
-  email: EMAIL_LOGO_DATA_URL,
-  caldav: CALDAV_LOGO_DATA_URL,
-  notion: NOTION_LOGO_DATA_URL,
-  linear: LINEAR_LOGO_DATA_URL,
   github: githubLogoUrl,
-  reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
+  "ext:slack": SLACK_LOGO_DATA_URL,
+  "ext:keyline-connector-slack": SLACK_LOGO_DATA_URL,
+  "ext:telegram": TELEGRAM_LOGO_DATA_URL,
+  "ext:keyline-connector-telegram": TELEGRAM_LOGO_DATA_URL,
+  "ext:email": EMAIL_LOGO_DATA_URL,
+  "ext:keyline-connector-email": EMAIL_LOGO_DATA_URL,
+  "ext:caldav": CALDAV_LOGO_DATA_URL,
+  "ext:keyline-connector-caldav": CALDAV_LOGO_DATA_URL,
+  "ext:notion": NOTION_LOGO_DATA_URL,
+  "ext:keyline-connector-notion": NOTION_LOGO_DATA_URL,
+  "ext:linear": LINEAR_LOGO_DATA_URL,
+  "ext:keyline-connector-linear": LINEAR_LOGO_DATA_URL,
+  "ext:reddit": redditLogoUrl,
+  "ext:keyline-connector-reddit": redditLogoUrl,
 };
 
 export function ExternalPlatformIcon({

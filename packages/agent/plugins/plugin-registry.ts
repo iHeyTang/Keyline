@@ -95,6 +95,7 @@ import {
   type PluginWorkspacePanelSlot,
   type ProjectExecutionBinding,
   type ResolvedContextActionContribution,
+  type ResolvedPluginMicroTool,
   type ResolvedProjectSettingsSection,
   type ResolvedWorkspacePanelContribution,
   type WorkspaceContextSnapshot,
@@ -104,6 +105,8 @@ import {
   type WorkspacePluginContributionsResponse,
   type WorkspaceStatusBadge,
 } from "./types.ts";
+import { MICRO_TOOL_TRIGGER_INTENTS, type MicroToolTriggerIntent } from "../protocol.ts";
+import { MICRO_TOOL_ALLOWED_PERMISSIONS } from "../micro-tool-host-api.ts";
 import { evaluateWhenClause } from "./when-clause.ts";
 
 const MAX_PACKAGE_FILES = 1_024;
@@ -639,19 +642,60 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   }
 
   if (Array.isArray(rawC.microTools) && rawC.microTools.length > 0) {
+    const allowedTriggers = new Set<string>(MICRO_TOOL_TRIGGER_INTENTS);
     const microTools: PluginMicroToolContribution[] = rawC.microTools.map((item) => {
       if (!isPlainObject(item)) throw new Error("microTools 条目非法。");
       const tSlug = typeof item.slug === "string" ? item.slug.trim().toLowerCase() : "";
       if (!SLUG_RE.test(tSlug)) throw new Error(`microTools.slug 非法：${tSlug}`);
       const tEntry = typeof item.entry === "string" ? item.entry.trim() : "";
       if (!safeRelativePath(tEntry)) throw new Error(`microTools.entry 路径非法：${tEntry}`);
+      const ui: "a2ui" | "schema" | "webview" =
+        item.ui === "webview" ? "webview" : item.ui === "schema" ? "schema" : "a2ui";
+      if (ui === "webview") {
+        if (!permissions.includes("ui:webview")) {
+          throw new Error("声明 webview 类型 microTools 需要申请 \"ui:webview\" 权限。");
+        }
+        if (!/\.html$/i.test(tEntry)) {
+          throw new Error(`webview 类型 microTools.entry 必须指向 .html 文件：${tEntry}`);
+        }
+      }
+      const keywords = Array.isArray(item.keywords)
+        ? [...new Set(item.keywords.filter((k): k is string => typeof k === "string" && k.trim().length > 0).map((k) => k.trim().slice(0, 40)))].slice(0, 16)
+        : undefined;
+      const triggers = Array.isArray(item.triggers)
+        ? [...new Set(
+            item.triggers
+              .filter((t): t is string => typeof t === "string" && allowedTriggers.has(t.trim().toLowerCase()))
+              .map((t) => t.trim().toLowerCase() as MicroToolTriggerIntent),
+          )].slice(0, 10)
+        : undefined;
+      const toolPermissions = Array.isArray(item.permissions)
+        ? [...new Set(item.permissions.filter((p): p is string => typeof p === "string" && MICRO_TOOL_ALLOWED_PERMISSIONS.has(p.trim())).map((p) => p.trim()))]
+        : undefined;
+      const inputSchema = isPlainObject(item.inputSchema) ? item.inputSchema : undefined;
+      let defaultWindowSize: { width: number; height: number } | undefined;
+      if (isPlainObject(item.defaultWindowSize)) {
+        const w = Number(item.defaultWindowSize.width);
+        const h = Number(item.defaultWindowSize.height);
+        if (Number.isFinite(w) && Number.isFinite(h)) {
+          defaultWindowSize = {
+            width: Math.max(480, Math.min(1600, Math.round(w))),
+            height: Math.max(360, Math.min(1200, Math.round(h))),
+          };
+        }
+      }
       return {
         slug: tSlug,
         title: typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 48) : tSlug,
         description: typeof item.description === "string" ? item.description.trim().slice(0, 200) : "",
         entry: tEntry,
-        ui: item.ui === "schema" ? "schema" : "a2ui",
+        ui,
         scopeMode: item.scopeMode === "project_bound" ? "project_bound" : "global",
+        ...(keywords && keywords.length > 0 ? { keywords } : {}),
+        ...(triggers && triggers.length > 0 ? { triggers } : {}),
+        ...(toolPermissions && toolPermissions.length > 0 ? { permissions: toolPermissions } : {}),
+        ...(inputSchema ? { inputSchema } : {}),
+        ...(defaultWindowSize ? { defaultWindowSize } : {}),
       };
     });
     contributes.microTools = microTools;
@@ -968,8 +1012,10 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
   var localeListeners = new Set();
   var eventListeners = new Set();
   var shownListeners = new Set();
+  var inputListeners = new Set();
   var currentContext = null;
   var currentLocale = "zh-CN";
+  var currentInitialInput = null;
 
   function normalizeLocale(raw) {
     if (typeof raw !== "string") return "zh-CN";
@@ -1030,6 +1076,9 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
         window.__keylineThemeVarKeys = nextKeys;
       }
       contextListeners.forEach(function(fn){ try { fn(currentContext); } catch (e) {} });
+    } else if (msg.type === "initial_input") {
+      currentInitialInput = msg.input || {};
+      inputListeners.forEach(function(fn){ try { fn(currentInitialInput); } catch (e) {} });
     } else if (msg.type === "plugin_event") {
       eventListeners.forEach(function(fn){ try { fn(msg.event, msg.payload); } catch (e) {} });
     } else if (msg.type === "panel_shown") {
@@ -1051,6 +1100,12 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
       localeListeners.add(fn);
       if (currentContext && currentContext.locale) { try { fn(currentLocale); } catch (e) {} }
       return function() { localeListeners.delete(fn); };
+    },
+    getInitialInput: function() { return currentInitialInput || {}; },
+    onInitialInput: function(fn) {
+      inputListeners.add(fn);
+      if (currentInitialInput !== null) { try { fn(currentInitialInput); } catch (e) {} }
+      return function() { inputListeners.delete(fn); };
     },
     onEvent: function(fn) {
       eventListeners.add(fn);
@@ -1075,6 +1130,35 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
     },
     copyText: function(text) {
       postHost({ type: "host_action", action: "copy_text", text: String(text || "") });
+    },
+    copyImage: function(base64) {
+      postHost({ type: "host_action", action: "copy_image", base64: String(base64 || "") });
+    },
+    saveFile: function(filename, opts) {
+      var o = opts && typeof opts === "object" ? opts : {};
+      postHost({
+        type: "host_action",
+        action: "save_file",
+        filename: String(filename || "output.bin"),
+        text: typeof o.text === "string" ? o.text : undefined,
+        base64: typeof o.base64 === "string" ? o.base64 : undefined
+      });
+    },
+    toast: function(text, tone) {
+      postHost({ type: "host_action", action: "toast", text: String(text || ""), tone: tone || "info" });
+    },
+    openTool: function(toolId, initialInput, pinned) {
+      postHost({ type: "host_action", action: "open_tool", toolId: String(toolId || ""), initialInput: initialInput || {}, pinned: Boolean(pinned) });
+    },
+    sendToPartner: function(opts) {
+      var o = opts && typeof opts === "object" ? opts : {};
+      postHost({
+        type: "host_action",
+        action: "send_to_partner",
+        text: typeof o.text === "string" ? o.text : "",
+        imageBase64: typeof o.imageBase64 === "string" ? o.imageBase64 : undefined,
+        imageName: typeof o.imageName === "string" ? o.imageName : undefined
+      });
     },
     closeDrawer: function() {
       postHost({ type: "host_action", action: "close_drawer" });
@@ -1561,6 +1645,11 @@ export class KeylinePluginRegistry {
     for (const panel of manifest.contributes.workspacePanels ?? []) {
       if (panel.ui === "webview" && panel.entry && !entries.some((e) => e.name === panel.entry)) {
         throw new Error(`插件包缺少 WebView 面板文件：${panel.entry}`);
+      }
+    }
+    for (const mt of manifest.contributes.microTools ?? []) {
+      if (mt.entry && !entries.some((e) => e.name === mt.entry)) {
+        throw new Error(`插件包缺少小工具入口文件：${mt.entry}`);
       }
     }
 
@@ -2411,6 +2500,126 @@ export class KeylinePluginRegistry {
   async probeExecutionBackend(backendId: string, config?: Record<string, unknown>) {
     const provider = this.getExecutionBackend(backendId);
     return provider.probe(config);
+  }
+
+  // ── Plugin Micro-Tools (Standalone A2UI / Schema / WebView Tools) ──
+
+  listPluginMicroTools(): ResolvedPluginMicroTool[] {
+    const out: ResolvedPluginMicroTool[] = [];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const rawManifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+      if (!rawManifest?.contributes.microTools?.length) continue;
+      const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+      const packageDir = this.packageDirFor(slug);
+      for (const spec of manifest.contributes.microTools ?? []) {
+        const ui: "a2ui" | "schema" | "webview" = spec.ui ?? "a2ui";
+        const id = `plugin:${slug}:${spec.slug}`;
+        out.push({
+          pluginSlug: slug,
+          pluginName: manifest.name,
+          toolSlug: spec.slug,
+          packageDir,
+          entry: spec.entry,
+          ui,
+          record: {
+            id,
+            slug: spec.slug,
+            title: spec.title,
+            description: spec.description || manifest.tagline,
+            sourceKind: "plugin",
+            version: manifest.version,
+            scopeMode: spec.scopeMode ?? "global",
+            packageDir,
+            hasCustomView: ui === "a2ui" || ui === "webview",
+            uiKind: ui,
+            pluginSlug: slug,
+            pluginToolSlug: spec.slug,
+            ...(spec.keywords?.length ? { keywords: [...spec.keywords] } : {}),
+            ...(spec.triggers?.length ? { triggers: [...spec.triggers] } : {}),
+            ...(spec.defaultWindowSize ? { defaultWindowSize: { ...spec.defaultWindowSize } } : {}),
+            inputSchema: spec.inputSchema ?? { type: "object", properties: {} },
+            outputSchema: {},
+            permissions: spec.permissions ? [...spec.permissions] : [...manifest.runtime.permissions],
+            showInLauncher: true,
+            enabled: true,
+            humanRunCount: 0,
+            agentRunCount: 0,
+            createdAt: entry.installedAt,
+            updatedAt: entry.updatedAt,
+          },
+        });
+      }
+    }
+    return out;
+  }
+
+  findPluginMicroTool(idOrSlug: string): ResolvedPluginMicroTool | undefined {
+    const key = idOrSlug.trim().toLowerCase();
+    if (!key) return undefined;
+    const all = this.listPluginMicroTools();
+    return all.find((item) =>
+      item.record.id.toLowerCase() === key
+      || item.toolSlug.toLowerCase() === key
+      || `${item.pluginSlug}:${item.toolSlug}`.toLowerCase() === key
+      || `tool:${item.toolSlug}`.toLowerCase() === key,
+    );
+  }
+
+  buildPluginMicroToolHtml(
+    pluginSlug: string,
+    toolSlug: string,
+  ): { html: string; title: string; pluginSlug: string; toolSlug: string } {
+    const entry = this.state.get(pluginSlug);
+    const rawManifest = this.manifests.get(pluginSlug) ?? this.readInstalledManifest(pluginSlug);
+    if (!entry?.enabled || !rawManifest) {
+      throw new Error(`插件「${pluginSlug}」未安装或未启用。`);
+    }
+    const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+    const spec = manifest.contributes.microTools?.find((t) => t.slug === toolSlug);
+    if (!spec || spec.ui !== "webview" || !spec.entry) {
+      throw new Error(`插件「${pluginSlug}」不存在 WebView 小工具：${toolSlug}`);
+    }
+    const pkgRoot = realpathSync(this.packageDirFor(pluginSlug));
+    const entryFull = realpathSync(join(pkgRoot, spec.entry));
+    if (!entryFull.startsWith(pkgRoot + "/") && entryFull !== pkgRoot) {
+      throw new Error("小工具 WebView 入口路径越界。");
+    }
+    const entryDir = dirname(entryFull);
+    let html = readFileSync(entryFull, "utf8");
+
+    const readSafeLocalAsset = (href: string): string | null => {
+      if (!href || /^https?:|^data:|^\/\//i.test(href)) return null;
+      const clean = href.split(/[?#]/)[0]!.trim();
+      const target = resolve(entryDir, clean);
+      if (!existsSync(target)) return null;
+      const real = realpathSync(target);
+      if (!real.startsWith(pkgRoot + "/")) return null;
+      return readFileSync(real, "utf8");
+    };
+
+    html = html.replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi, (match, href: string) => {
+      const css = readSafeLocalAsset(href);
+      return css !== null ? `<style>\n${css}\n</style>` : match;
+    });
+    html = html.replace(/<script\b[^>]*src=["']([^"']+)["'][^>]*>\s*<\/script>/gi, (match, src: string) => {
+      const js = readSafeLocalAsset(src);
+      return js !== null ? `<script>\n${js}\n</script>` : match;
+    });
+
+    const bridgeTag = buildWebviewBridgeScript(pluginSlug, `microtool:${toolSlug}`);
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${bridgeTag}`);
+    } else {
+      html = `${bridgeTag}\n${html}`;
+    }
+
+    return {
+      html,
+      title: spec.title,
+      pluginSlug,
+      toolSlug,
+    };
   }
 
   // ── Plugin Agent Tools ──

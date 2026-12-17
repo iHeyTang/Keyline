@@ -13,7 +13,7 @@ import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import { slugifyProjectName } from "./project-wiki.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID,
-  DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
+  DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, MICRO_TOOL_TRIGGER_INTENTS, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
@@ -25,6 +25,7 @@ import {
   type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
   type McpServerInput, type McpServerRecord, type McpServerTransport,
+  type MicroToolTriggerIntent,
   type Organization, type OrganizationInput,
   type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
@@ -863,6 +864,15 @@ export class WorkspaceStore {
     }
     if (!toolCols.some(({ name }) => name === "scope_mode")) {
       this.db.exec("ALTER TABLE tool_registry ADD COLUMN scope_mode TEXT NOT NULL DEFAULT 'global'");
+    }
+    if (!toolCols.some(({ name }) => name === "keywords_json")) {
+      this.db.exec("ALTER TABLE tool_registry ADD COLUMN keywords_json TEXT");
+    }
+    if (!toolCols.some(({ name }) => name === "triggers_json")) {
+      this.db.exec("ALTER TABLE tool_registry ADD COLUMN triggers_json TEXT");
+    }
+    if (!toolCols.some(({ name }) => name === "default_window_size_json")) {
+      this.db.exec("ALTER TABLE tool_registry ADD COLUMN default_window_size_json TEXT");
     }
     this.db.exec(`
       UPDATE tool_registry SET scope_mode = 'project' WHERE project_id IS NOT NULL AND scope_mode = 'global';
@@ -3489,7 +3499,8 @@ export class WorkspaceStore {
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db.prepare(
       `SELECT id, slug, title, description, source_kind, version, scope_mode, project_id, author_agent_id, source_ref, package_dir,
-              has_custom_view, input_schema_json, output_schema_json, permissions_json, context_rules_json,
+              has_custom_view, keywords_json, triggers_json, default_window_size_json,
+              input_schema_json, output_schema_json, permissions_json, context_rules_json,
               show_in_launcher, enabled, human_run_count, agent_run_count, last_error, created_at, updated_at
        FROM tool_registry ${where}
        ORDER BY (source_kind = 'builtin') DESC, created_at ASC, title COLLATE NOCASE ASC, id ASC`,
@@ -3511,7 +3522,7 @@ export class WorkspaceStore {
     const q = filter.query?.trim().toLowerCase();
     if (!q) return items;
     return items.filter((item) =>
-      `${item.title} ${item.slug} ${item.description} ${item.id}`.toLowerCase().includes(q),
+      `${item.title} ${item.slug} ${item.description} ${item.id} ${(item.keywords ?? []).join(" ")} ${(item.triggers ?? []).join(" ")}`.toLowerCase().includes(q),
     );
   }
 
@@ -3520,7 +3531,8 @@ export class WorkspaceStore {
     if (!key) return undefined;
     const row = this.db.prepare(
       `SELECT id, slug, title, description, source_kind, version, scope_mode, project_id, author_agent_id, source_ref, package_dir,
-              has_custom_view, input_schema_json, output_schema_json, permissions_json, context_rules_json,
+              has_custom_view, keywords_json, triggers_json, default_window_size_json,
+              input_schema_json, output_schema_json, permissions_json, context_rules_json,
               show_in_launcher, enabled, human_run_count, agent_run_count, last_error, created_at, updated_at
        FROM tool_registry WHERE id = ? OR slug = ? LIMIT 1`,
     ).get(key, key.toLowerCase()) as ToolRegistryRow | undefined;
@@ -3589,6 +3601,18 @@ export class WorkspaceStore {
     const sourceRef = input.sourceRef ?? existing?.sourceRef ?? null;
     const packageDir = input.packageDir ?? existing?.packageDir ?? null;
     const hasCustomView = (input.hasCustomView ?? existing?.hasCustomView ?? false) ? 1 : 0;
+    const keywords = input.keywords !== undefined
+      ? [...new Set(input.keywords.filter((k): k is string => typeof k === "string" && k.trim().length > 0).map((k) => boundText(k.trim(), 40)))].slice(0, 16)
+      : (existing?.keywords ?? undefined);
+    const triggers = input.triggers !== undefined
+      ? [...new Set(input.triggers.filter((t): t is MicroToolTriggerIntent => typeof t === "string" && (MICRO_TOOL_TRIGGER_INTENTS as readonly string[]).includes(t.trim().toLowerCase())).map((t) => t.trim().toLowerCase() as MicroToolTriggerIntent))].slice(0, 10)
+      : (existing?.triggers ?? undefined);
+    const defaultWindowSize = input.defaultWindowSize !== undefined
+      ? input.defaultWindowSize
+      : existing?.defaultWindowSize;
+    const keywordsJson = keywords && keywords.length > 0 ? JSON.stringify(keywords) : null;
+    const triggersJson = triggers && triggers.length > 0 ? JSON.stringify(triggers) : null;
+    const defaultWindowSizeJson = defaultWindowSize ? JSON.stringify(defaultWindowSize) : null;
     const inputSchemaJson = JSON.stringify(input.inputSchema ?? existing?.inputSchema ?? {});
     const outputSchemaJson = JSON.stringify(input.outputSchema ?? existing?.outputSchema ?? {});
     const permissions = Array.isArray(input.permissions)
@@ -3605,12 +3629,14 @@ export class WorkspaceStore {
         UPDATE tool_registry
         SET slug = ?, title = ?, description = ?, source_kind = ?, version = ?, scope_mode = ?, project_id = ?,
             author_agent_id = ?, source_ref = ?, package_dir = ?, has_custom_view = ?,
+            keywords_json = ?, triggers_json = ?, default_window_size_json = ?,
             input_schema_json = ?, output_schema_json = ?, permissions_json = ?,
             context_rules_json = ?, show_in_launcher = ?, enabled = ?, updated_at = ?
         WHERE id = ?
       `).run(
         slug, title, description, sourceKind, version, scopeMode, projectId,
         authorAgentId, sourceRef, packageDir, hasCustomView,
+        keywordsJson, triggersJson, defaultWindowSizeJson,
         inputSchemaJson, outputSchemaJson, JSON.stringify(permissions),
         contextRules ? JSON.stringify(contextRules) : null, showInLauncher, enabled, at,
         id,
@@ -3619,12 +3645,14 @@ export class WorkspaceStore {
       this.db.prepare(`
         INSERT INTO tool_registry (
           id, slug, title, description, source_kind, version, scope_mode, project_id, author_agent_id, source_ref, package_dir,
-          has_custom_view, input_schema_json, output_schema_json, permissions_json, context_rules_json,
+          has_custom_view, keywords_json, triggers_json, default_window_size_json,
+          input_schema_json, output_schema_json, permissions_json, context_rules_json,
           show_in_launcher, enabled, human_run_count, agent_run_count, last_error, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)
       `).run(
         id, slug, title, description, sourceKind, version, scopeMode, projectId, authorAgentId, sourceRef, packageDir,
-        hasCustomView, inputSchemaJson, outputSchemaJson, JSON.stringify(permissions),
+        hasCustomView, keywordsJson, triggersJson, defaultWindowSizeJson,
+        inputSchemaJson, outputSchemaJson, JSON.stringify(permissions),
         contextRules ? JSON.stringify(contextRules) : null, showInLauncher, enabled, at, at,
       );
     }
@@ -3720,6 +3748,9 @@ export class WorkspaceStore {
         sourceKind: "builtin",
         version: existing?.version ?? "1.0.0",
         hasCustomView: item.hasCustomView ?? existing?.hasCustomView ?? true,
+        ...(item.keywords ? { keywords: item.keywords } : {}),
+        ...(item.triggers ? { triggers: item.triggers } : {}),
+        ...(item.defaultWindowSize ? { defaultWindowSize: item.defaultWindowSize } : {}),
         inputSchema: item.inputSchema ?? existing?.inputSchema ?? {},
         permissions: item.permissions ?? existing?.permissions ?? [],
         showInLauncher: existing?.showInLauncher ?? true,
@@ -4843,6 +4874,9 @@ interface ToolRegistryRow {
   source_ref: string | null;
   package_dir: string | null;
   has_custom_view: number;
+  keywords_json?: string | null;
+  triggers_json?: string | null;
+  default_window_size_json?: string | null;
   input_schema_json: string;
   output_schema_json: string;
   permissions_json: string;
@@ -4890,6 +4924,19 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
       : row.project_id
         ? "project"
         : "global";
+  const keywords = safeJsonStringArray(row.keywords_json);
+  const triggers = safeJsonStringArray(row.triggers_json).filter((t): t is MicroToolTriggerIntent =>
+    (MICRO_TOOL_TRIGGER_INTENTS as readonly string[]).includes(t),
+  );
+  let defaultWindowSize: { width: number; height: number } | undefined;
+  if (row.default_window_size_json) {
+    try {
+      const parsed = JSON.parse(row.default_window_size_json) as { width?: number; height?: number };
+      if (typeof parsed?.width === "number" && typeof parsed?.height === "number") {
+        defaultWindowSize = { width: parsed.width, height: parsed.height };
+      }
+    } catch { /* ignore */ }
+  }
   return {
     id: row.id,
     slug: row.slug,
@@ -4903,6 +4950,9 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
     ...(row.source_ref ? { sourceRef: row.source_ref } : {}),
     ...(row.package_dir ? { packageDir: row.package_dir } : {}),
     hasCustomView: row.has_custom_view !== 0,
+    ...(keywords.length > 0 ? { keywords } : {}),
+    ...(triggers.length > 0 ? { triggers } : {}),
+    ...(defaultWindowSize ? { defaultWindowSize } : {}),
     inputSchema: safeJsonRecord(row.input_schema_json),
     outputSchema: safeJsonRecord(row.output_schema_json),
     permissions: safeJsonStringArray(row.permissions_json),

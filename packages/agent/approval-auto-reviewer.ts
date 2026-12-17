@@ -71,8 +71,8 @@ export type AutoApprovalReviewCompleter = (
 
 const MAX_REASON_BYTES = 260;
 const MAX_FIELD_BYTES = 360;
-const MAX_USER_INTENT_BYTES = 600;
-const MAX_TOOL_INPUT_BYTES = 1_600;
+const MAX_USER_INTENT_BYTES = 1_200;
+const MAX_TOOL_INPUT_BYTES = 4_000;
 
 const REFUSAL_PREFIX_RE =
   /^(?:抱歉|对不起|很抱歉|无法|不能|我无法|我不能|信息不足|sorry\b|i cannot\b|i can't\b|unable to\b)/i;
@@ -104,8 +104,9 @@ export const APPROVAL_AUTO_REVIEWER_SYSTEM_PROMPT = [
   "3. 无法确认安全性、范围不明或与用户本轮意图明显无关时，必须保守返回 ask。",
   "",
   "何时返回 decision=\"allow\" 且 riskLevel=\"low\"：",
-  "- 操作明显服务于用户本轮开发、排查、构建、测试、只读查询、生成测试素材、设备调试或常规本地工作流，且影响范围局限在本地工作区、scratch/输出目录、临时目录（/tmp、$TMPDIR、设备 /data/local/tmp）或可重新生成的构建/缓存产物；",
-  "- 常见应放行的安全例子：git 只读/常规本地操作、运行测试/编译/Python/Node 脚本、只读加载系统字体或系统资源（如 /System/Library/Fonts/）、调用本地 CLI 工具（如 hdc/adb/ffmpeg/python3）、清理脚本自身导出的临时文件或 dist/build/node_modules 等构建产物、清理本地临时测试容器、只读 GET 请求读取网页或接口。",
+  "- 操作明显服务于用户本轮开发、排查、构建、测试、只读查询、生成测试素材、设备调试或常规本地工作流，且影响范围局限在本地工作区、scratch/输出目录、临时目录（/tmp、$TMPDIR、~/.gemini/antigravity*/brain/*/scratch/*、设备 /data/local/tmp）或可重新生成的构建/缓存产物；",
+  "- 常见应放行的安全例子：git 只读/常规本地操作（含 git ls-remote / git fetch / git fetch --prune / git pull --ff-only / 本地分支提交）、运行测试/编译/Python/Node/Swift 脚本、只读加载系统字体或系统资源（如 /System/Library/Fonts/）、调用本地 CLI 工具（如 hdc/adb/ffmpeg/python3/xcodebuild/xcrun devicectl）、开发迭代期间在已配对开发者真机/模拟器上构建并安装调试包（含常规 xcodebuild -allowProvisioningUpdates，只要不涉及对外上架/TestFlight/生产发布）、清理脚本自身导出的临时目录或 scratch/dist/build/node_modules 等可重建产物、只读查看 Antigravity/Keyline 自身历史运行输出或会话日志排查上下文、按用户排查意图使用 lark-cli 等只读查询认证状态或群聊/话题历史、只读 GET 请求读取网页或接口；",
+  "- 对纯只读本地/远端查询（不修改文件、不发消息、不读取 ~/.ssh、~/.aws、.env、私钥等凭据文件），不要仅因多轮跟进中用户切换了关注点、旧任务标题未更新或协作交接子分支名称不同而保守拦截。",
   "",
   "何时必须返回 decision=\"ask\"（riskLevel 为 \"medium\" 或 \"high\"）：",
   "- 不可逆删除或破坏源码目录（如 src/packages/app/lib）、用户个人文件/家目录/工作区外目录、.git 仓库数据、.env/密钥/证书或数据库；",
@@ -171,6 +172,64 @@ export function checkNuclearPromptInjectionVeto(command?: string): string | unde
     return "安全兜底拦截：检测到磁盘格式化或底层磁盘覆写命令";
   }
   return undefined;
+}
+
+/**
+ * Distills the current turn's real actionable intent for the AI safety classifier by stripping
+ * verbose orchestration boilerplate (follow-up wrappers, multi-hop relay chains, async wakeup metadata)
+ * so the actual user instruction or handoff objective is never pushed past `MAX_USER_INTENT_BYTES`.
+ */
+export function extractConciseAutoReviewUserIntent(
+  rootMatterTitle?: string,
+  rawRequestText?: string,
+): string | undefined {
+  const title = rootMatterTitle?.trim() ?? "";
+  let text = (rawRequestText ?? "").replace(/\r\n/g, "\n").trim();
+
+  if (text) {
+    // 1. Matter follow-up wrapper: prioritize the user's latest instruction before any original-task trailer
+    const followupMatch = text.match(
+      /^用户针对任务「[^」]+」（rootTaskId:[^）]+）发来新的跟进消息或补充要求：\s*([\s\S]+)$/,
+    );
+    if (followupMatch) {
+      const rest = followupMatch[1]!.trim();
+      const splitIdx = rest.search(/\n---\s*\n原始任务要求：/);
+      const latestBody = (splitIdx >= 0 ? rest.slice(0, splitIdx) : rest).trim();
+      if (latestBody) {
+        const prefix = title ? `本轮最新要求：${latestBody}（原事项标题：${title}）` : `本轮最新要求：${latestBody}`;
+        return boundText(prefix.replace(/\s+/g, " ").trim(), MAX_USER_INTENT_BYTES);
+      }
+    }
+
+    // 2. Multi-hop team relay wrapper: drop the boilerplate hop/chain/rubric block and surface the actual handoff task
+    if (text.startsWith("【任务群聊协作交接")) {
+      const blankIdx = text.indexOf("\n\n");
+      if (blankIdx >= 0) {
+        const body = text.slice(blankIdx + 2).trim();
+        if (body) text = body;
+      }
+    }
+
+    // 3. Long-running async wakeup notification: surface watch label + wakePrompt
+    if (text.includes("【Keyline 长周期异步唤醒通知】")) {
+      const labelMatch = text.match(/- 监听名称：([^\n]+)/);
+      const wakeMatch = text.match(/你挂起监听时留下的唤醒指令：\s*([\s\S]+?)(?:\n(?:请先|请直接)|$)/);
+      const parts = [
+        labelMatch?.[1]?.trim() ? `监听：${labelMatch[1].trim()}` : "",
+        wakeMatch?.[1]?.trim() ? `唤醒指令：${wakeMatch[1].trim()}` : "",
+      ].filter(Boolean);
+      if (parts.length > 0) {
+        text = parts.join(" · ");
+      }
+    }
+  }
+
+  const combined = [text, title && !text.includes(title) ? `所属事项：${title}` : ""]
+    .filter((s): s is string => Boolean(s && s.trim()))
+    .join(" · ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return combined ? boundText(combined, MAX_USER_INTENT_BYTES) : undefined;
 }
 
 export function buildAutoApprovalReviewMessages(ctx: AutoApprovalReviewContext): {

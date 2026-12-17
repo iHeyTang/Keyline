@@ -1,9 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { memo, useEffect, useRef, useState } from "react";
 import type { PluginRuntimeEvent, WorkspaceContextSnapshot } from "../../packages/agent/plugins/types.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
-import { getLocale, subscribeLocale, useI18n } from "../shared/i18n";
+import { getLocale, subscribeLocale, tr as trCurrent, useI18n } from "../shared/i18n";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { getActiveThemeBridgePayload, subscribeThemeRuntime } from "../shared/theme-runtime";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
@@ -218,6 +218,250 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
       className={`kl-plugin-webview-frame${className ? ` ${className}` : ""}`}
       html={html}
       title={title}
+    />
+  );
+});
+
+export interface PluginMicroToolWebviewHostProps {
+  toolId: string;
+  pluginSlug?: string;
+  toolSlug?: string;
+  title?: string;
+  initialInput?: Record<string, unknown>;
+  className?: string;
+  onToast?: (text: string, tone?: "ok" | "info" | "warn" | "error") => void;
+  onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => void;
+  onOpenLink?: (url: string) => void;
+}
+
+export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHost({
+  toolId,
+  pluginSlug: explicitPluginSlug,
+  toolSlug: explicitToolSlug,
+  title,
+  initialInput,
+  className,
+  onToast,
+  onOpenTool,
+  onOpenLink,
+}: PluginMicroToolWebviewHostProps) {
+  const { tr } = useI18n();
+  const [loaded, setLoaded] = useState<{ html: string; title: string; pluginSlug: string; toolSlug: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const readyRef = useRef(false);
+  const initialInputRef = useRef(initialInput);
+  initialInputRef.current = initialInput;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const onOpenToolRef = useRef(onOpenTool);
+  onOpenToolRef.current = onOpenTool;
+  const onOpenLinkRef = useRef(onOpenLink);
+  onOpenLinkRef.current = onOpenLink;
+
+  const postToFrame = (payload: Record<string, unknown>) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage({ __keylinePluginHost: 1, ...payload }, "*");
+    } catch { /* ignore detached iframe */ }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    setLoaded(null);
+    readyRef.current = false;
+    void workspaceRpc<{ html: string; title: string; pluginSlug: string; toolSlug: string }>("plugin_micro_tool_html", {
+      ...(explicitPluginSlug && explicitToolSlug
+        ? { pluginSlug: explicitPluginSlug, toolSlug: explicitToolSlug }
+        : { toolId }),
+    })
+      .then((res) => {
+        if (!cancelled) setLoaded(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [explicitPluginSlug, explicitToolSlug, toolId]);
+
+  useEffect(() => {
+    const syncContext = () => {
+      if (!readyRef.current) return;
+      const themeBridge = getActiveThemeBridgePayload();
+      postToFrame({
+        type: "context_update",
+        context: {
+          locale: getLocale(),
+          appearance: themeBridge.appearance ?? detectAppearance(),
+          themeId: themeBridge.themeId,
+          themeCssVars: themeBridge.cssVars,
+        },
+      });
+    };
+    syncContext();
+    const unsubTheme = subscribeThemeRuntime(syncContext);
+    const unsubLocale = subscribeLocale(syncContext);
+    return () => {
+      unsubTheme();
+      unsubLocale();
+    };
+  }, []);
+
+  const inputSig = JSON.stringify(initialInput ?? {});
+  useEffect(() => {
+    if (!readyRef.current) return;
+    postToFrame({ type: "initial_input", input: initialInputRef.current ?? {} });
+  }, [inputSig]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const expectedPanelId = `microtool:${loaded.toolSlug}`;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== "object" || msg.__keylinePluginBridge !== 1) return;
+      if (msg.pluginSlug !== loaded.pluginSlug || msg.panelId !== expectedPanelId) return;
+
+      if (msg.type === "ready") {
+        readyRef.current = true;
+        const themeBridge = getActiveThemeBridgePayload();
+        postToFrame({
+          type: "context_update",
+          context: {
+            locale: getLocale(),
+            appearance: themeBridge.appearance ?? detectAppearance(),
+            themeId: themeBridge.themeId,
+            themeCssVars: themeBridge.cssVars,
+          },
+        });
+        postToFrame({
+          type: "initial_input",
+          input: initialInputRef.current ?? {},
+        });
+        return;
+      }
+
+      if (msg.type === "rpc_request" && typeof msg.id === "number" && typeof msg.method === "string") {
+        const reqId = msg.id;
+        void workspaceRpc("plugin_rpc", {
+          pluginSlug: loaded.pluginSlug,
+          rpcMethod: msg.method,
+          params: (msg.params && typeof msg.params === "object") ? msg.params : {},
+        })
+          .then((result) => {
+            postToFrame({ type: "rpc_response", id: reqId, result });
+          })
+          .catch((err) => {
+            postToFrame({
+              type: "rpc_response",
+              id: reqId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        return;
+      }
+
+      if (msg.type === "host_action") {
+        if (msg.action === "copy_text" && typeof msg.text === "string") {
+          void copyTextToClipboard(msg.text).then(() => {
+            onToastRef.current?.(trCurrent("已复制到剪贴板", "Copied to clipboard"), "ok");
+          });
+        } else if (msg.action === "copy_image" && typeof msg.base64 === "string" && msg.base64) {
+          if (isTauri()) {
+            void invoke("copy_image_base64", { base64: msg.base64 })
+              .then(() => onToastRef.current?.(trCurrent("已复制图片到剪贴板", "Image copied to clipboard"), "ok"))
+              .catch((err) => onToastRef.current?.(typeof err === "string" ? err : trCurrent("复制图片失败", "Failed to copy image"), "error"));
+          }
+        } else if (msg.action === "save_file" && typeof msg.filename === "string") {
+          if (isTauri()) {
+            void invoke<boolean>("tool_save_file", {
+              suggestedName: msg.filename,
+              text: typeof msg.text === "string" ? msg.text : null,
+              base64: typeof msg.base64 === "string" ? msg.base64 : null,
+            })
+              .then((saved) => {
+                if (saved) onToastRef.current?.(trCurrent("已保存 {filename}", "Saved {filename}", { filename: msg.filename }), "ok");
+              })
+              .catch((err) => onToastRef.current?.(typeof err === "string" ? err : trCurrent("保存文件失败", "Failed to save file"), "error"));
+          } else {
+            try {
+              const bytes = typeof msg.base64 === "string"
+                ? Uint8Array.from(atob(msg.base64), (c) => c.charCodeAt(0))
+                : new TextEncoder().encode(typeof msg.text === "string" ? msg.text : "");
+              const blob = new Blob([bytes]);
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = msg.filename;
+              a.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch { /* ignore */ }
+          }
+        } else if (msg.action === "toast" && typeof msg.text === "string") {
+          const tone = msg.tone === "ok" || msg.tone === "warn" || msg.tone === "error" ? msg.tone : "info";
+          onToastRef.current?.(msg.text, tone);
+        } else if (msg.action === "open_tool" && typeof msg.toolId === "string" && msg.toolId.trim()) {
+          onOpenToolRef.current?.(
+            msg.toolId.trim(),
+            msg.initialInput && typeof msg.initialInput === "object" ? msg.initialInput as Record<string, unknown> : undefined,
+            Boolean(msg.pinned),
+          );
+        } else if (msg.action === "open_browser_url" && typeof msg.url === "string" && msg.url.trim()) {
+          onOpenLinkRef.current?.(msg.url.trim());
+        } else if (msg.action === "insert_composer_text" && typeof msg.text === "string" && msg.text.trim()) {
+          dispatchComposerTextInsert(msg.text);
+        } else if (msg.action === "send_to_partner" && isTauri()) {
+          const attachments = typeof msg.imageBase64 === "string" && msg.imageBase64
+            ? [{
+                id: crypto.randomUUID(),
+                name: typeof msg.imageName === "string" && msg.imageName ? msg.imageName : "tool-image.png",
+                type: "image/png",
+                base64: msg.imageBase64,
+              }]
+            : undefined;
+          void invoke("agent_workspace_open", {
+            target: {
+              section: "chat",
+              draftText: typeof msg.text === "string" ? msg.text : "",
+              ...(attachments ? { attachments } : {}),
+            },
+          })
+            .then(() => onToastRef.current?.(trCurrent("已带入伙伴对话草稿", "Added to Partner chat draft"), "ok"))
+            .catch(() => {});
+        }
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [loaded]);
+
+  if (error) {
+    return (
+      <div className="kl-plugin-webview-state" role="alert">
+        {tr("加载插件小工具失败：{error}", "Failed to load plugin tool: {error}", { error })}
+      </div>
+    );
+  }
+  if (!loaded) {
+    return (
+      <div className="kl-plugin-webview-state" aria-busy="true">
+        {tr("正在加载「{title}」…", "Loading “{title}”…", { title: title || toolId })}
+      </div>
+    );
+  }
+
+  return (
+    <SandboxedHtmlFrame
+      iframeRef={iframeRef}
+      mode="interactive"
+      className={`kl-plugin-webview-frame${className ? ` ${className}` : ""}`}
+      html={loaded.html}
+      title={loaded.title || title || toolId}
     />
   );
 });

@@ -3284,7 +3284,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                       ...(command ? { command } : {}),
                       ...(cwd ? { cwd } : {}),
                       ...(paths.length > 0 ? { paths } : {}),
-                      ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 1_200) } : {}),
+                      ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 4_000) } : {}),
                       ...(deferToAiReviewer ? { staticAutoApproveDecision: classified.decision } : {}),
                       ...buildInspectionDetailFields(inspection),
                     }),

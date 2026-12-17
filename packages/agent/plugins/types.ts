@@ -8,6 +8,7 @@ import type {
   PluginSidecarInstallJob,
 } from "../connectors/types.ts";
 import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
+import type { MicroToolTriggerIntent, ToolRegistryRecord } from "../protocol.ts";
 
 export const KEYLINE_PLUGIN_SCHEMA_VERSION = 1 as const;
 export const KEYLINE_PLUGIN_MANIFEST_FILE = "manifest.json";
@@ -197,8 +198,23 @@ export interface PluginMicroToolContribution {
   title: string;
   description: string;
   entry: string;
-  ui?: "a2ui" | "schema";
+  ui?: "a2ui" | "schema" | "webview";
   scopeMode?: "global" | "project_bound";
+  keywords?: string[];
+  triggers?: MicroToolTriggerIntent[];
+  permissions?: string[];
+  inputSchema?: Record<string, unknown>;
+  defaultWindowSize?: { width: number; height: number };
+}
+
+export interface ResolvedPluginMicroTool {
+  pluginSlug: string;
+  pluginName: string;
+  toolSlug: string;
+  packageDir: string;
+  entry: string;
+  ui: "a2ui" | "schema" | "webview";
+  record: ToolRegistryRecord;
 }
 
 export interface KeylinePluginContributes {

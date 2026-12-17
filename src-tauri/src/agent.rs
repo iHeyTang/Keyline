@@ -2141,6 +2141,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "plugin_workspace_contributions",
     "plugin_panel_html",
     "plugin_readme",
+    "plugin_micro_tool_html",
     "host_locale_set",
     "plugin_rpc",
     "plugin_action_invoke",
@@ -2605,6 +2606,8 @@ pub(crate) async fn agent_workspace_rpc(
                     | "tool_set_launcher"
                     | "tool_export_package"
                     | "tool_data_info"
+                    | "plugin_micro_tool_html"
+                    | "plugin_rpc"
             ));
     if !allowed_window {
         return Err(crate::i18n::tr(

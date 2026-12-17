@@ -606,7 +606,10 @@ function countRawDestructiveRmOccurrences(commentStrippedFull: string): number {
 function isSafeLiteralTempPath(path: string, allowInnerWildcard: boolean): boolean {
   if (!path || path.includes("\0") || path.includes("\n") || path.includes("\r")) return false;
   if (/[`$;|&?[\]{}]/.test(path)) return false;
-  const match = path.match(/^\/(?:(?:private|var)\/)?tmp\/(.+)$/);
+  const match =
+    path.match(/^\/(?:(?:private|var)\/)?tmp\/(.+)$/)
+    ?? path.match(/^\/(?:Users|home)\/[^/\s]+\/\.gemini\/antigravity(?:-cli)?\/brain\/[A-Za-z0-9_-]{8,}\/scratch\/(.+)$/)
+    ?? path.match(/^\/Users\/[^/\s]+\/Library\/Application Support\/dev\.keyline\.launcher(?:\.dev)?\/agent\/(?:quick-runs|verify-runs|workspaces\/[^/\s]+\/(?:scratch|tmp))\/(.+)$/);
   if (!match) return false;
   const rest = match[1]!;
   const rawSegs = rest.split("/");
@@ -614,7 +617,7 @@ function isSafeLiteralTempPath(path: string, allowInnerWildcard: boolean): boole
   if (rawSegs.some((s) => s === ".." || s === ".")) return false;
   const nonEmpty = rawSegs.filter(Boolean);
   if (nonEmpty.length === 0) return false;
-  // First subdir under /tmp MUST be concrete with zero wildcards
+  // First subdir under /tmp or agent scratch MUST be concrete with zero wildcards
   const first = nonEmpty[0]!;
   if (first.includes("*")) return false;
   if (!allowInnerWildcard && nonEmpty.some((s) => s.includes("*"))) return false;

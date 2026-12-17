@@ -627,7 +627,7 @@ export function CommandPaletteModal({
       .filter((t) => t.enabled)
       .filter((t) => {
         const builtin = findBuiltinTool(t.id);
-        return matchesSimple(t.title, t.description, [t.slug, t.id, ...(builtin?.keywords ?? [])]);
+        return matchesSimple(t.title, t.description, [t.slug, t.id, ...(t.keywords ?? []), ...(builtin?.keywords ?? [])]);
       })
       .slice(0, q ? 8 : 5);
     for (const tool of matchedTools) {

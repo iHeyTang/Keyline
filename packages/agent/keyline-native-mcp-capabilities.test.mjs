@@ -890,7 +890,7 @@ export default async function run(input, ctx) {
     assert.ok(fallbackRes.path.endsWith("/micro-tools/branch-board"));
 
     assert.throws(
-      () => engine.handle("tool_source_resolve_dir", { toolId: "keyline.json-viewer" }),
+      () => engine.handle("tool_source_resolve_dir", { toolId: "keyline.clipboard-history" }),
       /内置工具/,
     );
   } finally {

@@ -4,6 +4,7 @@ import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import { readAgentArtifactBytes } from "../panels/agent-image";
 import type { AgentArtifactFile } from "../panels/AgentArtifactPreview";
 import { tr } from "./i18n.ts";
+import { findToolForTrigger } from "./tool-triggers.ts";
 
 export interface ArtifactToolHandoff {
   toolId: string;
@@ -35,29 +36,37 @@ export async function openPinnedToolWindow(options: {
   });
 }
 
-export function toolSupportsA2UIPanel(tool: Pick<ToolRegistryRecord, "id" | "sourceKind" | "hasCustomView">): boolean {
+export function toolSupportsA2UIPanel(
+  tool: Pick<ToolRegistryRecord, "id" | "sourceKind" | "hasCustomView" | "uiKind">,
+): boolean {
   if (tool.sourceKind === "builtin" && findBuiltinTool(tool.id)) return true;
+  if (tool.uiKind === "webview") return true;
   return Boolean(tool.hasCustomView);
 }
 
 export function findArtifactToolHandoff(
   artifact: AgentArtifactFile,
+  installedTools?: readonly Pick<ToolRegistryRecord, "id" | "slug" | "title" | "enabled" | "triggers">[],
 ): ArtifactToolHandoff | null {
   const name = artifact.name.toLowerCase();
   const mime = (artifact.mimeType || "").toLowerCase();
 
   if (mime === "application/json" || name.endsWith(".json")) {
+    const matched = findToolForTrigger(installedTools, "json");
+    if (installedTools && !matched) return null;
     return {
-      toolId: "keyline.json-viewer",
+      toolId: matched?.id ?? "tool:json-viewer",
       get label() {
-        return tr("JSON 工具", "JSON Tool");
+        return matched?.title || tr("JSON 工具", "JSON Tool");
       },
       mode: "json",
     };
   }
   if (mime.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name)) {
+    const matched = findToolForTrigger(installedTools, "qr_decode");
+    if (installedTools && !matched) return null;
     return {
-      toolId: "keyline.qr-code",
+      toolId: matched?.id ?? "tool:qr-code",
       get label() {
         return tr("识别二维码", "Scan QR Code");
       },
@@ -68,10 +77,12 @@ export function findArtifactToolHandoff(
     mime.startsWith("text/")
     || /\.(md|txt|ts|tsx|js|jsx|py|rs|go|java|swift|css|html|yaml|yml|toml|sql|diff|patch|csv|xml)$/i.test(name)
   ) {
+    const matched = findToolForTrigger(installedTools, "diff");
+    if (installedTools && !matched) return null;
     return {
-      toolId: "keyline.diff",
+      toolId: matched?.id ?? "tool:text-diff",
       get label() {
-        return tr("文本对比", "Text Diff");
+        return matched?.title || tr("文本对比", "Text Diff");
       },
       mode: "diff",
     };
@@ -96,7 +107,8 @@ export async function openArtifactInTool(
   if (handoff.mode === "qr-decode") {
     const sliced = bytes.slice(0, 12 * 1024 * 1024);
     await openPinnedToolWindow({
-      toolId: "keyline.qr-code",
+      toolId: handoff.toolId,
+      title: handoff.label,
       initialInput: {
         mode: "decode",
         imageBase64: bytesToBase64(sliced),
@@ -111,13 +123,15 @@ export async function openArtifactInTool(
     .slice(0, 160_000);
   if (handoff.mode === "json") {
     await openPinnedToolWindow({
-      toolId: "keyline.json-viewer",
+      toolId: handoff.toolId,
+      title: handoff.label,
       initialInput: { text },
     });
     return;
   }
   await openPinnedToolWindow({
-    toolId: "keyline.diff",
+    toolId: handoff.toolId,
+    title: handoff.label,
     initialInput: { before: text, after: "" },
   });
 }

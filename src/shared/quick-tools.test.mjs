@@ -12,9 +12,6 @@ describe("quick-tools 0-token local utilities and legacy cleanup", () => {
   it("only includes active built-in A2UI tools in curated defaults", () => {
     assert.deepEqual(CURATED_DEFAULT_TOOL_IDS, [
       "keyline.clipboard-history",
-      "keyline.json-viewer",
-      "keyline.qr-code",
-      "keyline.diff",
     ]);
   });
 

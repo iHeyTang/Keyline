@@ -25,7 +25,12 @@ export const MICRO_TOOL_PERMISSION_META: Record<string, MicroToolPermissionMeta>
   "fs:write": { label: "写入本地文件", elevated: true, category: "sandbox" },
   "net:read": { label: "只读网络请求（GET/HEAD）", elevated: false, category: "sandbox" },
   "net:write": { label: "写入网络请求（POST/PUT/DELETE）", elevated: true, category: "sandbox" },
+  "clipboard:read": { label: "读取系统剪贴板文本与图片", elevated: false, category: "sandbox" },
   "clipboard:write": { label: "写入剪贴板", elevated: false, category: "sandbox" },
+  "system:color-sampler": { label: "唤起系统原生屏幕取色器", elevated: false, category: "sandbox" },
+  "system:qr-decode": { label: "调用系统原生二维码识别引擎", elevated: false, category: "sandbox" },
+  "system:files-search": { label: "检索本机常用目录的文件清单", elevated: false, category: "sandbox" },
+  "system:files-open": { label: "打开或在文件管理器中定位本地文件", elevated: true, category: "sandbox" },
   "env:read": { label: "读取环境变量（脱敏）", elevated: false, category: "sandbox" },
   "process:exec": { label: "执行白名单脚本 / 本地命令", elevated: true, category: "sandbox" },
 
