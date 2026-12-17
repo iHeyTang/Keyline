@@ -20,6 +20,7 @@ import type {
   PlatformEndpoint,
   QuickAction,
   RuntimeProviderRecord,
+  SignalFlowRule,
   Snapshot,
   TaskProject,
   TaskSchedule,
@@ -72,6 +73,7 @@ export interface WorkspaceBundle {
   schedules?: TaskSchedule[];
   watchers?: FolderWatcher[];
   githubWatchers?: GitHubWatcher[];
+  signalFlows?: SignalFlowRule[];
   connectors?: PartnerConnectorRecord[];
   endpoints?: PlatformEndpoint[];
   externalChannelLinks?: ExternalChannelLink[];

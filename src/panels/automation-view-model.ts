@@ -7,6 +7,9 @@ import type {
   GitHubWatchReplyMode,
   MatterSummary,
   QuickAction,
+  SignalFlowRule,
+  SignalSourceKind,
+  SignalTargetConfig,
   TaskProject,
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
@@ -86,6 +89,10 @@ export function parseAutomationRuleKey(
     const ruleId = trimmed.slice("github:".length);
     return ruleId ? { kind: "github_watcher", ruleId } : null;
   }
+  if (trimmed.startsWith("signal_flow:")) {
+    const ruleId = trimmed.slice("signal_flow:".length);
+    return ruleId ? { kind: "signal_flow", ruleId } : null;
+  }
   return null;
 }
 
@@ -94,6 +101,29 @@ export function formatAutomationRuleKindLabel(kind: AutomationRuleKind): string 
     case "schedule": return "定时执行";
     case "watcher": return "文件夹监听";
     case "github_watcher": return "GitHub 监听";
+    case "signal_flow": return "连线流";
+  }
+}
+
+export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
+  switch (kind) {
+    case "feishu_bitable": return "飞书多维表格";
+    case "connector_event": return "外部渠道消息";
+    case "micro_tool": return "微工具轮询";
+    case "github_repo": return "GitHub 仓库";
+    case "web_url": return "网页变更";
+    case "folder": return "本地目录";
+    case "webhook": return "Webhook 回调";
+  }
+}
+
+export function formatSignalTargetKindLabel(kind: SignalTargetConfig["kind"]): string {
+  switch (kind) {
+    case "run_micro_tool": return "0-Token 微工具";
+    case "create_matter": return "新建任务";
+    case "wake_or_create_matter": return "续接/新建任务";
+    case "write_knowledge": return "写入知识库/记忆";
+    case "execute_action": return "触发外部动作";
   }
 }
 
@@ -229,7 +259,7 @@ export function formatAutomationTriggerTime(timestampMs: number, nowMs = Date.no
 
 export interface AutomationStarterScenario {
   readonly id: string;
-  readonly kind: "schedule" | "watcher";
+  readonly kind: "schedule" | "watcher" | "signal_flow";
   readonly badge: string;
   readonly title: string;
   readonly description: string;
@@ -239,9 +269,18 @@ export interface AutomationStarterScenario {
 export type UnifiedAutomationRule =
   | { readonly kind: "schedule"; readonly id: string; readonly enabled: boolean; readonly schedule: TaskSchedule }
   | { readonly kind: "watcher"; readonly id: string; readonly enabled: boolean; readonly watcher: FolderWatcher }
-  | { readonly kind: "github_watcher"; readonly id: string; readonly enabled: boolean; readonly githubWatcher: GitHubWatcher };
+  | { readonly kind: "github_watcher"; readonly id: string; readonly enabled: boolean; readonly githubWatcher: GitHubWatcher }
+  | { readonly kind: "signal_flow"; readonly id: string; readonly enabled: boolean; readonly flow: SignalFlowRule };
 
 const BASE_STARTER_SCENARIOS: readonly AutomationStarterScenario[] = [
+  {
+    id: "feishu-bitable-flow",
+    kind: "signal_flow",
+    badge: "连线流",
+    title: "飞书表格自动接单并收尾回写",
+    description: "定时增量检测飞书多维表格中待排查记录，去重立项修复并在你拍板后回写状态",
+    prompt: "盯住飞书多维表格里状态为待排查的记录，自动建任务修复并在收尾时提 PR 并把状态改为待验证",
+  },
   {
     id: "morning-brief",
     kind: "schedule",
@@ -257,14 +296,6 @@ const BASE_STARTER_SCENARIOS: readonly AutomationStarterScenario[] = [
     title: "新发票自动提取",
     description: "下载文件夹出现新 PDF 发票时，自动提取金额与明细",
     prompt: "监听下载文件夹出现新 PDF 发票时自动提取金额和明细",
-  },
-  {
-    id: "evening-report",
-    kind: "schedule",
-    badge: "定时执行",
-    title: "每日工作日报",
-    description: "每晚 20:00 梳理今日进展与待办，生成简洁日报",
-    prompt: "每晚 20:00 整理今日工作进展生成简洁日报",
   },
 ];
 
@@ -330,8 +361,15 @@ export function sortUnifiedAutomationRules(
   schedules: readonly TaskSchedule[],
   watchers: readonly FolderWatcher[],
   githubWatchers: readonly GitHubWatcher[] = [],
+  signalFlows: readonly SignalFlowRule[] = [],
 ): UnifiedAutomationRule[] {
   const items: UnifiedAutomationRule[] = [
+    ...signalFlows.map((flow) => ({
+      kind: "signal_flow" as const,
+      id: `signal_flow:${flow.id}`,
+      enabled: Boolean(flow.enabled),
+      flow,
+    })),
     ...schedules.map((schedule) => ({
       kind: "schedule" as const,
       id: `schedule:${schedule.id}`,
@@ -352,11 +390,13 @@ export function sortUnifiedAutomationRules(
     })),
   ];
   const ruleTime = (rule: UnifiedAutomationRule): number => {
+    if (rule.kind === "signal_flow") return rule.flow.updatedAt ?? rule.flow.createdAt ?? 0;
     if (rule.kind === "schedule") return rule.schedule.updatedAt ?? rule.schedule.createdAt ?? 0;
     if (rule.kind === "watcher") return rule.watcher.updatedAt ?? rule.watcher.createdAt ?? 0;
     return rule.githubWatcher.updatedAt ?? rule.githubWatcher.createdAt ?? 0;
   };
   const ruleTitle = (rule: UnifiedAutomationRule): string => {
+    if (rule.kind === "signal_flow") return rule.flow.title;
     if (rule.kind === "schedule") return rule.schedule.title;
     if (rule.kind === "watcher") return rule.watcher.title;
     return rule.githubWatcher.title;
@@ -370,6 +410,9 @@ export function sortUnifiedAutomationRules(
 }
 
 export function getUnifiedAutomationRuleTitle(rule: UnifiedAutomationRule): string {
+  if (rule.kind === "signal_flow") {
+    return rule.flow.title.trim() || `${formatSignalSourceKindLabel(rule.flow.source.kind)}连线流`;
+  }
   if (rule.kind === "schedule") {
     return rule.schedule.title.trim() || rule.schedule.text.trim() || "定时任务";
   }
@@ -380,6 +423,7 @@ export function getUnifiedAutomationRuleTitle(rule: UnifiedAutomationRule): stri
 }
 
 export function getUnifiedAutomationRuleProjectId(rule: UnifiedAutomationRule): string | undefined {
+  if (rule.kind === "signal_flow") return rule.flow.projectId || undefined;
   if (rule.kind === "schedule") return rule.schedule.projectId || undefined;
   if (rule.kind === "watcher") return rule.watcher.projectId || undefined;
   return rule.githubWatcher.projectId || undefined;
@@ -387,7 +431,9 @@ export function getUnifiedAutomationRuleProjectId(rule: UnifiedAutomationRule): 
 
 export function formatAutomationRuleRailSubtitle(rule: UnifiedAutomationRule): string {
   let summary = "";
-  if (rule.kind === "schedule") {
+  if (rule.kind === "signal_flow") {
+    summary = `${formatSignalSourceKindLabel(rule.flow.source.kind)} → ${formatSignalTargetKindLabel(rule.flow.target.kind)}`;
+  } else if (rule.kind === "schedule") {
     summary = describeScheduleRule(rule.schedule);
   } else if (rule.kind === "watcher") {
     summary = `${formatWatcherFolderLabel(rule.watcher.folderPath)} · ${formatWatcherExtensionsLabel(rule.watcher.extensions)}`;
@@ -409,11 +455,17 @@ export function filterUnifiedAutomationRules(params: {
   return rules.filter((rule) => {
     const projectId = getUnifiedAutomationRuleProjectId(rule);
     const projectName = projectId ? (projectsById?.get(projectId)?.name ?? "") : "";
-    const targetAgentId = rule.kind === "schedule"
-      ? rule.schedule.targetAgentId
-      : rule.kind === "watcher"
-        ? rule.watcher.targetAgentId
-        : rule.githubWatcher.targetAgentId;
+    const targetAgentId = rule.kind === "signal_flow"
+      ? (rule.flow.target.kind === "create_matter" || rule.flow.target.kind === "wake_or_create_matter"
+        ? rule.flow.target.ownerAgentId
+        : rule.flow.target.kind === "write_knowledge"
+          ? rule.flow.target.agentId
+          : undefined)
+      : rule.kind === "schedule"
+        ? rule.schedule.targetAgentId
+        : rule.kind === "watcher"
+          ? rule.watcher.targetAgentId
+          : rule.githubWatcher.targetAgentId;
     const agentName = targetAgentId ? (agentNamesById?.get(targetAgentId) ?? "") : "";
     const haystacks: string[] = [
       getUnifiedAutomationRuleTitle(rule),
@@ -421,7 +473,13 @@ export function filterUnifiedAutomationRules(params: {
       projectName,
       agentName,
     ];
-    if (rule.kind === "schedule") {
+    if (rule.kind === "signal_flow") {
+      haystacks.push(
+        rule.flow.description ?? "",
+        formatSignalSourceKindLabel(rule.flow.source.kind),
+        formatSignalTargetKindLabel(rule.flow.target.kind),
+      );
+    } else if (rule.kind === "schedule") {
       haystacks.push(rule.schedule.text);
     } else if (rule.kind === "watcher") {
       haystacks.push(rule.watcher.folderPath, rule.watcher.promptTemplate);

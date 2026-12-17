@@ -6335,8 +6335,11 @@ export function AgentWorkspaceWindow({
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
             githubWatchers={bundle?.githubWatchers ?? []}
+            signalFlows={bundle?.signalFlows ?? []}
+            tools={bundle?.tools ?? []}
             connectors={bundle?.connectors ?? []}
             endpoints={bundle?.endpoints ?? []}
+            onSignalFlowsChanged={async () => { await loadBundle(); }}
             activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
             revealListSeq={automationsRailRevealSeq}
             launchRequest={automationsLaunchRequest}

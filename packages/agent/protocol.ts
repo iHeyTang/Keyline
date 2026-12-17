@@ -766,7 +766,7 @@ export interface MatterDocumentRevision {
   createdAt: number;
 }
 
-export type InboxItemKind = "decision" | "plan_review" | "matter_completed";
+export type InboxItemKind = "decision" | "plan_review" | "matter_completed" | "staged_action";
 
 export interface InboxItem {
   id: string;
@@ -780,6 +780,7 @@ export interface InboxItem {
   approval?: ApprovalRequest;
   document?: MatterDocument;
   matter?: MatterSummary;
+  stagedAction?: StagedActionRecord;
   createdAt: number;
   updatedAt: number;
 }
@@ -1992,6 +1993,10 @@ export interface MatterSummary {
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
   /** Live runtime hint: currently active durable async wakeup watches associated with this Matter. */
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
+  /** Number of pending staged write-back/delivery actions attached to this Matter. */
+  pendingStagedActionCount?: number;
+  /** External signal origin metadata when this Matter was created/linked from a SignalFlowRule. */
+  signalOrigin?: MatterSignalOrigin;
 }
 
 export interface MatterEdge {
@@ -2055,6 +2060,10 @@ export interface MatterXray {
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
   /** Live runtime hint: currently active durable async wakeup watches associated with this Matter. */
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
+  /** Number of pending staged write-back/delivery actions attached to this Matter. */
+  pendingStagedActionCount?: number;
+  /** External signal origin metadata when this Matter was created/linked from a SignalFlowRule. */
+  signalOrigin?: MatterSignalOrigin;
 }
 
 export interface SystemAssistantSettings {
@@ -2170,7 +2179,389 @@ export interface WorkspaceResolvedTarget {
 
 export type TaskScheduleCadence = "once" | "hourly" | "daily" | "weekdays" | "weekly";
 
-export type AutomationRuleKind = "schedule" | "watcher" | "github_watcher";
+export type AutomationRuleKind = "schedule" | "watcher" | "github_watcher" | "signal_flow";
+
+export interface MatterSignalOrigin {
+  flowId?: string;
+  flowTitle?: string;
+  sourceId: string;
+  sourceKind?: SignalSourceKind;
+  entityKey: string;
+  sourceUrl?: string;
+  title?: string;
+  originRef?: Record<string, unknown>;
+}
+
+export type SignalSourceKind =
+  | "feishu_bitable"
+  | "connector_event"
+  | "micro_tool"
+  | "github_repo"
+  | "web_url"
+  | "folder"
+  | "webhook";
+
+export interface ExternalSignal {
+  id: string;
+  sourceKind: SignalSourceKind;
+  sourceId: string;
+  entityKey: string;
+  fingerprint: string;
+  eventType: "created" | "updated" | "triggered";
+  title?: string;
+  summary?: string;
+  url?: string;
+  payload: Record<string, unknown>;
+  originRef?: Record<string, unknown>;
+  occurredAt: number;
+}
+
+export type SignalFieldOp =
+  | "eq"
+  | "neq"
+  | "contains"
+  | "not_contains"
+  | "in"
+  | "not_in"
+  | "empty"
+  | "not_empty"
+  | "regex"
+  | "gt"
+  | "lt";
+
+export interface SignalFieldPredicate {
+  field: string;
+  op: SignalFieldOp;
+  value?: unknown;
+}
+
+export type SignalSourceConfig =
+  | {
+      kind: "feishu_bitable";
+      endpointId?: string;
+      urlOrToken: string;
+      tableId?: string;
+      viewId?: string;
+      pollIntervalSec?: number;
+      fieldNames?: string[];
+      filter?: Record<string, unknown>;
+      sort?: Array<{ field_name: string; desc?: boolean }>;
+      maxRecords?: number;
+      seedExisting?: boolean;
+      titleField?: string;
+      summaryField?: string;
+    }
+  | {
+      kind: "connector_event";
+      platform?: string;
+      endpointId?: string;
+      externalChatId?: string;
+      sourceKinds?: Array<"owner_dm" | "peer_dm" | "group" | "forum_thread" | "feed">;
+      includeNonMention?: boolean;
+      ignoreLocalBots?: boolean;
+    }
+  | {
+      kind: "micro_tool";
+      toolId: string;
+      toolInput?: Record<string, unknown>;
+      pollIntervalSec?: number;
+      seedExisting?: boolean;
+    }
+  | {
+      kind: "github_repo";
+      endpointId: string;
+      repo: string;
+      events?: GitHubWatchEventType[];
+      labelFilter?: string[];
+      ignoreSelf?: boolean;
+      pollIntervalSec?: number;
+      seedExisting?: boolean;
+    }
+  | {
+      kind: "web_url";
+      url: string;
+      selector?: string;
+      extractMode?: "text" | "html" | "links" | "json";
+      pollIntervalSec?: number;
+    }
+  | {
+      kind: "folder";
+      folderPath: string;
+      extensions?: string[];
+      globPattern?: string;
+      recursive?: boolean;
+    }
+  | {
+      kind: "webhook";
+      pathSlug?: string;
+      secretToken?: string;
+    };
+
+export type SignalDedupMode =
+  | "once_per_entity"
+  | "on_change_update_linked"
+  | "on_change_new"
+  | "always";
+
+export interface SignalFilterConfig {
+  fieldPredicates?: SignalFieldPredicate[];
+  textPattern?: string;
+  excludePattern?: string;
+  filterToolId?: string;
+  aiTriageEnabled?: boolean;
+  aiTriageInstruction?: string;
+}
+
+export interface SignalGovernorConfig {
+  dedupMode?: SignalDedupMode;
+  maxConcurrentActive?: number;
+  maxDispatchPerRun?: number;
+  dailyDispatchLimit?: number;
+  cooldownSec?: number;
+  batchWindowSec?: number;
+}
+
+export interface SignalProjectRouteRule {
+  field: string;
+  equals?: string;
+  contains?: string;
+  projectId?: string;
+  agentId?: string;
+}
+
+export type SignalAutonomyLevel = "L1_readonly" | "L2_isolated_work" | "L3_draft_delivery";
+
+export type SignalTargetConfig =
+  | {
+      kind: "run_micro_tool";
+      toolId: string;
+      inputTemplate?: Record<string, unknown>;
+    }
+  | {
+      kind: "create_matter";
+      projectId?: string;
+      projectRouteRules?: SignalProjectRouteRule[];
+      ownerAgentId?: string;
+      playbookId?: string;
+      skillIds?: string[];
+      titleTemplate?: string;
+      promptTemplate?: string;
+      autonomyLevel?: SignalAutonomyLevel;
+      safetyMode?: ExecutionSafetyMode;
+    }
+  | {
+      kind: "wake_or_create_matter";
+      projectId?: string;
+      projectRouteRules?: SignalProjectRouteRule[];
+      ownerAgentId?: string;
+      playbookId?: string;
+      skillIds?: string[];
+      titleTemplate?: string;
+      promptTemplate?: string;
+      wakeInstructionTemplate?: string;
+      autonomyLevel?: SignalAutonomyLevel;
+      safetyMode?: ExecutionSafetyMode;
+    }
+  | {
+      kind: "write_knowledge";
+      destination: "memory" | "project_wiki";
+      projectId?: string;
+      wikiPath?: string;
+      agentId?: string;
+      promptTemplate?: string;
+      stageForReview?: boolean;
+    }
+  | {
+      kind: "execute_action";
+      actionType: StagedActionType;
+      titleTemplate?: string;
+      summaryTemplate?: string;
+      paramsTemplate: Record<string, unknown>;
+      stageForReview?: boolean;
+    };
+
+export type SignalEffectWriteMode = "stage_for_review" | "block_for_approval" | "auto";
+
+export interface StagedActionTemplate {
+  actionType: StagedActionType;
+  title: string;
+  summary?: string;
+  paramsTemplate: Record<string, unknown>;
+  defaultSelected?: boolean;
+}
+
+export interface SignalEffectPolicy {
+  defaultWriteMode: SignalEffectWriteMode;
+  autoApproveActions?: StagedActionType[];
+  stagedActionTemplates?: StagedActionTemplate[];
+  autoNotifyOnStage?: boolean;
+}
+
+export interface SignalFlowRuleInput {
+  id?: string;
+  orgId?: string;
+  projectId?: string | null;
+  title: string;
+  description?: string;
+  enabled?: boolean;
+  source: SignalSourceConfig;
+  filter?: SignalFilterConfig;
+  governor?: SignalGovernorConfig;
+  target: SignalTargetConfig;
+  effectPolicy?: SignalEffectPolicy;
+}
+
+export interface SignalFlowRule {
+  id: string;
+  orgId?: string;
+  projectId?: string;
+  title: string;
+  description?: string;
+  enabled: boolean;
+  source: SignalSourceConfig;
+  filter: SignalFilterConfig;
+  governor: Required<Pick<SignalGovernorConfig, "dedupMode" | "maxConcurrentActive" | "maxDispatchPerRun" | "dailyDispatchLimit" | "cooldownSec" | "batchWindowSec">>;
+  target: SignalTargetConfig;
+  effectPolicy: SignalEffectPolicy;
+  cursor?: string;
+  seeded: boolean;
+  triggerCount: number;
+  consecutiveErrors: number;
+  lastPolledAt?: number;
+  lastTriggeredAt?: number;
+  lastEventTitle?: string;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type SignalEntityStatus = "active" | "queued" | "completed" | "ignored" | "suppressed";
+
+export interface SignalEntityState {
+  sourceId: string;
+  entityKey: string;
+  flowId?: string;
+  sourceKind?: SignalSourceKind;
+  title?: string;
+  sourceUrl?: string;
+  lastFingerprint: string;
+  lastSelfWriteFingerprint?: string;
+  lastSelfWriteAt?: number;
+  status: SignalEntityStatus;
+  linkedTargetKind?: "matter" | "wiki" | "memory" | "tool" | "action" | "none";
+  linkedTargetId?: string;
+  triggerCount: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  lastTriggeredAt?: number;
+  originRef?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+export interface SignalFlowRunRecord {
+  id: string;
+  flowId: string;
+  signalEntityKey?: string;
+  signalTitle?: string;
+  outcome: "dispatched" | "updated_linked" | "skipped" | "queued" | "batched" | "error";
+  targetKind?: SignalTargetConfig["kind"];
+  targetId?: string;
+  summary: string;
+  createdAt: number;
+}
+
+export interface SignalFlowDryRunSample {
+  signal: ExternalSignal;
+  matched: boolean;
+  dedupAction: "new" | "update_linked" | "skip_unchanged" | "skip_ignored" | "skip_duplicate" | "skip_self_echo";
+  skipReason?: string;
+  resolvedTargetPreview?: string;
+  resolvedProjectId?: string;
+  resolvedAgentId?: string;
+  plannedStagedActions?: Array<{ actionType: StagedActionType; title: string; params: Record<string, unknown> }>;
+}
+
+export interface SignalFlowDryRunResult {
+  ok: boolean;
+  error?: string;
+  totalFetched: number;
+  matchedCount: number;
+  wouldDispatchCount: number;
+  skippedCount: number;
+  samples: SignalFlowDryRunSample[];
+  schemaHints?: {
+    fields?: string[];
+    title?: string;
+    tableId?: string;
+  };
+}
+
+export type StagedActionType =
+  | "workspace_apply"
+  | "git_create_pr"
+  | "feishu_bitable_update"
+  | "feishu_bitable_create"
+  | "feishu_doc_comment"
+  | "connector_reply"
+  | "github_issue_comment"
+  | "project_wiki_write"
+  | "micro_tool_run";
+
+export type StagedActionStatus = "staged" | "executing" | "executed" | "failed" | "cancelled";
+
+export interface StagedActionInput {
+  orgId?: string;
+  matterId?: string;
+  flowId?: string;
+  signalSourceId?: string;
+  signalEntityKey?: string;
+  agentId?: string;
+  actionType: StagedActionType;
+  title: string;
+  summary?: string;
+  params: Record<string, unknown>;
+  originUrl?: string;
+  selected?: boolean;
+  orderIndex?: number;
+}
+
+export interface StagedActionRecord {
+  id: string;
+  orgId?: string;
+  matterId?: string;
+  flowId?: string;
+  signalSourceId?: string;
+  signalEntityKey?: string;
+  agentId?: string;
+  actionType: StagedActionType;
+  title: string;
+  summary?: string;
+  params: Record<string, unknown>;
+  originUrl?: string;
+  status: StagedActionStatus;
+  selected: boolean;
+  orderIndex: number;
+  result?: Record<string, unknown>;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+  executedAt?: number;
+}
+
+export interface StagedActionExecutionResult {
+  action: StagedActionRecord;
+  ok: boolean;
+  output?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface StagedActionBatchResult {
+  executedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  results: StagedActionExecutionResult[];
+  matterClosed?: boolean;
+}
 
 export interface AutomationTaskSource {
   kind: AutomationRuleKind;

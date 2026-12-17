@@ -17,7 +17,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
-  type MatterDocumentStatus, type PartnerCapabilityKey, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind, type UpdateStateSnapshot,
+  type MatterDocumentStatus, type PartnerCapabilityKey, type SignalEntityStatus, type SignalFlowRuleInput, type StagedActionInput, type StagedActionStatus, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind, type UpdateStateSnapshot,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
 import {
@@ -227,6 +227,9 @@ import {
   searchAppleMail,
 } from "./connectors/apple-ecosystem.ts";
 import { WebWatcherService, type WebWatcherExtractMode } from "./web-watcher.ts";
+import { SignalFlowEngine } from "./signal-flow-engine.ts";
+import { StagedActionExecutor } from "./staged-action-executor.ts";
+import { formatStagedActionTypeLabel, isStagedActionType } from "./staged-action-store.ts";
 import {
   AsyncCommandManager,
   buildAsyncCommandTriggerLabel,
@@ -360,8 +363,10 @@ import {
 import {
   computeScheduleStartsAt,
   draftAutomationFromNaturalLanguage,
+  extractFeishuBitableUrlFromText,
   resolveValidTimeZone,
   type AutomationDraft,
+  type AutomationDraftFeishuSchemaHint,
 } from "./automation-draft.ts";
 import {
   MEMORY_UPDATES_FILENAME,
@@ -483,6 +488,8 @@ export class AgentEngine {
   private readonly folderWatchers: FolderWatcherService;
   private readonly githubWatchers: GitHubWatcherService;
   private readonly webWatchers: WebWatcherService;
+  readonly signalFlows: SignalFlowEngine;
+  readonly stagedActionExecutor: StagedActionExecutor;
   readonly localCliServer: LocalCliServer;
   private readonly toolSecretStore: MicroToolSecretStore;
   readonly microToolHostBridge: MicroToolHostApiBridge;
@@ -810,6 +817,7 @@ export class AgentEngine {
       onTriggerPartnerTurn: (payload) => this.runConnectorTrigger(payload),
       onInboundEventObserved: (obs) => {
         this.asyncWakeups.handleConnectorEvent(obs);
+        void this.signalFlows.ingestConnectorEvent(obs).catch(() => {});
       },
       onJudgeGroupReply: async (request) => {
         const agent = this.store.workspace.getAgent(request.agentId);
@@ -883,6 +891,23 @@ export class AgentEngine {
         ...(disposition === "waiting" && note ? { waitingMeta: { reason: note } } : {}),
         ...(disposition === "closed" && note ? { note } : {}),
       }),
+      getMatterStagedActionsPreview: (rootTaskId) => {
+        const list = this.store.stagedActions.list({
+          matterId: rootTaskId,
+          status: ["staged", "failed"],
+          limit: 10,
+        });
+        return list.map((a) => `[${formatStagedActionTypeLabel(a.actionType)}] ${a.title}`);
+      },
+      onApproveStagedActionsForMatter: async (rootTaskId) => {
+        const res = await this.stagedActionExecutor.executeBatch({
+          matterId: rootTaskId,
+          closeMatterOnSuccess: true,
+          closeNote: "移动端确认执行暂存收尾动作并完结",
+        });
+        this.publish(this.snapshot());
+        return { executedCount: res.executedCount, failedCount: res.failedCount };
+      },
       onInstructMatter: (rootTaskId, instruction, source) => this.handleMatterInstruct(
         rootTaskId,
         instruction,
@@ -1253,6 +1278,32 @@ export class AgentEngine {
       onFeishuDocSearch: async (params) => this.connectors.searchFeishuDocs(params),
       onFeishuWikiList: async (params) => this.connectors.listFeishuWiki(params),
       onFeishuDriveList: async (params) => this.connectors.listFeishuDrive(params),
+      onFeishuBitableInspect: async (params) => this.connectors.inspectFeishuBitableSchema(params),
+      onFeishuBitableUpdateRecord: async (params) => this.connectors.updateFeishuBitableRecord(params),
+      onFeishuBitableCreateRecord: async (params) => this.connectors.createFeishuBitableRecord(params),
+      onFeishuDocComment: async (params) => this.connectors.createFeishuDocComment(params),
+      onSignalFlowsChanged: () => {
+        this.signalFlows.sync();
+        this.publish(this.snapshot());
+      },
+      onSignalFlowPollNow: async (flowId) => {
+        const res = await this.signalFlows.pollFlowNow(flowId);
+        this.publish(this.snapshot());
+        if (res.dispatched > 0 || res.updatedLinked > 0) this.tickBackground();
+        return res;
+      },
+      onSignalFlowDryRun: async ({ flowId, flow, limit }) => {
+        if (flow) return this.signalFlows.dryRunFlow(flow as unknown as SignalFlowRuleInput, limit ?? 6);
+        if (flowId) {
+          const existing = this.store.signalFlows.getFlow(flowId);
+          if (!existing) throw new Error(`未找到连线流规则：${flowId}`);
+          return this.signalFlows.dryRunFlow(existing, limit ?? 6);
+        }
+        throw new Error("请提供 flowId 或 flow 配置。");
+      },
+      onStagedActionsChanged: () => {
+        this.publish(this.snapshot());
+      },
       onFeishuOAuthBegin: async (params) => this.connectors.beginFeishuUserOAuth(params),
       onFeishuOAuthPoll: async ({ sessionId }) => {
         const res = await this.connectors.pollFeishuUserOAuth(sessionId);
@@ -1461,6 +1512,283 @@ export class AgentEngine {
         void this.handleGitHubWatcherEvent(event);
       },
     });
+    this.stagedActionExecutor = new StagedActionExecutor({
+      store: store.stagedActions,
+      signalStore: store.signalFlows,
+      applyWorkspaceDraft: async ({ matterId, paths }) => {
+        const res = await Promise.resolve(this.handle("matter_workspace_apply", {
+          taskId: matterId,
+          ...(paths?.length ? { paths } : {}),
+        }));
+        return (res && typeof res === "object" ? res : { ok: true }) as Record<string, unknown>;
+      },
+      createWorkspacePr: async ({ matterId, branchName, title, body, baseBranch }) => {
+        const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(matterId);
+        const repoDir = targetDir || workspaceDir;
+        if (!repoDir) throw new Error("找不到关联的代码仓库目录。");
+        let effectiveBranch = branchName?.trim();
+        if (!effectiveBranch) {
+          const profile = await inspectWorkspaceDeliveryProfile({ workspaceDir, targetDir });
+          effectiveBranch = profile.git?.currentBranch?.trim();
+        }
+        if (!effectiveBranch) {
+          effectiveBranch = `keyline/${matterId.slice(0, 12)}`;
+        }
+        return createWorkspacePullRequest({
+          repoDir,
+          branchName: effectiveBranch,
+          title: title?.trim() || `feat: ${effectiveBranch}`,
+          ...(body?.trim() ? { body: body.trim() } : {}),
+          ...(baseBranch?.trim() ? { baseBranch: baseBranch.trim() } : {}),
+        });
+      },
+      updateFeishuBitableRecord: async (params) => {
+        const res = await this.connectors.updateFeishuBitableRecord(params);
+        if (!res.ok) return { ok: false, error: res.guidance.message };
+        return { ok: true, fields: res.fields, recordUrl: res.recordUrl };
+      },
+      createFeishuBitableRecord: async (params) => {
+        const res = await this.connectors.createFeishuBitableRecord(params);
+        if (!res.ok) return { ok: false, error: res.guidance.message };
+        return { ok: true, recordId: res.recordId, fields: res.fields, recordUrl: res.recordUrl };
+      },
+      createFeishuDocComment: async (params) => {
+        const res = await this.connectors.createFeishuDocComment(params);
+        if (!res.ok) return { ok: false, error: res.guidance.message };
+        return { ok: true, commentId: res.commentId };
+      },
+      sendConnectorReply: async (params) => {
+        let endpointId = params.endpointId?.trim();
+        if (!endpointId && params.bindingId?.trim()) {
+          const rec = this.store.connectors.listPartnerConnectors().find((c) => c.binding.id === params.bindingId?.trim());
+          endpointId = rec?.endpoint.id;
+        }
+        if (!endpointId) {
+          for (const ep of this.store.connectors.listEndpoints()) {
+            const links = this.store.connectors.listChannelLinksForEndpoint(ep.id);
+            if (links.some((l) => l.externalChatId === params.externalChatId)) {
+              endpointId = ep.id;
+              break;
+            }
+          }
+        }
+        if (!endpointId) {
+          const enabledEp = this.store.connectors.listEndpoints().find((e) => e.enabled && e.platform === "feishu")
+            ?? this.store.connectors.listEndpoints().find((e) => e.enabled);
+          endpointId = enabledEp?.id;
+        }
+        if (!endpointId) {
+          return { ok: false, error: "未找到可用的外部平台连接端点。" };
+        }
+        const sent = await this.connectors.sendViaEndpoint(
+          endpointId,
+          {
+            externalChatId: params.externalChatId,
+            ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
+            ...(params.replyContext ? { replyContext: params.replyContext } : {}),
+          },
+          { text: params.text, format: "markdown" },
+        );
+        return { ok: true, externalMessageId: sent.externalMessageId };
+      },
+      commentGitHubIssue: async (params) => {
+        let endpointId = params.endpointId?.trim();
+        if (!endpointId) {
+          endpointId = this.store.connectors.listEndpoints().find((e) => e.enabled && e.platform === "github")?.id;
+        }
+        if (!endpointId) return { ok: false, error: "未找到已启用的 GitHub 连接。" };
+        const res = await this.connectors.commentGitHubIssue({
+          endpointId,
+          repo: params.repo,
+          issueNumber: params.issueNumber,
+          body: params.body,
+        });
+        return { ok: true, htmlUrl: res.htmlUrl };
+      },
+      writeProjectWiki: async ({ projectId, relativePath, content }) => {
+        const project = this.store.workspace.getProject(projectId);
+        const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relativePath, content);
+        this.store.syncProjectWikiFts(project);
+        this.markProjectWikiMutated(project.id);
+        this.markWorkspaceSyncDirty();
+        return { ok: true, path: doc.relativePath };
+      },
+      runMicroTool: async ({ toolId, input, projectId }) => {
+        const ran = await this.executeRegisteredTool({
+          toolId,
+          input,
+          actor: "agent",
+          ...(projectId ? { projectId } : {}),
+        });
+        return { output: ran.output, outputText: formatMicroToolOutputText(ran.output) };
+      },
+      closeMatter: async (matterId, note) => {
+        await Promise.resolve(this.handle("matter_set_disposition", {
+          taskId: matterId,
+          disposition: "closed",
+          ...(note ? { note } : {}),
+        }));
+      },
+      getMatterSummaryText: (matterId) => {
+        try {
+          const xray = this.store.getMatterXray(matterId);
+          return xray.matter.bossSummary || xray.matter.task.result?.text || xray.matter.task.title;
+        } catch {
+          return undefined;
+        }
+      },
+      onStateChanged: () => {
+        if (!this.closed) this.publish(this.snapshot());
+      },
+    });
+    this.signalFlows = new SignalFlowEngine({
+      store: store.signalFlows,
+      listFeishuBitableRecords: (params) => this.connectors.listFeishuBitableRecords(params),
+      runMicroTool: async ({ toolId, input, projectId }) => {
+        const ran = await this.executeRegisteredTool({
+          toolId,
+          input,
+          actor: "agent",
+          ...(projectId ? { projectId } : {}),
+        });
+        return { output: ran.output, outputText: formatMicroToolOutputText(ran.output) };
+      },
+      listGitHubIssues: (params) => this.connectors.listGitHubIssues({
+        endpointId: params.endpointId,
+        repo: params.repo,
+        state: "open",
+        perPage: 30,
+        includePullRequests: true,
+        etag: params.etag,
+      }),
+      listGitHubComments: (params) => this.connectors.listGitHubRepoComments({
+        endpointId: params.endpointId,
+        repo: params.repo,
+        perPage: 30,
+        etag: params.etag,
+      }),
+      getGitHubEndpointLogin: (endpointId) => {
+        const ep = this.store.connectors.getEndpoint(endpointId);
+        return ep?.config.githubLogin || ep?.externalActorName;
+      },
+      countActiveFlowMatters: (flowId) => {
+        const all = this.store.listAutomationMatters({
+          ruleKind: "signal_flow",
+          ...(flowId ? { ruleId: flowId } : {}),
+          limit: 120,
+        });
+        return all.filter((m) => (m.disposition ?? "in_progress") === "in_progress").length;
+      },
+      isMatterActiveOrWaiting: (matterId) => {
+        try {
+          const xray = this.store.getMatterXray(matterId);
+          const disp = xray.matter.disposition;
+          return disp === "in_progress" || disp === "waiting" || disp === "needs_action";
+        } catch {
+          return false;
+        }
+      },
+      createMatter: async ({ orgId, projectId, ownerAgentId, title, text, safetyMode, flowId, signal }) => {
+        const created = await Promise.resolve(this.handle("matter_create", {
+          requestId: `sflow:${flowId}:${Date.now()}:${randomUUID().slice(0, 8)}`,
+          ...(orgId ? { orgId } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(ownerAgentId ? { ownerAgentId } : {}),
+          title,
+          text,
+          ...(safetyMode ? { executionSafetyMode: safetyMode } : {}),
+          bossSummary: boundText(`来自连线流信号：${signal.title || signal.entityKey}`, 160),
+        })) as MatterSummary;
+        this.tickBackground();
+        return { taskId: created.task.id, title: created.task.title };
+      },
+      wakeMatter: async ({ matterId, instruction }) => {
+        await this.handleMatterInstruct(matterId, instruction, [], "queue");
+      },
+      writeKnowledge: async ({ orgId, destination, projectId, wikiPath, agentId, prompt, stageForReview, flow, signal }) => {
+        if (destination === "project_wiki" && projectId && stageForReview) {
+          const safeSlug = (signal.title || signal.entityKey)
+            .toLowerCase()
+            .replace(/[^a-z0-9\u4e00-\u9fff]+/gu, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 48) || "note";
+          const relPath = wikiPath?.trim() || `notes/${safeSlug}.md`;
+          const generated = await this.completeQuickExternalText(
+            "你是项目知识库整理助手，请将输入内容提炼成清晰、结构化的 Markdown 笔记（带标题、核心结论与原文链接），直接输出 Markdown 正文。",
+            prompt,
+            undefined,
+            agentId,
+          ).catch(() => null);
+          const content = generated?.trim()
+            || `# ${signal.title || flow.title}\n\n${signal.url ? `> 来源：${signal.url}\n\n` : ""}${signal.summary || JSON.stringify(signal.payload, null, 2)}`;
+          const staged = this.store.stagedActions.create({
+            ...(orgId ? { orgId } : {}),
+            flowId: flow.id,
+            signalSourceId: flow.id,
+            signalEntityKey: signal.entityKey,
+            ...(agentId ? { agentId } : {}),
+            actionType: "project_wiki_write",
+            title: `写入项目 Wiki：${relPath}`,
+            summary: boundText(`来自「${flow.title}」的自动沉淀草稿`, 180),
+            params: { projectId, relativePath: relPath, content },
+            ...(signal.url ? { originUrl: signal.url } : {}),
+          });
+          return { targetId: staged.id, summary: `已暂存项目 Wiki 写入草稿「${relPath}」，等待确认合入` };
+        }
+        if (destination === "project_wiki" && projectId) {
+          const project = this.store.workspace.getProject(projectId);
+          const safeSlug = (signal.title || signal.entityKey)
+            .toLowerCase()
+            .replace(/[^a-z0-9\u4e00-\u9fff]+/gu, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 48) || "note";
+          const relPath = wikiPath?.trim() || `notes/${safeSlug}.md`;
+          const content = `# ${signal.title || flow.title}\n\n${signal.url ? `> 来源：${signal.url}\n\n` : ""}${signal.summary || JSON.stringify(signal.payload, null, 2)}`;
+          const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relPath, content);
+          this.store.syncProjectWikiFts(project);
+          this.markProjectWikiMutated(project.id);
+          return { targetId: doc.relativePath, summary: `已自动写入项目 Wiki：${doc.relativePath}` };
+        }
+        const memKey = `signal_${createHash("sha1").update(`${flow.id}:${signal.entityKey}`).digest("hex").slice(0, 12)}`;
+        const memVal = boundText(`[${flow.title}] ${signal.title || signal.entityKey}：${signal.summary || JSON.stringify(signal.payload)}`, 480);
+        this.store.memory.write({
+          operation: "save",
+          scope: "global",
+          key: memKey,
+          value: memVal,
+          source: `signal_flow:${flow.id}`,
+          kind: "fact",
+        });
+        return { targetId: memKey, summary: `已写入长期记忆（${memKey}）` };
+      },
+      stageAction: (input) => {
+        const rec = this.store.stagedActions.create(input);
+        this.publish(this.snapshot());
+        return rec;
+      },
+      executeActionImmediately: async (input) => {
+        const rec = this.store.stagedActions.create(input);
+        const res = await this.stagedActionExecutor.executeSingle(rec.id);
+        return { ok: res.ok, actionId: rec.id, error: res.error };
+      },
+      aiTriageSignal: async ({ flow, signal, instruction }) => {
+        const sys = "你是信号轻量分诊器。请仅输出一行 JSON：{\"pass\":true|false,\"reason\":\"简短原因\"}，不要输出其他文本。";
+        const usr = `连线流：${flow.title}\n判断要求：${instruction}\n信号标题：${signal.title || ""}\n信号摘要：${signal.summary || ""}\n数据：${boundText(JSON.stringify(signal.payload), 1500)}`;
+        const raw = await this.completeQuickExternalText(sys, usr).catch(() => null);
+        if (!raw) return { pass: true };
+        const m = raw.match(/\{[\s\S]*\}/);
+        if (!m) return { pass: true };
+        try {
+          const parsed = JSON.parse(m[0]) as { pass?: boolean; reason?: string };
+          return { pass: parsed.pass !== false, ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}) };
+        } catch {
+          return { pass: true };
+        }
+      },
+      onStateChanged: () => {
+        if (!this.closed) this.publish(this.snapshot());
+      },
+    });
     this.webWatchers = new WebWatcherService({
       store: store.webWatchers,
       onChanged: (watcher, diffSummary, excerpt) => {
@@ -1595,6 +1923,7 @@ export class AgentEngine {
         this.folderWatchers.start();
         this.githubWatchers.start();
         this.webWatchers.start();
+        this.signalFlows.start();
         this.asyncWakeups.start();
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
           void this.localCliServer.start().catch(() => {});
@@ -2486,6 +2815,68 @@ export class AgentEngine {
           ...(endpointId ? { endpointId } : {}),
         });
       }
+      case "feishu_bitable_inspect": {
+        const urlOrToken = validation(args.urlOrToken, "多维表格链接或 Token", 2_048);
+        return this.connectors.inspectFeishuBitableSchema({
+          urlOrToken,
+          ...(typeof args.endpointId === "string" && args.endpointId.trim() ? { endpointId: args.endpointId.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { agentId: args.agentId.trim() } : {}),
+          ...(typeof args.tableId === "string" && args.tableId.trim() ? { tableId: args.tableId.trim() } : {}),
+          ...(typeof args.viewId === "string" && args.viewId.trim() ? { viewId: args.viewId.trim() } : {}),
+          ...(typeof args.sampleCount === "number" ? { sampleCount: args.sampleCount } : {}),
+        });
+      }
+      case "feishu_bitable_records": {
+        const urlOrToken = validation(args.urlOrToken, "多维表格链接或 Token", 2_048);
+        return this.connectors.listFeishuBitableRecords({
+          urlOrToken,
+          ...(typeof args.endpointId === "string" && args.endpointId.trim() ? { endpointId: args.endpointId.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { agentId: args.agentId.trim() } : {}),
+          ...(typeof args.tableId === "string" && args.tableId.trim() ? { tableId: args.tableId.trim() } : {}),
+          ...(typeof args.viewId === "string" && args.viewId.trim() ? { viewId: args.viewId.trim() } : {}),
+          ...(Array.isArray(args.fieldNames) ? { fieldNames: args.fieldNames.filter((s): s is string => typeof s === "string") } : {}),
+          ...(args.filter && typeof args.filter === "object" ? { filter: args.filter as Record<string, unknown> } : {}),
+          ...(typeof args.maxRecords === "number" ? { maxRecords: args.maxRecords } : {}),
+        });
+      }
+      case "feishu_bitable_update_record": {
+        const urlOrToken = validation(args.urlOrToken, "多维表格链接或 Token", 2_048);
+        const recordId = validation(args.recordId, "记录标识", 128);
+        const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
+          ? (args.fields as Record<string, unknown>)
+          : {};
+        return this.connectors.updateFeishuBitableRecord({
+          urlOrToken,
+          recordId,
+          fields,
+          ...(typeof args.endpointId === "string" && args.endpointId.trim() ? { endpointId: args.endpointId.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { agentId: args.agentId.trim() } : {}),
+          ...(typeof args.tableId === "string" && args.tableId.trim() ? { tableId: args.tableId.trim() } : {}),
+        });
+      }
+      case "feishu_bitable_create_record": {
+        const urlOrToken = validation(args.urlOrToken, "多维表格链接或 Token", 2_048);
+        const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
+          ? (args.fields as Record<string, unknown>)
+          : {};
+        return this.connectors.createFeishuBitableRecord({
+          urlOrToken,
+          fields,
+          ...(typeof args.endpointId === "string" && args.endpointId.trim() ? { endpointId: args.endpointId.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { agentId: args.agentId.trim() } : {}),
+          ...(typeof args.tableId === "string" && args.tableId.trim() ? { tableId: args.tableId.trim() } : {}),
+        });
+      }
+      case "feishu_doc_comment": {
+        const urlOrToken = validation(args.urlOrToken, "文档链接或 Token", 2_048);
+        const content = validation(args.content, "评论内容", 10_000);
+        return this.connectors.createFeishuDocComment({
+          urlOrToken,
+          content,
+          ...(typeof args.endpointId === "string" && args.endpointId.trim() ? { endpointId: args.endpointId.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { agentId: args.agentId.trim() } : {}),
+        });
+      }
       case "connector_sync_now": {
         const bindingId = validation(args.bindingId, "连接绑定标识", 120);
         return this.connectors.syncNow(bindingId).then((res) => {
@@ -3052,6 +3443,7 @@ export class AgentEngine {
           schedules: this.store.listTaskSchedules(undefined, orgScope),
           watchers: this.store.background.listWatchers(orgScope),
           githubWatchers: this.store.background.listGitHubWatchers(orgScope),
+          signalFlows: this.store.signalFlows.listFlows({ orgId: orgScope }),
           connectors: this.store.connectors.listPartnerConnectors(),
           endpoints: this.store.connectors.listEndpoints(),
           externalChannelLinks: this.store.connectors.listChannelLinksByChannelIds(channels.map((c) => c.id)),
@@ -4586,7 +4978,7 @@ export class AgentEngine {
           : undefined;
         const rawKind = typeof args.ruleKind === "string" ? args.ruleKind.trim() : "";
         const ruleKind: AutomationRuleKind | undefined = (
-          rawKind === "schedule" || rawKind === "watcher" || rawKind === "github_watcher"
+          rawKind === "schedule" || rawKind === "watcher" || rawKind === "github_watcher" || rawKind === "signal_flow"
         )
           ? rawKind
           : undefined;
@@ -4708,6 +5100,227 @@ export class AgentEngine {
         return this.handleAutomationDraftFromText(args);
       case "automation_apply_draft":
         return this.handleAutomationApplyDraft(args);
+      case "signal_flows_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.signalFlows.listFlows({
+          ...(orgId ? { orgId } : {}),
+          ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
+        });
+      }
+      case "signal_flow_upsert": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const rawInput = (args.flow && typeof args.flow === "object" ? args.flow : args) as Record<string, unknown>;
+        if (!rawInput.source || typeof rawInput.source !== "object") {
+          throw new Error("缺少数据源配置（source）。");
+        }
+        if (!rawInput.target || typeof rawInput.target !== "object") {
+          throw new Error("缺少触发目标配置（target）。");
+        }
+        const title = validation(rawInput.title, "连线流名称", 120);
+        const saved = this.store.signalFlows.upsertFlow({
+          ...(typeof rawInput.id === "string" && rawInput.id.trim() ? { id: rawInput.id.trim() } : {}),
+          ...(orgId ? { orgId } : {}),
+          projectId: rawInput.projectId === null
+            ? null
+            : (typeof rawInput.projectId === "string" && rawInput.projectId.trim() ? rawInput.projectId.trim() : undefined),
+          title,
+          ...(typeof rawInput.description === "string" ? { description: rawInput.description } : {}),
+          ...(typeof rawInput.enabled === "boolean" ? { enabled: rawInput.enabled } : {}),
+          source: rawInput.source as SignalFlowRuleInput["source"],
+          ...(rawInput.filter && typeof rawInput.filter === "object" ? { filter: rawInput.filter as SignalFlowRuleInput["filter"] } : {}),
+          ...(rawInput.governor && typeof rawInput.governor === "object" ? { governor: rawInput.governor as SignalFlowRuleInput["governor"] } : {}),
+          target: rawInput.target as SignalFlowRuleInput["target"],
+          ...(rawInput.effectPolicy && typeof rawInput.effectPolicy === "object" ? { effectPolicy: rawInput.effectPolicy as SignalFlowRuleInput["effectPolicy"] } : {}),
+        });
+        this.signalFlows.sync();
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "signal_flow_set_enabled": {
+        const id = validation(args.flowId ?? args.id, "连线流标识", 120);
+        if (typeof args.enabled !== "boolean") throw new Error("启停状态无效。");
+        const updated = this.store.signalFlows.setFlowEnabled(id, args.enabled);
+        this.signalFlows.sync();
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "signal_flow_delete": {
+        const id = validation(args.flowId ?? args.id, "连线流标识", 120);
+        this.store.signalFlows.deleteFlow(id);
+        this.signalFlows.sync();
+        this.publish(this.snapshot());
+        return { deleted: true, id };
+      }
+      case "signal_flow_poll_now": {
+        const id = validation(args.flowId ?? args.id, "连线流标识", 120);
+        return this.signalFlows.pollFlowNow(id).then((res) => {
+          this.publish(this.snapshot());
+          if (res.dispatched > 0 || res.updatedLinked > 0) this.tickBackground();
+          return res;
+        });
+      }
+      case "signal_flow_dry_run": {
+        const flowId = typeof args.flowId === "string" && args.flowId.trim() ? args.flowId.trim() : undefined;
+        const rawFlow = args.flow && typeof args.flow === "object" ? (args.flow as SignalFlowRuleInput) : undefined;
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.max(1, Math.min(20, Math.floor(args.limit))) : 6;
+        if (rawFlow) {
+          return this.signalFlows.dryRunFlow(rawFlow, limit);
+        }
+        if (flowId) {
+          const existing = this.store.signalFlows.getFlow(flowId);
+          if (!existing) throw new Error(`未找到连线流规则：${flowId}`);
+          return this.signalFlows.dryRunFlow(existing, limit);
+        }
+        throw new Error("请提供 flowId 或 flow 配置用于试跑预览。");
+      }
+      case "signal_flow_runs_list": {
+        const flowId = validation(args.flowId ?? args.id, "连线流标识", 120);
+        const limit = typeof args.limit === "number" ? args.limit : 40;
+        return this.store.signalFlows.listFlowRuns(flowId, limit);
+      }
+      case "signal_flow_entities_list": {
+        return this.store.signalFlows.listEntityStates({
+          ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
+          ...(typeof args.sourceId === "string" && args.sourceId.trim() ? { sourceId: args.sourceId.trim() } : {}),
+          ...(typeof args.status === "string" && args.status.trim() ? { status: args.status.trim() as SignalEntityStatus } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      }
+      case "signal_flow_entity_set_status": {
+        const sourceId = validation(args.sourceId, "数据源标识", 120);
+        const entityKey = validation(args.entityKey, "实体键", 512);
+        const rawStatus = validation(args.status, "实体状态", 32);
+        if (!["active", "queued", "completed", "ignored", "suppressed"].includes(rawStatus)) {
+          throw new Error(`无效的实体状态：${rawStatus}`);
+        }
+        const updated = this.store.signalFlows.setEntityStatus(sourceId, entityKey, rawStatus as SignalEntityStatus);
+        this.publish(this.snapshot());
+        return { ok: Boolean(updated), entity: updated ?? null };
+      }
+      case "signal_flow_entity_reset": {
+        const sourceId = validation(args.sourceId, "数据源标识", 120);
+        const entityKey = validation(args.entityKey, "实体键", 512);
+        const deleted = this.store.signalFlows.resetEntityState(sourceId, entityKey);
+        this.publish(this.snapshot());
+        return { reset: deleted };
+      }
+      case "signal_flow_settings_get": {
+        return this.store.signalFlows.getGlobalSettings();
+      }
+      case "signal_flow_settings_update": {
+        const updated = this.store.signalFlows.updateGlobalSettings({
+          ...(typeof args.maxConcurrentFlowMatters === "number" ? { maxConcurrentFlowMatters: args.maxConcurrentFlowMatters } : {}),
+          ...(typeof args.defaultDailyDispatchLimit === "number" ? { defaultDailyDispatchLimit: args.defaultDailyDispatchLimit } : {}),
+        });
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "staged_actions_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const rawStatus = args.status;
+        const status = Array.isArray(rawStatus)
+          ? rawStatus.filter((s): s is StagedActionStatus => typeof s === "string")
+          : (typeof rawStatus === "string" && rawStatus.trim() ? (rawStatus.trim() as StagedActionStatus) : undefined);
+        return this.store.stagedActions.list({
+          ...(orgId ? { orgId } : {}),
+          ...(typeof args.matterId === "string" && args.matterId.trim() ? { matterId: args.matterId.trim() } : {}),
+          ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
+          ...(args.standaloneOnly === true ? { standaloneOnly: true } : {}),
+          ...(status ? { status } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      }
+      case "staged_action_create": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const actionType = args.actionType;
+        if (!isStagedActionType(actionType)) {
+          throw new Error(`不支持的动作类型：${String(actionType)}`);
+        }
+        const title = validation(args.title, "动作标题", 160);
+        const params = args.params && typeof args.params === "object" && !Array.isArray(args.params)
+          ? (args.params as Record<string, unknown>)
+          : {};
+        const created = this.store.stagedActions.create({
+          ...(orgId ? { orgId } : {}),
+          ...(typeof args.matterId === "string" && args.matterId.trim() ? { matterId: args.matterId.trim() } : {}),
+          ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
+          ...(typeof args.signalSourceId === "string" && args.signalSourceId.trim() ? { signalSourceId: args.signalSourceId.trim() } : {}),
+          ...(typeof args.signalEntityKey === "string" && args.signalEntityKey.trim() ? { signalEntityKey: args.signalEntityKey.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { agentId: args.agentId.trim() } : {}),
+          actionType,
+          title,
+          ...(typeof args.summary === "string" && args.summary.trim() ? { summary: args.summary.trim() } : {}),
+          params,
+          ...(typeof args.originUrl === "string" && args.originUrl.trim() ? { originUrl: args.originUrl.trim() } : {}),
+          ...(typeof args.selected === "boolean" ? { selected: args.selected } : {}),
+          ...(typeof args.orderIndex === "number" ? { orderIndex: args.orderIndex } : {}),
+        } satisfies StagedActionInput);
+        this.publish(this.snapshot());
+        return created;
+      }
+      case "staged_action_update": {
+        const id = validation(args.actionId ?? args.id, "暂存动作标识", 120);
+        const updated = this.store.stagedActions.update(id, {
+          ...(typeof args.title === "string" ? { title: args.title } : {}),
+          ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+          ...(args.params && typeof args.params === "object" && !Array.isArray(args.params)
+            ? { params: args.params as Record<string, unknown> }
+            : {}),
+          ...(typeof args.selected === "boolean" ? { selected: args.selected } : {}),
+        });
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "staged_action_cancel": {
+        const id = typeof args.actionId === "string" && args.actionId.trim()
+          ? args.actionId.trim()
+          : (typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined);
+        const matterId = typeof args.matterId === "string" && args.matterId.trim() ? args.matterId.trim() : undefined;
+        if (id) {
+          const cancelled = this.store.stagedActions.cancel(id);
+          this.publish(this.snapshot());
+          return { cancelled: Boolean(cancelled), action: cancelled ?? null };
+        }
+        if (matterId) {
+          const count = this.store.stagedActions.cancelAllForMatter(matterId);
+          this.publish(this.snapshot());
+          return { cancelledCount: count };
+        }
+        throw new Error("请提供 actionId 或 matterId。");
+      }
+      case "staged_action_execute": {
+        const id = validation(args.actionId ?? args.id, "暂存动作标识", 120);
+        const extra = args.extraContext && typeof args.extraContext === "object"
+          ? (args.extraContext as Record<string, unknown>)
+          : {};
+        return this.stagedActionExecutor.executeSingle(id, extra);
+      }
+      case "staged_actions_execute_batch": {
+        const actionIds = Array.isArray(args.actionIds)
+          ? args.actionIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          : undefined;
+        const matterId = typeof args.matterId === "string" && args.matterId.trim() ? args.matterId.trim() : undefined;
+        const closeMatterOnSuccess = args.closeMatterOnSuccess === true;
+        const closeNote = typeof args.closeNote === "string" && args.closeNote.trim() ? args.closeNote.trim() : undefined;
+        const extraContext = args.extraContext && typeof args.extraContext === "object"
+          ? (args.extraContext as Record<string, unknown>)
+          : undefined;
+        return this.stagedActionExecutor.executeBatch({
+          ...(actionIds?.length ? { actionIds } : {}),
+          ...(matterId ? { matterId } : {}),
+          closeMatterOnSuccess,
+          ...(closeNote ? { closeNote } : {}),
+          ...(extraContext ? { extraContext } : {}),
+        });
+      }
       case "matter_distill_draft": {
         const taskId = validation(args.taskId, "任务标识", 64);
         const target = args.target === "micro_tool" ? "micro_tool" : "playbook";
@@ -12558,6 +13171,32 @@ export class AgentEngine {
       }
     }
 
+    const feishuUrl = extractFeishuBitableUrlFromText(prompt);
+    let feishuBitableSchema: AutomationDraftFeishuSchemaHint | undefined;
+    if (feishuUrl) {
+      try {
+        const inspected = await this.connectors.inspectFeishuBitableSchema({
+          urlOrToken: feishuUrl,
+          sampleCount: 3,
+        });
+        if (inspected.ok) {
+          feishuBitableSchema = {
+            urlOrToken: feishuUrl,
+            endpointId: inspected.endpointId,
+            ...(inspected.title ? { title: inspected.title } : {}),
+            tableId: inspected.activeTableId,
+            ...(inspected.activeViewId ? { viewId: inspected.activeViewId } : {}),
+            fields: inspected.fields.map((f) => ({
+              fieldName: f.fieldName,
+              ...(f.options?.length ? { options: f.options } : {}),
+            })),
+          };
+        }
+      } catch {
+        // Non-fatal: continue drafting without live schema
+      }
+    }
+
     const hasQuickRuntime = Boolean(this.pickQuickExternalRuntime());
     return draftAutomationFromNaturalLanguage({
       prompt,
@@ -12569,6 +13208,7 @@ export class AgentEngine {
         externalChannelLinks: [...linkById.values()],
         activeProjectId,
         timeZone,
+        ...(feishuBitableSchema ? { feishuBitableSchema } : {}),
       },
       ...(hasQuickRuntime
         ? {
@@ -12585,7 +13225,7 @@ export class AgentEngine {
       throw new Error("自动化方案数据无效。");
     }
     const draft = rawDraft as AutomationDraft;
-    if (draft.kind !== "schedule" && draft.kind !== "watcher") {
+    if (draft.kind !== "schedule" && draft.kind !== "watcher" && draft.kind !== "signal_flow") {
       throw new Error("不支持的自动化类型。");
     }
 
@@ -12598,6 +13238,22 @@ export class AgentEngine {
     const projectId = draft.projectId
       ? draft.projectId
       : (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null);
+
+    if (draft.kind === "signal_flow") {
+      const flowDraft = draft.signalFlow;
+      if (!flowDraft || typeof flowDraft !== "object") {
+        throw new Error("缺少连线流配置。");
+      }
+      const flow = this.store.signalFlows.upsertFlow({
+        ...flowDraft,
+        title: draft.title || flowDraft.title,
+        ...(orgId ? { orgId } : {}),
+        projectId: flowDraft.projectId !== undefined ? flowDraft.projectId : projectId,
+      });
+      this.signalFlows.sync();
+      this.publish(this.snapshot());
+      return { kind: "signal_flow" as const, flow };
+    }
 
     if (draft.kind === "schedule") {
       const sched = draft.schedule;
@@ -12680,6 +13336,26 @@ export class AgentEngine {
   }
 
   private async handleAutomationWebhookTrigger(args: Record<string, unknown>) {
+    const flowSlug = typeof args.flowId === "string" && args.flowId.trim()
+      ? args.flowId.trim()
+      : (typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined);
+    if (flowSlug) {
+      const matchedFlow = this.store.signalFlows.findWebhookFlow(flowSlug);
+      if (matchedFlow) {
+        const secretToken = typeof args.secretToken === "string" ? args.secretToken.trim() : undefined;
+        const payloadObj = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+          ? (args.payload as Record<string, unknown>)
+          : {};
+        const res = await this.signalFlows.ingestWebhook(flowSlug, payloadObj, secretToken);
+        if (res.dispatched > 0) this.tickBackground();
+        this.publish(this.snapshot());
+        return {
+          status: res.ok ? "dispatched" as const : "error" as const,
+          ...res,
+        };
+      }
+    }
+
     const orgId = typeof args.orgId === "string" && args.orgId.trim()
       ? args.orgId.trim()
       : (this.store.workspace.getActiveOrganizationId() ?? undefined);
@@ -14482,6 +15158,7 @@ export class AgentEngine {
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();
+    this.signalFlows.stop();
     this.asyncWakeups.stop();
     if (this.syncStartupTimer) {
       clearTimeout(this.syncStartupTimer);

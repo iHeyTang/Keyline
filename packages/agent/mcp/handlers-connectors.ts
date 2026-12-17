@@ -81,6 +81,8 @@ import {
   listAppleReminders,
   searchAppleMail,
 } from "../connectors/apple-ecosystem.ts";
+import type { SignalFlowRuleInput } from "../protocol.ts";
+import { isStagedActionType } from "../staged-action-store.ts";
 import { platformDisplayName } from "../connectors/outbound-renderer.ts";
 import {
   isExternalConnectorPlatform,
@@ -635,6 +637,321 @@ export async function handleConnectorsMcpTool(
           ...(folderToken ? { folderToken } : {}),
           ...(pageSize !== undefined ? { pageSize } : {}),
           authMode,
+        });
+      }
+
+      case "feishu_bitable_inspect": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可探测飞书多维表格结构。");
+        }
+        if (!ctx.callbacks.onFeishuBitableInspect) {
+          throw new Error("当前运行时未启用飞书多维表格结构探测能力。");
+        }
+        const urlOrToken = String(args.urlOrToken ?? "").trim();
+        if (!urlOrToken) throw new Error("请提供飞书多维表格链接或 token（urlOrToken）。");
+        return ctx.callbacks.onFeishuBitableInspect({
+          agentId: grant.agentId,
+          ...(typeof args.endpointId === "string" && args.endpointId.trim() ? { endpointId: args.endpointId.trim() } : {}),
+          urlOrToken,
+          ...(typeof args.tableId === "string" && args.tableId.trim() ? { tableId: args.tableId.trim() } : {}),
+          ...(typeof args.viewId === "string" && args.viewId.trim() ? { viewId: args.viewId.trim() } : {}),
+          ...(typeof args.sampleCount === "number" ? { sampleCount: Math.floor(args.sampleCount) } : {}),
+          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
+        });
+      }
+
+      case "feishu_bitable_update_record": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可更新飞书多维表格记录。");
+        }
+        const urlOrToken = String(args.urlOrToken ?? "").trim();
+        const recordId = String(args.recordId ?? "").trim();
+        const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
+          ? (args.fields as Record<string, unknown>)
+          : {};
+        if (!urlOrToken || !recordId || Object.keys(fields).length === 0) {
+          throw new Error("更新飞书表格记录需要 urlOrToken、recordId 和至少一个 fields 字段。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const tableId = typeof args.tableId === "string" && args.tableId.trim() ? args.tableId.trim() : undefined;
+        if (args.stageForReview === true) {
+          const linked = grant.rootTaskId ? ctx.store.signalFlows.findEntityByLinkedTarget("matter", grant.rootTaskId) : undefined;
+          const staged = ctx.store.stagedActions.create({
+            ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+            ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
+            ...(linked?.flowId ? { flowId: linked.flowId } : {}),
+            ...(linked ? { signalSourceId: linked.sourceId, signalEntityKey: linked.entityKey } : {}),
+            agentId: grant.agentId,
+            actionType: "feishu_bitable_update",
+            title: typeof args.stageTitle === "string" && args.stageTitle.trim()
+              ? args.stageTitle.trim()
+              : `更新飞书表格记录 ${recordId.slice(0, 12)}`,
+            summary: `拟更新字段：${Object.entries(fields).map(([k, v]) => `${k}=${String(v)}`).join("，").slice(0, 180)}`,
+            params: {
+              urlOrToken,
+              ...(tableId ? { tableId } : {}),
+              recordId,
+              fields,
+              ...(endpointId ? { endpointId } : {}),
+            },
+            ...(linked?.sourceUrl ? { originUrl: linked.sourceUrl } : {}),
+          });
+          ctx.callbacks.onStagedActionsChanged?.();
+          return {
+            staged: true,
+            actionId: staged.id,
+            message: "飞书表格更新已暂存到待确认动作清单，无需停下等待，请继续完成交付。",
+          };
+        }
+        if (!ctx.callbacks.onFeishuBitableUpdateRecord) {
+          throw new Error("当前运行时未启用飞书多维表格写入能力。");
+        }
+        return ctx.callbacks.onFeishuBitableUpdateRecord({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          urlOrToken,
+          ...(tableId ? { tableId } : {}),
+          recordId,
+          fields,
+          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
+        });
+      }
+
+      case "feishu_bitable_create_record": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可新增飞书多维表格记录。");
+        }
+        const urlOrToken = String(args.urlOrToken ?? "").trim();
+        const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
+          ? (args.fields as Record<string, unknown>)
+          : {};
+        if (!urlOrToken || Object.keys(fields).length === 0) {
+          throw new Error("新增飞书表格记录需要 urlOrToken 和 fields 字段。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const tableId = typeof args.tableId === "string" && args.tableId.trim() ? args.tableId.trim() : undefined;
+        if (args.stageForReview === true) {
+          const staged = ctx.store.stagedActions.create({
+            ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+            ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
+            agentId: grant.agentId,
+            actionType: "feishu_bitable_create",
+            title: typeof args.stageTitle === "string" && args.stageTitle.trim() ? args.stageTitle.trim() : "新增飞书表格记录",
+            summary: `拟写入字段：${Object.entries(fields).map(([k, v]) => `${k}=${String(v)}`).join("，").slice(0, 180)}`,
+            params: { urlOrToken, ...(tableId ? { tableId } : {}), fields, ...(endpointId ? { endpointId } : {}) },
+          });
+          ctx.callbacks.onStagedActionsChanged?.();
+          return { staged: true, actionId: staged.id, message: "飞书表格新增已暂存到待确认动作清单。" };
+        }
+        if (!ctx.callbacks.onFeishuBitableCreateRecord) {
+          throw new Error("当前运行时未启用飞书多维表格写入能力。");
+        }
+        return ctx.callbacks.onFeishuBitableCreateRecord({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          urlOrToken,
+          ...(tableId ? { tableId } : {}),
+          fields,
+          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
+        });
+      }
+
+      case "feishu_doc_comment": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可发表飞书文档评论。");
+        }
+        const urlOrToken = String(args.urlOrToken ?? "").trim();
+        const content = String(args.content ?? "").trim();
+        if (!urlOrToken || !content) throw new Error("需要提供 urlOrToken 和 content。");
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const fileType = typeof args.fileType === "string" ? (args.fileType as "doc" | "docx" | "sheet" | "file" | "slides") : undefined;
+        if (args.stageForReview === true) {
+          const staged = ctx.store.stagedActions.create({
+            ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+            ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
+            agentId: grant.agentId,
+            actionType: "feishu_doc_comment",
+            title: "发表飞书文档评论",
+            summary: content.slice(0, 180),
+            params: { urlOrToken, content, ...(fileType ? { fileType } : {}), ...(endpointId ? { endpointId } : {}) },
+          });
+          ctx.callbacks.onStagedActionsChanged?.();
+          return { staged: true, actionId: staged.id, message: "飞书文档评论已暂存到待确认动作清单。" };
+        }
+        if (!ctx.callbacks.onFeishuDocComment) {
+          throw new Error("当前运行时未启用飞书文档评论能力。");
+        }
+        return ctx.callbacks.onFeishuDocComment({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          urlOrToken,
+          ...(fileType ? { fileType } : {}),
+          content,
+          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
+        });
+      }
+
+      case "action_stage": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可暂存待确认动作。");
+        }
+        if (!isStagedActionType(args.actionType)) {
+          throw new Error(`不支持的动作类型：${String(args.actionType)}`);
+        }
+        const title = String(args.title ?? "").trim();
+        const params = args.params && typeof args.params === "object" && !Array.isArray(args.params)
+          ? (args.params as Record<string, unknown>)
+          : {};
+        if (!title) throw new Error("请提供暂存动作标题（title）。");
+        const linked = grant.rootTaskId
+          ? ctx.store.signalFlows.findEntityByLinkedTarget("matter", grant.rootTaskId)
+          : undefined;
+        const staged = ctx.store.stagedActions.create({
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
+          ...(linked?.flowId ? { flowId: linked.flowId } : {}),
+          ...(linked ? { signalSourceId: linked.sourceId, signalEntityKey: linked.entityKey } : {}),
+          agentId: grant.agentId,
+          actionType: args.actionType,
+          title,
+          ...(typeof args.summary === "string" && args.summary.trim() ? { summary: args.summary.trim() } : {}),
+          params,
+          ...(typeof args.originUrl === "string" && args.originUrl.trim()
+            ? { originUrl: args.originUrl.trim() }
+            : (linked?.sourceUrl ? { originUrl: linked.sourceUrl } : {})),
+          ...(typeof args.selected === "boolean" ? { selected: args.selected } : {}),
+        });
+        ctx.callbacks.onStagedActionsChanged?.();
+        return {
+          staged: true,
+          action: staged,
+          message: `已将「${staged.title}」加入待确认动作清单（无需停下等待，可继续完成其余步骤并交付）。`,
+        };
+      }
+
+      case "action_stage_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可查看待确认动作清单。");
+        }
+        const includeCompleted = args.includeCompleted === true;
+        return ctx.store.stagedActions.list({
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
+          ...(includeCompleted ? {} : { status: ["staged", "failed"] }),
+          limit: 50,
+        });
+      }
+
+      case "action_stage_cancel": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可取消暂存动作。");
+        }
+        const actionId = String(args.actionId ?? "").trim();
+        if (!actionId) throw new Error("请提供 actionId。");
+        const cancelled = ctx.store.stagedActions.cancel(actionId);
+        ctx.callbacks.onStagedActionsChanged?.();
+        return { cancelled: Boolean(cancelled), action: cancelled ?? null };
+      }
+
+      case "signal_flow_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可查看连线流规则。");
+        }
+        return ctx.store.signalFlows.listFlows({
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
+        });
+      }
+
+      case "signal_flow_upsert": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可创建或更新连线流规则。");
+        }
+        const title = String(args.title ?? "").trim();
+        if (!title || !args.source || typeof args.source !== "object" || !args.target || typeof args.target !== "object") {
+          throw new Error("创建连线流需要 title、source 和 target。");
+        }
+        const saved = ctx.store.signalFlows.upsertFlow({
+          ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          ...(typeof args.projectId === "string" && args.projectId.trim() ? { projectId: args.projectId.trim() } : {}),
+          title,
+          ...(typeof args.description === "string" ? { description: args.description } : {}),
+          ...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}),
+          source: args.source as SignalFlowRuleInput["source"],
+          ...(args.filter && typeof args.filter === "object" ? { filter: args.filter as SignalFlowRuleInput["filter"] } : {}),
+          ...(args.governor && typeof args.governor === "object" ? { governor: args.governor as SignalFlowRuleInput["governor"] } : {}),
+          target: args.target as SignalFlowRuleInput["target"],
+          ...(args.effectPolicy && typeof args.effectPolicy === "object" ? { effectPolicy: args.effectPolicy as SignalFlowRuleInput["effectPolicy"] } : {}),
+        });
+        ctx.callbacks.onSignalFlowsChanged?.();
+        return saved;
+      }
+
+      case "signal_flow_manage": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可管理连线流规则。");
+        }
+        const id = String(args.id ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!id) throw new Error("缺少连线流 ID。");
+        if (action === "delete") {
+          const out = ctx.store.signalFlows.deleteFlow(id);
+          ctx.callbacks.onSignalFlowsChanged?.();
+          return out;
+        }
+        if (action === "enable") {
+          const out = ctx.store.signalFlows.setFlowEnabled(id, true);
+          ctx.callbacks.onSignalFlowsChanged?.();
+          return out;
+        }
+        if (action === "disable") {
+          const out = ctx.store.signalFlows.setFlowEnabled(id, false);
+          ctx.callbacks.onSignalFlowsChanged?.();
+          return out;
+        }
+        if (action === "poll_now") {
+          if (!ctx.callbacks.onSignalFlowPollNow) throw new Error("当前运行时不支持手动轮询连线流。");
+          return ctx.callbacks.onSignalFlowPollNow(id);
+        }
+        throw new Error("不支持的动作（仅支持 enable / disable / delete / poll_now）。");
+      }
+
+      case "signal_flow_dry_run": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可试跑连线流。");
+        }
+        if (!ctx.callbacks.onSignalFlowDryRun) {
+          throw new Error("当前运行时不支持连线流试跑预览。");
+        }
+        return ctx.callbacks.onSignalFlowDryRun({
+          ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
+          ...(args.flow && typeof args.flow === "object" ? { flow: args.flow as Record<string, unknown> } : {}),
+          ...(typeof args.limit === "number" ? { limit: Math.floor(args.limit) } : {}),
+        });
+      }
+
+      case "signal_flow_entities": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可管理连线流实体账本。");
+        }
+        const action = String(args.action ?? "list").trim();
+        if (action === "ignore") {
+          const sourceId = String(args.sourceId ?? "").trim();
+          const entityKey = String(args.entityKey ?? "").trim();
+          if (!sourceId || !entityKey) throw new Error("需要提供 sourceId 和 entityKey。");
+          return { ok: true, entity: ctx.store.signalFlows.setEntityStatus(sourceId, entityKey, "ignored") ?? null };
+        }
+        if (action === "reset") {
+          const sourceId = String(args.sourceId ?? "").trim();
+          const entityKey = String(args.entityKey ?? "").trim();
+          if (!sourceId || !entityKey) throw new Error("需要提供 sourceId 和 entityKey。");
+          return { reset: ctx.store.signalFlows.resetEntityState(sourceId, entityKey) };
+        }
+        return ctx.store.signalFlows.listEntityStates({
+          ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
+          ...(typeof args.sourceId === "string" && args.sourceId.trim() ? { sourceId: args.sourceId.trim() } : {}),
+          ...(typeof args.limit === "number" ? { limit: Math.floor(args.limit) } : {}),
         });
       }
 

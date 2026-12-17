@@ -659,7 +659,7 @@ export const TasksView = memo(function TasksView({
   onDeleteGitHubWatcher?: (watcherId: string) => void;
   onPollGitHubWatcherNow?: (watcherId: string) => Promise<void> | void;
   activeChannelId?: string;
-  onAutomationApplied?: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
+  onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
   emptyGuide?: ReactNode;
 }) {
@@ -1077,6 +1077,7 @@ export const TasksView = memo(function TasksView({
   );
   const focusedAutomationRuleTitle = useMemo(() => {
     if (!focusedAutomationRule) return null;
+    if (focusedAutomationRule.kind === "signal_flow") return focusedAutomationRule.flow.title;
     if (focusedAutomationRule.kind === "schedule") return focusedAutomationRule.schedule.title;
     if (focusedAutomationRule.kind === "watcher") return focusedAutomationRule.watcher.title;
     return focusedAutomationRule.githubWatcher.title;

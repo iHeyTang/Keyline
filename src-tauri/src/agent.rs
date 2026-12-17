@@ -664,6 +664,15 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "github_watcher_poll_now"
         | "web_watcher_poll_now"
         | "watcher_scan_now"
+        | "feishu_bitable_inspect"
+        | "feishu_bitable_records"
+        | "feishu_bitable_update_record"
+        | "feishu_bitable_create_record"
+        | "feishu_doc_comment"
+        | "signal_flow_poll_now"
+        | "signal_flow_dry_run"
+        | "staged_action_execute"
+        | "staged_actions_execute_batch"
         | "workspace_sync_test_connection"
         | "workspace_sync_conflict_resolve"
         | "cloud_auth_send_code"
@@ -2172,6 +2181,29 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "automation_draft_from_text",
     "automation_apply_draft",
     "automation_webhook_trigger",
+    "feishu_bitable_inspect",
+    "feishu_bitable_records",
+    "feishu_bitable_update_record",
+    "feishu_bitable_create_record",
+    "feishu_doc_comment",
+    "signal_flows_list",
+    "signal_flow_upsert",
+    "signal_flow_set_enabled",
+    "signal_flow_delete",
+    "signal_flow_poll_now",
+    "signal_flow_dry_run",
+    "signal_flow_runs_list",
+    "signal_flow_entities_list",
+    "signal_flow_entity_set_status",
+    "signal_flow_entity_reset",
+    "signal_flow_settings_get",
+    "signal_flow_settings_update",
+    "staged_actions_list",
+    "staged_action_create",
+    "staged_action_update",
+    "staged_action_cancel",
+    "staged_action_execute",
+    "staged_actions_execute_batch",
     "browser_status",
     "browser_tab_create",
     "browser_tab_activate",

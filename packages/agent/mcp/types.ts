@@ -379,6 +379,44 @@ export interface McpBridgeCallbacks {
     pageSize?: number;
     authMode?: "auto" | "user" | "bot";
   }) => Promise<unknown>;
+  onFeishuBitableInspect?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    urlOrToken: string;
+    tableId?: string;
+    viewId?: string;
+    sampleCount?: number;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onFeishuBitableUpdateRecord?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    urlOrToken: string;
+    tableId?: string;
+    recordId: string;
+    fields: Record<string, unknown>;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onFeishuBitableCreateRecord?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    urlOrToken: string;
+    tableId?: string;
+    fields: Record<string, unknown>;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onFeishuDocComment?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    urlOrToken: string;
+    fileType?: "doc" | "docx" | "sheet" | "file" | "slides";
+    content: string;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onSignalFlowsChanged?: () => void;
+  onSignalFlowPollNow?: (flowId: string) => Promise<unknown>;
+  onSignalFlowDryRun?: (params: { flowId?: string; flow?: Record<string, unknown>; limit?: number }) => Promise<unknown>;
+  onStagedActionsChanged?: () => void;
   onFeishuOAuthBegin?: (params: {
     agentId?: string;
     endpointId?: string;
@@ -534,6 +572,7 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "feishu_doc_search",
   "feishu_wiki_list",
   "feishu_drive_list",
+  "feishu_bitable_inspect",
   "feishu_oauth",
   "feishu_oauth_begin",
   "feishu_oauth_poll",
@@ -545,6 +584,10 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "github_issue_search",
   "github_watcher_list",
   "web_watcher_list",
+  "signal_flow_list",
+  "signal_flow_dry_run",
+  "signal_flow_entities",
+  "action_stage_list",
   "apple_calendar_list",
   "apple_reminders_list",
   "apple_mail_search",

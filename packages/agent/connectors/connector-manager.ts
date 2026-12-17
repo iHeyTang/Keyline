@@ -5,9 +5,13 @@ import { ConnectorStore } from "./connector-store.ts";
 import {
   FEISHU_DEFAULT_DOCS_READ_SCOPES,
   FeishuUserOAuthService,
+  createFeishuBitableRecord,
+  createFeishuDocComment,
   getFeishuAppCredentials,
+  inspectFeishuBitableSchema,
   inspectLarkCliStatus,
   isLarkDomain,
+  listFeishuBitableRecords,
   listFeishuDrive,
   listFeishuWiki,
   normalizeFeishuApiDomain,
@@ -16,7 +20,17 @@ import {
   inspectFeishuConnectorLarkCliSync,
   searchFeishuDocs,
   syncFeishuConnectorToLarkCli,
+  updateFeishuBitableRecord,
   type FeishuAuthMode,
+  type FeishuBitableCreateRecordOptions,
+  type FeishuBitableInspectOptions,
+  type FeishuBitableInspectResponse,
+  type FeishuBitableListRecordsOptions,
+  type FeishuBitableListRecordsResponse,
+  type FeishuBitableUpdateRecordOptions,
+  type FeishuBitableWriteRecordResponse,
+  type FeishuDocCommentOptions,
+  type FeishuDocCommentResponse,
   type FeishuDocReadOptions,
   type FeishuDocReadResponse,
   type FeishuDocSearchResponse,
@@ -243,6 +257,12 @@ export interface ConnectorManagerDeps {
     note?: string,
     source?: "desktop" | "mobile",
   ) => Promise<unknown> | unknown;
+  /** Optional hook to preview & execute staged side-effect actions attached to a Matter from mobile Feishu cards. */
+  getMatterStagedActionsPreview?: (rootTaskId: string) => string[];
+  onApproveStagedActionsForMatter?: (
+    rootTaskId: string,
+    source?: "desktop" | "mobile",
+  ) => Promise<{ executedCount: number; failedCount: number }>;
   onInstructMatter?: (
     rootTaskId: string,
     instruction: string,
@@ -1565,6 +1585,9 @@ export class ConnectorManager {
           platform: event.platform,
           endpointId: endpoint.id,
           externalChatId: event.externalChatId,
+          ...(event.externalMessageId ? { externalMessageId: event.externalMessageId } : {}),
+          ...(event.sourceKind ? { sourceKind: event.sourceKind } : {}),
+          ...(event.mentionsBotSelf ? { mentionsBotSelf: true } : {}),
           ...(knownChatTitle ? { chatTitle: knownChatTitle } : {}),
           ...(event.senderName ? { senderName: event.senderName } : {}),
           ...(event.senderOpenId ? { senderOpenId: event.senderOpenId } : {}),
@@ -1572,6 +1595,7 @@ export class ConnectorManager {
           isLocalManagedBot: Boolean(knownPeer),
           text: event.text,
           ...(event.sourceUrl ? { sourceUrl: event.sourceUrl } : {}),
+          ...(event.replyContext ? { replyContext: event.replyContext as Record<string, unknown> } : {}),
           timestamp: event.timestamp,
         });
       } catch {
@@ -2952,7 +2976,11 @@ export class ConnectorManager {
     const rawKind = typeof action.actionValue.action_kind === "string"
       ? action.actionValue.action_kind.trim()
       : "";
-    if (!rootTaskId || (rawKind !== "close" && rawKind !== "wait") || !this.deps.onSetMatterDisposition) {
+    if (
+      !rootTaskId
+      || (rawKind !== "close" && rawKind !== "wait" && rawKind !== "approve_staged")
+      || !this.deps.onSetMatterDisposition
+    ) {
       return { toast: { type: "warning", content: "该任务卡片已失效" } };
     }
 
@@ -2973,8 +3001,37 @@ export class ConnectorManager {
     const note = typeof action.formValue?.note === "string" && action.formValue.note.trim()
       ? action.formValue.note.trim()
       : undefined;
-    const disposition: MatterDisposition = rawKind === "close" ? "closed" : "waiting";
     const shortTitle = delivery.taskTitle.replace(/\s+/g, " ").trim().slice(0, 28);
+
+    if (rawKind === "approve_staged") {
+      if (!this.deps.onApproveStagedActionsForMatter) {
+        return { toast: { type: "warning", content: "当前版本暂不支持远程执行收尾动作" } };
+      }
+      try {
+        const res = await this.deps.onApproveStagedActionsForMatter(rootTaskId, "mobile");
+        const summaryNote = res.failedCount > 0
+          ? `已执行 ${res.executedCount} 项，${res.failedCount} 项失败（请在桌面端重试）`
+          : `已执行 ${res.executedCount} 项收尾动作并完结`;
+        if (this.remoteHandoffsByTaskId.has(rootTaskId)) {
+          await this.notifyMatterHandoffHandled(rootTaskId, {
+            outcome: res.failedCount > 0 ? "handled" : "close",
+            source: "mobile",
+            note: summaryNote,
+          });
+        }
+        return {
+          toast: {
+            type: res.failedCount > 0 ? "warning" : "success",
+            content: `${summaryNote}：${shortTitle}`,
+          },
+        };
+      } catch (err) {
+        console.warn(`[connectors] card approve_staged failed (${rootTaskId}):`, err);
+        return { toast: { type: "warning", content: "执行收尾动作失败，请在桌面端查看" } };
+      }
+    }
+
+    const disposition: MatterDisposition = rawKind === "close" ? "closed" : "waiting";
 
     try {
       await this.deps.onSetMatterDisposition(rootTaskId, disposition, note, "mobile");
@@ -3198,7 +3255,8 @@ export class ConnectorManager {
     const deliveredAt = matter.lastDeliveredAt ?? matter.task.updatedAt;
     const existing = this.remoteHandoffsByTaskId.get(rootTaskId);
     const shortCode = existing?.shortCode ?? `#T${this.nextRemoteHandoffSeq++}`;
-    const options = buildRemoteHandoffOptions();
+    const stagedActionsPreview = this.deps.getMatterStagedActionsPreview?.(rootTaskId) ?? [];
+    const options = buildRemoteHandoffOptions(stagedActionsPreview.length);
     const agentName = this.deps.getAgentName(matter.ownerAgentId);
     const existingOtherCount = this.listPendingRemoteHandoffsForChat(
       target.endpoint.id,
@@ -3239,6 +3297,7 @@ export class ConnectorManager {
           matterPhase: matter.matterPhase,
           bossSummary: matter.bossSummary,
           agentName,
+          ...(stagedActionsPreview.length > 0 ? { stagedActionsPreview } : {}),
           options,
           totalPendingCount,
           state: "pending",
@@ -3414,6 +3473,27 @@ export class ConnectorManager {
     const replyContext = event.replyContext ?? this.buildProactiveReplyContext(endpoint.platform, channelLink.metadata);
 
     try {
+      if (match.kind === "approve_staged" && this.deps.onApproveStagedActionsForMatter) {
+        const res = await this.deps.onApproveStagedActionsForMatter(match.rootTaskId, "mobile");
+        const summaryNote = res.failedCount > 0
+          ? `已执行 ${res.executedCount} 项，${res.failedCount} 项失败`
+          : `已执行 ${res.executedCount} 项收尾动作并完结`;
+        if (this.remoteHandoffsByTaskId.has(match.rootTaskId)) {
+          await this.notifyMatterHandoffHandled(match.rootTaskId, {
+            outcome: res.failedCount > 0 ? "handled" : "close",
+            source: "mobile",
+            note: summaryNote,
+          });
+        }
+        await this.replyInOwnerDm(
+          endpoint,
+          channelLink,
+          event.externalMessageId,
+          `⚡ [${match.shortCode}] 「${match.taskTitle}」${summaryNote}。`,
+          replyContext,
+        );
+        return true;
+      }
       if (match.kind === "close" && this.deps.onSetMatterDisposition) {
         await this.deps.onSetMatterDisposition(match.rootTaskId, "closed", match.note, "mobile");
         if (this.remoteHandoffsByTaskId.has(match.rootTaskId)) {
@@ -4183,6 +4263,101 @@ export class ConnectorManager {
       pageSize: params.pageSize,
       authMode: params.authMode,
     });
+  }
+
+  async inspectFeishuBitableSchema(params: FeishuBitableInspectOptions & {
+    agentId?: string;
+    endpointId?: string;
+    allowUserIdentity?: boolean;
+  }): Promise<FeishuBitableInspectResponse> {
+    const allowUserIdentity = params.allowUserIdentity !== false;
+    const resolved = this.resolveFeishuTarget({
+      agentId: params.agentId,
+      endpointId: params.endpointId,
+      allowFallbackToAny: true,
+    });
+    if (!resolved) {
+      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
+    }
+    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
+    return inspectFeishuBitableSchema(ctx, { ...params, authMode: effectiveAuthMode });
+  }
+
+  async listFeishuBitableRecords(params: FeishuBitableListRecordsOptions & {
+    agentId?: string;
+    endpointId?: string;
+    allowUserIdentity?: boolean;
+  }): Promise<FeishuBitableListRecordsResponse> {
+    const allowUserIdentity = params.allowUserIdentity !== false;
+    const resolved = this.resolveFeishuTarget({
+      agentId: params.agentId,
+      endpointId: params.endpointId,
+      allowFallbackToAny: true,
+    });
+    if (!resolved) {
+      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
+    }
+    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
+    return listFeishuBitableRecords(ctx, { ...params, authMode: effectiveAuthMode });
+  }
+
+  async updateFeishuBitableRecord(params: FeishuBitableUpdateRecordOptions & {
+    agentId?: string;
+    endpointId?: string;
+    allowUserIdentity?: boolean;
+  }): Promise<FeishuBitableWriteRecordResponse> {
+    const allowUserIdentity = params.allowUserIdentity !== false;
+    const resolved = this.resolveFeishuTarget({
+      agentId: params.agentId,
+      endpointId: params.endpointId,
+      allowFallbackToAny: true,
+    });
+    if (!resolved) {
+      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
+    }
+    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
+    return updateFeishuBitableRecord(ctx, { ...params, authMode: effectiveAuthMode });
+  }
+
+  async createFeishuBitableRecord(params: FeishuBitableCreateRecordOptions & {
+    agentId?: string;
+    endpointId?: string;
+    allowUserIdentity?: boolean;
+  }): Promise<FeishuBitableWriteRecordResponse> {
+    const allowUserIdentity = params.allowUserIdentity !== false;
+    const resolved = this.resolveFeishuTarget({
+      agentId: params.agentId,
+      endpointId: params.endpointId,
+      allowFallbackToAny: true,
+    });
+    if (!resolved) {
+      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
+    }
+    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
+    return createFeishuBitableRecord(ctx, { ...params, authMode: effectiveAuthMode });
+  }
+
+  async createFeishuDocComment(params: FeishuDocCommentOptions & {
+    agentId?: string;
+    endpointId?: string;
+    allowUserIdentity?: boolean;
+  }): Promise<FeishuDocCommentResponse> {
+    const allowUserIdentity = params.allowUserIdentity !== false;
+    const resolved = this.resolveFeishuTarget({
+      agentId: params.agentId,
+      endpointId: params.endpointId,
+      allowFallbackToAny: true,
+    });
+    if (!resolved) {
+      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
+    }
+    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
+    return createFeishuDocComment(ctx, { ...params, authMode: effectiveAuthMode });
   }
 
   async beginFeishuUserOAuth(params: {

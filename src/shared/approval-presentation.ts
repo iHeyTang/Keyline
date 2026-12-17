@@ -848,8 +848,9 @@ export interface InboxPendingGroup {
 
 const INBOX_KIND_PRIORITY: Record<InboxItemKind, number> = {
   decision: 0,
-  plan_review: 1,
-  matter_completed: 2,
+  staged_action: 1,
+  plan_review: 2,
+  matter_completed: 3,
 };
 
 function resolveGroupKey(item: InboxItem, source: InboxSourceMeta): string {
@@ -871,7 +872,13 @@ export function formatInboxItemCompactLabel(
     return formatApprovalTabLabel(item.approval, opts).tabLabel;
   }
   const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "").trim();
-  const prefix = item.kind === "plan_review" ? "方案" : item.kind === "matter_completed" ? "交付" : "审批";
+  const prefix = item.kind === "staged_action"
+    ? "待执行动作"
+    : item.kind === "plan_review"
+      ? "方案"
+      : item.kind === "matter_completed"
+        ? "交付"
+        : "审批";
   return `${prefix} · ${truncateCompact(cleanTitle || prefix, 26)}`;
 }
 
@@ -927,11 +934,13 @@ export function groupPendingInboxItems(
     });
 
     let decisionCount = 0;
+    let stagedActionCount = 0;
     let planReviewCount = 0;
     let deliveryCount = 0;
     let agentId: string | undefined;
     for (const item of sortedItems) {
       if (item.kind === "decision") decisionCount += 1;
+      else if (item.kind === "staged_action") stagedActionCount += 1;
       else if (item.kind === "plan_review") planReviewCount += 1;
       else deliveryCount += 1;
       if (!agentId && item.agentId) agentId = item.agentId;
@@ -940,9 +949,11 @@ export function groupPendingInboxItems(
     const leadItem = sortedItems[0]!;
     const primaryKind: InboxItemKind = decisionCount > 0
       ? "decision"
-      : planReviewCount > 0
-        ? "plan_review"
-        : "matter_completed";
+      : stagedActionCount > 0
+        ? "staged_action"
+        : planReviewCount > 0
+          ? "plan_review"
+          : "matter_completed";
     const resolvedLeadSource = resolveInboxItemSource(leadItem, ctx);
 
     groups.push({
