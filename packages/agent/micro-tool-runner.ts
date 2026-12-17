@@ -17,7 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { normalizeA2UIResponse, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
+import { normalizeA2UIResponse, type A2UIEffect, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 import {
   buildChecksumsDocument,
@@ -33,9 +33,11 @@ import {
 import {
   boundText,
   MAX_UPLOAD_BYTES,
+  MICRO_TOOL_TRIGGER_INTENTS,
   type KtoolImportPreview,
   type MicroToolExecPolicy,
   type MicroToolProjectContext,
+  type MicroToolTriggerIntent,
   type ToolDataInfo,
   type ToolRegistryInput,
   type ToolRegistryRecord,
@@ -227,6 +229,37 @@ const FORBIDDEN_EXEC_COMMANDS = new Set([
 ]);
 
 const ALLOWED_OS_VALUES = new Set(["macos", "windows", "linux"]);
+const ALLOWED_TRIGGER_INTENTS = new Set<string>(MICRO_TOOL_TRIGGER_INTENTS);
+
+const HOST_EFFECT_REQUIRED_PERMISSION: Record<string, string> = {
+  host_clipboard_read: "clipboard:read",
+  host_sample_color: "system:color-sampler",
+  host_decode_qr: "system:qr-decode",
+  host_search_files: "system:files-search",
+  host_open_path: "system:files-open",
+};
+
+export function filterPermittedA2UIEffects(
+  effects: readonly A2UIEffect[] | undefined,
+  declaredPermissions: ReadonlySet<string>,
+): A2UIEffect[] | undefined {
+  if (!effects || effects.length === 0) return effects ? [] : undefined;
+  const out: A2UIEffect[] = [];
+  for (const eff of effects) {
+    if (!eff || typeof eff !== "object" || typeof eff.type !== "string") continue;
+    const reqPerm = HOST_EFFECT_REQUIRED_PERMISSION[eff.type];
+    if (reqPerm && !declaredPermissions.has(reqPerm)) {
+      out.push({
+        type: "toast",
+        tone: "error",
+        text: `小工具未声明 ${reqPerm} 权限，宿主已拦截 ${eff.type} 请求。`,
+      });
+      continue;
+    }
+    out.push(eff);
+  }
+  return out;
+}
 
 export interface MicroToolManifest {
   schemaVersion?: 1 | 2;
@@ -238,6 +271,8 @@ export interface MicroToolManifest {
   author?: string;
   icon?: string;
   keywords?: string[];
+  triggers?: MicroToolTriggerIntent[];
+  defaultWindowSize?: { width: number; height: number };
   os?: ("macos" | "windows" | "linux")[];
   engines?: { keyline?: string };
   entry: string;
@@ -396,6 +431,28 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
     if (list.length > 0) keywords = list;
   }
 
+  let triggers: MicroToolTriggerIntent[] | undefined;
+  if (Array.isArray(raw.triggers)) {
+    const list = [...new Set(
+      raw.triggers
+        .filter((t): t is string => typeof t === "string" && ALLOWED_TRIGGER_INTENTS.has(t.trim().toLowerCase()))
+        .map((t) => t.trim().toLowerCase() as MicroToolTriggerIntent),
+    )].slice(0, 10);
+    if (list.length > 0) triggers = list;
+  }
+
+  let defaultWindowSize: { width: number; height: number } | undefined;
+  if (isPlainObject(raw.defaultWindowSize)) {
+    const w = Number(raw.defaultWindowSize.width);
+    const h = Number(raw.defaultWindowSize.height);
+    if (Number.isFinite(w) && Number.isFinite(h)) {
+      defaultWindowSize = {
+        width: Math.max(480, Math.min(1600, Math.round(w))),
+        height: Math.max(360, Math.min(1200, Math.round(h))),
+      };
+    }
+  }
+
   let os: ("macos" | "windows" | "linux")[] | undefined;
   if (Array.isArray(raw.os)) {
     const list: ("macos" | "windows" | "linux")[] = [];
@@ -455,6 +512,8 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
     ...(author ? { author } : {}),
     ...(icon ? { icon } : {}),
     ...(keywords ? { keywords } : {}),
+    ...(triggers ? { triggers } : {}),
+    ...(defaultWindowSize ? { defaultWindowSize } : {}),
     ...(os ? { os } : {}),
     ...(engines ? { engines } : {}),
     entry,
@@ -815,6 +874,10 @@ export function importMicroToolPackage(
     ...(resolvedSourceRef ? { sourceRef: resolvedSourceRef } : {}),
     packageDir: destDir,
     hasCustomView: Boolean(manifest.ui === "a2ui" || manifest.view),
+    ...(manifest.ui ? { uiKind: manifest.ui } : {}),
+    ...(manifest.keywords ? { keywords: manifest.keywords } : {}),
+    ...(manifest.triggers ? { triggers: manifest.triggers } : {}),
+    ...(manifest.defaultWindowSize ? { defaultWindowSize: manifest.defaultWindowSize } : {}),
     inputSchema: manifest.inputSchema,
     outputSchema: manifest.outputSchema,
     permissions: manifest.permissions,
@@ -2040,6 +2103,7 @@ export async function runMicroToolSandbox(
     secretStore?: MicroToolSecretStore;
     hostApiBridge?: MicroToolHostApiBridge;
     callStack?: string[];
+    manifestOverride?: MicroToolManifest;
   } = {},
 ): Promise<MicroToolExecutionOutput> {
   if (!tool.packageDir) {
@@ -2049,7 +2113,7 @@ export async function runMicroToolSandbox(
     throw new Error(`工具「${tool.title}」的包目录已不存在，请重新导入。`);
   }
   const resolvedDir = realpathSync(tool.packageDir);
-  const manifest = readMicroToolManifest(resolvedDir);
+  const manifest = options.manifestOverride ?? readMicroToolManifest(resolvedDir);
   const entryPath = realpathSync(join(resolvedDir, manifest.entry));
   if (!entryPath.startsWith(resolvedDir + sep)) {
     throw new Error("小工具入口脚本越界。");
@@ -2769,6 +2833,7 @@ interface LiveA2UISession {
   id: string;
   toolId: string;
   slug: string;
+  declaredPermissions: Set<string>;
   child: ChildProcessWithoutNullStreams;
   pending: Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>;
   loadedSecrets: Set<string>;
@@ -2851,6 +2916,7 @@ export class MicroToolA2UISessionManager {
       secretStore?: MicroToolSecretStore;
       hostApiBridge?: MicroToolHostApiBridge;
       onUpdate?: (event: A2UISessionUpdateEvent) => void;
+      manifestOverride?: MicroToolManifest;
     } = {},
   ): Promise<A2UIResponse> {
     this.pruneIdle();
@@ -2858,7 +2924,7 @@ export class MicroToolA2UISessionManager {
       throw new Error(`小工具「${tool.title}」缺少有效的本地包目录。`);
     }
     const resolvedDir = realpathSync(tool.packageDir);
-    const manifest = readMicroToolManifest(resolvedDir);
+    const manifest = options.manifestOverride ?? readMicroToolManifest(resolvedDir);
     const entryPath = realpathSync(join(resolvedDir, manifest.entry));
     if (!entryPath.startsWith(resolvedDir + sep)) {
       throw new Error("小工具入口脚本越界。");
@@ -2928,6 +2994,7 @@ export class MicroToolA2UISessionManager {
       id: sessionId,
       toolId: tool.id,
       slug: tool.slug,
+      declaredPermissions,
       child,
       pending: new Map(),
       loadedSecrets: new Set<string>(),
@@ -3034,11 +3101,13 @@ export class MicroToolA2UISessionManager {
         const redacted = redactSecretValues(msg.response, session.loadedSecrets);
         const normalized = normalizeA2UIResponse(redacted, session.slug, { allowPatchOnly: true });
         if (!normalized) return;
+        const filteredEffects = filterPermittedA2UIEffects(normalized.effects, session.declaredPermissions);
         const event: A2UISessionUpdateEvent = {
           sessionId,
           toolId: session.toolId,
           update: {
             ...normalized,
+            ...(filteredEffects ? { effects: filteredEffects } : {}),
             sessionId,
           },
         };
@@ -3082,8 +3151,10 @@ export class MicroToolA2UISessionManager {
       this.closeSession(sessionId);
       throw new Error(`小工具「${tool.title}」未返回有效的 A2UI 界面描述。`);
     }
+    const filteredEffects = filterPermittedA2UIEffects(normalized.effects, session.declaredPermissions);
     return {
       ...normalized,
+      ...(filteredEffects ? { effects: filteredEffects } : {}),
       sessionId,
       durationMs: Math.max(1, Date.now() - startedAt),
     };
@@ -3100,8 +3171,10 @@ export class MicroToolA2UISessionManager {
     if (!normalized) {
       throw new Error("小工具未返回有效的 A2UI 更新消息。");
     }
+    const filteredEffects = filterPermittedA2UIEffects(normalized.effects, session.declaredPermissions);
     return {
       ...normalized,
+      ...(filteredEffects ? { effects: filteredEffects } : {}),
       sessionId,
       durationMs: Math.max(1, Date.now() - startedAt),
     };

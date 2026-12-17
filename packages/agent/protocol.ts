@@ -383,10 +383,35 @@ export interface DecisionOption {
   preferenceRule?: string;
 }
 
-export type ToolSourceKind = "builtin" | "agent_authored" | "community_package" | "community_mcp";
+export type ToolSourceKind = "builtin" | "agent_authored" | "community_package" | "community_mcp" | "plugin";
 export type ToolScopeMode = "global" | "project" | "project_bound";
 export type ToolDraftStatus = "drafting" | "tested" | "awaiting_approval" | "published" | "rejected";
 export type McpServerTransport = "stdio" | "sse" | "streamable_http";
+
+export type MicroToolTriggerIntent =
+  | "json"
+  | "url"
+  | "qr_generate"
+  | "qr_decode"
+  | "diff"
+  | "color"
+  | "calc"
+  | "image"
+  | "files"
+  | "clipboard";
+
+export const MICRO_TOOL_TRIGGER_INTENTS: readonly MicroToolTriggerIntent[] = [
+  "json",
+  "url",
+  "qr_generate",
+  "qr_decode",
+  "diff",
+  "color",
+  "calc",
+  "image",
+  "files",
+  "clipboard",
+] as const;
 
 export interface MicroToolProjectContext {
   id: string;
@@ -416,6 +441,12 @@ export interface ToolRegistryRecord {
   sourceRef?: string;
   packageDir?: string;
   hasCustomView: boolean;
+  uiKind?: "a2ui" | "schema" | "webview";
+  pluginSlug?: string;
+  pluginToolSlug?: string;
+  keywords?: string[];
+  triggers?: MicroToolTriggerIntent[];
+  defaultWindowSize?: { width: number; height: number };
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown>;
   permissions: string[];
@@ -453,6 +484,12 @@ export interface ToolRegistryInput {
   sourceRef?: string;
   packageDir?: string;
   hasCustomView?: boolean;
+  uiKind?: "a2ui" | "schema" | "webview";
+  pluginSlug?: string;
+  pluginToolSlug?: string;
+  keywords?: string[];
+  triggers?: MicroToolTriggerIntent[];
+  defaultWindowSize?: { width: number; height: number };
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   permissions?: string[];
@@ -466,6 +503,9 @@ export interface BuiltinToolSyncItem {
   title: string;
   description?: string;
   hasCustomView?: boolean;
+  keywords?: string[];
+  triggers?: MicroToolTriggerIntent[];
+  defaultWindowSize?: { width: number; height: number };
   inputSchema?: Record<string, unknown>;
   permissions?: string[];
   enabled?: boolean;

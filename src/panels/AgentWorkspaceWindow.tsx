@@ -8223,13 +8223,11 @@ export function AgentWorkspaceWindow({
             : platform === "dingtalk" ? tr("钉钉", "DingTalk")
               : platform === "wechat" ? tr("微信", "WeChat")
                 : platform === "wecom" ? tr("企业微信", "WeCom")
-                  : platform === "slack" ? "Slack"
-                    : platform === "telegram" ? "Telegram"
-                      : platform === "github" ? "GitHub"
-                        : platform === "webhook" ? "Webhook"
-                          : platform === "reddit" ? "Reddit"
-                            : platform.startsWith("ext:") ? platform.slice(4)
-                              : platform
+                  : platform === "github" ? "GitHub"
+                    : platform === "webhook" ? "Webhook"
+                      : platform.startsWith("ext:")
+                        ? platform.slice(4).replace(/^keyline-connector-/, "")
+                        : platform
         );
         const cadenceLabels: Record<TaskScheduleCadence, string> = {
           once: tr("单次", "Once"),
@@ -8558,13 +8556,11 @@ export function AgentWorkspaceWindow({
             : platform === "dingtalk" ? tr("钉钉", "DingTalk")
               : platform === "wechat" ? tr("微信", "WeChat")
                 : platform === "wecom" ? tr("企业微信", "WeCom")
-                  : platform === "slack" ? "Slack"
-                    : platform === "telegram" ? "Telegram"
-                      : platform === "github" ? "GitHub"
-                        : platform === "webhook" ? "Webhook"
-                          : platform === "reddit" ? "Reddit"
-                            : platform.startsWith("ext:") ? platform.slice(4)
-                              : platform
+                  : platform === "github" ? "GitHub"
+                    : platform === "webhook" ? "Webhook"
+                      : platform.startsWith("ext:")
+                        ? platform.slice(4).replace(/^keyline-connector-/, "")
+                        : platform
         );
         const normalizedExtKey = normalizeExtensionListKey(watchExtensionsText);
         const hasCustomExt = Boolean(watchExtensionsText.trim() && !isPresetWatcherExtensions(watchExtensionsText));

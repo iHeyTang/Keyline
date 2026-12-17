@@ -76,6 +76,7 @@ import {
   type LauncherSystemIconKind,
 } from "../shared/launcher-local-search";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
+import { findToolForTrigger } from "../shared/tool-triggers";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
@@ -959,7 +960,7 @@ export function Launcher() {
       const id = tool.id.toLowerCase();
       const desc = tool.description.toLowerCase();
       const projName = (tool.projectId ? projectsById.get(tool.projectId)?.name ?? "" : "").toLowerCase();
-      const keywords = (findBuiltinTool(tool.id)?.keywords ?? []).map((k) => k.toLowerCase());
+      const keywords = [...(tool.keywords ?? []), ...(findBuiltinTool(tool.id)?.keywords ?? [])].map((k) => k.toLowerCase());
       let rank = Infinity;
       if (title === q || slug === q || keywords.includes(q)) rank = 0;
       else if (title.startsWith(q) || slug.startsWith(q) || projName.startsWith(q) || keywords.some((k) => k.startsWith(q))) rank = 1;
@@ -975,11 +976,12 @@ export function Launcher() {
     return scored.slice(0, 4).map((item) => item.tool);
   }, [activeDesktopProjectId, frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools, overview?.projects, projectsById]);
 
-  const enabledBuiltinIds = useMemo(() => new Set(
-    (overview?.tools ?? [])
-      .filter((t) => t.enabled && t.sourceKind === "builtin")
-      .map((t) => t.id),
-  ), [overview?.tools]);
+  const jsonTriggerTool = useMemo(() => findToolForTrigger(overview?.tools, "json"), [overview?.tools]);
+  const qrGenTriggerTool = useMemo(
+    () => findToolForTrigger(overview?.tools, "qr_generate") ?? findToolForTrigger(overview?.tools, "url"),
+    [overview?.tools],
+  );
+  const qrDecodeTriggerTool = useMemo(() => findToolForTrigger(overview?.tools, "qr_decode"), [overview?.tools]);
 
   // 0-Token Instant Local Layer: instant math / timestamp / color / JSON / URL on typed input OR clipboard preview when empty
   const instantLocalResult = useMemo<{ source: "typed" | "clipboard"; rawText: string; item: ClipboardQuickSuggestion } | null>(() => {
@@ -991,7 +993,7 @@ export function Launcher() {
       if ((hit.kind === "math" || hit.kind === "unit" || hit.kind === "datetime" || hit.kind === "decode" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
         return true;
       }
-      if (hit.kind === "url" && enabledBuiltinIds.has("keyline.qr-code")) {
+      if (hit.kind === "url" && qrGenTriggerTool) {
         return true;
       }
       return false;
@@ -1016,7 +1018,7 @@ export function Launcher() {
     attachments.length,
     clipboardPreview,
     dismissedClipboardSeq,
-    enabledBuiltinIds,
+    qrGenTriggerTool,
     pendingPlaybookVars,
     pickerOpen,
     playbooksDrawerOpen,
@@ -1195,7 +1197,7 @@ export function Launcher() {
     const hasOnlyImages = attachments.every((a) => a.isImage);
     if (hasOnlyImages) {
       return [
-        ...(enabledBuiltinIds.has("keyline.qr-code")
+        ...(qrDecodeTriggerTool
           ? [{ id: "qr-decode", label: tr("识别二维码", "Scan QR code"), actionId: "qr_decode", kind: "tool_qr_decode" as const }]
           : []),
         { id: "ocr", label: tr("提取文字", "Extract text"), actionId: "ocr_image", kind: "peek" },
@@ -1207,7 +1209,7 @@ export function Launcher() {
       { id: "sum-file", label: tr("总结文件", "Summarize file"), actionId: "summarize_file", kind: "peek" },
       { id: "explain-file", label: tr("解释问题", "Explain issue"), actionId: "explain_error", kind: "peek" },
     ];
-  }, [attachments, enabledBuiltinIds, pendingPlaybookVars, quickPeek, tr]);
+  }, [attachments, qrDecodeTriggerTool, pendingPlaybookVars, quickPeek, tr]);
 
   useEffect(() => {
     setMentionIdx(0);
@@ -1531,16 +1533,18 @@ export function Launcher() {
     if (!instantLocalResult) return;
     const { item, rawText } = instantLocalResult;
     try {
-      if (item.kind === "json" && enabledBuiltinIds.has("keyline.json-viewer")) {
+      if (item.kind === "json" && jsonTriggerTool) {
         await openPinnedToolWindow({
-          toolId: "keyline.json-viewer",
+          toolId: jsonTriggerTool.id,
+          title: jsonTriggerTool.title,
           initialInput: { text: rawText || item.copyText || "" },
         });
         setText("");
         dismiss();
-      } else if (item.kind === "url" && enabledBuiltinIds.has("keyline.qr-code")) {
+      } else if (item.kind === "url" && qrGenTriggerTool) {
         await openPinnedToolWindow({
-          toolId: "keyline.qr-code",
+          toolId: qrGenTriggerTool.id,
+          title: qrGenTriggerTool.title,
           initialInput: { mode: "generate", text: rawText.trim() },
         });
         setText("");
@@ -1549,7 +1553,7 @@ export function Launcher() {
     } catch {
       setFeedback({ tone: "error", text: tr("无法打开小工具窗口。", "Unable to open micro-tool window.") });
     }
-  }, [dismiss, enabledBuiltinIds, instantLocalResult, tr]);
+  }, [dismiss, instantLocalResult, jsonTriggerTool, qrGenTriggerTool, tr]);
 
   const resolveToolLaunchContext = useCallback((tool: ToolRegistryRecord) => {
     const mode = effectiveToolScopeMode(tool);
@@ -1740,10 +1744,11 @@ export function Launcher() {
     if (busy || attachments.length === 0) return;
     if (chip.kind === "tool_qr_decode") {
       const firstImg = attachments.find((a) => a.isImage && a.base64);
-      if (!firstImg?.base64) return;
+      if (!firstImg?.base64 || !qrDecodeTriggerTool) return;
       try {
         await openPinnedToolWindow({
-          toolId: "keyline.qr-code",
+          toolId: qrDecodeTriggerTool.id,
+          title: qrDecodeTriggerTool.title,
           initialInput: {
             mode: "decode",
             imageBase64: firstImg.base64,
@@ -2543,8 +2548,8 @@ export function Launcher() {
             </span>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            {((instantLocalResult.item.kind === "json" && enabledBuiltinIds.has("keyline.json-viewer"))
-              || (instantLocalResult.item.kind === "url" && enabledBuiltinIds.has("keyline.qr-code"))) && (
+            {((instantLocalResult.item.kind === "json" && Boolean(jsonTriggerTool))
+              || (instantLocalResult.item.kind === "url" && Boolean(qrGenTriggerTool))) && (
               <button
                 type="button"
                 className="dispatch-zero-chip"

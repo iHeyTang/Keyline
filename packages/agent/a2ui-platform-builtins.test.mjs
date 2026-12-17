@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { applyA2UIMessages, normalizeA2UIResponse } from "./a2ui.ts";
-import { BUILTIN_A2UI_TOOLS, runBuiltinToolHeadless } from "./builtin-tools.ts";
+import { BUILTIN_A2UI_TOOLS } from "./builtin-tools.ts";
 import { convertUnitBatch, evaluateSafeMathExpression, parseColorString } from "./local-utilities.ts";
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
@@ -33,11 +33,8 @@ test("A2UI protocol reducer handles Table, Chart, Markdown, Progress, and Timeli
   assert.equal(surface.components.tl.type, "Timeline");
 });
 
-test("Local 0-Token utilities and built-in tools (color-picker, calc-converter, image-compressor, quick-files)", () => {
-  assert.ok(BUILTIN_A2UI_TOOLS.some((t) => t.id === "keyline.color-picker"));
-  assert.ok(BUILTIN_A2UI_TOOLS.some((t) => t.id === "keyline.calc-converter"));
-  assert.ok(BUILTIN_A2UI_TOOLS.some((t) => t.id === "keyline.image-compressor"));
-  assert.ok(BUILTIN_A2UI_TOOLS.some((t) => t.id === "keyline.quick-files"));
+test("Local 0-Token utilities and minimal core built-in tool boundary", () => {
+  assert.deepEqual(BUILTIN_A2UI_TOOLS.map((t) => t.id), ["keyline.clipboard-history"]);
 
   const color = parseColorString("#2563eb");
   assert.ok(color);
@@ -56,30 +53,74 @@ test("Local 0-Token utilities and built-in tools (color-picker, calc-converter, 
   const units = convertUnitBatch(2, "gb");
   assert.ok(units);
   assert.equal(units.conversions.find((c) => c.unit === "MB")?.value, "2048");
-
-  const headlessColor = runBuiltinToolHeadless("keyline.color-picker", { color: "rgb(37, 99, 235)" });
-  assert.equal(headlessColor.output.hex, "#2563EB");
-
-  const headlessCalc = runBuiltinToolHeadless("keyline.calc-converter", { expression: "365 * 24" });
-  assert.equal(headlessCalc.output.formatted, "8760");
 });
 
-test("Built-in tools support 0-Token tool chain piping and preserve stable list order", async () => {
+test("Micro-tools support 0-Token tool chain piping and preserve stable list order", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-builtins-chain-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
   try {
-    const beforeOrder = store.workspace.listTools({ sourceKind: "builtin" }).map((t) => t.id);
+    const stepADir = join(dir, "step-a");
+    mkdirSync(stepADir, { recursive: true });
+    writeFileSync(join(stepADir, "manifest.json"), JSON.stringify({
+      slug: "chain-step-a",
+      title: "步骤 A",
+      description: "解析 JSON 键数",
+      version: "1.0.0",
+      entry: "tool.mjs",
+      ui: "schema",
+      permissions: [],
+    }), "utf8");
+    writeFileSync(join(stepADir, "tool.mjs"), `
+export default async function run(input) {
+  const parsed = JSON.parse(String(input.text || "{}"));
+  return { output: { count: Object.keys(parsed).length } };
+}
+`, "utf8");
+
+    const stepBDir = join(dir, "step-b");
+    mkdirSync(stepBDir, { recursive: true });
+    writeFileSync(join(stepBDir, "manifest.json"), JSON.stringify({
+      slug: "chain-step-b",
+      title: "步骤 B",
+      description: "按倍数放大",
+      version: "1.0.0",
+      entry: "tool.mjs",
+      ui: "schema",
+      permissions: [],
+    }), "utf8");
+    writeFileSync(join(stepBDir, "tool.mjs"), `
+export default async function run(input) {
+  const factor = Number(input.factor || 21);
+  const count = Number(input.count || 0);
+  return { output: { formatted: String(count * factor) } };
+}
+`, "utf8");
+
+    const toolA = store.workspace.upsertTool({
+      slug: "chain-step-a",
+      title: "步骤 A",
+      sourceKind: "community_package",
+      packageDir: stepADir,
+    });
+    const toolB = store.workspace.upsertTool({
+      slug: "chain-step-b",
+      title: "步骤 B",
+      sourceKind: "community_package",
+      packageDir: stepBDir,
+    });
+
+    const beforeOrder = store.workspace.listTools().map((t) => t.id);
     const chain = await engine.handle("tool_chain_run", {
       initialInput: { text: '{"a":1,"b":2}' },
       steps: [
-        { toolId: "keyline.json-viewer", input: { operation: "format" } },
-        { toolId: "keyline.calc-converter", input: { expression: "21 * 2" } },
+        { toolId: toolA.id, input: {} },
+        { toolId: toolB.id, input: { factor: 21 } },
       ],
     });
     assert.equal(chain.steps.length, 2);
     assert.equal(chain.finalOutput.formatted, "42");
-    const afterOrder = store.workspace.listTools({ sourceKind: "builtin" }).map((t) => t.id);
+    const afterOrder = store.workspace.listTools().map((t) => t.id);
     assert.deepEqual(afterOrder, beforeOrder);
   } finally {
     await engine.close();

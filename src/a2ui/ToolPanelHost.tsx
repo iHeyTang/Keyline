@@ -16,10 +16,14 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
 import { getBuiltinA2UIController } from "./builtin-controllers";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { KeylineA2UIRenderer } from "./KeylineA2UIRenderer";
+import { PluginMicroToolWebviewHost } from "../panels/PluginWebviewHost";
 
 export interface ToolPanelHostProps {
   toolId: string;
   title?: string;
+  uiKind?: "a2ui" | "schema" | "webview";
+  pluginSlug?: string;
+  pluginToolSlug?: string;
   initialInput?: Record<string, unknown>;
   /** Optional TaskProject ID injected into `tool_a2ui_init` for `project_bound` tools. */
   projectId?: string;
@@ -46,6 +50,10 @@ interface PendingToolSecretPrompt {
 
 export function ToolPanelHost({
   toolId,
+  title,
+  uiKind,
+  pluginSlug,
+  pluginToolSlug,
   initialInput,
   projectId,
   presentation = "panel",
@@ -56,6 +64,7 @@ export function ToolPanelHost({
 }: ToolPanelHostProps) {
   const { tr } = useI18n();
   const [surface, setSurface] = useState<A2UISurfaceState | null>(null);
+  const [webviewFallback, setWebviewFallback] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showLoadingHint, setShowLoadingHint] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -82,7 +91,9 @@ export function ToolPanelHost({
   const onSurfaceChangeRef = useRef(onSurfaceChange);
   onSurfaceChangeRef.current = onSurfaceChange;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dispatchActionRef = useRef<((action: A2UIUserAction) => Promise<void>) | null>(null);
   const controller = getBuiltinA2UIController(toolId);
+  const isPluginWebview = uiKind === "webview" || webviewFallback;
 
   useEffect(() => {
     onSurfaceChangeRef.current?.(surface);
@@ -209,6 +220,139 @@ export function ToolPanelHost({
               },
             });
           }
+        } else if (eff.type === "host_clipboard_read") {
+          const mode = eff.mode === "image" ? "image" : "text";
+          let contextPayload: Record<string, unknown>;
+          try {
+            if (mode === "image") {
+              if (!isTauri()) {
+                contextPayload = { ok: false, mode, error: "当前环境不支持读取剪贴板图片。" };
+              } else {
+                const snap = await invoke<{ items: Array<{ id: string; kind: string }> }>("clipboard_history_list", {
+                  query: null,
+                  kind: "image",
+                  limit: 1,
+                });
+                const latestImg = snap?.items?.find((it) => it.kind === "image");
+                if (!latestImg) {
+                  contextPayload = { ok: false, mode, error: "剪贴板中没有图片" };
+                } else {
+                  const base64 = await invoke<string>("quick_read_clipboard_image", { recordId: latestImg.id });
+                  contextPayload = base64
+                    ? { ok: true, mode, base64, mimeType: "image/png", name: "剪贴板图片.png" }
+                    : { ok: false, mode, error: "无法读取剪贴板图片内容" };
+                }
+              }
+            } else {
+              let text = "";
+              if (isTauri()) {
+                const read = await invoke<string | null>("read_clipboard_text").catch(() => null);
+                text = typeof read === "string" ? read : "";
+              } else if (navigator.clipboard?.readText) {
+                text = await navigator.clipboard.readText().catch(() => "");
+              }
+              contextPayload = { ok: true, mode, text };
+            }
+          } catch (err) {
+            contextPayload = {
+              ok: false,
+              mode,
+              error: typeof err === "string" ? err : err instanceof Error ? err.message : "读取剪贴板失败",
+            };
+          }
+          if (surfaceRef.current && dispatchActionRef.current) {
+            await dispatchActionRef.current({
+              surfaceId: surfaceRef.current.surfaceId,
+              actionName: eff.afterAction,
+              sourceComponentId: "__host_system__",
+              context: contextPayload,
+              dataModel: surfaceRef.current.dataModel,
+            });
+          }
+        } else if (eff.type === "host_sample_color") {
+          let contextPayload: Record<string, unknown>;
+          if (!isTauri()) {
+            contextPayload = { ok: false, error: "请在 Keyline 桌面端中使用原生屏幕取色器。" };
+          } else {
+            try {
+              const picked = await invoke<string | null>("sample_screen_color");
+              contextPayload = picked
+                ? { ok: true, color: picked.toUpperCase() }
+                : { ok: false, cancelled: true };
+            } catch (err) {
+              contextPayload = {
+                ok: false,
+                error: typeof err === "string" ? err : err instanceof Error ? err.message : "屏幕取色失败。",
+              };
+            }
+          }
+          if (surfaceRef.current && dispatchActionRef.current) {
+            await dispatchActionRef.current({
+              surfaceId: surfaceRef.current.surfaceId,
+              actionName: eff.afterAction,
+              sourceComponentId: "__host_system__",
+              context: contextPayload,
+              dataModel: surfaceRef.current.dataModel,
+            });
+          }
+        } else if (eff.type === "host_decode_qr") {
+          let contextPayload: Record<string, unknown>;
+          if (!isTauri()) {
+            contextPayload = { ok: false, results: [], error: "当前环境不支持原生二维码识别。" };
+          } else {
+            try {
+              const results = await invoke<string[]>("decode_qr_image", { base64: eff.base64 });
+              contextPayload = { ok: true, results: Array.isArray(results) ? results : [] };
+            } catch (err) {
+              contextPayload = {
+                ok: false,
+                results: [],
+                error: typeof err === "string" ? err : err instanceof Error ? err.message : "二维码识别失败。",
+              };
+            }
+          }
+          if (surfaceRef.current && dispatchActionRef.current) {
+            await dispatchActionRef.current({
+              surfaceId: surfaceRef.current.surfaceId,
+              actionName: eff.afterAction,
+              sourceComponentId: "__host_system__",
+              context: contextPayload,
+              dataModel: surfaceRef.current.dataModel,
+            });
+          }
+        } else if (eff.type === "host_search_files") {
+          let contextPayload: Record<string, unknown>;
+          if (!isTauri()) {
+            contextPayload = { ok: false, query: eff.query, hits: [], error: "当前环境不支持本地文件速查。" };
+          } else {
+            try {
+              const hits = await invoke<Array<{ name: string; path: string; parent: string; isDir: boolean }>>(
+                "quick_search_local_files",
+                { query: eff.query, limit: eff.limit ?? 30 },
+              );
+              contextPayload = { ok: true, query: eff.query, hits: Array.isArray(hits) ? hits : [] };
+            } catch (err) {
+              contextPayload = {
+                ok: false,
+                query: eff.query,
+                hits: [],
+                error: typeof err === "string" ? err : err instanceof Error ? err.message : "搜索本地文件失败。",
+              };
+            }
+          }
+          if (surfaceRef.current && dispatchActionRef.current) {
+            await dispatchActionRef.current({
+              surfaceId: surfaceRef.current.surfaceId,
+              actionName: eff.afterAction,
+              sourceComponentId: "__host_system__",
+              context: contextPayload,
+              dataModel: surfaceRef.current.dataModel,
+            });
+          }
+        } else if (eff.type === "host_open_path") {
+          if (isTauri() && eff.path) {
+            await invoke("quick_open_local_path", { path: eff.path, reveal: Boolean(eff.reveal) });
+          }
         }
       } catch (err) {
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("操作失败", "Action failed"), "error");
@@ -219,7 +363,9 @@ export function ToolPanelHost({
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
     if (res.messages.length > 0) {
-      setSurface((prev) => applyA2UIMessages(prev, res.messages));
+      const next = applyA2UIMessages(surfaceRef.current, res.messages);
+      surfaceRef.current = next;
+      setSurface(next);
     }
     void runEffects(res.effects);
   }, [runEffects]);
@@ -228,6 +374,15 @@ export function ToolPanelHost({
   const inputSignature = JSON.stringify(initialInput ?? {});
 
   useEffect(() => {
+    setWebviewFallback(false);
+  }, [toolId, uiKind]);
+
+  useEffect(() => {
+    if (isPluginWebview) {
+      setLoading(false);
+      setError("");
+      return;
+    }
     let cancelled = false;
     let unlistenUpdates: (() => void) | null = null;
     const bufferedUpdates: Array<{ sessionId: string; update: A2UIResponse }> = [];
@@ -309,7 +464,17 @@ export function ToolPanelHost({
         }
       } catch (err) {
         if (!cancelled) {
-          setError(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("加载小工具面板失败。", "Failed to load Micro-Tool panel."));
+          const msg = typeof err === "string"
+            ? err
+            : err instanceof Error
+              ? err.message
+              : trCurrent("加载小工具面板失败。", "Failed to load Micro-Tool panel.");
+          if (!controller && /WebView 界面/.test(msg)) {
+            setWebviewFallback(true);
+            setError("");
+          } else {
+            setError(msg);
+          }
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -334,7 +499,7 @@ export function ToolPanelHost({
         }).catch(() => {});
       }
     };
-  }, [applyResponse, controller, inputSignature, presentation, projectId, retryNonce, toolId]);
+  }, [applyResponse, controller, inputSignature, isPluginWebview, presentation, projectId, retryNonce, toolId]);
 
   const handleUserAction = useCallback(async (action: A2UIUserAction) => {
     setBusy(true);
@@ -362,6 +527,7 @@ export function ToolPanelHost({
       setBusy(false);
     }
   }, [applyResponse, controller, presentation, showToast]);
+  dispatchActionRef.current = handleUserAction;
 
   // Auto-refresh open custom A2UI tool panel when its secret is updated via chat blind-input.
   useEffect(() => {
@@ -466,6 +632,32 @@ export function ToolPanelHost({
   const handleDataChange = useCallback((nextDataModel: Record<string, unknown>) => {
     setSurface((prev) => (prev ? { ...prev, dataModel: nextDataModel } : prev));
   }, []);
+
+  if (isPluginWebview) {
+    return (
+      <div className="a2ui-root" data-presentation={presentation}>
+        <PluginMicroToolWebviewHost
+          toolId={toolId}
+          pluginSlug={pluginSlug}
+          toolSlug={pluginToolSlug}
+          title={title}
+          initialInput={initialInput}
+          onToast={(text, tone) => showToast(text, tone)}
+          onOpenTool={(nextToolId, nextInput, pinned) => {
+            onOpenToolRef.current?.(nextToolId, nextInput, pinned);
+          }}
+          onOpenLink={(url) => {
+            void handleOpenUrl(url);
+          }}
+        />
+        {toast && (
+          <div className="a2ui-toast" data-tone={toast.tone} role="status">
+            {toast.text}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (loading && !surface) {
     return (

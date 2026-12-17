@@ -54,7 +54,7 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
 
   // Builtin tools cannot be moved to a project
   assert.throws(
-    () => engine.handle("tool_set_project", { id: "keyline.qr-code", projectId: projA.id }),
+    () => engine.handle("tool_set_project", { id: "keyline.clipboard-history", projectId: projA.id }),
     /内置小工具始终为日常通用/,
   );
 

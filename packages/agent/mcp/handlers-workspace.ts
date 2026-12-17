@@ -509,10 +509,13 @@ export async function handleWorkspaceMcpTool(
 
       case "partner_list_channel_threads": {
         const trustScope = grant.externalTrustScope ?? "owner";
-        const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
-          ? args.platform
-          : undefined;
+        const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
+        const platform: ConnectorPlatform | "desktop" | undefined =
+          rawPlatform === "desktop" || rawPlatform === "feishu" || rawPlatform === "dingtalk"
+          || rawPlatform === "wechat" || rawPlatform === "wecom" || rawPlatform === "github"
+          || rawPlatform === "webhook" || rawPlatform.startsWith("ext:")
+            ? (rawPlatform as ConnectorPlatform | "desktop")
+            : undefined;
         const allThreads = ctx.store.listPartnerChannelThreads(grant.agentId, platform);
         if (trustScope === "owner") {
           return { trustScope, threads: allThreads };
@@ -529,10 +532,13 @@ export async function handleWorkspaceMcpTool(
       case "partner_search_channel_history": {
         const trustScope = grant.externalTrustScope ?? "owner";
         const query = typeof args.query === "string" ? args.query.trim() : "";
-        const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
-          ? args.platform
-          : undefined;
+        const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
+        const platform: ConnectorPlatform | "desktop" | undefined =
+          rawPlatform === "desktop" || rawPlatform === "feishu" || rawPlatform === "dingtalk"
+          || rawPlatform === "wechat" || rawPlatform === "wecom" || rawPlatform === "github"
+          || rawPlatform === "webhook" || rawPlatform.startsWith("ext:")
+            ? (rawPlatform as ConnectorPlatform | "desktop")
+            : undefined;
         const requestedChannelId = typeof args.channelId === "string" && args.channelId.trim()
           ? args.channelId.trim()
           : undefined;

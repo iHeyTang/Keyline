@@ -199,14 +199,7 @@ export function platformDisplayName(platform: ConnectorPlatform): string {
     case "dingtalk": return "钉钉";
     case "wechat": return "微信";
     case "wecom": return "企业微信";
-    case "slack": return "Slack";
-    case "telegram": return "Telegram";
-    case "email": return "邮箱 (IMAP/SMTP)";
-    case "caldav": return "CalDAV 日历";
-    case "notion": return "Notion";
-    case "linear": return "Linear";
     case "github": return "GitHub";
-    case "reddit": return "Reddit";
     case "webhook": return "Webhook";
     default: {
       const dynamic = getDynamicPlatformMetadata(platform);

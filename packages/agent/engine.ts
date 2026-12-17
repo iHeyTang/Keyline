@@ -2769,6 +2769,17 @@ export class AgentEngine {
         const slug = validation(args.slug ?? args.pluginSlug, "插件标识", 80);
         return this.plugins.readPluginReadme(slug);
       }
+      case "plugin_micro_tool_html": {
+        const rawToolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : "";
+        if (rawToolId) {
+          const found = this.plugins.findPluginMicroTool(rawToolId);
+          if (!found) throw new Error(`找不到插件 WebView 小工具：${rawToolId}`);
+          return this.plugins.buildPluginMicroToolHtml(found.pluginSlug, found.toolSlug);
+        }
+        const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
+        const toolSlug = validation(args.toolSlug, "小工具标识", 80);
+        return this.plugins.buildPluginMicroToolHtml(slug, toolSlug);
+      }
       case "plugin_rpc": {
         const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
         const rpcMethod = validation(args.rpcMethod ?? args.methodName, "插件方法名", 120);
@@ -3677,7 +3688,7 @@ export class AgentEngine {
           endpoints: this.store.connectors.listEndpoints(),
           externalChannelLinks: this.store.connectors.listChannelLinksByChannelIds(channels.map((c) => c.id)),
           activity: this.store.workspace.listActivityFeed(40, orgScope),
-          tools: this.store.workspace.listTools(),
+          tools: this.listAllRegisteredTools(),
           documents: hasActiveChannel
             ? this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), channelId: activeChannel, limit: 60 })
             : [],
@@ -3813,12 +3824,12 @@ export class AgentEngine {
       case "tools_list": {
         const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
         const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
-          || rawSource === "community_package" || rawSource === "community_mcp"
+          || rawSource === "community_package" || rawSource === "community_mcp" || rawSource === "plugin"
           ? rawSource as ToolSourceKind : undefined;
         const projectIdFilter = args.projectId === null
           ? null
           : (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined);
-        return this.store.workspace.listTools({
+        return this.listAllRegisteredTools({
           ...(sourceKind ? { sourceKind } : {}),
           ...(projectIdFilter !== undefined ? { projectId: projectIdFilter } : {}),
           ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
@@ -4145,7 +4156,11 @@ export class AgentEngine {
       }
       case "tool_a2ui_init": {
         const toolId = validation(args.toolId, "工具标识", 120).trim();
-        const tool = this.store.workspace.getTool(toolId);
+        const pluginTool = this.plugins.findPluginMicroTool(toolId);
+        if (pluginTool && pluginTool.ui === "webview") {
+          throw new Error(`小工具「${pluginTool.record.title}」为 WebView 界面，请通过插件 WebView 宿主加载。`);
+        }
+        const tool = pluginTool ? pluginTool.record : this.store.workspace.getTool(toolId);
         if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用，请先启用。`);
         const initialInput = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
           ? args.input : {}) as Record<string, unknown>;
@@ -4154,11 +4169,28 @@ export class AgentEngine {
         const projectContext = this.resolveMicroToolProjectContext(effectiveProjectId);
         const presentation = args.presentation === "inline" ? "inline" : "panel";
         const silentUsage = args.silentUsage === true || presentation === "inline";
+        const manifestOverride = pluginTool
+          ? {
+              schemaVersion: 2 as const,
+              id: pluginTool.record.id,
+              slug: pluginTool.toolSlug,
+              title: pluginTool.record.title,
+              description: pluginTool.record.description,
+              version: pluginTool.record.version,
+              entry: pluginTool.entry,
+              ui: (pluginTool.ui === "schema" ? "schema" : "a2ui") as "a2ui" | "schema",
+              inputSchema: pluginTool.record.inputSchema,
+              outputSchema: pluginTool.record.outputSchema,
+              permissions: pluginTool.record.permissions,
+              showInLauncher: true,
+            }
+          : undefined;
         return this.a2uiSessions.initSession(tool, initialInput, {
           ...(projectContext ? { projectContext } : {}),
+          ...(manifestOverride ? { manifestOverride } : {}),
           presentation,
         }).then((res) => {
-          if (!silentUsage) {
+          if (!silentUsage && !pluginTool) {
             this.store.workspace.recordToolRun(tool.id, "human", null);
             this.publish(this.snapshot());
           }
@@ -13948,7 +13980,7 @@ export class AgentEngine {
         return this.store.workspace.listAgents(includeArchived, orgId);
       },
       findAgent: (agentId) => this.store.workspace.findAgent(agentId),
-      listTools: (filter) => this.store.workspace.listTools(filter),
+      listTools: (filter) => this.listAllRegisteredTools(filter),
       listMatterArtifacts: (taskOrRootId) => (
         this.store.listMatterArtifacts(taskOrRootId) as unknown as Array<Record<string, unknown>>
       ),
@@ -14006,6 +14038,39 @@ export class AgentEngine {
     };
   }
 
+  private listAllRegisteredTools(filter: {
+    sourceKind?: ToolSourceKind;
+    projectId?: string | null;
+    enabledOnly?: boolean;
+    showInLauncherOnly?: boolean;
+    query?: string;
+  } = {}): ToolRegistryRecord[] {
+    const dbTools = filter.sourceKind === "plugin"
+      ? []
+      : this.store.workspace.listTools(filter);
+    if (filter.sourceKind && filter.sourceKind !== "plugin") {
+      return dbTools;
+    }
+    const existingIds = new Set(dbTools.map((t) => t.id.toLowerCase()));
+    const q = filter.query?.trim().toLowerCase();
+    const pluginTools = this.plugins.listPluginMicroTools()
+      .map((item) => item.record)
+      .filter((t) => {
+        if (existingIds.has(t.id.toLowerCase())) return false;
+        if (filter.enabledOnly && !t.enabled) return false;
+        if (filter.showInLauncherOnly && !t.showInLauncher) return false;
+        if (filter.projectId !== undefined && filter.projectId !== null) {
+          if (t.scopeMode !== "project_bound" && t.projectId !== filter.projectId) return false;
+        }
+        if (q) {
+          const hay = `${t.title} ${t.slug} ${t.description} ${t.id} ${(t.keywords ?? []).join(" ")} ${(t.triggers ?? []).join(" ")}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    return [...dbTools, ...pluginTools];
+  }
+
   private async executeRegisteredTool(params: {
     toolId: string;
     input: Record<string, unknown>;
@@ -14015,20 +14080,48 @@ export class AgentEngine {
     projectId?: string | null;
     callStack?: string[];
   }): Promise<ToolRunResult> {
-    const tool = this.store.workspace.getTool(params.toolId);
+    const pluginTool = this.plugins.findPluginMicroTool(params.toolId);
+    const tool = pluginTool ? pluginTool.record : this.store.workspace.getTool(params.toolId);
     if (!tool.enabled) {
       throw new Error(`小工具「${tool.title}」当前已停用，请先启用。`);
     }
-    if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
+    if (pluginTool && pluginTool.ui === "webview") {
+      return {
+        toolId: tool.id,
+        slug: tool.slug,
+        actor: params.actor,
+        output: { notice: `「${tool.title}」为交互式 WebView 插件小工具，请在 Keyline 工具台或独立窗口中打开使用。` },
+        artifacts: [],
+        durationMs: 1,
+      };
+    }
+    if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored" || tool.sourceKind === "plugin") {
       try {
         const effectiveProjectId = this.effectiveProjectIdForTool(tool, params.projectId);
         const projectContext = this.resolveMicroToolProjectContext(effectiveProjectId);
+        const manifestOverride = pluginTool
+          ? {
+              schemaVersion: 2 as const,
+              id: pluginTool.record.id,
+              slug: pluginTool.toolSlug,
+              title: pluginTool.record.title,
+              description: pluginTool.record.description,
+              version: pluginTool.record.version,
+              entry: pluginTool.entry,
+              ui: (pluginTool.ui === "schema" ? "schema" : "a2ui") as "a2ui" | "schema",
+              inputSchema: pluginTool.record.inputSchema,
+              outputSchema: pluginTool.record.outputSchema,
+              permissions: pluginTool.record.permissions,
+              showInLauncher: true,
+            }
+          : undefined;
         const ran = await runMicroToolSandbox(tool, params.input, {
           actor: params.actor,
           rootDataDir: join(this.store.dataDir, "micro-tools-data"),
           secretStore: this.toolSecretStore,
           hostApiBridge: this.microToolHostBridge,
           callStack: params.callStack ?? [tool.id],
+          ...(manifestOverride ? { manifestOverride } : {}),
           ...(projectContext ? { projectContext } : {}),
         });
         const artifacts = ran.artifacts.map((art) => {

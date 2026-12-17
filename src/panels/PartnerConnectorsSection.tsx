@@ -47,7 +47,6 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
 import githubLogoUrl from "./assets/connectors/github.svg";
-import redditLogoUrl from "./assets/connectors/reddit.svg";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
 
@@ -91,13 +90,6 @@ interface ConnectorFormState {
   wecomBotId: string;
   wecomBotSecret: string;
   wecomWsUrl: string;
-  // Reddit
-  redditMode: "rss" | "oauth";
-  redditClientId: string;
-  redditClientSecret: string;
-  redditRefreshToken: string;
-  subreddits: string;
-  keywords: string;
   pollIntervalSec: number;
   // Webhook
   webhookUrl: string;
@@ -179,16 +171,6 @@ function getPlatformCatalog(t: TrFn): readonly ConnectorPlatformCatalogItem[] {
       capabilities: [t("Stream 长连接", "Stream Mode"), t("观察汇总", "Observe & Digest"), t("审批外发", "Outbound Approval")],
     },
     {
-      platform: "reddit",
-      name: "Reddit",
-      category: t("社区信息流", "Community Feed"),
-      tagline: t(
-        "支持免凭证 RSS 监听子版块与关键词动态，或通过 OAuth 授权交互",
-        "Monitor subreddits and keywords via credential-free RSS, or connect with OAuth for full interaction.",
-      ),
-      capabilities: [t("子版块监听", "Subreddits"), t("关键词筛选", "Keywords"), "RSS / OAuth"],
-    },
-    {
       platform: "webhook",
       name: t("通用 Webhook", "Generic Webhook"),
       category: t("开放集成", "Open Integration"),
@@ -224,23 +206,14 @@ const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 )}`;
 
-const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
+const PLATFORM_LOGOS: Record<string, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
   wecom: wecomLogoUrl,
-  slack: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#4A154B"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">S</text></svg>')}`,
-  telegram: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#229ED9"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">T</text></svg>')}`,
-  email: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2563EB"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">@</text></svg>')}`,
-  caldav: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#059669"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">C</text></svg>')}`,
-  notion: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#111827"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">N</text></svg>')}`,
-  linear: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#5E6AD2"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L</text></svg>')}`,
   github: githubLogoUrl,
-  reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
-
-const REDDIT_QUICK_SUBS = ["LocalLLaMA", "MachineLearning", "ClaudeAI", "programming"] as const;
 
 interface QrBeginResponse {
   sessionId: string;
@@ -264,39 +237,25 @@ type QrUiState =
   | { phase: "success" }
   | { phase: "error"; message: string };
 
-function getPlatformLabels(t: TrFn): Record<ConnectorPlatform, string> {
+function getPlatformLabels(t: TrFn): Record<string, string> {
   return {
     feishu: t("飞书 / Lark", "Feishu / Lark"),
     dingtalk: t("钉钉", "DingTalk"),
     wechat: t("微信（个人号）", "WeChat (Personal)"),
     wecom: t("企业微信", "WeCom"),
-    slack: "Slack",
-    telegram: "Telegram",
-    email: t("通用邮箱 (IMAP/SMTP)", "Email (IMAP/SMTP)"),
-    caldav: t("CalDAV 日历", "CalDAV Calendar"),
-    notion: "Notion",
-    linear: "Linear",
     github: "GitHub",
-    reddit: "Reddit",
     webhook: t("通用 Webhook", "Generic Webhook"),
   };
 }
 
-function getPlatformShort(t: TrFn): Record<"desktop" | ConnectorPlatform, string> {
+function getPlatformShort(t: TrFn): Record<string, string> {
   return {
     desktop: t("本机", "Local"),
     feishu: t("飞书", "Feishu"),
     dingtalk: t("钉钉", "DingTalk"),
     wechat: t("微信", "WeChat"),
     wecom: t("企业微信", "WeCom"),
-    slack: "Slack",
-    telegram: "Telegram",
-    email: t("邮箱", "Email"),
-    caldav: "CalDAV",
-    notion: "Notion",
-    linear: "Linear",
     github: "GitHub",
-    reddit: "Reddit",
     webhook: "Webhook",
   };
 }
@@ -428,12 +387,6 @@ function createEmptyForm(
     wecomBotId: "",
     wecomBotSecret: "",
     wecomWsUrl: "wss://openws.work.weixin.qq.com",
-    redditMode: "rss",
-    redditClientId: "",
-    redditClientSecret: "",
-    redditRefreshToken: "",
-    subreddits: "LocalLLaMA",
-    keywords: "",
     pollIntervalSec: 120,
     webhookUrl: "",
     webhookSecret: "",
@@ -442,7 +395,7 @@ function createEmptyForm(
     ownerCanonicalIds: "",
     modes: isExt
       ? (extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]))
-      : (platform === "reddit" || platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]),
+      : (platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]),
     allowDm: isExt ? (extDefaults?.allowDm ?? true) : true,
     dmPolicy: isExt ? (extDefaults?.dmPolicy ?? "owner_only") : (platform === "wechat" ? "owner_only" : "open"),
     groupReplyChoice: isExt
@@ -489,12 +442,6 @@ function formFromRecord(record: PartnerConnectorRecord, meta?: ConnectorPlatform
     wecomBotId: endpoint.platform === "wecom" ? (endpoint.externalAppId ?? "") : "",
     wecomBotSecret: "",
     wecomWsUrl: endpoint.platform === "wecom" ? (endpoint.config.domain || "wss://openws.work.weixin.qq.com") : "wss://openws.work.weixin.qq.com",
-    redditMode: endpoint.identityKind === "user_oauth" && !endpoint.config.useRssFallback ? "oauth" : "rss",
-    redditClientId: endpoint.platform === "reddit" ? (endpoint.externalAppId ?? "") : "",
-    redditClientSecret: "",
-    redditRefreshToken: "",
-    subreddits: (endpoint.config.subreddits ?? binding.scope.subreddits ?? []).join(", "),
-    keywords: (binding.scope.keywords ?? endpoint.config.keywords ?? []).join(", "),
     pollIntervalSec: binding.scope.pollIntervalSec ?? endpoint.config.pollIntervalSec ?? 120,
     webhookUrl: endpoint.config.webhookUrl ?? "",
     webhookSecret: "",
@@ -856,7 +803,7 @@ export function PartnerConnectorsSection({
         ...(transferFromOtherAgent ? { transferFromOtherAgent: true } : {}),
         modes: isExt
           ? (extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]))
-          : (ep.platform === "reddit" || ep.platform === "webhook"
+          : (ep.platform === "webhook"
             ? ["observe_and_digest"]
             : ["interactive", "observe_and_digest"]),
         scope: {
@@ -894,17 +841,6 @@ export function PartnerConnectorsSection({
     void invoke("agent_open_link", { url }).catch(() => {});
   };
 
-  const toggleQuickSubreddit = (sub: string) => {
-    setForm((prev) => {
-      const current = splitCsv(prev.subreddits);
-      const exists = current.some((item) => item.toLowerCase() === sub.toLowerCase());
-      const next = exists
-        ? current.filter((item) => item.toLowerCase() !== sub.toLowerCase())
-        : [...current, sub];
-      return { ...prev, subreddits: next.join(", ") };
-    });
-  };
-
   const toggleMode = (mode: ConnectorMode) => {
     setForm((prev) => {
       const exists = prev.modes.includes(mode);
@@ -915,8 +851,6 @@ export function PartnerConnectorsSection({
 
   const buildPayload = (): PartnerConnectorUpsertInput => {
     const ownerIds = splitCsv(form.ownerCanonicalIds);
-    const subreddits = splitCsv(form.subreddits);
-    const keywords = splitCsv(form.keywords);
     const allowChatIds = splitCsv(form.allowChatIds);
     const urgentKeywords = splitCsv(form.urgentKeywords);
 
@@ -933,10 +867,6 @@ export function PartnerConnectorsSection({
     } else if (form.platform === "wecom") {
       if (form.wecomBotId.trim()) secrets.botId = form.wecomBotId.trim();
       if (form.wecomBotSecret.trim()) secrets.botSecret = form.wecomBotSecret.trim();
-    } else if (form.platform === "reddit" && form.redditMode === "oauth") {
-      if (form.redditClientId.trim()) secrets.redditClientId = form.redditClientId.trim();
-      if (form.redditClientSecret.trim()) secrets.redditClientSecret = form.redditClientSecret.trim();
-      if (form.redditRefreshToken.trim()) secrets.redditRefreshToken = form.redditRefreshToken.trim();
     } else if (form.platform === "webhook") {
       if (form.webhookUrl.trim()) secrets.webhookUrl = form.webhookUrl.trim();
       if (form.webhookSecret.trim()) secrets.webhookSecret = form.webhookSecret.trim();
@@ -957,18 +887,14 @@ export function PartnerConnectorsSection({
           ? form.wechatBotId.trim()
           : form.platform === "wecom"
             ? form.wecomBotId.trim()
-            : form.platform === "reddit" && form.redditMode === "oauth"
-              ? form.redditClientId.trim()
-              : undefined;
+            : undefined;
 
     return {
       ...(form.bindingId ? { bindingId: form.bindingId } : {}),
       ...(form.endpointId ? { endpointId: form.endpointId } : {}),
       agentId: agentId ?? "",
       platform: form.platform,
-      identityKind: form.platform === "reddit"
-        ? (form.redditMode === "oauth" ? "user_oauth" : "feed_public")
-        : "bot",
+      identityKind: "bot",
       label: form.label.trim() || `${agentName} · ${getLabel(form.platform)}`,
       enabled: form.enabled,
       ...(externalAppId ? { externalAppId } : {}),
@@ -978,12 +904,6 @@ export function PartnerConnectorsSection({
         ...(form.platform === "dingtalk" && form.robotCode.trim() ? { robotCode: form.robotCode.trim() } : {}),
         ...(form.platform === "wechat" && form.wechatDomain.trim() ? { domain: form.wechatDomain.trim() } : {}),
         ...(form.platform === "wecom" && form.wecomWsUrl.trim() ? { domain: form.wecomWsUrl.trim() } : {}),
-        ...(form.platform === "reddit" ? {
-          useRssFallback: form.redditMode === "rss",
-          subreddits,
-          keywords,
-          pollIntervalSec: form.pollIntervalSec,
-        } : {}),
         ...(form.platform === "webhook" ? {
           ...(form.webhookUrl.trim() ? { webhookUrl: form.webhookUrl.trim() } : {}),
           webhookFormat: form.webhookFormat,
@@ -1008,8 +928,6 @@ export function PartnerConnectorsSection({
         groupReplyMode: form.groupReplyChoice === "smart_judge" ? "smart_judge" : "mention_only",
         typingReaction: form.typingReaction,
         allowChatIds,
-        subreddits,
-        keywords,
         pollIntervalSec: form.pollIntervalSec,
       },
       outboundPolicy: form.outboundPolicy,
@@ -1302,7 +1220,7 @@ export function PartnerConnectorsSection({
               const liveState = record.binding.enabled ? st.state : "offline";
               const platformShort = getShort(record.endpoint.platform);
               const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
-              const isChatPlatform = record.endpoint.platform !== "reddit" && record.endpoint.platform !== "webhook";
+              const isChatPlatform = record.endpoint.platform !== "webhook" && catalogByPlatform.get(record.endpoint.platform)?.role !== "feed";
               const connThreads = getThreadsForConnection(record.endpoint.id, record.endpoint.platform);
               return (
                 <div key={record.binding.id} className="pp-conn-live-item">
@@ -1357,7 +1275,7 @@ export function PartnerConnectorsSection({
                           disabled={busy}
                           onClick={() => { void handleSync(record.binding.id); }}
                         >
-                          {record.endpoint.platform === "reddit" || record.endpoint.platform === "webhook"
+                          {record.endpoint.platform === "webhook" || catalogByPlatform.get(record.endpoint.platform)?.role === "feed"
                             ? tr("同步", "Sync")
                             : tr("重连", "Reconnect")}
                         </button>
@@ -1507,10 +1425,8 @@ export function PartnerConnectorsSection({
                       : tr("调整该连接的策略与凭证", "Adjust policies and credentials for this connection"))
                     : isExternalPlatformId(form.platform)
                       ? (catalogByPlatform.get(form.platform)?.tagline || tr("通过连接器插件接入", "Connect via connector plugin"))
-                      : form.platform === "reddit"
-                        ? tr("输入子版块即可免登录订阅动态", "Enter subreddits to subscribe without signing in")
-                        : form.platform === "webhook"
-                          ? tr("粘贴目标 Webhook URL 即可接收定时汇报与自动推送", "Paste a target Webhook URL to receive scheduled reports and automated pushes")
+                      : form.platform === "webhook"
+                        ? tr("粘贴目标 Webhook URL 即可接收定时汇报与自动推送", "Paste a target Webhook URL to receive scheduled reports and automated pushes")
                           : form.platform === "wecom"
                             ? tr("填写企业微信智能机器人 Bot ID 与 Secret，WebSocket 长连接免公网直连", "Enter your WeCom Smart Bot ID and Secret to connect via persistent WebSocket with no public server")
                             : form.platform === "wechat"
@@ -1597,30 +1513,6 @@ export function PartnerConnectorsSection({
               </div>
             )}
 
-            {!form.bindingId && form.platform === "reddit" && (
-              <div className="pp-set-pills" role="tablist" aria-label={tr("Reddit 接入方式", "Reddit connection mode")}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={form.redditMode === "rss"}
-                  className="pp-set-pill"
-                  aria-pressed={form.redditMode === "rss"}
-                  onClick={() => setForm((prev) => ({ ...prev, redditMode: "rss" }))}
-                >
-                  {tr("免登录订阅", "RSS (No Login)")}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={form.redditMode === "oauth"}
-                  className="pp-set-pill"
-                  aria-pressed={form.redditMode === "oauth"}
-                  onClick={() => setForm((prev) => ({ ...prev, redditMode: "oauth" }))}
-                >
-                  {tr("OAuth 授权", "OAuth")}
-                </button>
-              </div>
-            )}
           </div>
 
           {/* Dedicated External Sessions View inside Edit Modal */}
@@ -2291,113 +2183,6 @@ export function PartnerConnectorsSection({
                   </>
                 )}
 
-                {form.platform === "reddit" && (
-                  <>
-                    {form.bindingId && (
-                      <div className="pp-set-row">
-                        <span className="pp-set-label">{tr("接入方式", "Connection Mode")}</span>
-                        <div className="pp-set-pills">
-                          <button
-                            type="button"
-                            className="pp-set-pill"
-                            aria-pressed={form.redditMode === "rss"}
-                            onClick={() => setForm((prev) => ({ ...prev, redditMode: "rss" }))}
-                          >
-                            {tr("免登录订阅", "RSS (No Login)")}
-                          </button>
-                          <button
-                            type="button"
-                            className="pp-set-pill"
-                            aria-pressed={form.redditMode === "oauth"}
-                            onClick={() => setForm((prev) => ({ ...prev, redditMode: "oauth" }))}
-                          >
-                            {tr("OAuth 授权", "OAuth")}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    <div className="pp-set-row pp-set-row-stack">
-                      <div className="pp-set-row-stack-head">
-                        <label className="pp-set-label" htmlFor="conn-rd-subs">{tr("监听子版块（Subreddits）", "Subreddits")}</label>
-                        <span className="pp-set-hint">{tr("多个用逗号分隔", "Comma-separated")}</span>
-                      </div>
-                      <input
-                        id="conn-rd-subs"
-                        type="text"
-                        className="pp-set-input pp-set-input-mono pp-conn-full-input"
-                        placeholder={tr("例如：LocalLLaMA, MachineLearning", "e.g. LocalLLaMA, MachineLearning")}
-                        value={form.subreddits}
-                        onChange={(e) => setForm((prev) => ({ ...prev, subreddits: e.target.value }))}
-                      />
-                      <div className="pp-set-pills pp-set-pills-start">
-                        {REDDIT_QUICK_SUBS.map((sub) => {
-                          const active = splitCsv(form.subreddits).some((s) => s.toLowerCase() === sub.toLowerCase());
-                          return (
-                            <button
-                              key={sub}
-                              type="button"
-                              className="pp-set-pill"
-                              aria-pressed={active}
-                              onClick={() => toggleQuickSubreddit(sub)}
-                            >
-                              r/{sub}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-rd-kw">{tr("关键词筛选（可选）", "Keyword Filter (optional)")}</label>
-                      <input
-                        id="conn-rd-kw"
-                        type="text"
-                        className="pp-set-input"
-                        placeholder={tr("留空监听热门动态", "Leave blank to follow hot posts")}
-                        value={form.keywords}
-                        onChange={(e) => setForm((prev) => ({ ...prev, keywords: e.target.value }))}
-                      />
-                    </div>
-                    {form.redditMode === "oauth" && (
-                      <>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-rd-cid">OAuth Client ID</label>
-                          <input
-                            id="conn-rd-cid"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            value={form.redditClientId}
-                            onChange={(e) => setForm((prev) => ({ ...prev, redditClientId: e.target.value }))}
-                          />
-                        </div>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-rd-csec">Client Secret</label>
-                          <input
-                            id="conn-rd-csec"
-                            type="password"
-                            className="pp-set-input pp-set-input-mono"
-                            placeholder={form.hasExistingSecret ? tr("已保存（留空不变）", "Saved (leave blank to keep)") : tr("可选", "Optional")}
-                            value={form.redditClientSecret}
-                            onChange={(e) => setForm((prev) => ({ ...prev, redditClientSecret: e.target.value }))}
-                          />
-                        </div>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-rd-rt">Refresh Token</label>
-                          <input
-                            id="conn-rd-rt"
-                            type="password"
-                            className="pp-set-input pp-set-input-mono"
-                            placeholder={form.hasExistingSecret
-                              ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
-                              : tr("填写 Refresh Token", "Enter Refresh Token")}
-                            value={form.redditRefreshToken}
-                            onChange={(e) => setForm((prev) => ({ ...prev, redditRefreshToken: e.target.value }))}
-                          />
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-
                 {/* When editing an existing connection, expose core behavior settings directly */}
                 {form.bindingId && (
                   <>
@@ -2411,7 +2196,7 @@ export function PartnerConnectorsSection({
                         </div>
                       </div>
                     )}
-                    {form.platform !== "reddit" && form.platform !== "webhook" && form.platform !== "wechat" && (
+                    {form.platform !== "webhook" && form.platform !== "wechat" && (
                       <>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
@@ -2705,7 +2490,7 @@ export function PartnerConnectorsSection({
 
                     {!form.bindingId && (
                       <>
-                        {form.platform !== "reddit" && form.platform !== "webhook" && form.platform !== "wechat" && (
+                        {form.platform !== "webhook" && form.platform !== "wechat" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <label className="pp-set-label" htmlFor="conn-group-policy-adv">{tr("群聊回复", "Group Replies")}</label>
@@ -2800,7 +2585,7 @@ export function PartnerConnectorsSection({
                       </>
                     )}
 
-                    {form.platform !== "reddit" && form.platform !== "webhook" && (
+                    {form.platform !== "webhook" && (
                       <>
                         {form.platform !== "wechat" && form.groupReplyChoice !== "disabled" && (
                           <div className="pp-set-row">
@@ -2920,7 +2705,7 @@ export function PartnerConnectorsSection({
                       />
                     </div>
 
-                    {(form.platform === "reddit" || (form.platform === "webhook" && Boolean(form.webhookPollUrl.trim()))) && (
+                    {(form.platform === "webhook" && Boolean(form.webhookPollUrl.trim())) && (
                       <div className="pp-set-row">
                         <label className="pp-set-label" htmlFor="conn-poll-sec">{tr("轮询间隔（秒）", "Poll Interval (seconds)")}</label>
                         <input

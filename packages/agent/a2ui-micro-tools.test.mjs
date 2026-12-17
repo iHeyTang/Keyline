@@ -11,7 +11,8 @@ import {
   resolveA2UIValue,
   setDataAtPath,
 } from "./a2ui.ts";
-import { BUILTIN_A2UI_TOOLS, runBuiltinToolHeadless } from "./builtin-tools.ts";
+import { BUILTIN_A2UI_TOOLS } from "./builtin-tools.ts";
+import { encodeQrSvg } from "./qr-encode.ts";
 import { AgentEngine } from "./engine.ts";
 import { transformJson } from "./json-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -85,7 +86,7 @@ test("Text diff engine computes LCS stats, unified patch, and ignoreWhitespace c
   assert.equal(wsSame.stats.identical, true);
 });
 
-test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and run headless via runBuiltinToolHeadless", () => {
+test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and prune retired builtins on upgrade", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-a2ui-builtins-"));
   try {
     const store = new AgentStore(dir);
@@ -94,38 +95,31 @@ test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and run headless
       assert.equal(tools.length, BUILTIN_A2UI_TOOLS.length);
       assert.deepEqual(
         tools.map((t) => t.id).sort(),
-        [
-          "keyline.calc-converter",
-          "keyline.clipboard-history",
-          "keyline.color-picker",
-          "keyline.diff",
-          "keyline.image-compressor",
-          "keyline.json-viewer",
-          "keyline.qr-code",
-          "keyline.quick-files",
-        ],
+        ["keyline.clipboard-history"],
       );
 
       // Disabling a builtin tool is preserved across re-sync
-      store.workspace.setToolEnabled("keyline.diff", false);
+      store.workspace.setToolEnabled("keyline.clipboard-history", false);
       store.workspace.syncBuiltinTools(
         BUILTIN_A2UI_TOOLS.map((t) => ({ id: t.id, title: t.title, description: t.description, enabled: true })),
       );
-      assert.equal(store.workspace.getTool("keyline.diff").enabled, false);
+      assert.equal(store.workspace.getTool("keyline.clipboard-history").enabled, false);
 
-      // Simulate an upgraded user_version=10 DB with empty/stale legacy builtin rows
+      // Simulate an upgraded DB with stale extracted/legacy builtin rows
       store.workspace.syncBuiltinTools([
         { id: "keyline.hosts", title: "Hosts", enabled: true },
         { id: "keyline.diff", title: "文本对比", enabled: true },
+        { id: "keyline.json-viewer", title: "JSON 工具", enabled: true },
+        { id: "keyline.clipboard-history", title: "剪贴板历史", enabled: true },
       ]);
-      store.workspace.setToolEnabled("keyline.diff", false);
-      store.workspace.setToolLauncherVisibility("keyline.diff", false);
+      store.workspace.setToolEnabled("keyline.clipboard-history", false);
+      store.workspace.setToolLauncherVisibility("keyline.clipboard-history", false);
     } finally {
       store.close();
     }
 
-    // Reopening the upgraded DB must re-seed all official built-in A2UI tools,
-    // prune retired legacy builtins, and preserve user toggles.
+    // Reopening the upgraded DB must keep core builtin tools,
+    // prune retired/extracted legacy builtins, and preserve user toggles.
     const reopened = new AgentStore(dir);
     try {
       const reopenedTools = reopened.workspace.listTools({ sourceKind: "builtin" });
@@ -134,8 +128,10 @@ test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and run headless
         BUILTIN_A2UI_TOOLS.map((t) => t.id).sort(),
       );
       assert.equal(reopened.workspace.findTool("keyline.hosts"), undefined);
-      assert.equal(reopened.workspace.getTool("keyline.diff").enabled, false);
-      assert.equal(reopened.workspace.getTool("keyline.diff").showInLauncher, false);
+      assert.equal(reopened.workspace.findTool("keyline.diff"), undefined);
+      assert.equal(reopened.workspace.findTool("keyline.json-viewer"), undefined);
+      assert.equal(reopened.workspace.getTool("keyline.clipboard-history").enabled, false);
+      assert.equal(reopened.workspace.getTool("keyline.clipboard-history").showInLauncher, false);
     } finally {
       reopened.close();
     }
@@ -154,10 +150,9 @@ test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and run headless
       reopenedEmpty.close();
     }
 
-    const qrRes = runBuiltinToolHeadless("keyline.qr-code", { text: "https://keyline.dev" });
-    assert.equal(qrRes.artifacts.length, 1);
-    assert.equal(qrRes.artifacts[0]?.mimeType, "image/svg+xml");
-    assert.match(qrRes.artifacts[0]?.text ?? "", /<svg/);
+    // Shared pure-TS QR SVG utility remains available for connector onboarding
+    const qrSvg = encodeQrSvg("https://keyline.dev");
+    assert.match(qrSvg, /<svg/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -396,7 +396,7 @@ export class ConnectorStore {
       ?? existingEndpoint?.identityKind
       ?? (input.platform === "github"
         ? "user_oauth"
-        : input.platform === "reddit" && input.config?.useRssFallback
+        : input.config?.useRssFallback
           ? "feed_public"
           : "bot");
     const label = input.label.trim() || existingEndpoint?.label || `${input.platform} 连接`;

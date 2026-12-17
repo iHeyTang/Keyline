@@ -45,7 +45,9 @@ const KNOWN_PLATFORMS: Record<string, ConnectorPlatform> = {
   wecom: "wecom",
   wework: "wecom",
   github: "github",
-  reddit: "reddit",
+  slack: "ext:slack",
+  telegram: "ext:telegram",
+  reddit: "ext:reddit",
   webhook: "webhook",
   "通用 webhook": "webhook",
 };
@@ -70,19 +72,32 @@ export function cleanExternalChannelTitle(rawTitle?: string | null, platformLabe
   return stripped;
 }
 
+function formatExtPlatformLabel(extKey: string): string {
+  const clean = extKey.replace(/^ext:/, "").replace(/^keyline-connector-/, "");
+  if (clean === "slack") return "Slack";
+  if (clean === "telegram") return "Telegram";
+  if (clean === "reddit") return "Reddit";
+  if (clean === "email") return "Email";
+  if (clean === "caldav") return "CalDAV";
+  if (clean === "notion") return "Notion";
+  if (clean === "linear") return "Linear";
+  return clean || tr("外部", "External");
+}
+
 function resolvePlatformKey(platform?: string, platformLabel?: string): ConnectorPlatform | "external" {
   if (
     platform === "feishu"
     || platform === "dingtalk"
     || platform === "wechat"
     || platform === "wecom"
-    || platform === "slack"
-    || platform === "telegram"
-    || platform === "reddit"
+    || platform === "github"
     || platform === "webhook"
     || (typeof platform === "string" && platform.startsWith("ext:"))
   ) {
     return platform as ConnectorPlatform;
+  }
+  if (platform === "slack" || platform === "telegram" || platform === "reddit" || platform === "email" || platform === "caldav" || platform === "notion" || platform === "linear") {
+    return `ext:${platform}` as ConnectorPlatform;
   }
   const key = (platformLabel ?? platform ?? "").trim().toLowerCase();
   return KNOWN_PLATFORMS[key] ?? KNOWN_PLATFORMS[(platformLabel ?? "").trim()] ?? "external";
@@ -96,13 +111,10 @@ function localizePlatformLabel(
     : platformKey === "dingtalk" ? tr("钉钉", "DingTalk")
       : platformKey === "wechat" ? tr("微信", "WeChat")
         : platformKey === "wecom" ? tr("企业微信", "WeCom")
-          : platformKey === "slack" ? "Slack"
-            : platformKey === "telegram" ? "Telegram"
-              : platformKey === "reddit" ? "Reddit"
-                : platformKey === "webhook" ? "Webhook"
-                  : typeof platformKey === "string" && platformKey.startsWith("ext:")
-                    ? platformKey.slice(4) || tr("外部", "External")
-                    : tr("外部", "External");
+          : platformKey === "webhook" ? "Webhook"
+            : typeof platformKey === "string" && platformKey.startsWith("ext:")
+              ? formatExtPlatformLabel(platformKey)
+              : tr("外部", "External");
   const trimmed = rawLabel?.trim();
   if (!trimmed) return canonical;
   if (
@@ -125,9 +137,9 @@ function platformLabelFromId(channelId?: string): { platformKey: ConnectorPlatfo
   if (channelId?.startsWith("ext:dingtalk:")) return { platformKey: "dingtalk", platformLabel: tr("钉钉", "DingTalk") };
   if (channelId?.startsWith("ext:wechat:")) return { platformKey: "wechat", platformLabel: tr("微信", "WeChat") };
   if (channelId?.startsWith("ext:wecom:")) return { platformKey: "wecom", platformLabel: tr("企业微信", "WeCom") };
-  if (channelId?.startsWith("ext:slack:")) return { platformKey: "slack", platformLabel: "Slack" };
-  if (channelId?.startsWith("ext:telegram:")) return { platformKey: "telegram", platformLabel: "Telegram" };
-  if (channelId?.startsWith("ext:reddit:")) return { platformKey: "reddit", platformLabel: "Reddit" };
+  if (channelId?.startsWith("ext:slack:")) return { platformKey: "ext:slack", platformLabel: "Slack" };
+  if (channelId?.startsWith("ext:telegram:")) return { platformKey: "ext:telegram", platformLabel: "Telegram" };
+  if (channelId?.startsWith("ext:reddit:")) return { platformKey: "ext:reddit", platformLabel: "Reddit" };
   if (channelId?.startsWith("ext:webhook:")) return { platformKey: "webhook", platformLabel: "Webhook" };
   if (channelId?.startsWith("ext:ext:")) {
     const rest = channelId.slice("ext:".length);
@@ -135,7 +147,7 @@ function platformLabelFromId(channelId?: string): { platformKey: ConnectorPlatfo
     const extPlatform = secondColon > 4 ? rest.slice(0, secondColon) : rest;
     return {
       platformKey: extPlatform as ConnectorPlatform,
-      platformLabel: extPlatform.slice(4) || tr("外部", "External"),
+      platformLabel: formatExtPlatformLabel(extPlatform),
     };
   }
   return { platformKey: "external", platformLabel: tr("外部", "External") };
@@ -354,15 +366,11 @@ export function formatExternalChannelBadge(
         ? tr("微信", "WeChat")
         : platformKey === "wecom"
           ? tr("企业微信", "WeCom")
-          : platformKey === "slack"
-            ? "Slack"
-            : platformKey === "telegram"
-              ? "Telegram"
-              : platformKey === "reddit"
-                ? "Reddit"
-                : platformKey === "webhook"
-                  ? "Webhook"
-                  : fromId.platformLabel;
+          : platformKey === "webhook"
+            ? "Webhook"
+            : typeof platformKey === "string" && platformKey.startsWith("ext:")
+              ? formatExtPlatformLabel(platformKey)
+              : fromId.platformLabel;
   const rawCleanTitle = cleanExternalChannelTitle(channelLink?.externalTitle || channel.title, platformLabel)
     || channel.title;
   const sourceKind = channelLink?.sourceKind ?? inferSourceKindFromLegacyTitle(rawCleanTitle);
@@ -379,7 +387,8 @@ export function formatExternalChannelBadge(
     scopeTag = tr("帖子", "Post");
   }
 
-  const channelScopeLabel = platformKey === "reddit"
+  const isAsciiPlatform = /^[A-Za-z0-9]/.test(platformLabel);
+  const channelScopeLabel = isAsciiPlatform
     ? `${platformLabel} ${scopeTag}`
     : tr("{platform}{scope}", "{platform} {scope}", { platform: platformLabel, scope: scopeTag });
 

@@ -23,7 +23,6 @@ import {
   parseFeishuReceiveEvent,
 } from "./connectors/plugins/feishu-plugin.ts";
 import { parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
-import { parseRedditAtomFeed } from "./connectors/plugins/reddit-plugin.ts";
 import { parseWeChatIlinkMessage, wechatPlugin } from "./connectors/plugins/wechat-plugin.ts";
 import { parseWeComBotCallback, wecomPlugin } from "./connectors/plugins/wecom-plugin.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
@@ -117,7 +116,7 @@ describe("Partner Multi-Platform Connectors", () => {
     assert.equal(Buffer.from(full).toString("utf8"), "AAABBBCCC");
   });
 
-  it("supports N:M bindings (1 partner across Feishu+DingTalk+Reddit AND 2 partners with 2 Feishu bots) with keychain secret isolation", async () => {
+  it("supports N:M bindings (1 partner across Feishu+DingTalk+Webhook AND 2 partners with 2 Feishu bots) with keychain secret isolation", async () => {
     const dir = makeTempDir();
     tempDirs.push(dir);
     const keychain = new Map();
@@ -153,27 +152,31 @@ describe("Partner Multi-Platform Connectors", () => {
         res.end(JSON.stringify({ errcode: 0, errmsg: "ok" }));
         return;
       }
-      if (url.pathname === "/r/LocalLLaMA/new/.rss") {
-        res.writeHead(200, { "content-type": "application/atom+xml" });
-        res.end(`<?xml version="1.0" encoding="UTF-8"?>
-          <feed xmlns="http://www.w3.org/2005/Atom">
-            <entry>
-              <id>t3_rss_002</id>
-              <title>Urgent: New Local Agent Runtime Benchmark</title>
-              <author><name>/u/alice_dev</name></author>
-              <link href="https://www.reddit.com/r/LocalLLaMA/comments/rss002"/>
-              <content>Testing multi-platform connector polling.</content>
-              <updated>2026-12-09T03:00:00Z</updated>
-            </entry>
-            <entry>
-              <id>t3_rss_001</id>
-              <title>Weekly Discussion Thread</title>
-              <author><name>/u/bob_ml</name></author>
-              <link href="https://www.reddit.com/r/LocalLLaMA/comments/rss001"/>
-              <content>Share your local LLM setups.</content>
-              <updated>2026-12-09T02:00:00Z</updated>
-            </entry>
-          </feed>`);
+      if (url.pathname === "/webhook-push") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (url.pathname === "/webhook-feed") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          items: [
+            {
+              id: "wh_item_002",
+              title: "Urgent: New Local Agent Runtime Benchmark",
+              text: "Urgent: New Local Agent Runtime Benchmark — Testing multi-platform connector polling.",
+              author: "alice_dev",
+              url: "https://example.com/feed/002",
+            },
+            {
+              id: "wh_item_001",
+              title: "Weekly Discussion Thread",
+              text: "Weekly Discussion Thread — Share your local LLM setups.",
+              author: "bob_ml",
+              url: "https://example.com/feed/001",
+            },
+          ],
+        }));
         return;
       }
       res.writeHead(404, { "content-type": "application/json" });
@@ -214,7 +217,7 @@ describe("Partner Multi-Platform Connectors", () => {
         description: "负责代码排查与技术评估",
       });
 
-      // Partner A connects to Feishu + DingTalk + Reddit simultaneously (enabled=false so no live WS loop interferes)
+      // Partner A connects to Feishu + DingTalk + Webhook simultaneously (enabled=false so no live WS loop interferes)
       const fsA = await engine.handle("connector_upsert", {
         agentId: partnerA.id,
         platform: "feishu",
@@ -235,12 +238,12 @@ describe("Partner Multi-Platform Connectors", () => {
         modes: ["interactive"],
         outboundPolicy: "auto_in_allowlist",
       });
-      const rdA = await engine.handle("connector_upsert", {
+      const whA = await engine.handle("connector_upsert", {
         agentId: partnerA.id,
-        platform: "reddit",
-        label: "A 的 Reddit 监听",
+        platform: "webhook",
+        label: "A 的 Webhook 订阅",
         enabled: false,
-        config: { publicBaseUrl: mockServer.baseUrl, useRssFallback: true, subreddits: ["LocalLLaMA"] },
+        config: { webhookUrl: `${mockServer.baseUrl}/webhook-push`, pollUrl: `${mockServer.baseUrl}/webhook-feed` },
         modes: ["observe_and_digest"],
         outboundPolicy: "read_only",
       });
@@ -274,8 +277,8 @@ describe("Partner Multi-Platform Connectors", () => {
       const verifyDingTalk = await engine.handle("connector_test", { bindingId: dtA.binding.id });
       assert.equal(verifyDingTalk.ok, true);
 
-      const verifyReddit = await engine.handle("connector_test", { bindingId: rdA.binding.id });
-      assert.equal(verifyReddit.ok, true);
+      const verifyWebhook = await engine.handle("connector_test", { bindingId: whA.binding.id });
+      assert.equal(verifyWebhook.ok, true);
 
       // Test DingTalk chunked send (>2000 chars splits cleanly into 2 chunks)
       const longText = "这是一段很长的钉钉回复内容。\n".repeat(180);
@@ -290,17 +293,17 @@ describe("Partner Multi-Platform Connectors", () => {
       assert.equal(dtSend.chunksSent, 2);
       assert.equal(sentDingTalkMessages.length, 2);
 
-      // Test Reddit RSS poll + cursor dedup + digest generation
-      store.connectors.setBindingEnabled(rdA.binding.id, true);
-      const firstPollCount = await engine.connectors.pollEndpointOnce(rdA.endpoint.id);
+      // Test Webhook feed poll + cursor dedup + digest generation
+      store.connectors.setBindingEnabled(whA.binding.id, true);
+      const firstPollCount = await engine.connectors.pollEndpointOnce(whA.endpoint.id);
       assert.equal(firstPollCount, 2);
       // Second poll with same feed must ingest 0 duplicates (cursor + idempotent DB)
-      const secondPollCount = await engine.connectors.pollEndpointOnce(rdA.endpoint.id);
+      const secondPollCount = await engine.connectors.pollEndpointOnce(whA.endpoint.id);
       assert.equal(secondPollCount, 0);
 
       const digest = engine.handle("connector_digest_now", { agentId: partnerA.id, markDigested: true });
       assert.equal(digest.eventCount, 2);
-      assert.ok(digest.markdown.includes("Reddit"));
+      assert.ok(digest.markdown.includes("Webhook"));
       assert.ok(digest.markdown.includes("Urgent: New Local Agent Runtime Benchmark"));
       const digestAgain = engine.handle("connector_digest_now", { agentId: partnerA.id, markDigested: true });
       assert.equal(digestAgain.eventCount, 0);
@@ -370,12 +373,12 @@ describe("Partner Multi-Platform Connectors", () => {
       });
       const connRd = store.connectors.upsertPartnerConnector({
         agentId: partner.id,
-        platform: "reddit",
+        platform: "ext:keyline-connector-reddit",
         label: "Reddit",
         enabled: false,
       });
 
-      // Create 3 distinct channels for the SAME partner: Desktop, Feishu Group, Reddit Thread
+      // Create 3 distinct channels for the SAME partner: Desktop, Feishu Group, External Reddit Plugin Thread
       const desktopCh = store.workspace.createChannel({
         id: "channel:dm:multi-chan",
         kind: "direct",
@@ -389,7 +392,7 @@ describe("Partner Multi-Platform Connectors", () => {
         primaryAgentId: partner.id,
       });
       const redditCh = store.workspace.createChannel({
-        id: "ext:reddit:thread1",
+        id: "ext:ext:keyline-connector-reddit:thread1",
         kind: "direct",
         title: "[Reddit] r/LocalLLaMA",
         primaryAgentId: partner.id,
@@ -409,7 +412,7 @@ describe("Partner Multi-Platform Connectors", () => {
         channelId: redditCh.id,
         agentId: partner.id,
         endpointId: connRd.endpoint.id,
-        platform: "reddit",
+        platform: "ext:keyline-connector-reddit",
         externalChatId: "r/LocalLLaMA",
         externalThreadId: "t3_xyz",
         sourceKind: "forum_thread",
@@ -770,7 +773,7 @@ describe("Partner Multi-Platform Connectors", () => {
         "external_group_relay must be hidden when remainingHops === 0",
       );
 
-      // Direct DingTalk parser & Reddit Atom parser unit sanity checks
+      // Direct DingTalk parser unit sanity check
       const dtEv = parseDingTalkBotCallback("ep:dt:1", {
         conversationId: "cid_1",
         conversationType: "2",
@@ -783,12 +786,6 @@ describe("Partner Multi-Platform Connectors", () => {
       assert.equal(dtEv.platform, "dingtalk");
       assert.equal(dtEv.sourceKind, "group");
       assert.equal(dtEv.text, "帮我看看日志");
-
-      const rssItems = parseRedditAtomFeed("ep:rd:1", "LocalLLaMA", `
-        <feed><entry><id>t3_1</id><title>Hello &amp; World</title><author><name>/u/test</name></author><link href="https://reddit.com/r/LocalLLaMA/1"/></entry></feed>
-      `);
-      assert.equal(rssItems.length, 1);
-      assert.equal(rssItems[0].text, "Hello & World");
     } finally {
       manager.close();
       await mcp.close();
@@ -2667,7 +2664,7 @@ describe("Partner Multi-Platform Connectors", () => {
       ensureChannelRecord: () => {},
       onTriggerPartnerTurn: async () => undefined,
       onRequestExternalSendApproval: () => {},
-      plugins: [makeStubPlugin("feishu"), makeStubPlugin("wechat"), makeStubPlugin("wecom"), makeStubPlugin("reddit")],
+      plugins: [makeStubPlugin("feishu"), makeStubPlugin("wechat"), makeStubPlugin("wecom"), makeStubPlugin("webhook")],
     });
 
     try {
