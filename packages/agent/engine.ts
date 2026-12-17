@@ -4933,10 +4933,8 @@ export class AgentEngine {
         const email = validation(args.email, "邮箱地址", 200);
         const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
         const inviteCode = typeof args.inviteCode === "string" && args.inviteCode.trim() ? args.inviteCode.trim() : undefined;
-        const purpose = args.purpose === "register" || args.purpose === "reset_password" ? args.purpose : "login";
         return this.cloudService.sendEmailCode({
           email,
-          purpose,
           ...(inviteCode ? { inviteCode } : {}),
           ...(serverUrl ? { serverUrl } : {}),
         });
@@ -4944,7 +4942,6 @@ export class AgentEngine {
       case "cloud_auth_verify_code": {
         const email = validation(args.email, "邮箱地址", 200);
         const code = validation(args.code, "验证码", 16);
-        const password = typeof args.password === "string" && args.password ? args.password : undefined;
         const displayName = typeof args.displayName === "string" && args.displayName.trim() ? args.displayName.trim() : undefined;
         const inviteCode = typeof args.inviteCode === "string" && args.inviteCode.trim() ? args.inviteCode.trim() : undefined;
         const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
@@ -4952,59 +4949,8 @@ export class AgentEngine {
           const status = await this.cloudService.verifyEmailCode({
             email,
             code,
-            ...(password ? { password } : {}),
             ...(displayName ? { displayName } : {}),
             ...(inviteCode ? { inviteCode } : {}),
-            ...(serverUrl ? { serverUrl } : {}),
-          });
-          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
-          return status;
-        })();
-      }
-      case "cloud_auth_register": {
-        const email = validation(args.email, "邮箱地址", 200);
-        const password = validation(args.password, "密码", 128);
-        const code = typeof args.code === "string" && args.code.trim() ? args.code.trim() : undefined;
-        const displayName = typeof args.displayName === "string" && args.displayName.trim() ? args.displayName.trim() : undefined;
-        const inviteCode = typeof args.inviteCode === "string" && args.inviteCode.trim() ? args.inviteCode.trim() : undefined;
-        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
-        return (async () => {
-          const status = await this.cloudService.registerWithPassword({
-            email,
-            password,
-            ...(code ? { code } : {}),
-            ...(displayName ? { displayName } : {}),
-            ...(inviteCode ? { inviteCode } : {}),
-            ...(serverUrl ? { serverUrl } : {}),
-          });
-          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
-          return status;
-        })();
-      }
-      case "cloud_auth_login": {
-        const email = validation(args.email, "邮箱地址", 200);
-        const password = validation(args.password, "密码", 128);
-        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
-        return (async () => {
-          const status = await this.cloudService.loginWithPassword({
-            email,
-            password,
-            ...(serverUrl ? { serverUrl } : {}),
-          });
-          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
-          return status;
-        })();
-      }
-      case "cloud_auth_reset_password": {
-        const email = validation(args.email, "邮箱地址", 200);
-        const code = validation(args.code, "验证码", 16);
-        const newPassword = validation(args.newPassword, "新密码", 128);
-        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
-        return (async () => {
-          const status = await this.cloudService.resetPasswordWithCode({
-            email,
-            code,
-            newPassword,
             ...(serverUrl ? { serverUrl } : {}),
           });
           updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });

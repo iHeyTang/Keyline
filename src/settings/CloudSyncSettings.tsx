@@ -383,7 +383,6 @@ export function CloudSyncPreferences({
 
   const handleOpenUnifiedAccountAuth = () => {
     openKeylineAccountAuthModal({
-      initialView: "login",
       contextHint: "登录后即可开启 Keyline 官方云同步，并共用跨设备协作身份",
       onSuccess: (next) => {
         setCloudStatus(next);

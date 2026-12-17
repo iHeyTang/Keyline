@@ -27,7 +27,16 @@ export interface KeylineCloudRegistrationPolicy {
   allowPublicRegistration: boolean;
   inviteCodeRequired: boolean;
   emailAllowlistActive: boolean;
-  requireEmailCodeOnRegister: boolean;
+}
+
+export interface KeylineCloudSendCodeResult {
+  sent: boolean;
+  expiresInSeconds?: number;
+  devCode?: string;
+  isNewUser?: boolean;
+  inviteCodeRequired?: boolean;
+  inviteCodeInvalid?: boolean;
+  message?: string;
 }
 
 export interface KeylineCloudUser {
@@ -36,7 +45,6 @@ export interface KeylineCloudUser {
   displayName: string;
   plan: string;
   region: string;
-  hasPassword: boolean;
 }
 
 export interface KeylineCloudTokenBundle {
@@ -496,7 +504,6 @@ export class KeylineCloudService {
           displayName: me.user.displayName,
           plan: me.user.plan,
           region: me.user.region,
-          hasPassword: me.user.hasPassword,
         };
         this.state.regionRouting = me.regionRouting;
         this.state.latestSyncSeq = Number(me.user.latestSyncSeq) || 0;
@@ -639,28 +646,62 @@ export class KeylineCloudService {
 
   async sendEmailCode(params: {
     email: string;
-    purpose?: "login" | "register" | "reset_password";
     inviteCode?: string;
     serverUrl?: string;
-  }): Promise<{ sent: boolean; expiresInSeconds: number; devCode?: string }> {
+  }): Promise<KeylineCloudSendCodeResult> {
     const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
     if (serverUrl !== this.state.serverUrl) {
       await this.setServerUrl(serverUrl);
     }
-    return this.rawJson(serverUrl, "/v1/auth/email/code", {
-      method: "POST",
-      body: {
-        email: params.email.trim(),
-        purpose: params.purpose ?? "login",
-        ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
-      },
-    });
+    const cleanInvite = params.inviteCode?.trim() || undefined;
+    try {
+      const res = await this.rawJson<{
+        ok?: boolean;
+        sent?: boolean;
+        expiresInSeconds?: number;
+        devCode?: string;
+        isNewUser?: boolean;
+        inviteCodeRequired?: boolean;
+        message?: string;
+      }>(serverUrl, "/v1/auth/email/code", {
+        method: "POST",
+        body: {
+          email: params.email.trim(),
+          ...(cleanInvite ? { inviteCode: cleanInvite } : {}),
+        },
+      });
+      return {
+        sent: res.sent !== false,
+        ...(typeof res.expiresInSeconds === "number" ? { expiresInSeconds: res.expiresInSeconds } : {}),
+        ...(typeof res.devCode === "string" ? { devCode: res.devCode } : {}),
+        ...(typeof res.isNewUser === "boolean" ? { isNewUser: res.isNewUser } : {}),
+        inviteCodeRequired: Boolean(res.inviteCodeRequired),
+        inviteCodeInvalid: false,
+        ...(typeof res.message === "string" ? { message: res.message } : {}),
+      };
+    } catch (failure) {
+      const err = failure as Error & { statusCode?: number; code?: string };
+      if (err?.code === "INVITE_CODE_REQUIRED" || err?.code === "INVITE_CODE_INVALID") {
+        const inviteCodeInvalid = err.code === "INVITE_CODE_INVALID" || Boolean(cleanInvite);
+        return {
+          sent: false,
+          isNewUser: true,
+          inviteCodeRequired: true,
+          inviteCodeInvalid,
+          message:
+            err.message
+            || (inviteCodeInvalid
+              ? "内测邀请码无效，请核对后重试。"
+              : "该邮箱尚未注册，请填写内测邀请码后再发送验证码。"),
+        };
+      }
+      throw failure;
+    }
   }
 
   async verifyEmailCode(params: {
     email: string;
     code: string;
-    password?: string;
     displayName?: string;
     inviteCode?: string;
     serverUrl?: string;
@@ -681,98 +722,8 @@ export class KeylineCloudService {
       body: {
         email: params.email.trim(),
         code: params.code.trim(),
-        ...(params.password?.trim() ? { password: params.password } : {}),
         ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
         ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
-        device,
-      },
-    });
-    return this.applyAuthSessionResponse(serverUrl, res);
-  }
-
-  async registerWithPassword(params: {
-    email: string;
-    password: string;
-    code?: string;
-    displayName?: string;
-    inviteCode?: string;
-    serverUrl?: string;
-  }): Promise<KeylineCloudStatusSnapshot> {
-    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
-    if (serverUrl !== this.state.serverUrl) {
-      await this.setServerUrl(serverUrl);
-    }
-    const device = await this.buildDeviceAuthPayload();
-    const res = await this.rawJson<{
-      ok: boolean;
-      user: KeylineCloudUser;
-      device: { deviceId: string; name: string };
-      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
-      regionRouting: KeylineCloudRegionRouting;
-    }>(serverUrl, "/v1/auth/register", {
-      method: "POST",
-      body: {
-        email: params.email.trim(),
-        password: params.password,
-        ...(params.code?.trim() ? { code: params.code.trim() } : {}),
-        ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
-        ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
-        device,
-      },
-    });
-    return this.applyAuthSessionResponse(serverUrl, res);
-  }
-
-  async loginWithPassword(params: {
-    email: string;
-    password: string;
-    serverUrl?: string;
-  }): Promise<KeylineCloudStatusSnapshot> {
-    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
-    if (serverUrl !== this.state.serverUrl) {
-      await this.setServerUrl(serverUrl);
-    }
-    const device = await this.buildDeviceAuthPayload();
-    const res = await this.rawJson<{
-      ok: boolean;
-      user: KeylineCloudUser;
-      device: { deviceId: string; name: string };
-      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
-      regionRouting: KeylineCloudRegionRouting;
-    }>(serverUrl, "/v1/auth/login", {
-      method: "POST",
-      body: {
-        email: params.email.trim(),
-        password: params.password,
-        device,
-      },
-    });
-    return this.applyAuthSessionResponse(serverUrl, res);
-  }
-
-  async resetPasswordWithCode(params: {
-    email: string;
-    code: string;
-    newPassword: string;
-    serverUrl?: string;
-  }): Promise<KeylineCloudStatusSnapshot> {
-    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
-    if (serverUrl !== this.state.serverUrl) {
-      await this.setServerUrl(serverUrl);
-    }
-    const device = await this.buildDeviceAuthPayload();
-    const res = await this.rawJson<{
-      ok: boolean;
-      user: KeylineCloudUser;
-      device: { deviceId: string; name: string };
-      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
-      regionRouting: KeylineCloudRegionRouting;
-    }>(serverUrl, "/v1/auth/password/reset", {
-      method: "POST",
-      body: {
-        email: params.email.trim(),
-        code: params.code.trim(),
-        newPassword: params.newPassword,
         device,
       },
     });

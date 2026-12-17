@@ -9,7 +9,6 @@ export interface CloudRegistrationPolicyView {
   allowPublicRegistration: boolean;
   inviteCodeRequired: boolean;
   emailAllowlistActive: boolean;
-  requireEmailCodeOnRegister: boolean;
 }
 
 export interface CloudUserView {
@@ -18,7 +17,6 @@ export interface CloudUserView {
   displayName: string;
   plan: string;
   region: string;
-  hasPassword: boolean;
 }
 
 export interface CloudDeviceEngineCap {

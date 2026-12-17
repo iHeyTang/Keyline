@@ -25,6 +25,8 @@ function createInProcessCloudTestServer() {
   const attachments = new Map(); // attachmentId -> { objectKey, filename, mimeType, sizeBytes, sha256 }
   const devices = new Map(); // deviceId -> device record
   const wsClients = new Map(); // deviceId -> socket
+  const registeredEmails = new Set();
+  const validInviteCode = "BETA-2026";
   let latestSeq = 0;
 
   function sendWsText(socket, text) {
@@ -121,7 +123,6 @@ function createInProcessCloudTestServer() {
           allowPublicRegistration: true,
           inviteCodeRequired: true,
           emailAllowlistActive: false,
-          requireEmailCodeOnRegister: false,
         },
       });
     }
@@ -129,18 +130,54 @@ function createInProcessCloudTestServer() {
       return sendJson(200, { ok: true, providers: [{ provider: "github", configured: false }] });
     }
     if (req.method === "POST" && url.pathname === "/v1/auth/email/code") {
-      return sendJson(200, { ok: true, sent: true, expiresInSeconds: 600, devCode: "123456" });
-    }
-    if (
-      req.method === "POST"
-      && (
-        url.pathname === "/v1/auth/email/verify"
-        || url.pathname === "/v1/auth/register"
-        || url.pathname === "/v1/auth/login"
-        || url.pathname === "/v1/auth/password/reset"
-      )
-    ) {
       const b = jsonBody();
+      const email = String(b.email || "").trim().toLowerCase();
+      const invite = typeof b.inviteCode === "string" ? b.inviteCode.trim() : "";
+      const isNewUser = !registeredEmails.has(email);
+      if (isNewUser) {
+        if (!invite) {
+          return sendJson(403, {
+            ok: false,
+            code: "INVITE_CODE_REQUIRED",
+            inviteCodeRequired: true,
+            isNewUser: true,
+            message: "该邮箱尚未注册，请填写内测邀请码后再发送验证码。",
+          });
+        }
+        if (invite !== validInviteCode) {
+          return sendJson(403, {
+            ok: false,
+            code: "INVITE_CODE_INVALID",
+            inviteCodeRequired: true,
+            isNewUser: true,
+            message: "内测邀请码无效，请核对后重试。",
+          });
+        }
+      }
+      return sendJson(200, { ok: true, sent: true, expiresInSeconds: 600, isNewUser, devCode: "123456" });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/auth/email/verify") {
+      const b = jsonBody();
+      const email = String(b.email || "user@keyline.ai").trim().toLowerCase();
+      const invite = typeof b.inviteCode === "string" ? b.inviteCode.trim() : "";
+      const isNewUser = !registeredEmails.has(email);
+      if (isNewUser) {
+        if (!invite) {
+          return sendJson(403, {
+            ok: false,
+            code: "INVITE_CODE_REQUIRED",
+            message: "该邮箱尚未注册，请填写内测邀请码后完成注册。",
+          });
+        }
+        if (invite !== validInviteCode) {
+          return sendJson(403, {
+            ok: false,
+            code: "INVITE_CODE_INVALID",
+            message: "内测邀请码无效，请核对后重试。",
+          });
+        }
+        registeredEmails.add(email);
+      }
       const devId = b.device?.deviceId || "dev-unknown";
       const dev = {
         deviceId: devId,
@@ -155,13 +192,13 @@ function createInProcessCloudTestServer() {
       devices.set(devId, dev);
       return sendJson(200, {
         ok: true,
+        isNewUser,
         user: {
           id: "usr-1",
-          email: String(b.email || "user@keyline.ai").toLowerCase(),
+          email,
           displayName: "Keyline User",
           plan: "beta",
           region: "cn-hangzhou",
-          hasPassword: true,
         },
         device: { deviceId: devId, name: dev.name, platform: dev.platform, arch: dev.arch },
         tokens: {
@@ -188,7 +225,7 @@ function createInProcessCloudTestServer() {
     if (req.method === "GET" && url.pathname === "/v1/auth/me") {
       return sendJson(200, {
         ok: true,
-        user: { id: "usr-1", email: "user@keyline.ai", displayName: "Keyline User", plan: "beta", region: "cn-hangzhou", latestSyncSeq: latestSeq, hasPassword: true },
+        user: { id: "usr-1", email: "user@keyline.ai", displayName: "Keyline User", plan: "beta", region: "cn-hangzhou", latestSyncSeq: latestSeq },
         regionRouting: { region: "cn-hangzhou", apiBaseUrl: baseUrl, wsUrl: `${baseUrl.replace(/^http/, "ws")}/v1/ws`, storageEndpoint: `${baseUrl}/v1/storage/local` },
       });
     }
@@ -566,12 +603,37 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     updateBackupSyncConfig(storeA, { deviceName: "公司 Mac Studio", autoSyncEnabled: false });
     updateBackupSyncConfig(storeB, { deviceName: "随身 MacBook Air", autoSyncEnabled: false });
 
-    // 1. Device A signs in via Email OTP against custom Server URL
-    const codeA = await engineA.handle("cloud_auth_send_code", { email: "user@keyline.ai", serverUrl: baseUrl });
+    // 1. Device A (new unregistered user):
+    //    1a) First send without invite code returns structured inviteCodeRequired=true so UI reveals invite input
+    const codeAMissingInvite = await engineA.handle("cloud_auth_send_code", { email: "user@keyline.ai", serverUrl: baseUrl });
+    assert.equal(codeAMissingInvite.sent, false);
+    assert.equal(codeAMissingInvite.isNewUser, true);
+    assert.equal(codeAMissingInvite.inviteCodeRequired, true);
+    assert.equal(codeAMissingInvite.inviteCodeInvalid, false);
+
+    //    1b) Wrong invite code returns inviteCodeInvalid=true without sending OTP
+    const codeABadInvite = await engineA.handle("cloud_auth_send_code", {
+      email: "user@keyline.ai",
+      inviteCode: "WRONG-CODE",
+      serverUrl: baseUrl,
+    });
+    assert.equal(codeABadInvite.sent, false);
+    assert.equal(codeABadInvite.inviteCodeRequired, true);
+    assert.equal(codeABadInvite.inviteCodeInvalid, true);
+
+    //    1c) Valid invite code sends OTP & verify auto-registers the new account
+    const codeA = await engineA.handle("cloud_auth_send_code", {
+      email: "user@keyline.ai",
+      inviteCode: "BETA-2026",
+      serverUrl: baseUrl,
+    });
+    assert.equal(codeA.sent, true);
+    assert.equal(codeA.isNewUser, true);
     assert.equal(codeA.devCode, "123456");
     const statusA = await engineA.handle("cloud_auth_verify_code", {
       email: "user@keyline.ai",
       code: codeA.devCode,
+      inviteCode: "BETA-2026",
       serverUrl: baseUrl,
     });
     assert.equal(statusA.signedIn, true);
@@ -583,10 +645,17 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     const rawState = JSON.stringify(storeA.workspace.getWorkspaceSettingJson("keyline_cloud_state_v1"));
     assert.equal(rawState.includes("klr:"), false, "refresh token must never be persisted in SQLite");
 
-    // 2. Device B signs in & both devices see each other online over WSS
-    const statusB = await engineB.handle("cloud_auth_login", {
+    // 2. Device B signs in as existing user via Email OTP directly WITHOUT inviteCode
+    const codeB = await engineB.handle("cloud_auth_send_code", {
       email: "user@keyline.ai",
-      password: "Password123!",
+      serverUrl: baseUrl,
+    });
+    assert.equal(codeB.sent, true);
+    assert.equal(codeB.isNewUser, false);
+    assert.equal(codeB.inviteCodeRequired, false);
+    const statusB = await engineB.handle("cloud_auth_verify_code", {
+      email: "user@keyline.ai",
+      code: codeB.devCode,
       serverUrl: baseUrl,
     });
     assert.equal(statusB.signedIn, true);
@@ -689,21 +758,21 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     assert.equal(keychainA.get(kcKey), undefined);
     assert.equal(stAAfterKick.registrationPolicy?.inviteCodeRequired, true);
 
-    // 9. Password reset RPC re-establishes session & Keychain cleanly
-    const resetOtp = await engineA.handle("cloud_auth_send_code", {
+    // 9. Re-signing in as an existing user via OTP after kick restores Keychain without requiring inviteCode
+    const reloginOtp = await engineA.handle("cloud_auth_send_code", {
       email: "user@keyline.ai",
-      purpose: "reset_password",
       serverUrl: srv.baseUrl,
     });
-    assert.equal(resetOtp.devCode, "123456");
-    const resetStatus = await engineA.handle("cloud_auth_reset_password", {
+    assert.equal(reloginOtp.sent, true);
+    assert.equal(reloginOtp.isNewUser, false);
+    assert.equal(reloginOtp.devCode, "123456");
+    const reloginStatus = await engineA.handle("cloud_auth_verify_code", {
       email: "user@keyline.ai",
-      code: resetOtp.devCode,
-      newPassword: "ResetPassword#9",
+      code: reloginOtp.devCode,
       serverUrl: srv.baseUrl,
     });
-    assert.equal(resetStatus.signedIn, true);
-    assert.ok(keychainA.get(kcKey), "Keychain token must be restored after password reset");
+    assert.equal(reloginStatus.signedIn, true);
+    assert.ok(keychainA.get(kcKey), "Keychain token must be restored after OTP re-login");
   } finally {
     engineA.close();
     engineB.close();
@@ -712,5 +781,58 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     await srv.close();
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test("sendEmailCode translates legacy INVITE_CODE_REQUIRED responses for both missing and wrong invite codes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-legacy-invite-"));
+  const store = new AgentStore(dir);
+  const { KeylineCloudService } = await import("./keyline-cloud.ts");
+  const service = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+    },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body || "{}"));
+      const hasInvite = Boolean(body.inviteCode && String(body.inviteCode).trim());
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: "INVITE_CODE_REQUIRED",
+          message: hasInvite
+            ? "内测邀请码无效，请核对后重试。"
+            : "当前处于内测阶段，新用户注册需要填写有效邀请码。",
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  try {
+    const missingRes = await service.sendEmailCode({
+      email: "newcomer@example.com",
+      serverUrl: "https://legacy.keyline.test",
+    });
+    assert.equal(missingRes.sent, false);
+    assert.equal(missingRes.inviteCodeRequired, true);
+    assert.equal(missingRes.inviteCodeInvalid, false);
+    assert.equal(missingRes.isNewUser, true);
+
+    const invalidRes = await service.sendEmailCode({
+      email: "newcomer@example.com",
+      inviteCode: "BAD-CODE",
+      serverUrl: "https://legacy.keyline.test",
+    });
+    assert.equal(invalidRes.sent, false);
+    assert.equal(invalidRes.inviteCodeRequired, true);
+    assert.equal(invalidRes.inviteCodeInvalid, true);
+    assert.equal(invalidRes.isNewUser, true);
+  } finally {
+    service.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
