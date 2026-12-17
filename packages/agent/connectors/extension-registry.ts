@@ -1,4 +1,3 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -14,6 +13,13 @@ import {
 } from "node:fs";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import {
+  CLI_INSTALL_MAX_LOG_LINES,
+  CLI_INSTALL_TIMEOUT_MS,
+  resolveCliPackageInstallPlan,
+  spawnCliInstallJob,
+  type CliInstallProcessHandle,
+} from "../cli-package-installer.ts";
+import {
   buildChecksumsDocument,
   createZipArchive,
   extractZipArchive,
@@ -25,8 +31,7 @@ import {
 } from "../kltool-zip.ts";
 import {
   clearLoginShellPathCache,
-  extendedEnv,
-  resolveExecutable,
+  runVersionProbe,
 } from "../runtime-adapter.ts";
 import {
   ExternalConnectorPluginAdapter,
@@ -69,14 +74,7 @@ const FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
 const SAFE_COMMAND_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const SAFE_PACKAGE_NAME_RE = /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]{0,127}$/i;
 const ALLOWED_SIDECAR_INSTALL_MANAGERS = new Set<ConnectorSidecarInstallManager>(["npm", "pypi", "homebrew"]);
-const SIDECAR_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
-const SIDECAR_INSTALL_MAX_LOG_LINES = 200;
 const FORBIDDEN_FIELD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\u001b\[[0-9;?]*[a-zA-Z]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "");
-}
 const ALLOWED_PERMISSIONS = new Set<ConnectorExtensionPermission>([
   "net:localhost",
   "net:all",
@@ -541,12 +539,6 @@ export interface ConnectorSidecarInstallStatusSnapshot {
   job?: ConnectorSidecarInstallJob;
 }
 
-interface InternalSidecarInstallJob {
-  record: ConnectorSidecarInstallJob;
-  child?: ChildProcess;
-  timer?: NodeJS.Timeout;
-}
-
 export class ConnectorExtensionRegistry {
   private readonly extensionsRoot: string;
   private readonly extensionDataRoot: string;
@@ -557,7 +549,7 @@ export class ConnectorExtensionRegistry {
   private readonly onLog?: (slug: string, level: string, message: string) => void;
   private readonly adapters = new Map<string, ExternalConnectorPluginAdapter>();
   private readonly state = new Map<string, PersistedExtensionRegistryEntry>();
-  private readonly sidecarInstallJobs = new Map<string, InternalSidecarInstallJob>();
+  private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<ConnectorSidecarInstallJob>>();
 
   constructor(options: ConnectorExtensionRegistryOptions) {
     this.extensionsRoot = join(options.dataDir, CONNECTOR_EXTENSIONS_DIR_NAME);
@@ -870,29 +862,31 @@ export class ConnectorExtensionRegistry {
     return loaded;
   }
 
-  private cloneInstallJob(job?: InternalSidecarInstallJob): ConnectorSidecarInstallJob | undefined {
-    if (!job) return undefined;
-    return {
-      ...job.record,
-      logs: [...job.record.logs],
-    };
-  }
-
-  private cancelInstallJob(slug: string): void {
+  private disposeInstallJob(slug: string): void {
     const job = this.sidecarInstallJobs.get(slug);
     if (!job) return;
-    if (job.timer) {
-      clearTimeout(job.timer);
-      job.timer = undefined;
-    }
-    if (job.child && job.child.exitCode === null && !job.child.killed) {
-      try {
-        job.child.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
-    }
+    job.dispose();
     this.sidecarInstallJobs.delete(slug);
+  }
+
+  cancelSidecarInstall(slug: string): ConnectorSidecarInstallJob | null {
+    const job = this.sidecarInstallJobs.get(slug);
+    if (!job) return null;
+    return job.cancel("已取消安装。");
+  }
+
+  listSidecarInstallJobs(options?: { activeOnly?: boolean }): ConnectorSidecarInstallJob[] {
+    const activeOnly = Boolean(options?.activeOnly);
+    const items: ConnectorSidecarInstallJob[] = [];
+    for (const handle of this.sidecarInstallJobs.values()) {
+      if (activeOnly && handle.record.status !== "running") continue;
+      items.push(handle.snapshot());
+    }
+    return items.sort((a, b) => {
+      if (a.status === "running" && b.status !== "running") return -1;
+      if (b.status === "running" && a.status !== "running") return 1;
+      return b.startedAt - a.startedAt;
+    });
   }
 
   getSidecarInstallStatus(slug: string): ConnectorSidecarInstallStatusSnapshot {
@@ -904,7 +898,7 @@ export class ConnectorExtensionRegistry {
       throw new Error(`连接器扩展文件已损坏：${slug}`);
     }
     const spec = manifest.runtime.sidecar;
-    const job = this.cloneInstallJob(this.sidecarInstallJobs.get(slug));
+    const job = this.sidecarInstallJobs.get(slug)?.snapshot();
     if (!spec || !manifest.runtime.permissions.includes("process:sidecar")) {
       return {
         slug,
@@ -931,62 +925,6 @@ export class ConnectorExtensionRegistry {
     };
   }
 
-  private resolveSidecarInstallPlan(
-    slug: string,
-    spec: ConnectorExtensionSidecarInstallSpec,
-  ): { executable: string; args: string[]; commandLine: string } {
-    const dataDir = this.dataDirFor(slug);
-    if (spec.manager === "npm") {
-      const npmBin = resolveExecutable("npm");
-      if (!npmBin) {
-        throw new Error("未检测到本机 npm，请先安装 Node.js 18+ 后重试。");
-      }
-      const toolsDir = sidecarManagedToolsDir(dataDir);
-      mkdirSync(toolsDir, { recursive: true, mode: 0o700 });
-      const pkgJsonPath = join(toolsDir, "package.json");
-      if (!existsSync(pkgJsonPath)) {
-        writeFileSync(
-          pkgJsonPath,
-          JSON.stringify({ name: `keyline-sidecar-${slug}`, private: true }, null, 2),
-          "utf8",
-        );
-      }
-      const pkgSpec = `${spec.packageName}@latest`;
-      return {
-        executable: npmBin,
-        args: ["install", "--prefix", toolsDir, "--no-audit", "--no-fund", pkgSpec],
-        commandLine: `npm install --prefix <Keyline 扩展隔离目录> ${pkgSpec}`,
-      };
-    }
-    if (spec.manager === "pypi") {
-      const uv = resolveExecutable("uv");
-      if (uv) {
-        const args = ["tool", "install", "--upgrade", spec.packageName];
-        return { executable: uv, args, commandLine: `uv ${args.join(" ")}` };
-      }
-      const pipx = resolveExecutable("pipx");
-      if (pipx) {
-        const args = ["install", "--force", spec.packageName];
-        return { executable: pipx, args, commandLine: `pipx ${args.join(" ")}` };
-      }
-      const pip3 = resolveExecutable("pip3") ?? resolveExecutable("pip");
-      if (pip3) {
-        const args = ["install", "--user", "--upgrade", spec.packageName];
-        return { executable: pip3, args, commandLine: `pip3 ${args.join(" ")}` };
-      }
-      throw new Error("未检测到 uv、pipx 或 pip3，请先安装 Python / uv 后重试。");
-    }
-    if (spec.manager === "homebrew") {
-      const brew = resolveExecutable("brew");
-      if (!brew) {
-        throw new Error("未检测到 Homebrew，请先安装 brew 后重试。");
-      }
-      const args = ["install", spec.packageName];
-      return { executable: brew, args, commandLine: `brew ${args.join(" ")}` };
-    }
-    throw new Error(`不支持的安装管理器：${spec.manager}`);
-  }
-
   async startSidecarInstall(slug: string): Promise<ConnectorSidecarInstallJob> {
     if (!this.state.has(slug)) {
       throw new Error(`未找到已安装的连接器扩展：${slug}`);
@@ -1005,84 +943,44 @@ export class ConnectorExtensionRegistry {
 
     const existingJob = this.sidecarInstallJobs.get(slug);
     if (existingJob && existingJob.record.status === "running") {
-      return this.cloneInstallJob(existingJob)!;
+      return existingJob.snapshot();
     }
 
-    const plan = this.resolveSidecarInstallPlan(slug, sidecarSpec.install);
+    const plan = await resolveCliPackageInstallPlan({
+      manager: sidecarSpec.install.manager,
+      packageName: sidecarSpec.install.packageName,
+      action: "install",
+      npmMode: "isolated_prefix",
+      managedPrefixDir: sidecarManagedToolsDir(this.dataDirFor(slug)),
+      managedPrefixLabel: "<Keyline 扩展隔离目录>",
+      managedPackageJsonName: `keyline-sidecar-${slug}`,
+    });
+
     const jobId = `sidecar-install:${randomUUID().slice(0, 12)}`;
+    const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
     const record: ConnectorSidecarInstallJob = {
       jobId,
       slug,
+      platform: `ext:${slug}` as ExternalConnectorPlatform,
+      extensionName: manifest.name,
+      extensionShortName: manifest.shortName?.trim() || manifest.name,
+      ...(iconDataUrl ? { iconDataUrl } : {}),
       command: sidecarSpec.command,
       manager: sidecarSpec.install.manager,
       packageName: sidecarSpec.install.packageName,
+      ...(plan.installScope ? { installScope: plan.installScope } : {}),
       commandLine: plan.commandLine,
       status: "running",
       logs: [`$ ${plan.commandLine}`],
       startedAt: Date.now(),
     };
 
-    const appendLines = (chunk: string) => {
-      const clean = stripAnsi(chunk);
-      for (const raw of clean.split(/\r?\n/)) {
-        const line = raw.trimEnd();
-        if (!line.trim()) continue;
-        record.logs.push(line.slice(0, 400));
-        if (record.logs.length > SIDECAR_INSTALL_MAX_LOG_LINES) {
-          record.logs.splice(0, record.logs.length - SIDECAR_INSTALL_MAX_LOG_LINES);
-        }
-      }
-    };
-
-    const child = spawn(plan.executable, plan.args, {
-      env: extendedEnv({
-        CI: "1",
-        NO_COLOR: "1",
-        NPM_CONFIG_UPDATE_NOTIFIER: "false",
-        HOMEBREW_NO_AUTO_UPDATE: "1",
-      }),
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    const job: InternalSidecarInstallJob = { record, child };
-    this.sidecarInstallJobs.set(slug, job);
-
-    child.stdout?.on("data", (buf) => appendLines(String(buf)));
-    child.stderr?.on("data", (buf) => appendLines(String(buf)));
-
-    job.timer = setTimeout(() => {
-      if (record.status !== "running") return;
-      record.status = "failed";
-      record.error = "安装超时（超过 5 分钟），请检查网络连接或代理配置后重试。";
-      record.finishedAt = Date.now();
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
-    }, SIDECAR_INSTALL_TIMEOUT_MS);
-    job.timer.unref?.();
-
-    child.on("error", (err) => {
-      if (job.timer) {
-        clearTimeout(job.timer);
-        job.timer = undefined;
-      }
-      if (record.status !== "running") return;
-      record.status = "failed";
-      record.error = `启动安装程序失败：${err.message}`;
-      record.finishedAt = Date.now();
-    });
-
-    child.on("close", (code, signal) => {
-      if (job.timer) {
-        clearTimeout(job.timer);
-        job.timer = undefined;
-      }
-      if (record.status !== "running") return;
-      record.finishedAt = Date.now();
-      if (code === 0) {
+    const handle = spawnCliInstallJob<ConnectorSidecarInstallJob>({
+      record,
+      plan,
+      timeoutMs: CLI_INSTALL_TIMEOUT_MS,
+      maxLogLines: CLI_INSTALL_MAX_LOG_LINES,
+      onVerifyAfterExit: async () => {
         clearLoginShellPathCache();
         const probe = resolveSidecarExecutable(
           this.packageDirFor(slug),
@@ -1090,24 +988,27 @@ export class ConnectorExtensionRegistry {
           sidecarSpec.command,
           this.nodePath,
         );
-        if (probe.found) {
-          record.status = "succeeded";
-          record.installedPath = probe.resolvedPath;
-          record.logs.push(`✓ 已安装 ${sidecarSpec.command}（${probe.resolvedPath ?? sidecarSpec.command}）`);
-          this.onLog?.(slug, "info", `Sidecar CLI installed: ${sidecarSpec.command} -> ${probe.resolvedPath ?? ""}`);
-        } else {
-          record.status = "failed";
-          record.error = `安装包已下载，但未检测到可执行命令「${sidecarSpec.command}」，请检查上方安装日志。`;
+        if (!probe.found) {
+          return {
+            ok: false,
+            error: `安装包已下载，但未检测到可执行命令「${sidecarSpec.command}」，请检查上方安装日志。`,
+          };
         }
-      } else {
-        const lastLog = [...record.logs].reverse().find((l) => l.trim() && !l.startsWith("$ "));
-        const reason = signal ? `signal ${signal}` : `退出码 ${code ?? -1}`;
-        record.status = "failed";
-        record.error = lastLog ? `安装失败（${reason}）：${lastLog}` : `安装失败（${reason}），请检查网络或代理设置后重试。`;
-      }
+        const detectedVersion = probe.resolvedPath
+          ? await runVersionProbe(probe.resolvedPath).catch(() => undefined)
+          : undefined;
+        this.onLog?.(slug, "info", `Sidecar CLI installed: ${sidecarSpec.command} -> ${probe.resolvedPath ?? ""}`);
+        return {
+          ok: true,
+          installedPath: probe.resolvedPath,
+          ...(detectedVersion ? { detectedVersion } : {}),
+          finalLogLine: `✓ 已安装 ${sidecarSpec.command}（${probe.resolvedPath ?? sidecarSpec.command}）`,
+        };
+      },
     });
 
-    return this.cloneInstallJob(job)!;
+    this.sidecarInstallJobs.set(slug, handle);
+    return handle.snapshot();
   }
 
   getExtensionRecord(slug: string): ConnectorExtensionRecord | undefined {
@@ -1118,7 +1019,7 @@ export class ConnectorExtensionRegistry {
     const platform = `ext:${slug}` as ExternalConnectorPlatform;
     const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
     const endpointCount = this.connectorManager.store.listEndpoints(platform).length;
-    const activeJob = this.cloneInstallJob(this.sidecarInstallJobs.get(slug));
+    const activeJob = this.sidecarInstallJobs.get(slug)?.snapshot();
     let sidecarStatus: ConnectorSidecarStatus | undefined = this.adapters.get(slug)?.getSidecarStatus();
     if (!sidecarStatus && manifest.runtime.sidecar && manifest.runtime.permissions.includes("process:sidecar")) {
       const spec = manifest.runtime.sidecar;
@@ -1210,7 +1111,7 @@ export class ConnectorExtensionRegistry {
 
   async uninstallExtension(slug: string, purgeData = false): Promise<{ ok: boolean }> {
     const platform = `ext:${slug}` as ExternalConnectorPlatform;
-    this.cancelInstallJob(slug);
+    this.disposeInstallJob(slug);
     await this.connectorManager.unregisterPlugin(platform);
     this.adapters.delete(slug);
     this.state.delete(slug);
@@ -1224,7 +1125,7 @@ export class ConnectorExtensionRegistry {
 
   async close(): Promise<void> {
     for (const slug of [...this.sidecarInstallJobs.keys()]) {
-      this.cancelInstallJob(slug);
+      this.disposeInstallJob(slug);
     }
     const disposals: Promise<void>[] = [];
     for (const [slug, adapter] of this.adapters.entries()) {

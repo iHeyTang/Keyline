@@ -300,13 +300,16 @@ export function AgentWorkspaceWindow({
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId>("runtimes");
   const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
+  const [pendingConnectorConnectRequest, setPendingConnectorConnectRequest] = useState<{ platform: ConnectorPlatform; nonce: number } | null>(null);
   const runtimeInstallState = useSyncExternalStore(
     runtimeInstallManager.subscribe,
     runtimeInstallManager.getSnapshot,
     runtimeInstallManager.getSnapshot,
   );
   const runtimeInstallModalOpen = Boolean(
-    runtimeInstallState.modalOpen && runtimeInstallState.activeJob && runtimeInstallState.activeEntry,
+    runtimeInstallState.modalOpen
+    && runtimeInstallState.activeJob
+    && (runtimeInstallState.activeEntry || runtimeInstallState.activeSidecar),
   );
   const runtimeInstallCompletionSeqRef = useRef(runtimeInstallState.completionSeq);
   const convSearchRef = useRef<HTMLInputElement | null>(null);
@@ -6243,6 +6246,8 @@ export function AgentWorkspaceWindow({
             onContentVisibilityChanged={() => { void loadBundle(); }}
             pendingRuntimeLoginRequest={pendingRuntimeLoginRequest}
             onConsumePendingRuntimeLogin={() => setPendingRuntimeLoginRequest(null)}
+            pendingConnectorConnectRequest={pendingConnectorConnectRequest}
+            onConsumePendingConnectorConnect={() => setPendingConnectorConnectRequest(null)}
           />
         )}
 
@@ -9164,6 +9169,11 @@ export function AgentWorkspaceWindow({
         onRequestLogin={(entry) => {
           setPendingRuntimeLoginRequest({ preset: entry.preset, nonce: Date.now() });
           setSettingsPage("runtimes");
+          setSection("settings");
+        }}
+        onRequestConnectorConnect={(platform) => {
+          setPendingConnectorConnectRequest({ platform, nonce: Date.now() });
+          setSettingsPage("connections");
           setSection("settings");
         }}
       />

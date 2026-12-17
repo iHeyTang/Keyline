@@ -2201,6 +2201,13 @@ export class AgentEngine {
         const slug = validation(args.slug, "扩展标识", 80);
         return this.connectorExtensions.getSidecarInstallStatus(slug);
       }
+      case "connector_extension_sidecar_install_cancel": {
+        const slug = validation(args.slug, "扩展标识", 80);
+        return this.connectorExtensions.cancelSidecarInstall(slug);
+      }
+      case "connector_extension_sidecar_install_list": {
+        return this.connectorExtensions.listSidecarInstallJobs({ activeOnly: Boolean(args.activeOnly) });
+      }
       case "endpoint_upsert": {
         const input = args as unknown as PlatformEndpointUpsertInput;
         if (!input || typeof input.platform !== "string") {

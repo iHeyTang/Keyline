@@ -11,7 +11,7 @@ import { filterPlaybooksForProject, selectToolsForProjectToolbox } from "../shar
 import { createImeCompositionGuard } from "../shared/ime-guard";
 import { ProjectToolsView, type ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
-import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { AutomationCenterView } from "./AutomationCenterView";
 import {
   filterAutomationTriggeredMatters,
@@ -3429,6 +3429,8 @@ export function SettingsView({
   onContentVisibilityChanged,
   pendingRuntimeLoginRequest,
   onConsumePendingRuntimeLogin,
+  pendingConnectorConnectRequest,
+  onConsumePendingConnectorConnect,
 }: {
   page: SettingsPageId;
   onChangePage: (next: SettingsPageId) => void;
@@ -3438,6 +3440,8 @@ export function SettingsView({
   onContentVisibilityChanged?: () => void;
   pendingRuntimeLoginRequest?: { preset: RuntimePreset; nonce: number } | null;
   onConsumePendingRuntimeLogin?: () => void;
+  pendingConnectorConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
+  onConsumePendingConnectorConnect?: () => void;
 }) {
   const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
   const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
@@ -3505,7 +3509,11 @@ export function SettingsView({
               )}
               {activePage === "connections" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取外部连接…</p>}>
-                  <ConnectionsSettings onOpenNotifications={() => onChangePage("notifications")} />
+                  <ConnectionsSettings
+                    onOpenNotifications={() => onChangePage("notifications")}
+                    pendingConnectRequest={pendingConnectorConnectRequest}
+                    onConsumePendingConnect={onConsumePendingConnectorConnect}
+                  />
                 </Suspense>
               )}
               {activePage === "browser" && (
