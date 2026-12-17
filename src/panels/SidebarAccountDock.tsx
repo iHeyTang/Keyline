@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Tooltip } from "../../packages/ui/index.js";
-import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import {
   computeStagedUpdatePopoverPosition,
@@ -49,11 +48,11 @@ export function SidebarAccountDock({
   const popoverId = useId();
 
   useEffect(() => {
-    if (!view.signedIn) {
+    if (!view) {
       setOpen(false);
       setConfirmLogout(false);
     }
-  }, [view.signedIn]);
+  }, [view]);
 
   useEffect(() => {
     if (!open) {
@@ -171,36 +170,8 @@ export function SidebarAccountDock({
     }
   };
 
-  if (!view.signedIn) {
-    return (
-      <Tooltip
-        content={view.tooltip}
-        placement="up"
-        className="pp-account-dock-anchor"
-        renderAnchor={(anchorProps) => (
-          <button
-            {...anchorProps}
-            ref={triggerRef}
-            type="button"
-            className="pp-account-dock is-guest"
-            onClick={() => openKeylineAccountAuthModal()}
-          >
-            <span className="pp-account-dock-badge is-guest" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
-              </svg>
-            </span>
-            <span className="pp-account-dock-copy">
-              <span className="pp-account-dock-title">{view.title}</span>
-              <span className="pp-account-dock-sub">{view.subtitle}</span>
-            </span>
-            <svg className="pp-account-dock-arrow" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m6.2 3.8 4.2 4.2-4.2 4.2" />
-            </svg>
-          </button>
-        )}
-      />
-    );
+  if (!view) {
+    return null;
   }
 
   const popoverStyle = position.placement === "up"

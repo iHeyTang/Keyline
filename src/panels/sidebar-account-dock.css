@@ -27,18 +27,6 @@
   transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
 }
 
-.pp-account-dock.is-guest {
-  background: color-mix(in srgb, var(--pp-paper-bg, #ffffff) 82%, transparent);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4%), inset 0 0 0 0.5px rgb(0 0 0 / 7.5%);
-}
-
-.pp-account-dock.is-guest:hover {
-  background: var(--pp-paper-bg, #ffffff);
-  box-shadow:
-    0 2px 6px rgb(0 0 0 / 6.5%),
-    inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, transparent);
-}
-
 .pp-account-dock.is-signed-in:hover {
   background: var(--pp-nav-hover-bg);
 }
@@ -71,11 +59,6 @@
   font-size: 11px;
   font-weight: 650;
   line-height: 1;
-}
-
-.pp-account-dock-badge.is-guest {
-  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 12%, transparent);
-  color: var(--keyline-accent, #0071e3);
 }
 
 .pp-account-dock-badge.is-signed-in {
@@ -150,17 +133,11 @@
   font-weight: 540;
 }
 
-.pp-account-dock-arrow,
 .pp-account-dock-chevron {
   flex: none;
   color: var(--keyline-text-secondary);
   opacity: 0.48;
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease;
-}
-
-.pp-account-dock:hover .pp-account-dock-arrow {
-  opacity: 0.9;
-  transform: translateX(1.5px);
 }
 
 .pp-account-dock:hover .pp-account-dock-chevron {
@@ -452,12 +429,6 @@
 
 /* Dark mode polish */
 @media (prefers-color-scheme: dark) {
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-account-dock.is-guest {
-    background: color-mix(in srgb, var(--pp-surface-control, #262629) 82%, transparent);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 22%), inset 0 0 0 0.5px rgb(255 255 255 / 9%);
-  }
-
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-account-dock.is-guest:hover,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-account-dock.is-signed-in[data-open="true"] {
     background: var(--pp-surface-control, #262629);
     box-shadow:
@@ -478,12 +449,6 @@
   }
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-account-dock.is-guest {
-  background: color-mix(in srgb, var(--pp-surface-control, #262629) 82%, transparent);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 22%), inset 0 0 0 0.5px rgb(255 255 255 / 9%);
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-account-dock.is-guest:hover,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-account-dock.is-signed-in[data-open="true"] {
   background: var(--pp-surface-control, #262629);
   box-shadow:

@@ -1,13 +1,55 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { describeSidebarAccountDock } from "./sidebar-account-presentation.ts";
+import {
+  describeSidebarAccountDock,
+  shouldShowSidebarAccountDock,
+} from "./sidebar-account-presentation.ts";
 
-test("describeSidebarAccountDock formats guest, online solo, online peer workstations, pending approvals, connecting, and offline states", () => {
-  const guest = describeSidebarAccountDock(null);
-  assert.equal(guest.signedIn, false);
-  assert.equal(guest.title, "登录账号");
-  assert.match(guest.subtitle, /云同步/);
+test("describeSidebarAccountDock hides guest/incomplete states and formats online solo, peer workstations, pending approvals, connecting, and offline states", () => {
+  assert.equal(shouldShowSidebarAccountDock(null), false);
+  assert.equal(shouldShowSidebarAccountDock(undefined), false);
+  assert.equal(describeSidebarAccountDock(null), null);
+  assert.equal(
+    shouldShowSidebarAccountDock({
+      serverUrl: "https://keyline.iheytang.com",
+      defaultServerUrl: "https://keyline.iheytang.com",
+      signedIn: false,
+      user: null,
+      deviceId: "dev-1",
+      deviceName: "Mac Studio",
+      platform: "darwin",
+      arch: "arm64",
+      regionRouting: null,
+      wsStatus: "disconnected",
+      latestSyncSeq: 0,
+      devices: [],
+      remotePendingApprovals: [],
+      activeRemoteRuns: [],
+      oauthProviders: [],
+    }),
+    false,
+  );
+  assert.equal(
+    describeSidebarAccountDock({
+      serverUrl: "https://keyline.iheytang.com",
+      defaultServerUrl: "https://keyline.iheytang.com",
+      signedIn: true,
+      user: null,
+      deviceId: "dev-1",
+      deviceName: "Mac Studio",
+      platform: "darwin",
+      arch: "arm64",
+      regionRouting: null,
+      wsStatus: "disconnected",
+      latestSyncSeq: 0,
+      devices: [],
+      remotePendingApprovals: [],
+      activeRemoteRuns: [],
+      oauthProviders: [],
+    }),
+    null,
+  );
 
   const baseSignedIn = {
     serverUrl: "https://keyline.iheytang.com",
@@ -22,6 +64,9 @@ test("describeSidebarAccountDock formats guest, online solo, online peer worksta
     },
     deviceId: "dev-1",
     deviceName: "Mac Studio",
+    platform: "darwin",
+    arch: "arm64",
+    regionRouting: null,
     wsStatus: "connected",
     latestSyncSeq: 4,
     devices: [
@@ -41,7 +86,10 @@ test("describeSidebarAccountDock formats guest, online solo, online peer worksta
     oauthProviders: [],
   };
 
+  assert.equal(shouldShowSidebarAccountDock(baseSignedIn), true);
+
   const onlineSolo = describeSidebarAccountDock(baseSignedIn);
+  assert.ok(onlineSolo);
   assert.equal(onlineSolo.signedIn, true);
   assert.equal(onlineSolo.initial, "D");
   assert.equal(onlineSolo.presenceTone, "online");
@@ -64,6 +112,7 @@ test("describeSidebarAccountDock formats guest, online solo, online peer worksta
       },
     ],
   });
+  assert.ok(withPeers);
   assert.equal(withPeers.signedIn, true);
   assert.equal(withPeers.onlinePeerCount, 1);
   assert.deepEqual(withPeers.onlinePeerNames, ["随身 MacBook Air"]);
@@ -85,6 +134,7 @@ test("describeSidebarAccountDock formats guest, online solo, online peer worksta
       },
     ],
   });
+  assert.ok(withApprovals);
   assert.equal(withApprovals.signedIn, true);
   assert.equal(withApprovals.pendingApprovalCount, 1);
   assert.equal(withApprovals.subtitle, "1 项异机审批待处理");
@@ -94,6 +144,7 @@ test("describeSidebarAccountDock formats guest, online solo, online peer worksta
     ...baseSignedIn,
     wsStatus: "reconnecting",
   });
+  assert.ok(connecting);
   assert.equal(connecting.signedIn, true);
   assert.equal(connecting.presenceTone, "connecting");
   assert.equal(connecting.subtitle, "正在连接云端…");
@@ -102,17 +153,29 @@ test("describeSidebarAccountDock formats guest, online solo, online peer worksta
     ...baseSignedIn,
     wsStatus: "disconnected",
   });
+  assert.ok(offline);
   assert.equal(offline.signedIn, true);
   assert.equal(offline.presenceTone, "offline");
   assert.equal(offline.subtitle, "dehui1012@gmail.com");
 });
 
-test("SidebarAccountDock renders in-place popover with quick actions and two-step logout confirmation", () => {
+test("SidebarAccountDock hides cleanly when signed out and renders signed-in popover with quick actions", () => {
   const src = readFileSync(new URL("./SidebarAccountDock.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("./sidebar-account-dock.css", import.meta.url), "utf8");
   const shellCss = readFileSync(new URL("./styles/desk-shell.css", import.meta.url), "utf8");
   const windowSrc = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
 
+  // Signed-out users must not see a bottom-left guest login card or orphan divider slot
+  assert.doesNotMatch(src, /is-guest/);
+  assert.doesNotMatch(src, /openKeylineAccountAuthModal/);
+  assert.match(src, /if\s*\(!view\)\s*\{\s*return null;\s*\}/s);
+  assert.match(windowSrc, /\{showSidebarAccountDock && \(\s*<div className="pp-sidebar-account-slot">/s);
+  assert.match(
+    windowSrc,
+    /section === "settings" && \(!showSidebarAccountDock \|\| settingsPage !== "account"\)/,
+  );
+
+  // Signed-in popover and layout invariants remain intact
   assert.match(src, /className="pp-account-popover"/);
   assert.match(src, /className="pp-account-dock-anchor"/);
   assert.match(src, /账号与在线设备/);
