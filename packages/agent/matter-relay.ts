@@ -90,9 +90,14 @@ export function isRelayTaskRequestId(requestId?: string | null): boolean {
   return requestId.startsWith("relay:") || requestId.startsWith("mail:");
 }
 
+export function isDirectMentionFanoutRequestId(requestId?: string | null): boolean {
+  if (!requestId) return false;
+  return requestId.startsWith("fanout:");
+}
+
 export function isFreshContextRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
-  return /^relay:[^:]+:(?:fresh|clean):/.test(requestId);
+  return /^(?:relay|fanout):[^:]+:(?:fresh|clean):/.test(requestId);
 }
 
 export function isMatterRelayMail(mail: Pick<MailboxMessage, "kind" | "hopCount" | "metadata">): boolean {

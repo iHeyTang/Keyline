@@ -4745,12 +4745,24 @@ export class AgentEngine {
           ? args.reviewerAgentId.trim() : undefined;
         if (reviewerAgentId) this.store.workspace.getAgent(reviewerAgentId);
         const requestedSafetyMode = parseOptionalSafetyMode(args.executionSafetyMode);
+        const mentionedCreateIds: string[] = [];
+        if (text.includes("@")) {
+          const activeOrgAgents = agents.filter((a) => !a.archived);
+          for (const token of extractMentionTokens(text, activeOrgAgents)) {
+            const matched = resolveMentionToken(activeOrgAgents, token);
+            if (matched && !mentionedCreateIds.includes(matched.id)) {
+              mentionedCreateIds.push(matched.id);
+            }
+          }
+        }
+        const isMultiMentionCreate = mentionedCreateIds.length >= 2;
 
         const finalizeMatter = (decision: TaskRoutingDecision) => {
           const owner = decision.owner;
           const channelId = resolveMatterChannelId(owner);
           const collaboratorIds = [...new Set([
             ...explicitCollaborators,
+            ...mentionedCreateIds,
             ...(explicitCollaborators.length === 0 ? decision.collaboratorIds : []),
           ])].filter((id) => id !== owner.id);
           const task = this.store.createBackgroundTask({
@@ -4784,6 +4796,16 @@ export class AgentEngine {
             body: `${decision.reason}\n\n${text}`,
             metadata: { collaboratorIds, routingMethod: decision.method },
           });
+          if (isMultiMentionCreate) {
+            this.orchestrator.dispatchDirectMentionFanout({
+              rootTaskId: task.id,
+              mentionedAgentIds: mentionedCreateIds,
+              rawUserText: text,
+              attachments,
+              isInitialMatterCreate: true,
+              deferTick: true,
+            });
+          }
           this.tickBackground();
           this.publish(this.snapshot(undefined, channelId));
           if (shouldAutoTitle) {
@@ -4802,6 +4824,18 @@ export class AgentEngine {
           });
         }
 
+        if (mentionedCreateIds.length === 1) {
+          const singleMentioned = agents.find((a) => a.id === mentionedCreateIds[0] && !a.archived);
+          if (singleMentioned) {
+            return finalizeMatter({
+              owner: singleMentioned,
+              collaboratorIds: [],
+              reason: `已按点名交由「${singleMentioned.name}」负责推进`,
+              method: "explicit",
+            });
+          }
+        }
+
         if (resolvedProject?.defaultAgentId) {
           const projectOwner = agents.find((a) => a.id === resolvedProject!.defaultAgentId && !a.archived);
           if (projectOwner) {
@@ -4809,6 +4843,22 @@ export class AgentEngine {
               owner: projectOwner,
               collaboratorIds: [],
               reason: `已按项目「${resolvedProject.name}」默认分工交由「${projectOwner.name}」推进`,
+              method: "explicit",
+            });
+          }
+        }
+
+        if (isMultiMentionCreate) {
+          const leadMentioned = agents.find((a) => a.id === mentionedCreateIds[0] && !a.archived);
+          if (leadMentioned) {
+            const allNames = mentionedCreateIds
+              .map((id) => agents.find((a) => a.id === id)?.name ?? id)
+              .map((n) => `「${n}」`)
+              .join("、");
+            return finalizeMatter({
+              owner: leadMentioned,
+              collaboratorIds: mentionedCreateIds.slice(1),
+              reason: `已按点名并行唤醒 ${allNames} 协作`,
               method: "explicit",
             });
           }
@@ -10327,6 +10377,27 @@ export class AgentEngine {
         rawUserText: rawInstruction,
         attachments,
         triggerMeta,
+        deferTick: true,
+      });
+      this.tickBackground();
+      const xray = this.getMatterXrayWithLiveState(rootId);
+      this.publish(this.snapshot(undefined, xray.matter.task.channelId));
+      return xray;
+    }
+
+    // Direct zero-hop parallel fan-out when user explicitly @mentions 2+ partners in a follow-up.
+    if (mentionedIds.length >= 2) {
+      if (deliveryMode === "interrupt") {
+        this.interruptActiveMatterLeadTurns(rootId);
+      }
+      this.orchestrator.dispatchDirectMentionFanout({
+        rootTaskId: rootId,
+        mentionedAgentIds: mentionedIds,
+        rawUserText: rawInstruction,
+        attachments,
+        deliveryMode,
+        triggerMeta,
+        isInitialMatterCreate: false,
         deferTick: true,
       });
       this.tickBackground();
