@@ -494,10 +494,10 @@
   color: var(--keyline-text-secondary);
 }
 
-/* ── Clean Flat Theme Editor Modal (Apple / Linear Sheet) ─────────────────── */
+/* ── Split-Pane Theme Editor Modal (Left Controls + Right Live Showcase) ──── */
 
 .kl-theme-editor-modal {
-  --keyline-modal-width: 512px;
+  --keyline-modal-width: 900px;
 }
 
 /* Light scrim so the live-previewed Keyline app remains clearly visible behind the modal */
@@ -506,15 +506,67 @@
 }
 
 .kl-theme-editor-modal .keyline-modal-heading {
-  padding: 18px 22px 10px;
+  padding: 18px 24px 12px;
+  border-bottom: 1px solid var(--keyline-surface-border);
 }
 
 .kl-theme-editor-modal .keyline-modal-body {
-  padding: 2px 22px 16px;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .kl-theme-editor-modal .keyline-modal-actions {
-  padding: 12px 22px 14px;
+  padding: 12px 24px 14px;
+}
+
+.kl-editor-split {
+  display: grid;
+  grid-template-columns: minmax(0, 412px) minmax(0, 1fr);
+  min-height: 0;
+  max-height: min(560px, calc(100vh - 180px));
+}
+
+.kl-editor-controls-col {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 12px 22px 18px 24px;
+}
+
+.kl-editor-preview-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 22px 14px 20px;
+  border-left: 1px solid var(--keyline-surface-border);
+  background: var(--pp-surface-subtle, var(--keyline-surface-control));
+}
+
+@media (max-width: 780px) {
+  .kl-theme-editor-modal .keyline-modal-body {
+    overflow-y: auto;
+  }
+
+  .kl-editor-split {
+    display: flex;
+    flex-direction: column-reverse;
+    max-height: none;
+  }
+
+  .kl-editor-controls-col {
+    overflow: visible;
+    padding: 14px 20px 18px;
+  }
+
+  .kl-editor-preview-col {
+    border-left: 0;
+    border-bottom: 1px solid var(--keyline-surface-border);
+    padding: 14px 20px;
+  }
 }
 
 .kl-modal-footer-split {
@@ -537,151 +589,351 @@
   gap: 12px;
 }
 
-/* Compact macOS-style live preview strip inside the Editor Modal */
-.kl-modal-preview {
+/* Right-hand Full Live Keyline Showcase Window */
+.kl-preview-pane {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  height: 112px;
-  border-radius: 10px;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kl-showcase-window {
+  flex: 1;
+  min-height: 360px;
+  display: flex;
+  border-radius: 12px;
   border: 1px solid transparent;
   overflow: hidden;
   user-select: none;
-  box-shadow: 0 2px 10px rgb(0 0 0 / 6%);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 10%), 0 2px 6px rgb(0 0 0 / 5%);
 }
 
-.kl-modal-preview-side {
-  width: 112px;
+.kl-showcase-sidebar {
+  width: 124px;
   flex-shrink: 0;
-  padding: 9px 8px;
+  padding: 11px 9px 10px;
   border-right: 1px solid transparent;
   display: flex;
   flex-direction: column;
-  gap: 3px;
 }
 
-.kl-modal-preview-lights {
+.kl-showcase-lights {
   display: flex;
-  gap: 4px;
-  margin-bottom: 6px;
+  gap: 5px;
+  margin-bottom: 10px;
   padding-left: 2px;
 }
 
-.kl-modal-preview-lights span {
-  width: 5.5px;
-  height: 5.5px;
+.kl-showcase-lights span {
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 50%;
-  opacity: 0.4;
+  opacity: 0.78;
 }
 
-.kl-modal-preview-nav {
+.kl-showcase-lights span.is-red { background: #ff5f57; }
+.kl-showcase-lights span.is-yellow { background: #febc2e; }
+.kl-showcase-lights span.is-green { background: #28c840; }
+
+.kl-showcase-brand {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  padding: 0 6px 8px;
+}
+
+.kl-showcase-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kl-showcase-nav-item {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10.5px;
-  line-height: 1;
-  padding: 5px 7px;
-  border-radius: 5px;
+  gap: 6px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.2;
 }
 
-.kl-modal-preview-nav.is-active {
+.kl-showcase-nav-item.is-active {
   font-weight: 600;
 }
 
-.kl-modal-preview-nav-dot {
-  width: 5px;
-  height: 5px;
+.kl-showcase-count {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+
+.kl-showcase-dot {
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
-.kl-modal-preview-main {
+.kl-showcase-account {
+  margin-top: auto;
+  padding: 8px 6px 0;
+  border-top: 1px solid transparent;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+}
+
+.kl-showcase-main {
   flex: 1;
   min-width: 0;
-  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+}
+
+.kl-showcase-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 13px;
+  border-bottom: 1px solid transparent;
+}
+
+.kl-showcase-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kl-showcase-title {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kl-showcase-mode-tag {
+  font-size: 9.5px;
+  font-weight: 500;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.kl-showcase-mini-pill {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+
+.kl-showcase-statuses {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 10px 13px 0;
+}
+
+.kl-showcase-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 2.5px 7px;
+  border-radius: 999px;
+}
+
+.kl-showcase-thread {
+  flex: 1;
+  padding: 10px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.kl-showcase-user-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.kl-showcase-user-bubble {
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 6px 10px;
+  border-radius: 10px 10px 3px 10px;
+}
+
+.kl-showcase-card {
+  border-radius: 10px;
+  border: 1px solid transparent;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
-.kl-modal-preview-head {
+.kl-showcase-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid transparent;
 }
 
-.kl-modal-preview-title {
+.kl-showcase-card-title {
   font-size: 11.5px;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.kl-modal-preview-dots {
+.kl-showcase-card-link {
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.kl-showcase-card-body {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.kl-showcase-selection {
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.kl-showcase-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.kl-showcase-btn-sec,
+.kl-showcase-btn-pri {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
 }
 
-.kl-modal-preview-dots span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.kl-modal-preview-card {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 9px;
-  border-radius: 7px;
+.kl-showcase-btn-sec {
   border: 1px solid transparent;
 }
 
-.kl-modal-preview-card-title {
-  font-size: 11px;
+.kl-showcase-btn-pri {
   font-weight: 600;
-  white-space: nowrap;
 }
 
-.kl-modal-preview-card-sub {
+.kl-showcase-controls-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 13px;
+  border-top: 1px solid transparent;
   font-size: 10.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.kl-modal-preview-bar {
-  margin-top: auto;
+.kl-showcase-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.kl-showcase-switch {
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.kl-showcase-switch-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}
+
+.kl-showcase-check {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.kl-showcase-selected-chip {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.kl-showcase-composer {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 9px 13px 10px;
+  border-top: 1px solid transparent;
 }
 
-.kl-modal-preview-input {
+.kl-showcase-input {
   flex: 1;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
   border: 1px solid transparent;
   display: flex;
   align-items: center;
   font-size: 10.5px;
 }
 
-.kl-modal-preview-cta {
-  height: 24px;
-  padding: 0 11px;
-  border-radius: 6px;
+.kl-showcase-send {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.kl-preview-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-preview-foot .is-warn {
+  color: var(--keyline-status-warning);
+  font-weight: var(--keyline-font-weight-medium);
 }
 
 .kl-editor-section {
