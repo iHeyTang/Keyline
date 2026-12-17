@@ -3433,6 +3433,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       {/* Pinned Thread Composer */}
       <div className="pp-task-thread-composer">
         <StagedActionsPanel
+          className="pp-matter-staged-panel"
           matterId={matter.task.id}
           signalOrigin={matter.signalOrigin}
           compact={embedded}

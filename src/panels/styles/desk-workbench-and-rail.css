@@ -7858,6 +7858,7 @@
 
 /* Staged Actions Panel (MatterXrayView & InboxView) */
 .pp-staged-card {
+  box-sizing: border-box;
   border: 1px solid var(--pp-hairline-strong);
   border-radius: 12px;
   background: var(--pp-surface-subtle);
@@ -7871,6 +7872,20 @@
 .pp-staged-card[data-compact="true"] {
   padding: 10px 12px;
   margin-bottom: 8px;
+}
+
+.pp-task-thread-composer .pp-staged-card {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 8px;
+}
+
+.pp-xray-embedded .pp-task-thread-composer .pp-staged-card {
+  max-width: 100%;
+}
+
+.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .pp-staged-card {
+  max-width: 820px;
 }
 
 .pp-staged-origin {
