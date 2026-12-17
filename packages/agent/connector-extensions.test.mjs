@@ -31,9 +31,16 @@ function resolveAgentWeChatPluginDir() {
     join(PARENT_WORKSPACE, "Keyline-Agent-WeChat"),
   ];
   for (const dir of candidates) {
-    if (existsSync(join(dir, "manifest.json"))) return dir;
+    const manifestPath = join(dir, "manifest.json");
+    if (!existsSync(manifestPath)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (parsed?.kind === "plugin") return dir;
+    } catch {
+      // Ignore unreadable sibling manifest
+    }
   }
-  return candidates[0];
+  return null;
 }
 
 const AGENT_WECHAT_PLUGIN_DIR = resolveAgentWeChatPluginDir();
@@ -195,7 +202,10 @@ function startMockAgentWeChatApi(token) {
 }
 
 test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
-  assert.ok(existsSync(join(AGENT_WECHAT_PLUGIN_DIR, "manifest.json")), "Keyline-Agent-WeChat reference repo must exist");
+  if (!AGENT_WECHAT_PLUGIN_DIR) {
+    t.skip("Keyline-Agent-WeChat (.kplugin) sibling repo not available in standalone checkout");
+    return;
+  }
 
   const token = "awx_live_token_987654321";
   const mockApi = await startMockAgentWeChatApi(token);
@@ -523,7 +533,33 @@ test("security guardrails: checksum tampering, forbidden sidecar commands, anti-
   const tamperedZip = createZipArchive([
     {
       name: "manifest.json",
-      data: Buffer.from(readFileSync(join(AGENT_WECHAT_PLUGIN_DIR, "manifest.json"))),
+      data: Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: "plugin",
+        slug: "tamper-test",
+        name: "Tamper Test",
+        version: "1.0.0",
+        category: "Test",
+        tagline: "Verifies SHA-256 tamper rejection",
+        runtime: {
+          mode: "daemon",
+          transport: "stdio",
+          entry: "bridge.mjs",
+          permissions: ["net:localhost"],
+        },
+        contributes: {
+          connectors: [
+            {
+              role: "im_chat",
+              capabilities: {
+                ingestion: ["push_ws"],
+                identities: ["bot"],
+                outbound: { canReply: true, canSendProactive: false, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 1000 },
+              },
+            },
+          ],
+        },
+      })),
     },
     {
       name: "bridge.mjs",
@@ -630,6 +666,10 @@ rl.on("line", (line) => {
 });
 
 test("AgentEngine unified plugin RPCs expose connector_platforms_list and hot import/toggle/uninstall for .kplugin connectors", async (t) => {
+  if (!AGENT_WECHAT_PLUGIN_DIR) {
+    t.skip("Keyline-Agent-WeChat (.kplugin) sibling repo not available in standalone checkout");
+    return;
+  }
   const dir = makeTempDir("keyline-engine-plugin-conn-");
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => null, () => {});
