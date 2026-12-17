@@ -599,7 +599,7 @@ export function ComposerApprovalDock({
 
             {current.attempted && current.attempted.length > 0 && (
               <details className="pp-decision-attempted">
-                <summary>负责人已尝试 {current.attempted.length} 次内部自救</summary>
+                <summary>负责人已尝试 {current.attempted.length} 次排查恢复</summary>
                 <ul>
                   {current.attempted.map((item, idx) => (
                     <li key={idx}><ApprovalRichText text={item} onOpenLink={onOpenLink} /></li>

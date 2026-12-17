@@ -105,7 +105,12 @@ export function isQuietInTurnSystemTimelineItem(ev: MatterTimelineItem, rootTask
     if (ev.metadata?.matterRelay === true) return true;
     if (ev.subKind === "delegate" && (!ev.taskId || (rootTaskId && ev.taskId === rootTaskId))) return true;
     if (ev.subKind === "status") {
-      if (ev.metadata?.failoverStage || ev.metadata?.capabilityGrantRefresh) return true;
+      if (
+        ev.metadata?.failoverStage
+        || ev.metadata?.capabilityGrantRefresh
+        || ev.metadata?.systemNotice === "planned_restart_resumed"
+        || ev.metadata?.systemNotice === "abnormal_exit_resumed"
+      ) return true;
       if (ev.title.startsWith("引擎自动接力：") || ev.title.startsWith("权限已开通：")) return true;
     }
   }
@@ -730,6 +735,25 @@ export function classifyMatterTimelineItem(
       };
     }
 
+    if (
+      ev.metadata?.systemNotice === "planned_restart_resumed"
+      || ev.metadata?.systemNotice === "abnormal_exit_resumed"
+    ) {
+      const fallbackLabel = ev.metadata?.systemNotice === "planned_restart_resumed"
+        ? "已更新至新版本，已自动续跑"
+        : "已从异常中断恢复，已继续运行";
+      const label = ev.title?.trim() || fallbackLabel;
+      const detail = ev.body?.trim();
+      return {
+        kind: "system_notice",
+        icon: "resume",
+        tone: "accent",
+        label,
+        ...(detail && detail !== label ? { detail } : {}),
+        displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
+      };
+    }
+
     if (ev.metadata?.systemNotice === "finalizing" || (!ev.fromAgentId && ev.title.startsWith("进入最终汇总："))) {
       return {
         kind: "system_notice",
@@ -845,22 +869,31 @@ export function classifyMatterTimelineItem(
   }
 
   if (ev.subKind === "failure_report") {
+    const rawLabel = ev.title?.trim() || "子步骤执行受阻";
+    const label = rawLabel.replace(
+      /^子步骤受阻（第\s*(\d+\/\d+)\s*次自救）：/,
+      "子步骤执行受阻，正在排查恢复（第 $1 次）：",
+    );
     return {
       kind: "system_notice",
       icon: "alert",
       tone: "warn",
-      label: ev.title || "子步骤执行受阻",
+      label,
       ...(ev.body?.trim() ? { detail: ev.body.trim() } : {}),
       displayAt: ev.at,
     };
   }
 
   if (ev.subKind === "recovery_action") {
+    const rawLabel = ev.title?.trim() || "已自动调整后续步骤";
+    const label = rawLabel
+      .replace(/^负责人自救（更换执行人）：/, "已改派执行人并重试：")
+      .replace(/^负责人自救（补充思路重试）：/, "已补充思路并重试：");
     return {
       kind: "system_notice",
       icon: "retry",
       tone: "accent",
-      label: ev.title || "已自动调整后续步骤",
+      label,
       ...(ev.body?.trim() ? { detail: ev.body.trim() } : {}),
       displayAt: ev.at,
     };
@@ -1015,4 +1048,35 @@ export function groupMatterDocsByThreadEntry(params: {
   }
 
   return result;
+}
+
+export type RootInterimBody =
+  | { kind: "status_note"; text: string }
+  | { kind: "summary"; text: string }
+  | null;
+
+/**
+ * Resolve what body (if any) should appear beneath the owner header in a `root_interim` turn:
+ * - While the root run is actively executing with a live trace (`思考中 · X 秒`), omit
+ *   `matter.bossSummary` so system status strings (e.g. "已更新至新版本，已自动续跑") never
+ *   masquerade as an assistant reply paragraph — matching `followup` and `subtask_event` turns.
+ * - While the root task is queued/running without a trace yet, show a muted status note.
+ * - When the root task is not actively running (e.g. waiting on async work with no report text),
+ *   fall back to `matter.bossSummary`.
+ */
+export function resolveRootInterimBody(params: {
+  isRootActive: boolean;
+  hasRootRun: boolean;
+  taskStatus: BackgroundTask["status"];
+  bossSummary?: string | null;
+}): RootInterimBody {
+  if (params.isRootActive) {
+    if (params.hasRootRun) return null;
+    return {
+      kind: "status_note",
+      text: params.taskStatus === "queued" ? "排队等待开始处理…" : "正在处理中…",
+    };
+  }
+  const summary = params.bossSummary?.trim();
+  return summary ? { kind: "summary", text: summary } : null;
 }

@@ -331,6 +331,140 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
   await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 5_000);
   const xray = store2.getMatterXray(matter.id);
   assert.equal(xray.matter.task.status, "completed");
+  const resumeMail = xray.timeline.find(
+    (ev) => ev.kind === "mail" && ev.subKind === "status" && ev.metadata?.systemNotice === "planned_restart_resumed",
+  );
+  assert.ok(resumeMail, "auto-resumed root matter should emit a unified planned_restart_resumed system notice");
+  assert.equal(resumeMail.title, "已更新至新版本，已自动续跑");
+});
+
+test("Planned restart interrupting a running subtask never triggers failure_report recovery and emits a unified resume notice before the resumed subtask", async (t) => {
+  const dir = tempDir(t, "keyline-planned-subtask-");
+  const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  seedTestTeam(store1.workspace);
+
+  const cliScript = join(dir, "mock-subtask-resume-cli.mjs");
+  writeFileSync(
+    cliScript,
+    `process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "子步骤更新续跑完成" } }) + "\\n");\n`,
+    "utf8",
+  );
+  store1.workspace.upsertProvider({
+    id: "rt:mock-subtask-resume-cli",
+    name: "Mock Subtask Resume CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: process.execPath,
+    config: {
+      argsTemplate: [cliScript],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+    available: true,
+    enabled: true,
+  });
+  for (const agent of store1.workspace.listAgents(false)) {
+    store1.workspace.upsertAgent({ ...agent, runtimeProviderId: "rt:mock-subtask-resume-cli" });
+  }
+
+  const matter = store1.createBackgroundTask({
+    requestId: "req-planned-sub-matter",
+    title: "修复诊断测试",
+    text: "推进子步骤修复",
+    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    assigneeAgentId: "agent:coder",
+    ownerAgentId: "agent:coder",
+    taskKind: "matter",
+  });
+  const rootRun = store1.begin({
+    requestId: "run-planned-sub-root",
+    text: "推进子步骤修复",
+    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    agentId: "agent:coder",
+  }, "推进子步骤修复", matter.id);
+  store1.finish(rootRun.id, "completed", "已拆分子步骤");
+
+  const sub = store1.createBackgroundTask({
+    requestId: "req-planned-sub-1",
+    title: "修改：修复 Glow 正式构建拦截的 Aegis 诊断测试",
+    text: "修复诊断测试",
+    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.id,
+    rootTaskId: matter.id,
+    taskKind: "subtask",
+  });
+  const subRun = store1.begin({
+    requestId: "run-planned-sub-1",
+    text: "修复诊断测试",
+    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    agentId: "agent:coder",
+  }, "修复诊断测试", sub.id);
+
+  const engine1 = new AgentEngine(store1, async () => ({ ok: true }), () => {});
+  const prepared = engine1.handle("prepare_planned_restart", {
+    reason: "update_restart",
+    autoResume: true,
+    preserveAsyncCommands: true,
+    targetRevision: "deadbeef1234",
+  });
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.interruptedCount, 1);
+
+  // Simulate the interrupted subtask's run unwinding BEFORE engine1.close() runs (orchestrator.closed is still false).
+  store1.finish(subRun.id, "interrupted", "Keyline 正在平滑更新重启，即将自动续跑。已有进展已保留。");
+  engine1.orchestrator.onTaskRunFinished(sub.id, "interrupted", "");
+
+  const failureMailsBeforeRestart = store1.workspace.listMail({ rootTaskId: matter.id, limit: 50 })
+    .filter((m) => m.kind === "failure_report");
+  assert.equal(failureMailsBeforeRestart.length, 0, "interrupted subtask must NEVER emit failure_report");
+  const recoveryTasksBeforeRestart = store1.background.listSubtasksForMatter(matter.id, true)
+    .filter((task) => task.taskKind === "recovery");
+  assert.equal(recoveryTasksBeforeRestart.length, 0, "interrupted subtask must NEVER spawn an owner recovery task");
+  assert.equal(store1.background.task(matter.id).recoveryAttempts ?? 0, 0);
+
+  engine1.close({ preserveAsyncCommands: true });
+  store1.close();
+
+  // Boot next session: auto-resume retries the interrupted subtask and emits the unified system notice before it.
+  const store2 = new AgentStore(dir, {
+    abnormalExitReason: "none",
+    launchSessionId: "sess-2",
+    previousSessionId: "sess-1",
+  });
+  const customEvents = [];
+  const engine2 = new AgentEngine(
+    store2,
+    async () => ({ ok: true }),
+    () => {},
+    (event, payload) => customEvents.push({ event, payload }),
+    { plannedResumeDelayMs: 20 },
+  );
+  t.after(() => {
+    engine2.close();
+    store2.close();
+  });
+
+  await waitUntil(() => customEvents.find((e) => e.event === "agent-update-resumed"), 5_000);
+  await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 5_000);
+
+  const xray = store2.getMatterXray(matter.id);
+  const failureNotices = xray.timeline.filter((ev) => ev.kind === "mail" && ev.subKind === "failure_report");
+  assert.equal(failureNotices.length, 0);
+  const resumeIdx = xray.timeline.findIndex(
+    (ev) => ev.kind === "mail" && ev.subKind === "status" && ev.metadata?.systemNotice === "planned_restart_resumed",
+  );
+  const subIdx = xray.timeline.findIndex(
+    (ev) => ev.kind === "subtask_event" && ev.taskId === sub.id,
+  );
+  assert.ok(resumeIdx >= 0, "expected planned_restart_resumed notice in subtask matter timeline");
+  assert.ok(subIdx >= 0, "expected resumed subtask_event in timeline");
+  assert.ok(
+    xray.timeline[resumeIdx].at < xray.timeline[subIdx].at,
+    `expected resume notice (${xray.timeline[resumeIdx].at}) to sort before resumed subtask (${xray.timeline[subIdx].at})`,
+  );
+  assert.equal(xray.timeline[resumeIdx].title, "已更新至新版本，已自动续跑");
 });
 
 test("Staged update registration, runtime_work_status, Drain mode pause, and automatic swap trigger work end-to-end", async (t) => {

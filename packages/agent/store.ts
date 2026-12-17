@@ -2384,7 +2384,20 @@ export class AgentStore {
           activeRelayMailIds.add(timelineItem.id);
         }
       }
-      if (
+      const isResumeLifecycleMail = m.kind === "status" && (
+        m.metadata?.systemNotice === "planned_restart_resumed"
+        || m.metadata?.systemNotice === "abnormal_exit_resumed"
+      );
+      if (isResumeLifecycleMail) {
+        const metaIds = Array.isArray(m.metadata?.resumedTaskIds)
+          ? m.metadata.resumedTaskIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+          : [];
+        const targetIds = metaIds.length > 0 ? metaIds : (m.taskId ? [m.taskId] : []);
+        for (const tid of targetIds) {
+          const prev = latestLifecycleMailAtByTaskId.get(tid) ?? 0;
+          if (m.createdAt > prev) latestLifecycleMailAtByTaskId.set(tid, m.createdAt);
+        }
+      } else if (
         m.taskId
         && (
           m.kind === "failure_report"
@@ -2806,9 +2819,10 @@ export class AgentStore {
         }
       }
 
+      const latestFollowupLifecycleAt = latestLifecycleMailAtByTaskId.get(f.id) ?? 0;
       const naturalEndAt = f.status === "running"
-        ? Math.max(anchorAt, fRun?.updatedAt ?? anchorAt, latestInTurnCollabAt)
-        : Math.max(anchorAt, displayAt);
+        ? Math.max(anchorAt, fRun?.updatedAt ?? anchorAt, latestInTurnCollabAt, latestFollowupLifecycleAt)
+        : Math.max(anchorAt, displayAt, latestFollowupLifecycleAt);
       const sortAt = nextRunStartAt !== undefined && nextRunStartAt > anchorAt
         ? Math.max(anchorAt, Math.min(naturalEndAt, nextRunStartAt - 1))
         : naturalEndAt;

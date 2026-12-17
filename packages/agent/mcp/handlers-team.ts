@@ -599,7 +599,7 @@ export async function handleTeamMcpTool(
       case "team_retry_subtask": {
         const taskId = String(args.taskId ?? "").trim();
         const feedback = String(args.feedback ?? "").trim();
-        if (!taskId || !feedback) throw new Error("请提供需要自救的子任务标识与修正说明。");
+        if (!taskId || !feedback) throw new Error("请提供需要重试的子任务标识与修正说明。");
         const target = ctx.store.background.task(taskId);
         if (target.channelId && target.channelId !== grant.channelId) {
           throw new Error("不能跨频道操作该子任务。");
@@ -650,7 +650,7 @@ export async function handleTeamMcpTool(
           fromAgentId: grant.agentId,
           toAgentId: updated.assigneeAgentId,
           kind: "recovery_action",
-          subject: reassignTo ? `负责人自救（更换执行人）：${updated.title}` : `负责人自救（补充思路重试）：${updated.title}`,
+          subject: reassignTo ? `已改派执行人并重试：${updated.title}` : `已补充思路并重试：${updated.title}`,
           body: feedback,
           metadata: { reassignTo },
         });

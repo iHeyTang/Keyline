@@ -265,7 +265,28 @@ process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", 
   for (const mid of [rootMatter.id, followupMatter.id, multiSubtaskMatter.id]) {
     const xray = store2.getMatterXray(mid);
     assert.notEqual(xray.matter.matterPhase, "interrupted");
+    const resumeNotice = xray.timeline.find(
+      (ev) => ev.kind === "mail" && ev.subKind === "status" && ev.metadata?.systemNotice === "abnormal_exit_resumed",
+    );
+    assert.ok(resumeNotice, `expected abnormal_exit_resumed notice for matter ${mid}`);
+    assert.equal(resumeNotice.title, "已从异常中断恢复，已继续运行");
   }
+  const subMatterXray = store2.getMatterXray(multiSubtaskMatter.id);
+  const subResumeNotice = subMatterXray.timeline.find(
+    (ev) => ev.kind === "mail" && ev.subKind === "status" && ev.metadata?.systemNotice === "abnormal_exit_resumed",
+  );
+  for (const sid of [subA.id, subB.id]) {
+    const subEv = subMatterXray.timeline.find((ev) => ev.kind === "subtask_event" && ev.taskId === sid);
+    assert.ok(subEv);
+    assert.ok(subResumeNotice.at < subEv.at, "abnormal-exit resume notice must sort before resumed subtasks");
+  }
+  const followupXray = store2.getMatterXray(followupMatter.id);
+  const followupResumeNotice = followupXray.timeline.find(
+    (ev) => ev.kind === "mail" && ev.subKind === "status" && ev.metadata?.systemNotice === "abnormal_exit_resumed",
+  );
+  const followupEv = followupXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === followupChild.id);
+  assert.ok(followupEv);
+  assert.ok(followupResumeNotice.at <= followupEv.at, "abnormal-exit resume notice must sort before resumed followup");
 });
 
 test("live filtering prunes manually resumed tasks, dismiss clears batch, and clean relaunch clears stale records", (t) => {

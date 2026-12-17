@@ -373,7 +373,7 @@ export function DecisionCard({
 
           {!compact && approval.attempted && approval.attempted.length > 0 && (
             <details className="pp-decision-attempted" data-keyline-selectable="">
-              <summary>负责人已尝试 {approval.attempted.length} 次内部自救</summary>
+              <summary>负责人已尝试 {approval.attempted.length} 次排查恢复</summary>
               <ul>
                 {approval.attempted.map((item, idx) => (
                   <li key={idx}><ApprovalRichText text={item} onOpenLink={onOpenLink} /></li>

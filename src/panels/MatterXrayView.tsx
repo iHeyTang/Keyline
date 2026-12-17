@@ -40,6 +40,7 @@ import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
+  resolveRootInterimBody,
   type MatterTimelinePresentation,
   type SystemNoticeIcon,
 } from "../shared/matter-thread-presentation";
@@ -2541,6 +2542,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
+              const rootInterimBody = resolveRootInterimBody({
+                isRootActive,
+                hasRootRun: Boolean(segmentedRootRun),
+                taskStatus: matter.task.status,
+                bossSummary: matter.bossSummary,
+              });
               return (
                 <article
                   key={entry.id}
@@ -2569,15 +2576,19 @@ export const MatterXrayView = memo(function MatterXrayView({
                       </span>
                     </div>
                   )}
-                  {matter.bossSummary && (
+                  {rootInterimBody?.kind === "summary" ? (
                     <div className="pp-assistant-body">
                       <AgentMarkdown
-                        text={matter.bossSummary}
+                        text={rootInterimBody.text}
                         incomplete={isActiveMatter}
                         onOpenLink={onOpenLink}
                       />
                     </div>
-                  )}
+                  ) : rootInterimBody?.kind === "status_note" ? (
+                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                      {rootInterimBody.text}
+                    </div>
+                  ) : null}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   {(!isActiveMatter || (isRootActive && hasParallelActiveTurns)) && (
                     <div className="pp-assistant-foot">
