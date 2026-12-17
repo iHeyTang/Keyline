@@ -2504,6 +2504,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let timedOut = false;
     let timeoutReason: RuntimeTimeoutReason | null = null;
     let bufferedThought = "";
+    const seenToolCallIds = new Set<string>();
     let triggerForceSettle = () => {};
 
     const onAbort = () => {
@@ -2576,6 +2577,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           case "tool_start":
             flushThought();
             promotePreToolNarration();
+            if (action.id) seenToolCallIds.add(action.id);
             emit({
               type: "tool_start",
               id: action.id,
@@ -2584,9 +2586,22 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
             });
             break;
-          case "tool_end":
+          case "tool_end": {
             flushThought();
-            promotePreToolNarration();
+            // Only promote pre-tool narration for one-shot tool completions that never emitted
+            // a preceding tool_start (e.g., Codex file_change/web_search). Late completions of
+            // already-started background tools or passive plan updates must never wipe streamed answer text.
+            const isOneShotToolEnd = Boolean(
+              action.id
+              && action.name
+              && !seenToolCallIds.has(action.id)
+              && action.name !== "plan"
+              && action.name !== "todo_list",
+            );
+            if (isOneShotToolEnd) {
+              promotePreToolNarration();
+            }
+            if (action.id) seenToolCallIds.add(action.id);
             emit({
               type: "tool_end",
               id: action.id,
@@ -2598,6 +2613,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               ...(action.error ? { error: boundText(action.error, 800) } : {}),
             });
             break;
+          }
           case "text_delta":
             flushThought();
             collectedText = boundText(
@@ -3111,7 +3127,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               break;
             case "tool_end":
               turn.flushThought();
-              turn.promotePreToolNarration();
+              // ACP tool_call_update always completes a prior tool_call (including late-finishing
+              // background commands from earlier in the turn or session), and ACP plan updates are
+              // passive checklist snapshots — neither starts a new tool call, so neither may demote
+              // already-streamed answer text into thinking.
               turn.openToolCallIds.delete(action.id);
               turn.emit({
                 type: "tool_end",

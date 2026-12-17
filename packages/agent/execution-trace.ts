@@ -1875,8 +1875,17 @@ export function parseCliLogsToTrace(
             break;
           }
           case "tool_end": {
-            promotePendingNarration();
             const existingIdx = toolIndexById.get(action.id);
+            const isOneShotToolEnd = Boolean(
+              action.id
+              && action.name
+              && existingIdx === undefined
+              && action.name !== "plan"
+              && action.name !== "todo_list",
+            );
+            if (isOneShotToolEnd) {
+              promotePendingNarration();
+            }
             const prevStep = existingIdx !== undefined ? steps[existingIdx] : undefined;
             const prevTool = prevStep?.tool;
             const mergedTool: ToolExecution = {

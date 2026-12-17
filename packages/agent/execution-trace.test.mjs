@@ -794,3 +794,16 @@ test("parseStructuredCliLine handles ACP cancelled/rejected tool_call_update and
     "1 次审批已失效",
   );
 });
+
+test("parseCliLogsToTrace does not demote streamed answer to thinking when a previously started background tool finishes late", () => {
+  const logs = [
+    { seq: 1, stream: "stdout", line: JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "先启动后台扫描。" } } } }) },
+    { seq: 2, stream: "stdout", line: JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call", toolCallId: "tc-bg", title: "find /tmp", kind: "execute" } } }) },
+    { seq: 3, stream: "stdout", line: JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "实查完成，本地 GA4 凭据可用。" } } } }) },
+    { seq: 4, stream: "stdout", line: JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-bg", status: "completed", content: "done" } } }) },
+  ];
+  const trace = parseCliLogsToTrace(logs, "实查完成，本地 GA4 凭据可用。");
+  const thinkingDetails = trace.steps.filter((s) => s.kind === "thinking").map((s) => s.detail ?? "");
+  assert.ok(thinkingDetails.some((d) => d.includes("先启动后台扫描")), "pre-tool narration before tool_start should remain in thinking");
+  assert.equal(thinkingDetails.some((d) => d.includes("本地 GA4 凭据可用")), false, "late tool_end must not demote final answer into thinking");
+});

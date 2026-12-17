@@ -1771,6 +1771,179 @@ rl.on("line", (line) => {
   assert.ok(thoughts.some((d) => d.includes("正在安装到手机")));
 });
 
+test("AcpLocalAdapter preserves streamed final answer when an earlier background tool completes late", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-late-tool-end-"));
+  const mockLateTool = join(dir, "mock-acp-late-tool.mjs");
+  writeFileSync(mockLateTool, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-late-tool-1" } });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    // 1. Pre-tool narration + slow background scan started early and kept open
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先扫描本地凭据目录。" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-bg-find", title: "find ~/ -name '*ga*.json'", kind: "execute" } } });
+    // 2. Fast direct verification finishes first
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-ga4", title: "verify ga4 credentials", kind: "execute" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-ga4", status: "completed", content: "Property 503302887 OK" } } });
+    // 3. Model streams complete final answer with A2UI card
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "可以，我已用本地 JSON 凭据连上 GA4（Property 503302887）实查完毕，拥有 Data API 只读权限。" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n\\n\`\`\`a2ui\\n{\\"type\\":\\"KeyValue\\",\\"items\\":[{\\"label\\":\\"Property\\",\\"value\\":\\"503302887\\"}]}\\n\`\`\`" } } } });
+    // 4. Earlier background find finishes AFTER final answer has streamed, plus a trailing plan snapshot
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-bg-find", status: "completed", content: "scan finished" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ content: "核验 GA4 凭据", status: "completed" }] } } });
+    // 5. Agent acknowledges late background completion with a brief incremental addendum
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n\\n已收到后台扫描结束通知，无新增变更；等待你确认下一步。" } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new AcpLocalAdapter();
+  t.after(() => {
+    adapter.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const events = [];
+  await adapter.run({
+    runId: "r-late-tool-1",
+    channelId: "ch-late-tool",
+    agent: {
+      id: "agent:acp-late",
+      slug: "acp-late",
+      name: "ACP Late Tool",
+      description: "test",
+      systemPrompt: "",
+      mcpPolicy: { team: false, memoryRead: false, memoryWrite: false, extensions: false, partnerAdmin: false },
+      runtimeProviderId: "rt:acp-late",
+      workspacePolicy: "shared",
+      executionSafetyMode: "workspace_write",
+      memoryMode: "private_only",
+      skillIds: [],
+      extensionIds: [],
+      maxConcurrency: 1,
+      archived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    provider: {
+      id: "rt:acp-late",
+      name: "Mock ACP Late Tool",
+      kind: "acp_local",
+      preset: "acp",
+      command: mockLateTool,
+      config: { args: [] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    cwd: dir,
+    prompt: "本地 GA 日报 json 鉴权可以吗",
+    systemContext: "sys",
+    attachments: [],
+    taskDir: join(dir, "task-late"),
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+  }, (e) => events.push(e));
+
+  const completed = events.find((e) => e.type === "completed");
+  assert.ok(completed, "expected completed event");
+  assert.ok(completed.finalText.includes("Property 503302887"), `final answer was wiped: ${completed.finalText}`);
+  assert.ok(completed.finalText.includes("```a2ui"), `a2ui block was wiped: ${completed.finalText}`);
+  assert.ok(completed.finalText.includes("已收到后台扫描结束通知"), `addendum missing: ${completed.finalText}`);
+
+  const thoughts = events.filter((e) => e.type === "thinking").map((e) => e.detail);
+  assert.ok(thoughts.some((d) => d.includes("我先扫描本地凭据目录")), "pre-tool narration should still be promoted");
+  assert.equal(thoughts.some((d) => d.includes("Property 503302887")), false, "final answer must not be demoted into thinking");
+});
+
+test("CliProcessAdapter preserves streamed answer on late tool_end while still promoting pre-tool narration before one-shot tools", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cli-late-tool-end-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockCli = join(dir, "mock-cli-late-tool.mjs");
+  writeFileSync(mockCli, `#!/usr/bin/env node
+// 1. Pre-tool narration before a one-shot file_change (no prior item.started) -> SHOULD be promoted
+console.log(JSON.stringify({ type: "item.completed", item: { id: "msg-0", type: "agent_message", text: "我先更新配置文件。" } }));
+console.log(JSON.stringify({ type: "item.completed", item: { id: "fc-1", type: "file_change", changes: [{ path: "ga.json", kind: "update" }], status: "completed" } }));
+// 2. Long background command started early
+console.log(JSON.stringify({ type: "item.started", item: { id: "cmd-bg", type: "command_execution", command: "find . -name '*.json'", status: "in_progress" } }));
+// 3. Final answer streamed before cmd-bg finishes
+console.log(JSON.stringify({ type: "item.completed", item: { id: "msg-final", type: "agent_message", text: "配置已更新并校验通过。" } }));
+// 4. Late completion of cmd-bg -> MUST NOT wipe msg-final
+console.log(JSON.stringify({ type: "item.completed", item: { id: "cmd-bg", type: "command_execution", command: "find . -name '*.json'", aggregated_output: "done", exit_code: 0, status: "completed" } }));
+// 5. Short addendum after late completion
+console.log(JSON.stringify({ type: "item.completed", item: { id: "msg-ack", type: "agent_message", text: "后台扫描也已结束，无新增发现。" } }));
+`, { mode: 0o755 });
+
+  const provider = {
+    id: "rt:cli-late-tool",
+    name: "Mock CLI Late Tool",
+    preset: "codex",
+    kind: "cli_process",
+    command: mockCli,
+    config: { argsTemplate: [], promptMode: "stdin", outputMode: "jsonl" },
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:cli-late",
+    slug: "cli-late",
+    name: "CLI Late",
+    description: "",
+    avatar: { emoji: "🧪", color: "#3b82f6" },
+    runtimeProviderId: provider.id,
+    systemPrompt: "",
+    workspacePolicy: "isolated_dir",
+    skillIds: [],
+    extensionIds: [],
+    mcpPolicy: { team: false, artifacts: false, memoryRead: false, memoryWrite: false, extensions: false },
+    memoryMode: "shared_global",
+    maxConcurrency: 1,
+    isBuiltin: false,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const adapter = new CliProcessAdapter();
+  t.after(() => adapter.dispose());
+
+  const events = [];
+  await adapter.run({
+    runId: "r-cli-late-1",
+    channelId: "ch-cli-late",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "check config",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "task-cli-late"),
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+  }, (e) => events.push(e));
+
+  const completed = events.find((e) => e.type === "completed");
+  assert.ok(completed, "expected completed event");
+  assert.ok(completed.finalText.includes("配置已更新并校验通过。"), `final answer was wiped: ${completed.finalText}`);
+  assert.ok(completed.finalText.includes("后台扫描也已结束"), `addendum missing: ${completed.finalText}`);
+  assert.equal(completed.finalText.includes("我先更新配置文件。"), false, "pre-tool narration before one-shot tool should be promoted out of finalText");
+
+  const thoughts = events.filter((e) => e.type === "thinking").map((e) => e.detail);
+  assert.ok(thoughts.some((d) => d.includes("我先更新配置文件。")), "one-shot tool_end should promote pre-tool narration");
+  assert.equal(thoughts.some((d) => d.includes("配置已更新并校验通过。")), false, "late completion of already-started tool must not demote final answer");
+});
+
 test("Codex App Server keeps sandboxPolicy.writableRoots stable across turns when stableWritableDir is provided", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-codex-stable-roots-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
