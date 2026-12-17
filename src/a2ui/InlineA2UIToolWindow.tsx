@@ -204,7 +204,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
     if (!isTauri()) {
       setEmbedLoading(false);
       if (!spec.input) {
-        setEmbedError("当前环境无法加载持久化的工具小窗数据。");
+        setEmbedError("当前环境暂时无法读取这个工具的历史内容。");
       }
       return;
     }
@@ -221,13 +221,13 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
           setCachedToolEmbed(res);
           setEmbedRecord(res);
         } else if (!spec.input) {
-          setEmbedError("未找到该工具小窗的历史输入数据。");
+          setEmbedError("未找到这个工具之前保存的内容。");
         }
       })
       .catch((err) => {
         if (cancelled) return;
         if (!spec.input) {
-          setEmbedError(typeof err === "string" ? err : err instanceof Error ? err.message : "加载工具小窗数据失败。");
+          setEmbedError(typeof err === "string" ? err : err instanceof Error ? err.message : "工具内容加载失败。");
         }
       })
       .finally(() => {
@@ -339,7 +339,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
       <section
         ref={hostContainerRef}
         className="a2ui-tool-win"
-        aria-label={`${toolDisplayName}交互小窗`}
+        aria-label={`${toolDisplayName}工具窗口`}
         data-layout={surfaceLayout}
         data-expanded={expanded ? "true" : undefined}
       >
@@ -402,7 +402,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
         <div className="a2ui-tool-win-body" style={bodyStyle}>
           {embedLoading ? (
             <div className="a2ui-tool-win-placeholder" role="status">
-              正在加载工具小窗…
+              正在打开工具…
             </div>
           ) : embedError ? (
             <div className="a2ui-tool-win-placeholder" data-tone="warn" role="status">
@@ -411,7 +411,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
             </div>
           ) : !inViewport ? (
             <div className="a2ui-tool-win-placeholder" role="status">
-              滚动至此自动激活「{toolDisplayName}」交互小窗…
+              滚动到这里自动打开「{toolDisplayName}」…
             </div>
           ) : (
             <ToolPanelHost

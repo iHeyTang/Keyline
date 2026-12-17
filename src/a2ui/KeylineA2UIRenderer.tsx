@@ -2484,7 +2484,7 @@ function A2UIChartView({
         stage?.remove();
         if (!cancelled) {
           setHover(undefined);
-          setError(err instanceof Error ? err.message : "图表渲染失败。");
+          setError(err instanceof Error ? err.message : "这段图表暂时无法显示。");
         }
       }
     })();
