@@ -552,16 +552,13 @@ export function ContextPanel() {
     return null;
   }, [snapshot?.selectedText]);
 
-  // 0-Token Official Built-in A2UI Triggers (content-aware: JSON / URL / QR screenshot / Diff)
+  // 0-Token A2UI Triggers (content-aware: JSON / URL / QR screenshot / Diff across installed tools)
   const builtinToolTriggers = useMemo(() => {
     if (!snapshot) return [];
-    const enabledBuiltinIds = new Set(
-      microTools.filter((t) => t.enabled && t.sourceKind === "builtin").map((t) => t.id),
-    );
     return matchBuiltinContextToolTriggers({
       selectedText: snapshot.selectedText,
       hasImage: Boolean(snapshot.selectedImage),
-      enabledBuiltinIds,
+      tools: microTools,
     });
   }, [microTools, snapshot]);
 
@@ -943,7 +940,8 @@ export function ContextPanel() {
         const raw = await invoke<ArrayBuffer>("context_image", { id: img.id });
         const bytes = new Uint8Array(raw).slice(0, 12 * 1024 * 1024);
         await openPinnedToolWindow({
-          toolId: "keyline.qr-code",
+          toolId: trigger.toolId,
+          title: trigger.label,
           initialInput: {
             mode: "decode",
             imageBase64: bytesToBase64(bytes),

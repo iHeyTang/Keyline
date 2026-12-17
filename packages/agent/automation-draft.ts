@@ -117,22 +117,15 @@ export interface DraftAutomationOptions {
 
 const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 const VALID_CADENCES = new Set<TaskScheduleCadence>(["once", "hourly", "daily", "weekdays", "weekly"]);
-const PUSH_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "dingtalk", "wechat", "wecom", "slack", "telegram", "email", "webhook"]);
+const PUSH_PLATFORMS = new Set<string>(["feishu", "dingtalk", "wechat", "wecom", "webhook"]);
 
-const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
+const PLATFORM_LABELS: Record<string, string> = {
   feishu: "飞书",
   dingtalk: "钉钉",
   wechat: "微信",
   wecom: "企业微信",
-  slack: "Slack",
-  telegram: "Telegram",
-  email: "邮箱",
-  caldav: "CalDAV",
-  notion: "Notion",
-  linear: "Linear",
   github: "GitHub",
   webhook: "Webhook",
-  reddit: "Reddit",
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;

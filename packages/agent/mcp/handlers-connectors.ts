@@ -337,7 +337,7 @@ export async function handleConnectorsMcpTool(
           ...(existingEndpoint ? { endpointId: existingEndpoint.id } : {}),
           agentId: targetAgent.id,
           platform,
-          identityKind: platform === "reddit" && nextConfig.useRssFallback ? "feed_public" : "bot",
+          identityKind: nextConfig.useRssFallback ? "feed_public" : "bot",
           label,
           enabled: typeof args.enabled === "boolean" ? args.enabled : (existingBinding?.enabled ?? true),
           ...(derivedExternalAppId ? { externalAppId: derivedExternalAppId } : {}),
@@ -466,8 +466,8 @@ export async function handleConnectorsMcpTool(
         if (args.refresh !== false && ctx.callbacks.onConnectorSyncChats) {
           await ctx.callbacks.onConnectorSyncChats({ agentId }).catch(() => undefined);
         }
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook"
-          ? args.platform
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "webhook" || (typeof args.platform === "string" && args.platform.startsWith("ext:"))
+          ? args.platform as ConnectorPlatform
           : undefined;
         const links = ctx.store.connectors.listChannelLinksForAgent(agentId, platform);
         const bindings = ctx.store.connectors.listBindingsForAgent(agentId);

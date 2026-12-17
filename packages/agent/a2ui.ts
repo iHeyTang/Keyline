@@ -408,7 +408,12 @@ export type A2UIEffect =
       description?: string;
       placeholder?: string;
       afterAction?: string;
-    };
+    }
+  | { type: "host_clipboard_read"; mode?: "text" | "image"; afterAction: string }
+  | { type: "host_sample_color"; afterAction: string }
+  | { type: "host_decode_qr"; base64: string; afterAction: string }
+  | { type: "host_search_files"; query: string; limit?: number; afterAction: string }
+  | { type: "host_open_path"; path: string; reveal?: boolean };
 
 export interface A2UIResponse {
   sessionId?: string;

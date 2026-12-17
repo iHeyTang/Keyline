@@ -213,7 +213,6 @@ export function scoreAgentForTask(
       wechat: ["wechat", "微信"],
       wecom: ["wecom", "企业微信", "企微"],
       dingtalk: ["dingtalk", "钉钉"],
-      reddit: ["reddit"],
       webhook: ["webhook"],
     };
     for (const conn of capability.connectors) {

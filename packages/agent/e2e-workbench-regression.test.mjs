@@ -199,16 +199,39 @@ test("End-to-End Desktop Workbench Regression: Org/Project/Memory/BuiltinTools/W
     assert.ok(auditReport.conflicts.length >= 1);
     assert.ok(auditReport.totalChecked >= 2);
 
-    // 3. Built-in tools list stays stable and supports 0-Token local tool chain piping
+    // 3. Core built-in tools list stays stable and supports 0-Token local tool chain piping
     const listedTools = await engineA.handle("tools_list", {});
-    assert.ok(listedTools.length >= 4);
+    assert.ok(listedTools.some((t) => t.id === "keyline.clipboard-history"));
+    const demoPkgDir = path.join(dirA, "e2e-json-tool");
+    fs.mkdirSync(demoPkgDir, { recursive: true });
+    fs.writeFileSync(path.join(demoPkgDir, "manifest.json"), JSON.stringify({
+      slug: "e2e-json-tool",
+      title: "E2E JSON",
+      description: "E2E chain test tool",
+      version: "1.0.0",
+      entry: "tool.mjs",
+      ui: "schema",
+      permissions: [],
+    }), "utf8");
+    fs.writeFileSync(path.join(demoPkgDir, "tool.mjs"), `
+export default async function run(input) {
+  return { output: { parsed: JSON.parse(String(input.text || "{}")) } };
+}
+`, "utf8");
+    const demoTool = storeA.workspace.upsertTool({
+      slug: "e2e-json-tool",
+      title: "E2E JSON",
+      sourceKind: "community_package",
+      packageDir: demoPkgDir,
+    });
     const chainRes = await engineA.handle("tool_chain_run", {
       initialInput: { text: '{"ok":true,"items":[1,2,3]}' },
       steps: [
-        { toolId: "keyline.json-viewer", input: { operation: "format" } },
+        { toolId: demoTool.id, input: {} },
       ],
     });
     assert.equal(chainRes.steps.length, 1);
+    assert.equal(chainRes.finalOutput.parsed.ok, true);
 
     // 4. WebWatcher 0-Token gate: baseline -> unchanged skip -> changed diff trigger
     const watcher = await engineA.handle("web_watcher_create", {

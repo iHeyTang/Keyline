@@ -48,16 +48,9 @@ import {
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
 import { BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "./platform-catalog.ts";
-import { caldavPlugin } from "./plugins/caldav-plugin.ts";
 import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
-import { emailImapPlugin } from "./plugins/email-imap-plugin.ts";
 import { feishuPlugin } from "./plugins/feishu-plugin.ts";
 import { githubPlugin } from "./plugins/github-plugin.ts";
-import { linearPlugin } from "./plugins/linear-plugin.ts";
-import { notionPlugin } from "./plugins/notion-plugin.ts";
-import { redditPlugin } from "./plugins/reddit-plugin.ts";
-import { slackPlugin } from "./plugins/slack-plugin.ts";
-import { telegramPlugin } from "./plugins/telegram-plugin.ts";
 import { wechatPlugin } from "./plugins/wechat-plugin.ts";
 import { webhookPlugin } from "./plugins/webhook-plugin.ts";
 import { wecomPlugin } from "./plugins/wecom-plugin.ts";
@@ -329,7 +322,16 @@ interface OwnerDmDestination {
   metadata?: Record<string, unknown>;
 }
 
-const REMOTE_APPROVAL_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "wechat", "wecom", "dingtalk", "slack", "telegram"]);
+const REMOTE_APPROVAL_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "wechat", "wecom", "dingtalk"]);
+const EXTRACTED_LEGACY_CONNECTOR_PLATFORMS = new Set<string>([
+  "slack",
+  "telegram",
+  "email",
+  "caldav",
+  "notion",
+  "linear",
+  "reddit",
+]);
 const REMOTE_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000;
 
 function formatReplyModeApprovalTag(mode?: ConnectorReplyMode): string {
@@ -376,14 +378,7 @@ export const DEFAULT_CONNECTOR_PLUGINS: readonly ConnectorPlugin[] = [
   dingtalkPlugin,
   wechatPlugin,
   wecomPlugin,
-  slackPlugin,
-  telegramPlugin,
-  emailImapPlugin,
-  caldavPlugin,
-  notionPlugin,
-  linearPlugin,
   githubPlugin,
-  redditPlugin,
   webhookPlugin,
 ];
 
@@ -844,7 +839,7 @@ export class ConnectorManager {
         platform,
         identityKind: platform === "github"
           ? "user_oauth"
-          : platform === "reddit" && params.config?.useRssFallback
+          : params.config?.useRssFallback
             ? "feed_public"
             : "bot",
         label: "测试连接",
@@ -1107,7 +1102,9 @@ export class ConnectorManager {
         "error",
         isExternalConnectorPlatform(endpoint.platform)
           ? `未安装或已停用连接器扩展（${endpoint.platform}），请在「外部连接」中重新启用或导入。`
-          : `不支持的连接平台：${endpoint.platform}`,
+          : EXTRACTED_LEGACY_CONNECTOR_PLATFORMS.has(String(endpoint.platform))
+            ? `「${endpoint.platform}」已独立为官方连接器插件，请前往模板广场安装对应的 .kplugin 插件后重新配置。`
+            : `不支持的连接平台：${endpoint.platform}`,
       );
       return;
     }

@@ -63,6 +63,28 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
       mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: false },
     });
 
+    // Install official community A2UI tool records to verify alias/trigger resolution
+    const officialTools = [
+      { id: "tool:json-viewer", slug: "json-viewer", title: "JSON 工具", triggers: ["json"] },
+      { id: "tool:text-diff", slug: "text-diff", title: "文本对比", triggers: ["diff"] },
+      { id: "tool:qr-code", slug: "qr-code", title: "二维码工具", triggers: ["url", "qr_generate", "qr_decode"] },
+      { id: "tool:color-picker", slug: "color-picker", title: "颜色取色与对比", triggers: ["color"] },
+      { id: "tool:calc-converter", slug: "calc-converter", title: "速算与单位换算", triggers: ["calc"] },
+    ];
+    for (const spec of officialTools) {
+      store.workspace.upsertTool({
+        id: spec.id,
+        slug: spec.slug,
+        title: spec.title,
+        description: spec.title,
+        sourceKind: "community_package",
+        version: "1.0.0",
+        hasCustomView: true,
+        enabled: true,
+        triggers: spec.triggers,
+      });
+    }
+
     const restrictedGrant = await bridge.issueToken({
       runId: "run:render-restricted",
       channelId: "channel:general",
@@ -73,13 +95,29 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
       cwd: dir,
     });
 
-    // 1. Even with extensions=false, keyline_render_tool is listed and works for built-in A2UI tools
+    const fullGrant = await bridge.issueToken({
+      runId: "run:render-full",
+      channelId: "channel:general",
+      agentId: fullAgent.id,
+      role: "worker",
+      agent: fullAgent,
+      taskDir: dir,
+      cwd: dir,
+    });
+
+    // 1. Even with extensions=false, keyline_render_tool is listed and works for built-in A2UI tools (clipboard-history)
     const listed = await mcpRpc(restrictedGrant.url, restrictedGrant.token, "tools/list");
     const renderDesc = listed.result.tools.find((t) => t.name === "keyline_render_tool");
     assert.ok(renderDesc, "keyline_render_tool should be exposed to every partner");
     assert.equal(renderDesc.annotations?.readOnlyHint, true);
 
-    // 2. Render JSON tool from raw JSON text (alias 'json' resolves to keyline.json-viewer)
+    const renderedClip = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
+      toolId: "clipboard",
+      title: "剪贴板记录",
+    });
+    assert.equal(renderedClip.toolId, "keyline.clipboard-history");
+
+    // 2. Render JSON tool from raw JSON text (alias 'json' resolves to installed tool:json-viewer)
     const manifestJson = JSON.stringify({
       version: "1.0.0",
       versionCode: 41,
@@ -87,12 +125,12 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
       size: 18821060,
       md5: "5f8c30a1e8b0a1cc2f",
     });
-    const renderedJson = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
+    const renderedJson = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
       toolId: "json",
       title: "android_manifest_official",
       input: { text: manifestJson },
     });
-    assert.equal(renderedJson.toolId, "keyline.json-viewer");
+    assert.equal(renderedJson.toolId, "tool:json-viewer");
     assert.equal(renderedJson.title, "android_manifest_official");
     assert.match(renderedJson.subtitle, /JSON · 5 字段/);
     assert.match(renderedJson.embedSnippet, /^```a2ui\n/);
@@ -100,7 +138,7 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
     // Embed persists in SQLite and round-trips through parseInlineA2UIToolEmbed
     const persisted = store.workspace.getToolEmbed(renderedJson.embedId);
     assert.ok(persisted);
-    assert.equal(persisted.toolId, "keyline.json-viewer");
+    assert.equal(persisted.toolId, "tool:json-viewer");
     assert.equal(persisted.input.text, manifestJson);
     assert.match(persisted.fallbackMarkdown ?? "", /"versionCode": 41/);
 
@@ -108,7 +146,7 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
     const parsedSpec = parseInlineA2UIToolEmbed(innerJson);
     assert.ok(parsedSpec);
     assert.equal(parsedSpec.embedId, renderedJson.embedId);
-    assert.equal(parsedSpec.toolId, "keyline.json-viewer");
+    assert.equal(parsedSpec.toolId, "tool:json-viewer");
 
     // External channel degradation resolves the persisted embed into clean formatted JSON
     const degraded = renderInlineBlocksForExternalText(
@@ -122,8 +160,8 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
     // 3. Render JSON tool directly from inputFilePath (zero redundant tokens!)
     const sampleFile = join(dir, "release-config.json");
     writeFileSync(sampleFile, JSON.stringify({ channel: "official", enabled: true }), "utf8");
-    const renderedFile = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
-      toolId: "keyline.json-viewer",
+    const renderedFile = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
+      toolId: "json-viewer",
       inputFilePath: "release-config.json",
     });
     assert.equal(renderedFile.title, "release-config.json");
@@ -131,42 +169,42 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
     assert.ok(persistedFile?.input.text?.includes('"channel":"official"'));
 
     // 4. Render broken JSON still succeeds so the mini-window offers 1-click repair
-    const renderedBroken = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
-      toolId: "keyline.json-viewer",
+    const renderedBroken = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
+      toolId: "json-viewer",
       input: { text: "{ version: '1.0.0', }" },
     });
     assert.match(renderedBroken.subtitle, /待修复/);
 
-    // 5. Render Diff, QR, Color, Calc built-in tools
-    const renderedDiff = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
+    // 5. Render Diff, QR, Color, Calc installed marketplace tools via short aliases
+    const renderedDiff = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
       toolId: "diff",
       title: "版本对比",
       input: { old: "v1\nline2", new: "v2\nline2\nline3" },
     });
-    assert.equal(renderedDiff.toolId, "keyline.diff");
+    assert.equal(renderedDiff.toolId, "tool:text-diff");
     assert.match(renderedDiff.subtitle, /\+\d+ \/ -\d+ 行/);
     assert.equal(store.workspace.getToolEmbed(renderedDiff.embedId)?.input.before, "v1\nline2");
 
-    const renderedQr = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
+    const renderedQr = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
       toolId: "qr",
       title: "下载链接",
       input: { text: "https://keyline.example.com/download" },
     });
-    assert.equal(renderedQr.toolId, "keyline.qr-code");
+    assert.equal(renderedQr.toolId, "tool:qr-code");
     assert.match(renderedQr.subtitle, /二维码/);
 
-    const renderedColor = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
+    const renderedColor = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
       toolId: "color",
       input: { color: "#2563EB" },
     });
-    assert.equal(renderedColor.toolId, "keyline.color-picker");
+    assert.equal(renderedColor.toolId, "tool:color-picker");
     assert.match(renderedColor.subtitle, /#2563EB/);
 
-    const renderedCalc = await callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
+    const renderedCalc = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
       toolId: "calc",
       input: { expression: "40 + 2" },
     });
-    assert.equal(renderedCalc.toolId, "keyline.calc-converter");
+    assert.equal(renderedCalc.toolId, "tool:calc-converter");
     assert.equal(renderedCalc.subtitle, "= 42");
 
     // 6. Custom A2UI micro-tool: blocked for restricted agent, allowed for authorized agent
@@ -229,16 +267,6 @@ export function init(input, ctx) {
     assert.match(blockedText, /权限|授权/);
 
     // Authorized partner can render custom A2UI micro-tool, but headless-only tool is rejected cleanly
-    const fullGrant = await bridge.issueToken({
-      runId: "run:render-full",
-      channelId: "channel:general",
-      agentId: fullAgent.id,
-      role: "worker",
-      agent: fullAgent,
-      taskDir: dir,
-      cwd: dir,
-    });
-
     const renderedCustom = await callMcpTool(fullGrant.url, fullGrant.token, "keyline_render_tool", {
       toolId: customTool.slug,
       title: "预发检查小窗",

@@ -87,7 +87,7 @@ const DECISION_OPTIONS_SCHEMA = {
   },
 } as const;
 
-const CONNECTOR_PLATFORMS = ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] as const;
+const CONNECTOR_PLATFORMS = ["feishu", "dingtalk", "wechat", "wecom", "webhook"] as const;
 
 const CONNECTOR_BINDING_PROPERTIES = {
   enabled: { type: "boolean" },

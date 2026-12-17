@@ -14,5 +14,4 @@ export * from "./plugins/dingtalk-plugin.ts";
 export * from "./plugins/wechat-plugin.ts";
 export * from "./plugins/wecom-plugin.ts";
 export * from "./plugins/github-plugin.ts";
-export * from "./plugins/reddit-plugin.ts";
 export * from "./plugins/webhook-plugin.ts";

@@ -16,6 +16,7 @@ import { Button, Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { effectiveToolScopeMode, partitionToolsByScope } from "../shared/capability-scope";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
+import { findToolForTrigger } from "../shared/tool-triggers";
 import { DeskHeader } from "./DeskHeader";
 import {
   DeskListSidebar,
@@ -96,7 +97,19 @@ function PinGlyph({ filled }: { filled: boolean }) {
 
 function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   const builtin = findBuiltinTool(tool.id);
-  if (builtin?.icon === "clipboard") {
+  const triggers = tool.triggers ?? [];
+  const slugKey = tool.slug.toLowerCase();
+  const iconKind = builtin?.icon
+    ?? (triggers.includes("clipboard") || slugKey.includes("clipboard") ? "clipboard"
+      : triggers.includes("json") || slugKey.includes("json") ? "json"
+      : triggers.includes("qr_generate") || triggers.includes("qr_decode") || slugKey.includes("qr") ? "qr"
+      : triggers.includes("diff") || slugKey.includes("diff") ? "diff"
+      : triggers.includes("color") || slugKey.includes("color") ? "color"
+      : triggers.includes("calc") || slugKey.includes("calc") ? "calc"
+      : triggers.includes("image") || slugKey.includes("image") ? "image"
+      : triggers.includes("files") || slugKey.includes("files") ? "files"
+      : undefined);
+  if (iconKind === "clipboard") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="3.2" y="3" width="9.6" height="11" rx="2" />
@@ -105,7 +118,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
       </svg>
     );
   }
-  if (builtin?.icon === "json") {
+  if (iconKind === "json") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M5.5 3.2c-1.2 0-1.6.6-1.6 1.6v1.6c0 .8-.4 1.3-1.1 1.6.7.3 1.1.8 1.1 1.6v1.6c0 1 .4 1.6 1.6 1.6" />
@@ -113,7 +126,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
       </svg>
     );
   }
-  if (builtin?.icon === "qr") {
+  if (iconKind === "qr") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.3" y="2.3" width="4.2" height="4.2" rx="0.8" />
@@ -123,7 +136,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
       </svg>
     );
   }
-  if (builtin?.icon === "diff") {
+  if (iconKind === "diff") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.2" y="2.5" width="11.6" height="11" rx="2" />
@@ -131,7 +144,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
       </svg>
     );
   }
-  if (builtin?.icon === "color") {
+  if (iconKind === "color") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="m10.8 2.8 2.4 2.4-6.4 6.4-3.1.8.8-3.1 6.3-6.5Z" />
@@ -139,7 +152,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
       </svg>
     );
   }
-  if (builtin?.icon === "calc") {
+  if (iconKind === "calc") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.8" y="2" width="10.4" height="12" rx="2" />
@@ -147,7 +160,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
       </svg>
     );
   }
-  if (builtin?.icon === "image") {
+  if (iconKind === "image") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" />
@@ -156,7 +169,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
       </svg>
     );
   }
-  if (builtin?.icon === "files") {
+  if (iconKind === "files") {
     return (
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <circle cx="7.2" cy="7.2" r="4.5" />
@@ -352,9 +365,9 @@ export function ToolsWorkspaceView({
   const partitioned = useMemo(() => partitionToolsByScope(tools, projects), [tools, projects]);
 
   const matchesToolQuery = useCallback((tool: ToolRegistryRecord, q: string) => {
-    const builtinKeywords = (findBuiltinTool(tool.id)?.keywords ?? []).join(" ");
+    const keywords = [...(tool.keywords ?? []), ...(findBuiltinTool(tool.id)?.keywords ?? [])].join(" ");
     const projName = tool.projectId ? (projectsById.get(tool.projectId)?.name ?? "") : "";
-    return `${tool.title} ${tool.slug} ${tool.description} ${tool.id} ${builtinKeywords} ${projName}`.toLowerCase().includes(q);
+    return `${tool.title} ${tool.slug} ${tool.description} ${tool.id} ${keywords} ${projName}`.toLowerCase().includes(q);
   }, [projectsById]);
 
   const filteredGlobalTools = useMemo(() => {
@@ -768,6 +781,7 @@ export function ToolsWorkspaceView({
         toolId: tool.id,
         title,
         initialInput,
+        ...(tool.defaultWindowSize ? { width: tool.defaultWindowSize.width, height: tool.defaultWindowSize.height } : {}),
         ...(pid ? { projectId: pid } : {}),
       });
     } catch (failure) {
@@ -806,9 +820,14 @@ export function ToolsWorkspaceView({
   };
 
   const handleOpenToolFromA2UI = useCallback((nextToolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => {
-    const target = tools.find((t) => t.id === nextToolId);
+    const clean = nextToolId.trim();
+    const target = tools.find((t) => t.id === clean || t.slug === clean)
+      ?? (clean === "json-viewer" || clean === "keyline.json-viewer" ? findToolForTrigger(tools, "json") : undefined)
+      ?? (clean === "qr-code" || clean === "keyline.qr-code" ? findToolForTrigger(tools, "qr_generate") : undefined)
+      ?? (clean === "text-diff" || clean === "keyline.diff" ? findToolForTrigger(tools, "diff") : undefined);
+    const resolvedId = target?.id ?? clean;
     if (pinned || !target) {
-      void openPinnedToolWindow({ toolId: nextToolId, title: target?.title, initialInput }).catch(() => {});
+      void openPinnedToolWindow({ toolId: resolvedId, title: target?.title, initialInput }).catch(() => {});
       return;
     }
     selectTool(target.id, initialInput);
@@ -1368,6 +1387,9 @@ export function ToolsWorkspaceView({
                       key={activeHostKey}
                       toolId={selectedTool.id}
                       title={selectedTool.title}
+                      uiKind={selectedTool.uiKind}
+                      pluginSlug={selectedTool.pluginSlug}
+                      pluginToolSlug={selectedTool.pluginToolSlug}
                       initialInput={activeInitialInput}
                       projectId={effectivePreviewProjectId}
                       onOpenTool={handleOpenToolFromA2UI}
@@ -1456,7 +1478,7 @@ export function ToolsWorkspaceView({
         onExport={() => {
           if (selectedTool) return handleExportKtool(selectedTool);
         }}
-        onRequestDelete={selectedTool && selectedTool.sourceKind !== "builtin"
+        onRequestDelete={selectedTool && selectedTool.sourceKind !== "builtin" && selectedTool.sourceKind !== "plugin"
           ? () => { void handleOpenDeleteModal(selectedTool); }
           : undefined}
       />

@@ -1,10 +1,41 @@
+import type { MicroToolTriggerIntent, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
+
 export interface BuiltinContextToolTrigger {
   id: string;
-  toolId: "keyline.json-viewer" | "keyline.qr-code" | "keyline.diff";
+  toolId: string;
   label: string;
   title: string;
   kind: "json" | "qr_generate" | "qr_decode" | "diff";
   initialInput?: Record<string, unknown>;
+}
+
+const INTENT_FALLBACK_SLUGS: Record<MicroToolTriggerIntent, readonly string[]> = {
+  json: ["keyline.json-viewer", "json-viewer", "json-tool"],
+  url: ["keyline.qr-code", "qr-code", "qrcode"],
+  qr_generate: ["keyline.qr-code", "qr-code", "qrcode"],
+  qr_decode: ["keyline.qr-code", "qr-code", "qrcode"],
+  diff: ["keyline.diff", "text-diff", "diff"],
+  color: ["keyline.color-picker", "color-picker"],
+  calc: ["keyline.calc-converter", "calc-converter", "calculator"],
+  image: ["keyline.image-compressor", "image-compressor"],
+  files: ["keyline.quick-files", "quick-files"],
+  clipboard: ["keyline.clipboard-history", "clipboard-history"],
+};
+
+export function findToolForTrigger(
+  tools: readonly Pick<ToolRegistryRecord, "id" | "slug" | "title" | "enabled" | "triggers">[] | undefined,
+  intent: MicroToolTriggerIntent,
+): Pick<ToolRegistryRecord, "id" | "slug" | "title" | "enabled" | "triggers"> | undefined {
+  if (!tools || tools.length === 0) return undefined;
+  const enabled = tools.filter((t) => t.enabled);
+  const direct = enabled.find((t) => Array.isArray(t.triggers) && t.triggers.includes(intent));
+  if (direct) return direct;
+  const fallbackSlugs = INTENT_FALLBACK_SLUGS[intent] ?? [];
+  return enabled.find((t) => {
+    const id = t.id.toLowerCase();
+    const slug = t.slug.toLowerCase();
+    return fallbackSlugs.some((candidate) => id === candidate || slug === candidate || id === `tool:${candidate}` || id.endsWith(`:${candidate}`));
+  });
 }
 
 export function looksLikeJsonText(raw: string): boolean {
@@ -29,23 +60,32 @@ export function looksLikeUrlText(raw: string): boolean {
 }
 
 /**
- * Selects up to 2 high-signal 0-Token built-in micro-tool triggers for the
- * current ContextPanel selection/screenshot so useful tools appear right when
- * relevant without adding visual clutter.
+ * Selects up to 2 high-signal 0-Token micro-tool triggers for the
+ * current ContextPanel selection/screenshot using installed tools' declarative
+ * `triggers` (or well-known fallback slugs / legacy `enabledBuiltinIds`).
  */
 export function matchBuiltinContextToolTriggers(input: {
   selectedText?: string | null;
   hasImage?: boolean;
-  enabledBuiltinIds: ReadonlySet<string>;
+  tools?: readonly Pick<ToolRegistryRecord, "id" | "slug" | "title" | "enabled" | "triggers">[];
+  enabledBuiltinIds?: ReadonlySet<string>;
 }): BuiltinContextToolTrigger[] {
-  const { selectedText, hasImage = false, enabledBuiltinIds } = input;
+  const { selectedText, hasImage = false, tools, enabledBuiltinIds } = input;
   const rawText = selectedText ?? "";
   const out: BuiltinContextToolTrigger[] = [];
 
-  if (hasImage && enabledBuiltinIds.has("keyline.qr-code")) {
+  const resolveToolId = (intent: MicroToolTriggerIntent, legacyBuiltinId: string): string | null => {
+    const matched = findToolForTrigger(tools, intent);
+    if (matched) return matched.id;
+    if (enabledBuiltinIds?.has(legacyBuiltinId)) return legacyBuiltinId;
+    return null;
+  };
+
+  const qrDecodeId = resolveToolId("qr_decode", "keyline.qr-code");
+  if (hasImage && qrDecodeId) {
     out.push({
-      id: "builtin:qr-decode",
-      toolId: "keyline.qr-code",
+      id: "trigger:qr-decode",
+      toolId: qrDecodeId,
       label: "识别二维码",
       title: "使用本地二维码工具离线识别图片中的二维码（0 Token）",
       kind: "qr_decode",
@@ -59,10 +99,11 @@ export function matchBuiltinContextToolTriggers(input: {
   const isUrl = !isJson && looksLikeUrlText(trimmed);
   const isMultiline = trimmed.includes("\n");
 
-  if (isJson && enabledBuiltinIds.has("keyline.json-viewer")) {
+  const jsonToolId = resolveToolId("json", "keyline.json-viewer");
+  if (isJson && jsonToolId) {
     out.push({
-      id: "builtin:json-viewer",
-      toolId: "keyline.json-viewer",
+      id: "trigger:json-viewer",
+      toolId: jsonToolId,
       label: "JSON 格式化",
       title: "在 JSON 工具中格式化、校验或树形查看（0 Token）",
       kind: "json",
@@ -70,19 +111,20 @@ export function matchBuiltinContextToolTriggers(input: {
     });
   }
 
-  if (isUrl && enabledBuiltinIds.has("keyline.qr-code")) {
+  const qrGenId = resolveToolId("qr_generate", "keyline.qr-code") ?? resolveToolId("url", "keyline.qr-code");
+  if (isUrl && qrGenId) {
     out.push({
-      id: "builtin:qr-generate",
-      toolId: "keyline.qr-code",
+      id: "trigger:qr-generate",
+      toolId: qrGenId,
       label: "生成二维码",
       title: "把当前链接生成本地二维码供手机扫码（0 Token）",
       kind: "qr_generate",
       initialInput: { mode: "generate", text: trimmed },
     });
-  } else if (!isJson && !isMultiline && trimmed.length >= 4 && trimmed.length <= 240 && enabledBuiltinIds.has("keyline.qr-code")) {
+  } else if (!isJson && !isMultiline && trimmed.length >= 4 && trimmed.length <= 240 && qrGenId) {
     out.push({
-      id: "builtin:qr-generate",
-      toolId: "keyline.qr-code",
+      id: "trigger:qr-generate",
+      toolId: qrGenId,
       label: "生成二维码",
       title: "把当前文本生成本地二维码（0 Token）",
       kind: "qr_generate",
@@ -90,10 +132,11 @@ export function matchBuiltinContextToolTriggers(input: {
     });
   }
 
-  if ((isMultiline || trimmed.length >= 60) && enabledBuiltinIds.has("keyline.diff")) {
+  const diffToolId = resolveToolId("diff", "keyline.diff");
+  if ((isMultiline || trimmed.length >= 60) && diffToolId) {
     out.push({
-      id: "builtin:diff",
-      toolId: "keyline.diff",
+      id: "trigger:diff",
+      toolId: diffToolId,
       label: "送去对比",
       title: "将当前文本填入文本对比左侧作为基准（0 Token）",
       kind: "diff",

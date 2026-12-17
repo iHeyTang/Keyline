@@ -1961,6 +1961,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "plugin_project_settings_set",
     "plugin_workspace_contributions",
     "plugin_panel_html",
+    "plugin_micro_tool_html",
     "plugin_rpc",
     "plugin_action_invoke",
     "execution_backends_list",
@@ -2424,6 +2425,8 @@ pub(crate) async fn agent_workspace_rpc(
                     | "tool_set_launcher"
                     | "tool_export_package"
                     | "tool_data_info"
+                    | "plugin_micro_tool_html"
+                    | "plugin_rpc"
             ));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());

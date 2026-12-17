@@ -37,9 +37,6 @@ export const TRANSFORM_LABELS: Record<QuickActionTransform, string> = {
 
 export const CURATED_DEFAULT_TOOL_IDS = [
   "keyline.clipboard-history",
-  "keyline.json-viewer",
-  "keyline.qr-code",
-  "keyline.diff",
 ];
 
 export function formatExtensionStateForAgent(title: string, state: JsonValue | undefined): string {
