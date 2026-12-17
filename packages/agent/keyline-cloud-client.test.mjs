@@ -475,10 +475,11 @@ test("Keyline Cloud URL normalization and per-server Keychain namespace isolatio
   assert.equal(normalizeCloudServerUrl("http://127.0.0.1:8787/"), "http://127.0.0.1:8787");
   assert.throws(() => normalizeCloudServerUrl("ftp://invalid.host"));
 
-  const nsOfficial = cloudServerNamespace("https://cloud.keyline.ai");
+  assert.equal(normalizeCloudServerUrl(""), "https://keyline.iheytang.com");
+  const nsOfficial = cloudServerNamespace("https://keyline.iheytang.com");
   const nsLocal = cloudServerNamespace("http://127.0.0.1:8787");
   assert.notEqual(nsOfficial, nsLocal);
-  assert.match(cloudSessionKeychainKey("https://cloud.keyline.ai"), /^sync:cloud:session:[a-f0-9]{12}$/);
+  assert.match(cloudSessionKeychainKey("https://keyline.iheytang.com"), /^sync:cloud:session:[a-f0-9]{12}$/);
 });
 
 test("Engine consistency guardrail blocks silent downgrade and recommends online peer workstation", () => {

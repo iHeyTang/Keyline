@@ -420,7 +420,7 @@ export function CloudSyncPreferences() {
   const handleSaveCloudServerUrl = async () => {
     const trimmed = cloudServerUrlInput.trim();
     if (!trimmed) {
-      setError("请输入有效的服务器地址（如 https://cloud.keyline.ai 或 http://127.0.0.1:8787）。");
+      setError("请输入有效的服务器地址（如 https://keyline.iheytang.com 或 http://127.0.0.1:8787）。");
       return;
     }
     setCloudBusy(true);
@@ -1251,7 +1251,7 @@ export function CloudSyncPreferences() {
                 <span className="sync-provider-card-desc">
                   {cloudSignedIn && cloudStatus?.user
                     ? `已登录 ${cloudStatus.user.email}（${formatCloudRegionLabel(cloudStatus.user.region)}），支持秒级增量同步、同事工位遥控与异机审批。`
-                    : "免配第三方网盘，支持邮箱验证码/密码登录、自定义服务器地址、秒级增量同步与跨电脑同事工位协同。"}
+                    : "免配第三方网盘，直接登录 Keyline 官方云即可享受秒级增量同步、跨电脑同事工位与异机审批。"}
                 </span>
               </div>
             </button>
@@ -1517,7 +1517,7 @@ export function CloudSyncPreferences() {
             <div className="sync-disclosure-copy">
               <span className="settings-row-label">高级：自定义服务器地址（Server URL）</span>
               <span className="settings-row-description">
-                当前：{cloudServerUrlInput || cloudStatus?.serverUrl || "https://cloud.keyline.ai"}（切换地址自动隔离凭据与游标）
+                当前：{cloudServerUrlInput || cloudStatus?.serverUrl || "https://keyline.iheytang.com"}（默认直连官方云，仅测试/私有部署需修改）
               </span>
             </div>
             <svg
@@ -1546,12 +1546,24 @@ export function CloudSyncPreferences() {
                   type="url"
                   value={cloudServerUrlInput}
                   onChange={(e) => setCloudServerUrlInput(e.target.value)}
-                  placeholder="https://cloud.keyline.ai"
+                  placeholder="https://keyline.iheytang.com"
                   className="sync-input-wide"
                 />
                 <Button variant="capsule" size="small" disabled={cloudBusy} onClick={() => void handleSaveCloudServerUrl()}>
                   保存地址
                 </Button>
+                {cloudStatus?.defaultServerUrl && cloudServerUrlInput.trim() !== cloudStatus.defaultServerUrl && (
+                  <Button
+                    variant="text"
+                    size="small"
+                    disabled={cloudBusy}
+                    onClick={() => {
+                      setCloudServerUrlInput(cloudStatus.defaultServerUrl);
+                    }}
+                  >
+                    恢复官方默认
+                  </Button>
+                )}
               </div>
             </SettingsRow>
           )}
