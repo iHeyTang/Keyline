@@ -420,8 +420,8 @@ test("automations is promoted to primary sidebar nav (Cmd+4) with dedicated work
   const paletteSrc = fs.readFileSync(path.join(repoRoot, "src/panels/CommandPaletteModal.tsx"), "utf8");
   const guideSrc = fs.readFileSync(path.join(repoRoot, "src/panels/QuickStartGuideCard.tsx"), "utf8");
 
-  // DeskSection & NavIcon include automations
-  assert.match(helpersSrc, /export type DeskSection = "chat" \| "tasks" \| "tools" \| "automations" \| "settings";/);
+  // DeskSection & NavIcon include automations (and marketplace)
+  assert.match(helpersSrc, /export type DeskSection = "chat" \| "tasks" \| "tools" \| "automations" \| "marketplace" \| "settings";/);
   assert.match(helpersSrc, /raw === "automations" \|\| raw === "automation" \|\| raw === "schedules"/);
   assert.match(helpersSrc, /case "automations":/);
 
