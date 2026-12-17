@@ -238,6 +238,7 @@ export function SidebarAccountDock({
           <button
             type="button"
             className="pp-account-pop-alert"
+            data-mobile-nav-close="true"
             onClick={() => {
               setOpen(false);
               onOpenAccountSettings();
@@ -258,6 +259,7 @@ export function SidebarAccountDock({
           type="button"
           role="menuitem"
           className="pp-account-pop-item"
+          data-mobile-nav-close="true"
           onClick={() => {
             setOpen(false);
             onOpenAccountSettings();
@@ -275,6 +277,7 @@ export function SidebarAccountDock({
           type="button"
           role="menuitem"
           className="pp-account-pop-item"
+          data-mobile-nav-close="true"
           onClick={() => {
             setOpen(false);
             onOpenCloudSyncSettings();

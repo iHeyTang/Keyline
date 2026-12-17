@@ -4,6 +4,13 @@ import {
 } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
+import {
+  isMobileWebViewport,
+  MOBILE_LIST_RAIL_OPEN_EVENT,
+  MOBILE_NAV_OPEN_EVENT,
+  shouldCloseMobileListRailOnClick,
+  useMobileWebViewport,
+} from "../shared/mobile-web";
 
 const DEFAULT_WIDTH_STORAGE_KEY = "keyline.paperclip.listRailWidth";
 const WIDTH_SYNC_EVENT = "keyline:list-rail-width";
@@ -29,6 +36,15 @@ export interface DeskListSidebarState {
   defaultWidth: number;
 }
 
+function readPersistedRailOpen(openStorageKey: string, defaultOpen: boolean): boolean {
+  try {
+    const saved = localStorage.getItem(openStorageKey);
+    if (saved === "0") return false;
+    if (saved === "1") return true;
+  } catch { /* ignore */ }
+  return defaultOpen;
+}
+
 export function useDeskListSidebar({
   openStorageKey,
   widthStorageKey = DEFAULT_WIDTH_STORAGE_KEY,
@@ -44,14 +60,22 @@ export function useDeskListSidebar({
   minWidth?: number;
   maxWidth?: number;
 }): DeskListSidebarState {
+  const isMobileWeb = useMobileWebViewport();
   const [open, setOpenState] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(openStorageKey);
-      if (saved === "0") return false;
-      if (saved === "1") return true;
-    } catch { /* ignore */ }
-    return defaultOpen;
+    if (isMobileWebViewport()) return false;
+    return readPersistedRailOpen(openStorageKey, defaultOpen);
   });
+
+  const prevMobileWebRef = useRef(isMobileWeb);
+  useEffect(() => {
+    if (prevMobileWebRef.current === isMobileWeb) return;
+    prevMobileWebRef.current = isMobileWeb;
+    if (isMobileWeb) {
+      setOpenState(false);
+    } else {
+      setOpenState(readPersistedRailOpen(openStorageKey, defaultOpen));
+    }
+  }, [isMobileWeb, openStorageKey, defaultOpen]);
 
   const [width, setWidthState] = useState<number>(() => {
     try {
@@ -67,16 +91,35 @@ export function useDeskListSidebar({
 
   const setOpen = useCallback((next: boolean) => {
     setOpenState(next);
+    if (isMobileWebViewport()) {
+      if (next) {
+        window.dispatchEvent(new CustomEvent(MOBILE_LIST_RAIL_OPEN_EVENT));
+      }
+      return;
+    }
     try { localStorage.setItem(openStorageKey, next ? "1" : "0"); } catch { /* ignore */ }
   }, [openStorageKey]);
 
   const toggle = useCallback(() => {
     setOpenState((prev) => {
       const next = !prev;
+      if (isMobileWebViewport()) {
+        if (next) {
+          window.dispatchEvent(new CustomEvent(MOBILE_LIST_RAIL_OPEN_EVENT));
+        }
+        return next;
+      }
       try { localStorage.setItem(openStorageKey, next ? "1" : "0"); } catch { /* ignore */ }
       return next;
     });
   }, [openStorageKey]);
+
+  useEffect(() => {
+    if (!isMobileWeb) return;
+    const onPrimaryNavOpen = () => setOpenState(false);
+    window.addEventListener(MOBILE_NAV_OPEN_EVENT, onPrimaryNavOpen);
+    return () => window.removeEventListener(MOBILE_NAV_OPEN_EVENT, onPrimaryNavOpen);
+  }, [isMobileWeb]);
 
   const setWidth = useCallback((next: number) => {
     const clamped = clampRailWidth(next, minWidth, maxWidth);
@@ -190,6 +233,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
   onResizeWidth,
   onResetWidth,
   onResizingChange,
+  onRequestClose,
   ariaLabel,
   className,
   bodyLayout = "scroll",
@@ -205,6 +249,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
   onResizeWidth: (width: number) => void;
   onResetWidth: () => void;
   onResizingChange: (resizing: boolean) => void;
+  onRequestClose?: () => void;
   ariaLabel: string;
   className?: string;
   bodyLayout?: "scroll" | "split";
@@ -213,6 +258,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
   children: ReactNode;
 }) {
   const { tr } = useI18n();
+  const isMobileWeb = useMobileWebViewport();
   const drawerRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLElement>(null);
   const dragRef = useRef<{
@@ -272,38 +318,64 @@ export const DeskListSidebar = memo(function DeskListSidebar({
     }
   }, []);
 
+  useEffect(() => {
+    if (!isMobileWeb || !open || !onRequestClose) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onRequestClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobileWeb, open, onRequestClose]);
+
   return (
-    <div
-      ref={drawerRef}
-      className="pp-list-rail-drawer"
-      data-open={open || undefined}
-      data-resizing={resizing || undefined}
-      aria-hidden={!open || undefined}
-      style={{ "--pp-list-rail-width": `${width}px` } as CSSProperties}
-    >
-      <aside
-        ref={paneRef}
-        className={className ? `pp-list-rail-pane ${className}` : "pp-list-rail-pane"}
-        aria-label={ariaLabel}
-      >
-        {header && <div className="pp-list-rail-head">{header}</div>}
-        <div className={bodyLayout === "split" ? "pp-list-rail-body-split" : "pp-list-rail-scroll"}>{children}</div>
-        {footer && <div className="pp-list-rail-foot">{footer}</div>}
+    <>
+      {isMobileWeb && open && (
         <div
-          className="pp-list-rail-resize-handle"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={tr("拖拽调节{label}宽度", "Drag to resize {label}", { label: ariaLabel })}
-          title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize; double-click to reset")}
-          data-dragging={resizing || undefined}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishResize}
-          onPointerCancel={finishResize}
-          onDoubleClick={onResetWidth}
+          className="pp-list-rail-mobile-backdrop"
+          onClick={() => onRequestClose?.()}
+          aria-hidden="true"
         />
-      </aside>
-    </div>
+      )}
+      <div
+        ref={drawerRef}
+        className="pp-list-rail-drawer"
+        data-open={open || undefined}
+        data-resizing={resizing || undefined}
+        data-mobile-overlay={isMobileWeb || undefined}
+        aria-hidden={!open || undefined}
+        style={isMobileWeb ? undefined : ({ "--pp-list-rail-width": `${width}px` } as CSSProperties)}
+      >
+        <aside
+          ref={paneRef}
+          className={className ? `pp-list-rail-pane ${className}` : "pp-list-rail-pane"}
+          aria-label={ariaLabel}
+          onClick={(event) => {
+            if (!isMobileWeb || !open || !onRequestClose) return;
+            const target = event.target as HTMLElement | null;
+            if (shouldCloseMobileListRailOnClick(target)) {
+              window.setTimeout(() => onRequestClose(), 60);
+            }
+          }}
+        >
+          {header && <div className="pp-list-rail-head">{header}</div>}
+          <div className={bodyLayout === "split" ? "pp-list-rail-body-split" : "pp-list-rail-scroll"}>{children}</div>
+          {footer && <div className="pp-list-rail-foot">{footer}</div>}
+          <div
+            className="pp-list-rail-resize-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={tr("拖拽调节{label}宽度", "Drag to resize {label}", { label: ariaLabel })}
+            title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize; double-click to reset")}
+            data-dragging={resizing || undefined}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishResize}
+            onPointerCancel={finishResize}
+            onDoubleClick={onResetWidth}
+          />
+        </aside>
+      </div>
+    </>
   );
 });
 

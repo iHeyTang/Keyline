@@ -566,6 +566,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
               {...props}
               type="button"
               className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+              data-ws-fullscreen-btn="true"
               data-active={fullscreen || undefined}
               aria-pressed={fullscreen}
               aria-label={fullscreen ? tr("退出全屏", "Exit fullscreen") : tr("全屏展开", "Expand fullscreen")}

@@ -183,3 +183,125 @@ test("CloudWebBridge clears session and stops reconnecting on terminal 401 INVAL
     env.restore();
   }
 });
+
+test("CloudWebBridge normalizes incoming remote approvals with id & approvalId and markApprovalResolved updates snapshot immediately", async () => {
+  const sockets = [];
+  const env = installMockBrowserEnv({
+    onCreateSocket: (sock) => {
+      sockets.push(sock);
+      queueMicrotask(() => {
+        if (sock.readyState === 0) sock.triggerOpen();
+      });
+    },
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: { messages: [], runs: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  });
+
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify({
+      user: { id: "u1", email: "phone@keyline.ai", displayName: "Phone", plan: "beta", region: "cn-hangzhou" },
+      deviceId: "web_iphone_1",
+      deviceName: "iPhone 浏览器",
+      accessToken: "tok-valid",
+      refreshToken: "ref-valid",
+      expiresAt: Date.now() + 900_000,
+    }));
+
+    const bridge = new CloudWebBridge();
+    const stateEvents = [];
+    bridge.addEventListener("cloud-state-update", (snap) => stateEvents.push(snap));
+    bridge.connectRealtime();
+    await waitUntil(() => sockets.length === 1 && bridge.getSnapshot().wsStatus === "connected");
+
+    sockets[0].onmessage?.({
+      data: JSON.stringify({
+        type: "welcome",
+        devices: [],
+        pendingApprovals: [
+          {
+            approvalId: "appr_100",
+            requestDeviceId: "mac_1",
+            requestDeviceName: "MacBook Pro",
+            actionKind: "destructive_command",
+            title: "运行测试",
+            summary: "npm test",
+            status: "pending",
+            createdAt: 1000,
+          },
+        ],
+      }),
+    });
+
+    const beforeSnap = bridge.getSnapshot();
+    assert.equal(beforeSnap.pendingApprovals.length, 1);
+    assert.equal(beforeSnap.pendingApprovals[0]?.id, "appr_100");
+    assert.equal(beforeSnap.pendingApprovals[0]?.approvalId, "appr_100");
+
+    bridge.markApprovalResolved("appr_100");
+    assert.equal(bridge.getSnapshot().pendingApprovals.length, 0);
+    const lastState = stateEvents[stateEvents.length - 1];
+    assert.equal(Array.isArray(lastState?.remotePendingApprovals), true);
+    assert.equal(lastState.remotePendingApprovals.length, 0);
+
+    bridge.disconnectRealtime();
+  } finally {
+    env.restore();
+  }
+});
+
+test("web tauri-core-shim returns full CloudStatusSnapshotView for cloud_approval_resolve and forwards id fallback for approval_resolve", async () => {
+  const rpcCalls = [];
+  const env = installMockBrowserEnv({
+    onCreateSocket: () => {},
+    fetchImpl: async (path, init) => {
+      if (String(path) === "/v1/workspace/rpc") {
+        const body = JSON.parse(String(init?.body || "{}"));
+        rpcCalls.push(body);
+        return new Response(JSON.stringify({
+          ok: true,
+          result: { ok: true, approvalId: body.args?.approvalId, status: body.args?.status },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+
+  try {
+    const { cloudBridge } = await import("./cloud-bridge.ts");
+    const { invoke } = await import("./tauri-core-shim.ts");
+    cloudBridge.session = {
+      user: { id: "u1", email: "phone@keyline.ai", displayName: "Phone", plan: "beta", region: "cn-hangzhou" },
+      deviceId: "web_iphone_2",
+      deviceName: "iPhone 浏览器",
+      accessToken: "tok-valid",
+      refreshToken: "ref-valid",
+      expiresAt: Date.now() + 900_000,
+    };
+    cloudBridge.pendingApprovals = [
+      { id: "appr_banner_1", approvalId: "appr_banner_1", title: "批准命令", status: "pending" },
+      { id: "appr_dock_2", approvalId: "appr_dock_2", title: "批准计划", status: "pending" },
+    ];
+
+    const cloudRes = await invoke("agent_workspace_rpc", {
+      method: "cloud_approval_resolve",
+      args: { approvalId: "appr_banner_1", targetDeviceId: "mac_1", status: "approved", chosenOptionId: "accept" },
+    });
+    assert.equal(cloudRes.sent, true);
+    assert.equal(typeof cloudRes.status, "object");
+    assert.equal(cloudRes.status.signedIn, true);
+    assert.equal(cloudRes.status.remotePendingApprovals.length, 1);
+    assert.equal(cloudRes.status.remotePendingApprovals[0]?.approvalId, "appr_dock_2");
+
+    const dockRes = await invoke("agent_workspace_rpc", {
+      method: "approval_resolve",
+      args: { id: "appr_dock_2", status: "approved", chosenOptionId: "accept" },
+    });
+    assert.equal(dockRes.ok, true);
+    assert.equal(rpcCalls[1]?.args?.approvalId, "appr_dock_2");
+    assert.equal(cloudBridge.getSnapshot().pendingApprovals.length, 0);
+  } finally {
+    env.restore();
+  }
+});

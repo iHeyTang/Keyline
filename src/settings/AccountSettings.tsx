@@ -4,6 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import {
+  pickRemoteApproveOptionId,
+  pickRemoteRejectOptionId,
+} from "../shared/approval-presentation";
+import {
   formatCloudRegionLabel,
   formatCloudWsStatusLabel,
   summarizeAvailableDeviceEngines,
@@ -123,24 +127,34 @@ export function AccountSettings({
     status: "approved" | "rejected",
     chosenOptionId?: string,
   ) => {
+    const resolvedApprovalId = (ap.approvalId || (ap as { id?: string }).id || "").trim();
+    if (!resolvedApprovalId) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_approval_resolve", {
-        approvalId: ap.approvalId,
+      const res = await workspaceRpc<{ status?: CloudStatusSnapshotView }>("cloud_approval_resolve", {
+        approvalId: resolvedApprovalId,
         targetDeviceId: ap.requestDeviceId,
         status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
       });
-      if (res?.status) setCloudStatus(res.status);
+      if (res?.status && typeof res.status === "object" && "signedIn" in res.status) {
+        setCloudStatus(res.status);
+      }
       setNotice(
         status === "approved"
           ? tr("已远程批准「{title}」。", "Remotely approved \"{title}\".", { title: ap.title })
           : tr("已远程拒绝「{title}」。", "Remotely rejected \"{title}\".", { title: ap.title }),
       );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : tr("处理异机审批失败。", "Failed to process remote approval."));
+      setError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : typeof failure === "string"
+            ? failure
+            : tr("处理异机审批失败。", "Failed to process remote approval."),
+      );
     } finally {
       setBusy(false);
     }
@@ -407,7 +421,7 @@ export function AccountSettings({
                         variant="filled"
                         size="small"
                         disabled={busy}
-                        onClick={() => void handleResolveRemoteApproval(ap, "approved", ap.options?.[0]?.id)}
+                        onClick={() => void handleResolveRemoteApproval(ap, "approved", pickRemoteApproveOptionId(ap.options))}
                       >
                         {tr("批准", "Approve")}
                       </Button>
@@ -415,7 +429,7 @@ export function AccountSettings({
                         variant="capsule"
                         size="small"
                         disabled={busy}
-                        onClick={() => void handleResolveRemoteApproval(ap, "rejected", "cancel")}
+                        onClick={() => void handleResolveRemoteApproval(ap, "rejected", pickRemoteRejectOptionId(ap.options))}
                       >
                         {tr("拒绝", "Reject")}
                       </Button>

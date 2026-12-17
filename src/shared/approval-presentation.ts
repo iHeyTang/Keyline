@@ -566,6 +566,59 @@ export function isRejectApprovalOption(opt: Pick<DecisionOption, "id" | "tone">)
   return opt.id === "cancel" || opt.id === "reject" || opt.id === "decline" || opt.tone === "destructive";
 }
 
+export function pickRemoteApproveOptionId(
+  options?: ReadonlyArray<{ id: string; tone?: string; recommended?: boolean }>,
+): string | undefined {
+  if (!Array.isArray(options) || options.length === 0) return undefined;
+  const nonReject = options.filter((o) => typeof o?.id === "string" && o.id.trim() && !isRejectApprovalOption({
+    id: o.id,
+    tone: o.tone as DecisionOption["tone"],
+  }));
+  if (nonReject.length === 0) return undefined;
+  return (
+    nonReject.find((o) => o.recommended)?.id
+    ?? nonReject.find((o) => o.tone === "primary")?.id
+    ?? nonReject[0]?.id
+  );
+}
+
+export function pickRemoteRejectOptionId(
+  options?: ReadonlyArray<{ id: string; tone?: string }>,
+): string {
+  if (Array.isArray(options) && options.length > 0) {
+    const match = options.find((o) => typeof o?.id === "string" && o.id.trim() && isRejectApprovalOption({
+      id: o.id,
+      tone: o.tone as DecisionOption["tone"],
+    }));
+    if (match) return match.id;
+  }
+  return "cancel";
+}
+
+export function normalizeApprovalRequest(raw: ApprovalRequest & { approvalId?: string }): ApprovalRequest {
+  const resolvedId = (typeof raw.id === "string" && raw.id.trim())
+    ? raw.id.trim()
+    : (typeof raw.approvalId === "string" && raw.approvalId.trim() ? raw.approvalId.trim() : "");
+  const detail = raw.detail && typeof raw.detail === "object" && !Array.isArray(raw.detail)
+    ? raw.detail
+    : {};
+  if (raw.id === resolvedId && raw.detail === detail) return raw;
+  return {
+    ...raw,
+    id: resolvedId,
+    detail,
+  };
+}
+
+export function normalizeApprovalRequests(
+  rawList?: ReadonlyArray<ApprovalRequest & { approvalId?: string }> | null,
+): ApprovalRequest[] {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  return rawList
+    .filter((item): item is ApprovalRequest & { approvalId?: string } => Boolean(item && typeof item === "object"))
+    .map(normalizeApprovalRequest);
+}
+
 export function resolveApprovalOptions(
   approval: ApprovalRequest,
   fallbackAcceptLabel = tr("允许本次", "Allow Once"),

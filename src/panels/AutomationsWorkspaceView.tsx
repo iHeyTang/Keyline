@@ -44,6 +44,7 @@ import {
   DeskRailSectionHeader,
   useDeskListSidebar,
 } from "./DeskListSidebar";
+import { isMobileWebViewport } from "../shared/mobile-web";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 
 export interface AutomationsLaunchRequest {
@@ -203,7 +204,9 @@ export function AutomationsWorkspaceView({
   useEffect(() => {
     if (revealListSeq !== prevRevealSeqRef.current) {
       prevRevealSeqRef.current = revealListSeq;
-      rail.setOpen(true);
+      if (!isMobileWebViewport()) {
+        rail.setOpen(true);
+      }
     }
   }, [revealListSeq, rail]);
 
@@ -654,6 +657,7 @@ export function AutomationsWorkspaceView({
           onResizeWidth={rail.setWidth}
           onResetWidth={rail.resetWidth}
           onResizingChange={rail.setResizing}
+          onRequestClose={() => rail.setOpen(false)}
           ariaLabel={tr("自动化规则列表", "Automation rules list")}
           header={(
             <div className="pp-task-rail-header">

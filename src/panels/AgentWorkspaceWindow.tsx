@@ -120,6 +120,9 @@ import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
   countPendingChatApprovalsByChannel,
   formatApprovalDisplayTitle,
+  normalizeApprovalRequests,
+  pickRemoteApproveOptionId,
+  pickRemoteRejectOptionId,
   selectChannelPendingApprovals,
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
@@ -1337,28 +1340,6 @@ export function AgentWorkspaceWindow({
       .filter((r) => !r.channelId || r.channelId === currentChannel.id)
       .slice(0, 2);
   }, [cloudStatus?.activeRemoteRuns, currentChannel]);
-
-  const handleResolveWorkspaceRemoteApproval = useCallback(async (
-    ap: CloudRemoteApprovalView,
-    status: "approved" | "rejected",
-    chosenOptionId?: string,
-  ) => {
-    setResolvingRemoteApprovalId(ap.approvalId);
-    setError("");
-    try {
-      const res = await workspaceRpc<{ status?: CloudStatusSnapshotView }>("cloud_approval_resolve", {
-        approvalId: ap.approvalId,
-        targetDeviceId: ap.requestDeviceId,
-        status,
-        ...(chosenOptionId ? { chosenOptionId } : {}),
-      });
-      if (res?.status) setCloudStatus(res.status);
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setResolvingRemoteApprovalId(null);
-    }
-  }, []);
 
   const runningRun = bundle?.snapshot.runs.find((r) => r.status === "running");
   const hasRuns = Boolean(bundle?.snapshot.runs.length);
@@ -3164,16 +3145,21 @@ export function AgentWorkspaceWindow({
     note?: string,
     extra?: ApprovalResolveExtra,
   ) => {
+    const cleanApprovalId = (approvalId || "").trim();
+    if (!cleanApprovalId) {
+      setError(tr("审批标识缺失，请刷新后重试。", "Approval ID is missing. Please refresh and try again."));
+      return;
+    }
     try {
       await workspaceRpc("approval_resolve", {
-        approvalId,
+        approvalId: cleanApprovalId,
         status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
         ...(note ? { note } : {}),
         ...(extra?.rememberPreference ? { rememberPreference: true } : {}),
         ...(extra?.preferenceText ? { preferenceText: extra.preferenceText } : {}),
       });
-      dismissPetBubbles({ approvalId });
+      dismissPetBubbles({ approvalId: cleanApprovalId });
       await loadBundle();
       if (selectedTaskId) await loadMatterXray(selectedTaskId);
       if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
@@ -3181,6 +3167,35 @@ export function AgentWorkspaceWindow({
       setError(errorText(failure));
     }
   };
+
+  const handleResolveWorkspaceRemoteApproval = useCallback(async (
+    ap: CloudRemoteApprovalView,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+  ) => {
+    const resolvedApprovalId = (ap.approvalId || (ap as { id?: string }).id || "").trim();
+    if (!resolvedApprovalId) return;
+    setResolvingRemoteApprovalId(resolvedApprovalId);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ status?: CloudStatusSnapshotView }>("cloud_approval_resolve", {
+        approvalId: resolvedApprovalId,
+        targetDeviceId: ap.requestDeviceId,
+        status,
+        ...(chosenOptionId ? { chosenOptionId } : {}),
+      });
+      if (res?.status && typeof res.status === "object" && "signedIn" in res.status) {
+        setCloudStatus(res.status);
+      }
+      await loadBundle();
+      if (selectedTaskId) await loadMatterXray(selectedTaskId);
+      if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setResolvingRemoteApprovalId(null);
+    }
+  }, [loadBundle, loadMatterXray, selectedTaskId, sidebarTaskId]);
 
   useEffect(() => {
     const onSecretSubmitted = (event: Event) => {
@@ -4998,7 +5013,10 @@ export function AgentWorkspaceWindow({
     };
   }, [extSwitcherOpen]);
 
-  const pendingApprovals = bundle?.approvals ?? [];
+  const pendingApprovals = useMemo(
+    () => normalizeApprovalRequests(bundle?.approvals),
+    [bundle?.approvals],
+  );
   const pendingCount = pendingApprovals.length;
   const seenNotifiedApprovalIdsRef = useRef<Set<string>>(new Set());
   const approvalsHydratedRef = useRef(false);
@@ -5007,6 +5025,12 @@ export function AgentWorkspaceWindow({
     () => selectChannelPendingApprovals(pendingApprovals, currentChannel?.id),
     [pendingApprovals, currentChannel?.id],
   );
+  const visibleRemotePendingApprovals = useMemo(() => {
+    const remoteList = cloudStatus?.remotePendingApprovals;
+    if (!Array.isArray(remoteList) || remoteList.length === 0) return [];
+    const shownIds = new Set(currentChannelApprovals.map((ap) => ap.id));
+    return remoteList.filter((ap) => !shownIds.has(ap.approvalId));
+  }, [cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
   const { secretGuidanceIdsByRun, legacySecretGuidanceApprovals } = useMemo(() => {
     const byRun = new Map<string, Set<string>>();
     const legacy: ApprovalRequest[] = [];
@@ -6974,6 +6998,7 @@ export function AgentWorkspaceWindow({
                 onResizeWidth={partnerListRail.setWidth}
                 onResetWidth={partnerListRail.resetWidth}
                 onResizingChange={handlePartnerRailResizingChange}
+                onRequestClose={() => partnerListRail.setOpen(false)}
                 ariaLabel={tr("伙伴与对话列表", "Partners & Conversations")}
                 header={(
                   <label className="pp-chat-search">
@@ -7744,9 +7769,9 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
-              {cloudStatus && cloudStatus.remotePendingApprovals.length > 0 && (
+              {visibleRemotePendingApprovals.length > 0 && (
                 <div className="pp-cloud-banner-stack">
-                  {cloudStatus.remotePendingApprovals.slice(0, 2).map((ap) => (
+                  {visibleRemotePendingApprovals.slice(0, 2).map((ap) => (
                     <div key={ap.approvalId} className="pp-cloud-banner is-approval" role="region" aria-label={tr("异机待办审批", "Remote device pending approval")}>
                       <div className="pp-cloud-banner-copy">
                         <span className="pp-cloud-badge is-warm">{tr("异机审批 · {device}", "Remote Approval · {device}", { device: ap.requestDeviceName })}</span>
@@ -7762,7 +7787,7 @@ export function AgentWorkspaceWindow({
                               variant="filled"
                               size="small"
                               disabled={resolvingRemoteApprovalId === ap.approvalId}
-                              onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "approved", ap.options?.[0]?.id)}
+                              onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "approved", pickRemoteApproveOptionId(ap.options))}
                             >
                               {tr("批准", "Approve")}
                             </Button>
@@ -7770,7 +7795,7 @@ export function AgentWorkspaceWindow({
                               variant="capsule"
                               size="small"
                               disabled={resolvingRemoteApprovalId === ap.approvalId}
-                              onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "rejected", "cancel")}
+                              onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "rejected", pickRemoteRejectOptionId(ap.options))}
                             >
                               {tr("拒绝", "Reject")}
                             </Button>

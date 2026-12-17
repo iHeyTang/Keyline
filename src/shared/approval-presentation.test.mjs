@@ -8,7 +8,10 @@ import {
   formatInboxItemCompactLabel,
   getSecretInputCopy,
   groupPendingInboxItems,
+  normalizeApprovalRequests,
   orderDecisionChoicesForList,
+  pickRemoteApproveOptionId,
+  pickRemoteRejectOptionId,
   resolveApprovalOptions,
   resolveInboxItemSource,
   selectChannelPendingApprovals,
@@ -677,6 +680,58 @@ test("getSecretInputCopy adapts banner, labels, and button copy by targetKind an
   assert.doesNotMatch(toolHostSrc, /已安全保存至本机钥匙串|本机钥匙串直存/);
   assert.doesNotMatch(inboxSrc, /已安全保存至本机钥匙串/);
   assert.match(secretFormSrc, /getSecretInputCopy/);
+});
+
+test("normalizeApprovalRequests backfills id from cloud approvalId and ensures detail object", () => {
+  const normalized = normalizeApprovalRequests([
+    {
+      approvalId: "appr_cloud_42",
+      channelId: "channel:general",
+      agentId: "agent:chief",
+      actionKind: "destructive_command",
+      title: "执行构建命令",
+      summary: "npm run build",
+      status: "pending",
+      createdAt: 1234,
+    },
+    {
+      id: "appr_local_1",
+      channelId: "channel:general",
+      agentId: "agent:chief",
+      actionKind: "plan_approval",
+      title: "确认方案",
+      detail: { planId: "p1" },
+      status: "pending",
+      createdAt: 1235,
+    },
+  ]);
+
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0]?.id, "appr_cloud_42");
+  assert.deepEqual(normalized[0]?.detail, {});
+  assert.equal(normalized[1]?.id, "appr_local_1");
+  assert.deepEqual(normalized[1]?.detail, { planId: "p1" });
+});
+
+test("pickRemoteApproveOptionId never selects destructive option at index 0 and pickRemoteRejectOptionId picks matching reject option", () => {
+  const options = [
+    { id: "decline", label: "拒绝", tone: "destructive" },
+    { id: "accept_session", label: "本会话放行", tone: "default" },
+    { id: "accept", label: "允许本次", tone: "primary" },
+  ];
+  assert.equal(pickRemoteApproveOptionId(options), "accept");
+  assert.equal(pickRemoteRejectOptionId(options), "decline");
+
+  const withRecommended = [
+    { id: "cancel", label: "取消", tone: "destructive" },
+    { id: "opt_a", label: "方案 A", tone: "default" },
+    { id: "opt_b", label: "方案 B", tone: "default", recommended: true },
+  ];
+  assert.equal(pickRemoteApproveOptionId(withRecommended), "opt_b");
+  assert.equal(pickRemoteRejectOptionId(withRecommended), "cancel");
+
+  assert.equal(pickRemoteApproveOptionId(undefined), undefined);
+  assert.equal(pickRemoteRejectOptionId(undefined), "cancel");
 });
 
 

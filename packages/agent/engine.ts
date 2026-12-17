@@ -1969,6 +1969,9 @@ export class AgentEngine {
               approvalId: resolved.approvalId,
               status: resolved.status,
               ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
+              ...(resolved.overrideText ? { overrideText: resolved.overrideText } : {}),
+              ...(resolved.rememberPreference ? { rememberPreference: true } : {}),
+              ...(resolved.preferenceText ? { preferenceText: resolved.preferenceText } : {}),
               note: resolved.note
                 ? `${resolved.note}（来自设备：${resolved.responderDeviceName}）`
                 : `已由设备「${resolved.responderDeviceName}」远程确认`,
