@@ -7,30 +7,36 @@ import type {
   StagedActionRecord,
   StagedActionType,
 } from "../../packages/agent/protocol.ts";
+import { tr, useI18n } from "../shared/i18n";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
-const ACTION_TYPE_LABELS: Record<StagedActionType, string> = {
-  workspace_apply: "应用本地改动",
-  git_create_pr: "推送分支并提 PR",
-  feishu_bitable_update: "更新飞书表格",
-  feishu_bitable_create: "新增飞书记录",
-  feishu_doc_comment: "飞书文档评论",
-  connector_reply: "发送外部消息",
-  github_issue_comment: "GitHub 评论",
-  project_wiki_write: "写入项目 Wiki",
-  micro_tool_run: "运行小工具",
-};
+function getActionTypeLabel(actionType: StagedActionType): string {
+  switch (actionType) {
+    case "workspace_apply": return tr("应用本地改动", "Apply local changes");
+    case "git_create_pr": return tr("推送分支并提 PR", "Push branch & open PR");
+    case "feishu_bitable_update": return tr("更新飞书表格", "Update Feishu Bitable");
+    case "feishu_bitable_create": return tr("新增飞书记录", "Add Feishu record");
+    case "feishu_doc_comment": return tr("飞书文档评论", "Comment on Feishu Doc");
+    case "connector_reply": return tr("发送外部消息", "Send external message");
+    case "github_issue_comment": return tr("GitHub 评论", "GitHub comment");
+    case "project_wiki_write": return tr("写入项目 Wiki", "Write project Wiki");
+    case "micro_tool_run": return tr("运行小工具", "Run Micro-Tool");
+    default: return actionType;
+  }
+}
 
-const STATUS_LABEL: Record<StagedActionRecord["status"], string> = {
-  staged: "待确认",
-  executing: "执行中…",
-  executed: "已执行",
-  failed: "执行失败",
-  cancelled: "已取消",
-};
+function getStatusLabel(status: StagedActionRecord["status"]): string {
+  switch (status) {
+    case "staged": return tr("待确认", "Pending");
+    case "executing": return tr("执行中…", "Running…");
+    case "executed": return tr("已执行", "Done");
+    case "failed": return tr("执行失败", "Failed");
+    case "cancelled": return tr("已取消", "Cancelled");
+  }
+}
 
 export interface StagedActionsPanelProps {
   matterId?: string;
@@ -61,6 +67,7 @@ export function StagedActionsPanel({
   onOpenLink,
   onChanged,
 }: StagedActionsPanelProps) {
+  const { tr } = useI18n();
   const targetKey = standaloneAction
     ? `standalone:${standaloneAction.id}`
     : matterId
@@ -175,7 +182,7 @@ export function StagedActionsPanel({
     try {
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        setFeedback({ tone: "err", text: "参数必须是合法 JSON 对象。" });
+        setFeedback({ tone: "err", text: tr("参数必须是合法 JSON 对象。", "Parameters must be a valid JSON object.") });
         return;
       }
       const updated = await workspaceRpc<StagedActionRecord>("staged_action_update", {
@@ -184,9 +191,17 @@ export function StagedActionsPanel({
       });
       setActions((prev) => prev.map((item) => (item.id === act.id ? updated : item)));
       setExpandedId(null);
-      setFeedback({ tone: "ok", text: `已更新「${act.title}」执行参数。` });
+      setFeedback({
+        tone: "ok",
+        text: tr("已更新「{title}」执行参数。", "Updated parameters for \"{title}\".", { title: act.title }),
+      });
     } catch (err) {
-      setFeedback({ tone: "err", text: `参数 JSON 解析失败：${err instanceof Error ? err.message : String(err)}` });
+      setFeedback({
+        tone: "err",
+        text: tr("参数 JSON 解析失败：{error}", "Failed to parse parameter JSON: {error}", {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      });
     }
   };
 
@@ -202,26 +217,45 @@ export function StagedActionsPanel({
         );
         setActions([res.action]);
         setFeedback(res.ok
-          ? { tone: "ok", text: `已执行「${res.action.title}」。` }
-          : { tone: "err", text: res.error || "执行失败。" });
+          ? {
+            tone: "ok",
+            text: tr("已执行「{title}」。", "Executed \"{title}\".", { title: res.action.title }),
+          }
+          : { tone: "err", text: res.error || tr("执行失败。", "Execution failed.") });
       } else if (matterId) {
         const res = await workspaceRpc<StagedActionBatchResult>("staged_actions_execute_batch", {
           matterId,
           closeMatterOnSuccess: closeAfter,
-          closeNote: "确认执行收尾动作清单并完结任务",
+          closeNote: tr("确认执行收尾动作清单并完结任务", "Confirmed wrap-up actions and closed task"),
         });
         await load();
         if (res.failedCount > 0) {
           setFeedback({
             tone: "err",
-            text: `已执行 ${res.executedCount} 项，${res.failedCount} 项失败，可针对失败项修改参数后单步重试。`,
+            text: tr(
+              "已执行 {executed} 项，{failed} 项失败，可针对失败项修改参数后单步重试。",
+              "Executed {executed}, {failed} failed. Edit parameters on failed items to retry individually.",
+              { executed: res.executedCount, failed: res.failedCount },
+            ),
           });
         } else {
           setFeedback({
             tone: "ok",
             text: res.matterClosed
-              ? `已成功执行 ${res.executedCount} 项收尾动作并自动完结任务。`
-              : `已成功执行 ${res.executedCount} 项收尾动作。`,
+              ? tr(
+                "已成功执行 {count} 项收尾动作并自动完结任务。",
+                res.executedCount === 1
+                  ? "Executed 1 wrap-up action and closed the task."
+                  : "Executed {count} wrap-up actions and closed the task.",
+                { count: res.executedCount },
+              )
+              : tr(
+                "已成功执行 {count} 项收尾动作。",
+                res.executedCount === 1
+                  ? "Executed 1 wrap-up action."
+                  : "Executed {count} wrap-up actions.",
+                { count: res.executedCount },
+              ),
           });
         }
       }
@@ -244,8 +278,11 @@ export function StagedActionsPanel({
       );
       setActions((prev) => prev.map((item) => (item.id === act.id ? res.action : item)));
       setFeedback(res.ok
-        ? { tone: "ok", text: `已成功执行「${act.title}」。` }
-        : { tone: "err", text: res.error || "重试失败。" });
+        ? {
+          tone: "ok",
+          text: tr("已成功执行「{title}」。", "Executed \"{title}\".", { title: act.title }),
+        }
+        : { tone: "err", text: res.error || tr("重试失败。", "Retry failed.") });
       onChanged?.();
     } catch (err) {
       setFeedback({ tone: "err", text: err instanceof Error ? err.message : String(err) });
@@ -265,7 +302,7 @@ export function StagedActionsPanel({
         await workspaceRpc("staged_action_cancel", { matterId });
       }
       await load();
-      setFeedback({ tone: "ok", text: "已取消待确认动作。" });
+      setFeedback({ tone: "ok", text: tr("已取消待确认动作。", "Cancelled pending actions.") });
       onChanged?.();
     } catch (err) {
       setFeedback({ tone: "err", text: err instanceof Error ? err.message : String(err) });
@@ -285,7 +322,13 @@ export function StagedActionsPanel({
       if (targetKeyRef.current === targetKey) {
         setIgnoredOriginTargetKey(targetKey);
       }
-      setFeedback({ tone: "ok", text: "已将该外部来源标记为忽略，后续轮询不再重复触发。" });
+      setFeedback({
+        tone: "ok",
+        text: tr(
+          "已将该外部来源标记为忽略，后续轮询不再重复触发。",
+          "Marked this external source as ignored. Future polls will skip it.",
+        ),
+      });
       onChanged?.();
     } catch (err) {
       setFeedback({ tone: "err", text: err instanceof Error ? err.message : String(err) });
@@ -300,7 +343,7 @@ export function StagedActionsPanel({
       {signalOrigin && (
         <div className="pp-staged-origin" data-has-actions={actions.length > 0 || undefined}>
           <div className="pp-staged-origin-lead">
-            <span className="pp-staged-origin-badge">触发来源</span>
+            <span className="pp-staged-origin-badge">{tr("触发来源", "Trigger Source")}</span>
             <span className="pp-staged-origin-title">
               {signalOrigin.flowTitle ? `${signalOrigin.flowTitle} · ` : ""}
               {signalOrigin.title || signalOrigin.entityKey}
@@ -311,7 +354,7 @@ export function StagedActionsPanel({
                 className="pp-auto-inline-link"
                 onClick={() => onOpenLink ? onOpenLink(signalOrigin.sourceUrl!) : window.open(signalOrigin.sourceUrl, "_blank")}
               >
-                查看原记录 ↗
+                {tr("查看原记录 ↗", "View original ↗")}
               </button>
             )}
           </div>
@@ -321,10 +364,10 @@ export function StagedActionsPanel({
               className="pp-staged-muted-btn"
               onClick={() => { void handleIgnoreSignalOrigin(); }}
             >
-              忽略该来源（不再触发）
+              {tr("忽略该来源（不再触发）", "Ignore source (don't trigger again)")}
             </button>
           ) : (
-            <span className="pp-staged-footer-hint">已标记忽略</span>
+            <span className="pp-staged-footer-hint">{tr("已标记忽略", "Ignored")}</span>
           )}
         </div>
       )}
@@ -333,15 +376,15 @@ export function StagedActionsPanel({
         <>
           <div className="pp-staged-head">
             <div className="pp-staged-head-title">
-              待确认收尾动作清单
+              {tr("待确认收尾动作清单", "Pending Wrap-up Actions")}
               {activeActions.length > 0 && (
                 <span className="pp-staged-head-count" data-tone="pending">
-                  {activeActions.length} 项待拍板
+                  {tr("{count} 项待拍板", "{count} Needs Decision", { count: activeActions.length })}
                 </span>
               )}
               {activeActions.length === 0 && completedActions.length > 0 && (
                 <span className="pp-staged-head-count" data-tone="done">
-                  已全部执行（{completedActions.length} 项）
+                  {tr("已全部执行（{count} 项）", "All executed ({count})", { count: completedActions.length })}
                 </span>
               )}
             </div>
@@ -366,18 +409,18 @@ export function StagedActionsPanel({
                     <div className="pp-staged-item-body">
                       <div className="pp-staged-item-head">
                         <span className="pp-staged-type-tag">
-                          {ACTION_TYPE_LABELS[act.actionType] ?? act.actionType}
+                          {getActionTypeLabel(act.actionType)}
                         </span>
                         <span className="pp-staged-item-title">{act.title}</span>
                         <span className="pp-staged-status-pill" data-status={act.status}>
-                          {STATUS_LABEL[act.status]}
+                          {getStatusLabel(act.status)}
                         </span>
                       </div>
                       {act.summary && (
                         <div className="pp-staged-item-summary">{act.summary}</div>
                       )}
                       {act.error && (
-                        <div className="pp-staged-item-error">错误：{act.error}</div>
+                        <div className="pp-staged-item-error">{tr("错误：{error}", "Error: {error}", { error: act.error })}</div>
                       )}
                       {act.status === "executed" && act.result && typeof act.result.prUrl === "string" && (
                         <div style={{ marginTop: 3 }}>
@@ -386,7 +429,7 @@ export function StagedActionsPanel({
                             className="pp-auto-inline-link"
                             onClick={() => onOpenLink ? onOpenLink(String(act.result!.prUrl)) : window.open(String(act.result!.prUrl), "_blank")}
                           >
-                            已创建 PR：{String(act.result.prUrl)} ↗
+                            {tr("已创建 PR：{url} ↗", "PR created: {url} ↗", { url: String(act.result.prUrl) })}
                           </button>
                         </div>
                       )}
@@ -408,7 +451,7 @@ export function StagedActionsPanel({
                             }
                           }}
                         >
-                          {isExpanded ? "收起" : "编辑参数"}
+                          {isExpanded ? tr("收起", "Collapse") : tr("编辑参数", "Edit Params")}
                         </button>
                       )}
                       {act.status === "failed" && (
@@ -418,7 +461,7 @@ export function StagedActionsPanel({
                           disabled={running}
                           onClick={() => { void handleRetrySingle(act); }}
                         >
-                          重试
+                          {tr("重试", "Retry")}
                         </Button>
                       )}
                     </div>
@@ -433,8 +476,8 @@ export function StagedActionsPanel({
                         rows={6}
                       />
                       <div className="pp-staged-editor-actions">
-                        <Button variant="glass" size="small" onClick={() => setExpandedId(null)}>取消</Button>
-                        <Button variant="filled" size="small" onClick={() => { void handleSaveParams(act); }}>保存参数</Button>
+                        <Button variant="glass" size="small" onClick={() => setExpandedId(null)}>{tr("取消", "Cancel")}</Button>
+                        <Button variant="filled" size="small" onClick={() => { void handleSaveParams(act); }}>{tr("保存参数", "Save Params")}</Button>
                       </div>
                     </div>
                   )}
@@ -454,14 +497,14 @@ export function StagedActionsPanel({
                     checked={closeAfter}
                     onChange={(e) => setCloseAfter(e.target.checked)}
                   />
-                  全部执行成功后自动完结此任务
+                  {tr("全部执行成功后自动完结此任务", "Auto-close this task once all actions succeed")}
                 </label>
               ) : (
-                <span className="pp-staged-footer-hint">由本地确定性执行，不消耗模型额度</span>
+                <span className="pp-staged-footer-hint">{tr("由本地确定性执行，不消耗模型额度", "Runs deterministically locally — uses no model quota")}</span>
               )}
               <div className="pp-staged-footer-actions">
                 <Button variant="glass" size="small" disabled={running} onClick={() => { void handleCancelAll(); }}>
-                  全部取消
+                  {tr("全部取消", "Cancel All")}
                 </Button>
                 <Button
                   variant="filled"
@@ -470,10 +513,10 @@ export function StagedActionsPanel({
                   onClick={() => { void handleExecuteBatch(); }}
                 >
                   {running
-                    ? "执行中…"
+                    ? tr("执行中…", "Running…")
                     : standaloneAction
-                      ? "批准并执行"
-                      : `批准并执行已选动作 (${selectedActive.length})`}
+                      ? tr("批准并执行", "Approve & Run")
+                      : tr("批准并执行已选动作 ({count})", "Approve & Run Selected ({count})", { count: selectedActive.length })}
                 </Button>
               </div>
             </div>

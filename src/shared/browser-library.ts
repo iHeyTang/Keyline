@@ -1,4 +1,5 @@
 import type { BrowserTabSnapshot } from "../../packages/agent/protocol.ts";
+import { getIntlLocale, tr } from "./i18n.ts";
 
 export type QuickSitePreset = "github" | "feishu" | "google" | "bing" | "notion";
 
@@ -15,25 +16,25 @@ export const BROWSER_SEARCH_ENGINES: readonly BrowserSearchEngineOption[] = [
   {
     id: "bing",
     label: "Bing",
-    description: "微软必应搜索，国内与海外网络均可直连",
+    get description() { return tr("微软必应搜索，国内与海外网络均可直连", "Microsoft Bing search, accessible globally"); },
     buildUrl: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`,
   },
   {
     id: "google",
     label: "Google",
-    description: "Google 网页搜索",
+    get description() { return tr("Google 网页搜索", "Google web search"); },
     buildUrl: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`,
   },
   {
     id: "baidu",
-    label: "百度",
-    description: "中文关键词与国内站点检索",
+    get label() { return tr("百度", "Baidu"); },
+    get description() { return tr("中文关键词与国内站点检索", "Chinese keyword and China site search"); },
     buildUrl: (q) => `https://www.baidu.com/s?wd=${encodeURIComponent(q)}`,
   },
   {
     id: "duckduckgo",
     label: "DuckDuckGo",
-    description: "隐私优先搜索引擎",
+    get description() { return tr("隐私优先搜索引擎", "Privacy-focused search engine"); },
     buildUrl: (q) => `https://duckduckgo.com/?q=${encodeURIComponent(q)}`,
   },
 ];
@@ -227,7 +228,7 @@ export const MAX_HISTORY_ENTRIES = 3000;
 
 export const DEFAULT_QUICK_SITES: QuickSiteItem[] = [
   { id: "preset:github", label: "GitHub", url: "https://github.com", preset: "github" },
-  { id: "preset:feishu", label: "飞书", url: "https://www.feishu.cn", preset: "feishu" },
+  { id: "preset:feishu", get label() { return tr("飞书", "Feishu"); }, url: "https://www.feishu.cn", preset: "feishu" },
   { id: "preset:google", label: "Google", url: "https://www.google.com", preset: "google" },
   { id: "preset:bing", label: "Bing", url: "https://www.bing.com", preset: "bing" },
   { id: "preset:notion", label: "Notion", url: "https://www.notion.so", preset: "notion" },
@@ -367,7 +368,7 @@ export function displayBrowserHost(url?: string): string {
 
 export function deriveLabelFromUrl(url: string): string {
   const host = displayBrowserHost(url);
-  if (!host) return "网页";
+  if (!host) return tr("网页", "Webpage");
   const first = host.split(".")[0] || host;
   return first.charAt(0).toUpperCase() + first.slice(1);
 }
@@ -616,7 +617,7 @@ export function updateQuickSites(updater: (prev: QuickSiteItem[]) => QuickSiteIt
 export function addQuickSiteItem(rawUrl: string, rawLabel?: string): { ok: boolean; error?: string } {
   const normalized = normalizeBrowserUrl(rawUrl);
   if (!normalized) {
-    return { ok: false, error: "请输入有效的网址（如 linear.app 或 https://...）" };
+    return { ok: false, error: tr("请输入有效的网址（如 linear.app 或 https://...）", "Please enter a valid URL (e.g., linear.app or https://...)") };
   }
   const cur = ensureCachedState();
   const targetKey = canonicalUrlKey(normalized);
@@ -687,7 +688,7 @@ export function toggleBookmarkInList(
     title,
     url: normalized,
     bucket: "bookmark_bar",
-    folderPath: ["书签栏"],
+    folderPath: [tr("书签栏", "Bookmarks Bar")],
     addedAt: now,
     source: "manual",
   };
@@ -875,7 +876,13 @@ export function mergeChromeImportIntoLibrary(
       if (bucket === "bookmark_bar") importedBookmarkBarCount += 1;
       const folderPath = bm.folderPath.length > 0
         ? bm.folderPath
-        : [bucket === "bookmark_bar" ? "书签栏" : bucket === "synced" ? "移动书签" : "其他书签"];
+        : [
+          bucket === "bookmark_bar"
+            ? tr("书签栏", "Bookmarks Bar")
+            : bucket === "synced"
+              ? tr("移动书签", "Mobile Bookmarks")
+              : tr("其他书签", "Other Bookmarks"),
+        ];
       additions.push({
         id: `chrome:${now.toString(36)}_${i}`,
         title: bm.title.trim() || deriveLabelFromUrl(normalized),
@@ -1036,10 +1043,10 @@ export function groupBookmarksByFolder(
     const label = item.folderPath.length > 0
       ? item.folderPath.join(" / ")
       : item.bucket === "bookmark_bar"
-        ? "书签栏"
+        ? tr("书签栏", "Bookmarks Bar")
         : item.bucket === "synced"
-          ? "移动书签"
-          : "其他书签";
+          ? tr("移动书签", "Mobile Bookmarks")
+          : tr("其他书签", "Other Bookmarks");
     const key = `${item.bucket}::${label}`;
     const existing = map.get(key);
     if (existing) {
@@ -1066,20 +1073,20 @@ export function groupBookmarksByFolder(
     if (rankDiff !== 0) return rankDiff;
     const depthDiff = a.label.split(" / ").length - b.label.split(" / ").length;
     if (depthDiff !== 0) return depthDiff;
-    return a.label.localeCompare(b.label, "zh-CN");
+    return a.label.localeCompare(b.label, getIntlLocale());
   });
 }
 
 function defaultBucketName(bucket: BrowserBookmarkBucket): string {
   switch (bucket) {
     case "bookmark_bar":
-      return "书签栏";
+      return tr("书签栏", "Bookmarks Bar");
     case "synced":
-      return "移动书签";
+      return tr("移动书签", "Mobile Bookmarks");
     case "keyline":
-      return "Keyline 收藏";
+      return tr("Keyline 收藏", "Keyline Bookmarks");
     default:
-      return "其他书签";
+      return tr("其他书签", "Other Bookmarks");
   }
 }
 
@@ -1168,7 +1175,7 @@ export function buildBookmarkTree(
   const result = Array.from(roots.values()).sort((a, b) => {
     const rankDiff = bucketRank[a.bucket] - bucketRank[b.bucket];
     if (rankDiff !== 0) return rankDiff;
-    return a.name.localeCompare(b.name, "zh-CN");
+    return a.name.localeCompare(b.name, getIntlLocale());
   });
 
   for (const root of result) {
@@ -1336,7 +1343,9 @@ export function queryOmniboxSuggestions(
       url: tab.url,
       host,
       tabId: tab.tabId,
-      subtitle: tab.ownerLabel ? `已打开 · ${tab.ownerLabel}` : "已打开的页签",
+      subtitle: tab.ownerLabel
+        ? tr("已打开 · {owner}", "Open · {owner}", { owner: tab.ownerLabel })
+        : tr("已打开的页签", "Open tab"),
       score: base + 55,
     });
   }
@@ -1351,7 +1360,9 @@ export function queryOmniboxSuggestions(
       title: bm.title,
       url: bm.url,
       host,
-      subtitle: bm.folderPath.length > 0 ? `书签 · ${bm.folderPath.join(" / ")}` : "书签",
+      subtitle: bm.folderPath.length > 0
+        ? tr("书签 · {path}", "Bookmark · {path}", { path: bm.folderPath.join(" / ") })
+        : tr("书签", "Bookmark"),
       score: base + 40,
     });
   }
@@ -1366,7 +1377,7 @@ export function queryOmniboxSuggestions(
       title: site.label,
       url: site.url,
       host,
-      subtitle: "常用网站",
+      subtitle: tr("常用网站", "Quick Site"),
       score: base + 35,
     });
   }
@@ -1385,7 +1396,9 @@ export function queryOmniboxSuggestions(
       title: h.title,
       url: h.url,
       host,
-      subtitle: h.source === "chrome" ? "Chrome 历史" : "浏览历史",
+      subtitle: h.source === "chrome"
+        ? tr("Chrome 历史", "Chrome History")
+        : tr("浏览历史", "Browsing History"),
       score: base + freqBoost + recencyBoost,
     });
   }

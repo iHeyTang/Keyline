@@ -8,6 +8,7 @@ import {
   isMatterUnseen,
   resolveMatterInteractionState,
 } from "../shared/matter-disposition.ts";
+import { tr } from "../shared/i18n.ts";
 
 export type DesktopPetBubbleTone = "ready" | "warn" | "error" | "info";
 
@@ -163,20 +164,20 @@ export function resolvePetBubbleActionHint(
 ): string {
   switch (bubble.kind) {
     case "task_done":
-      return "查看交付 →";
+      return tr("查看交付 →", "View delivery →");
     case "task_failed":
-      return "查看原因 →";
+      return tr("查看原因 →", "View details →");
     case "decision":
     case "approval":
-      return "前往任务处理 →";
+      return tr("前往任务处理 →", "Open task →");
     case "external":
-      return "查看消息 →";
+      return tr("查看消息 →", "View message →");
     case "chat":
-      return "查看回复 →";
+      return tr("查看回复 →", "View reply →");
     case "test":
-      return "打开任务 →";
+      return tr("打开任务 →", "Open task →");
     default:
-      return "点击查看 →";
+      return tr("点击查看 →", "Click to view →");
   }
 }
 
@@ -220,15 +221,15 @@ export function resolveApprovalNotificationTitle(
 ): string {
   switch (actionKind) {
     case "owner_escalation":
-      return "需要你拍板";
+      return tr("需要你拍板", "Decision needed");
     case "secret_input":
-      return "需要安全录入";
+      return tr("需要安全录入", "Secure input needed");
     case "browser_takeover":
-      return "需要你接管网页";
+      return tr("需要你接管网页", "Browser takeover needed");
     case "plan_approval":
-      return "方案待你确认";
+      return tr("方案待你确认", "Plan awaiting review");
     default:
-      return "需要审批确认";
+      return tr("需要审批确认", "Approval required");
   }
 }
 
@@ -242,12 +243,12 @@ export function buildApprovalNotificationPayload(
     ? approval.detail.engine.trim()
     : (typeof approval.detail?.runtimeName === "string" ? approval.detail.runtimeName.trim() : "");
   const subtitle = [ctx?.agentName?.trim(), matterTitle, engineLabel].filter(Boolean).join(" · ")
-    || "伙伴执行审批";
+    || tr("伙伴执行审批", "Partner execution approval");
   return {
     id: `live-approval:${approval.id}`,
     title: resolveApprovalNotificationTitle(approval.actionKind),
     subtitle,
-    body: displayTitle || approval.summary || "伙伴正在等待你的确认",
+    body: displayTitle || approval.summary || tr("伙伴正在等待你的确认", "Partner is waiting for your confirmation"),
     target: buildApprovalNotificationTarget(approval),
   };
 }
@@ -263,9 +264,9 @@ export function buildMatterTransitionNotification(
   if ((wasActive || before.phase === "needs_boss") && nowMatter.matterPhase === "completed") {
     return {
       id: `matter-done:${nowMatter.task.id}:${deliveredTs}`,
-      title: "任务已完成",
+      title: tr("任务已完成", "Task completed"),
       subtitle: nowMatter.task.title,
-      body: nowMatter.bossSummary || "点击查看交付成果",
+      body: nowMatter.bossSummary || tr("点击查看交付成果", "Click to view deliverables"),
       target: { taskId: nowMatter.task.id },
     };
   }
@@ -278,9 +279,9 @@ export function buildMatterTransitionNotification(
   ) {
     return {
       id: `matter-failed:${nowMatter.task.id}:${deliveredTs}`,
-      title: "任务执行失败",
+      title: tr("任务执行失败", "Task failed"),
       subtitle: nowMatter.task.title,
-      body: nowMatter.task.error || nowMatter.bossSummary || "点击查看报错原因并重试",
+      body: nowMatter.task.error || nowMatter.bossSummary || tr("点击查看报错原因并重试", "Click to view error and retry"),
       target: { taskId: nowMatter.task.id },
     };
   }
@@ -296,9 +297,9 @@ export function buildMatterTransitionNotification(
     }
     return {
       id: `matter-boss:${nowMatter.task.id}:${deliveredTs}`,
-      title: "有事项需要你拍板",
+      title: tr("有事项需要你拍板", "Matter needs your decision"),
       subtitle: nowMatter.task.title,
-      body: nowMatter.bossSummary || "伙伴正在等待你的确认",
+      body: nowMatter.bossSummary || tr("伙伴正在等待你的确认", "Partner is waiting for your confirmation"),
       target: { taskId: nowMatter.task.id },
     };
   }
@@ -592,10 +593,10 @@ export const DESKTOP_PET_MAX_SIZE = 156;
 export const DESKTOP_PET_SIZE_STEP = 4;
 
 export const DESKTOP_PET_SIZE_PRESETS = [
-  { id: "sm", label: "小", size: 72 },
-  { id: "md", label: "中", size: 92 },
-  { id: "lg", label: "大", size: 118 },
-  { id: "xl", label: "超大", size: 144 },
+  { id: "sm", get label(): string { return tr("小", "S"); }, size: 72 },
+  { id: "md", get label(): string { return tr("中", "M"); }, size: 92 },
+  { id: "lg", get label(): string { return tr("大", "L"); }, size: 118 },
+  { id: "xl", get label(): string { return tr("超大", "XL"); }, size: 144 },
 ] as const;
 
 export function clampDesktopPetSize(size?: number | null): number {
@@ -680,7 +681,7 @@ export function resolveApprovalDisplayOptions(approval: ApprovalRequest): Decisi
     && !rawOpts.some((opt) => opt.id === "approve_and_auto_send")
     ? [
         ...rawOpts.filter((opt) => !isRejectApprovalOption(opt)),
-        { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
+        { id: "approve_and_auto_send", label: tr("批准并以后自动发送", "Approve & auto-send from now on"), tone: "default" },
         ...rawOpts.filter((opt) => isRejectApprovalOption(opt)),
       ]
     : rawOpts;

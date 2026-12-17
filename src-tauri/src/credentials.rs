@@ -9,7 +9,13 @@ use std::time::{Duration, Instant, SystemTime};
 use tauri::AppHandle;
 use uuid::Uuid;
 
-const CREDENTIAL_ERROR: &str = "无法访问系统凭据库，请确认已解锁并允许 Keyline 访问。";
+#[allow(dead_code)]
+fn credential_error() -> &'static str {
+    crate::i18n::tr(
+        "无法访问系统凭据库，请确认已解锁并允许 Keyline 访问。",
+        "Unable to access the system credential store. Make sure it is unlocked and Keyline is allowed to access it.",
+    )
+}
 const MAX_SECRET_VALUE_BYTES: usize = 32 * 1024;
 const MAX_TOOL_SECRET_KEYS: usize = 64;
 const MAX_EPHEMERAL_SECRET_FIELDS: usize = 16;
@@ -20,7 +26,7 @@ pub(crate) const MAX_EPHEMERAL_SECRET_TTL_SECS: u64 = 1800;
 
 #[cfg(target_os = "macos")]
 mod store {
-    use super::CREDENTIAL_ERROR;
+    use super::credential_error;
     use security_framework::passwords;
 
     const ITEM_NOT_FOUND: i32 = -25300;
@@ -29,9 +35,9 @@ mod store {
         match passwords::get_generic_password(service, account) {
             Ok(bytes) => String::from_utf8(bytes)
                 .map(Some)
-                .map_err(|_| CREDENTIAL_ERROR.into()),
+                .map_err(|_| credential_error().into()),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
-            Err(_) => Err(CREDENTIAL_ERROR.into()),
+            Err(_) => Err(credential_error().into()),
         }
     }
 
@@ -43,14 +49,14 @@ mod store {
         match result {
             Ok(()) => Ok(()),
             Err(error) if key.is_none() && error.code() == ITEM_NOT_FOUND => Ok(()),
-            Err(_) => Err(CREDENTIAL_ERROR.into()),
+            Err(_) => Err(credential_error().into()),
         }
     }
 }
 
 #[cfg(target_os = "windows")]
 mod store {
-    use super::CREDENTIAL_ERROR;
+    use super::credential_error;
     use std::{ptr, slice};
     use windows_sys::Win32::{
         Foundation::{GetLastError, ERROR_NOT_FOUND},
@@ -75,7 +81,7 @@ mod store {
                 return if GetLastError() == ERROR_NOT_FOUND {
                     Ok(None)
                 } else {
-                    Err(CREDENTIAL_ERROR.into())
+                    Err(credential_error().into())
                 };
             }
             let entry = &*credential;
@@ -86,7 +92,7 @@ mod store {
             };
             let result = std::str::from_utf8(bytes)
                 .map(|key| Some(key.to_string()))
-                .map_err(|_| CREDENTIAL_ERROR.into());
+                .map_err(|_| credential_error().into());
             CredFree(credential.cast());
             result
         }
@@ -117,7 +123,7 @@ mod store {
         if saved {
             Ok(())
         } else {
-            Err(CREDENTIAL_ERROR.into())
+            Err(credential_error().into())
         }
     }
 }
@@ -129,7 +135,11 @@ mod store {
     }
 
     pub fn set(_service: &str, _account: &str, _key: Option<&str>) -> Result<(), String> {
-        Err("当前系统暂不支持凭据库存储。".into())
+        Err(crate::i18n::tr(
+            "当前系统暂不支持凭据库存储。",
+            "System credential storage is not supported on this platform yet.",
+        )
+        .into())
     }
 }
 
@@ -150,7 +160,11 @@ fn validate_connector_key(key: &str) -> Result<&str, String> {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-' | '.'))
     {
-        return Err("连接器凭据标识无效。".into());
+        return Err(crate::i18n::tr(
+            "连接器凭据标识无效。",
+            "Invalid connector credential key.",
+        )
+        .into());
     }
     Ok(key)
 }
@@ -158,10 +172,18 @@ fn validate_connector_key(key: &str) -> Result<&str, String> {
 fn validate_tool_slug(slug: &str) -> Result<&str, String> {
     let slug = slug.trim();
     let Some(first) = slug.chars().next() else {
-        return Err("小工具标识不能为空。".into());
+        return Err(crate::i18n::tr(
+            "小工具标识不能为空。",
+            "Micro-Tool identifier cannot be empty.",
+        )
+        .into());
     };
     if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err("小工具标识格式无效。".into());
+        return Err(crate::i18n::tr(
+            "小工具标识格式无效。",
+            "Invalid Micro-Tool identifier format.",
+        )
+        .into());
     }
     if slug.len() > 64
         || slug.contains("..")
@@ -169,7 +191,11 @@ fn validate_tool_slug(slug: &str) -> Result<&str, String> {
             .chars()
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-'))
     {
-        return Err("小工具标识格式无效。".into());
+        return Err(crate::i18n::tr(
+            "小工具标识格式无效。",
+            "Invalid Micro-Tool identifier format.",
+        )
+        .into());
     }
     Ok(slug)
 }
@@ -177,7 +203,11 @@ fn validate_tool_slug(slug: &str) -> Result<&str, String> {
 fn validate_tool_secret_key(key: &str) -> Result<&str, String> {
     let key = key.trim();
     let Some(first) = key.chars().next() else {
-        return Err("密钥键名不能为空。".into());
+        return Err(crate::i18n::tr(
+            "密钥键名不能为空。",
+            "Secret key name cannot be empty.",
+        )
+        .into());
     };
     if !first.is_ascii_alphanumeric()
         || key.len() > 64
@@ -187,7 +217,11 @@ fn validate_tool_secret_key(key: &str) -> Result<&str, String> {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
     {
-        return Err("密钥键名仅支持字母、数字、点、下划线和连字符（1~64 字符）。".into());
+        return Err(crate::i18n::tr(
+            "密钥键名仅支持字母、数字、点、下划线和连字符（1~64 字符）。",
+            "Secret key names may only contain letters, numbers, dots, underscores, and hyphens (1–64 characters).",
+        )
+        .into());
     }
     Ok(key)
 }
@@ -206,7 +240,11 @@ fn validate_project_scope(project_scope: Option<&str>) -> Result<Option<&str>, S
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ':'))
     {
-        return Err("项目隔离标识无效。".into());
+        return Err(crate::i18n::tr(
+            "项目隔离标识无效。",
+            "Invalid project scope identifier.",
+        )
+        .into());
     }
     Ok(Some(trimmed))
 }
@@ -268,10 +306,18 @@ fn validate_generic_keychain_target<'a>(
     let service = service.trim();
     let account = account.trim();
     if service.is_empty() || service.len() > 128 || service.chars().any(char::is_control) {
-        return Err("钥匙串项目名称无效（需为 1~128 个非控制字符）。".into());
+        return Err(crate::i18n::tr(
+            "钥匙串项目名称无效（需为 1~128 个非控制字符）。",
+            "Invalid Keychain service name (must be 1–128 non-control characters).",
+        )
+        .into());
     }
     if account.is_empty() || account.len() > 128 || account.chars().any(char::is_control) {
-        return Err("钥匙串账户名称无效（需为 1~128 个非控制字符）。".into());
+        return Err(crate::i18n::tr(
+            "钥匙串账户名称无效（需为 1~128 个非控制字符）。",
+            "Invalid Keychain account name (must be 1–128 non-control characters).",
+        )
+        .into());
     }
     let lower_service = service.to_ascii_lowercase();
     let lower_app_id = app_identifier.trim().to_ascii_lowercase();
@@ -284,17 +330,25 @@ fn validate_generic_keychain_target<'a>(
             .iter()
             .any(|reserved| lower_service == *reserved)
     {
-        return Err("安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。".into());
+        return Err(crate::i18n::tr(
+            "安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。",
+            "Security policy prohibits blind-writing to system-reserved or sensitive browser Keychain items.",
+        )
+        .into());
     }
     Ok((service, account))
 }
 
 fn validate_secret_value(value: &str) -> Result<&str, String> {
     if value.is_empty() {
-        return Err("机密内容不能为空。".into());
+        return Err(crate::i18n::tr("机密内容不能为空。", "Secret value cannot be empty.").into());
     }
     if value.len() > MAX_SECRET_VALUE_BYTES {
-        return Err("机密内容过长（上限 32 KiB）。".into());
+        return Err(crate::i18n::tr(
+            "机密内容过长（上限 32 KiB）。",
+            "Secret value is too long (maximum 32 KiB).",
+        )
+        .into());
     }
     Ok(value)
 }
@@ -342,9 +396,19 @@ fn merge_mcp_secrets_json(
         "env": env_map,
         "headers": headers_map,
     }))
-    .map_err(|_| "无法序列化 MCP 凭据数据。".to_owned())?;
+    .map_err(|_| {
+        crate::i18n::tr(
+            "无法序列化 MCP 凭据数据。",
+            "Unable to serialize MCP credential data.",
+        )
+        .to_owned()
+    })?;
     if serialized.len() > MAX_SECRET_VALUE_BYTES {
-        return Err("MCP 凭据内容总大小超出 32 KiB 上限。".into());
+        return Err(crate::i18n::tr(
+            "MCP 凭据内容总大小超出 32 KiB 上限。",
+            "Total MCP credential size exceeds the 32 KiB limit.",
+        )
+        .into());
     }
     Ok((serialized, env_keys, header_keys))
 }
@@ -372,10 +436,19 @@ fn merge_connector_secrets_json(
             updated_keys.push(key.to_owned());
         }
     }
-    let serialized = serde_json::to_string(&Value::Object(map))
-        .map_err(|_| "无法序列化连接器凭据数据。".to_owned())?;
+    let serialized = serde_json::to_string(&Value::Object(map)).map_err(|_| {
+        crate::i18n::tr(
+            "无法序列化连接器凭据数据。",
+            "Unable to serialize connector credential data.",
+        )
+        .to_owned()
+    })?;
     if serialized.len() > MAX_SECRET_VALUE_BYTES {
-        return Err("连接器凭据内容过长。".into());
+        return Err(crate::i18n::tr(
+            "连接器凭据内容过长。",
+            "Connector credential value is too long.",
+        )
+        .into());
     }
     Ok((serialized, updated_keys))
 }
@@ -388,7 +461,11 @@ pub(crate) fn connector_secret_get(app: &AppHandle, key: &str) -> Result<Option<
 pub(crate) fn connector_secret_set(app: &AppHandle, key: &str, value: &str) -> Result<(), String> {
     let key = validate_connector_key(key)?;
     if value.len() > MAX_SECRET_VALUE_BYTES {
-        return Err("连接器凭据内容过长。".into());
+        return Err(crate::i18n::tr(
+            "连接器凭据内容过长。",
+            "Connector credential value is too long.",
+        )
+        .into());
     }
     store::set(&connector_credential_service(app), key, Some(value))
 }
@@ -404,7 +481,11 @@ pub(crate) fn connector_secret_merge_set(
     entries: &[(String, String)],
 ) -> Result<Vec<String>, String> {
     if !credential_key.trim().starts_with("connector:") {
-        return Err("连接器凭据标识无效。".into());
+        return Err(crate::i18n::tr(
+            "连接器凭据标识无效。",
+            "Invalid connector credential key.",
+        )
+        .into());
     }
     let key = validate_connector_key(credential_key)?;
     let service = connector_credential_service(app);
@@ -481,13 +562,22 @@ pub(crate) fn tool_secret_set(
     let index_account = tool_secret_index_account(slug, scope);
     let mut keys = parse_key_index(store::get(&service, &index_account)?);
     if !keys.contains(key) && keys.len() >= MAX_TOOL_SECRET_KEYS {
-        return Err(format!("单个小工具最多保存 {MAX_TOOL_SECRET_KEYS} 项密钥。"));
+        return Err(if crate::i18n::is_en() {
+            format!("A single Micro-Tool can store at most {MAX_TOOL_SECRET_KEYS} secrets.")
+        } else {
+            format!("单个小工具最多保存 {MAX_TOOL_SECRET_KEYS} 项密钥。")
+        });
     }
     let account = tool_secret_account(slug, scope, key);
     store::set(&service, &account, Some(value))?;
     keys.insert(key.to_owned());
-    let serialized = serde_json::to_string(&keys.into_iter().collect::<Vec<_>>())
-        .map_err(|_| "无法更新小工具密钥索引。".to_owned())?;
+    let serialized = serde_json::to_string(&keys.into_iter().collect::<Vec<_>>()).map_err(|_| {
+        crate::i18n::tr(
+            "无法更新小工具密钥索引。",
+            "Unable to update Micro-Tool secret index.",
+        )
+        .to_owned()
+    })?;
     store::set(&service, &index_account, Some(&serialized))
 }
 
@@ -662,10 +752,18 @@ pub(crate) fn validate_ephemeral_field_key(key: &str) -> Result<&str, String> {
 fn ensure_private_dir(path: &Path, create_only: bool) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err("临时安全目录路径无效或存在异常链接。".into());
+            return Err(crate::i18n::tr(
+                "临时安全目录路径无效或存在异常链接。",
+                "Temporary secure directory path is invalid or contains an unexpected symlink.",
+            )
+            .into());
         }
         if create_only {
-            return Err("临时安全目录创建冲突，请重试。".into());
+            return Err(crate::i18n::tr(
+                "临时安全目录创建冲突，请重试。",
+                "Temporary secure directory creation conflict. Please try again.",
+            )
+            .into());
         }
     } else {
         let mut builder = DirBuilder::new();
@@ -675,15 +773,24 @@ fn ensure_private_dir(path: &Path, create_only: bool) -> Result<(), String> {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder
-            .create(path)
-            .map_err(|_| "无法创建本机临时安全目录。".to_owned())?;
+        builder.create(path).map_err(|_| {
+            crate::i18n::tr(
+                "无法创建本机临时安全目录。",
+                "Unable to create local temporary secure directory.",
+            )
+            .to_owned()
+        })?;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .map_err(|_| "无法设置本机临时安全目录权限。".to_owned())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|_| {
+            crate::i18n::tr(
+                "无法设置本机临时安全目录权限。",
+                "Unable to set permissions on the local temporary secure directory.",
+            )
+            .to_owned()
+        })?;
     }
     Ok(())
 }
@@ -696,9 +803,13 @@ fn write_private_secret_file(path: &Path, value: &str) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options
-        .open(path)
-        .map_err(|_| "无法创建本机临时安全文件。".to_owned())?;
+    let mut file = options.open(path).map_err(|_| {
+        crate::i18n::tr(
+            "无法创建本机临时安全文件。",
+            "Unable to create local temporary secure file.",
+        )
+        .to_owned()
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -706,7 +817,13 @@ fn write_private_secret_file(path: &Path, value: &str) -> Result<(), String> {
     }
     file.write_all(value.as_bytes())
         .and_then(|()| file.flush())
-        .map_err(|_| "写入本机临时安全文件失败。".to_owned())
+        .map_err(|_| {
+            crate::i18n::tr(
+                "写入本机临时安全文件失败。",
+                "Failed to write local temporary secure file.",
+            )
+            .to_owned()
+        })
 }
 
 fn secure_wipe_file(path: &Path) {
@@ -772,18 +889,30 @@ fn ephemeral_secret_write_in_root(
     scope: EphemeralSecretScope,
 ) -> Result<EphemeralSecretBundle, String> {
     if entries.is_empty() || entries.len() > MAX_EPHEMERAL_SECRET_FIELDS {
-        return Err("临时机密字段数量无效。".into());
+        return Err(crate::i18n::tr(
+            "临时机密字段数量无效。",
+            "Invalid number of ephemeral secret fields.",
+        )
+        .into());
     }
     let mut validated: Vec<(String, String, &str)> = Vec::with_capacity(entries.len());
     let mut seen_file_keys = BTreeSet::new();
     for (field_id, file_key, value) in entries {
         let clean_id = field_id.trim();
         if clean_id.is_empty() || clean_id.len() > 64 {
-            return Err("临时机密字段标识无效。".into());
+            return Err(crate::i18n::tr(
+                "临时机密字段标识无效。",
+                "Invalid ephemeral secret field ID.",
+            )
+            .into());
         }
         let clean_key = validate_ephemeral_field_key(file_key)?;
         if !seen_file_keys.insert(clean_key.to_owned()) {
-            return Err(format!("临时机密字段键名重复：{clean_key}。"));
+            return Err(if crate::i18n::is_en() {
+                format!("Duplicate ephemeral secret field key: {clean_key}.")
+            } else {
+                format!("临时机密字段键名重复：{clean_key}。")
+            });
         }
         let clean_val = validate_secret_value(value)?;
         validated.push((clean_id.to_owned(), clean_key.to_owned(), clean_val));

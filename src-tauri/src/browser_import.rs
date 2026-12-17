@@ -265,10 +265,19 @@ extern "C" fn cookie_import_trampoline(
         let raw = unsafe { CStr::from_ptr(result_json_utf8) }
             .to_string_lossy()
             .into_owned();
-        serde_json::from_str::<serde_json::Value>(&raw)
-            .map_err(|e| format!("解析 Cookie 导入结果失败：{e}"))
+        serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to parse cookie import result: {e}")
+            } else {
+                format!("解析 Cookie 导入结果失败：{e}")
+            }
+        })
     } else {
-        Err("内置浏览器未返回 Cookie 导入结果。".into())
+        Err(crate::i18n::tr(
+            "内置浏览器未返回 Cookie 导入结果。",
+            "The built-in browser did not return a cookie import result.",
+        )
+        .into())
     };
     let _ = tx.try_send(outcome);
 }
@@ -394,9 +403,9 @@ pub(crate) fn strip_chrome_v24_host_prefix<'a>(
 
 fn bucket_label(bucket: &str) -> &'static str {
     match bucket {
-        "bookmark_bar" => "书签栏",
-        "synced" => "移动书签",
-        _ => "其他书签",
+        "bookmark_bar" => crate::i18n::tr("书签栏", "Bookmarks Bar"),
+        "synced" => crate::i18n::tr("移动书签", "Mobile Bookmarks"),
+        _ => crate::i18n::tr("其他书签", "Other Bookmarks"),
     }
 }
 
@@ -476,8 +485,13 @@ fn collect_bookmarks_from_node(
 }
 
 pub(crate) fn parse_chrome_bookmarks_json(raw: &str) -> Result<Vec<ChromeImportedBookmark>, String> {
-    let parsed: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("解析 Chrome 书签文件失败：{e}"))?;
+    let parsed: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to parse Chrome bookmarks file: {e}")
+        } else {
+            format!("解析 Chrome 书签文件失败：{e}")
+        }
+    })?;
     let Some(roots) = parsed.get("roots").and_then(serde_json::Value::as_object) else {
         return Ok(Vec::new());
     };
@@ -520,7 +534,11 @@ fn validate_profile_dir_name(profile_dir: &str) -> Result<&str, String> {
         || trimmed.contains('\\')
         || trimmed.contains("..")
     {
-        return Err("无效的浏览器配置文件目录名。".into());
+        return Err(crate::i18n::tr(
+            "无效的浏览器配置文件目录名。",
+            "Invalid browser profile directory name.",
+        )
+        .into());
     }
     Ok(trimmed)
 }
@@ -642,7 +660,7 @@ pub(crate) fn discover_profiles_in_dir(
 
         let (display_name, email) = info_map.get(&dir_name).cloned().unwrap_or_else(|| {
             let label = if dir_name == "Default" {
-                "默认配置文件".to_owned()
+                crate::i18n::tr("默认配置文件", "Default Profile").to_owned()
             } else {
                 dir_name.clone()
             };
@@ -738,7 +756,13 @@ pub(crate) fn copy_sqlite_with_wal_pub(
 #[cfg(target_os = "macos")]
 fn copy_sqlite_with_wal(src_db: &Path, temp_dir: &Path, dest_name: &str) -> Result<PathBuf, String> {
     let dest = temp_dir.join(dest_name);
-    fs::copy(src_db, &dest).map_err(|e| format!("复制数据库副本失败：{e}"))?;
+    fs::copy(src_db, &dest).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to copy database file: {e}")
+        } else {
+            format!("复制数据库副本失败：{e}")
+        }
+    })?;
 
     for suffix in ["-wal", "-shm"] {
         let mut sidecar_src = src_db.as_os_str().to_os_string();
@@ -770,8 +794,10 @@ fn read_sqlite_json(
     limit: usize,
     reader: unsafe extern "C" fn(*const c_char, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
 ) -> Result<serde_json::Value, String> {
-    let c_path = CString::new(db_path.to_string_lossy().as_bytes())
-        .map_err(|_| "数据库路径包含无效字符。".to_owned())?;
+    let c_path = CString::new(db_path.to_string_lossy().as_bytes()).map_err(|_| {
+        crate::i18n::tr("数据库路径包含无效字符。", "Database path contains invalid characters.")
+            .to_owned()
+    })?;
     let mut out_json: *mut c_char = std::ptr::null_mut();
     let mut out_err: *mut c_char = std::ptr::null_mut();
     let rc = unsafe { reader(c_path.as_ptr(), limit as c_int, &mut out_json, &mut out_err) };
@@ -779,10 +805,25 @@ fn read_sqlite_json(
     let json_str = unsafe { take_c_string(out_json) };
 
     if rc != 0 {
-        return Err(err_str.unwrap_or_else(|| "读取 Chrome SQLite 数据库失败。".into()));
+        return Err(err_str.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "读取 Chrome SQLite 数据库失败。",
+                "Failed to read Chrome SQLite database.",
+            )
+            .into()
+        }));
     }
-    let raw = json_str.ok_or_else(|| "Chrome 数据库返回空结果。".to_owned())?;
-    serde_json::from_str(&raw).map_err(|e| format!("解析数据库 JSON 失败：{e}"))
+    let raw = json_str.ok_or_else(|| {
+        crate::i18n::tr("Chrome 数据库返回空结果。", "Chrome database returned an empty result.")
+            .to_owned()
+    })?;
+    serde_json::from_str(&raw).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to parse database JSON: {e}")
+        } else {
+            format!("解析数据库 JSON 失败：{e}")
+        }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -794,7 +835,13 @@ fn read_history_from_profile(
     if !src.is_file() {
         return Ok(Vec::new());
     }
-    let tmp = tempfile::tempdir().map_err(|e| format!("创建临时目录失败：{e}"))?;
+    let tmp = tempfile::tempdir().map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to create temporary directory: {e}")
+        } else {
+            format!("创建临时目录失败：{e}")
+        }
+    })?;
     let copy = copy_sqlite_with_wal(&src, tmp.path(), "History")?;
     let json = read_sqlite_json(&copy, limit.clamp(10, 5000), keyline_chrome_read_history_json)?;
     let Some(arr) = json.as_array() else {
@@ -853,7 +900,13 @@ fn read_top_sites_from_profile(
     if !src.is_file() {
         return Ok(Vec::new());
     }
-    let tmp = tempfile::tempdir().map_err(|e| format!("创建临时目录失败：{e}"))?;
+    let tmp = tempfile::tempdir().map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to create temporary directory: {e}")
+        } else {
+            format!("创建临时目录失败：{e}")
+        }
+    })?;
     let copy = copy_sqlite_with_wal(&src, tmp.path(), "TopSites")?;
     let json = read_sqlite_json(&copy, limit.clamp(1, 50), keyline_chrome_read_top_sites_json)?;
     let Some(arr) = json.as_array() else {
@@ -893,7 +946,11 @@ fn derive_chrome_aes_key(password: &[u8]) -> Result<[u8; 16], String> {
     let mut key = [0u8; 16];
     let rc = unsafe { keyline_chrome_derive_aes128_key(password.as_ptr(), password.len(), key.as_mut_ptr()) };
     if rc != 0 {
-        return Err("派生 Chrome 解密密钥失败。".into());
+        return Err(crate::i18n::tr(
+            "派生 Chrome 解密密钥失败。",
+            "Failed to derive Chrome decryption key.",
+        )
+        .into());
     }
     Ok(key)
 }
@@ -1003,7 +1060,11 @@ fn import_cookies_from_profile(
             imported: 0,
             skipped: 0,
             domains: 0,
-            message: Some(format!("未在 {} 中找到 Cookies 数据库。", spec.name)),
+            message: Some(if crate::i18n::is_en() {
+                format!("Cookies database not found in {}.", spec.name)
+            } else {
+                format!("未在 {} 中找到 Cookies 数据库。", spec.name)
+            }),
         };
     };
 
@@ -1015,7 +1076,11 @@ fn import_cookies_from_profile(
                 imported: 0,
                 skipped: 0,
                 domains: 0,
-                message: Some(format!("准备临时文件失败：{e}")),
+                message: Some(if crate::i18n::is_en() {
+                    format!("Failed to prepare temporary file: {e}")
+                } else {
+                    format!("准备临时文件失败：{e}")
+                }),
             };
         }
     };
@@ -1061,7 +1126,13 @@ fn import_cookies_from_profile(
             imported: 0,
             skipped: 0,
             domains: 0,
-            message: Some("该配置文件中没有可导入的站点 Cookie。".into()),
+            message: Some(
+                crate::i18n::tr(
+                    "该配置文件中没有可导入的站点 Cookie。",
+                    "No importable site cookies found in this profile.",
+                )
+                .into(),
+            ),
         };
     }
 
@@ -1123,9 +1194,17 @@ fn import_cookies_from_profile(
             skipped: 0,
             domains: 0,
             message: Some(if filter_by_domains {
-                "所选站点域名下暂未找到有效登录态 Cookie。".into()
+                crate::i18n::tr(
+                    "所选站点域名下暂未找到有效登录态 Cookie。",
+                    "No valid sign-in cookies found for the selected site domains.",
+                )
+                .into()
             } else {
-                "未找到未过期的有效登录态 Cookie。".into()
+                crate::i18n::tr(
+                    "未找到未过期的有效登录态 Cookie。",
+                    "No unexpired valid sign-in cookies found.",
+                )
+                .into()
             }),
         };
     }
@@ -1150,10 +1229,17 @@ fn import_cookies_from_profile(
                     imported: 0,
                     skipped: candidate_rows.len(),
                     domains: 0,
-                    message: Some(format!(
-                        "未获得 macOS 钥匙串授权（{}），已跳过登录态导入；书签与历史记录不受影响。",
-                        spec.keychain_service
-                    )),
+                    message: Some(if crate::i18n::is_en() {
+                        format!(
+                            "macOS Keychain access was not granted ({}), so sign-in cookie import was skipped; bookmarks and history are unaffected.",
+                            spec.keychain_service
+                        )
+                    } else {
+                        format!(
+                            "未获得 macOS 钥匙串授权（{}），已跳过登录态导入；书签与历史记录不受影响。",
+                            spec.keychain_service
+                        )
+                    }),
                 };
             }
             KeychainPasswordOutcome::NotFound => {
@@ -1162,10 +1248,17 @@ fn import_cookies_from_profile(
                     imported: 0,
                     skipped: candidate_rows.len(),
                     domains: 0,
-                    message: Some(format!(
-                        "系统钥匙串中未找到 {} 密钥，已跳过加密登录态导入。",
-                        spec.keychain_service
-                    )),
+                    message: Some(if crate::i18n::is_en() {
+                        format!(
+                            "Key {} was not found in the system Keychain, so encrypted cookie import was skipped.",
+                            spec.keychain_service
+                        )
+                    } else {
+                        format!(
+                            "系统钥匙串中未找到 {} 密钥，已跳过加密登录态导入。",
+                            spec.keychain_service
+                        )
+                    }),
                 };
             }
             KeychainPasswordOutcome::Error(code) => {
@@ -1174,9 +1267,15 @@ fn import_cookies_from_profile(
                     imported: 0,
                     skipped: candidate_rows.len(),
                     domains: 0,
-                    message: Some(format!(
-                        "读取系统钥匙串失败（状态码 {code}），已跳过登录态导入。"
-                    )),
+                    message: Some(if crate::i18n::is_en() {
+                        format!(
+                            "Failed to read system Keychain (status {code}), so sign-in cookie import was skipped."
+                        )
+                    } else {
+                        format!(
+                            "读取系统钥匙串失败（状态码 {code}），已跳过登录态导入。"
+                        )
+                    }),
                 };
             }
         }
@@ -1273,7 +1372,13 @@ fn import_cookies_from_profile(
             imported: 0,
             skipped: pre_skipped,
             domains: 0,
-            message: Some("未能解密出可写入的 Cookie。".into()),
+            message: Some(
+                crate::i18n::tr(
+                    "未能解密出可写入的 Cookie。",
+                    "Could not decrypt any cookies to import.",
+                )
+                .into(),
+            ),
         };
     }
 
@@ -1285,7 +1390,11 @@ fn import_cookies_from_profile(
                 imported: 0,
                 skipped: pre_skipped + decrypted_payload.len(),
                 domains: 0,
-                message: Some(format!("序列化 Cookie 数据失败：{e}")),
+                message: Some(if crate::i18n::is_en() {
+                    format!("Failed to serialize cookie data: {e}")
+                } else {
+                    format!("序列化 Cookie 数据失败：{e}")
+                }),
             };
         }
     };
@@ -1297,7 +1406,13 @@ fn import_cookies_from_profile(
                 imported: 0,
                 skipped: pre_skipped + decrypted_payload.len(),
                 domains: 0,
-                message: Some("Cookie 内容包含非法 NUL 字符。".into()),
+                message: Some(
+                    crate::i18n::tr(
+                        "Cookie 内容包含非法 NUL 字符。",
+                        "Cookie content contains an invalid NUL character.",
+                    )
+                    .into(),
+                ),
             };
         }
     };
@@ -1343,14 +1458,26 @@ fn import_cookies_from_profile(
             imported: 0,
             skipped: pre_skipped + decrypted_payload.len(),
             domains: 0,
-            message: Some("写入内置浏览器登录态超时（30 秒）。".into()),
+            message: Some(
+                crate::i18n::tr(
+                    "写入内置浏览器登录态超时（30 秒）。",
+                    "Timed out writing sign-in cookies to the built-in browser (30s).",
+                )
+                .into(),
+            ),
         },
         Err(RecvTimeoutError::Disconnected) => CookieImportOutcome {
             status: "error".into(),
             imported: 0,
             skipped: pre_skipped + decrypted_payload.len(),
             domains: 0,
-            message: Some("写入内置浏览器登录态通道中断。".into()),
+            message: Some(
+                crate::i18n::tr(
+                    "写入内置浏览器登录态通道中断。",
+                    "Channel disconnected while writing sign-in cookies to the built-in browser.",
+                )
+                .into(),
+            ),
         },
     }
 }
@@ -1362,19 +1489,37 @@ fn execute_import_sync(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, req);
-        return Err("当前平台暂未实现从 Chrome 导入浏览器数据。".into());
+        return Err(crate::i18n::tr(
+            "当前平台暂未实现从 Chrome 导入浏览器数据。",
+            "Importing browser data from Chrome is not implemented on this platform.",
+        )
+        .into());
     }
 
     #[cfg(target_os = "macos")]
     {
-        let spec = find_browser_spec(req.browser_id.trim())
-            .ok_or_else(|| format!("不支持的源浏览器：{}", req.browser_id))?;
+        let spec = find_browser_spec(req.browser_id.trim()).ok_or_else(|| {
+            if crate::i18n::is_en() {
+                format!("Unsupported source browser: {}", req.browser_id)
+            } else {
+                format!("不支持的源浏览器：{}", req.browser_id)
+            }
+        })?;
         let profile_dir = validate_profile_dir_name(&req.profile_dir)?;
-        let user_data_dir = browser_user_data_dir(spec)
-            .ok_or_else(|| "无法定位系统 Application Support 目录。".to_owned())?;
+        let user_data_dir = browser_user_data_dir(spec).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法定位系统 Application Support 目录。",
+                "Unable to locate the system Application Support directory.",
+            )
+            .to_owned()
+        })?;
         let profile_path = user_data_dir.join(profile_dir);
         if !profile_path.is_dir() {
-            return Err(format!("找不到 {} 配置文件目录：{}", spec.name, profile_dir));
+            return Err(if crate::i18n::is_en() {
+                format!("{} profile directory not found: {}", spec.name, profile_dir)
+            } else {
+                format!("找不到 {} 配置文件目录：{}", spec.name, profile_dir)
+            });
         }
 
         let profile_name = discover_profiles_in_dir(spec.id, spec.name, &user_data_dir)
@@ -1392,7 +1537,13 @@ fn execute_import_sync(
             let bookmarks_file = profile_path.join("Bookmarks");
             if bookmarks_file.is_file() {
                 match fs::read_to_string(&bookmarks_file)
-                    .map_err(|e| format!("读取书签文件失败：{e}"))
+                    .map_err(|e| {
+                        if crate::i18n::is_en() {
+                            format!("Failed to read bookmarks file: {e}")
+                        } else {
+                            format!("读取书签文件失败：{e}")
+                        }
+                    })
                     .and_then(|raw| parse_chrome_bookmarks_json(&raw))
                 {
                     Ok(items) => bookmarks = items,
@@ -1488,7 +1639,13 @@ fn execute_import_sync(
 pub(crate) async fn browser_chrome_list_profiles() -> Result<Vec<ChromeProfileSummary>, String> {
     tauri::async_runtime::spawn_blocking(list_profiles_sync)
         .await
-        .map_err(|e| format!("检测 Chrome 配置文件失败：{e}"))
+        .map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to detect Chrome profiles: {e}")
+            } else {
+                format!("检测 Chrome 配置文件失败：{e}")
+            }
+        })
 }
 
 #[tauri::command]
@@ -1498,7 +1655,13 @@ pub(crate) async fn browser_chrome_import(
 ) -> Result<ChromeImportResult, String> {
     tauri::async_runtime::spawn_blocking(move || execute_import_sync(&app, request))
         .await
-        .map_err(|e| format!("导入 Chrome 数据失败：{e}"))?
+        .map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to import Chrome data: {e}")
+            } else {
+                format!("导入 Chrome 数据失败：{e}")
+            }
+        })?
 }
 
 #[cfg(test)]

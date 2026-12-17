@@ -52,11 +52,19 @@ pub(crate) fn ensure_safe_runtime_identity(
     allow_override: bool,
 ) -> Result<(), String> {
     if is_debug_build && identifier == RELEASE_IDENTIFIER && !allow_override {
-        return Err(format!(
-            "安全护栏：检测到 Debug 构建正尝试使用正式版标识 `{RELEASE_IDENTIFIER}`，这会直接读写正式版数据目录与钥匙串导致数据冲突。\n\
-             请改用 `npm run dev:tauri` 或 `npm run dev:mac`（自动叠加 `src-tauri/tauri.dev-macos.conf.json`，使用独立标识 `{DEV_IDENTIFIER}`）。\n\
-             如确需覆盖此保护，请显式设置环境变量 `{ALLOW_DEBUG_RELEASE_ID_ENV}=1`。"
-        ));
+        return Err(if crate::i18n::is_en() {
+            format!(
+                "Safety guardrail: Debug build is attempting to use the release bundle identifier `{RELEASE_IDENTIFIER}`, which would read and write the production data directory and keychain and cause conflicts.\n\
+                 Please use `npm run dev:tauri` or `npm run dev:mac` instead (which automatically merges `src-tauri/tauri.dev-macos.conf.json` with isolated identifier `{DEV_IDENTIFIER}`).\n\
+                 To override this safeguard intentionally, explicitly set `{ALLOW_DEBUG_RELEASE_ID_ENV}=1`."
+            )
+        } else {
+            format!(
+                "安全护栏：检测到 Debug 构建正尝试使用正式版标识 `{RELEASE_IDENTIFIER}`，这会直接读写正式版数据目录与钥匙串导致数据冲突。\n\
+                 请改用 `npm run dev:tauri` 或 `npm run dev:mac`（自动叠加 `src-tauri/tauri.dev-macos.conf.json`，使用独立标识 `{DEV_IDENTIFIER}`）。\n\
+                 如确需覆盖此保护，请显式设置环境变量 `{ALLOW_DEBUG_RELEASE_ID_ENV}=1`。"
+            )
+        });
     }
     Ok(())
 }

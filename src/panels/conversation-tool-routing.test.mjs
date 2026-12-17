@@ -325,7 +325,7 @@ test("AgentWorkspaceWindow and MatterXrayView wire tool links to conversation si
   assert.match(extensionSource, /initialInput=\{activeToolHandoff\?\.initialInput\}/);
 
   // Inline A2UI tool mini-window opens in the right sidebar instead of a standalone pinned window
-  assert.match(inlineToolWinSource, /<span>在侧边栏打开<\/span>/);
+  assert.match(inlineToolWinSource, /<span>(?:在侧边栏打开|\{tr\("在侧边栏打开",[^}]*\})<\/span>/);
   assert.match(inlineToolWinSource, /workspace\.onOpenToolInSidebar/);
   assert.doesNotMatch(inlineToolWinSource, /<span>独立窗口<\/span>/);
   assert.doesNotMatch(inlineToolWinSource, /在独立置顶窗口中打开/);

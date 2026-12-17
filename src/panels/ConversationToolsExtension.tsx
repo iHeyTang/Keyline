@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TaskProject, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
+import { useI18n } from "../shared/i18n";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import type { ConversationSidebarExtension } from "./ConversationSidebar";
 import { resolveConversationSidebarTools } from "./conversation-tool-routing";
@@ -84,6 +85,7 @@ export function useConversationToolsExtension({
   enabledTools: ToolRegistryRecord[];
   activeTool: ToolRegistryRecord | null;
 } {
+  const { tr } = useI18n();
   const handoffMatchesSelection = Boolean(
     toolHandoff
     && selectedToolId
@@ -148,12 +150,12 @@ export function useConversationToolsExtension({
           ? failure
           : failure instanceof Error
             ? failure.message
-            : "运行工具失败。",
+            : tr("运行工具失败。", "Failed to run tool."),
       );
     } finally {
       setSchemaRunning(false);
     }
-  }, [activeTool, activeToolProject, onToolsChanged, schemaRunning]);
+  }, [activeTool, activeToolProject, onToolsChanged, schemaRunning, tr]);
 
   const handleOpenToolFromA2UI = useCallback((nextToolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => {
     const target = tools.find((t) => t.id === nextToolId || t.slug === nextToolId);
@@ -191,17 +193,17 @@ export function useConversationToolsExtension({
 
     return {
       id: "tools",
-      label: "工具",
+      label: tr("工具", "Tools"),
       ...(enabledTools.length > 1 ? { badge: enabledTools.length } : {}),
       renderHeaderActions: ({ usesExternalHeader }) => (
         <>
           {openFullPage && (
-            <Tooltip content="打开完整工具页（适用范围、数据与设置）" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("打开完整工具页（适用范围、数据与设置）", "Open full Tools page (scope, data & settings)")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-                aria-label="打开完整工具页"
+                aria-label={tr("打开完整工具页", "Open full Tools page")}
                 onClick={openFullPage}
               >
                 <ToolboxManageGlyph />
@@ -213,7 +215,7 @@ export function useConversationToolsExtension({
       renderContent: ({ open, active }) => (
         open && active ? (
           <div className="pp-ws-tools-wrap">
-            <div className="pp-ws-tools-head" role={enabledTools.length > 1 ? "tablist" : undefined} aria-label={project ? `${project.name} 项目工具` : "侧栏工具"}>
+            <div className="pp-ws-tools-head" role={enabledTools.length > 1 ? "tablist" : undefined} aria-label={project ? tr("{name} 项目工具", "{name} project tools", { name: project.name }) : tr("侧栏工具", "Sidebar tools")}>
               {enabledTools.length > 1 ? (
                 enabledTools.map((tool) => {
                   const isCurrent = tool.id === activeTool.id;
@@ -237,7 +239,7 @@ export function useConversationToolsExtension({
                   <ToolSparkMiniGlyph />
                   <span>{activeTool.title}</span>
                   {activeToolScope === "project_bound" ? (
-                    <span className="pp-ws-tools-scope-tag">多项目</span>
+                    <span className="pp-ws-tools-scope-tag">{tr("多项目", "Multi-project")}</span>
                   ) : activeToolScope === "project" && activeToolProject && activeToolProject.id !== project?.id ? (
                     <span className="pp-ws-tools-scope-tag">{activeToolProject.name}</span>
                   ) : null}
@@ -262,7 +264,7 @@ export function useConversationToolsExtension({
               <div className="pp-ws-tools-schema">
                 <ToolSchemaForm
                   schema={activeTool.inputSchema}
-                  submitLabel="运行"
+                  submitLabel={tr("运行", "Run")}
                   running={schemaRunning}
                   disabled={!activeTool.enabled}
                   result={schemaResult}
@@ -294,6 +296,7 @@ export function useConversationToolsExtension({
     schemaError,
     schemaResult,
     schemaRunning,
+    tr,
   ]);
 
   return {

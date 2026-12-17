@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
+import { useI18n } from "../shared/i18n";
 import { CONVERSATION_STREAM_MIN_WIDTH } from "./pane-layout";
 
 export interface ConversationSidebarExtensionContext {
@@ -212,19 +213,22 @@ export interface ConversationSidebarToggleProps {
 export function ConversationSidebarToggle({
   open,
   onToggle,
-  ariaLabelOpen = "展开侧栏",
-  ariaLabelClose = "收起侧栏",
+  ariaLabelOpen,
+  ariaLabelClose,
   attentionDot = false,
 }: ConversationSidebarToggleProps) {
+  const { tr } = useI18n();
+  const resolvedOpenLabel = ariaLabelOpen ?? tr("展开侧栏", "Expand sidebar");
+  const resolvedCloseLabel = ariaLabelClose ?? tr("收起侧栏", "Collapse sidebar");
   return (
-    <Tooltip content={open ? "收起侧栏" : "展开侧栏"} placement="down" renderAnchor={(props) => (
+    <Tooltip content={open ? tr("收起侧栏", "Collapse sidebar") : tr("展开侧栏", "Expand sidebar")} placement="down" renderAnchor={(props) => (
       <button
         {...props}
         type="button"
         className="pp-topbar-icon-btn"
         data-active={open || undefined}
         aria-pressed={open}
-        aria-label={open ? ariaLabelClose : ariaLabelOpen}
+        aria-label={open ? resolvedCloseLabel : resolvedOpenLabel}
         onClick={onToggle}
       >
         <svg
@@ -377,6 +381,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   fullscreen = false,
   onToggleFullscreen,
 }: ConversationSidebarProps) {
+  const { tr } = useI18n();
   const [uncontrolledExtId, setUncontrolledExtId] = useState<string>(extensions[0]?.id ?? "");
   const requestedId = controlledExtensionId ?? uncontrolledExtId;
 
@@ -516,7 +521,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 
   const barControls = (
     <>
-      <div className="pp-ws-tabs" role="tablist" aria-label="侧栏扩展">
+      <div className="pp-ws-tabs" role="tablist" aria-label={tr("侧栏扩展", "Sidebar extensions")}>
         {extensions.map((ext) => {
           const isSelected = ext.id === resolvedActiveId;
           return (
@@ -556,14 +561,14 @@ export const ConversationSidebar = memo(function ConversationSidebar({
       <div className="pp-ws-bar-actions">
         {activeExtension?.renderHeaderActions?.(extensionCtx)}
         {onToggleFullscreen && (
-          <Tooltip content={fullscreen ? "退出全屏 (Esc)" : "全屏展开"} placement="down" renderAnchor={(props) => (
+          <Tooltip content={fullscreen ? tr("退出全屏 (Esc)", "Exit fullscreen (Esc)") : tr("全屏展开", "Expand fullscreen")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
               data-active={fullscreen || undefined}
               aria-pressed={fullscreen}
-              aria-label={fullscreen ? "退出全屏" : "全屏展开"}
+              aria-label={fullscreen ? tr("退出全屏", "Exit fullscreen") : tr("全屏展开", "Expand fullscreen")}
               onClick={onToggleFullscreen}
             >
               <ExpandFullscreenGlyph expanded={fullscreen} />
@@ -580,7 +585,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
       className="pp-ws-sidebar"
       data-fullscreen={fullscreen || undefined}
       data-split={isSplitView || undefined}
-      aria-label={`${contextLabel} 侧栏`}
+      aria-label={tr("{contextLabel} 侧栏", "{contextLabel} sidebar", { contextLabel })}
     >
       {usesExternalHeader && headerSlot && createPortal(barControls, headerSlot)}
 
@@ -589,8 +594,8 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           className="pp-ws-resize-handle"
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖拽调节侧栏宽度"
-          title="拖拽调节宽度，双击恢复默认"
+          aria-label={tr("拖拽调节侧栏宽度", "Drag to resize sidebar width")}
+          title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize, double-click to reset")}
           data-dragging={draggingResize || undefined}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handleResizePointerMove}

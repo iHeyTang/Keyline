@@ -1,5 +1,6 @@
 import type { AgentContextResource, QuickAction } from "../../packages/agent/protocol.ts";
 import { matchesAppAndUrlRules } from "./capability-scope.ts";
+import { tr } from "./i18n.ts";
 
 export type InlineContextActionId =
   | "translate"
@@ -45,20 +46,34 @@ type BaseInlineContextActionId = Exclude<
   `playbook:${string}` | `microtool:${string}`
 >;
 
-const ACTION_DEFS: Record<BaseInlineContextActionId, InlineContextQuickAction> = {
-  translate: { id: "translate", label: "译为中文", replaceable: true, kind: "inline_ai" },
-  polish: { id: "polish", label: "润色表达", replaceable: true, kind: "inline_ai" },
-  summarize: { id: "summarize", label: "提炼要点", replaceable: false, kind: "inline_ai" },
-  explain_error: { id: "explain_error", label: "解释报错", replaceable: false, kind: "inline_ai" },
-  improve_code: { id: "improve_code", label: "优化代码", replaceable: true, kind: "inline_ai" },
-  draft_reply: { id: "draft_reply", label: "拟定回复", replaceable: true, kind: "inline_ai" },
-  ocr_image: { id: "ocr_image", label: "提取文字", replaceable: false, kind: "inline_ai" },
-  translate_image: { id: "translate_image", label: "翻译图文", replaceable: false, kind: "inline_ai" },
-  explain_image: { id: "explain_image", label: "解释界面", replaceable: false, kind: "inline_ai" },
-  summarize_file: { id: "summarize_file", label: "总结文件", replaceable: false, kind: "inline_ai" },
-  summarize_folder: { id: "summarize_folder", label: "梳理目录概览", replaceable: false, kind: "inline_ai" },
-  to_task: { id: "to_task", label: "后台任务", replaceable: false, kind: "background_task" },
-};
+function getActionDef(id: BaseInlineContextActionId): InlineContextQuickAction {
+  switch (id) {
+    case "translate":
+      return { id: "translate", label: tr("译为中文", "Translate"), replaceable: true, kind: "inline_ai" };
+    case "polish":
+      return { id: "polish", label: tr("润色表达", "Polish Writing"), replaceable: true, kind: "inline_ai" };
+    case "summarize":
+      return { id: "summarize", label: tr("提炼要点", "Summarize"), replaceable: false, kind: "inline_ai" };
+    case "explain_error":
+      return { id: "explain_error", label: tr("解释报错", "Explain Error"), replaceable: false, kind: "inline_ai" };
+    case "improve_code":
+      return { id: "improve_code", label: tr("优化代码", "Improve Code"), replaceable: true, kind: "inline_ai" };
+    case "draft_reply":
+      return { id: "draft_reply", label: tr("拟定回复", "Draft Reply"), replaceable: true, kind: "inline_ai" };
+    case "ocr_image":
+      return { id: "ocr_image", label: tr("提取文字", "Extract Text"), replaceable: false, kind: "inline_ai" };
+    case "translate_image":
+      return { id: "translate_image", label: tr("翻译图文", "Translate Image"), replaceable: false, kind: "inline_ai" };
+    case "explain_image":
+      return { id: "explain_image", label: tr("解释界面", "Explain Screen"), replaceable: false, kind: "inline_ai" };
+    case "summarize_file":
+      return { id: "summarize_file", label: tr("总结文件", "Summarize File"), replaceable: false, kind: "inline_ai" };
+    case "summarize_folder":
+      return { id: "summarize_folder", label: tr("梳理目录概览", "Summarize Folder"), replaceable: false, kind: "inline_ai" };
+    case "to_task":
+      return { id: "to_task", label: tr("后台任务", "Background Task"), replaceable: false, kind: "background_task" };
+  }
+}
 
 const ERROR_TRACE_RE = /(?:error|exception|traceback|panic|failed|stack|TypeError|SyntaxError|ReferenceError|ERR_|exit code|报错|异常)/i;
 
@@ -116,7 +131,7 @@ function resolveUnifiedBaseActions(
     )),
   );
   if (!hasUnifiedBuiltins || !playbooks) {
-    return ids.map((id) => ACTION_DEFS[id]);
+    return ids.map((id) => getActionDef(id));
   }
   const byActionKey = new Map<string, QuickAction>();
   for (const pb of playbooks) {
@@ -132,9 +147,10 @@ function resolveUnifiedBaseActions(
     if (stored.acceptsInput === "file" && !matchesAcceptedExtensions(stored.acceptExtensions, fileExtensions)) {
       continue;
     }
+    const baseDef = getActionDef(id);
     resolved.push({
-      ...ACTION_DEFS[id],
-      label: stored.title.trim() || ACTION_DEFS[id].label,
+      ...baseDef,
+      label: stored.title.trim() || baseDef.label,
       playbook: stored,
     });
   }
@@ -179,7 +195,7 @@ export function buildContextPlaybookActions(
     if (accepts === "none") continue;
     const action: InlineContextQuickAction = {
       id: `playbook:${pb.id}`,
-      label: pb.title.trim() || pb.slashSlug || "快捷指令",
+      label: pb.title.trim() || pb.slashSlug || tr("快捷指令", "Quick Action"),
       replaceable: opts.hasText,
       kind: "playbook_ai",
       playbook: pb,
@@ -220,19 +236,21 @@ export function selectInlineContextActions(
     pageUrl: options?.pageUrl,
   });
 
+  const toTaskAction = getActionDef("to_task");
+
   if (!hasText) {
     if (hasImage && !hasFiles && !hasFolders) {
       return [
         ...resolveUnifiedBaseActions(["ocr_image", "translate_image", "explain_image"], options?.playbooks, options?.strictBuiltins, fileExtensions),
         ...playbookActions,
-        ACTION_DEFS.to_task,
+        toTaskAction,
       ];
     }
     if (hasFolders && !hasFiles && !hasImage) {
       return [
         ...resolveUnifiedBaseActions(["summarize_folder"], options?.playbooks, options?.strictBuiltins, fileExtensions),
         ...playbookActions,
-        ACTION_DEFS.to_task,
+        toTaskAction,
       ];
     }
     if (hasFiles || hasFolders) {
@@ -244,7 +262,7 @@ export function selectInlineContextActions(
           : hasCode
             ? ["summarize_file", "explain_error", "improve_code"]
             : ["summarize_file", "translate"];
-      return [...resolveUnifiedBaseActions(baseIds, options?.playbooks, options?.strictBuiltins, fileExtensions), ...playbookActions, ACTION_DEFS.to_task];
+      return [...resolveUnifiedBaseActions(baseIds, options?.playbooks, options?.strictBuiltins, fileExtensions), ...playbookActions, toTaskAction];
     }
     return [];
   }
@@ -257,7 +275,7 @@ export function selectInlineContextActions(
     return [
       ...resolveUnifiedBaseActions(["explain_error", "improve_code", "summarize"], options?.playbooks, options?.strictBuiltins, fileExtensions),
       ...playbookActions,
-      ACTION_DEFS.to_task,
+      toTaskAction,
     ];
   }
 
@@ -265,13 +283,13 @@ export function selectInlineContextActions(
     return [
       ...resolveUnifiedBaseActions(["summarize", "translate"], options?.playbooks, options?.strictBuiltins, fileExtensions),
       ...playbookActions,
-      ACTION_DEFS.to_task,
+      toTaskAction,
     ];
   }
 
   return [
     ...resolveUnifiedBaseActions(["translate", "polish", "summarize", "draft_reply"], options?.playbooks, options?.strictBuiltins, fileExtensions),
     ...playbookActions,
-    ACTION_DEFS.to_task,
+    toTaskAction,
   ];
 }

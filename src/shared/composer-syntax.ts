@@ -6,6 +6,7 @@ import {
   type ComposerSlashCommand,
   type PlaybookLike,
 } from "../../packages/agent/composer-commands.ts";
+import { tr } from "./i18n.ts";
 
 export type ComposerSyntaxKind = "partner" | "file" | "command" | "skill";
 
@@ -225,7 +226,7 @@ export function tokenizeComposerSyntax(
             start: i,
             end,
             commandId: cmd.id,
-            commandTitle: cmd.title,
+            commandTitle: resolveCommandDisplayTitle(cmd),
           });
           i = end;
           plainStart = end;
@@ -411,6 +412,39 @@ const BUILTIN_CMD_TITLES: Record<string, string> = Object.fromEntries(
   BUILTIN_SLASH_COMMANDS.map((cmd) => [cmd.label.toLowerCase(), cmd.title]),
 );
 
+function localizeBuiltinCommandTitle(tokenOrId: string, fallback?: string): string {
+  switch (tokenOrId.trim().toLowerCase().replace(/^\/+/, "")) {
+    case "plan":
+      return tr("制定方案", "Create Plan");
+    case "review":
+      return tr("独立复核", "Independent Review");
+    case "summarize":
+      return tr("总结对话", "Summarize Chat");
+    case "new":
+      return tr("开启新会话", "New Session");
+    case "task":
+      return tr("派发后台任务", "Dispatch Background Task");
+    case "schedule":
+      return tr("创建定时任务", "Create Scheduled Task");
+    case "files":
+      return tr("工作区文件", "Workspace Files");
+    case "config":
+      return tr("伙伴配置", "Partner Settings");
+    default:
+      return fallback ?? tokenOrId.replace(/^\/+/, "");
+  }
+}
+
+function resolveCommandDisplayTitle(
+  cmd: Pick<ComposerSlashCommand, "id" | "label" | "title">,
+): string {
+  const defaultTitle = BUILTIN_CMD_TITLES[cmd.label.toLowerCase()];
+  if (defaultTitle && cmd.title === defaultTitle) {
+    return localizeBuiltinCommandTitle(cmd.id, cmd.title);
+  }
+  return cmd.title;
+}
+
 function parseDirectiveLine(line: string): UserBubbleDirective[] | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
@@ -418,7 +452,8 @@ function parseDirectiveLine(line: string): UserBubbleDirective[] | null {
   const cmdMatch = trimmed.match(DIRECTIVE_CMD_RE);
   if (cmdMatch) {
     const token = cmdMatch[1]!;
-    const title = BUILTIN_CMD_TITLES[token.toLowerCase()] ?? token.slice(1);
+    const fallbackTitle = BUILTIN_CMD_TITLES[token.toLowerCase()] ?? token.slice(1);
+    const title = localizeBuiltinCommandTitle(token, fallbackTitle);
     return [{ kind: "command", token, label: title, raw: trimmed }];
   }
 

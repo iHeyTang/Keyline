@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 import { reviewQueueStore, type ReviewAnnotationLocator } from "../shared/review-queue";
 import "./review-queue.css";
 
@@ -19,6 +20,7 @@ export function SelectionAnnotationRegion({
   buildLocator: (selectedText: string) => ReviewAnnotationLocator;
   children: ReactNode;
 }) {
+  const { tr } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -108,7 +110,7 @@ export function SelectionAnnotationRegion({
       className="kl-sel-popover"
       style={{ left: `${selection.x}px`, top: `${selection.y}px` }}
       role="dialog"
-      aria-label="添加划词批注"
+      aria-label={tr("添加划词批注", "Add selection annotation")}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {!composing ? (
@@ -118,7 +120,7 @@ export function SelectionAnnotationRegion({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setComposing(true)}
         >
-          + 批注修订
+          {tr("+ 批注修订", "+ Annotate")}
         </button>
       ) : (
         <>
@@ -128,7 +130,7 @@ export function SelectionAnnotationRegion({
               ref={inputRef}
               type="text"
               className="kl-review-inline-input"
-              placeholder="说明这段怎么改…"
+              placeholder={tr("说明这段怎么改…", "Describe what to change…")}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
               onKeyDown={(e) => {
@@ -142,7 +144,7 @@ export function SelectionAnnotationRegion({
               }}
             />
             <Button variant="filled" size="small" disabled={!comment.trim()} onClick={handleSubmit}>
-              加入
+              {tr("加入", "Add")}
             </Button>
           </div>
         </>

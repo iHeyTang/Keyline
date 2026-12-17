@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, MatterSummary } from "../../packages/agent/protocol.ts";
 import { selectAgentMatters } from "../shared/agent-matters";
+import { useI18n } from "../shared/i18n";
 import {
   formatWaitingSummary,
   getMatterCurrentStateLine,
@@ -50,6 +51,7 @@ export function usePartnerTasksExtension({
   onCreateTask,
   onDeleteTask,
 }: UsePartnerTasksExtensionOptions): ConversationSidebarExtension {
+  const { tr } = useI18n();
   const [uncontrolledTaskId, setUncontrolledTaskId] = useState<string | null>(null);
   const [inlinePreviewOpen, setInlinePreviewOpen] = useState(() => Boolean(activeTaskId && active));
   const [taskRoleFilter, setTaskRoleFilter] = useState<"all" | "owner" | "participant">("all");
@@ -136,7 +138,9 @@ export function usePartnerTasksExtension({
     const owner = agentsById.get(matter.ownerAgentId);
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
     const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
-    const dispLabel = sidebarStatus.statusLabel === "新回复" ? "新回复 · 待处理" : sidebarStatus.statusLabel;
+    const dispLabel = sidebarStatus.iconKind === "unseen_reply"
+      ? tr("新回复 · 待处理", "New Reply · Needs Action")
+      : sidebarStatus.statusLabel;
     const dispTone = sidebarStatus.statusTone;
     const stateLine = state === "waiting"
       ? formatWaitingSummary(matter.waitingMeta, mattersById)
@@ -151,7 +155,7 @@ export function usePartnerTasksExtension({
               className="pp-text-link"
               onClick={() => setInlinePreviewOpen(false)}
             >
-              ← 返回列表
+              {tr("← 返回列表", "← Back to List")}
             </button>
           </div>
         )}
@@ -174,16 +178,16 @@ export function usePartnerTasksExtension({
           <h4 className="pp-partner-task-preview-title">{matter.task.title}</h4>
           <p className="pp-partner-task-preview-state">{stateLine}</p>
           <div className="pp-partner-task-preview-meta">
-            <span>负责人：{owner?.name ?? "自动指派"}</span>
+            <span>{tr("负责人：{name}", "Owner: {name}", { name: owner?.name ?? tr("自动指派", "Auto-assign") })}</span>
             {matter.progressTotal > 1 && (
-              <span>进度：{matter.progressDone}/{matter.progressTotal}</span>
+              <span>{tr("进度：{done}/{total}", "Progress: {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}</span>
             )}
             {matter.artifactCount > 0 && (
-              <span>产物：{matter.artifactCount} 项</span>
+              <span>{tr("产物：{count} 项", "Artifacts: {count}", { count: matter.artifactCount })}</span>
             )}
           </div>
           <p className="pp-partner-task-preview-hint">
-            为避免与伙伴直聊混淆，任务的追问、确认与搁置操作统一在「任务」中进行。
+            {tr("为避免与伙伴直聊混淆，任务的追问、确认与搁置操作统一在「任务」中进行。", 'To keep direct chat with your Partner focused, follow-ups, confirmations, and shelving for Tasks are handled in "Tasks".')}
           </p>
           {onOpenTaskInWorkbench && (
             <div className="pp-partner-task-preview-actions">
@@ -192,26 +196,26 @@ export function usePartnerTasksExtension({
                 className="pp-btn-primary"
                 onClick={() => onOpenTaskInWorkbench(matter.task.id)}
               >
-                在「任务」中打开 →
+                {tr("在「任务」中打开 →", 'Open in "Tasks" →')}
               </button>
             </div>
           )}
         </div>
       </div>
     );
-  }, [agentMatters, agentsById, mattersById, onOpenTaskInWorkbench]);
+  }, [agentMatters, agentsById, mattersById, onOpenTaskInWorkbench, tr]);
 
   const renderTasksListContent = useCallback((isSplitView: boolean) => (
     <>
       {ownerMatterCount > 0 && participantMatterCount > 0 && (
-        <div className="pp-ws-task-filters" role="group" aria-label="按参与角色筛选任务">
+        <div className="pp-ws-task-filters" role="group" aria-label={tr("按参与角色筛选任务", "Filter tasks by role")}>
           <button
             type="button"
             className="pp-ws-task-filter-btn"
             data-active={taskRoleFilter === "all" || undefined}
             onClick={() => setTaskRoleFilter("all")}
           >
-            全部 {agentMatters.length}
+            {tr("全部 {count}", "All {count}", { count: agentMatters.length })}
           </button>
           <button
             type="button"
@@ -219,7 +223,7 @@ export function usePartnerTasksExtension({
             data-active={taskRoleFilter === "owner" || undefined}
             onClick={() => setTaskRoleFilter("owner")}
           >
-            负责 {ownerMatterCount}
+            {tr("负责 {count}", "Owner {count}", { count: ownerMatterCount })}
           </button>
           <button
             type="button"
@@ -227,27 +231,27 @@ export function usePartnerTasksExtension({
             data-active={taskRoleFilter === "participant" || undefined}
             onClick={() => setTaskRoleFilter("participant")}
           >
-            参与 {participantMatterCount}
+            {tr("参与 {count}", "Participant {count}", { count: participantMatterCount })}
           </button>
         </div>
       )}
       <div className="pp-ws-list-scroll">
         {filteredAgentMatters.length === 0 ? (
           <div className="pp-ws-empty">
-            <div className="pp-ws-empty-title">暂无参与的任务</div>
+            <div className="pp-ws-empty-title">{tr("暂无参与的任务", "No tasks yet")}</div>
             <p className="pp-ws-empty-desc">
-              由该伙伴负责或参与协助的后台任务会以只读状态卡汇总在这里，点击可前往「任务」继续处理。
+              {tr("由该伙伴负责或参与协助的后台任务会以只读状态卡汇总在这里，点击可前往「任务」继续处理。", 'Background tasks owned or assisted by this Partner appear here as read-only status cards. Click any task to continue in "Tasks".')}
             </p>
             {onCreateTask && (
               <div className="pp-ws-empty-actions">
                 <Button variant="glass" size="small" onClick={() => onCreateTask(agentId)}>
-                  + 新建任务
+                  {tr("+ 新建任务", "+ New Task")}
                 </Button>
               </div>
             )}
           </div>
         ) : (
-          <ul className="pp-ws-file-list pp-ws-task-list" role="list" aria-label="参与的任务列表">
+          <ul className="pp-ws-file-list pp-ws-task-list" role="list" aria-label={tr("参与的任务列表", "Tasks list")}>
             {filteredAgentMatters.map(({ matter, role }) => {
               const state = resolveMatterInteractionState(matter);
               const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
@@ -263,7 +267,7 @@ export function usePartnerTasksExtension({
                 metaParts.push(`${matter.progressDone}/${matter.progressTotal}`);
               }
               if (role === "participant" && owner) {
-                metaParts.push(`由 ${owner.name} 负责`);
+                metaParts.push(tr("由 {name} 负责", "Owned by {name}", { name: owner.name }));
               }
               metaParts.push(formatRelativeDay(matter.lastDeliveredAt ?? matter.task.updatedAt));
               return (
@@ -286,7 +290,7 @@ export function usePartnerTasksExtension({
                       <span className="pp-ws-task-top">
                         <span className="pp-ws-task-title">{matter.task.title}</span>
                         <span className="pp-ws-role-badge" data-role={role}>
-                          {role === "owner" ? "负责人" : "参与"}
+                          {role === "owner" ? tr("负责人", "Owner") : tr("参与", "Participant")}
                         </span>
                       </span>
                       <span className="pp-ws-file-meta pp-ws-task-meta">
@@ -302,12 +306,12 @@ export function usePartnerTasksExtension({
                   </button>
                   <div className="pp-ws-row-trail">
                     {onDeleteTask && (
-                      <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
+                      <Tooltip content={tr("删除任务", "Delete Task")} placement="down" renderAnchor={(props) => (
                         <button
                           {...props}
                           type="button"
                           className="pp-ws-row-action pp-ws-row-action-destructive"
-                          aria-label={`删除任务 ${matter.task.title}`}
+                          aria-label={tr("删除任务 {title}", "Delete task {title}", { title: matter.task.title })}
                           onClick={(e) => {
                             e.stopPropagation();
                             onDeleteTask(matter);
@@ -358,11 +362,12 @@ export function usePartnerTasksExtension({
     effectiveTaskId,
     handleTaskClick,
     onDeleteTask,
+    tr,
   ]);
 
   return useMemo<ConversationSidebarExtension>(() => ({
     id: "tasks",
-    label: "任务",
+    label: tr("任务", "Tasks"),
     badge: agentMatters.length,
     onReselect: () => setInlinePreviewOpen(false),
     onEscape: () => {
@@ -374,12 +379,12 @@ export function usePartnerTasksExtension({
     },
     renderHeaderActions: ({ usesExternalHeader }) => (
       onRefreshTasks ? (
-        <Tooltip content="刷新" placement="down" renderAnchor={(props) => (
+        <Tooltip content={tr("刷新", "Refresh")} placement="down" renderAnchor={(props) => (
           <button
             {...props}
             type="button"
             className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label="刷新任务列表"
+            aria-label={tr("刷新任务列表", "Refresh task list")}
             onClick={onRefreshTasks}
           >
             <SidebarRefreshGlyph />
@@ -398,8 +403,8 @@ export function usePartnerTasksExtension({
               renderReadOnlyTaskPreview(selectedItem.matter.task.id, false)
             ) : (
               <div className="pp-ws-preview-placeholder">
-                <div className="pp-ws-empty-title">选择一个任务查看概要</div>
-                <p className="pp-ws-empty-desc">此处仅展示只读状态摘要，点击「在任务中打开」可继续处理。</p>
+                <div className="pp-ws-empty-title">{tr("选择一个任务查看概要", "Select a task to view summary")}</div>
+                <p className="pp-ws-empty-desc">{tr("此处仅展示只读状态摘要，点击「在任务中打开」可继续处理。", 'Only a read-only status summary is shown here. Click "Open in Tasks" to continue.')}</p>
               </div>
             )}
           </div>
@@ -423,5 +428,6 @@ export function usePartnerTasksExtension({
     renderReadOnlyTaskPreview,
     selectedItem,
     selectedTaskId,
+    tr,
   ]);
 }

@@ -59,7 +59,10 @@ fn image_capture(directory: &Path, id: &str, expected: LegacyImage) -> Result<Ca
     let valid_id = id
         .strip_prefix("image-")
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    let malformed = "旧版剪贴板图片的文件或尺寸无效。";
+    let malformed = crate::i18n::tr(
+        "旧版剪贴板图片的文件或尺寸无效。",
+        "Legacy clipboard image file or dimensions are invalid.",
+    );
     if !valid_id || expected.bytes > MAX_IMAGE_BYTES {
         return Err(malformed.into());
     }
@@ -97,9 +100,18 @@ fn image_capture(directory: &Path, id: &str, expected: LegacyImage) -> Result<Ca
 
 fn convert(directory: &Path, entry: Entry) -> Result<(records::Record, Option<Vec<u8>>), String> {
     let capture = match (entry.text, entry.image) {
-        (Some(text), None) => Capture::text(text).ok_or("旧版剪贴板文字无效。")?,
+        (Some(text), None) => Capture::text(text).ok_or(crate::i18n::tr(
+            "旧版剪贴板文字无效。",
+            "Legacy clipboard text is invalid.",
+        ))?,
         (None, Some(image)) => image_capture(directory, &entry.id, image)?,
-        _ => return Err("旧版剪贴板记录格式无效。".into()),
+        _ => {
+            return Err(crate::i18n::tr(
+                "旧版剪贴板记录格式无效。",
+                "Legacy clipboard record format is invalid.",
+            )
+            .into())
+        }
     };
     Ok((
         records::Record {
@@ -118,7 +130,13 @@ pub(super) fn migrate(
     let root = records::data_path(app, "clipboard-history")?;
     match fs::symlink_metadata(&root) {
         Ok(info) if info.is_dir() && !records::is_link(&info) => {}
-        Ok(_) => return Err("旧版剪贴板目录无效。".into()),
+        Ok(_) => {
+            return Err(crate::i18n::tr(
+                "旧版剪贴板目录无效。",
+                "Legacy clipboard directory is invalid.",
+            )
+            .into())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(records::friendly(error)),
     }
@@ -130,10 +148,18 @@ pub(super) fn migrate(
     if !source.try_exists().map_err(records::friendly)? {
         return Ok(());
     }
-    let history: History =
-        records::read_json(&source, MAX_LEGACY_BYTES).map_err(|_| "无法读取旧版剪贴板索引。")?;
+    let history: History = records::read_json(&source, MAX_LEGACY_BYTES).map_err(|_| {
+        crate::i18n::tr(
+            "无法读取旧版剪贴板索引。",
+            "Could not read the legacy clipboard index.",
+        )
+    })?;
     if history.entries.len() > MAX_ENTRIES {
-        return Err("旧版剪贴板记录数量超出支持范围。".into());
+        return Err(crate::i18n::tr(
+            "旧版剪贴板记录数量超出支持范围。",
+            "Legacy clipboard history exceeds the supported entry limit.",
+        )
+        .into());
     }
     let images = root.join(IMAGES);
     for entry in history.entries {

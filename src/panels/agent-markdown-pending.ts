@@ -1,3 +1,5 @@
+import { tr } from "../shared/i18n.ts";
+
 export type PendingInlineBlockKind = "a2ui" | "tool" | "card" | "visual";
 
 function extractLeadingBlockType(source: string): string | undefined {
@@ -51,22 +53,22 @@ function extractLeadingBlockType(source: string): string | undefined {
  * is still streaming in the chat transcript.
  */
 export function pendingInlineBlockLabel(kind: PendingInlineBlockKind, source = ""): string {
-  if (kind === "visual") return "正在生成图表…";
-  if (kind === "tool") return "正在准备工具…";
+  if (kind === "visual") return tr("正在生成图表…", "Generating chart…");
+  if (kind === "tool") return tr("正在准备工具…", "Preparing tool…");
 
   const blockType = extractLeadingBlockType(source);
   if (kind === "a2ui") {
     if (blockType === "tool" || blockType === "toolwindow" || blockType === "toolembed") {
-      return "正在准备工具…";
+      return tr("正在准备工具…", "Preparing tool…");
     }
-    if (blockType === "chart") return "正在生成图表…";
-    if (blockType === "table") return "正在整理表格…";
-    return "正在整理内容…";
+    if (blockType === "chart") return tr("正在生成图表…", "Generating chart…");
+    if (blockType === "table") return tr("正在整理表格…", "Organizing table…");
+    return tr("正在整理内容…", "Organizing content…");
   }
 
   // kind === "card" (keyline-card / keyline-snippet / keyline)
-  if (blockType === "connector_qr") return "正在生成二维码…";
-  if (blockType === "table") return "正在整理表格…";
-  if (blockType === "micro_tool") return "正在准备工具…";
-  return "正在整理内容…";
+  if (blockType === "connector_qr") return tr("正在生成二维码…", "Generating QR code…");
+  if (blockType === "table") return tr("正在整理表格…", "Organizing table…");
+  if (blockType === "micro_tool") return tr("正在准备工具…", "Preparing tool…");
+  return tr("正在整理内容…", "Organizing content…");
 }

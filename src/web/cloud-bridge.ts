@@ -1,3 +1,5 @@
+import { getLocale, tr } from "../shared/i18n.ts";
+
 export interface CloudUser {
   id: string;
   email: string;
@@ -124,12 +126,12 @@ function getOrCreateWebDeviceId(): string {
 
 function detectWebDeviceName(): string {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (/iPhone/i.test(ua)) return "iPhone 浏览器";
-  if (/iPad/i.test(ua)) return "iPad 浏览器";
-  if (/Android/i.test(ua)) return "Android 手机浏览器";
-  if (/Macintosh|Mac OS X/i.test(ua)) return "Mac 浏览器";
-  if (/Windows/i.test(ua)) return "Windows 浏览器";
-  return "Keyline 网页端";
+  if (/iPhone/i.test(ua)) return tr("iPhone 浏览器", "iPhone Browser");
+  if (/iPad/i.test(ua)) return tr("iPad 浏览器", "iPad Browser");
+  if (/Android/i.test(ua)) return tr("Android 手机浏览器", "Android Browser");
+  if (/Macintosh|Mac OS X/i.test(ua)) return tr("Mac 浏览器", "Mac Browser");
+  if (/Windows/i.test(ua)) return tr("Windows 浏览器", "Windows Browser");
+  return tr("Keyline 网页端", "Keyline Web");
 }
 
 function detectWebPlatform(): string {
@@ -149,6 +151,12 @@ export function isDesktopWorkstationDevice(device: CloudDevice): boolean {
 async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const { timeoutMs, ...restInit } = init;
   const headers = new Headers(restInit.headers);
+  if (!headers.has("Accept-Language")) {
+    headers.set("Accept-Language", getLocale());
+  }
+  if (!headers.has("X-Keyline-Locale")) {
+    headers.set("X-Keyline-Locale", getLocale());
+  }
   if (restInit.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -169,7 +177,7 @@ async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: num
   }
   if (!res.ok) {
     throw new CloudApiError(
-      typeof json.message === "string" && json.message ? json.message : `请求失败 (${res.status})`,
+      typeof json.message === "string" && json.message ? json.message : tr("请求失败 ({status})", "Request failed ({status})", { status: res.status }),
       {
         status: res.status,
         code: typeof json.code === "string" ? json.code : undefined,
@@ -318,7 +326,7 @@ export class CloudWebBridge {
       defaultServerUrl: origin,
       isCustomServer: false,
       deviceId: this.session?.deviceId ?? "",
-      deviceName: this.session?.deviceName ?? "Keyline 网页工作台",
+      deviceName: this.session?.deviceName ?? tr("Keyline 网页工作台", "Keyline Web Workspace"),
       platform: "web",
       arch: "",
       user: this.session?.user ?? null,
@@ -453,7 +461,7 @@ export class CloudWebBridge {
 
   private async ensureFreshSession(opts?: { forceRefresh?: boolean }): Promise<StoredSession> {
     if (!this.session) {
-      throw new CloudApiError("尚未登录官方云账号。", { status: 401, code: "UNAUTHORIZED" });
+      throw new CloudApiError(tr("尚未登录官方云账号。", "Not signed in to a Keyline Cloud account."), { status: 401, code: "UNAUTHORIZED" });
     }
     if (!opts?.forceRefresh && Date.now() < this.session.expiresAt - 45_000) {
       return this.session;
@@ -491,7 +499,7 @@ export class CloudWebBridge {
             this.disconnectRealtime();
             this.session = null;
             this.saveStoredSession(null);
-            this.lastError = "登录状态已过期，请重新登录。";
+            this.lastError = tr("登录状态已过期，请重新登录。", "Session expired. Please sign in again.");
             this.emitState();
           }
           throw err;
@@ -572,7 +580,7 @@ export class CloudWebBridge {
       body: file,
     });
     if (!uploadRes.ok) {
-      throw new Error(`附件上传失败 (HTTP ${uploadRes.status})`);
+      throw new Error(tr("附件上传失败 (HTTP {status})", "Attachment upload failed (HTTP {status})", { status: uploadRes.status }));
     }
     return {
       attachmentId: presigned.attachmentId,
@@ -788,7 +796,7 @@ export class CloudWebBridge {
         return;
       }
       if (ev.code === 4003) {
-        this.kickedReason = "当前网页会话已在其他端被下线。";
+        this.kickedReason = tr("当前网页会话已在其他端被下线。", "This web session was signed out from another device.");
         void this.logout();
         return;
       }
@@ -981,7 +989,7 @@ export class CloudWebBridge {
     }
 
     if (type === "device:kicked") {
-      this.kickedReason = typeof msg.reason === "string" ? msg.reason : "当前设备已被下线。";
+      this.kickedReason = typeof msg.reason === "string" ? msg.reason : tr("当前设备已被下线。", "This device has been signed out.");
       void this.logout();
     }
   }

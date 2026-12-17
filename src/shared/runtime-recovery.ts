@@ -1,4 +1,5 @@
 import { CONTENT_FILTER_REASON, buildDirectChatInterruptedResumePrompt } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export type RuntimeAnomalyStatus = "interrupted" | "failed";
 
@@ -40,10 +41,13 @@ export function classifyRuntimeAnomaly(
       severity: "warn",
       pillTone: "neutral",
       pillDotState: "warn",
-      pillLabel: "进展已保留",
-      title: "本次运行已中断",
-      description: "应用关闭、重启或进程异常退出导致运行中断，上下文与工作区进展已保留，可直接继续。",
-      primaryLabel: "继续运行",
+      pillLabel: tr("进展已保留", "Progress Saved"),
+      title: tr("本次运行已中断", "Run Interrupted"),
+      description: tr(
+        "应用关闭、重启或进程异常退出导致运行中断，上下文与工作区进展已保留，可直接继续。",
+        "The run was interrupted by an app close, restart, or process exit. Context and workspace progress are preserved—you can resume directly.",
+      ),
+      primaryLabel: tr("继续运行", "Resume"),
       ...(hasCustomDetail ? { technicalDetail: detail } : {}),
     };
   }
@@ -54,10 +58,10 @@ export function classifyRuntimeAnomaly(
       severity: "error",
       pillTone: "warn",
       pillDotState: "error",
-      pillLabel: "运行异常",
-      title: "模型服务因内容过滤中断了回答",
-      description: "可直接重试，或调整表述后继续推进。",
-      primaryLabel: "继续重试",
+      pillLabel: tr("运行异常", "Run Error"),
+      title: tr("模型服务因内容过滤中断了回答", "Response Interrupted by Content Filter"),
+      description: tr("可直接重试，或调整表述后继续推进。", "Retry directly, or rephrase your request to continue."),
+      primaryLabel: tr("继续重试", "Retry"),
     };
   }
 
@@ -67,10 +71,13 @@ export function classifyRuntimeAnomaly(
       severity: "warn",
       pillTone: "warn",
       pillDotState: "warn",
-      pillLabel: "网络波动",
-      title: "网络连接异常，运行已暂停",
-      description: "与模型或执行引擎的连接意外断开，已有上下文已保留，可直接继续重试。",
-      primaryLabel: "继续重试",
+      pillLabel: tr("网络波动", "Network Issue"),
+      title: tr("网络连接异常，运行已暂停", "Network Error — Run Paused"),
+      description: tr(
+        "与模型或执行引擎的连接意外断开，已有上下文已保留，可直接继续重试。",
+        "Connection to the model or runtime dropped unexpectedly. Context is preserved—you can retry directly.",
+      ),
+      primaryLabel: tr("继续重试", "Retry"),
       technicalDetail: detail,
     };
   }
@@ -82,12 +89,18 @@ export function classifyRuntimeAnomaly(
       severity: "warn",
       pillTone: "warn",
       pillDotState: "warn",
-      pillLabel: "执行超时",
-      title: "本轮执行超时",
+      pillLabel: tr("执行超时", "Timed Out"),
+      title: tr("本轮执行超时", "Execution Timed Out"),
       description: isTotalCeiling
-        ? "本轮累计执行已达最长时限，已有上下文与工作区进展已保留，可直接继续推进。"
-        : "等待响应超过时限，已有上下文已保留，可直接继续重试或切换引擎。",
-      primaryLabel: "继续重试",
+        ? tr(
+            "本轮累计执行已达最长时限，已有上下文与工作区进展已保留，可直接继续推进。",
+            "This round reached the maximum execution duration. Context and workspace progress are preserved—you can continue directly.",
+          )
+        : tr(
+            "等待响应超过时限，已有上下文已保留，可直接继续重试或切换引擎。",
+            "Timed out waiting for a response. Context is preserved—retry or switch to another runtime.",
+          ),
+      primaryLabel: tr("继续重试", "Retry"),
       technicalDetail: detail,
     };
   }
@@ -98,10 +111,13 @@ export function classifyRuntimeAnomaly(
       severity: "warn",
       pillTone: "warn",
       pillDotState: "warn",
-      pillLabel: "引擎受限",
-      title: "当前引擎触发限流或额度限制",
-      description: "可稍后继续重试，或直接切换其他可用引擎接着完成。",
-      primaryLabel: "继续重试",
+      pillLabel: tr("引擎受限", "Rate Limited"),
+      title: tr("当前引擎触发限流或额度限制", "Runtime Rate Limit or Quota Reached"),
+      description: tr(
+        "可稍后继续重试，或直接切换其他可用引擎接着完成。",
+        "Retry later, or switch to another available runtime to continue.",
+      ),
+      primaryLabel: tr("继续重试", "Retry"),
       technicalDetail: detail,
     };
   }
@@ -112,10 +128,13 @@ export function classifyRuntimeAnomaly(
     severity: "error",
     pillTone: "warn",
     pillDotState: "error",
-    pillLabel: "运行异常",
-    title: "本次运行未能完成",
-    description: inlineChineseDesc || "执行过程遇到意外异常，已有上下文已保留，可直接继续重试。",
-    primaryLabel: "继续重试",
+    pillLabel: tr("运行异常", "Run Error"),
+    title: tr("本次运行未能完成", "Run Did Not Complete"),
+    description: inlineChineseDesc || tr(
+      "执行过程遇到意外异常，已有上下文已保留，可直接继续重试。",
+      "An unexpected error occurred during execution. Context is preserved—you can retry directly.",
+    ),
+    primaryLabel: tr("继续重试", "Retry"),
     ...(detail && detail !== inlineChineseDesc ? { technicalDetail: detail } : {}),
   };
 }
@@ -133,5 +152,8 @@ export function buildDirectChatResumePrompt(
   if (status === "interrupted") {
     return buildDirectChatInterruptedResumePrompt(cleanOriginal);
   }
-  return cleanOriginal || "上次执行遇到异常，请继续完成刚才的回复。";
+  return cleanOriginal || tr(
+    "上次执行遇到异常，请继续完成刚才的回复。",
+    "The previous run encountered an error. Please continue and finish your reply.",
+  );
 }

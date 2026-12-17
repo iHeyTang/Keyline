@@ -330,10 +330,13 @@ function extractFromSentence(sentence: string, childItems: readonly string[]): s
   ({ before, after } = balanceSplitParentheses(before, after));
 
   if (childItems.length > 0) {
-    const joinedChildren = childItems.join("；");
+    const isCjkChildren = /[\u4e00-\u9fff]/.test(before)
+      || /[\u4e00-\u9fff]/.test(after)
+      || childItems.some((item) => /[\u4e00-\u9fff]/.test(item));
+    const joinedChildren = childItems.join(isCjkChildren ? "；" : "; ");
     if (after) {
       const cleanAfter = after.replace(/[:：]+$/, "").trim();
-      after = cleanAfter ? `${cleanAfter}：${joinedChildren}` : joinedChildren;
+      after = cleanAfter ? `${cleanAfter}${isCjkChildren ? "：" : ": "}${joinedChildren}` : joinedChildren;
     } else {
       after = joinedChildren;
     }
@@ -420,7 +423,8 @@ export function extractPartnerTaskFromMarkdownContext(
       }
     }
     if (meaningful.length === 0) return undefined;
-    return finalizeTaskText(meaningful.join("："));
+    const hasCjkTable = meaningful.some((cell) => /[\u4e00-\u9fff]/.test(cell));
+    return finalizeTaskText(meaningful.join(hasCjkTable ? "：" : ": "));
   }
 
   // 2. Determine block range (list item vs paragraph)

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { TaskProject } from "../../packages/agent/protocol.ts";
+import { useI18n } from "../shared/i18n";
 import {
   formatProjectMoveConfirmPrompt,
 } from "../shared/task-action-confirm";
@@ -61,8 +62,8 @@ export function TaskProjectPickerPopover({
   anchorEl = null,
   anchorPoint = null,
   align = "end",
-  ariaLabel = "移动到项目",
-  sectionTitle = "移动到项目",
+  ariaLabel,
+  sectionTitle,
   currentProjectId = null,
   projects,
   busy = false,
@@ -72,6 +73,9 @@ export function TaskProjectPickerPopover({
   onCreateProject,
   onClose,
 }: TaskProjectPickerPopoverProps) {
+  const { tr } = useI18n();
+  const resolvedAriaLabel = ariaLabel ?? tr("移动到项目", "Move to project");
+  const resolvedSectionTitle = sectionTitle ?? tr("移动到项目", "Move to project");
   const popoverRef = useRef<HTMLDivElement>(null);
   const [pendingTarget, setPendingTarget] = useState<{ projectId: string | null; name: string | null } | null>(null);
   const [position, setPosition] = useState<FloatingMenuPosition>({
@@ -220,7 +224,7 @@ export function TaskProjectPickerPopover({
       ref={popoverRef}
       className="pp-task-filter-popover pp-task-move-popover"
       role="menu"
-      aria-label={ariaLabel}
+      aria-label={resolvedAriaLabel}
       data-placement={position.placement}
       data-context-menu={isContextMenu || undefined}
       style={{
@@ -234,7 +238,7 @@ export function TaskProjectPickerPopover({
     >
       {!isContextMenu && (
         <div className="pp-task-filter-head">
-          <span className="pp-task-filter-head-title">{sectionTitle}</span>
+          <span className="pp-task-filter-head-title">{resolvedSectionTitle}</span>
         </div>
       )}
 
@@ -251,7 +255,7 @@ export function TaskProjectPickerPopover({
             data-divided={Boolean(leadingActions) || undefined}
           >
             {isContextMenu && (
-              <div className="pp-task-filter-section-label">{sectionTitle}</div>
+              <div className="pp-task-filter-section-label">{resolvedSectionTitle}</div>
             )}
             <button
               type="button"
@@ -264,10 +268,10 @@ export function TaskProjectPickerPopover({
               onClick={() => handleChooseProject(null, null)}
             >
               <span className="pp-task-move-unassigned-dot" aria-hidden="true" />
-              <span className="pp-task-filter-label">未分类</span>
+              <span className="pp-task-filter-label">{tr("未分类", "Uncategorized")}</span>
               {normalizedCurrentId === null && <PickerCheckMark />}
               {pendingTarget !== null && pendingTarget.projectId === null && (
-                <span className="pp-task-move-pending-tag">待确认</span>
+                <span className="pp-task-move-pending-tag">{tr("待确认", "Pending")}</span>
               )}
             </button>
             {targetProjects.map((proj) => {
@@ -292,10 +296,12 @@ export function TaskProjectPickerPopover({
                     aria-hidden="true"
                   />
                   <span className="pp-task-filter-label" title={proj.name}>
-                    {proj.archived ? `${proj.name}（已归档）` : proj.name}
+                    {proj.archived
+                      ? tr("{name}（已归档）", "{name} (Archived)", { name: proj.name })
+                      : proj.name}
                   </span>
                   {isSelected && <PickerCheckMark />}
-                  {isPending && <span className="pp-task-move-pending-tag">待确认</span>}
+                  {isPending && <span className="pp-task-move-pending-tag">{tr("待确认", "Pending")}</span>}
                 </button>
               );
             })}
@@ -310,7 +316,7 @@ export function TaskProjectPickerPopover({
       </div>
 
       {pendingTarget ? (
-        <div className="pp-task-move-confirm" role="region" aria-label="确认移动项目">
+        <div className="pp-task-move-confirm" role="region" aria-label={tr("确认移动项目", "Confirm project move")}>
           <div className="pp-task-move-confirm-prompt" title={formatProjectMoveConfirmPrompt(pendingTarget.name)}>
             {formatProjectMoveConfirmPrompt(pendingTarget.name)}
           </div>
@@ -321,7 +327,7 @@ export function TaskProjectPickerPopover({
               disabled={busy}
               onClick={() => setPendingTarget(null)}
             >
-              取消
+              {tr("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -330,7 +336,9 @@ export function TaskProjectPickerPopover({
               disabled={busy}
               onClick={handleConfirmProjectMove}
             >
-              {pendingTarget.projectId === null ? "确认移出" : "确认移入"}
+              {pendingTarget.projectId === null
+                ? tr("确认移出", "Confirm removal")
+                : tr("确认移入", "Confirm move")}
             </button>
           </div>
         </div>
@@ -358,7 +366,7 @@ export function TaskProjectPickerPopover({
             >
               <path d="M8 3.2v9.6M3.2 8h9.6" />
             </svg>
-            <span>新建项目并移入</span>
+            <span>{tr("新建项目并移入", "New project & move")}</span>
           </button>
         </div>
       ) : null}

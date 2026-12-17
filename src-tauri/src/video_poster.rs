@@ -156,7 +156,13 @@ mod native {
 }
 
 fn ensure_cache_dir(dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|_| "无法创建视频封面缓存目录。".to_owned())?;
+    fs::create_dir_all(dir).map_err(|_| {
+        crate::i18n::tr(
+            "无法创建视频封面缓存目录。",
+            "Unable to create the video poster cache directory.",
+        )
+        .to_owned()
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

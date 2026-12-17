@@ -130,13 +130,30 @@ pub(crate) fn tab_create(
                     );
                 }
             })
-            .map_err(|err| format!("创建 Windows WebView2 页签失败：{err}"));
+            .map_err(|err| {
+                if crate::i18n::is_en() {
+                    format!("Failed to create Windows WebView2 tab: {err}")
+                } else {
+                    format!("创建 Windows WebView2 页签失败：{err}")
+                }
+            });
         let _ = tx.try_send(outcome);
     })
-    .map_err(|err| format!("无法在主线程创建 Windows 浏览器页签：{err}"))?;
+    .map_err(|err| {
+        if crate::i18n::is_en() {
+            format!("Unable to create Windows browser tab on main thread: {err}")
+        } else {
+            format!("无法在主线程创建 Windows 浏览器页签：{err}")
+        }
+    })?;
 
-    rx.recv_timeout(Duration::from_secs(8))
-        .map_err(|_| "创建 Windows WebView2 页签超时。".to_owned())?
+    rx.recv_timeout(Duration::from_secs(8)).map_err(|_| {
+        crate::i18n::tr(
+            "创建 Windows WebView2 页签超时。",
+            "Timed out creating Windows WebView2 tab.",
+        )
+        .to_owned()
+    })?
 }
 
 fn find_tab_window(app: &AppHandle, tab_id: &str) -> Result<tauri::WebviewWindow, String> {
@@ -145,8 +162,13 @@ fn find_tab_window(app: &AppHandle, tab_id: &str) -> Result<tauri::WebviewWindow
         .ok()
         .and_then(|map| map.get(tab_id).map(|rec| rec.window_label.clone()))
         .unwrap_or_else(|| browser_tab_window_label(tab_id));
-    app.get_webview_window(&label)
-        .ok_or_else(|| format!("找不到 Windows 浏览器页签：{tab_id}"))
+    app.get_webview_window(&label).ok_or_else(|| {
+        if crate::i18n::is_en() {
+            format!("Windows browser tab not found: {tab_id}")
+        } else {
+            format!("找不到 Windows 浏览器页签：{tab_id}")
+        }
+    })
 }
 
 pub(crate) fn tab_navigate(
@@ -159,8 +181,13 @@ pub(crate) fn tab_navigate(
     match action {
         "url" => {
             let parsed = crate::browser::is_url_safe(url.unwrap_or_default())?;
-            win.navigate(parsed)
-                .map_err(|err| format!("Windows WebView2 导航失败：{err}"))?;
+            win.navigate(parsed).map_err(|err| {
+                if crate::i18n::is_en() {
+                    format!("Windows WebView2 navigation failed: {err}")
+                } else {
+                    format!("Windows WebView2 导航失败：{err}")
+                }
+            })?;
         }
         "back" => {
             let _ = win.eval("history.back()");
@@ -175,7 +202,11 @@ pub(crate) fn tab_navigate(
             let _ = win.eval("window.stop()");
         }
         other => {
-            return Err(format!("不支持的浏览器导航动作：{other}"));
+            return Err(if crate::i18n::is_en() {
+                format!("Unsupported browser navigation action: {other}")
+            } else {
+                format!("不支持的浏览器导航动作：{other}")
+            });
         }
     }
     Ok(())
@@ -225,7 +256,9 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
                     Err(obj
                         .get("error")
                         .and_then(Value::as_str)
-                        .unwrap_or("WebView2 脚本执行失败")
+                        .unwrap_or_else(|| {
+                            crate::i18n::tr("WebView2 脚本执行失败", "WebView2 script execution failed")
+                        })
                         .to_owned())
                 }
             }
@@ -234,13 +267,27 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
         };
         let _ = tx.try_send(parsed);
     })
-    .map_err(|err| format!("调用 Windows WebView2 脚本失败：{err}"))?;
+    .map_err(|err| {
+        if crate::i18n::is_en() {
+            format!("Failed to invoke Windows WebView2 script: {err}")
+        } else {
+            format!("调用 Windows WebView2 脚本失败：{err}")
+        }
+    })?;
 
     let result = rx
         .recv_timeout(Duration::from_secs(10))
         .map_err(|err| match err {
-            RecvTimeoutError::Timeout => "Windows 内置浏览器脚本执行超时（10 秒）。".to_owned(),
-            RecvTimeoutError::Disconnected => "Windows 内置浏览器脚本通道已断开。".to_owned(),
+            RecvTimeoutError::Timeout => crate::i18n::tr(
+                "Windows 内置浏览器脚本执行超时（10 秒）。",
+                "Windows built-in browser script execution timed out (10s).",
+            )
+            .to_owned(),
+            RecvTimeoutError::Disconnected => crate::i18n::tr(
+                "Windows 内置浏览器脚本通道已断开。",
+                "Windows built-in browser script channel disconnected.",
+            )
+            .to_owned(),
         })??;
     Ok(json!({ "result": result }))
 }
@@ -249,7 +296,13 @@ pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, Str
     let win = find_tab_window(app, tab_id)?;
     let hwnd = win
         .hwnd()
-        .map_err(|err| format!("获取 Windows 浏览器页签句柄失败：{err}"))?
+        .map_err(|err| {
+            if crate::i18n::is_en() {
+                format!("Failed to get Windows browser tab handle: {err}")
+            } else {
+                format!("获取 Windows 浏览器页签句柄失败：{err}")
+            }
+        })?
         .0;
     let png_bytes = super::screenshot::capture_window_rect_png(hwnd)?;
     Ok(json!({
@@ -272,7 +325,13 @@ pub(crate) fn sync_viewport(
     };
     let parent_hwnd = parent
         .hwnd()
-        .map_err(|err| format!("无法获取主工作台窗口句柄：{err}"))?
+        .map_err(|err| {
+            if crate::i18n::is_en() {
+                format!("Unable to get main Workspace window handle: {err}")
+            } else {
+                format!("无法获取主工作台窗口句柄：{err}")
+            }
+        })?
         .0;
     let scale = parent.scale_factor().unwrap_or(1.0).max(0.5);
     let mut origin = POINT {

@@ -1,17 +1,20 @@
 import type { InputHTMLAttributes, ReactNode } from "react";
 import { Card, CapsuleSelect, TextField, Tooltip, type CapsuleSelectProps } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 
 export { Switch as SettingsSwitch } from "../../packages/ui/index.js";
 
 export function SettingsInfoTip({
   content,
-  label = "查看说明",
+  label,
   placement = "down",
 }: {
   content: string;
   label?: string;
   placement?: "up" | "down";
 }) {
+  const { tr } = useI18n();
+  const resolvedLabel = label ?? tr("查看说明", "View details");
   return (
     <Tooltip
       content={content}
@@ -23,7 +26,7 @@ export function SettingsInfoTip({
           {...props}
           type="button"
           className="settings-info-tip-btn"
-          aria-label={label}
+          aria-label={resolvedLabel}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();

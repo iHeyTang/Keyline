@@ -31,7 +31,13 @@ mod native {
                 supported: true,
                 enabled: true,
                 requires_approval: true,
-                reason: Some("请在「系统设置 → 通用 → 登录项与扩展」中允许 Keyline 开机启动。".into()),
+                reason: Some(
+                    crate::i18n::tr(
+                        "请在「系统设置 → 通用 → 登录项与扩展」中允许 Keyline 开机启动。",
+                        "Please allow Keyline to open at login in System Settings → General → Login Items & Extensions.",
+                    )
+                    .into(),
+                ),
             },
             0 => AutostartStatus {
                 supported: true,
@@ -43,7 +49,13 @@ mod native {
                 supported: false,
                 enabled: false,
                 requires_approval: false,
-                reason: Some("仅在打包后的 .app 应用中支持开机自启动。".into()),
+                reason: Some(
+                    crate::i18n::tr(
+                        "仅在打包后的 .app 应用中支持开机自启动。",
+                        "Launch at login is only supported in the packaged .app bundle.",
+                    )
+                    .into(),
+                ),
             },
         }
     }
@@ -55,13 +67,25 @@ mod native {
     pub(super) fn set_enabled(enabled: bool) -> Result<AutostartStatus, String> {
         let code = unsafe { keyline_autostart_set_enabled(i32::from(enabled)) };
         if code == -1 {
-            return Err("当前为开发进程模式，请在安装后的应用包中切换开机自启动。".into());
+            return Err(crate::i18n::tr(
+                "当前为开发进程模式，请在安装后的应用包中切换开机自启动。",
+                "Running in development mode. Please toggle launch at login from the installed app bundle.",
+            )
+            .into());
         }
         if code < 0 {
             return Err(if enabled {
-                "无法注册开机自启动，请检查系统登录项权限。".into()
+                crate::i18n::tr(
+                    "无法注册开机自启动，请检查系统登录项权限。",
+                    "Could not enable launch at login. Please check your system Login Items permissions.",
+                )
+                .into()
             } else {
-                "无法取消开机自启动，请稍后重试。".into()
+                crate::i18n::tr(
+                    "无法取消开机自启动，请稍后重试。",
+                    "Could not disable launch at login. Please try again later.",
+                )
+                .into()
             });
         }
         Ok(map_code(code))
@@ -92,15 +116,30 @@ mod native {
 
     pub(super) fn set_enabled(enabled: bool) -> Result<AutostartStatus, String> {
         if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("无法定位应用路径：{e}"))?;
+            let exe = std::env::current_exe().map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Could not locate application path: {e}")
+                } else {
+                    format!("无法定位应用路径：{e}")
+                }
+            })?;
             let quoted = format!("\"{}\"", exe.display());
             let out = Command::new("reg")
                 .args(["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &quoted, "/f"])
                 .output()
-                .map_err(|e| format!("无法写入启动项：{e}"))?;
+                .map_err(|e| {
+                    if crate::i18n::is_en() {
+                        format!("Could not write startup entry: {e}")
+                    } else {
+                        format!("无法写入启动项：{e}")
+                    }
+                })?;
             if !out.status.success() {
-                return Err("写入 Windows 开机启动项失败。".into());
+                return Err(crate::i18n::tr(
+                    "写入 Windows 开机启动项失败。",
+                    "Failed to write Windows startup registry entry.",
+                )
+                .into());
             }
         } else {
             let _ = Command::new("reg")
@@ -120,12 +159,22 @@ mod native {
             supported: false,
             enabled: false,
             requires_approval: false,
-            reason: Some("当前操作系统暂不支持应用内开机自启动设置。".into()),
+            reason: Some(
+                crate::i18n::tr(
+                    "当前操作系统暂不支持应用内开机自启动设置。",
+                    "In-app launch-at-login settings are not supported on this operating system.",
+                )
+                .into(),
+            ),
         }
     }
 
     pub(super) fn set_enabled(_enabled: bool) -> Result<AutostartStatus, String> {
-        Err("当前操作系统暂不支持应用内开机自启动设置。".into())
+        Err(crate::i18n::tr(
+            "当前操作系统暂不支持应用内开机自启动设置。",
+            "In-app launch-at-login settings are not supported on this operating system.",
+        )
+        .into())
     }
 }
 

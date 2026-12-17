@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export type AppearanceMode = "system" | "light" | "dark";
 export type ResolvedAppearance = "light" | "dark";
 export type ThemeAccent = "system" | string;
@@ -72,22 +74,31 @@ export const DEFAULT_THEME_ID = "classic";
 export const MAX_CUSTOM_THEMES = 48;
 
 export const QUICK_ACCENT_SWATCHES: readonly { label: string; value: string }[] = [
-  { label: "系统蓝", value: "#007aff" },
-  { label: "钴蓝", value: "#2563eb" },
-  { label: "松石绿", value: "#0f766e" },
-  { label: "翡翠绿", value: "#16a34a" },
-  { label: "暖琥珀", value: "#d97706" },
-  { label: "绯樱红", value: "#e11d48" },
-  { label: "暮光紫", value: "#7c3aed" },
-  { label: "石墨灰", value: "#475569" },
+  { get label() { return tr("系统蓝", "System Blue"); }, value: "#007aff" },
+  { get label() { return tr("钴蓝", "Cobalt Blue"); }, value: "#2563eb" },
+  { get label() { return tr("松石绿", "Teal"); }, value: "#0f766e" },
+  { get label() { return tr("翡翠绿", "Emerald"); }, value: "#16a34a" },
+  { get label() { return tr("暖琥珀", "Warm Amber"); }, value: "#d97706" },
+  { get label() { return tr("绯樱红", "Crimson Rose"); }, value: "#e11d48" },
+  { get label() { return tr("暮光紫", "Twilight Purple"); }, value: "#7c3aed" },
+  { get label() { return tr("石墨灰", "Graphite"); }, value: "#475569" },
 ];
 
 export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
   {
     id: "classic",
-    name: "经典原生",
-    description: "Apple 系统设置美学，纯净中性层次与系统强调色。",
-    tag: "默认",
+    get name() {
+      return tr("经典原生", "Classic Native");
+    },
+    get description() {
+      return tr(
+        "Apple 系统设置美学，纯净中性层次与系统强调色。",
+        "Apple System Settings aesthetic with crisp neutral layers and system accent.",
+      );
+    },
+    get tag() {
+      return tr("默认", "Default");
+    },
     builtin: true,
     light: {
       canvas: "#ffffff",
@@ -112,9 +123,18 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
   },
   {
     id: "paper",
-    name: "暖纸墨韵",
-    description: "低眩光象牙书纸与暖炭墨色，适合长时间阅读与写作。",
-    tag: "护眼",
+    get name() {
+      return tr("暖纸墨韵", "Warm Paper");
+    },
+    get description() {
+      return tr(
+        "低眩光象牙书纸与暖炭墨色，适合长时间阅读与写作。",
+        "Low-glare ivory paper and warm charcoal ink, tailored for long reading and writing.",
+      );
+    },
+    get tag() {
+      return tr("护眼", "Eye Care");
+    },
     builtin: true,
     light: {
       canvas: "#faf7f0",
@@ -139,9 +159,18 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
   },
   {
     id: "nord",
-    name: "极地靛蓝",
-    description: "冷静克制的冷灰蓝工作台，层次清晰、减少视觉干扰。",
-    tag: "冷静",
+    get name() {
+      return tr("极地靛蓝", "Polar Indigo");
+    },
+    get description() {
+      return tr(
+        "冷静克制的冷灰蓝工作台，层次清晰、减少视觉干扰。",
+        "Calm slate-blue workspace with clear hierarchy and minimal visual noise.",
+      );
+    },
+    get tag() {
+      return tr("冷静", "Calm");
+    },
     builtin: true,
     light: {
       canvas: "#f7f9fc",
@@ -166,9 +195,18 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
   },
   {
     id: "forest",
-    name: "青松竹影",
-    description: "柔和松绿与清浅纸感，沉静专注、缓解眼部疲劳。",
-    tag: "专注",
+    get name() {
+      return tr("青松竹影", "Pine Forest");
+    },
+    get description() {
+      return tr(
+        "柔和松绿与清浅纸感，沉静专注、缓解眼部疲劳。",
+        "Soft pine greens on gentle paper tones for quiet focus and reduced eye strain.",
+      );
+    },
+    get tag() {
+      return tr("专注", "Focus");
+    },
     builtin: true,
     light: {
       canvas: "#f6faf7",
@@ -193,9 +231,18 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
   },
   {
     id: "rose",
-    name: "绯樱柔雾",
-    description: "微暖柔雾质感搭配绯红强调，轻盈而不失秩序。",
-    tag: "轻暖",
+    get name() {
+      return tr("绯樱柔雾", "Rose Mist");
+    },
+    get description() {
+      return tr(
+        "微暖柔雾质感搭配绯红强调，轻盈而不失秩序。",
+        "Warm misty surfaces paired with crimson accents—lightweight yet structured.",
+      );
+    },
+    get tag() {
+      return tr("轻暖", "Warm");
+    },
     builtin: true,
     light: {
       canvas: "#fdf8f9",
@@ -220,9 +267,18 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
   },
   {
     id: "high-contrast",
-    name: "高对比度",
-    description: "极致文字与分割线辨识度，强光与无障碍阅读首选。",
-    tag: "清晰",
+    get name() {
+      return tr("高对比度", "High Contrast");
+    },
+    get description() {
+      return tr(
+        "极致文字与分割线辨识度，强光与无障碍阅读首选。",
+        "Maximum text and divider clarity for bright environments and accessible reading.",
+      );
+    },
+    get tag() {
+      return tr("清晰", "Crisp");
+    },
     builtin: true,
     light: {
       canvas: "#ffffff",
@@ -632,9 +688,11 @@ export function cloneThemeForCustomization(
   const existingNames = new Set(existingThemes.map((t) => t.name.trim().toLowerCase()));
   const cleanedBaseName = base.name
     .trim()
-    .replace(/(?:\s*·\s*自定义(?:\s+\d+)?|\s+副本(?:\s+\d+)?|\s*\(\d+\))+$/u, "")
+    .replace(/(?:\s*·\s*(?:自定义|Custom)(?:\s+\d+)?|\s+(?:副本|Copy)(?:\s+\d+)?|\s*\(\d+\))+$/iu, "")
     .trim() || base.name.trim();
-  const seedName = (customName?.trim() || `${cleanedBaseName} · 自定义`).slice(0, 40);
+  const seedName = (
+    customName?.trim() || tr("{name} · 自定义", "{name} · Custom", { name: cleanedBaseName })
+  ).slice(0, 40);
   let name = seedName;
   let counter = 2;
   while (existingNames.has(name.toLowerCase())) {
@@ -644,8 +702,8 @@ export function cloneThemeForCustomization(
   return {
     id: sanitizeThemeId(`custom-${base.id}-${now.toString(36)}`),
     name,
-    description: base.description || "基于预设创建的自定义主题",
-    tag: "自定义",
+    description: base.description || tr("基于预设创建的自定义主题", "Custom theme created from a preset"),
+    tag: tr("自定义", "Custom"),
     builtin: false,
     light: { ...base.light },
     dark: { ...base.dark },
@@ -675,16 +733,19 @@ export function parseImportedThemeJson(
 ): { ok: true; theme: ThemeDefinition } | { ok: false; error: string } {
   const trimmed = jsonText.trim();
   if (!trimmed) {
-    return { ok: false, error: "主题 JSON 内容为空。" };
+    return { ok: false, error: tr("主题 JSON 内容为空。", "Theme JSON is empty.") };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return { ok: false, error: "JSON 格式无法解析，请检查语法后重试。" };
+    return {
+      ok: false,
+      error: tr("JSON 格式无法解析，请检查语法后重试。", "Invalid JSON syntax. Please check the formatting and try again."),
+    };
   }
   if (!parsed || typeof parsed !== "object") {
-    return { ok: false, error: "主题 JSON 必须是一个对象。" };
+    return { ok: false, error: tr("主题 JSON 必须是一个对象。", "Theme JSON must be a JSON object.") };
   }
 
   const root = parsed as Record<string, unknown>;
@@ -697,18 +758,27 @@ export function parseImportedThemeJson(
 
   const candObj = candidate as Record<string, unknown>;
   if (typeof candObj.name !== "string" || !candObj.name.trim()) {
-    return { ok: false, error: "主题缺少有效的 name 字段。" };
+    return { ok: false, error: tr("主题缺少有效的 name 字段。", "Theme is missing a valid name field.") };
   }
   if (
     (!candObj.light || typeof candObj.light !== "object")
     && (!candObj.dark || typeof candObj.dark !== "object")
   ) {
-    return { ok: false, error: "主题至少需要包含 light 或 dark 配色对象。" };
+    return {
+      ok: false,
+      error: tr("主题至少需要包含 light 或 dark 配色对象。", "Theme must include at least a light or dark palette object."),
+    };
   }
 
   const normalized = normalizeCustomTheme(candObj);
   if (!normalized) {
-    return { ok: false, error: "无法解析主题配色，请确认颜色值为标准 HEX（如 #ffffff）。" };
+    return {
+      ok: false,
+      error: tr(
+        "无法解析主题配色，请确认颜色值为标准 HEX（如 #ffffff）。",
+        "Could not parse theme colors. Make sure colors use valid HEX values (e.g. #ffffff).",
+      ),
+    };
   }
 
   const usedIds = new Set<string>([...BUILTIN_THEME_IDS, ...existingThemes.map((t) => t.id)]);
@@ -735,7 +805,7 @@ export function parseImportedThemeJson(
       id,
       name,
       builtin: false,
-      tag: normalized.tag || "导入",
+      tag: normalized.tag || tr("导入", "Imported"),
       createdAt: normalized.createdAt ?? now,
       updatedAt: now,
     },

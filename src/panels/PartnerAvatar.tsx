@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import type { PetConfig } from "@mofli/core";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
+import { useI18n } from "../shared/i18n";
 import { mountMofliPet, type MountedMofliPet } from "./mofli-live";
 import { createMofliRenderer } from "./mofli-renderer";
 import {
@@ -69,18 +70,17 @@ export const PartnerAvatar = memo(function PartnerAvatar({
   className,
   title,
 }: PartnerAvatarProps) {
+  const { tr } = useI18n();
   const hostRef = useRef<HTMLSpanElement>(null);
   const petRef = useRef<MountedMofliPet | null>(null);
   const sceneRef = useRef<PartnerCompanionScene>(scene);
   const onTapRef = useRef(onPetTap);
   const onDblClickRef = useRef(onPetDoubleClick);
   const onDragStartRef = useRef(onWindowDragStart);
-  const agentNameRef = useRef(agent?.name);
 
   onTapRef.current = onPetTap;
   onDblClickRef.current = onPetDoubleClick;
   onDragStartRef.current = onWindowDragStart;
-  agentNameRef.current = agent?.name;
 
   const hasPartnerIdentity = Boolean(agent || mofliConfig);
   const resolvedConfig = useMemo<PetConfig | null>(
@@ -93,6 +93,13 @@ export const PartnerAvatar = memo(function PartnerAvatar({
   );
   const resolvedConfigRef = useRef<PetConfig | null>(resolvedConfig);
   resolvedConfigRef.current = resolvedConfig;
+
+  const ariaLabel = useMemo(() => {
+    const labelName = agent?.name?.trim() || resolvedConfig?.skin.name || tr("伙伴", "Partner");
+    return tr("{name}，可点击互动", "{name}, click to interact", { name: labelName });
+  }, [agent?.name, resolvedConfig?.skin.name, tr]);
+  const ariaLabelRef = useRef(ariaLabel);
+  ariaLabelRef.current = ariaLabel;
 
   const live = interactive || animated;
   sceneRef.current = scene;
@@ -147,7 +154,6 @@ export const PartnerAvatar = memo(function PartnerAvatar({
       ? window
       : (gazeContainerRef?.current ?? null);
     const surfaceMode = size === "xs" || size === "sm" ? "none" : "canvas";
-    const labelName = agentNameRef.current?.trim() || cfg.skin.name || "伙伴";
 
     let pet: MountedMofliPet;
     try {
@@ -157,7 +163,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
         config: bootConfig,
         interactive,
         surfaceMode,
-        ariaLabel: `${labelName}，可点击互动`,
+        ariaLabel: ariaLabelRef.current,
         gazeTarget,
         alwaysOnTopWindow: windowGaze,
         gazeRadius: size === "pet" ? 180 : 300,
@@ -184,6 +190,12 @@ export const PartnerAvatar = memo(function PartnerAvatar({
     const target = windowGaze ? window : (gazeContainerRef?.current ?? null);
     petRef.current?.setGazeTarget(target);
   }, [live, windowGaze, gazeContainerRef, configSig]);
+
+  // Keep interactive aria-label synced when partner name or language changes without remounting the pet
+  useEffect(() => {
+    if (!live || !interactive) return;
+    petRef.current?.setAriaLabel(ariaLabel);
+  }, [live, interactive, ariaLabel, configSig]);
 
   // Smoothly update choreography pose/activity/mood when semantic scene changes (no periodic hard restarts)
   useEffect(() => {

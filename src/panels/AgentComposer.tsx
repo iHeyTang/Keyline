@@ -50,6 +50,7 @@ import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { isAlternateSubmitKeyEvent } from "../shared/running-send-mode";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { tokenizeComposerSyntax } from "../shared/composer-syntax";
+import { tr, useI18n } from "../shared/i18n";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 const MAX_ATTACHMENTS = 6;
@@ -65,6 +66,7 @@ function ComposerAttachmentChip({
   onPreview(): void;
   onRemove(): void;
 }) {
+  const { tr } = useI18n();
   const kind = detectArtifactPreviewKind({
     name: attachment.name,
     mimeType: attachment.type || attachment.file?.type || "",
@@ -109,8 +111,8 @@ function ComposerAttachmentChip({
       <button
         type="button"
         className="agent-attachment-preview-trigger"
-        title={`点击预览 ${attachment.name}`}
-        aria-label={`预览 ${attachment.name}`}
+        title={tr("点击预览 {name}", "Click to preview {name}", { name: attachment.name })}
+        aria-label={tr("预览 {name}", "Preview {name}", { name: attachment.name })}
         onMouseDown={(event) => event.preventDefault()}
         onClick={onPreview}
       >
@@ -128,14 +130,14 @@ function ComposerAttachmentChip({
         )}
         <b>{attachment.name}</b>
       </button>
-      <Tooltip content="移除附件" placement="up" renderAnchor={(props) => (
+      <Tooltip content={tr("移除附件", "Remove attachment")} placement="up" renderAnchor={(props) => (
         <Button
           {...props}
           variant="text"
           size="small"
           iconOnly
           disabled={pending}
-          aria-label={`移除 ${attachment.name}`}
+          aria-label={tr("移除 {name}", "Remove {name}", { name: attachment.name })}
           onClick={(event) => {
             event.stopPropagation();
             onRemove();
@@ -291,7 +293,7 @@ function SkillSparkleGlyph() {
 
 function parentDirOf(relativePath: string): string {
   const idx = relativePath.lastIndexOf("/");
-  return idx > 0 ? relativePath.slice(0, idx) : "工作区根目录";
+  return idx > 0 ? relativePath.slice(0, idx) : tr("工作区根目录", "Workspace root");
 }
 
 export interface AgentComposerSubmitOptions {
@@ -373,6 +375,7 @@ export const AgentComposer = memo(function AgentComposer({
   statusBanner?: ReactNode;
   className?: string;
 }) {
+  const { tr } = useI18n();
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
@@ -611,7 +614,7 @@ export const AgentComposer = memo(function AgentComposer({
         .map<PaletteItem>((item) => ({
           kind: "command",
           key: `cmd:${item.command.id}`,
-          group: "快捷指令",
+          group: tr("快捷指令", "Quick Actions"),
           command: item.command,
         }));
 
@@ -641,8 +644,10 @@ export const AgentComposer = memo(function AgentComposer({
             kind: "playbook",
             key: `pb:${item.playbook.id}`,
             group: item.isCurrentProject && activeProject
-              ? `${activeProject.name} · 项目专属指令`
-              : (pbProj ? `项目专属 · ${pbProj.name}` : "通用快捷指令"),
+              ? tr("{name} · 项目专属指令", "{name} · Project Quick Actions", { name: activeProject.name })
+              : (pbProj
+                  ? tr("项目专属 · {name}", "Project · {name}", { name: pbProj.name })
+                  : tr("通用快捷指令", "General Quick Actions")),
             playbook: item.playbook,
           };
         });
@@ -655,7 +660,7 @@ export const AgentComposer = memo(function AgentComposer({
         .map<PaletteItem>((item) => ({
           kind: "skill",
           key: `skill:${item.skill.id}`,
-          group: "技能 · Skills",
+          group: tr("技能 · Skills", "Skills"),
           skill: item.skill,
         }));
 
@@ -671,7 +676,7 @@ export const AgentComposer = memo(function AgentComposer({
         .map<PaletteItem>((item) => ({
           kind: "skill",
           key: `skill:${item.skill.id}`,
-          group: "技能 · Skills",
+          group: tr("技能 · Skills", "Skills"),
           skill: item.skill,
         }));
     }
@@ -695,7 +700,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "clipboard",
           key: `clip:${clip.id}`,
-          group: "最近剪贴板",
+          group: tr("最近剪贴板", "Recent Clipboard"),
           clip,
         });
       }
@@ -705,7 +710,7 @@ export const AgentComposer = memo(function AgentComposer({
       out.push({
         kind: "upload",
         key: "upload:local",
-        group: "本地文件",
+        group: tr("本地文件", "Local Files"),
         disabled: pending || picking || draft.attachments.length >= MAX_ATTACHMENTS,
       });
     }
@@ -716,7 +721,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "file",
           key: `file:${entry.relativePath}`,
-          group: "工作区文件",
+          group: tr("工作区文件", "Workspace Files"),
           entry,
         });
       }
@@ -733,7 +738,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "agent",
           key: `agent:${item.agent.id}`,
-          group: "伙伴",
+          group: tr("伙伴", "Partners"),
           agent: item.agent,
         });
       }
@@ -749,7 +754,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "doc",
           key: `doc:${item.doc.id}`,
-          group: "计划与文档",
+          group: tr("计划与文档", "Plans & Docs"),
           doc: item.doc,
         });
       }
@@ -760,7 +765,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "clipboard",
           key: `clip:${clip.id}`,
-          group: "最近剪贴板",
+          group: tr("最近剪贴板", "Recent Clipboard"),
           clip,
         });
       }
@@ -776,7 +781,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "browser_tab",
           key: `btab:${tab.tabId}`,
-          group: "内置浏览器页签",
+          group: tr("内置浏览器页签", "Browser Tabs"),
           tab,
         });
       }
@@ -792,7 +797,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "skill",
           key: `skill:${item.skill.id}`,
-          group: "技能 · Skills",
+          group: tr("技能 · Skills", "Skills"),
           skill: item.skill,
         });
       }
@@ -808,7 +813,7 @@ export const AgentComposer = memo(function AgentComposer({
         out.push({
           kind: "command",
           key: `cmd:${item.command.id}`,
-          group: "快捷指令",
+          group: tr("快捷指令", "Quick Actions"),
           command: item.command,
         });
       }
@@ -838,8 +843,10 @@ export const AgentComposer = memo(function AgentComposer({
           kind: "playbook",
           key: `pb:${item.playbook.id}`,
           group: item.isCurrentProject && activeProject
-            ? `${activeProject.name} · 项目专属指令`
-            : (pbProj ? `项目专属 · ${pbProj.name}` : "通用快捷指令"),
+            ? tr("{name} · 项目专属指令", "{name} · Project Quick Actions", { name: activeProject.name })
+            : (pbProj
+                ? tr("项目专属 · {name}", "Project · {name}", { name: pbProj.name })
+                : tr("通用快捷指令", "General Quick Actions")),
           playbook: item.playbook,
         });
       }
@@ -864,6 +871,7 @@ export const AgentComposer = memo(function AgentComposer({
     pending,
     picking,
     draft.attachments.length,
+    tr,
   ]);
 
   const paletteOpen = Boolean(
@@ -1092,14 +1100,14 @@ export const AgentComposer = memo(function AgentComposer({
             const file = new File([bytes], `clipboard-${item.clip.id.slice(0, 6)}.png`, { type: "image/png" });
             addFiles([file]);
           })
-          .catch(() => setError("无法读取剪贴板图片记录。"));
+          .catch(() => setError(tr("无法读取剪贴板图片记录。", "Unable to read clipboard image.")));
         focusCaret(nextCaret);
       }
       return;
     }
 
     if (item.kind === "browser_tab") {
-      const fallbackText = `[网页引用：${item.tab.title || item.tab.url}](${item.tab.url})`;
+      const fallbackText = `[${tr("网页引用：{title}", "Web reference: {title}", { title: item.tab.title || item.tab.url })}](${item.tab.url})`;
       const { nextText, nextCaret } = applyTextInsertion("");
       setCaret(nextCaret);
       onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
@@ -1222,11 +1230,11 @@ export const AgentComposer = memo(function AgentComposer({
   function addFiles(files: File[]) {
     if (!files.length || pending || picking) return;
     if (files.some((file) => file.size <= 0)) {
-      setError("不能添加空文件。");
+      setError(tr("不能添加空文件。", "Cannot add empty files."));
       return;
     }
     if (draft.attachments.length + files.length > MAX_ATTACHMENTS) {
-      setError("每次最多添加 6 个附件。");
+      setError(tr("每次最多添加 6 个附件。", "You can attach up to 6 files at a time."));
       return;
     }
     setError("");
@@ -1270,24 +1278,24 @@ export const AgentComposer = memo(function AgentComposer({
   const visibleTabs: { id: ResourceCategoryTab; label: string }[] =
     paletteMode === "plus"
       ? [
-          { id: "all", label: "全部" },
-          { id: "file", label: "文件" },
-          ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
-          ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: "网页" }] : []),
-          ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
-          ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
-          ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
-          ...(slashCommands.length > 0 ? [{ id: "command" as const, label: "指令" }] : []),
+          { id: "all", label: tr("全部", "All") },
+          { id: "file", label: tr("文件", "Files") },
+          ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: tr("剪贴板", "Clipboard") }] : []),
+          ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: tr("网页", "Web") }] : []),
+          ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: tr("伙伴", "Partners") }] : []),
+          ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: tr("技能", "Skills") }] : []),
+          ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: tr("文档", "Docs") }] : []),
+          ...(slashCommands.length > 0 ? [{ id: "command" as const, label: tr("指令", "Actions") }] : []),
         ]
       : paletteMode === "@"
         ? [
-            { id: "all", label: "全部" },
-            ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
-            ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: "文件" }] : []),
-            ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
-            ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: "网页" }] : []),
-            ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
-            ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
+            { id: "all", label: tr("全部", "All") },
+            ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: tr("伙伴", "Partners") }] : []),
+            ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: tr("文件", "Files") }] : []),
+            ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: tr("剪贴板", "Clipboard") }] : []),
+            ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: tr("网页", "Web") }] : []),
+            ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: tr("文档", "Docs") }] : []),
+            ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: tr("技能", "Skills") }] : []),
           ]
         : [];
 
@@ -1327,12 +1335,12 @@ export const AgentComposer = memo(function AgentComposer({
           <span className="agent-composer-notice-dot" aria-hidden="true" />
           <span className="agent-composer-notice-text">{activeNoticeText}</span>
           {error && (
-            <Tooltip content="关闭提示" placement="up" renderAnchor={(props) => (
+            <Tooltip content={tr("关闭提示", "Dismiss notice")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="kl-perm-dismiss"
-                aria-label="关闭提示"
+                aria-label={tr("关闭提示", "Dismiss notice")}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
                   setError("");
@@ -1359,12 +1367,12 @@ export const AgentComposer = memo(function AgentComposer({
             role="listbox"
             aria-label={
               paletteMode === "plus"
-                ? "添加文件、引用资源或快捷指令"
+                ? tr("添加文件、引用资源或快捷指令", "Add files, reference resources, or run quick actions")
                 : paletteMode === "/"
-                  ? "选择快捷指令或技能"
+                  ? tr("选择快捷指令或技能", "Choose a quick action or skill")
                   : paletteMode === "$"
-                    ? "选择要调用的技能"
-                    : "引用伙伴、工作区文件或文档"
+                    ? tr("选择要调用的技能", "Choose a skill to invoke")
+                    : tr("引用伙伴、工作区文件或文档", "Reference a partner, workspace file, or document")
             }
           >
             {paletteMode === "plus" && (
@@ -1378,7 +1386,7 @@ export const AgentComposer = memo(function AgentComposer({
                   type="text"
                   className="agent-cmd-search-input"
                   value={plusQuery}
-                  placeholder="搜索工作区文件、伙伴、技能或指令…"
+                  placeholder={tr("搜索工作区文件、伙伴、技能或指令…", "Search workspace files, partners, skills, or actions...")}
                   onChange={(event) => setPlusQuery(event.target.value)}
                   onCompositionStart={plusIme.onCompositionStart}
                   onCompositionEnd={plusIme.onCompositionEnd}
@@ -1410,12 +1418,12 @@ export const AgentComposer = memo(function AgentComposer({
                   }}
                 />
                 {plusQuery && (
-                  <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                  <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="agent-cmd-search-clear"
-                      aria-label="清空搜索"
+                      aria-label={tr("清空搜索", "Clear search")}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => setPlusQuery("")}
                     >
@@ -1428,7 +1436,7 @@ export const AgentComposer = memo(function AgentComposer({
 
             <div className="agent-cmd-head">
               {visibleTabs.length > 2 ? (
-                <div className="agent-cmd-tabs" role="tablist" aria-label="资源分类">
+                <div className="agent-cmd-tabs" role="tablist" aria-label={tr("资源分类", "Resource categories")}>
                   {visibleTabs.map((tab) => (
                     <button
                       key={tab.id}
@@ -1449,24 +1457,24 @@ export const AgentComposer = memo(function AgentComposer({
               ) : (
                 <span className="agent-cmd-head-title">
                   {paletteMode === "/"
-                    ? "指令与技能"
+                    ? tr("指令与技能", "Actions & Skills")
                     : paletteMode === "$"
-                      ? "调用技能"
-                      : "提及与引用"}
+                      ? tr("调用技能", "Invoke Skill")
+                      : tr("提及与引用", "Mentions & References")}
                 </span>
               )}
               <span className="agent-cmd-head-meta">
                 {searchingFiles
-                  ? "索引工作区…"
+                  ? tr("索引工作区…", "Indexing workspace...")
                   : paletteMode === "plus"
                     ? ""
                     : activeQuery
                       ? `${paletteMode}${activeQuery}`
                       : paletteMode === "/"
-                        ? "输入关键词筛选"
+                        ? tr("输入关键词筛选", "Type to filter")
                         : paletteMode === "$"
                           ? "Skills"
-                          : "输入名称或路径"}
+                          : tr("输入名称或路径", "Type name or path")}
               </span>
             </div>
 
@@ -1474,12 +1482,12 @@ export const AgentComposer = memo(function AgentComposer({
               {paletteItems.length === 0 ? (
                 <div className="agent-cmd-empty">
                   {searchingFiles
-                    ? "正在检索工作区文件…"
+                    ? tr("正在检索工作区文件…", "Searching workspace files...")
                     : activeQuery
-                      ? `没有找到与「${activeQuery}」匹配的项`
+                      ? tr("没有找到与「{query}」匹配的项", 'No matches found for "{query}"', { query: activeQuery })
                       : activeTab === "file"
-                        ? "当前工作区暂无可引用的文件"
-                        : "暂无可选项"}
+                        ? tr("当前工作区暂无可引用的文件", "No referenceable files in the current workspace")
+                        : tr("暂无可选项", "No options available")}
                 </div>
               ) : (
                 paletteItems.map((item, index) => {
@@ -1518,11 +1526,11 @@ export const AgentComposer = memo(function AgentComposer({
                             </span>
                             <span className="agent-cmd-copy">
                               <span className="agent-cmd-title-row">
-                                <span className="agent-cmd-name">添加本地文件或图片</span>
+                                <span className="agent-cmd-name">{tr("添加本地文件或图片", "Add local files or images")}</span>
                               </span>
-                              <span className="agent-cmd-sub">从电脑选取附件上传，最多 6 个</span>
+                              <span className="agent-cmd-sub">{tr("从电脑选取附件上传，最多 6 个", "Choose attachments from your computer (up to 6)")}</span>
                             </span>
-                            <span className="agent-cmd-tag">附件</span>
+                            <span className="agent-cmd-tag">{tr("附件", "Attach")}</span>
                           </>
                         )}
 
@@ -1539,7 +1547,7 @@ export const AgentComposer = memo(function AgentComposer({
                               <span className="agent-cmd-sub">{item.command.description}</span>
                             </span>
                             <span className="agent-cmd-tag" data-tone={item.command.kind}>
-                              {item.command.kind === "mode" ? "模式" : "执行"}
+                              {item.command.kind === "mode" ? tr("模式", "Mode") : tr("执行", "Action")}
                             </span>
                           </>
                         )}
@@ -1561,11 +1569,13 @@ export const AgentComposer = memo(function AgentComposer({
                                   <span className="agent-cmd-name">{item.playbook.title}</span>
                                 </span>
                                 <span className="agent-cmd-sub">
-                                  {item.playbook.description || item.playbook.promptTemplate?.slice(0, 72) || "复用此常用流程"}
+                                  {item.playbook.description || item.playbook.promptTemplate?.slice(0, 72) || tr("复用此常用流程", "Reuse this workflow")}
                                 </span>
                               </span>
                               <span className="agent-cmd-tag" data-tone="mode">
-                                {varCount > 0 ? `${varCount} 参数` : (item.playbook.defaultMode === "task" ? "任务" : "流程")}
+                                {varCount > 0
+                                  ? tr("{count} 参数", varCount === 1 ? "{count} param" : "{count} params", { count: varCount })
+                                  : (item.playbook.defaultMode === "task" ? tr("任务", "Task") : tr("流程", "Flow"))}
                               </span>
                             </>
                           );
@@ -1584,11 +1594,11 @@ export const AgentComposer = memo(function AgentComposer({
                                 <span className="agent-cmd-name">{item.skill.name}</span>
                               </span>
                               <span className="agent-cmd-sub">
-                                {item.skill.description || "调用此技能指导当前任务"}
+                                {item.skill.description || tr("调用此技能指导当前任务", "Invoke this skill to guide the current task")}
                               </span>
                             </span>
                             <span className="agent-cmd-tag" data-tone={item.skill.bound ? "bound" : "skill"}>
-                              {item.skill.bound ? "已挂载" : "技能"}
+                              {item.skill.bound ? tr("已挂载", "Bound") : tr("技能", "Skill")}
                             </span>
                           </>
                         )}
@@ -1616,7 +1626,7 @@ export const AgentComposer = memo(function AgentComposer({
                                 </span>
                               )}
                             </span>
-                            <span className="agent-cmd-tag">伙伴</span>
+                            <span className="agent-cmd-tag">{tr("伙伴", "Partner")}</span>
                           </>
                         )}
 
@@ -1632,11 +1642,11 @@ export const AgentComposer = memo(function AgentComposer({
                               <span className="agent-cmd-sub agent-cmd-path">
                                 {item.entry.relativePath.includes("/")
                                   ? parentDirOf(item.entry.relativePath)
-                                  : "工作区根目录"}
+                                  : tr("工作区根目录", "Workspace root")}
                               </span>
                             </span>
                             <span className="agent-cmd-tag">
-                              {item.entry.kind === "dir" ? "目录" : "文件"}
+                              {item.entry.kind === "dir" ? tr("目录", "Folder") : tr("文件", "File")}
                             </span>
                           </>
                         )}
@@ -1651,11 +1661,11 @@ export const AgentComposer = memo(function AgentComposer({
                                 <span className="agent-cmd-name">{item.doc.title}</span>
                               </span>
                               <span className="agent-cmd-sub">
-                                {item.doc.summary || (item.doc.kind === "plan" ? "计划文档" : "工作区文档")}
+                                {item.doc.summary || (item.doc.kind === "plan" ? tr("计划文档", "Plan document") : tr("工作区文档", "Workspace document"))}
                               </span>
                             </span>
                             <span className="agent-cmd-tag">
-                              {item.doc.kind === "plan" ? "计划" : "文档"}
+                              {item.doc.kind === "plan" ? tr("计划", "Plan") : tr("文档", "Doc")}
                             </span>
                           </>
                         )}
@@ -1669,8 +1679,8 @@ export const AgentComposer = memo(function AgentComposer({
                               <span className="agent-cmd-title-row">
                                 <span className="agent-cmd-name">
                                   {item.clip.kind === "image"
-                                    ? `剪贴板图片${item.clip.width && item.clip.height ? ` (${item.clip.width}×${item.clip.height})` : ""}`
-                                    : (item.clip.text?.replace(/\s+/g, " ").trim().slice(0, 48) || "剪贴板文本")}
+                                    ? `${tr("剪贴板图片", "Clipboard image")}${item.clip.width && item.clip.height ? ` (${item.clip.width}×${item.clip.height})` : ""}`
+                                    : (item.clip.text?.replace(/\s+/g, " ").trim().slice(0, 48) || tr("剪贴板文本", "Clipboard text"))}
                                 </span>
                               </span>
                               {item.clip.kind === "text" && item.clip.text && (
@@ -1680,7 +1690,7 @@ export const AgentComposer = memo(function AgentComposer({
                               )}
                             </span>
                             <span className="agent-cmd-tag">
-                              {item.clip.id === "__live_clipboard__" ? "当前剪贴板" : "剪贴板"}
+                              {item.clip.id === "__live_clipboard__" ? tr("当前剪贴板", "Current") : tr("剪贴板", "Clipboard")}
                             </span>
                           </>
                         )}
@@ -1694,7 +1704,7 @@ export const AgentComposer = memo(function AgentComposer({
                               </span>
                               <span className="agent-cmd-sub">{item.tab.url}</span>
                             </span>
-                            <span className="agent-cmd-tag">网页</span>
+                            <span className="agent-cmd-tag">{tr("网页", "Web")}</span>
                           </>
                         )}
                       </button>
@@ -1705,9 +1715,9 @@ export const AgentComposer = memo(function AgentComposer({
             </div>
 
             <div className="agent-cmd-foot" aria-hidden="true">
-              <span>↑↓ 切换</span>
-              <span>Enter / Tab 选用</span>
-              <span>Esc 关闭</span>
+              <span>{tr("↑↓ 切换", "↑↓ Navigate")}</span>
+              <span>{tr("Enter / Tab 选用", "Enter / Tab Select")}</span>
+              <span>{tr("Esc 关闭", "Esc Close")}</span>
             </div>
           </div>
         )}
@@ -1747,7 +1757,11 @@ export const AgentComposer = memo(function AgentComposer({
         {recipient && (
           <div className="agent-composer-recipient" title={recipient}>
             <AgentTopicGlyph create={false} />
-            <span>回复{recipient === "新话题" ? "新话题" : `「${recipient}」`}</span>
+            <span>
+              {recipient === "新话题" || recipient === "New Topic" || recipient === "New topic"
+                ? tr("回复新话题", "Replying to new topic")
+                : tr("回复「{recipient}」", 'Replying to "{recipient}"', { recipient })}
+            </span>
           </div>
         )}
 
@@ -1760,17 +1774,17 @@ export const AgentComposer = memo(function AgentComposer({
                   type="button"
                   onClick={() => draft.task && onOpenTask(draft.task.id)}
                 >
-                  <strong>继续任务</strong>
+                  <strong>{tr("继续任务", "Continue Task")}</strong>
                   <span>{draft.task.title}</span>
                 </button>
-                <Tooltip content="移除任务" placement="up" renderAnchor={(props) => (
+                <Tooltip content={tr("移除任务", "Remove task")} placement="up" renderAnchor={(props) => (
                   <Button
                     {...props}
                     variant="text"
                     size="small"
                     iconOnly
                     disabled={pending}
-                    aria-label="移除任务"
+                    aria-label={tr("移除任务", "Remove task")}
                     onClick={() =>
                       onDraftChange((current) => ({ ...current, task: undefined, requestId: crypto.randomUUID() }))
                     }
@@ -1787,17 +1801,21 @@ export const AgentComposer = memo(function AgentComposer({
                   type="button"
                   onClick={() => draft.replyTo && onOpenMessage(draft.replyTo.id)}
                 >
-                  <strong>引用{draft.replyTo.role === "user" ? "你的消息" : " Agent"}</strong>
+                  <strong>
+                    {draft.replyTo.role === "user"
+                      ? tr("引用你的消息", "Quoting your message")
+                      : tr("引用 Agent", "Quoting Agent")}
+                  </strong>
                   <span>{draft.replyTo.excerpt}</span>
                 </button>
-                <Tooltip content="移除引用" placement="up" renderAnchor={(props) => (
+                <Tooltip content={tr("移除引用", "Remove quote")} placement="up" renderAnchor={(props) => (
                   <Button
                     {...props}
                     variant="text"
                     size="small"
                     iconOnly
                     disabled={pending}
-                    aria-label="移除引用"
+                    aria-label={tr("移除引用", "Remove quote")}
                     onClick={() =>
                       onDraftChange((current) => ({ ...current, replyTo: undefined, requestId: crypto.randomUUID() }))
                     }
@@ -1811,18 +1829,18 @@ export const AgentComposer = memo(function AgentComposer({
         )}
 
         {hasDirectiveChips && (
-          <div className="agent-composer-chips" aria-label="已选指令与引用上下文">
+          <div className="agent-composer-chips" aria-label={tr("已选指令与引用上下文", "Selected actions and referenced context")}>
             {draft.command && (
               <span className="agent-composer-chip" data-kind="command" title={draft.command.title}>
                 <span className="agent-composer-chip-token">{draft.command.label}</span>
                 <span className="agent-composer-chip-label">{draft.command.title}</span>
-                <Tooltip content="移除指令" placement="up" renderAnchor={(props) => (
+                <Tooltip content={tr("移除指令", "Remove action")} placement="up" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="agent-composer-chip-remove"
                     disabled={pending}
-                    aria-label={`移除指令 ${draft.command!.label}`}
+                    aria-label={tr("移除指令 {label}", "Remove action {label}", { label: draft.command!.label })}
                     onClick={() =>
                       onDraftChange((current) => ({
                         ...current,
@@ -1847,13 +1865,13 @@ export const AgentComposer = memo(function AgentComposer({
                   <SkillSparkleGlyph />
                 </span>
                 <span className="agent-composer-chip-label">{skill.name}</span>
-                <Tooltip content="移除技能" placement="up" renderAnchor={(props) => (
+                <Tooltip content={tr("移除技能", "Remove skill")} placement="up" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="agent-composer-chip-remove"
                     disabled={pending}
-                    aria-label={`移除技能 ${skill.name}`}
+                    aria-label={tr("移除技能 {name}", "Remove skill {name}", { name: skill.name })}
                     onClick={() =>
                       onDraftChange((current) => ({
                         ...current,
@@ -1882,13 +1900,13 @@ export const AgentComposer = memo(function AgentComposer({
                   )}
                 </span>
                 <span className="agent-composer-chip-label">{ref.label}</span>
-                <Tooltip content="移除引用" placement="up" renderAnchor={(props) => (
+                <Tooltip content={tr("移除引用", "Remove reference")} placement="up" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="agent-composer-chip-remove"
                     disabled={pending}
-                    aria-label={`移除引用 ${ref.label}`}
+                    aria-label={tr("移除引用 {label}", "Remove reference {label}", { label: ref.label })}
                     onClick={() =>
                       onDraftChange((current) => ({
                         ...current,
@@ -2088,14 +2106,14 @@ export const AgentComposer = memo(function AgentComposer({
         <div className="agent-composer-footer">
           {hasPlusResourcePicker ? (
             <div className="agent-plus-wrap" ref={plusTriggerRef}>
-              <Tooltip content="添加文件、引用资源或快捷指令" placement="up" renderAnchor={(props) => (
+              <Tooltip content={tr("添加文件、引用资源或快捷指令", "Add files, reference resources, or run quick actions")} placement="up" renderAnchor={(props) => (
                 <Button
                   {...props}
                   variant="text"
                   iconOnly
                   className="agent-composer-attach"
                   data-active={plusPickerOpen || undefined}
-                  aria-label="添加文件、引用资源或快捷指令"
+                  aria-label={tr("添加文件、引用资源或快捷指令", "Add files, reference resources, or run quick actions")}
                   aria-haspopup="listbox"
                   aria-expanded={plusPickerOpen}
                   disabled={pending || picking}
@@ -2121,13 +2139,13 @@ export const AgentComposer = memo(function AgentComposer({
               )} />
             </div>
           ) : (
-            <Tooltip content="添加附件" placement="up" renderAnchor={(props) => (
+            <Tooltip content={tr("添加附件", "Add attachment")} placement="up" renderAnchor={(props) => (
               <Button
                 {...props}
                 variant="text"
                 iconOnly
                 className="agent-composer-attach"
-                aria-label="添加附件"
+                aria-label={tr("添加附件", "Add attachment")}
                 disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
                 onClick={() => void pickFiles()}
               >
@@ -2142,14 +2160,14 @@ export const AgentComposer = memo(function AgentComposer({
             {runActions}
             {!showStop && (
               <>
-                <Tooltip content={voice.listening ? "点击停止语音输入" : "语音输入"} placement="up" renderAnchor={(props) => (
+                <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
                   <Button
                     {...props}
                     variant="text"
                     iconOnly
                     className="agent-composer-attach agent-composer-voice-btn"
                     data-listening={voice.listening || undefined}
-                    aria-label={voice.listening ? "停止语音输入" : "语音输入"}
+                    aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")}
                     aria-pressed={voice.listening}
                     disabled={pending}
                     onMouseDown={(event) => event.preventDefault()}
@@ -2162,7 +2180,7 @@ export const AgentComposer = memo(function AgentComposer({
                   </Button>
                 )} />
                 {submitLabel ? (
-                  <Tooltip content={submitTooltip ?? "回车提交 · Shift+回车换行"} placement="up" delay="slow" renderAnchor={(props) => (
+                  <Tooltip content={submitTooltip ?? tr("回车提交 · Shift+回车换行", "Enter to submit · Shift+Enter for new line")} placement="up" delay="slow" renderAnchor={(props) => (
                     <Button
                       {...props}
                       variant="filled"
@@ -2175,14 +2193,14 @@ export const AgentComposer = memo(function AgentComposer({
                     </Button>
                   )} />
                 ) : (
-                  <Tooltip content={submitTooltip ?? "回车发送 · Shift+回车换行"} placement="up" renderAnchor={(props) => (
+                  <Tooltip content={submitTooltip ?? tr("回车发送 · Shift+回车换行", "Enter to send · Shift+Enter for new line")} placement="up" renderAnchor={(props) => (
                     <Button
                       {...props}
                       variant="filled"
                       iconOnly
                       type="submit"
                       disabled={!canSend}
-                      aria-label="发送"
+                      aria-label={tr("发送", "Send")}
                       aria-keyshortcuts={submitKeyShortcuts ?? "Enter"}
                     >
                       <svg
@@ -2219,7 +2237,7 @@ export const AgentComposer = memo(function AgentComposer({
 });
 
 function displayError(error: unknown) {
-  return typeof error === "string" ? error : error instanceof Error ? error.message : "操作失败，请重试。";
+  return typeof error === "string" ? error : error instanceof Error ? error.message : tr("操作失败，请重试。", "Operation failed. Please try again.");
 }
 
 export interface IsolatedAgentDraftStore {

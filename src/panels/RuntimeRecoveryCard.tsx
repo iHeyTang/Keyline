@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { useI18n } from "../shared/i18n";
 import {
   StreamCard,
   StreamCardAction,
@@ -66,6 +67,7 @@ export function RuntimeRecoveryCard({
   currentProviderId,
   onRetryWithProvider,
 }: RuntimeRecoveryCardProps) {
+  const { tr } = useI18n();
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [enginePickerOpen, setEnginePickerOpen] = useState(false);
 
@@ -107,7 +109,7 @@ export function RuntimeRecoveryCard({
           <p className="pp-recovery-desc">{info.description}</p>
           {info.technicalDetail && (
             <details className="pp-recovery-details">
-              <summary>查看技术详情</summary>
+              <summary>{tr("查看技术详情", "View technical details")}</summary>
               <pre>{info.technicalDetail}</pre>
             </details>
           )}
@@ -122,7 +124,7 @@ export function RuntimeRecoveryCard({
             onClick={() => { void runAction("continue", onContinue); }}
           >
             {playGlyph}
-            <span>{activeKey === "continue" ? "恢复中…" : info.primaryLabel}</span>
+            <span>{activeKey === "continue" ? tr("恢复中…", "Resuming…") : info.primaryLabel}</span>
           </StreamCardAction>
           {canSwitchEngine && (
             <StreamCardAction
@@ -131,7 +133,7 @@ export function RuntimeRecoveryCard({
               data-active={enginePickerOpen ? "true" : undefined}
               onClick={() => setEnginePickerOpen((open) => !open)}
             >
-              换引擎重试
+              {tr("换引擎重试", "Switch runtime & retry")}
             </StreamCardAction>
           )}
         </div>
@@ -139,7 +141,7 @@ export function RuntimeRecoveryCard({
 
       {enginePickerOpen && canSwitchEngine && onRetryWithProvider && (
         <div className="pp-recovery-engine-drawer">
-          <span className="pp-recovery-engine-label">选择引擎继续：</span>
+          <span className="pp-recovery-engine-label">{tr("选择引擎继续：", "Choose a runtime to continue:")}</span>
           {availableProviders.map((provider) => {
             const isCurrent = currentProviderId === provider.id;
             const key = `engine:${provider.id}`;
@@ -154,7 +156,11 @@ export function RuntimeRecoveryCard({
                   void runAction(key, () => onRetryWithProvider(provider.id));
                 }}
               >
-                {activeKey === key ? "派发中…" : `${provider.name}${isCurrent ? "（当前）" : ""}`}
+                {activeKey === key
+                  ? tr("派发中…", "Dispatching…")
+                  : isCurrent
+                    ? tr("{name}（当前）", "{name} (Current)", { name: provider.name })
+                    : provider.name}
               </StreamCardAction>
             );
           })}

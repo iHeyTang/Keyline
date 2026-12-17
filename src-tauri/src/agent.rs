@@ -66,9 +66,26 @@ const MAX_TOOL_CALLS: usize = 4;
 const BACKGROUND_TICK_INTERVAL: Duration = Duration::from_secs(3);
 const BACKGROUND_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_SKILL_BYTES: usize = 64 * 1024;
-const WORKER_ERROR: &str = "Agent 运行时已断开，请重新打开 Agent。";
-const START_ERROR: &str = "无法启动 Agent 运行时，请重新安装 Keyline。";
-const PROTOCOL_ERROR: &str = "Agent 运行时返回了无效数据。";
+fn worker_error() -> &'static str {
+    crate::i18n::tr(
+        "Agent 运行时已断开，请重新打开 Agent。",
+        "The Agent runtime has disconnected. Please reopen Agent.",
+    )
+}
+
+fn start_error() -> &'static str {
+    crate::i18n::tr(
+        "无法启动 Agent 运行时，请重新安装 Keyline。",
+        "Unable to start the Agent runtime. Please reinstall Keyline.",
+    )
+}
+
+fn protocol_error() -> &'static str {
+    crate::i18n::tr(
+        "Agent 运行时返回了无效数据。",
+        "The Agent runtime returned invalid data.",
+    )
+}
 
 pub(crate) const ARTIFACT_SCHEME: &str = "keyline-artifact";
 const ARTIFACT_PATH_CACHE_MAX_ENTRIES: usize = 64;
@@ -244,13 +261,21 @@ fn write_staged_bytes(destination: &std::path::Path, bytes: &[u8]) -> Result<(),
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut out = options
-        .open(destination)
-        .map_err(|_| "无法写入暂存附件文件。".to_owned())?;
+    let mut out = options.open(destination).map_err(|_| {
+        crate::i18n::tr(
+            "无法写入暂存附件文件。",
+            "Unable to write staged attachment file.",
+        )
+        .to_owned()
+    })?;
     if out.write_all(bytes).is_err() {
         drop(out);
         let _ = fs::remove_file(destination);
-        return Err("无法写入暂存附件文件。".into());
+        return Err(crate::i18n::tr(
+            "无法写入暂存附件文件。",
+            "Unable to write staged attachment file.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -264,9 +289,13 @@ fn staged_uploads_dir(app: &AppHandle) -> Result<PathBuf, String> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder
-        .create(&dir)
-        .map_err(|_| "无法创建暂存附件目录。".to_owned())?;
+    builder.create(&dir).map_err(|_| {
+        crate::i18n::tr(
+            "无法创建暂存附件目录。",
+            "Unable to create staged attachments directory.",
+        )
+        .to_owned()
+    })?;
     Ok(dir)
 }
 
@@ -305,11 +334,16 @@ impl AgentState {
     }
 
     fn attachment(&self, context_id: &str, id: &str) -> Result<NativeAttachment, String> {
-        let contexts = self.contexts.lock().map_err(|_| WORKER_ERROR)?;
+        let contexts = self.contexts.lock().map_err(|_| worker_error())?;
         let grant = contexts
             .iter()
             .find(|grant| grant.context_id == context_id)
-            .ok_or("随境附件已失效，请重新选择。")?;
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "随境附件已失效，请重新选择。",
+                    "Context attachment has expired. Please select it again.",
+                )
+            })?;
         if let Some(image) = grant.image.as_ref().filter(|image| image.id == id) {
             return Ok(NativeAttachment::Image(image.clone()));
         }
@@ -319,7 +353,13 @@ impl AgentState {
             .find(|file| file.id == id)
             .cloned()
             .map(NativeAttachment::File)
-            .ok_or_else(|| "随境附件已失效，请重新选择。".into())
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "随境附件已失效，请重新选择。",
+                    "Context attachment has expired. Please select it again.",
+                )
+                .into()
+            })
     }
 
     fn consume_attachments(&self, draft: &[DraftAttachment]) {
@@ -348,7 +388,7 @@ impl AgentState {
     ) -> Result<PreparedAttachment, String> {
         if let DraftAttachment::ArtifactRef { artifact_id } = draft {
             if !valid_id(artifact_id) {
-                return Err("附件标识无效。".into());
+                return Err(crate::i18n::tr("附件标识无效。", "Invalid attachment ID.").into());
             }
             return Ok(PreparedAttachment::ArtifactId(artifact_id.clone()));
         }
@@ -358,7 +398,9 @@ impl AgentState {
             DraftAttachment::Context { context_id, id } => match self.attachment(context_id, id)? {
                 NativeAttachment::Image(image) => {
                     if image.bytes.is_empty() {
-                        return Err("附件内容为空。".into());
+                        return Err(
+                            crate::i18n::tr("附件内容为空。", "Attachment content is empty.").into(),
+                        );
                     }
                     write_staged_bytes(&dest, &image.bytes)?;
                     (image.name, image.mime.to_owned())
@@ -370,14 +412,26 @@ impl AgentState {
             },
             DraftAttachment::Upload { name, mime, base64 } => {
                 if base64.len() > MAX_INLINE_BASE64_UPLOAD_BYTES.div_ceil(3) * 4 {
-                    return Err("内联图片附件不能超过 16 MB，请改用文件选择或拖入上传。".into());
+                    return Err(crate::i18n::tr(
+                        "内联图片附件不能超过 16 MB，请改用文件选择或拖入上传。",
+                        "Inline image attachments cannot exceed 16 MB. Please use the file picker or drag-and-drop to upload.",
+                    )
+                    .into());
                 }
-                let bytes = STANDARD.decode(base64).map_err(|_| "附件编码无效。")?;
+                let bytes = STANDARD.decode(base64).map_err(|_| {
+                    crate::i18n::tr("附件编码无效。", "Invalid attachment encoding.")
+                })?;
                 if bytes.is_empty() {
-                    return Err("附件内容为空。".into());
+                    return Err(
+                        crate::i18n::tr("附件内容为空。", "Attachment content is empty.").into(),
+                    );
                 }
                 if bytes.len() > MAX_INLINE_BASE64_UPLOAD_BYTES {
-                    return Err("内联图片附件不能超过 16 MB，请改用文件选择或拖入上传。".into());
+                    return Err(crate::i18n::tr(
+                        "内联图片附件不能超过 16 MB，请改用文件选择或拖入上传。",
+                        "Inline image attachments cannot exceed 16 MB. Please use the file picker or drag-and-drop to upload.",
+                    )
+                    .into());
                 }
                 write_staged_bytes(&dest, &bytes)?;
                 (name.clone(), mime.clone())
@@ -421,9 +475,9 @@ impl AgentState {
     }
 
     fn client(&self, app: &AppHandle) -> Result<Arc<Client>, String> {
-        let mut runtime = self.runtime.lock().map_err(|_| WORKER_ERROR)?;
+        let mut runtime = self.runtime.lock().map_err(|_| worker_error())?;
         if runtime.closed {
-            return Err(WORKER_ERROR.into());
+            return Err(worker_error().into());
         }
         if runtime
             .worker
@@ -443,7 +497,7 @@ impl AgentState {
             .worker
             .as_ref()
             .map(|worker| worker.client.clone())
-            .ok_or_else(|| START_ERROR.into())
+            .ok_or_else(|| start_error().into())
     }
 
     fn call(&self, app: &AppHandle, method: &'static str, args: Value) -> Reply {
@@ -455,12 +509,16 @@ impl AgentState {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = bounded(1);
         {
-            let mut pending = client.pending.lock().map_err(|_| WORKER_ERROR)?;
+            let mut pending = client.pending.lock().map_err(|_| worker_error())?;
             if !client.is_live() {
-                return Err(WORKER_ERROR.into());
+                return Err(worker_error().into());
             }
             if pending.len() >= MAX_PENDING_RPC_REQUESTS {
-                return Err("Agent 正在处理其他操作，请稍后再试。".into());
+                return Err(crate::i18n::tr(
+                    "Agent 正在处理其他操作，请稍后再试。",
+                    "Agent is busy with another operation. Please try again shortly.",
+                )
+                .into());
             }
             pending.insert(id, reply);
         }
@@ -479,7 +537,7 @@ impl AgentState {
                             );
                             rpc_timeout_error(method, timeout)
                         }
-                        RecvTimeoutError::Disconnected => WORKER_ERROR.into(),
+                        RecvTimeoutError::Disconnected => worker_error().into(),
                     })?
             });
         if let Ok(mut pending) = client.pending.lock() {
@@ -501,7 +559,7 @@ impl AgentState {
     }
 
     pub(crate) fn start_background_scheduler(&self, app: &AppHandle) -> Result<(), String> {
-        let mut scheduler = self.scheduler.lock().map_err(|_| WORKER_ERROR)?;
+        let mut scheduler = self.scheduler.lock().map_err(|_| worker_error())?;
         if scheduler.is_some() {
             return Ok(());
         }
@@ -528,7 +586,7 @@ impl AgentState {
                     }
                 }
             })
-            .map_err(|_| START_ERROR)?;
+            .map_err(|_| start_error())?;
         *scheduler = Some(stop);
         Ok(())
     }
@@ -741,20 +799,62 @@ fn rpc_timeout_error(method: &str, timeout: Duration) -> String {
         | "stop"
         | "background_stop"
         | "matter_stop_turn"
-        | "restart" => "Agent 未及时确认操作，请查看当前会话。".into(),
+        | "restart" => crate::i18n::tr(
+            "Agent 未及时确认操作，请查看当前会话。",
+            "Agent did not confirm the operation in time. Please check the current session.",
+        )
+        .into(),
         "channel_workspace_bundle"
         | "snapshot"
         | "background_snapshot"
         | "matter_list"
         | "matter_xray"
         | "activity_feed"
-        | "inbox_list" => format!("工作台状态刷新超时（{}s，{}），请稍后重试。", timeout.as_secs(), method),
-        _ if timeout >= IO_RPC_TIMEOUT => format!(
-            "操作响应超时（{}s，{}），请检查网络或外部工具状态后重试。",
-            timeout.as_secs(),
-            method
-        ),
-        _ => format!("Agent 响应超时（{}s，{}），请稍后重试。", timeout.as_secs(), method),
+        | "inbox_list" => {
+            if crate::i18n::is_en() {
+                format!(
+                    "Workspace status refresh timed out ({}s, {}). Please try again later.",
+                    timeout.as_secs(),
+                    method
+                )
+            } else {
+                format!(
+                    "工作台状态刷新超时（{}s，{}），请稍后重试。",
+                    timeout.as_secs(),
+                    method
+                )
+            }
+        }
+        _ if timeout >= IO_RPC_TIMEOUT => {
+            if crate::i18n::is_en() {
+                format!(
+                    "Operation timed out ({}s, {}). Check your network or external tool status and try again.",
+                    timeout.as_secs(),
+                    method
+                )
+            } else {
+                format!(
+                    "操作响应超时（{}s，{}），请检查网络或外部工具状态后重试。",
+                    timeout.as_secs(),
+                    method
+                )
+            }
+        }
+        _ => {
+            if crate::i18n::is_en() {
+                format!(
+                    "Agent response timed out ({}s, {}). Please try again later.",
+                    timeout.as_secs(),
+                    method
+                )
+            } else {
+                format!(
+                    "Agent 响应超时（{}s，{}），请稍后重试。",
+                    timeout.as_secs(),
+                    method
+                )
+            }
+        }
     }
 }
 
@@ -779,7 +879,7 @@ fn data_directory(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app
         .path()
         .app_data_dir()
-        .map_err(|_| START_ERROR)?
+        .map_err(|_| start_error())?
         .join("agent"))
 }
 
@@ -890,7 +990,7 @@ fn resolve_daemon_socket_path(data_dir: &std::path::Path) -> Result<PathBuf, Str
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     builder.mode(0o700);
-    builder.create(&sock_dir).map_err(|_| START_ERROR)?;
+    builder.create(&sock_dir).map_err(|_| start_error())?;
     Ok(sock_dir.join("d.sock"))
 }
 
@@ -914,7 +1014,7 @@ fn connect_and_handshake_daemon(
         "token": token,
         "clientRole": client_role,
     });
-    let mut line = serde_json::to_vec(&hello).map_err(|_| PROTOCOL_ERROR)?;
+    let mut line = serde_json::to_vec(&hello).map_err(|_| protocol_error())?;
     line.push(b'\n');
     stream.write_all(&line).map_err(|e| e.to_string())?;
     let _ = stream.flush();
@@ -925,7 +1025,7 @@ fn connect_and_handshake_daemon(
     if bytes == 0 {
         return Err("Daemon closed socket during handshake.".into());
     }
-    let welcome: Value = serde_json::from_str(&response_line).map_err(|_| PROTOCOL_ERROR)?;
+    let welcome: Value = serde_json::from_str(&response_line).map_err(|_| protocol_error())?;
     if welcome.get("type").and_then(Value::as_str) != Some("welcome") {
         return Err("Daemon handshake rejected.".into());
     }
@@ -968,12 +1068,12 @@ impl Worker {
         let mut directory = fs::DirBuilder::new();
         directory.recursive(true);
         directory.mode(0o700);
-        directory.create(&data_dir).map_err(|_| START_ERROR)?;
-        let data_dir = data_dir.canonicalize().map_err(|_| START_ERROR)?;
+        directory.create(&data_dir).map_err(|_| start_error())?;
+        let data_dir = data_dir.canonicalize().map_err(|_| start_error())?;
 
         let staged = crate::updater::stage_content_addressed_runtime(app).map_err(|err| {
             eprintln!("[keyline-agent] Failed to stage runtime: {err}");
-            START_ERROR.to_owned()
+            start_error().to_owned()
         })?;
 
         // 1. Try attaching to an already-running compatible daemon (enables 0-interruption UI hot-swaps).
@@ -1036,14 +1136,14 @@ impl Worker {
             }
         }
 
-        let mut child = command.spawn().map_err(|_| START_ERROR)?;
+        let mut child = command.spawn().map_err(|_| start_error())?;
         let spawned_pid = child.id();
 
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut connected: Option<UnixStream> = None;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
-                return Err(START_ERROR.into());
+                return Err(start_error().into());
             }
             if let Some(manifest) = read_daemon_manifest(&data_dir) {
                 if manifest.pid == spawned_pid
@@ -1063,7 +1163,7 @@ impl Worker {
         let Some(stream) = connected else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(START_ERROR.into());
+            return Err(start_error().into());
         };
 
         // Reap the child cleanly if it exits while this host process is still running,
@@ -1078,8 +1178,8 @@ impl Worker {
     }
 
     fn from_unix_stream(app: &AppHandle, daemon_pid: u32, stream: UnixStream) -> Result<Self, String> {
-        let mut write_stream = stream.try_clone().map_err(|_| START_ERROR)?;
-        let shutdown_handle = stream.try_clone().map_err(|_| START_ERROR)?;
+        let mut write_stream = stream.try_clone().map_err(|_| start_error())?;
+        let shutdown_handle = stream.try_clone().map_err(|_| start_error())?;
         let (input, frames) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
         let (stop, stopped) = bounded::<()>(1);
         let worker = Self {
@@ -1114,7 +1214,7 @@ impl Worker {
                 let _ = write_stream.shutdown(Shutdown::Both);
                 writer.disconnect(true);
             })
-            .map_err(|_| START_ERROR)?;
+            .map_err(|_| start_error())?;
 
         let reader = worker.client.clone();
         thread::Builder::new()
@@ -1140,7 +1240,7 @@ impl Worker {
                 }
                 reader.disconnect(true);
             })
-            .map_err(|_| START_ERROR)?;
+            .map_err(|_| start_error())?;
 
         Ok(worker)
     }
@@ -1164,14 +1264,14 @@ fn worker_command(
     let runner = app
         .path()
         .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
-        .map_err(|_| START_ERROR)?;
+        .map_err(|_| start_error())?;
     let data_dir = data_directory(app)?;
     let mut directory = fs::DirBuilder::new();
     directory.recursive(true);
-    directory.create(&data_dir).map_err(|_| START_ERROR)?;
-    let data_dir = data_dir.canonicalize().map_err(|_| START_ERROR)?;
+    directory.create(&data_dir).map_err(|_| start_error())?;
+    let data_dir = data_dir.canonicalize().map_err(|_| start_error())?;
     let node = std::env::current_exe()
-        .map_err(|_| START_ERROR)?
+        .map_err(|_| start_error())?
         .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
     let mut command = Command::new(node);
     command
@@ -1214,7 +1314,7 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| START_ERROR)?;
+            .map_err(|_| start_error())?;
         let (input, frames) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
         let (stop, stopped) = bounded::<()>(1);
         let mut worker = Self {
@@ -1229,8 +1329,8 @@ impl Worker {
                 tool_count: AtomicUsize::new(0),
             }),
         };
-        let stdout = worker.child.stdout.take().ok_or(START_ERROR)?;
-        let mut stdin = worker.child.stdin.take().ok_or(START_ERROR)?;
+        let stdout = worker.child.stdout.take().ok_or_else(start_error)?;
+        let mut stdin = worker.child.stdin.take().ok_or_else(start_error)?;
         let writer = worker.client.clone();
         thread::Builder::new()
             .name("keyline-agent-write".into())
@@ -1248,7 +1348,7 @@ impl Worker {
                 }
                 writer.disconnect(true);
             })
-            .map_err(|_| START_ERROR)?;
+            .map_err(|_| start_error())?;
         let reader = worker.client.clone();
         thread::Builder::new()
             .name("keyline-agent-read".into())
@@ -1273,7 +1373,7 @@ impl Worker {
                 }
                 reader.disconnect(true);
             })
-            .map_err(|_| START_ERROR)?;
+            .map_err(|_| start_error())?;
         Ok(worker)
     }
 }
@@ -1293,8 +1393,12 @@ fn enqueue_rpc_frame(
     timeout: Duration,
 ) -> Result<(), String> {
     input.send_timeout(line, timeout).map_err(|error| match error {
-        SendTimeoutError::Timeout(_) => "Agent 正在处理其他操作，请稍后再试。".into(),
-        SendTimeoutError::Disconnected(_) => WORKER_ERROR.into(),
+        SendTimeoutError::Timeout(_) => crate::i18n::tr(
+            "Agent 正在处理其他操作，请稍后再试。",
+            "Agent is busy with another operation. Please try again shortly.",
+        )
+        .into(),
+        SendTimeoutError::Disconnected(_) => worker_error().into(),
     })
 }
 
@@ -1304,9 +1408,13 @@ impl Client {
     }
 
     fn write(&self, value: Value) -> Result<(), String> {
-        let mut line = serde_json::to_vec(&value).map_err(|_| PROTOCOL_ERROR)?;
+        let mut line = serde_json::to_vec(&value).map_err(|_| protocol_error())?;
         if line.len() >= MAX_RPC_LINE {
-            return Err("Agent 请求内容过大。".into());
+            return Err(crate::i18n::tr(
+                "Agent 请求内容过大。",
+                "Agent request payload is too large.",
+            )
+            .into());
         }
         line.push(b'\n');
         enqueue_rpc_frame(&self.input, line, RPC_WRITE_ENQUEUE_TIMEOUT)
@@ -1319,24 +1427,25 @@ impl Client {
         }
         drop(effect_gate);
         let _ = self.stop.try_send(());
+        let worker_err = worker_error();
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         for (_, reply) in pending.drain() {
-            let _ = reply.try_send(Err(WORKER_ERROR.into()));
+            let _ = reply.try_send(Err(worker_err.into()));
         }
         drop(pending);
         if notify {
             let _ = self
                 .app
-                .emit_to("launcher", "agent-runtime-error", WORKER_ERROR);
+                .emit_to("launcher", "agent-runtime-error", worker_err);
             let _ = self.app.emit_to(
                 crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
                 "agent-runtime-error",
-                WORKER_ERROR,
+                worker_err,
             );
             let _ = self.app.emit_to(
                 crate::launcher::DESKTOP_PET_WINDOW_LABEL,
                 "agent-runtime-error",
-                WORKER_ERROR,
+                worker_err,
             );
         }
     }
@@ -1351,7 +1460,7 @@ impl Client {
             if let Some(reply) = reply {
                 let result = match frame.get("ok").and_then(Value::as_bool) {
                     Some(true) => Ok(frame["result"].take()),
-                    Some(false) => Err(frame["error"].as_str().unwrap_or(PROTOCOL_ERROR).into()),
+                    Some(false) => Err(frame["error"].as_str().unwrap_or(protocol_error()).into()),
                     None => return false,
                 };
                 let _ = reply.try_send(result);
@@ -1596,13 +1705,20 @@ impl Client {
                                     .get("title")
                                     .and_then(Value::as_str)
                                     .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or("收到外部紧急提醒");
+                                    .unwrap_or_else(|| {
+                                        crate::i18n::tr(
+                                            "收到外部紧急提醒",
+                                            "Urgent External Alert",
+                                        )
+                                    });
                                 let body = args
                                     .get("summary")
                                     .or_else(|| args.get("body"))
                                     .or_else(|| args.get("text"))
                                     .and_then(Value::as_str)
-                                    .unwrap_or("点击查看详情");
+                                    .unwrap_or_else(|| {
+                                        crate::i18n::tr("点击查看详情", "Click to view details")
+                                    });
                                 let nid = args
                                     .get("eventId")
                                     .or_else(|| args.get("id"))
@@ -1618,7 +1734,10 @@ impl Client {
                                     &client.app,
                                     &nid,
                                     title,
-                                    Some("外部消息提醒"),
+                                    Some(crate::i18n::tr(
+                                        "外部消息提醒",
+                                        "External Message Alert",
+                                    )),
                                     body,
                                     Some(target),
                                     false,
@@ -1626,13 +1745,24 @@ impl Client {
                             }
                             Ok(json!({ "ok": true }))
                         }
-                        _ => Err("未知连接器宿主操作。".into()),
+                        _ => Err(crate::i18n::tr(
+                            "未知连接器宿主操作。",
+                            "Unknown connector host operation.",
+                        )
+                        .into()),
                     };
                     client.finish_host_call(id, result);
                 })
                 .is_err()
             {
-                self.finish_host_call(backup_id, Err("无法执行连接器宿主操作。".into()));
+                self.finish_host_call(
+                    backup_id,
+                    Err(crate::i18n::tr(
+                        "无法执行连接器宿主操作。",
+                        "Unable to execute connector host operation.",
+                    )
+                    .into()),
+                );
             }
             return;
         }
@@ -1725,13 +1855,24 @@ impl Client {
                         }
                         "browser_tab_close_all" => crate::browser::tab_close_all(&client.app),
                         "browser_reveal_tab" => crate::browser::reveal_tab(&client.app, args),
-                        _ => Err("未知内置浏览器宿主操作。".into()),
+                        _ => Err(crate::i18n::tr(
+                            "未知内置浏览器宿主操作。",
+                            "Unknown built-in browser host operation.",
+                        )
+                        .into()),
                     };
                     client.finish_host_call(id, result);
                 })
                 .is_err()
             {
-                self.finish_host_call(backup_id, Err("无法执行内置浏览器宿主操作。".into()));
+                self.finish_host_call(
+                    backup_id,
+                    Err(crate::i18n::tr(
+                        "无法执行内置浏览器宿主操作。",
+                        "Unable to execute built-in browser host operation.",
+                    )
+                    .into()),
+                );
             }
             return;
         }
@@ -1771,19 +1912,37 @@ impl Client {
                         "app.apply_staged_update" => {
                             crate::updater::apply_staged_update(&client.app, args)
                         }
-                        _ => Err("未知应用生命周期宿主操作。".into()),
+                        _ => Err(crate::i18n::tr(
+                            "未知应用生命周期宿主操作。",
+                            "Unknown app lifecycle host operation.",
+                        )
+                        .into()),
                     };
                     client.finish_host_call(id, result);
                 })
                 .is_err()
             {
-                self.finish_host_call(backup_id, Err("无法执行应用生命周期宿主操作。".into()));
+                self.finish_host_call(
+                    backup_id,
+                    Err(crate::i18n::tr(
+                        "无法执行应用生命周期宿主操作。",
+                        "Unable to execute app lifecycle host operation.",
+                    )
+                    .into()),
+                );
             }
             return;
         }
         // Legacy native extension host RPCs have been retired; all tools now run in the unified 0-token micro-tool plane.
         let _ = (args, method);
-        self.finish_host_call(id, Err("旧版原生扩展宿主接口已下线，请使用统一小工具接口。".into()));
+        self.finish_host_call(
+            id,
+            Err(crate::i18n::tr(
+                "旧版原生扩展宿主接口已下线，请使用统一小工具接口。",
+                "The legacy native extension host API has been retired. Please use the unified Micro-Tool API.",
+            )
+            .into()),
+        );
     }
 
     fn finish_host_call(&self, id: Value, result: Reply) {
@@ -1821,9 +1980,9 @@ impl Client {
         run_id: Option<&str>,
         action: &dyn Fn() -> Result<(), String>,
     ) -> Result<(), String> {
-        let stopped = self.stopped_runs.lock().map_err(|_| WORKER_ERROR)?;
+        let stopped = self.stopped_runs.lock().map_err(|_| worker_error())?;
         if !self.is_live() || run_id.is_none_or(|id| stopped.iter().any(|run| run == id)) {
-            return Err("Agent 已停止该任务。".into());
+            return Err(crate::i18n::tr("Agent 已停止该任务。", "Agent has stopped this task.").into());
         }
         action()
     }
@@ -1840,7 +1999,11 @@ impl SendRequest {
             || self.attachments.len() > MAX_ATTACHMENTS
             || self.text.trim().is_empty() && self.attachments.is_empty()
         {
-            return Err("Agent 消息内容无效或超出长度限制。".into());
+            return Err(crate::i18n::tr(
+                "Agent 消息内容无效或超出长度限制。",
+                "Agent message is invalid or exceeds the length limit.",
+            )
+            .into());
         }
         if self.reply_to.as_deref().is_some_and(|id| !valid_id(id))
             || self.task_id.as_deref().is_some_and(|id| !valid_id(id))
@@ -1849,10 +2012,17 @@ impl SendRequest {
                 .as_deref()
                 .is_some_and(|id| !valid_id(id))
         {
-            return Err("引用的消息或子话题标识无效。".into());
+            return Err(crate::i18n::tr(
+                "引用的消息或子话题标识无效。",
+                "Invalid referenced message or sub-topic ID.",
+            )
+            .into());
         }
         if self.task_id.is_some() && self.topic_anchor_id.is_some() {
-            return Err("请只选择一个话题入口。".into());
+            return Err(
+                crate::i18n::tr("请只选择一个话题入口。", "Please select only one topic entry.")
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -1868,7 +2038,11 @@ impl ScheduleDefinition {
             || self.time_zone.trim().is_empty()
             || self.time_zone.len() > 128
         {
-            return Err("定时任务内容无效或超出长度限制。".into());
+            return Err(crate::i18n::tr(
+                "定时任务内容无效或超出长度限制。",
+                "Scheduled task content is invalid or exceeds the length limit.",
+            )
+            .into());
         }
         Ok(())
     }
@@ -1881,7 +2055,11 @@ fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
     ) {
-        return Err("请在主面板或工作台使用 Agent。".into());
+        return Err(crate::i18n::tr(
+            "请在主面板或工作台使用 Agent。",
+            "Please use Agent from the Launcher or Workspace.",
+        )
+        .into());
     }
     Ok(window.app_handle().clone())
 }
@@ -2426,17 +2604,27 @@ pub(crate) async fn agent_workspace_rpc(
                     | "tool_data_info"
             ));
     if !allowed_window {
-        return Err("当前窗口无权调用工作台接口。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权调用工作台接口。",
+            "This window does not have permission to invoke Workspace APIs.",
+        )
+        .into());
     }
     let Some(&static_method) = WORKSPACE_RPC_METHODS
         .iter()
         .find(|&&candidate| candidate == method)
     else {
-        return Err("不支持的工作台方法。".into());
+        return Err(
+            crate::i18n::tr("不支持的工作台方法。", "Unsupported Workspace method.").into(),
+        );
     };
     let mut payload = args.unwrap_or_else(|| json!({}));
     if !payload.is_object() {
-        return Err("工作台请求参数必须是对象。".into());
+        return Err(crate::i18n::tr(
+            "工作台请求参数必须是对象。",
+            "Workspace request parameters must be an object.",
+        )
+        .into());
     }
     if label == "context" && static_method == "matter_create" {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
@@ -2469,10 +2657,15 @@ pub(crate) async fn agent_workspace_rpc(
     if matches!(static_method, "matter_create" | "matter_instruct") {
         if let Some(raw_attachments) = payload.get("attachments").cloned() {
             if !raw_attachments.is_null() {
-                draft_attachments = serde_json::from_value(raw_attachments)
-                    .map_err(|_| "附件格式无效。".to_owned())?;
+                draft_attachments = serde_json::from_value(raw_attachments).map_err(|_| {
+                    crate::i18n::tr("附件格式无效。", "Invalid attachment format.").to_owned()
+                })?;
                 if draft_attachments.len() > MAX_ATTACHMENTS {
-                    return Err("一条消息最多添加 6 个附件。".into());
+                    return Err(crate::i18n::tr(
+                        "一条消息最多添加 6 个附件。",
+                        "A message can include at most 6 attachments.",
+                    )
+                    .into());
                 }
                 if !draft_attachments.is_empty() {
                     let app = window.app_handle().clone();
@@ -2481,7 +2674,7 @@ pub(crate) async fn agent_workspace_rpc(
                         app.state::<AgentState>().stage_attachments(&app, &drafts_for_stage)
                     })
                     .await
-                    .map_err(|_| WORKER_ERROR.to_owned())??;
+                    .map_err(|_| worker_error().to_owned())??;
                     payload["attachments"] = json!(staged_attachments);
                 }
             }
@@ -2545,7 +2738,11 @@ fn check_attachment_window(window: &WebviewWindow) -> Result<AppHandle, String> 
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
     ) {
-        return Err("当前窗口无权处理附件上传。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权处理附件上传。",
+            "This window does not have permission to handle attachment uploads.",
+        )
+        .into());
     }
     Ok(window.app_handle().clone())
 }
@@ -2570,18 +2767,26 @@ pub(crate) async fn agent_upload_begin(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options
-            .open(&path)
-            .map_err(|_| "无法创建附件暂存文件。".to_owned())?;
+        let file = options.open(&path).map_err(|_| {
+            crate::i18n::tr(
+                "无法创建附件暂存文件。",
+                "Unable to create staged attachment file.",
+            )
+            .to_owned()
+        })?;
         let state = app.state::<AgentState>();
         let mut pending = state
             .pending_uploads
             .lock()
-            .map_err(|_| WORKER_ERROR.to_owned())?;
+            .map_err(|_| worker_error().to_owned())?;
         if pending.len() >= MAX_PENDING_CHUNKED_UPLOADS {
             drop(file);
             let _ = fs::remove_file(&path);
-            return Err("同时上传的附件过多，请稍后重试。".into());
+            return Err(crate::i18n::tr(
+                "同时上传的附件过多，请稍后重试。",
+                "Too many concurrent attachment uploads. Please try again shortly.",
+            )
+            .into());
         }
         pending.insert(
             upload_id.clone(),
@@ -2596,7 +2801,7 @@ pub(crate) async fn agent_upload_begin(
         Ok(upload_id)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -2611,33 +2816,40 @@ pub(crate) async fn agent_upload_chunk(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|id| valid_id(id))
-        .ok_or_else(|| "上传标识无效。".to_owned())?
+        .ok_or_else(|| crate::i18n::tr("上传标识无效。", "Invalid upload ID.").to_owned())?
         .to_owned();
     let bytes = match request.body() {
         tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
-        tauri::ipc::InvokeBody::Json(_) => return Err("附件分片格式无效。".into()),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err(
+                crate::i18n::tr("附件分片格式无效。", "Invalid attachment chunk format.").into(),
+            )
+        }
     };
     if bytes.is_empty() || bytes.len() > MAX_UPLOAD_CHUNK_BYTES {
-        return Err("附件分片大小无效。".into());
+        return Err(crate::i18n::tr("附件分片大小无效。", "Invalid attachment chunk size.").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AgentState>();
         let mut pending = state
             .pending_uploads
             .lock()
-            .map_err(|_| WORKER_ERROR.to_owned())?;
-        let entry = pending
-            .get_mut(&upload_id)
-            .ok_or_else(|| "上传会话已失效，请重新添加附件。".to_owned())?;
-        entry
-            .file
-            .write_all(&bytes)
-            .map_err(|_| "写入附件分片失败。".to_owned())?;
+            .map_err(|_| worker_error().to_owned())?;
+        let entry = pending.get_mut(&upload_id).ok_or_else(|| {
+            crate::i18n::tr(
+                "上传会话已失效，请重新添加附件。",
+                "Upload session has expired. Please add the attachment again.",
+            )
+            .to_owned()
+        })?;
+        entry.file.write_all(&bytes).map_err(|_| {
+            crate::i18n::tr("写入附件分片失败。", "Failed to write attachment chunk.").to_owned()
+        })?;
         entry.written = entry.written.saturating_add(bytes.len() as u64);
         Ok(entry.written)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -2647,7 +2859,7 @@ pub(crate) async fn agent_upload_finish(
 ) -> Result<PickedFile, String> {
     let app = check_attachment_window(&window)?;
     if !valid_id(&upload_id) {
-        return Err("上传标识无效。".into());
+        return Err(crate::i18n::tr("上传标识无效。", "Invalid upload ID.").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AgentState>();
@@ -2655,10 +2867,14 @@ pub(crate) async fn agent_upload_finish(
             let mut pending = state
                 .pending_uploads
                 .lock()
-                .map_err(|_| WORKER_ERROR.to_owned())?;
-            pending
-                .remove(&upload_id)
-                .ok_or_else(|| "上传会话已失效，请重新添加附件。".to_owned())?
+                .map_err(|_| worker_error().to_owned())?;
+            pending.remove(&upload_id).ok_or_else(|| {
+                crate::i18n::tr(
+                    "上传会话已失效，请重新添加附件。",
+                    "Upload session has expired. Please add the attachment again.",
+                )
+                .to_owned()
+            })?
         };
         let PendingChunkedUpload {
             name,
@@ -2670,19 +2886,27 @@ pub(crate) async fn agent_upload_finish(
         if written == 0 {
             drop(file);
             let _ = fs::remove_file(&path);
-            return Err("附件内容为空。".into());
+            return Err(crate::i18n::tr("附件内容为空。", "Attachment content is empty.").into());
         }
         if file.flush().is_err() {
             drop(file);
             let _ = fs::remove_file(&path);
-            return Err("保存附件暂存文件失败。".into());
+            return Err(crate::i18n::tr(
+                "保存附件暂存文件失败。",
+                "Failed to save staged attachment file.",
+            )
+            .into());
         }
         drop(file);
         let ro_file = match fs::File::open(&path) {
             Ok(f) => f,
             Err(_) => {
                 let _ = fs::remove_file(&path);
-                return Err("无法读取暂存附件文件。".into());
+                return Err(crate::i18n::tr(
+                    "无法读取暂存附件文件。",
+                    "Unable to read staged attachment file.",
+                )
+                .into());
             }
         };
         let context_file = ContextFile::from_staged_file(name, mime, ro_file, written, path);
@@ -2699,7 +2923,7 @@ pub(crate) async fn agent_upload_finish(
         Ok(picked)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -2722,7 +2946,7 @@ pub(crate) async fn agent_upload_abort(
         Ok(())
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -2809,11 +3033,11 @@ pub(crate) async fn read_dropped_files(
         Ok(out)
     })
     .await
-    .map_err(|_| "读取拖入文件失败。".to_owned())?
+    .map_err(|_| crate::i18n::tr("读取拖入文件失败。", "Failed to read dropped files.").to_owned())?
 }
 
 fn web_link(raw: &str) -> Result<tauri::Url, String> {
-    let invalid = || "这个链接无法打开。".to_owned();
+    let invalid = || crate::i18n::tr("这个链接无法打开。", "This link cannot be opened.").to_owned();
     if raw.len() > 8192 || raw.chars().any(char::is_control) {
         return Err(invalid());
     }
@@ -2842,10 +3066,12 @@ pub(crate) async fn agent_open_link(window: WebviewWindow, url: String) -> Resul
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(std::path::Path::new(url.as_str())).is_ok();
-        opened.then_some(()).ok_or_else(|| "无法打开链接。".into())
+        opened
+            .then_some(())
+            .ok_or_else(|| crate::i18n::tr("无法打开链接。", "Unable to open link.").into())
     })
     .await
-    .map_err(|_| "无法打开链接。".to_owned())?
+    .map_err(|_| crate::i18n::tr("无法打开链接。", "Unable to open link.").to_owned())?
 }
 
 #[tauri::command]
@@ -2856,12 +3082,17 @@ pub(crate) async fn agent_open_terminal_dir(
     launcher_only(&window)?;
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("缺少目标目录路径。".into());
+        return Err(crate::i18n::tr("缺少目标目录路径。", "Missing target directory path.").into());
     }
-    let target = std::fs::canonicalize(PathBuf::from(trimmed))
-        .map_err(|_| "找不到目标工作目录。".to_owned())?;
+    let target = std::fs::canonicalize(PathBuf::from(trimmed)).map_err(|_| {
+        crate::i18n::tr("找不到目标工作目录。", "Target working directory not found.").to_owned()
+    })?;
     if !target.is_dir() || target.parent().is_none() {
-        return Err("目标路径不是可打开的工作目录。".into());
+        return Err(crate::i18n::tr(
+            "目标路径不是可打开的工作目录。",
+            "Target path is not an openable working directory.",
+        )
+        .into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
@@ -2879,10 +3110,22 @@ pub(crate) async fn agent_open_terminal_dir(
             .is_ok_and(|status| status.success());
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let opened = false;
-        opened.then_some(()).ok_or_else(|| "无法在系统终端中打开该目录。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法在系统终端中打开该目录。",
+                "Unable to open this directory in the system terminal.",
+            )
+            .into()
+        })
     })
     .await
-    .map_err(|_| "无法在系统终端中打开该目录。".to_owned())?
+    .map_err(|_| {
+        crate::i18n::tr(
+            "无法在系统终端中打开该目录。",
+            "Unable to open this directory in the system terminal.",
+        )
+        .to_owned()
+    })?
 }
 
 #[tauri::command]
@@ -2893,8 +3136,13 @@ pub(crate) async fn agent_open_org_dir(
 ) -> Result<(), String> {
     launcher_only(&window)?;
     let data_dir = data_directory(&app)?;
-    let target = std::fs::canonicalize(PathBuf::from(path.trim()))
-        .map_err(|_| "找不到该组织的工作空间目录。".to_owned())?;
+    let target = std::fs::canonicalize(PathBuf::from(path.trim())).map_err(|_| {
+        crate::i18n::tr(
+            "找不到该组织的工作空间目录。",
+            "Organization workspace directory not found.",
+        )
+        .to_owned()
+    })?;
     let allowed_roots = [data_dir.join("workspaces"), data_dir.join("orgs")];
     let allowed = allowed_roots.iter().any(|root| {
         std::fs::canonicalize(root)
@@ -2902,7 +3150,11 @@ pub(crate) async fn agent_open_org_dir(
             .unwrap_or(false)
     });
     if !target.is_dir() || !allowed {
-        return Err("目录路径超出允许的组织工作区范围。".into());
+        return Err(crate::i18n::tr(
+            "目录路径超出允许的组织工作区范围。",
+            "Directory path is outside the allowed organization workspace.",
+        )
+        .into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
@@ -2912,16 +3164,20 @@ pub(crate) async fn agent_open_org_dir(
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
-        opened.then_some(()).ok_or_else(|| "无法打开组织目录。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr("无法打开组织目录。", "Unable to open organization directory.").into()
+        })
     })
     .await
-    .map_err(|_| "无法打开组织目录。".to_owned())?
+    .map_err(|_| {
+        crate::i18n::tr("无法打开组织目录。", "Unable to open organization directory.").to_owned()
+    })?
 }
 
 async fn invoke(app: AppHandle, method: &'static str, args: Value) -> Reply {
     tauri::async_runtime::spawn_blocking(move || app.state::<AgentState>().call(&app, method, args))
         .await
-        .map_err(|_| WORKER_ERROR)?
+        .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
@@ -2944,7 +3200,7 @@ pub(crate) async fn agent_snapshot(
 pub(crate) async fn agent_history_anchor(window: WebviewWindow, message_id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&message_id) {
-        return Err("原消息标识无效。".into());
+        return Err(crate::i18n::tr("原消息标识无效。", "Invalid original message ID.").into());
     }
     invoke(app, "history_anchor", json!({ "messageId": message_id })).await
 }
@@ -2954,15 +3210,17 @@ pub(crate) async fn agent_restart(window: WebviewWindow, channel_id: Option<Stri
     let app = launcher_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<AgentState>();
-        let _submission = agent
-            .submitting
-            .try_lock()
-            .map_err(|_| "Agent 正在提交消息，请稍后重试。")?;
+        let _submission = agent.submitting.try_lock().map_err(|_| {
+            crate::i18n::tr(
+                "Agent 正在提交消息，请稍后重试。",
+                "Agent is submitting a message. Please try again shortly.",
+            )
+        })?;
         let args = channel_id.map_or_else(|| json!({}), |id| json!({ "channelId": id }));
         agent.call(&app, "restart", args)
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
@@ -2973,7 +3231,7 @@ pub(crate) async fn agent_tool_output(
 ) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&run_id) || tool_call_id.trim().is_empty() {
-        return Err("搜索记录标识无效。".into());
+        return Err(crate::i18n::tr("搜索记录标识无效。", "Invalid search record ID.").into());
     }
     invoke(
         app,
@@ -2999,23 +3257,47 @@ pub(crate) async fn agent_pick_files(
 ) -> Result<Vec<PickedFile>, String> {
     let app = launcher_only(&window)?;
     if !(1..=MAX_ATTACHMENTS).contains(&limit) {
-        return Err("一条消息最多添加 6 个附件。".into());
+        return Err(crate::i18n::tr(
+            "一条消息最多添加 6 个附件。",
+            "A message can include at most 6 attachments.",
+        )
+        .into());
     }
-    let slot = files::window_slot(window.label()).ok_or("当前窗口无法选择附件。")?;
+    let slot = files::window_slot(window.label()).ok_or_else(|| {
+        crate::i18n::tr(
+            "当前窗口无法选择附件。",
+            "Attachments cannot be selected from this window.",
+        )
+    })?;
     let _dialog = state.begin(slot)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let selected = files::pick_files(&window, "添加 Agent 附件")?;
+        let selected = files::pick_files(
+            &window,
+            crate::i18n::tr("添加 Agent 附件", "Add Agent Attachments"),
+        )?;
         if selected.is_empty() {
             return Ok(Vec::new());
         }
         if selected.len() > limit {
-            return Err(format!("还可以添加 {limit} 个附件。"));
+            return Err(if crate::i18n::is_en() {
+                if limit == 1 {
+                    "You can add at most 1 more attachment.".into()
+                } else {
+                    format!("You can add at most {limit} more attachments.")
+                }
+            } else {
+                format!("还可以添加 {limit} 个附件。")
+            });
         }
         let mut paths = std::collections::HashSet::new();
         let mut attachments = Vec::new();
         for path in selected {
             let Some(file) = ContextFile::open(&path) else {
-                return Err("无法添加所选文件（暂不支持空文件、目录或符号链接）。".into());
+                return Err(crate::i18n::tr(
+                    "无法添加所选文件（暂不支持空文件、目录或符号链接）。",
+                    "Unable to add the selected file (empty files, directories, and symlinks are not supported).",
+                )
+                .into());
             };
             if paths.insert(path) {
                 attachments.push(file);
@@ -3038,7 +3320,9 @@ pub(crate) async fn agent_pick_files(
         Ok(result)
     })
     .await
-    .map_err(|_| "无法打开附件选择窗口。")?
+    .map_err(|_| {
+        crate::i18n::tr("无法打开附件选择窗口。", "Unable to open the attachment picker.")
+    })?
 }
 
 #[tauri::command]
@@ -3048,13 +3332,18 @@ pub(crate) async fn agent_pick_directory(
     title: Option<String>,
 ) -> Result<Option<String>, String> {
     let _app = launcher_only(&window)?;
-    let slot = files::window_slot(window.label()).ok_or("当前窗口无法选择文件夹。")?;
+    let slot = files::window_slot(window.label()).ok_or_else(|| {
+        crate::i18n::tr(
+            "当前窗口无法选择文件夹。",
+            "Folders cannot be selected from this window.",
+        )
+    })?;
     let _dialog = state.begin(slot)?;
     let dialog_title = title
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= 120)
-        .unwrap_or("选择小工具文件夹")
+        .unwrap_or_else(|| crate::i18n::tr("选择小工具文件夹", "Select Micro-Tool Folder"))
         .to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = files::pick_folder(&window, &dialog_title)? else {
@@ -3063,7 +3352,7 @@ pub(crate) async fn agent_pick_directory(
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
-    .map_err(|_| "无法打开文件夹选择窗口。")?
+    .map_err(|_| crate::i18n::tr("无法打开文件夹选择窗口。", "Unable to open the folder picker."))?
 }
 
 #[tauri::command]
@@ -3075,14 +3364,18 @@ pub(crate) async fn agent_runtime_pick_executable(
         window.label(),
         "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
     ) {
-        return Err("请在设置中选择本地引擎路径。".into());
+        return Err(crate::i18n::tr(
+            "请在设置中选择本地引擎路径。",
+            "Please select the local runtime path in Settings.",
+        )
+        .into());
     }
     let app = window.app_handle().clone();
     let dialog_title = title
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= 120)
-        .unwrap_or("选择引擎可执行文件")
+        .unwrap_or_else(|| crate::i18n::tr("选择引擎可执行文件", "Select Runtime Executable"))
         .to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let _dialog = app.state::<files::FileSaveState>().begin(window.label())?;
@@ -3095,15 +3388,23 @@ pub(crate) async fn agent_runtime_pick_executable(
         let Some(file) = selected else {
             return Ok(None);
         };
-        let path = file.into_path().map_err(|_| "请选择本地可执行文件。")?;
-        let info = fs::metadata(&path).map_err(|_| "无法读取所选文件。")?;
+        let path = file.into_path().map_err(|_| {
+            crate::i18n::tr("请选择本地可执行文件。", "Please select a local executable file.")
+        })?;
+        let info = fs::metadata(&path).map_err(|_| {
+            crate::i18n::tr("无法读取所选文件。", "Unable to read the selected file.")
+        })?;
         if !info.is_file() {
-            return Err("请选择可执行文件而不是文件夹。".into());
+            return Err(crate::i18n::tr(
+                "请选择可执行文件而不是文件夹。",
+                "Please select an executable file, not a folder.",
+            )
+            .into());
         }
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
-    .map_err(|_| "无法打开文件选择窗口。")?
+    .map_err(|_| crate::i18n::tr("无法打开文件选择窗口。", "Unable to open the file picker."))?
 }
 
 #[tauri::command]
@@ -3115,7 +3416,11 @@ pub(crate) async fn agent_runtime_open_url(
         window.label(),
         "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
     ) {
-        return Err("请在设置中打开授权页面。".into());
+        return Err(crate::i18n::tr(
+            "请在设置中打开授权页面。",
+            "Please open the authorization page from Settings.",
+        )
+        .into());
     }
     let parsed = web_link(&url)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -3126,10 +3431,14 @@ pub(crate) async fn agent_runtime_open_url(
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(std::path::Path::new(parsed.as_str())).is_ok();
-        opened.then_some(()).ok_or_else(|| "无法打开授权链接。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr("无法打开授权链接。", "Unable to open authorization link.").into()
+        })
     })
     .await
-    .map_err(|_| "无法打开授权链接。".to_owned())?
+    .map_err(|_| {
+        crate::i18n::tr("无法打开授权链接。", "Unable to open authorization link.").to_owned()
+    })?
 }
 
 fn posix_shell_quote(value: &str) -> String {
@@ -3146,19 +3455,36 @@ pub(crate) async fn agent_runtime_open_terminal_login(
         window.label(),
         "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
     ) {
-        return Err("请在设置中启动终端登录。".into());
+        return Err(crate::i18n::tr(
+            "请在设置中启动终端登录。",
+            "Please launch terminal login from Settings.",
+        )
+        .into());
     }
     let exe_trimmed = executable.trim().to_owned();
     if exe_trimmed.is_empty() || exe_trimmed.chars().any(|c| c.is_control()) {
-        return Err("无效的引擎可执行文件路径。".into());
+        return Err(crate::i18n::tr(
+            "无效的引擎可执行文件路径。",
+            "Invalid runtime executable path.",
+        )
+        .into());
     }
     if args.len() > 8 || args.iter().any(|a| a.len() > 200 || a.chars().any(|c| c.is_control())) {
-        return Err("无效的登录参数。".into());
+        return Err(crate::i18n::tr("无效的登录参数。", "Invalid login arguments.").into());
     }
     let exe_path = PathBuf::from(&exe_trimmed);
-    let meta = fs::metadata(&exe_path).map_err(|_| "找不到指定的引擎可执行文件。")?;
+    let meta = fs::metadata(&exe_path).map_err(|_| {
+        crate::i18n::tr(
+            "找不到指定的引擎可执行文件。",
+            "Specified runtime executable not found.",
+        )
+    })?;
     if !meta.is_file() {
-        return Err("指定的引擎路径不是可执行文件。".into());
+        return Err(crate::i18n::tr(
+            "指定的引擎路径不是可执行文件。",
+            "Specified runtime path is not an executable file.",
+        )
+        .into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
@@ -3181,9 +3507,18 @@ pub(crate) async fn agent_runtime_open_terminal_login(
                 posix_shell_quote(&script_path.to_string_lossy()),
                 cmd_parts.join(" "),
             );
-            fs::write(&script_path, script).map_err(|_| "无法创建终端登录启动脚本。")?;
-            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))
-                .map_err(|_| "无法设置启动脚本权限。")?;
+            fs::write(&script_path, script).map_err(|_| {
+                crate::i18n::tr(
+                    "无法创建终端登录启动脚本。",
+                    "Unable to create terminal login launch script.",
+                )
+            })?;
+            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).map_err(|_| {
+                crate::i18n::tr(
+                    "无法设置启动脚本权限。",
+                    "Unable to set launch script permissions.",
+                )
+            })?;
             let ok = Command::new("/usr/bin/open")
                 .args(["-a", "Terminal"])
                 .arg(&script_path)
@@ -3191,18 +3526,27 @@ pub(crate) async fn agent_runtime_open_terminal_login(
                 .is_ok_and(|s| s.success());
             if !ok {
                 let _ = fs::remove_file(&script_path);
-                return Err("无法打开 macOS 终端。".into());
+                return Err(
+                    crate::i18n::tr("无法打开 macOS 终端。", "Unable to open macOS Terminal.")
+                        .into(),
+                );
             }
             Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (&exe_trimmed, &args);
-            Err("当前系统暂不支持自动拉起终端，请复制登录命令手动执行。".into())
+            Err(crate::i18n::tr(
+                "当前系统暂不支持自动拉起终端，请复制登录命令手动执行。",
+                "Automatic terminal launch is not supported on this platform yet. Please copy the login command and run it manually.",
+            )
+            .into())
         }
     })
     .await
-    .map_err(|_| "无法启动终端登录。".to_owned())?
+    .map_err(|_| {
+        crate::i18n::tr("无法启动终端登录。", "Unable to launch terminal login.").to_owned()
+    })?
 }
 
 #[tauri::command]
@@ -3211,10 +3555,12 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
     request.validate()?;
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<AgentState>();
-        let _submission = agent
-            .submitting
-            .try_lock()
-            .map_err(|_| "Agent 正在提交另一条消息。")?;
+        let _submission = agent.submitting.try_lock().map_err(|_| {
+            crate::i18n::tr(
+                "Agent 正在提交另一条消息。",
+                "Agent is already submitting another message.",
+            )
+        })?;
         let previous = agent.call(
             &app,
             "request_lookup",
@@ -3266,14 +3612,14 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         Ok(response)
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
 pub(crate) async fn agent_stop(window: WebviewWindow, run_id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&run_id) {
-        return Err("Agent 任务 ID 无效。".into());
+        return Err(crate::i18n::tr("Agent 任务 ID 无效。", "Invalid Agent task ID.").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<AgentState>();
@@ -3282,7 +3628,7 @@ pub(crate) async fn agent_stop(window: WebviewWindow, run_id: String) -> Reply {
         agent.call_client(&client, "stop", json!({ "runId": run_id }))
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
@@ -3293,7 +3639,7 @@ pub(crate) async fn agent_task_list(
 ) -> Reply {
     let app = launcher_only(&window)?;
     if before_task_id.as_deref().is_some_and(|id| !valid_id(id)) {
-        return Err("后台任务 ID 无效。".into());
+        return Err(crate::i18n::tr("后台任务 ID 无效。", "Invalid background task ID.").into());
     }
     let mut args = json!({});
     if let Some(id) = before_task_id {
@@ -3309,7 +3655,7 @@ pub(crate) async fn agent_task_list(
 pub(crate) async fn agent_task_detail(window: WebviewWindow, task_id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&task_id) {
-        return Err("后台任务 ID 无效。".into());
+        return Err(crate::i18n::tr("后台任务 ID 无效。", "Invalid background task ID.").into());
     }
     invoke(app, "background_detail", json!({ "taskId": task_id })).await
 }
@@ -3322,10 +3668,10 @@ pub(crate) async fn agent_task_create_topic(
 ) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&message_id) {
-        return Err("原消息标识无效。".into());
+        return Err(crate::i18n::tr("原消息标识无效。", "Invalid original message ID.").into());
     }
     if title.as_ref().is_some_and(|title| title.len() > 320) {
-        return Err("子话题标题过长。".into());
+        return Err(crate::i18n::tr("子话题标题过长。", "Sub-topic title is too long.").into());
     }
     let mut args = json!({ "messageId": message_id });
     if let Some(title) = title {
@@ -3338,7 +3684,7 @@ pub(crate) async fn agent_task_create_topic(
 pub(crate) async fn agent_task_move(window: WebviewWindow, run_id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&run_id) {
-        return Err("Agent 任务 ID 无效。".into());
+        return Err(crate::i18n::tr("Agent 任务 ID 无效。", "Invalid Agent task ID.").into());
     }
     invoke(app, "background_move", json!({ "runId": run_id })).await
 }
@@ -3354,14 +3700,18 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
     } = request;
     message.validate()?;
     if title.as_ref().is_some_and(|title| title.len() > 480) {
-        return Err("后台任务标题过长。".into());
+        return Err(
+            crate::i18n::tr("后台任务标题过长。", "Background task title is too long.").into(),
+        );
     }
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<AgentState>();
-        let _submission = agent
-            .submitting
-            .try_lock()
-            .map_err(|_| "Agent 正在提交另一条消息。")?;
+        let _submission = agent.submitting.try_lock().map_err(|_| {
+            crate::i18n::tr(
+                "Agent 正在提交另一条消息。",
+                "Agent is already submitting another message.",
+            )
+        })?;
         let client = agent.client(&app)?;
         let previous = agent.call_client(
             &client,
@@ -3401,14 +3751,14 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
         Ok(response)
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
 pub(crate) async fn agent_task_stop(window: WebviewWindow, task_id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&task_id) {
-        return Err("后台任务 ID 无效。".into());
+        return Err(crate::i18n::tr("后台任务 ID 无效。", "Invalid background task ID.").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<AgentState>();
@@ -3421,14 +3771,14 @@ pub(crate) async fn agent_task_stop(window: WebviewWindow, task_id: String) -> R
         Ok(stopped)
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
 pub(crate) async fn agent_task_retry(window: WebviewWindow, task_id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&task_id) {
-        return Err("后台任务 ID 无效。".into());
+        return Err(crate::i18n::tr("后台任务 ID 无效。", "Invalid background task ID.").into());
     }
     invoke(app, "background_retry", json!({ "taskId": task_id })).await
 }
@@ -3440,7 +3790,9 @@ pub(crate) async fn agent_schedule_create(
 ) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&request.request_id) {
-        return Err("定时任务请求 ID 无效。".into());
+        return Err(
+            crate::i18n::tr("定时任务请求 ID 无效。", "Invalid scheduled task request ID.").into(),
+        );
     }
     request.definition.validate()?;
     invoke(app, "schedule_create", json!(request)).await
@@ -3454,7 +3806,7 @@ pub(crate) async fn agent_schedule_update(
 ) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&schedule_id) {
-        return Err("定时任务 ID 无效。".into());
+        return Err(crate::i18n::tr("定时任务 ID 无效。", "Invalid scheduled task ID.").into());
     }
     request.validate()?;
     let mut args = json!(request);
@@ -3470,7 +3822,7 @@ pub(crate) async fn agent_schedule_set_enabled(
 ) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&schedule_id) {
-        return Err("定时任务 ID 无效。".into());
+        return Err(crate::i18n::tr("定时任务 ID 无效。", "Invalid scheduled task ID.").into());
     }
     invoke(
         app,
@@ -3484,7 +3836,7 @@ pub(crate) async fn agent_schedule_set_enabled(
 pub(crate) async fn agent_schedule_delete(window: WebviewWindow, schedule_id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&schedule_id) {
-        return Err("定时任务 ID 无效。".into());
+        return Err(crate::i18n::tr("定时任务 ID 无效。", "Invalid scheduled task ID.").into());
     }
     invoke(app, "schedule_delete", json!({ "scheduleId": schedule_id })).await
 }
@@ -3499,7 +3851,11 @@ fn skill_settings_window(window: &WebviewWindow) -> Result<AppHandle, String> {
         window.label(),
         "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
     ) {
-        return Err("请在 Agent 设置中管理技能。".into());
+        return Err(crate::i18n::tr(
+            "请在 Agent 设置中管理技能。",
+            "Please manage Skills in Agent Settings.",
+        )
+        .into());
     }
     Ok(window.app_handle().clone())
 }
@@ -3527,37 +3883,61 @@ pub(crate) async fn agent_skill_pick(window: WebviewWindow) -> Result<Option<Str
             .dialog()
             .file()
             .set_parent(&window)
-            .set_title("导入 SKILL.md")
+            .set_title(crate::i18n::tr("导入 SKILL.md", "Import SKILL.md"))
             .add_filter("Markdown", &["md"])
             .blocking_pick_file();
         let Some(file) = selected else {
             return Ok(None);
         };
-        let path = file.into_path().map_err(|_| "请选择本地 SKILL.md 文件。")?;
+        let path = file.into_path().map_err(|_| {
+            crate::i18n::tr("请选择本地 SKILL.md 文件。", "Please select a local SKILL.md file.")
+        })?;
         if !path
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
         {
-            return Err("请选择技能目录中的 SKILL.md 文件。".into());
+            return Err(crate::i18n::tr(
+                "请选择技能目录中的 SKILL.md 文件。",
+                "Please select a SKILL.md file inside a Skill directory.",
+            )
+            .into());
         }
-        let info = fs::metadata(&path).map_err(|_| "无法读取所选的技能文件。")?;
+        let info = fs::metadata(&path).map_err(|_| {
+            crate::i18n::tr("无法读取所选的技能文件。", "Unable to read the selected Skill file.")
+        })?;
         if !info.is_file() || info.len() > MAX_SKILL_BYTES as u64 {
-            return Err("请选择不超过 64 KiB 的 SKILL.md 文件。".into());
+            return Err(crate::i18n::tr(
+                "请选择不超过 64 KiB 的 SKILL.md 文件。",
+                "Please select a SKILL.md file no larger than 64 KiB.",
+            )
+            .into());
         }
         let mut markdown = String::new();
         fs::File::open(path)
-            .map_err(|_| "无法打开所选的技能文件。")?
+            .map_err(|_| {
+                crate::i18n::tr(
+                    "无法打开所选的技能文件。",
+                    "Unable to open the selected Skill file.",
+                )
+            })?
             .take((MAX_SKILL_BYTES + 1) as u64)
             .read_to_string(&mut markdown)
-            .map_err(|_| "无法读取文本，请检查文件是否使用 UTF-8 编码。")?;
+            .map_err(|_| {
+                crate::i18n::tr(
+                    "无法读取文本，请检查文件是否使用 UTF-8 编码。",
+                    "Unable to read file text. Please make sure the file is UTF-8 encoded.",
+                )
+            })?;
         if markdown.len() > MAX_SKILL_BYTES {
-            return Err("技能文件超过 64 KiB。".into());
+            return Err(crate::i18n::tr("技能文件超过 64 KiB。", "Skill file exceeds 64 KiB.").into());
         }
         Ok(Some(markdown))
     })
     .await
-    .map_err(|_| "无法打开技能文件选择窗口。")?
+    .map_err(|_| {
+        crate::i18n::tr("无法打开技能文件选择窗口。", "Unable to open the Skill file picker.")
+    })?
 }
 
 #[tauri::command]
@@ -3568,7 +3948,7 @@ pub(crate) async fn agent_skill_import(
 ) -> Reply {
     let app = skill_settings_window(&window)?;
     if markdown.len() > MAX_SKILL_BYTES {
-        return Err("技能文件超过 64 KiB。".into());
+        return Err(crate::i18n::tr("技能文件超过 64 KiB。", "Skill file exceeds 64 KiB.").into());
     }
     invoke(
         app,
@@ -3595,15 +3975,36 @@ pub(crate) async fn agent_skill_pick_folder(
     let app = skill_settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _dialog = app.state::<files::FileSaveState>().begin(window.label())?;
-        let Some(path) = files::pick_folder(&window, "选择技能文件夹（含 SKILL.md）")? else {
+        let Some(path) = files::pick_folder(
+            &window,
+            crate::i18n::tr(
+                "选择技能文件夹（含 SKILL.md）",
+                "Select Skill Folder (Containing SKILL.md)",
+            ),
+        )?
+        else {
             return Ok(None);
         };
-        let info = fs::metadata(&path).map_err(|_| "无法读取所选的技能文件夹。")?;
+        let info = fs::metadata(&path).map_err(|_| {
+            crate::i18n::tr(
+                "无法读取所选的技能文件夹。",
+                "Unable to read the selected Skill folder.",
+            )
+        })?;
         if !info.is_dir() {
-            return Err("请选择包含 SKILL.md 的技能文件夹。".into());
+            return Err(crate::i18n::tr(
+                "请选择包含 SKILL.md 的技能文件夹。",
+                "Please select a Skill folder containing SKILL.md.",
+            )
+            .into());
         }
         let has_skill_doc = fs::read_dir(&path)
-            .map_err(|_| "无法读取所选文件夹内容。")?
+            .map_err(|_| {
+                crate::i18n::tr(
+                    "无法读取所选文件夹内容。",
+                    "Unable to read the contents of the selected folder.",
+                )
+            })?
             .flatten()
             .any(|entry| {
                 entry
@@ -3613,12 +4014,21 @@ pub(crate) async fn agent_skill_pick_folder(
                     && entry.path().is_file()
             });
         if !has_skill_doc {
-            return Err("所选文件夹根目录下未找到 SKILL.md，请直接选择单个技能文件夹。".into());
+            return Err(crate::i18n::tr(
+                "所选文件夹根目录下未找到 SKILL.md，请直接选择单个技能文件夹。",
+                "SKILL.md was not found in the root of the selected folder. Please select a single Skill folder directly.",
+            )
+            .into());
         }
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
-    .map_err(|_| "无法打开技能文件夹选择窗口。")?
+    .map_err(|_| {
+        crate::i18n::tr(
+            "无法打开技能文件夹选择窗口。",
+            "Unable to open the Skill folder picker.",
+        )
+    })?
 }
 
 #[tauri::command]
@@ -3631,7 +4041,7 @@ pub(crate) async fn agent_sync_pick_folder(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= 120)
-        .unwrap_or("选择云同步文件夹")
+        .unwrap_or_else(|| crate::i18n::tr("选择云同步文件夹", "Select Cloud Sync Folder"))
         .to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let _dialog = app.state::<files::FileSaveState>().begin(window.label())?;
@@ -3641,7 +4051,7 @@ pub(crate) async fn agent_sync_pick_folder(
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
-    .map_err(|_| "无法打开文件夹选择窗口。")?
+    .map_err(|_| crate::i18n::tr("无法打开文件夹选择窗口。", "Unable to open the folder picker."))?
 }
 
 #[tauri::command]
@@ -3840,11 +4250,15 @@ pub(crate) async fn agent_skill_reveal(
         let target_str = raw
             .get("path")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
-        let target = std::fs::canonicalize(target_str)
-            .map_err(|_| "找不到对应的技能目录。".to_owned())?;
+            .ok_or_else(|| protocol_error().to_owned())?;
+        let target = std::fs::canonicalize(target_str).map_err(|_| {
+            crate::i18n::tr("找不到对应的技能目录。", "Skill directory not found.").to_owned()
+        })?;
         if !target.is_dir() {
-            return Err("目标路径不是有效目录。".into());
+            return Err(
+                crate::i18n::tr("目标路径不是有效目录。", "Target path is not a valid directory.")
+                    .into(),
+            );
         }
         #[cfg(target_os = "macos")]
         let opened = Command::new("/usr/bin/open")
@@ -3853,12 +4267,16 @@ pub(crate) async fn agent_skill_reveal(
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
-        opened
-            .then_some(())
-            .ok_or_else(|| "无法在访达中打开该技能目录。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法在访达中打开该技能目录。",
+                "Unable to open this Skill directory in Finder.",
+            )
+            .into()
+        })
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -3870,7 +4288,7 @@ pub(crate) async fn agent_tool_data_reveal(
     let app = launcher_only(&window)?;
     let trimmed = tool_id.trim().to_owned();
     if trimmed.is_empty() || trimmed.len() > 120 {
-        return Err("工具标识无效。".into());
+        return Err(crate::i18n::tr("工具标识无效。", "Invalid Micro-Tool ID.").into());
     }
     let clean_project_id = project_id
         .map(|s| s.trim().to_owned())
@@ -3888,11 +4306,19 @@ pub(crate) async fn agent_tool_data_reveal(
         let target_str = raw
             .get("path")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
-        let target = std::fs::canonicalize(target_str)
-            .map_err(|_| "找不到对应的小工具数据目录。".to_owned())?;
+            .ok_or_else(|| protocol_error().to_owned())?;
+        let target = std::fs::canonicalize(target_str).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的小工具数据目录。",
+                "Micro-Tool data directory not found.",
+            )
+            .to_owned()
+        })?;
         if !target.is_dir() {
-            return Err("目标路径不是有效目录。".into());
+            return Err(
+                crate::i18n::tr("目标路径不是有效目录。", "Target path is not a valid directory.")
+                    .into(),
+            );
         }
         #[cfg(target_os = "macos")]
         let opened = Command::new("/usr/bin/open")
@@ -3901,12 +4327,16 @@ pub(crate) async fn agent_tool_data_reveal(
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
-        opened
-            .then_some(())
-            .ok_or_else(|| "无法在访达中打开该小工具数据目录。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法在访达中打开该小工具数据目录。",
+                "Unable to open this Micro-Tool data directory in Finder.",
+            )
+            .into()
+        })
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -3920,7 +4350,7 @@ pub(crate) async fn agent_tool_source_reveal(
         .filter(|s| !s.is_empty());
     if let Some(ref id) = trimmed {
         if id.len() > 120 {
-            return Err("工具标识无效。".into());
+            return Err(crate::i18n::tr("工具标识无效。", "Invalid Micro-Tool ID.").into());
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -3934,11 +4364,19 @@ pub(crate) async fn agent_tool_source_reveal(
         let target_str = raw
             .get("path")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
-        let target = std::fs::canonicalize(target_str)
-            .map_err(|_| "找不到对应的小工具源码目录。".to_owned())?;
+            .ok_or_else(|| protocol_error().to_owned())?;
+        let target = std::fs::canonicalize(target_str).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的小工具源码目录。",
+                "Micro-Tool source directory not found.",
+            )
+            .to_owned()
+        })?;
         if !target.is_dir() {
-            return Err("目标路径不是有效目录。".into());
+            return Err(
+                crate::i18n::tr("目标路径不是有效目录。", "Target path is not a valid directory.")
+                    .into(),
+            );
         }
         #[cfg(target_os = "macos")]
         let opened = Command::new("/usr/bin/open")
@@ -3947,12 +4385,16 @@ pub(crate) async fn agent_tool_source_reveal(
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
-        opened
-            .then_some(())
-            .ok_or_else(|| "无法在访达中打开该小工具源码目录。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法在访达中打开该小工具源码目录。",
+                "Unable to open this Micro-Tool source directory in Finder.",
+            )
+            .into()
+        })
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 /// Blind-write handler for `secret_input` approval requests.
@@ -3967,14 +4409,21 @@ pub(crate) async fn agent_secret_approval_submit(
 ) -> Reply {
     let label = window.label();
     if !matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL) {
-        return Err("机密信息仅允许在 Keyline 桌面工作台录入。".into());
+        return Err(crate::i18n::tr(
+            "机密信息仅允许在 Keyline 桌面工作台录入。",
+            "Secrets can only be entered in the Keyline desktop Workspace.",
+        )
+        .into());
     }
     let approval_id = approval_id.trim().to_owned();
     if !valid_id(&approval_id) {
-        return Err("审批标识无效。".into());
+        return Err(crate::i18n::tr("审批标识无效。", "Invalid approval ID.").into());
     }
     if values.is_empty() || values.len() > 32 {
-        return Err("请填写至少一项机密内容。".into());
+        return Err(
+            crate::i18n::tr("请填写至少一项机密内容。", "Please enter at least one secret value.")
+                .into(),
+        );
     }
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3992,25 +4441,55 @@ pub(crate) async fn agent_secret_approval_submit(
             .and_then(Value::as_str)
             .unwrap_or_default();
         if action_kind != "secret_input" {
-            return Err("该审批项不是机密盲填请求。".into());
+            return Err(crate::i18n::tr(
+                "该审批项不是机密盲填请求。",
+                "This approval item is not a blind-write secret request.",
+            )
+            .into());
         }
         if status != "pending" {
-            return Err("该机密录入请求已处理或已失效。".into());
+            return Err(crate::i18n::tr(
+                "该机密录入请求已处理或已失效。",
+                "This secret input request has already been handled or has expired.",
+            )
+            .into());
         }
         let detail = approval
             .get("detail")
             .and_then(Value::as_object)
-            .ok_or_else(|| "机密请求缺少目标定义。".to_owned())?;
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "机密请求缺少目标定义。",
+                    "Secret request is missing a target definition.",
+                )
+                .to_owned()
+            })?;
         let target = detail
             .get("target")
             .and_then(Value::as_object)
-            .ok_or_else(|| "机密请求缺少写入目标。".to_owned())?;
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "机密请求缺少写入目标。",
+                    "Secret request is missing a write target.",
+                )
+                .to_owned()
+            })?;
         let fields = detail
             .get("fields")
             .and_then(Value::as_array)
-            .ok_or_else(|| "机密请求缺少字段定义。".to_owned())?;
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "机密请求缺少字段定义。",
+                    "Secret request is missing field definitions.",
+                )
+                .to_owned()
+            })?;
         if fields.is_empty() || fields.len() > 16 {
-            return Err("机密请求字段定义无效。".into());
+            return Err(crate::i18n::tr(
+                "机密请求字段定义无效。",
+                "Invalid secret request field definitions.",
+            )
+            .into());
         }
 
         struct SubmittedField {
@@ -4058,7 +4537,11 @@ pub(crate) async fn agent_secret_approval_submit(
                         .get("label")
                         .and_then(Value::as_str)
                         .unwrap_or(id);
-                    return Err(format!("请填写「{label}」。"));
+                    return Err(if crate::i18n::is_en() {
+                        format!("Please enter \"{label}\".")
+                    } else {
+                        format!("请填写「{label}」。")
+                    });
                 }
                 continue;
             }
@@ -4072,7 +4555,11 @@ pub(crate) async fn agent_secret_approval_submit(
         drop(values);
 
         if submitted.is_empty() {
-            return Err("请至少填写一项机密内容后再保存。".into());
+            return Err(crate::i18n::tr(
+                "请至少填写一项机密内容后再保存。",
+                "Please enter at least one secret value before saving.",
+            )
+            .into());
         }
 
         let target_kind = target
@@ -4093,7 +4580,10 @@ pub(crate) async fn agent_secret_approval_submit(
                 let tool_slug = target
                     .get("toolSlug")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "缺少小工具标识。".to_owned())?;
+                    .ok_or_else(|| {
+                        crate::i18n::tr("缺少小工具标识。", "Missing Micro-Tool identifier.")
+                            .to_owned()
+                    })?;
                 let project_scope = target.get("projectScope").and_then(Value::as_str);
                 for item in &submitted {
                     credentials::tool_secret_set(
@@ -4109,21 +4599,33 @@ pub(crate) async fn agent_secret_approval_submit(
                 let service = target
                     .get("service")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "缺少钥匙串项目名称。".to_owned())?;
+                    .ok_or_else(|| {
+                        crate::i18n::tr("缺少钥匙串项目名称。", "Missing Keychain service name.")
+                            .to_owned()
+                    })?;
                 let account = target
                     .get("account")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "缺少钥匙串账户名称。".to_owned())?;
-                let first = submitted
-                    .first()
-                    .ok_or_else(|| "请填写要存入钥匙串的密码或令牌。".to_owned())?;
+                    .ok_or_else(|| {
+                        crate::i18n::tr("缺少钥匙串账户名称。", "Missing Keychain account name.")
+                            .to_owned()
+                    })?;
+                let first = submitted.first().ok_or_else(|| {
+                    crate::i18n::tr(
+                        "请填写要存入钥匙串的密码或令牌。",
+                        "Please enter the password or token to save to Keychain.",
+                    )
+                    .to_owned()
+                })?;
                 credentials::keychain_generic_set(&app, service, account, &first.value)?;
             }
             "mcp_secret" => {
                 let server_id = target
                     .get("serverId")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "缺少 MCP 服务标识。".to_owned())?;
+                    .ok_or_else(|| {
+                        crate::i18n::tr("缺少 MCP 服务标识。", "Missing MCP server ID.").to_owned()
+                    })?;
                 let mut env_entries: Vec<(String, String)> = Vec::new();
                 let mut header_entries: Vec<(String, String)> = Vec::new();
                 for item in &submitted {
@@ -4146,7 +4648,13 @@ pub(crate) async fn agent_secret_approval_submit(
                 let credential_key = target
                     .get("credentialKey")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "缺少连接器凭据标识。".to_owned())?;
+                    .ok_or_else(|| {
+                        crate::i18n::tr(
+                            "缺少连接器凭据标识。",
+                            "Missing connector credential key.",
+                        )
+                        .to_owned()
+                    })?;
                 let entries: Vec<(String, String)> = submitted
                     .iter()
                     .map(|item| (item.target_key.clone(), item.value.clone()))
@@ -4193,7 +4701,13 @@ pub(crate) async fn agent_secret_approval_submit(
                 fulfilled["expiresInSeconds"] = json!(bundle.ttl_secs);
                 fulfilled["secretFiles"] = json!(bundle.files);
             }
-            _ => return Err("不支持的机密写入目标类型。".into()),
+            _ => {
+                return Err(crate::i18n::tr(
+                    "不支持的机密写入目标类型。",
+                    "Unsupported secret write target type.",
+                )
+                .into())
+            }
         }
 
         // Explicitly drop all plaintext values before notifying the Node engine.
@@ -4217,7 +4731,7 @@ pub(crate) async fn agent_secret_approval_submit(
         resolve_res
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 /// Direct 0-Token blind-write command for A2UI micro-tool `prompt_secret` flows.
@@ -4235,19 +4749,23 @@ pub(crate) async fn agent_tool_secret_set(
     let allowed = matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
         || crate::launcher::pinned::is_pinned_label(label);
     if !allowed {
-        return Err("当前窗口无权写入小工具密钥。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权写入小工具密钥。",
+            "This window does not have permission to save Micro-Tool secrets.",
+        )
+        .into());
     }
     let tool_id = tool_id.trim().to_owned();
     let key = key.trim().to_owned();
     let clean_value = value.trim().to_owned();
     if tool_id.is_empty() || tool_id.len() > 120 {
-        return Err("工具标识无效。".into());
+        return Err(crate::i18n::tr("工具标识无效。", "Invalid Micro-Tool ID.").into());
     }
     if key.is_empty() || key.len() > 64 {
-        return Err("密钥键名无效。".into());
+        return Err(crate::i18n::tr("密钥键名无效。", "Invalid secret key name.").into());
     }
     if clean_value.is_empty() {
-        return Err("密钥内容不能为空。".into());
+        return Err(crate::i18n::tr("密钥内容不能为空。", "Secret value cannot be empty.").into());
     }
     let clean_project_id = project_id
         .map(|s| s.trim().to_owned())
@@ -4268,18 +4786,22 @@ pub(crate) async fn agent_tool_secret_set(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if !allowed_perm {
-            return Err("该小工具未声明 secrets 权限，已拒绝写入密钥。".into());
+            return Err(crate::i18n::tr(
+                "该小工具未声明 secrets 权限，已拒绝写入密钥。",
+                "This Micro-Tool does not declare the secrets permission; writing the secret was denied.",
+            )
+            .into());
         }
         let slug = resolved
             .get("slug")
             .and_then(Value::as_str)
-            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
+            .ok_or_else(|| protocol_error().to_owned())?;
         let project_scope = resolved.get("projectScope").and_then(Value::as_str);
         credentials::tool_secret_set(&app, slug, project_scope, &key, &clean_value)?;
         Ok(json!({ "ok": true, "key": key }))
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -4293,12 +4815,16 @@ pub(crate) async fn agent_tool_secret_delete(
     let allowed = matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
         || crate::launcher::pinned::is_pinned_label(label);
     if !allowed {
-        return Err("当前窗口无权删除小工具密钥。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权删除小工具密钥。",
+            "This window does not have permission to delete Micro-Tool secrets.",
+        )
+        .into());
     }
     let tool_id = tool_id.trim().to_owned();
     let key = key.trim().to_owned();
     if tool_id.is_empty() || tool_id.len() > 120 || key.is_empty() || key.len() > 64 {
-        return Err("参数无效。".into());
+        return Err(crate::i18n::tr("参数无效。", "Invalid parameters.").into());
     }
     let clean_project_id = project_id
         .map(|s| s.trim().to_owned())
@@ -4317,13 +4843,13 @@ pub(crate) async fn agent_tool_secret_delete(
         let slug = resolved
             .get("slug")
             .and_then(Value::as_str)
-            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
+            .ok_or_else(|| protocol_error().to_owned())?;
         let project_scope = resolved.get("projectScope").and_then(Value::as_str);
         let deleted = credentials::tool_secret_delete(&app, slug, project_scope, &key)?;
         Ok(json!({ "ok": true, "deleted": deleted, "key": key }))
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -4344,7 +4870,7 @@ pub(crate) async fn agent_memory_graph_versions(
 ) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&id) {
-        return Err("记忆标识无效。".into());
+        return Err(crate::i18n::tr("记忆标识无效。", "Invalid memory ID.").into());
     }
     let mut args = json!({ "id": id });
     if let Some(version) = version {
@@ -4401,7 +4927,11 @@ fn check_draft_preview_window(window: &WebviewWindow) -> Result<AppHandle, Strin
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
     ) {
-        return Err("当前窗口无权预览待发送附件。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权预览待发送附件。",
+            "This window does not have permission to preview draft attachments.",
+        )
+        .into());
     }
     Ok(window.app_handle().clone())
 }
@@ -4416,7 +4946,9 @@ pub(crate) async fn agent_draft_attachment_read(
 ) -> Result<DraftAttachmentSliceResponse, String> {
     let app = check_draft_preview_window(&window)?;
     if !valid_id(&context_id) || !valid_id(&id) {
-        return Err("待发送附件标识无效。".into());
+        return Err(
+            crate::i18n::tr("待发送附件标识无效。", "Invalid draft attachment ID.").into(),
+        );
     }
     let start = offset.unwrap_or(0);
     let max_len = length
@@ -4463,7 +4995,7 @@ pub(crate) async fn agent_draft_attachment_read(
         }
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -4474,7 +5006,9 @@ pub(crate) async fn agent_draft_attachment_open(
 ) -> Result<(), String> {
     let app = check_draft_preview_window(&window)?;
     if !valid_id(&context_id) || !valid_id(&id) {
-        return Err("待发送附件标识无效。".into());
+        return Err(
+            crate::i18n::tr("待发送附件标识无效。", "Invalid draft attachment ID.").into(),
+        );
     }
     tauri::async_runtime::spawn_blocking(move || {
         let attachment = app.state::<AgentState>().attachment(&context_id, &id)?;
@@ -4489,12 +5023,21 @@ pub(crate) async fn agent_draft_attachment_open(
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
-            return Err("出于安全考虑，此类型文件暂不支持直接用系统应用打开。".into());
+            return Err(crate::i18n::tr(
+                "出于安全考虑，此类型文件暂不支持直接用系统应用打开。",
+                "For security reasons, this file type cannot be opened directly with a system app.",
+            )
+            .into());
         }
         let dir = std::env::temp_dir()
             .join("keyline-draft-preview")
             .join(&id);
-        std::fs::create_dir_all(&dir).map_err(|_| "无法创建临时预览目录。")?;
+        std::fs::create_dir_all(&dir).map_err(|_| {
+            crate::i18n::tr(
+                "无法创建临时预览目录。",
+                "Unable to create temporary preview directory.",
+            )
+        })?;
         let target = dir.join(&name);
         if target.exists() {
             let _ = std::fs::remove_file(&target);
@@ -4512,19 +5055,23 @@ pub(crate) async fn agent_draft_attachment_open(
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
-        opened
-            .then_some(())
-            .ok_or_else(|| "无法使用系统应用打开该文件。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法使用系统应用打开该文件。",
+                "Unable to open this file with a system app.",
+            )
+            .into()
+        })
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
 pub(crate) async fn agent_artifact_get(window: WebviewWindow, id: String) -> Reply {
     let app = launcher_only(&window)?;
     if !valid_id(&id) {
-        return Err("产物标识无效。".into());
+        return Err(crate::i18n::tr("产物标识无效。", "Invalid artifact ID.").into());
     }
     invoke(app, "artifact_get", json!({ "id": id })).await
 }
@@ -4583,11 +5130,23 @@ fn convert_legacy_doc_to_html_blocking(path: &std::path::Path, ext: &str) -> Res
     let format = match ext {
         "doc" => "doc",
         "webarchive" => "webarchive",
-        _ => return Err("不支持对该文件类型执行旧版文档转换。".into()),
+        _ => {
+            return Err(crate::i18n::tr(
+                "不支持对该文件类型执行旧版文档转换。",
+                "Legacy document conversion is not supported for this file type.",
+            )
+            .into())
+        }
     };
-    let meta = std::fs::metadata(path).map_err(|_| "找不到要预览的文件。".to_owned())?;
+    let meta = std::fs::metadata(path).map_err(|_| {
+        crate::i18n::tr("找不到要预览的文件。", "File to preview not found.").to_owned()
+    })?;
     if !meta.is_file() || meta.len() > LEGACY_HTML_PREVIEW_MAX_INPUT_BYTES {
-        return Err("文件过大或不可读，请用系统应用打开查看。".into());
+        return Err(crate::i18n::tr(
+            "文件过大或不可读，请用系统应用打开查看。",
+            "File is too large or unreadable. Please open it with a system app.",
+        )
+        .into());
     }
     #[cfg(target_os = "macos")]
     {
@@ -4595,42 +5154,71 @@ fn convert_legacy_doc_to_html_blocking(path: &std::path::Path, ext: &str) -> Res
             .args(["-format", format, "-convert", "html", "-encoding", "UTF-8", "-stdout"])
             .arg(path)
             .output()
-            .map_err(|_| "无法调用系统文档转换工具。".to_owned())?;
+            .map_err(|_| {
+                crate::i18n::tr(
+                    "无法调用系统文档转换工具。",
+                    "Unable to run the system document conversion tool.",
+                )
+                .to_owned()
+            })?;
         if !output.status.success() || output.stdout.is_empty() {
-            return Err("系统无法转换此旧版文档，请用系统应用打开查看。".into());
+            return Err(crate::i18n::tr(
+                "系统无法转换此旧版文档，请用系统应用打开查看。",
+                "The system could not convert this legacy document. Please open it with a system app.",
+            )
+            .into());
         }
         if output.stdout.len() > LEGACY_HTML_PREVIEW_MAX_OUTPUT_BYTES {
-            return Err("转换后的预览内容过大，请用系统应用打开查看。".into());
+            return Err(crate::i18n::tr(
+                "转换后的预览内容过大，请用系统应用打开查看。",
+                "Converted preview is too large. Please open the file with a system app.",
+            )
+            .into());
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = format;
-        Err("当前系统暂不支持旧版 .doc 内置转换，请用系统应用打开查看。".into())
+        Err(crate::i18n::tr(
+            "当前系统暂不支持旧版 .doc 内置转换，请用系统应用打开查看。",
+            "Built-in conversion for legacy .doc files is not supported on this platform yet. Please open the file with a system app.",
+        )
+        .into())
     }
 }
 
 fn resolve_artifact_target_blocking(app: &AppHandle, id: &str) -> Result<(Artifact, PathBuf), String> {
     if !valid_id(id) {
-        return Err("产物标识无效。".into());
+        return Err(crate::i18n::tr("产物标识无效。", "Invalid artifact ID.").into());
     }
     let raw = app
         .state::<AgentState>()
         .call(app, "artifact_resolve", json!({ "id": id }))?;
     let resolved: ResolvedArtifact =
-        serde_json::from_value(raw).map_err(|_| PROTOCOL_ERROR.to_owned())?;
-    let expected_data_dir = std::fs::canonicalize(data_directory(app)?)
-        .map_err(|_| "找不到 Agent 数据目录。".to_owned())?;
-    let canonical_root = std::fs::canonicalize(&resolved.root_path)
-        .map_err(|_| "找不到产物存储根目录。".to_owned())?;
-    let canonical_target = std::fs::canonicalize(&resolved.path)
-        .map_err(|_| "找不到对应的产物文件。".to_owned())?;
+        serde_json::from_value(raw).map_err(|_| protocol_error().to_owned())?;
+    let expected_data_dir = std::fs::canonicalize(data_directory(app)?).map_err(|_| {
+        crate::i18n::tr("找不到 Agent 数据目录。", "Agent data directory not found.").to_owned()
+    })?;
+    let canonical_root = std::fs::canonicalize(&resolved.root_path).map_err(|_| {
+        crate::i18n::tr(
+            "找不到产物存储根目录。",
+            "Artifact storage root directory not found.",
+        )
+        .to_owned()
+    })?;
+    let canonical_target = std::fs::canonicalize(&resolved.path).map_err(|_| {
+        crate::i18n::tr("找不到对应的产物文件。", "Artifact file not found.").to_owned()
+    })?;
     if !canonical_target.is_file()
         || !canonical_target.starts_with(&expected_data_dir)
         || !canonical_target.starts_with(&canonical_root)
     {
-        return Err("安全校验失败：产物路径超出数据目录范围。".into());
+        return Err(crate::i18n::tr(
+            "安全校验失败：产物路径超出数据目录范围。",
+            "Security check failed: artifact path is outside the data directory.",
+        )
+        .into());
     }
     Ok((resolved.artifact, canonical_target))
 }
@@ -4648,15 +5236,23 @@ pub(crate) async fn agent_artifact_save(
         resolve_artifact_target_blocking(&resolve_app, &resolve_id)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())??;
-    let slot = files::window_slot(window.label()).ok_or("当前窗口无法保存文件。")?;
+    .map_err(|_| worker_error().to_owned())??;
+    let slot = files::window_slot(window.label()).ok_or_else(|| {
+        crate::i18n::tr("当前窗口无法保存文件。", "Files cannot be saved from this window.")
+    })?;
     let _dialog = state.begin(slot)?;
     let name = files::sanitize_name(&artifact.name);
     let destination = tauri::async_runtime::spawn_blocking(move || {
-        files::save_file(&window, "保存 Agent 产物", name)
+        files::save_file(
+            &window,
+            crate::i18n::tr("保存 Agent 产物", "Save Agent Artifact"),
+            name,
+        )
     })
     .await
-    .map_err(|_| "无法打开文件保存对话框。")??;
+    .map_err(|_| {
+        crate::i18n::tr("无法打开文件保存对话框。", "Unable to open the save file dialog.")
+    })??;
     let Some(path) = destination else {
         return Ok(false);
     };
@@ -4665,14 +5261,14 @@ pub(crate) async fn agent_artifact_save(
         Ok(true)
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
 pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Result<(), String> {
     let app = launcher_only(&window)?;
     if !valid_id(&id) {
-        return Err("附件标识无效。".into());
+        return Err(crate::i18n::tr("附件标识无效。", "Invalid attachment ID.").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
@@ -4683,12 +5279,26 @@ pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Re
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
-            return Err("出于安全考虑，此类型文件请先保存后再手动处理。".into());
+            return Err(crate::i18n::tr(
+                "出于安全考虑，此类型文件请先保存后再手动处理。",
+                "For security reasons, please save this file first before handling it manually.",
+            )
+            .into());
         }
         let dir = std::env::temp_dir().join("keyline-artifact-preview").join(&id);
-        std::fs::create_dir_all(&dir).map_err(|_| "无法创建临时预览目录。")?;
+        std::fs::create_dir_all(&dir).map_err(|_| {
+            crate::i18n::tr(
+                "无法创建临时预览目录。",
+                "Unable to create temporary preview directory.",
+            )
+        })?;
         let target = dir.join(&name);
-        std::fs::copy(&blob_path, &target).map_err(|_| "无法写入临时预览文件。")?;
+        std::fs::copy(&blob_path, &target).map_err(|_| {
+            crate::i18n::tr(
+                "无法写入临时预览文件。",
+                "Unable to write temporary preview file.",
+            )
+        })?;
         #[cfg(target_os = "macos")]
         let opened = Command::new("/usr/bin/open")
             .arg(&target)
@@ -4696,10 +5306,16 @@ pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Re
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
-        opened.then_some(()).ok_or_else(|| "无法使用系统应用打开该文件。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法使用系统应用打开该文件。",
+                "Unable to open this file with a system app.",
+            )
+            .into()
+        })
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
@@ -4709,7 +5325,7 @@ pub(crate) async fn agent_artifact_preview_html(
 ) -> Result<String, String> {
     let app = launcher_only(&window)?;
     if !valid_id(&id) {
-        return Err("附件标识无效。".into());
+        return Err(crate::i18n::tr("附件标识无效。", "Invalid attachment ID.").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
@@ -4722,7 +5338,7 @@ pub(crate) async fn agent_artifact_preview_html(
         convert_legacy_doc_to_html_blocking(&blob_path, &ext)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 fn is_safe_protocol_mime(mime: &str) -> bool {
@@ -5035,7 +5651,7 @@ fn resolve_workspace_target_blocking(
     relative_path: Option<&str>,
 ) -> Result<(WorkspaceResolvedTarget, PathBuf), String> {
     if !matches!(scope, "agent" | "matter" | "org" | "project") {
-        return Err("无效的工作区范围。".into());
+        return Err(crate::i18n::tr("无效的工作区范围。", "Invalid workspace scope.").into());
     }
     let mut payload = json!({ "scope": scope });
     if let Some(id) = agent_id.filter(|s| !s.trim().is_empty()) {
@@ -5060,13 +5676,27 @@ fn resolve_workspace_target_blocking(
         .state::<AgentState>()
         .call(app, "workspace_file_resolve", payload)?;
     let resolved: WorkspaceResolvedTarget =
-        serde_json::from_value(raw).map_err(|_| PROTOCOL_ERROR.to_owned())?;
-    let canonical_root = std::fs::canonicalize(&resolved.root_path)
-        .map_err(|_| "找不到对应的工作区根目录。".to_owned())?;
-    let canonical_target = std::fs::canonicalize(&resolved.path)
-        .map_err(|_| "找不到对应的工作区文件或目录。".to_owned())?;
+        serde_json::from_value(raw).map_err(|_| protocol_error().to_owned())?;
+    let canonical_root = std::fs::canonicalize(&resolved.root_path).map_err(|_| {
+        crate::i18n::tr(
+            "找不到对应的工作区根目录。",
+            "Workspace root directory not found.",
+        )
+        .to_owned()
+    })?;
+    let canonical_target = std::fs::canonicalize(&resolved.path).map_err(|_| {
+        crate::i18n::tr(
+            "找不到对应的工作区文件或目录。",
+            "Workspace file or directory not found.",
+        )
+        .to_owned()
+    })?;
     if !canonical_root.is_dir() || !canonical_target.starts_with(&canonical_root) {
-        return Err("安全校验失败：目标路径超出工作区范围。".into());
+        return Err(crate::i18n::tr(
+            "安全校验失败：目标路径超出工作区范围。",
+            "Security check failed: target path is outside the workspace.",
+        )
+        .into());
     }
     Ok((resolved, canonical_target))
 }
@@ -5112,12 +5742,13 @@ pub(crate) async fn agent_workspace_reveal(
                 .status()
                 .is_ok_and(|status| status.success())
         };
-        opened
-            .then_some(())
-            .ok_or_else(|| "无法在访达中打开该路径。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr("无法在访达中打开该路径。", "Unable to reveal this path in Finder.")
+                .into()
+        })
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -5134,7 +5765,10 @@ pub(crate) async fn agent_workspace_open_file(
 ) -> Result<(), String> {
     launcher_only(&window)?;
     if relative_path.trim().is_empty() {
-        return Err("请指定要打开的工作区文件。".into());
+        return Err(
+            crate::i18n::tr("请指定要打开的工作区文件。", "Please specify a workspace file to open.")
+                .into(),
+        );
     }
     tauri::async_runtime::spawn_blocking(move || {
         let (resolved, target) = resolve_workspace_target_blocking(
@@ -5148,7 +5782,9 @@ pub(crate) async fn agent_workspace_open_file(
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
-            return Err("目标不是可打开的文件。".into());
+            return Err(
+                crate::i18n::tr("目标不是可打开的文件。", "Target is not an openable file.").into(),
+            );
         }
         let name = files::sanitize_name(&resolved.name);
         let ext = std::path::Path::new(&name)
@@ -5157,7 +5793,11 @@ pub(crate) async fn agent_workspace_open_file(
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
-            return Err("出于安全考虑，此类型文件请在访达中查看后手动处理。".into());
+            return Err(crate::i18n::tr(
+                "出于安全考虑，此类型文件请在访达中查看后手动处理。",
+                "For security reasons, please reveal this file in Finder and handle it manually.",
+            )
+            .into());
         }
         #[cfg(target_os = "macos")]
         let opened = Command::new("/usr/bin/open")
@@ -5166,12 +5806,16 @@ pub(crate) async fn agent_workspace_open_file(
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
-        opened
-            .then_some(())
-            .ok_or_else(|| "无法使用系统应用打开该文件。".into())
+        opened.then_some(()).ok_or_else(|| {
+            crate::i18n::tr(
+                "无法使用系统应用打开该文件。",
+                "Unable to open this file with a system app.",
+            )
+            .into()
+        })
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -5188,7 +5832,11 @@ pub(crate) async fn agent_workspace_preview_html(
 ) -> Result<String, String> {
     launcher_only(&window)?;
     if relative_path.trim().is_empty() {
-        return Err("请指定要预览的工作区文件。".into());
+        return Err(crate::i18n::tr(
+            "请指定要预览的工作区文件。",
+            "Please specify a workspace file to preview.",
+        )
+        .into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let (resolved, target) = resolve_workspace_target_blocking(
@@ -5202,7 +5850,10 @@ pub(crate) async fn agent_workspace_preview_html(
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
-            return Err("目标不是可预览的文件。".into());
+            return Err(
+                crate::i18n::tr("目标不是可预览的文件。", "Target is not a previewable file.")
+                    .into(),
+            );
         }
         let name = files::sanitize_name(&resolved.name);
         let ext = std::path::Path::new(&name)
@@ -5213,7 +5864,7 @@ pub(crate) async fn agent_workspace_preview_html(
         convert_legacy_doc_to_html_blocking(&target, &ext)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -5231,7 +5882,10 @@ pub(crate) async fn agent_workspace_save_file(
 ) -> Result<bool, String> {
     launcher_only(&window)?;
     if relative_path.trim().is_empty() {
-        return Err("请指定要保存的工作区文件。".into());
+        return Err(
+            crate::i18n::tr("请指定要保存的工作区文件。", "Please specify a workspace file to save.")
+                .into(),
+        );
     }
     let app_for_resolve = app.clone();
     let (resolved, target) = tauri::async_runtime::spawn_blocking(move || {
@@ -5247,18 +5901,26 @@ pub(crate) async fn agent_workspace_save_file(
         )
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())??;
+    .map_err(|_| worker_error().to_owned())??;
     if resolved.is_dir || !target.is_file() {
-        return Err("只能另存普通文件。".into());
+        return Err(crate::i18n::tr("只能另存普通文件。", "Only regular files can be saved.").into());
     }
-    let slot = files::window_slot(window.label()).ok_or("当前窗口无法保存文件。")?;
+    let slot = files::window_slot(window.label()).ok_or_else(|| {
+        crate::i18n::tr("当前窗口无法保存文件。", "Files cannot be saved from this window.")
+    })?;
     let _dialog = state.begin(slot)?;
     let name = files::sanitize_name(&resolved.name);
     let destination = tauri::async_runtime::spawn_blocking(move || {
-        files::save_file(&window, "另存工作区文件", name)
+        files::save_file(
+            &window,
+            crate::i18n::tr("另存工作区文件", "Save Workspace File As"),
+            name,
+        )
     })
     .await
-    .map_err(|_| "无法打开文件保存对话框。")??;
+    .map_err(|_| {
+        crate::i18n::tr("无法打开文件保存对话框。", "Unable to open the save file dialog.")
+    })??;
     let Some(dest) = destination else {
         return Ok(false);
     };
@@ -5267,7 +5929,7 @@ pub(crate) async fn agent_workspace_save_file(
         Ok(true)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 #[tauri::command]
@@ -5281,15 +5943,27 @@ pub(crate) async fn agent_project_wiki_import_files(
     launcher_only(&window)?;
     let clean_project_id = project_id.trim().to_owned();
     if clean_project_id.is_empty() {
-        return Err("请提供有效的项目标识。".into());
+        return Err(
+            crate::i18n::tr("请提供有效的项目标识。", "Please provide a valid project ID.").into(),
+        );
     }
-    let slot = files::window_slot(window.label()).ok_or("当前窗口无法导入文件。")?;
+    let slot = files::window_slot(window.label()).ok_or_else(|| {
+        crate::i18n::tr("当前窗口无法导入文件。", "Files cannot be imported from this window.")
+    })?;
     let _dialog = state.begin(slot)?;
     let selected = tauri::async_runtime::spawn_blocking(move || {
-        files::pick_files(&window, "导入文件到项目资料库")
+        files::pick_files(
+            &window,
+            crate::i18n::tr(
+                "导入文件到项目资料库",
+                "Import Files to Project Knowledge Base",
+            ),
+        )
     })
     .await
-    .map_err(|_| "无法打开文件选择对话框。")??;
+    .map_err(|_| {
+        crate::i18n::tr("无法打开文件选择对话框。", "Unable to open the file picker dialog.")
+    })??;
     if selected.is_empty() {
         return Ok(Vec::new());
     }
@@ -5325,7 +5999,7 @@ pub(crate) async fn agent_project_wiki_import_files(
         Ok(imported)
     })
     .await
-    .map_err(|_| WORKER_ERROR.to_owned())?
+    .map_err(|_| worker_error().to_owned())?
 }
 
 fn serve_workspace_file_protocol(
@@ -6245,7 +6919,7 @@ mod tests {
         let disc_err =
             enqueue_rpc_frame(&full_tx, b"three\n".to_vec(), Duration::from_millis(50))
                 .unwrap_err();
-        assert_eq!(disc_err, WORKER_ERROR);
+        assert_eq!(disc_err, worker_error());
     }
 
     #[test]

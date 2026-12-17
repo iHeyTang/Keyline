@@ -12,13 +12,14 @@ import {
   StreamCardIcon,
   StreamCardPill,
 } from "../shared/StreamCard";
+import { useI18n, tr as globalTr, getIntlLocale } from "../shared/i18n";
 
-export const DOC_STATUS_META: Record<MatterDocumentStatus, { label: string; tone: "ok" | "warn" | "busy" | "muted" }> = {
-  draft: { label: "草稿", tone: "muted" },
-  proposed: { label: "待批准", tone: "warn" },
-  approved: { label: "已批准", tone: "ok" },
-  changes_requested: { label: "待修改", tone: "busy" },
-  archived: { label: "已归档", tone: "muted" },
+export const DOC_STATUS_META: Record<MatterDocumentStatus, { readonly label: string; readonly tone: "ok" | "warn" | "busy" | "muted" }> = {
+  draft: { get label() { return globalTr("草稿", "Draft"); }, tone: "muted" },
+  proposed: { get label() { return globalTr("待批准", "Pending Approval"); }, tone: "warn" },
+  approved: { get label() { return globalTr("已批准", "Approved"); }, tone: "ok" },
+  changes_requested: { get label() { return globalTr("待修改", "Changes Requested"); }, tone: "busy" },
+  archived: { get label() { return globalTr("已归档", "Archived"); }, tone: "muted" },
 };
 
 /** Approval status badges only apply to Plan documents; reading docs (review/spec/doc) never show "待批准". */
@@ -26,10 +27,14 @@ export function getVisibleDocStatusMeta(
   doc: Pick<MatterDocument, "kind" | "status">,
   opts?: { includeDraftForPlan?: boolean },
 ): { label: string; tone: "ok" | "warn" | "busy" | "muted" } | null {
-  if (doc.status === "archived") return DOC_STATUS_META.archived;
-  if (doc.kind !== "plan") return null;
-  if (doc.status === "draft" && !opts?.includeDraftForPlan) return null;
-  return DOC_STATUS_META[doc.status] ?? null;
+  const entry = doc.status === "archived"
+    ? DOC_STATUS_META.archived
+    : doc.kind !== "plan"
+      ? null
+      : (doc.status === "draft" && !opts?.includeDraftForPlan)
+        ? null
+        : (DOC_STATUS_META[doc.status] ?? null);
+  return entry ? { label: entry.label, tone: entry.tone } : null;
 }
 
 const DOC_KIND_LABEL: Record<MatterDocumentKind, string> = {
@@ -39,20 +44,40 @@ const DOC_KIND_LABEL: Record<MatterDocumentKind, string> = {
   doc: "Doc",
 };
 
-const shortClockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-const shortDateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
+const shortClockFormatters = new Map<string, Intl.DateTimeFormat>();
+const shortDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatShortClock(ts: number): string {
+  const locale = getIntlLocale();
+  let fmt = shortClockFormatters.get(locale);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hour12: false });
+    shortClockFormatters.set(locale, fmt);
+  }
+  return fmt.format(ts);
+}
+
+function formatShortDate(ts: number): string {
+  const locale = getIntlLocale();
+  let fmt = shortDateFormatters.get(locale);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, { month: "2-digit", day: "2-digit" });
+    shortDateFormatters.set(locale, fmt);
+  }
+  return fmt.format(ts);
+}
 
 export function formatRelativeDay(ts: number): string {
   const diff = Date.now() - ts;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 60_000) return globalTr("刚刚", "Just now");
+  if (diff < 3_600_000) return globalTr("{n} 分钟前", "{n}m ago", { n: Math.floor(diff / 60_000) });
   const today = new Date();
   const d = new Date(ts);
   const sameDay = d.getFullYear() === today.getFullYear()
     && d.getMonth() === today.getMonth()
     && d.getDate() === today.getDate();
   if (sameDay) {
-    return `${Math.max(1, Math.floor(diff / 3_600_000))} 小时前`;
+    return globalTr("{n} 小时前", "{n}h ago", { n: Math.max(1, Math.floor(diff / 3_600_000)) });
   }
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
   if (
@@ -60,9 +85,9 @@ export function formatRelativeDay(ts: number): string {
     && d.getMonth() === yesterday.getMonth()
     && d.getDate() === yesterday.getDate()
   ) {
-    return `昨天 ${shortClockFormatter.format(ts)}`;
+    return globalTr("昨天 {time}", "Yesterday {time}", { time: formatShortClock(ts) });
   }
-  return shortDateFormatter.format(ts);
+  return formatShortDate(ts);
 }
 
 /** Paperclip-style inline pill: [ 📄 Open Plan in the sidebar ] */
@@ -75,6 +100,7 @@ export function InlinePlanSidebarButton({
   active?: boolean;
   onOpen: (doc: MatterDocument) => void;
 }) {
+  const { isEn } = useI18n();
   const statusMeta = getVisibleDocStatusMeta(doc);
   return (
     <button
@@ -88,7 +114,11 @@ export function InlinePlanSidebarButton({
         <path d="M9.5 2.5V6H13M5.5 8.8h5M5.5 11.2h3.6" />
       </svg>
       <span>
-        在侧栏打开 <strong className="pp-inline-plan-name">{doc.title || "Plan"}</strong>
+        {isEn ? (
+          <>Open <strong className="pp-inline-plan-name">{doc.title || "Plan"}</strong> in sidebar</>
+        ) : (
+          <>在侧栏打开 <strong className="pp-inline-plan-name">{doc.title || "Plan"}</strong></>
+        )}
       </span>
       <span className="pp-mono pp-inline-plan-rev">v{doc.currentRevision}</span>
       {statusMeta && (
@@ -108,6 +138,7 @@ export function InlineDocAttachmentCard({
   active?: boolean;
   onOpen: (doc: MatterDocument) => void;
 }) {
+  const { tr } = useI18n();
   const statusMeta = getVisibleDocStatusMeta(doc);
   const badge = doc.kind === "plan" ? "PLAN" : "DOC";
   const pillTone = statusMeta?.tone === "ok"
@@ -138,7 +169,7 @@ export function InlineDocAttachmentCard({
         titleAttr={doc.title}
         badge={statusMeta ? <StreamCardPill tone={pillTone}>{statusMeta.label}</StreamCardPill> : undefined}
         subtitle={`${formatRelativeDay(doc.updatedAt)} · v${doc.currentRevision}`}
-        trailing={<span className="kl-sc-nav-hint" aria-hidden="true">打开 →</span>}
+        trailing={<span className="kl-sc-nav-hint" aria-hidden="true">{tr("打开 →", "Open →")}</span>}
       />
     </StreamCard>
   );
@@ -154,10 +185,10 @@ function defaultNewDocDraft(documents: MatterDocument[]): {
   const hasPlan = documents.some((d) => d.docKey === "plan");
   return {
     key: hasPlan ? `doc-${documents.length + 1}.md` : "plan",
-    title: hasPlan ? "新文档.md" : "执行计划 (Plan)",
+    title: hasPlan ? globalTr("新文档.md", "New Document.md") : globalTr("执行计划 (Plan)", "Execution Plan"),
     kind: hasPlan ? "doc" : "plan",
-    content: "# 目标与步骤\n\n1. \n",
-    summary: "初始版本",
+    content: globalTr("# 目标与步骤\n\n1. \n", "# Goals & Steps\n\n1. \n"),
+    summary: globalTr("初始版本", "Initial version"),
   };
 }
 
@@ -198,6 +229,7 @@ export function DocumentSidebar({
   projectId?: string;
   pinnedDocIds?: readonly string[];
 }) {
+  const { tr } = useI18n();
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null,
     [documents, activeDocId],
@@ -239,14 +271,16 @@ export function DocumentSidebar({
         },
       });
       setPinnedOverride((prev) => ({ ...prev, [activeDoc.id]: true }));
-      const pathHint = res?.document?.relativePath ? `（${res.document.relativePath}）` : "";
+      const pathHint = res?.document?.relativePath
+        ? tr("（{path}）", " ({path})", { path: res.document.relativePath })
+        : "";
       setFeedback(
         res?.updatedExisting
-          ? `已同步更新项目 Wiki${pathHint}`
-          : `已归档到项目 Wiki${pathHint}，后续任务将自动索引`,
+          ? tr("已同步更新项目 Wiki{pathHint}", "Synced update to Project Wiki{pathHint}", { pathHint })
+          : tr("已归档到项目 Wiki{pathHint}，后续任务将自动索引", "Archived to Project Wiki{pathHint}; future tasks will index it automatically", { pathHint }),
       );
     } catch {
-      setFeedback("归档到项目 Wiki 失败，请重试");
+      setFeedback(tr("归档到项目 Wiki 失败，请重试", "Failed to archive to Project Wiki. Please try again."));
     } finally {
       setPinBusy(false);
     }
@@ -314,16 +348,16 @@ export function DocumentSidebar({
           title: editTitle.trim(),
           kind: editKind,
           content: editContent,
-          summary: editSummary.trim() || (isCreate ? "老板新建文档" : "老板修订内容"),
+          summary: editSummary.trim() || (isCreate ? tr("老板新建文档", "Created by user") : tr("老板修订内容", "Revised by user")),
           authorType: "user",
         },
       });
       await onDocumentChanged(saved);
       onSelectDoc(saved.id);
       setMode("read");
-      setFeedback(`已保存 v${saved.currentRevision}`);
+      setFeedback(tr("已保存 v{rev}", "Saved v{rev}", { rev: saved.currentRevision }));
     } catch (err) {
-      setFeedback(typeof err === "string" ? err : err instanceof Error ? err.message : "保存失败。");
+      setFeedback(typeof err === "string" ? err : err instanceof Error ? err.message : tr("保存失败。", "Failed to save."));
     } finally {
       setSaving(false);
     }
@@ -344,9 +378,11 @@ export function DocumentSidebar({
       });
       setReviewNote("");
       await onDocumentChanged(updated);
-      setFeedback(status === "approved" ? "已批准计划并通知负责人推进" : "已退回修改并附带你的意见");
+      setFeedback(status === "approved"
+        ? tr("已批准计划并通知负责人推进", "Plan approved; owner notified to proceed")
+        : tr("已退回修改并附带你的意见", "Changes requested with your feedback"));
     } catch (err) {
-      setFeedback(typeof err === "string" ? err : err instanceof Error ? err.message : "更新状态失败。");
+      setFeedback(typeof err === "string" ? err : err instanceof Error ? err.message : tr("更新状态失败。", "Failed to update status."));
     } finally {
       setSaving(false);
     }
@@ -365,15 +401,15 @@ export function DocumentSidebar({
           title: activeDoc.title,
           kind: activeDoc.kind,
           content: rev.content,
-          summary: `从历史版本 v${rev.revision} 恢复`,
+          summary: tr("从历史版本 v{rev} 恢复", "Restored from revision v{rev}", { rev: rev.revision }),
           authorType: "user",
         },
       });
       await onDocumentChanged(saved);
       setMode("read");
-      setFeedback(`已恢复自 v${rev.revision}，生成 v${saved.currentRevision}`);
+      setFeedback(tr("已恢复自 v{from}，生成 v{to}", "Restored from v{from} as v{to}", { from: rev.revision, to: saved.currentRevision }));
     } catch (err) {
-      setFeedback(typeof err === "string" ? err : "恢复版本失败。");
+      setFeedback(typeof err === "string" ? err : tr("恢复版本失败。", "Failed to restore revision."));
     } finally {
       setSaving(false);
     }
@@ -394,7 +430,7 @@ export function DocumentSidebar({
   const statusMeta = activeDoc ? getVisibleDocStatusMeta(activeDoc, { includeDraftForPlan: true }) : null;
 
   return (
-    <aside className={`pp-doc-sidebar ${embedded ? "pp-doc-sidebar-embedded" : ""}`} aria-label="计划与文档侧栏">
+    <aside className={`pp-doc-sidebar ${embedded ? "pp-doc-sidebar-embedded" : ""}`} aria-label={tr("计划与文档侧栏", "Plans & Documents sidebar")}>
       <header className="pp-doc-sidebar-head">
         <div className="pp-doc-sidebar-top">
           <div className="pp-doc-sidebar-top-lead">
@@ -402,7 +438,7 @@ export function DocumentSidebar({
             {!hideDocSelect && documents.length > 0 && mode !== "create" && activeDoc ? (
               <CapsuleSelect
                 variant="compact"
-                aria-label="切换文档"
+                aria-label={tr("切换文档", "Switch document")}
                 selectedLabel={`${DOC_KIND_LABEL[activeDoc.kind]} · ${activeDoc.title}`}
                 value={activeDoc.id}
                 onChange={(e) => {
@@ -419,20 +455,20 @@ export function DocumentSidebar({
             ) : (
               <strong
                 className="pp-doc-sidebar-heading"
-                title={mode === "create" ? "新建文档" : (activeDoc?.title || "计划与文档")}
+                title={mode === "create" ? tr("新建文档", "New Document") : (activeDoc?.title || tr("计划与文档", "Plans & Docs"))}
               >
-                {mode === "create" ? "新建文档" : (activeDoc?.title || "计划与文档")}
+                {mode === "create" ? tr("新建文档", "New Document") : (activeDoc?.title || tr("计划与文档", "Plans & Docs"))}
               </strong>
             )}
           </div>
           {((!hideNewButton && mode !== "create") || onClose) && (
             <div className="pp-doc-sidebar-head-btns">
               {!hideNewButton && mode !== "create" && (
-                <Button variant="glass" size="small" onClick={startNewDoc}>+ 新建</Button>
+                <Button variant="glass" size="small" onClick={startNewDoc}>{tr("+ 新建", "+ New")}</Button>
               )}
               {onClose && (
-                <Tooltip content="关闭文档侧栏" placement="down" renderAnchor={(props) => (
-                  <Button {...props} variant="text" size="small" aria-label="关闭文档侧栏" onClick={onClose}>×</Button>
+                <Tooltip content={tr("关闭文档侧栏", "Close document sidebar")} placement="down" renderAnchor={(props) => (
+                  <Button {...props} variant="text" size="small" aria-label={tr("关闭文档侧栏", "Close document sidebar")} onClick={onClose}>×</Button>
                 )} />
               )}
             </div>
@@ -447,14 +483,14 @@ export function DocumentSidebar({
               )}
               <span className="pp-mono pp-doc-rev-tag">v{activeDoc.currentRevision}</span>
               <span className="pp-doc-author-tag">
-                {activeDoc.authorType === "user" ? "你" : (authorAgent?.name ?? "伙伴")} · {formatRelativeDay(activeDoc.updatedAt)}
+                {activeDoc.authorType === "user" ? tr("你", "You") : (authorAgent?.name ?? tr("伙伴", "Partner"))} · {formatRelativeDay(activeDoc.updatedAt)}
               </span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <SegmentedCapsule aria-label="文档视图模式">
-                <Button variant="capsule" aria-pressed={mode === "read"} onClick={() => setMode("read")}>阅读</Button>
-                <Button variant="capsule" aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>编辑</Button>
-                <Button variant="capsule" aria-pressed={mode === "history"} onClick={() => setMode("history")}>历史</Button>
+              <SegmentedCapsule aria-label={tr("文档视图模式", "Document view mode")}>
+                <Button variant="capsule" aria-pressed={mode === "read"} onClick={() => setMode("read")}>{tr("阅读", "Read")}</Button>
+                <Button variant="capsule" aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>{tr("编辑", "Edit")}</Button>
+                <Button variant="capsule" aria-pressed={mode === "history"} onClick={() => setMode("history")}>{tr("历史", "History")}</Button>
               </SegmentedCapsule>
               {projectId && (
                 <Button
@@ -463,11 +499,11 @@ export function DocumentSidebar({
                   disabled={pinBusy}
                   onClick={() => { void handlePromoteToProjectWiki(); }}
                 >
-                  {isActiveDocPinned ? "更新到 Wiki" : "归档到 Wiki"}
+                  {isActiveDocPinned ? tr("更新到 Wiki", "Update Wiki") : tr("归档到 Wiki", "Archive to Wiki")}
                 </Button>
               )}
               <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
-                {copied ? "已复制" : "复制"}
+                {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
               </Button>
             </div>
           </div>
@@ -483,35 +519,35 @@ export function DocumentSidebar({
           <div className="pp-doc-editor-form">
             <div className="pp-doc-editor-grid">
               <TextField
-                aria-label="文档标题"
+                aria-label={tr("文档标题", "Document title")}
                 value={editTitle}
-                placeholder="例如：Plan 或 review.md"
+                placeholder={tr("例如：Plan 或 review.md", "e.g., Plan or review.md")}
                 onChange={(e) => setEditTitle(e.target.value)}
               />
               <CapsuleSelect
                 variant="compact"
-                aria-label="文档类型"
+                aria-label={tr("文档类型", "Document type")}
                 selectedLabel={DOC_KIND_LABEL[editKind]}
                 value={editKind}
                 onChange={(e) => setEditKind(e.target.value as MatterDocumentKind)}
               >
-                <option value="plan">Plan（执行计划）</option>
-                <option value="review">Review（审校报告）</option>
-                <option value="spec">Spec（技术方案）</option>
-                <option value="doc">Doc（通用文档）</option>
+                <option value="plan">{tr("Plan（执行计划）", "Plan (Execution Plan)")}</option>
+                <option value="review">{tr("Review（审校报告）", "Review (Review Report)")}</option>
+                <option value="spec">{tr("Spec（技术方案）", "Spec (Technical Spec)")}</option>
+                <option value="doc">{tr("Doc（通用文档）", "Doc (General Document)")}</option>
               </CapsuleSelect>
             </div>
             <textarea
               className="pp-doc-editor-textarea"
               value={editContent}
-              placeholder="输入 Markdown 文档内容…"
+              placeholder={tr("输入 Markdown 文档内容…", "Write Markdown content…")}
               onChange={(e) => setEditContent(e.target.value)}
             />
             <div className="pp-doc-editor-foot">
               <TextField
-                aria-label="修订说明"
+                aria-label={tr("修订说明", "Revision note")}
                 value={editSummary}
-                placeholder="本次修订说明（可选）…"
+                placeholder={tr("本次修订说明（可选）…", "Revision summary (optional)…")}
                 onChange={(e) => setEditSummary(e.target.value)}
               />
               <div style={{ display: "flex", gap: 8 }}>
@@ -525,7 +561,7 @@ export function DocumentSidebar({
                     }
                   }}
                 >
-                  取消
+                  {tr("取消", "Cancel")}
                 </Button>
                 <button
                   type="button"
@@ -533,7 +569,11 @@ export function DocumentSidebar({
                   disabled={saving || !editTitle.trim()}
                   onClick={() => { void handleSave(); }}
                 >
-                  {saving ? "保存中…" : (mode === "create" ? "创建文档" : `保存 v${(activeDoc?.currentRevision ?? 0) + 1}`)}
+                  {saving
+                    ? tr("保存中…", "Saving…")
+                    : (mode === "create"
+                        ? tr("创建文档", "Create Document")
+                        : tr("保存 v{rev}", "Save v{rev}", { rev: (activeDoc?.currentRevision ?? 0) + 1 }))}
                 </button>
               </div>
             </div>
@@ -541,9 +581,9 @@ export function DocumentSidebar({
         ) : mode === "history" && activeDoc ? (
           <div className="pp-doc-revisions">
             {loadingRevs ? (
-              <div className="pp-empty-note">正在读取修订历史…</div>
+              <div className="pp-empty-note">{tr("正在读取修订历史…", "Loading revision history…")}</div>
             ) : revisions.length === 0 ? (
-              <div className="pp-empty-note">暂无修订记录。</div>
+              <div className="pp-empty-note">{tr("暂无修订记录。", "No revisions yet.")}</div>
             ) : (
               revisions.map((rev) => {
                 const revAuthor = rev.authorAgentId ? agentsById.get(rev.authorAgentId) : undefined;
@@ -553,13 +593,13 @@ export function DocumentSidebar({
                     <div className="pp-doc-rev-head">
                       <span className="pp-mono" style={{ fontWeight: 600 }}>v{rev.revision}</span>
                       <span className="pp-doc-author-tag">
-                        {rev.authorType === "user" ? "你" : (revAuthor?.name ?? "伙伴")} · {formatRelativeDay(rev.createdAt)}
+                        {rev.authorType === "user" ? tr("你", "You") : (revAuthor?.name ?? tr("伙伴", "Partner"))} · {formatRelativeDay(rev.createdAt)}
                       </span>
                       {isCurrent ? (
-                        <span className="pp-doc-status-chip" data-tone="ok">当前版本</span>
+                        <span className="pp-doc-status-chip" data-tone="ok">{tr("当前版本", "Current")}</span>
                       ) : (
                         <Button variant="glass" size="small" disabled={saving} onClick={() => { void handleRestoreRevision(rev); }}>
-                          恢复
+                          {tr("恢复", "Restore")}
                         </Button>
                       )}
                     </div>
@@ -576,18 +616,18 @@ export function DocumentSidebar({
             buildLocator={(selectedText) => ({
               kind: "document",
               docId: activeDoc.id,
-              docTitle: activeDoc.title || "计划与文档",
+              docTitle: activeDoc.title || tr("计划与文档", "Plans & Docs"),
               revision: activeDoc.currentRevision,
               selectedText,
             })}
           >
-            <AgentMarkdown text={activeDoc.content || "_（文档内容为空，点击上方「编辑」开始撰写）_"} incomplete={false} onOpenLink={onOpenLink} />
+            <AgentMarkdown text={activeDoc.content || tr("_（文档内容为空，点击上方「编辑」开始撰写）_", "_(This document is empty. Click \"Edit\" above to start writing.)_")} incomplete={false} onOpenLink={onOpenLink} />
           </SelectionAnnotationRegion>
         ) : (
           <div className="pp-ws-empty">
-            <div className="pp-ws-empty-title">暂无计划或文档</div>
-            <p className="pp-ws-empty-desc">伙伴在制定执行方案或产出审校文档时，会自动同步到这里供阅读与审批。</p>
-            <Button variant="glass" size="small" onClick={startNewDoc}>+ 手动新建文档</Button>
+            <div className="pp-ws-empty-title">{tr("暂无计划或文档", "No plans or documents yet")}</div>
+            <p className="pp-ws-empty-desc">{tr("伙伴在制定执行方案或产出审校文档时，会自动同步到这里供阅读与审批。", "Execution plans and review documents created by Partners will sync here for reading and approval.")}</p>
+            <Button variant="glass" size="small" onClick={startNewDoc}>{tr("+ 手动新建文档", "+ New Document")}</Button>
           </div>
         )}
       </div>
@@ -599,7 +639,7 @@ export function DocumentSidebar({
             type="text"
             className="pp-decision-note-input"
             value={reviewNote}
-            placeholder="补充审批意见或修改要求（可选）…"
+            placeholder={tr("补充审批意见或修改要求（可选）…", "Add approval note or requested changes (optional)…")}
             onChange={(e) => setReviewNote(e.target.value)}
           />
           <div className="pp-doc-approval-actions">
@@ -609,14 +649,14 @@ export function DocumentSidebar({
               disabled={saving}
               onClick={() => { void handleSetStatus("approved"); }}
             >
-              批准此计划并推进
+              {tr("批准此计划并推进", "Approve Plan & Proceed")}
             </button>
             <Button
               variant="glass"
               disabled={saving}
               onClick={() => { void handleSetStatus("changes_requested"); }}
             >
-              提出修改意见
+              {tr("提出修改意见", "Request Changes")}
             </Button>
           </div>
         </footer>

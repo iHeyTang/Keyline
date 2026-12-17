@@ -2,6 +2,10 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <Speech/Speech.h>
+#include <stdbool.h>
+
+extern bool keyline_is_english(void);
+#define KL_TR(zh, en) (keyline_is_english() ? (en) : (zh))
 
 int keyline_synthesize_paste(void) {
     if (!AXIsProcessTrusted()) {
@@ -93,13 +97,13 @@ static void keyline_speech_begin_capture(NSString *localeId, uint64_t seq) {
 
     NSLocale *locale = localeId.length > 0
         ? [NSLocale localeWithLocaleIdentifier:localeId]
-        : [NSLocale localeWithLocaleIdentifier:@"zh-CN"];
+        : [NSLocale localeWithLocaleIdentifier:KL_TR(@"zh-CN", @"en-US")];
     SFSpeechRecognizer *recognizer = [[SFSpeechRecognizer alloc] initWithLocale:locale];
     if (!recognizer) {
         recognizer = [[SFSpeechRecognizer alloc] init];
     }
     if (!recognizer || !recognizer.isAvailable) {
-        keyline_emit_speech("error", @"", NO, @"系统语音识别当前不可用，请检查系统语言与听写设置。");
+        keyline_emit_speech("error", @"", NO, KL_TR(@"系统语音识别当前不可用，请检查系统语言与听写设置。", @"System speech recognition is currently unavailable. Please check your system language and dictation settings."));
         return;
     }
 
@@ -113,7 +117,7 @@ static void keyline_speech_begin_capture(NSString *localeId, uint64_t seq) {
     AVAudioInputNode *inputNode = engine.inputNode;
     AVAudioFormat *format = [inputNode outputFormatForBus:0];
     if (!format || format.channelCount == 0 || format.sampleRate <= 0) {
-        keyline_emit_speech("error", @"", NO, @"未检测到可用麦克风输入设备。");
+        keyline_emit_speech("error", @"", NO, KL_TR(@"未检测到可用麦克风输入设备。", @"No available microphone input device detected."));
         return;
     }
 
@@ -138,8 +142,10 @@ static void keyline_speech_begin_capture(NSString *localeId, uint64_t seq) {
     if (![engine startAndReturnError:&startError]) {
         keyline_speech_teardown_locked();
         NSString *msg = startError.localizedDescription.length > 0
-            ? [NSString stringWithFormat:@"无法启动麦克风：%@", startError.localizedDescription]
-            : @"无法启动麦克风录音。";
+            ? (keyline_is_english()
+                ? [NSString stringWithFormat:@"Unable to start microphone: %@", startError.localizedDescription]
+                : [NSString stringWithFormat:@"无法启动麦克风：%@", startError.localizedDescription])
+            : KL_TR(@"无法启动麦克风录音。", @"Unable to start microphone recording.");
         keyline_emit_speech("error", @"", NO, msg);
         return;
     }
@@ -167,7 +173,7 @@ static void keyline_speech_begin_capture(NSString *localeId, uint64_t seq) {
                 keyline_speech_teardown_locked();
                 // Ignore cancellation errors triggered when user clicks stop
                 if (wasListening && error.code != 216 && error.code != 203 && error.code != 301) {
-                    keyline_emit_speech("error", @"", NO, error.localizedDescription ?: @"语音识别中断。");
+                    keyline_emit_speech("error", @"", NO, error.localizedDescription ?: KL_TR(@"语音识别中断。", @"Speech recognition was interrupted."));
                 } else {
                     keyline_emit_speech("stopped", @"", YES, @"");
                 }
@@ -183,10 +189,10 @@ void keyline_speech_register_callback(KeylineSpeechCallback callback) {
 void keyline_speech_start(const char *locale_utf8) {
     NSString *localeId = (locale_utf8 && locale_utf8[0] != '\0')
         ? [NSString stringWithUTF8String:locale_utf8]
-        : @"zh-CN";
+        : KL_TR(@"zh-CN", @"en-US");
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!keyline_speech_has_app_bundle()) {
-            keyline_emit_speech("error", @"", NO, @"语音输入需要在 Keyline 应用包中运行。");
+            keyline_emit_speech("error", @"", NO, KL_TR(@"语音输入需要在 Keyline 应用包中运行。", @"Voice input requires running inside the Keyline app bundle."));
             return;
         }
         g_session_seq += 1;
@@ -196,7 +202,7 @@ void keyline_speech_start(const char *locale_utf8) {
             if (!micGranted) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (seq != g_session_seq) return;
-                    keyline_emit_speech("error", @"", NO, @"请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Keyline 访问麦克风。");
+                    keyline_emit_speech("error", @"", NO, KL_TR(@"请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Keyline 访问麦克风。", @"Please allow Keyline to access the microphone in System Settings → Privacy & Security → Microphone."));
                 });
                 return;
             }
@@ -204,7 +210,7 @@ void keyline_speech_start(const char *locale_utf8) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (seq != g_session_seq) return;
                     if (status != SFSpeechRecognizerAuthorizationStatusAuthorized) {
-                        keyline_emit_speech("error", @"", NO, @"请在「系统设置 → 隐私与安全性 → 语音识别」中允许 Keyline 使用语音识别。");
+                        keyline_emit_speech("error", @"", NO, KL_TR(@"请在「系统设置 → 隐私与安全性 → 语音识别」中允许 Keyline 使用语音识别。", @"Please allow Keyline to use Speech Recognition in System Settings → Privacy & Security → Speech Recognition."));
                         return;
                     }
                     keyline_speech_begin_capture(localeId, seq);

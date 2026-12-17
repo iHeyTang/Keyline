@@ -130,6 +130,7 @@ import {
   summarizeLedgerPresentation,
   type MatterOverviewTabId,
 } from "../shared/matter-ledger-presentation";
+import { useI18n, tr, getIntlLocale } from "../shared/i18n";
 
 const RUN_SUMMARY_CACHE = new WeakMap<
   MatterRunSummary,
@@ -220,31 +221,51 @@ function matterRunSummaryToRun(
   return built;
 }
 
-const exactClockFormatter = new Intl.DateTimeFormat("zh-CN", {
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false,
-});
+const exactClockFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getExactClockFormatter(intlLocale: string): Intl.DateTimeFormat {
+  let formatter = exactClockFormatters.get(intlLocale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(intlLocale, {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    exactClockFormatters.set(intlLocale, formatter);
+  }
+  return formatter;
+}
 
 function formatThreadTime(ts: number): string {
   const diff = Date.now() - ts;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return exactClockFormatter.format(ts);
+  if (diff < 60_000) return tr("刚刚", "Just now");
+  if (diff < 3_600_000) return tr("{n} 分钟前", "{n}m ago", { n: Math.floor(diff / 60_000) });
+  if (diff < 86_400_000) return tr("{n} 小时前", "{n}h ago", { n: Math.floor(diff / 3_600_000) });
+  return getExactClockFormatter(getIntlLocale()).format(ts);
 }
 
-const SUBTASK_STATUS_META: Record<BackgroundTask["status"], { label: string; tone: "done" | "busy" | "warn" | "error" | "muted" }> = {
-  completed: { label: "已完成", tone: "done" },
-  running: { label: "执行中", tone: "busy" },
-  queued: { label: "排队中", tone: "muted" },
-  failed: { label: "受阻", tone: "error" },
-  interrupted: { label: "已中断", tone: "warn" },
-  stopped: { label: "已停止", tone: "muted" },
-};
+function getSubtaskStatusMeta(
+  status: BackgroundTask["status"],
+): { label: string; tone: "done" | "busy" | "warn" | "error" | "muted" } {
+  switch (status) {
+    case "completed":
+      return { label: tr("已完成", "Completed"), tone: "done" };
+    case "running":
+      return { label: tr("执行中", "Running"), tone: "busy" };
+    case "failed":
+      return { label: tr("受阻", "Blocked"), tone: "error" };
+    case "interrupted":
+      return { label: tr("已中断", "Interrupted"), tone: "warn" };
+    case "stopped":
+      return { label: tr("已停止", "Stopped"), tone: "muted" };
+    case "queued":
+    default:
+      return { label: tr("排队中", "Queued"), tone: "muted" };
+  }
+}
 
 function SubtaskStatusGlyph({ status }: { status: BackgroundTask["status"] }) {
   if (status === "completed") return <MatterStatusGlyph kind="closed" />;
@@ -352,6 +373,7 @@ function SystemNoticeGlyph({ icon }: { icon: SystemNoticeIcon }) {
 type SystemNoticePresentation = Extract<MatterTimelinePresentation, { kind: "system_notice" }>;
 
 function ThreadSystemEventRow({ notice }: { notice: SystemNoticePresentation }) {
+  useI18n();
   const [expanded, setExpanded] = useState(false);
   const detailText = notice.detail?.trim() ?? "";
   const canExpand = Boolean(detailText);
@@ -572,6 +594,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onOpenGlobalTools?: (toolId: string) => void;
   onToolsChanged?: () => void;
 }) {
+  const { tr, locale, isEn } = useI18n();
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
   const matterDraftPersistenceKey = matterId ? matterDraftKey(matterId) : null;
@@ -775,7 +798,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, [compactHeaderActions]);
 
   const workingLedger = matter?.workingLedger;
-  const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger]);
+  const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger, locale]);
   const matterProjectId = matter?.task.projectId ?? null;
   const matterProject = useMemo(
     () => (matterProjectId ? projects.find((p) => p.id === matterProjectId) ?? null : null),
@@ -939,7 +962,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       if (!metaById.has(artId)) {
         metaById.set(artId, {
           origin: "user",
-          senderName: "我",
+          senderName: tr("我", "Me"),
           timestamp: matter?.task.createdAt,
         });
       }
@@ -952,7 +975,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         if (!metaById.has(artId)) {
           metaById.set(artId, {
             origin: isBoss ? "user" : "agent",
-            senderName: isBoss ? "我" : (fromAgent?.name ?? ownerAgent?.name),
+            senderName: isBoss ? tr("我", "Me") : (fromAgent?.name ?? ownerAgent?.name),
             timestamp: ev.at,
           });
         }
@@ -975,7 +998,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     for (const art of inputArtifacts) {
       if (!mergedById.has(art.id)) mergedById.set(art.id, art);
       if (!metaById.has(art.id)) {
-        metaById.set(art.id, { origin: "user", senderName: "我", timestamp: art.createdAt });
+        metaById.set(art.id, { origin: "user", senderName: tr("我", "Me"), timestamp: art.createdAt });
       }
     }
     return [...mergedById.values()]
@@ -989,7 +1012,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         };
       })
       .sort((a, b) => (b.timestamp ?? b.artifact.createdAt) - (a.timestamp ?? a.artifact.createdAt));
-  }, [artifacts, inputArtifacts, timeline, subtasks, agentsById, matter?.ownerAgentId, matter?.task.attachmentIds, matter?.task.createdAt, matter?.task.updatedAt]);
+  }, [artifacts, inputArtifacts, timeline, subtasks, agentsById, matter?.ownerAgentId, matter?.task.attachmentIds, matter?.task.createdAt, matter?.task.updatedAt, tr]);
   const runsByTask = xray?.runsByTask ?? {};
   const providersById = useMemo(
     () => new Map(runtimeProviders.map((p) => [p.id, p])),
@@ -1261,7 +1284,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       inputArtifactsById,
       artifactsById,
     }),
-    [timeline, xray?.runsByTask, inputArtifactsById, artifactsById],
+    [timeline, xray?.runsByTask, inputArtifactsById, artifactsById, locale],
   );
   const visibleTimeline = queueDock.visibleTimeline;
 
@@ -1383,7 +1406,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const matterSlashCommands = useMemo(
     () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode" && cmd.id !== "review"),
-    [],
+    [locale],
   );
 
   const activeMentionAgents = useMemo(
@@ -1534,12 +1557,12 @@ export const MatterXrayView = memo(function MatterXrayView({
       });
       onRefresh(matterId);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err ?? "整理概览失败");
-      setLedgerError(msg || "整理概览失败");
+      const msg = err instanceof Error ? err.message : String(err ?? tr("整理概览失败", "Failed to organize overview"));
+      setLedgerError(msg || tr("整理概览失败", "Failed to organize overview"));
     } finally {
       setLedgerBusy(false);
     }
-  }, [matterId, ledgerBusy, onRefresh]);
+  }, [matterId, ledgerBusy, onRefresh, tr]);
 
   const setThreadStreamRef = useCallback((el: HTMLDivElement | null) => {
     threadStreamElRef.current = el;
@@ -1637,7 +1660,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           agents,
         })
       : { members: [], invitablePeers: [], activeMembers: [], activePeerMembers: [] }),
-    [matter, subtasks, timeline, runsByTask, agents],
+    [matter, subtasks, timeline, runsByTask, agents, locale],
   );
 
   const dagLayout = useMemo(
@@ -1664,22 +1687,22 @@ export const MatterXrayView = memo(function MatterXrayView({
         <div className="pp-xray-embedded">
           {onBack && (
             <header className="pp-xray-embedded-head">
-              <Tooltip content="返回任务列表" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("返回任务列表", "Back to tasks")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-ws-preview-back"
-                  aria-label="返回任务列表"
+                  aria-label={tr("返回任务列表", "Back to tasks")}
                   onClick={onBack}
                 >
                   ←
                 </button>
               )} />
-              <span className="pp-xray-embedded-title">任务详情</span>
+              <span className="pp-xray-embedded-title">{tr("任务详情", "Task details")}</span>
             </header>
           )}
           <div className="pp-ws-empty">
-            <p className="pp-ws-empty-desc">正在读取任务详情…</p>
+            <p className="pp-ws-empty-desc">{tr("正在读取任务详情…", "Loading task details…")}</p>
           </div>
         </div>
       );
@@ -1687,13 +1710,13 @@ export const MatterXrayView = memo(function MatterXrayView({
     return (
       <div className="pp-view-shell">
         <DeskHeader
-          leading={headerLeading ?? (onBack ? <Button variant="glass" onClick={onBack}>← 返回任务</Button> : undefined)}
-          title="任务详情"
-          subtitle="正在读取任务进展…"
+          leading={headerLeading ?? (onBack ? <Button variant="glass" onClick={onBack}>{tr("← 返回任务", "← Back to tasks")}</Button> : undefined)}
+          title={tr("任务详情", "Task details")}
+          subtitle={tr("正在读取任务进展…", "Loading task progress…")}
           actions={headerExtraActions}
         />
         <section className="pp-xray-shell">
-          <div className="pp-empty-note">正在读取任务详情…</div>
+          <div className="pp-empty-note">{tr("正在读取任务详情…", "Loading task details…")}</div>
         </section>
       </div>
     );
@@ -1852,7 +1875,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const renderInlineMatterDocs = (docs: readonly MatterDocument[] | undefined) => {
     if (!docs?.length) return null;
     return (
-      <div className="pp-inline-doc-stack" aria-label="本轮产出的计划与文档">
+      <div className="pp-inline-doc-stack" aria-label={tr("本轮产出的计划与文档", "Plans and documents from this turn")}>
         {docs.map((doc) => {
           const isDocActive = (embedded ? docSidebarOpen : (taskSidebar.open && taskSidebar.activeExtensionId === "files")) && activeDocId === doc.id;
           return doc.kind === "plan" ? (
@@ -1952,15 +1975,15 @@ export const MatterXrayView = memo(function MatterXrayView({
   const rootResultPill = isRootCompleted
     ? (threadModel.hasCollabBeforeRoot
       ? (threadModel.hasFollowupAfterRoot
-        ? { label: "阶段汇报", tone: "ready" as const }
-        : { label: "最终汇报", tone: "ready" as const })
+        ? { label: tr("阶段汇报", "Stage update"), tone: "ready" as const }
+        : { label: tr("最终汇报", "Final report"), tone: "ready" as const })
       : null)
     : isRootInterrupted
-      ? { label: "中断前进展", tone: "warn" as const }
+      ? { label: tr("中断前进展", "Before interruption"), tone: "warn" as const }
       : isRootStopped
-        ? { label: "停止前输出", tone: "muted" as const }
+        ? { label: tr("停止前输出", "Before stop"), tone: "muted" as const }
         : isRootFailed
-          ? { label: "失败前输出", tone: "error" as const }
+          ? { label: tr("失败前输出", "Before failure"), tone: "error" as const }
           : null;
 
   const rootReportArtifacts = dedupeTurnArtifacts(
@@ -2017,7 +2040,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       });
       onRefresh(matter.task.id);
     } catch (failure) {
-      setSubtaskError(typeof failure === "string" ? failure : "改派伙伴失败。");
+      setSubtaskError(typeof failure === "string" ? failure : tr("改派伙伴失败。", "Failed to reassign partner."));
     } finally {
       setSubtaskActionBusy(null);
     }
@@ -2034,7 +2057,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       });
       onRefresh(matter.task.id);
     } catch (failure) {
-      setSubtaskError(typeof failure === "string" ? failure : "跳过步骤失败。");
+      setSubtaskError(typeof failure === "string" ? failure : tr("跳过步骤失败。", "Failed to skip step."));
     } finally {
       setSubtaskActionBusy(null);
     }
@@ -2059,7 +2082,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       setAddingSubtask(false);
       onRefresh(matter.task.id);
     } catch (failure) {
-      setSubtaskError(typeof failure === "string" ? failure : "追加步骤失败。");
+      setSubtaskError(typeof failure === "string" ? failure : tr("追加步骤失败。", "Failed to add step."));
     } finally {
       setSubtaskActionBusy(null);
     }
@@ -2072,7 +2095,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     <div className="pp-subtask-side-list">
       {(matterUsageTotals.totalTokens > 0 || matterUsageTotals.costUsd > 0) && (
         <div style={{ fontSize: 11.5, color: "var(--muted)", padding: "2px 4px 6px", display: "flex", gap: 8, alignItems: "center" }}>
-          <span>累计消耗：</span>
+          <span>{tr("累计消耗：", "Total usage:")}</span>
           {matterUsageTotals.totalTokens > 0 && (
             <span className="pp-mono">{formatCompactTokens(matterUsageTotals.totalTokens)} tok</span>
           )}
@@ -2094,7 +2117,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             border: "1px solid var(--border-subtle, rgba(127,127,127,0.16))",
             background: "var(--surface-soft, rgba(127,127,127,0.04))",
           }}
-          aria-label="协作依赖 DAG 图"
+          aria-label={tr("协作依赖 DAG 图", "Collaboration dependency DAG")}
         >
           <div style={{ position: "relative", width: dagLayout.width, height: dagLayout.height }}>
             <svg
@@ -2116,7 +2139,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               ))}
             </svg>
             {dagLayout.nodes.map((node) => {
-              const stMeta = SUBTASK_STATUS_META[node.task.status] ?? SUBTASK_STATUS_META.queued;
+              const stMeta = getSubtaskStatusMeta(node.task.status);
               const nodeAssignee = node.task.assigneeAgentId ? agentsById.get(node.task.assigneeAgentId) : undefined;
               const nodeReviews = reviewsByTask[node.id] ?? [];
               const selected = expandedSubtaskId === node.id;
@@ -2153,7 +2176,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--muted)" }}>
                     <span>{nodeAssignee?.name ?? stMeta.label}</span>
                     {nodeReviews.length > 0 ? (
-                      <span>审校 {nodeReviews.length} 轮</span>
+                      <span>
+                        {tr(
+                          "审校 {count} 轮",
+                          nodeReviews.length === 1 ? "{count} review" : "{count} reviews",
+                          { count: nodeReviews.length },
+                        )}
+                      </span>
                     ) : (
                       <span>{stMeta.label}</span>
                     )}
@@ -2168,7 +2197,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       {subtaskError && <p className="pp-subtask-side-err" role="alert">{subtaskError}</p>}
 
       {subtasks.map((sub) => {
-        const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
+        const stMeta = getSubtaskStatusMeta(sub.status);
         const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
         const subRunSummary = runsByTask[sub.id];
         const subRun = subRunSummary ? matterRunSummaryToRun(subRunSummary) : undefined;
@@ -2186,7 +2215,13 @@ export const MatterXrayView = memo(function MatterXrayView({
               <SubtaskStatusGlyph status={sub.status} />
               <span className="pp-subtask-side-title">{sub.title}</span>
               <span className="pp-subtask-side-meta">
-                {subReviews.length > 0 ? `${assignee?.name ?? stMeta.label} · 审校 ${subReviews.length}` : (assignee?.name ?? stMeta.label)}
+                {subReviews.length > 0
+                  ? tr(
+                      "{actor} · 审校 {count}",
+                      subReviews.length === 1 ? "{actor} · {count} review" : "{actor} · {count} reviews",
+                      { actor: assignee?.name ?? stMeta.label, count: subReviews.length },
+                    )
+                  : (assignee?.name ?? stMeta.label)}
               </span>
             </button>
             {expanded && (
@@ -2206,12 +2241,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                     {subReviews.map((rev) => {
                       const reviewer = agentsById.get(rev.reviewerAgentId);
                       const vLabel = rev.verdict === "approved"
-                        ? "通过"
+                        ? tr("通过", "Approved")
                         : rev.verdict === "changes_requested"
-                          ? "打回修改"
+                          ? tr("打回修改", "Changes requested")
                           : rev.verdict === "escalated"
-                            ? "升级拍板"
-                            : "审校中";
+                            ? tr("升级拍板", "Escalated")
+                            : tr("审校中", "In review");
                       return (
                         <div
                           key={rev.id}
@@ -2221,11 +2256,20 @@ export const MatterXrayView = memo(function MatterXrayView({
                             background: "var(--surface-soft, rgba(127,127,127,0.08))",
                           }}
                         >
-                          <strong>第 {rev.round} 轮审校 · {vLabel}</strong>
+                          <strong>
+                            {tr("第 {round} 轮审校 · {verdict}", "Review Round {round} · {verdict}", {
+                              round: rev.round,
+                              verdict: vLabel,
+                            })}
+                          </strong>
                           {reviewer && <span style={{ color: "var(--muted)" }}> ({reviewer.name})</span>}
                           {rev.summary && <div style={{ color: "var(--muted)", marginTop: 2 }}>{rev.summary}</div>}
                           {rev.issues?.length > 0 && (
-                            <div style={{ color: "var(--muted)", marginTop: 2 }}>问题：{rev.issues.join("；")}</div>
+                            <div style={{ color: "var(--muted)", marginTop: 2 }}>
+                              {tr("问题：{issues}", "Issues: {issues}", {
+                                issues: rev.issues.join(isEn ? "; " : "；"),
+                              })}
+                            </div>
                           )}
                         </div>
                       );
@@ -2262,17 +2306,17 @@ export const MatterXrayView = memo(function MatterXrayView({
                         disabled={stoppingTaskId === sub.id}
                         onClick={() => { void handleStopTask(sub.id); }}
                       >
-                        {stoppingTaskId === sub.id ? "停止中…" : "停止"}
+                        {stoppingTaskId === sub.id ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
                       </Button>
                     )}
                     {(sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
                       <Button variant="glass" size="small" onClick={() => onRetryTask(sub.id)}>
-                        重试
+                        {tr("重试", "Retry")}
                       </Button>
                     )}
                     {sub.status !== "running" && activePartnerChoices.length > 1 && (
                       <select
-                        aria-label="改派伙伴"
+                        aria-label={tr("改派伙伴", "Reassign partner")}
                         disabled={subtaskActionBusy === sub.id}
                         value={sub.assigneeAgentId ?? ""}
                         style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
@@ -2283,7 +2327,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                         }}
                       >
                         {activePartnerChoices.map((ag) => (
-                          <option key={ag.id} value={ag.id}>改派：{ag.name}</option>
+                          <option key={ag.id} value={ag.id}>{tr("改派：{name}", "Reassign: {name}", { name: ag.name })}</option>
                         ))}
                       </select>
                     )}
@@ -2294,7 +2338,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                         disabled={subtaskActionBusy === sub.id}
                         onClick={() => { void handleSkipSubtask(sub.id); }}
                       >
-                        跳过步骤
+                        {tr("跳过步骤", "Skip step")}
                       </Button>
                     )}
                   </div>
@@ -2313,37 +2357,37 @@ export const MatterXrayView = memo(function MatterXrayView({
               className="pp-set-input"
               style={{ fontSize: 12, padding: "4px 8px" }}
               value={newSubtaskTitle}
-              placeholder="输入追加子步骤目标…"
+              placeholder={tr("输入追加子步骤目标…", "Describe the subtask to add…")}
               onChange={(e) => setNewSubtaskTitle(e.target.value)}
             />
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
               <select
-                aria-label="指派伙伴"
+                aria-label={tr("指派伙伴", "Assign partner")}
                 value={newSubtaskAgentId}
                 style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
                 onChange={(e) => setNewSubtaskAgentId(e.target.value)}
               >
-                <option value="">默认由负责人承接</option>
+                <option value="">{tr("默认由负责人承接", "Default to lead partner")}</option>
                 {activePartnerChoices.map((ag) => (
                   <option key={ag.id} value={ag.id}>{ag.name}</option>
                 ))}
               </select>
               <div style={{ display: "inline-flex", gap: 6 }}>
-                <Button variant="text" size="small" onClick={() => setAddingSubtask(false)}>取消</Button>
+                <Button variant="text" size="small" onClick={() => setAddingSubtask(false)}>{tr("取消", "Cancel")}</Button>
                 <Button
                   variant="filled"
                   size="small"
                   disabled={!newSubtaskTitle.trim() || subtaskActionBusy === "add"}
                   onClick={() => { void handleAddSubtask(); }}
                 >
-                  添加
+                  {tr("添加", "Add")}
                 </Button>
               </div>
             </div>
           </div>
         ) : (
           <Button variant="text" size="small" onClick={() => setAddingSubtask(true)}>
-            + 追加子步骤
+            {tr("+ 追加子步骤", "+ Add subtask")}
           </Button>
         )}
       </div>
@@ -2420,14 +2464,16 @@ export const MatterXrayView = memo(function MatterXrayView({
     const turnAtts = item.sourceTaskId ? turnInputAttachmentsByTaskId.get(item.sourceTaskId) : undefined;
     const parts = [item.title];
     if (item.summary?.trim()) parts.push(item.summary.trim());
-    if (matter?.task.title) parts.push(`（拆自原任务「${matter.task.title}」）`);
+    if (matter?.task.title) {
+      parts.push(tr("（拆自原任务「{title}」）", "(Split from task \"{title}\")", { title: matter.task.title }));
+    }
     handleOpenNewTaskFromMatter({
       title: item.title,
       text: parts.join("\n\n"),
       ...(matter?.task.projectId ? { projectId: matter.task.projectId } : {}),
       ...(turnAtts?.length ? { attachments: turnAtts } : {}),
     });
-  }, [handleOpenNewTaskFromMatter, matter?.task.projectId, matter?.task.title, turnInputAttachmentsByTaskId]);
+  }, [handleOpenNewTaskFromMatter, matter?.task.projectId, matter?.task.title, turnInputAttachmentsByTaskId, tr]);
 
   const hasMultiTurnHistory = Boolean(
     matter.task.result?.text?.trim()
@@ -2480,7 +2526,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           ref={setThreadStreamRef}
           className="pp-task-thread-stream"
           role="region"
-          aria-label="任务对话与进展记录"
+          aria-label={tr("任务对话与进展记录", "Task conversation and progress")}
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
@@ -2491,7 +2537,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               .filter((a): a is Artifact => Boolean(a));
             const initialText = stripLegacyAttachmentDisplayText(matter.task.text, initialAttachments.length > 0);
             return (
-              <article className="pp-user-msg-wrap" aria-label="任务要求">
+              <article className="pp-user-msg-wrap" aria-label={tr("任务要求", "Task brief")}>
                 {initialAttachments.length > 0 && (
                   <UserMessageAttachments
                     attachments={initialAttachments}
@@ -2514,13 +2560,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <div className="pp-user-foot">
                   {initialText.trim() && (
                     <div className="pp-user-actions">
-                      <Tooltip content={copiedId === "task-brief" ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                      <Tooltip content={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")} placement="up" renderAnchor={(props) => (
                         <button
                           {...props}
                           type="button"
                           className="pp-msg-action-btn pp-msg-icon-btn"
                           data-copied={copiedId === "task-brief" || undefined}
-                          aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
+                          aria-label={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")}
                           onClick={() => { void handleCopyText("task-brief", initialText); }}
                         >
                           <CopyActionIcon copied={copiedId === "task-brief"} />
@@ -2551,7 +2597,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   key={entry.id}
                   data-turn-segment="true"
                   className="pp-assistant-msg"
-                  aria-label={`${segAgent?.name ?? "负责人"}阶段执行过程`}
+                  aria-label={tr("{name}阶段执行过程", "{name} execution steps", { name: segAgent?.name ?? tr("负责人", "Lead") })}
                 >
                   <RunExecutionTrace
                     run={segRun}
@@ -2583,7 +2629,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   key={entry.id}
                   data-turn-kind="owner"
                   className="pp-assistant-msg"
-                  aria-label={owner?.name ?? "负责人"}
+                  aria-label={owner?.name ?? tr("负责人", "Lead")}
                 >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
@@ -2639,7 +2685,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               disabled={isStoppingRoot}
                               onClick={() => { void handleStopTask(matter.task.id); }}
                             >
-                              {isStoppingRoot ? "停止中…" : "停止"}
+                              {isStoppingRoot ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
                             </button>
                           )}
                         </div>
@@ -2648,7 +2694,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                         <div className="pp-msg-meta">
                           <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
                           {rootDurationLabel && (
-                            <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                            <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: rootDurationLabel })}</span>
                           )}
                         </div>
                       )}
@@ -2672,7 +2718,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   key={entry.id}
                   data-turn-kind="owner"
                   className="pp-assistant-msg"
-                  aria-label={owner?.name ?? "负责人"}
+                  aria-label={owner?.name ?? tr("负责人", "Lead")}
                 >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
@@ -2705,10 +2751,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                     <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
                       {matter.task.error?.trim() || (
                         isRootStopped
-                          ? (matter.matterPhase === "cancelled" ? "任务已终止" : "已停止本轮回复")
+                          ? (matter.matterPhase === "cancelled" ? tr("任务已终止", "Task terminated") : tr("已停止本轮回复", "Stopped this reply"))
                           : isRootFailed
-                            ? "任务未能完成"
-                            : "运行已中断"
+                            ? tr("任务未能完成", "Task could not be completed")
+                            : tr("运行已中断", "Run interrupted")
                       )}
                     </div>
                   )}
@@ -2728,14 +2774,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                           className="pp-xray-mini-btn"
                           onClick={() => onRetryTask(matter.task.id)}
                         >
-                          重试
+                          {tr("重试", "Retry")}
                         </button>
                       )}
                     </div>
                     <div className="pp-msg-meta">
                       <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
                       {rootDurationLabel && (
-                        <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                        <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: rootDurationLabel })}</span>
                       )}
                     </div>
                   </div>
@@ -2759,7 +2805,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   data-turn-kind="owner"
                   data-ledger-highlighted={highlightedTurnTaskId === matter.task.id || undefined}
                   className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
-                  aria-label={`${owner?.name ?? "负责人"}回复`}
+                  aria-label={tr("{name}回复", "{name} reply", { name: owner?.name ?? tr("负责人", "Lead") })}
                 >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
@@ -2802,12 +2848,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                       <p className="pp-assistant-terminal-note" role="status">
                         {matter.task.error?.trim() || (
                           isRootInterrupted
-                            ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展。"
+                            ? tr("任务因应用关闭或重启而中断，以上为中断前的阶段进展。", "Task was interrupted by an app close or restart. Above is the progress before the interruption.")
                             : isRootStopped
                               ? (matter.matterPhase === "cancelled"
-                                ? "任务已终止，未完成最终交付。"
-                                : "已停止本轮回复，可继续补充指示或重试。")
-                              : "任务未能完成，以上为失败前的阶段输出。"
+                                ? tr("任务已终止，未完成最终交付。", "Task was terminated before final delivery.")
+                                : tr("已停止本轮回复，可继续补充指示或重试。", "Stopped this reply. You can add instructions or retry."))
+                              : tr("任务未能完成，以上为失败前的阶段输出。", "Task could not be completed. Above is the output before it failed.")
                         )}
                       </p>
                     )}
@@ -2839,13 +2885,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
-                      <Tooltip content={copiedId === "final-report" ? "已复制" : "复制正文"} placement="up" renderAnchor={(props) => (
+                      <Tooltip content={copiedId === "final-report" ? tr("已复制", "Copied") : tr("复制正文", "Copy text")} placement="up" renderAnchor={(props) => (
                         <button
                           {...props}
                           type="button"
                           className="pp-msg-action-btn pp-msg-icon-btn"
                           data-copied={copiedId === "final-report" || undefined}
-                          aria-label={copiedId === "final-report" ? "已复制" : "复制正文"}
+                          aria-label={copiedId === "final-report" ? tr("已复制", "Copied") : tr("复制正文", "Copy text")}
                           onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
                         >
                           <CopyActionIcon copied={copiedId === "final-report"} />
@@ -2864,14 +2910,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                           className="pp-xray-mini-btn"
                           onClick={() => onRetryTask(matter.task.id)}
                         >
-                          重试
+                          {tr("重试", "Retry")}
                         </button>
                       )}
                     </div>
                     <div className="pp-msg-meta">
                       <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
                       {rootDurationLabel && (
-                        <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                        <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: rootDurationLabel })}</span>
                       )}
                     </div>
                   </div>
@@ -2911,7 +2957,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               const deliveryMode = typeof ev.metadata?.deliveryMode === "string" ? ev.metadata.deliveryMode : undefined;
               const bossDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
               return (
-                <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
+                <article key={ev.id} className="pp-user-msg-wrap" aria-label={tr("补充说明", "Follow-up message")}>
                   {bossAttachments.length > 0 && (
                     <UserMessageAttachments
                       attachments={bossAttachments}
@@ -2934,12 +2980,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <div className="pp-user-foot">
                     {bossText.trim() && (
                       <div className="pp-user-actions">
-                        <Tooltip content="填入输入框修改重问" placement="up" renderAnchor={(props) => (
+                        <Tooltip content={tr("填入输入框修改重问", "Edit in composer and resend")} placement="up" renderAnchor={(props) => (
                           <button
                             {...props}
                             type="button"
                             className="pp-msg-action-btn pp-msg-icon-btn"
-                            aria-label="填入输入框修改重问"
+                            aria-label={tr("填入输入框修改重问", "Edit in composer and resend")}
                             onClick={() => { dispatchComposerTextInsert(bossText); }}
                           >
                             <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2947,13 +2993,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </svg>
                           </button>
                         )} />
-                        <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                        <Tooltip content={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制", "Copy")} placement="up" renderAnchor={(props) => (
                           <button
                             {...props}
                             type="button"
                             className="pp-msg-action-btn pp-msg-icon-btn"
                             data-copied={copiedId === ev.id || undefined}
-                            aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                            aria-label={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
                             onClick={() => { void handleCopyText(ev.id, bossText); }}
                           >
                             <CopyActionIcon copied={copiedId === ev.id} />
@@ -2962,10 +3008,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                       </div>
                     )}
                     {deliveryMode === "steer" && (
-                      <span className="pp-delivery-tag" data-tone="accent">已实时插话</span>
+                      <span className="pp-delivery-tag" data-tone="accent">{tr("已实时插话", "Steered live")}</span>
                     )}
                     {deliveryMode === "interrupt" && (
-                      <span className="pp-delivery-tag" data-tone="accent">已立即插入</span>
+                      <span className="pp-delivery-tag" data-tone="accent">{tr("已立即插入", "Inserted now")}</span>
                     )}
                     <time className="pp-msg-rel-time">{formatThreadTime(bossDisplayAt)}</time>
                   </div>
@@ -3018,17 +3064,17 @@ export const MatterXrayView = memo(function MatterXrayView({
                       ? "interrupted"
                       : "idle";
               const followupPill = isFollowupSwitching
-                ? { label: "切换中", tone: "accent" as const }
+                ? { label: tr("切换中", "Switching"), tone: "accent" as const }
                 : followupStatus === "queued"
-                  ? { label: "排队中", tone: "muted" as const }
+                  ? { label: tr("排队中", "Queued"), tone: "muted" as const }
                   : followupStatus === "running" && !followupRun
-                    ? { label: "执行中", tone: "accent" as const }
+                    ? { label: tr("执行中", "Running"), tone: "accent" as const }
                     : isFollowupInterrupted && followupBody
-                      ? { label: "中断前进展", tone: "warn" as const }
+                      ? { label: tr("中断前进展", "Before interruption"), tone: "warn" as const }
                       : isFollowupStopped && followupBody
-                        ? { label: "停止前输出", tone: "muted" as const }
+                        ? { label: tr("停止前输出", "Before stop"), tone: "muted" as const }
                         : isFollowupFailed && followupBody
-                          ? { label: "失败前输出", tone: "error" as const }
+                          ? { label: tr("失败前输出", "Before failure"), tone: "error" as const }
                           : null;
               const followupArtifacts = dedupeTurnArtifacts(
                 (ev.artifactIds ?? [])
@@ -3062,7 +3108,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   data-turn-kind={isInterveningFollowupAgent ? "peer" : "owner"}
                   data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
                   className="pp-assistant-msg"
-                  aria-label={`${followupAgent?.name ?? "负责人"}跟进回复`}
+                  aria-label={tr("{name}跟进回复", "{name} follow-up reply", { name: followupAgent?.name ?? tr("负责人", "Lead") })}
                 >
                   {followupRun ? (
                     <RunExecutionTrace
@@ -3102,10 +3148,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                               <p className="pp-assistant-terminal-note" role="status">
                                 {followupError?.trim() || (
                                   isFollowupInterrupted
-                                    ? "因应用关闭或重启而中断，以上为中断前的进展。"
+                                    ? tr("因应用关闭或重启而中断，以上为中断前的进展。", "Interrupted by an app close or restart. Above is the progress before the interruption.")
                                     : isFollowupStopped
-                                      ? "已停止。"
-                                      : "未能完成，以上为失败前的输出。"
+                                      ? tr("已停止。", "Stopped.")
+                                      : tr("未能完成，以上为失败前的输出。", "Could not be completed. Above is the output before it failed.")
                                 )}
                               </p>
                             )}
@@ -3113,25 +3159,25 @@ export const MatterXrayView = memo(function MatterXrayView({
                         ) : isFollowupActive && !followupRun ? (
                           isFollowupSwitching ? (
                             <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                              正在切入你的最新消息…
+                              {tr("正在切入你的最新消息…", "Switching to your latest message…")}
                             </div>
                           ) : followupStatus === "queued" ? (
                             <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                              排队等待开始处理…
+                              {tr("排队等待开始处理…", "Queued to start…")}
                             </div>
                           ) : (
                             <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                              正在处理中…
+                              {tr("正在处理中…", "Processing…")}
                             </div>
                           )
                         ) : isFollowupIncompleteTerminal && !showFollowupRecoveryCard ? (
                           <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
                             {followupError?.trim() || (
                               isFollowupStopped
-                                ? "已停止"
+                                ? tr("已停止", "Stopped")
                                 : isFollowupFailed
-                                  ? "未能顺利完成"
-                                  : "运行已中断"
+                                  ? tr("未能顺利完成", "Could not complete")
+                                  : tr("运行已中断", "Run interrupted")
                             )}
                           </div>
                         ) : null}
@@ -3167,13 +3213,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                     <div className="pp-assistant-foot">
                       <div className="pp-assistant-actions">
                         {!isFollowupActive && followupBody && (
-                          <Tooltip content={copiedId === ev.id ? "已复制" : "复制正文"} placement="up" renderAnchor={(props) => (
+                          <Tooltip content={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制正文", "Copy text")} placement="up" renderAnchor={(props) => (
                             <button
                               {...props}
                               type="button"
                               className="pp-msg-action-btn pp-msg-icon-btn"
                               data-copied={copiedId === ev.id || undefined}
-                              aria-label={copiedId === ev.id ? "已复制" : "复制正文"}
+                              aria-label={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制正文", "Copy text")}
                               onClick={() => { void handleCopyText(ev.id, ev.body); }}
                             >
                               <CopyActionIcon copied={copiedId === ev.id} />
@@ -3194,7 +3240,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             disabled={stoppingTaskId === ev.taskId}
                             onClick={() => { void handleStopTask(ev.taskId!); }}
                           >
-                            {stoppingTaskId === ev.taskId ? "停止中…" : "停止"}
+                            {stoppingTaskId === ev.taskId ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
                           </button>
                         )}
                         {!isFollowupActive && isFollowupStopped && ev.taskId && !hasSubsequentConversation && interactionState === "needs_review" && (
@@ -3203,7 +3249,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             className="pp-xray-mini-btn"
                             onClick={() => onRetryTask(ev.taskId!)}
                           >
-                            重试
+                            {tr("重试", "Retry")}
                           </button>
                         )}
                       </div>
@@ -3211,7 +3257,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                         <div className="pp-msg-meta">
                           <time className="pp-msg-rel-time">{formatThreadTime(followupDisplayAt)}</time>
                           {followupDurationLabel && (
-                            <span className="pp-msg-duration">· 耗时 {followupDurationLabel}</span>
+                            <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: followupDurationLabel })}</span>
                           )}
                         </div>
                       )}
@@ -3292,7 +3338,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   scene={turnScene}
                   fallbackLabel="AI"
                 />
-                <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
+                <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? tr("伙伴", "Partner")}</strong>
                 {toAgent && (
                   <span className="pp-thread-to-chip">→ {toAgent.name}</span>
                 )}
@@ -3310,7 +3356,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 data-turn-kind={isReviewTurn ? "review" : isSubtaskOrReviewTurn ? "subtask" : "peer"}
                 data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
                 className="pp-assistant-msg"
-                aria-label={fromAgent?.name ?? "伙伴"}
+                aria-label={fromAgent?.name ?? tr("伙伴", "Partner")}
               >
                 {showTrace && linkedRun ? (
                   <RunExecutionTrace
@@ -3343,26 +3389,26 @@ export const MatterXrayView = memo(function MatterXrayView({
                       <p className="pp-assistant-terminal-note" role="status">
                         {turnError?.trim() || (
                           isTurnInterrupted
-                            ? "因应用关闭或重启而中断，以上为中断前的进展。"
+                            ? tr("因应用关闭或重启而中断，以上为中断前的进展。", "Interrupted by an app close or restart. Above is the progress before the interruption.")
                             : isTurnStopped
-                              ? "已停止。"
-                              : "未能完成，以上为失败前的输出。"
+                              ? tr("已停止。", "Stopped.")
+                              : tr("未能完成，以上为失败前的输出。", "Could not be completed. Above is the output before it failed.")
                         )}
                       </p>
                     )}
                   </div>
                 ) : isTurnActive && !showTrace ? (
                   <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                    {turnStatus === "queued" ? "排队等待开始处理…" : "正在处理中…"}
+                    {turnStatus === "queued" ? tr("排队等待开始处理…", "Queued to start…") : tr("正在处理中…", "Processing…")}
                   </div>
                 ) : isTurnIncompleteTerminal ? (
                   <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
                     {turnError?.trim() || (
                       isTurnStopped
-                        ? "已停止"
+                        ? tr("已停止", "Stopped")
                         : isTurnFailed
-                          ? "未能顺利完成"
-                          : "运行已中断"
+                          ? tr("未能顺利完成", "Could not complete")
+                          : tr("运行已中断", "Run interrupted")
                     )}
                   </div>
                 ) : null}
@@ -3398,13 +3444,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
                       {!isTurnActive && bodyText && (
-                        <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                        <Tooltip content={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制", "Copy")} placement="up" renderAnchor={(props) => (
                           <button
                             {...props}
                             type="button"
                             className="pp-msg-action-btn pp-msg-icon-btn"
                             data-copied={copiedId === ev.id || undefined}
-                            aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                            aria-label={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
                             onClick={() => { void handleCopyText(ev.id, bodyText); }}
                           >
                             <CopyActionIcon copied={copiedId === ev.id} />
@@ -3425,7 +3471,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           disabled={isStoppingThisTurn}
                           onClick={() => { void handleStopTask(ev.taskId!); }}
                         >
-                          {isStoppingThisTurn ? "停止中…" : "停止"}
+                          {isStoppingThisTurn ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
                         </button>
                       )}
                       {!isTurnActive && isTurnIncompleteTerminal && ev.taskId && (
@@ -3434,7 +3480,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           className="pp-xray-mini-btn"
                           onClick={() => onRetryTask(ev.taskId!)}
                         >
-                          重试
+                          {tr("重试", "Retry")}
                         </button>
                       )}
                     </div>
@@ -3442,7 +3488,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       <div className="pp-msg-meta">
                         <time className="pp-msg-rel-time">{formatThreadTime(turnDisplayAt)}</time>
                         {linkedDurationLabel && (
-                          <span className="pp-msg-duration">· 耗时 {linkedDurationLabel}</span>
+                          <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: linkedDurationLabel })}</span>
                         )}
                       </div>
                     )}
@@ -3587,23 +3633,36 @@ export const MatterXrayView = memo(function MatterXrayView({
             : interactionState === "closed"
               ? (matter.matterPhase === "cancelled" ? "cancelled" : "closed")
               : undefined;
-          const waitingSummaryText = interactionState === "waiting"
-            ? formatWaitingSummary(matter.waitingMeta, allMattersById)
-            : "";
-          const composerHintText = composerStateTone === "waiting"
-            ? (waitingSummaryText && waitingSummaryText !== "已搁置，等待后续继续"
-                ? `${waitingSummaryText} · 直接发送将自动解除搁置并推进`
-                : "直接发送消息将自动解除搁置并继续推进")
-            : composerStateTone === "cancelled"
-              ? "直接发送消息将自动重新打开并继续推进"
-              : composerStateTone === "closed"
-                ? "直接发送消息将自动重新打开并继续推进"
-                : "";
           const hasCustomWaitingCondition = Boolean(
             matter.waitingMeta?.wakeAt
             || (matter.waitingMeta?.waitForMatterIds && matter.waitingMeta.waitForMatterIds.length > 0)
             || matter.waitingMeta?.reason?.trim(),
           );
+          const waitingSummaryText = interactionState === "waiting"
+            ? formatWaitingSummary(matter.waitingMeta, allMattersById)
+            : "";
+          const composerHintText = composerStateTone === "waiting"
+            ? (hasCustomWaitingCondition && waitingSummaryText && waitingSummaryText !== "已搁置，等待后续继续"
+                ? tr(
+                    "{summary} · 直接发送将自动解除搁置并推进",
+                    "{summary} · Sending a message will automatically unshelve and resume",
+                    { summary: waitingSummaryText },
+                  )
+                : tr(
+                    "直接发送消息将自动解除搁置并继续推进",
+                    "Sending a message will automatically unshelve and resume",
+                  ))
+            : composerStateTone === "cancelled"
+              ? tr(
+                  "直接发送消息将自动重新打开并继续推进",
+                  "Sending a message will automatically reopen and resume",
+                )
+              : composerStateTone === "closed"
+                ? tr(
+                    "直接发送消息将自动重新打开并继续推进",
+                    "Sending a message will automatically reopen and resume",
+                  )
+                : "";
           const composerStatusBanner = composerStateTone ? (
             <div
               className="pp-composer-state-strip"
@@ -3629,7 +3688,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </svg>
                   )}
                   <span>
-                    {composerStateTone === "waiting" ? "已搁置" : composerStateTone === "cancelled" ? "已终止" : "已完成"}
+                    {composerStateTone === "waiting" ? tr("已搁置", "Shelved") : composerStateTone === "cancelled" ? tr("已终止", "Terminated") : tr("已完成", "Completed")}
                   </span>
                 </span>
                 <span className="pp-composer-state-hint" title={composerHintText}>
@@ -3644,7 +3703,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     disabled={instructing}
                     onClick={() => onRequestWait(matter)}
                   >
-                    {hasCustomWaitingCondition ? "修改条件" : "设置条件"}
+                    {hasCustomWaitingCondition ? tr("修改条件", "Edit conditions") : tr("设置条件", "Set conditions")}
                   </button>
                 )}
                 {onSetDisposition && (
@@ -3657,7 +3716,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       openActionConfirm(composerStateTone === "waiting" ? "resume" : "reopen", e.currentTarget);
                     }}
                   >
-                    {composerStateTone === "waiting" ? "恢复" : "重新打开"}
+                    {composerStateTone === "waiting" ? tr("恢复", "Resume") : tr("重新打开", "Reopen")}
                   </button>
                 )}
               </div>
@@ -3666,19 +3725,32 @@ export const MatterXrayView = memo(function MatterXrayView({
           const activePeerNames = groupRoster.activePeerMembers
             .slice(0, 2)
             .map((m) => m.agent.name)
-            .join("、");
+            .join(isEn ? ", " : "、");
+          const ownerLabel = owner?.name ?? tr("负责人", "Lead");
           const idlePlaceholder = activePeerNames
-            ? `${activePeerNames} 工作中 · 可随时补充说明，或 @ 其他伙伴…`
+            ? tr(
+                "{names} 工作中 · 可随时补充说明，或 @ 其他伙伴…",
+                "{names} working · Add instructions anytime, or @ another partner…",
+                { names: activePeerNames },
+              )
             : groupRoster.members.length > 1
-              ? `发消息给 ${owner?.name ?? "负责人"}，或 @ 指定伙伴发言…`
-              : `发消息给 ${owner?.name ?? "负责人"}，或 @ 拉其他伙伴加入…`;
+              ? tr(
+                  "发消息给 {owner}，或 @ 指定伙伴发言…",
+                  "Message {owner}, or @ a partner to reply…",
+                  { owner: ownerLabel },
+                )
+              : tr(
+                  "发消息给 {owner}，或 @ 拉其他伙伴加入…",
+                  "Message {owner}, or @ to invite another partner…",
+                  { owner: ownerLabel },
+                );
           return (
         <>
           <MatterComposerRoutingStrip
             draftStore={instructionDraftStore}
             agents={activeMentionAgents}
             ownerId={owner?.id ?? matter.ownerAgentId}
-            ownerName={owner?.name ?? "负责人"}
+            ownerName={ownerLabel}
           />
         <IsolatedAgentComposer
           className="pp-matter-composer"
@@ -3692,7 +3764,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 partnerName={owner?.name}
                 partnerDefaultMode={owner?.executionSafetyMode}
                 sessionOverrideMode={safetyOverrideMode}
-                scopeLabel="当前任务"
+                scopeLabel={tr("当前任务", "Current task")}
                 provider={ownerProvider}
                 disabled={instructing}
                 savingDefault={savingPartnerSafetyMode}
@@ -3732,24 +3804,40 @@ export const MatterXrayView = memo(function MatterXrayView({
             requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
           }}
           showCommandButtons
-          label="任务补充指示"
+          label={tr("任务补充指示", "Task follow-up instructions")}
           placeholder={hasActiveLeadTurn
             ? formatRunningSendPlaceholder(defaultRunningSendMode, isMac)
             : hasWakeAsyncCommands
-              ? `后台命令执行中，完成后自动续跑；也可随时补充指示给 ${owner?.name ?? "负责人"}…`
+              ? tr(
+                  "后台命令执行中，完成后自动续跑；也可随时补充指示给 {owner}…",
+                  "Background command running; will resume automatically when done. Or message {owner} anytime…",
+                  { owner: ownerLabel },
+                )
               : interactionState === "waiting"
-                ? `任务已搁置 — 直接输入并发送，将自动解除搁置并交给 ${owner?.name ?? "负责人"} 继续推进…`
+                ? tr(
+                    "任务已搁置 — 直接输入并发送，将自动解除搁置并交给 {owner} 继续推进…",
+                    "Task is shelved — type and send to unshelve and continue with {owner}…",
+                    { owner: ownerLabel },
+                  )
                 : interactionState === "closed"
                   ? (matter.matterPhase === "cancelled"
-                      ? `任务已终止 — 直接输入并发送，将自动重新打开并交给 ${owner?.name ?? "负责人"} 继续推进…`
-                      : `任务已完成 — 直接输入并发送，将自动重新打开并交给 ${owner?.name ?? "负责人"} 继续推进…`)
+                      ? tr(
+                          "任务已终止 — 直接输入并发送，将自动重新打开并交给 {owner} 继续推进…",
+                          "Task is terminated — type and send to reopen and continue with {owner}…",
+                          { owner: ownerLabel },
+                        )
+                      : tr(
+                          "任务已完成 — 直接输入并发送，将自动重新打开并交给 {owner} 继续推进…",
+                          "Task is completed — type and send to reopen and continue with {owner}…",
+                          { owner: ownerLabel },
+                        ))
                   : idlePlaceholder}
           submitTooltip={hasActiveLeadTurn
             ? formatRunningSendSubmitTooltip(defaultRunningSendMode, isMac)
             : interactionState === "waiting"
-              ? "发送并自动解除搁置"
+              ? tr("发送并自动解除搁置", "Send and unshelve")
               : interactionState === "closed"
-                ? "发送并自动重新打开任务"
+                ? tr("发送并自动重新打开任务", "Send and reopen task")
                 : undefined}
           submitKeyShortcuts={hasActiveLeadTurn
             ? (isMac ? "Enter Meta+Enter" : "Enter Control+Enter")
@@ -3759,7 +3847,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           showStop={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments}
           runActions={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments ? (
             <Tooltip
-              content={isStoppingTurn ? "正在停止回复" : "停止当前回复"}
+              content={isStoppingTurn ? tr("正在停止回复", "Stopping reply") : tr("停止当前回复", "Stop current reply")}
               placement="up"
               renderAnchor={(props) => (
                 <Button
@@ -3767,7 +3855,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   variant="filled"
                   iconOnly
                   disabled={isStoppingTurn}
-                  aria-label={isStoppingTurn ? "正在停止回复" : "停止当前回复"}
+                  aria-label={isStoppingTurn ? tr("正在停止回复", "Stopping reply") : tr("停止当前回复", "Stop current reply")}
                   onClick={() => { void handleStopTurn(); }}
                 >
                   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -3855,16 +3943,16 @@ export const MatterXrayView = memo(function MatterXrayView({
   if (embedded) {
     const hasTaskSwitcher = Boolean(onSelectSwitcherTask);
     return (
-      <div className="pp-xray-embedded" aria-label={`任务详情：${matter.task.title}`}>
+      <div className="pp-xray-embedded" aria-label={tr("任务详情：{title}", "Task details: {title}", { title: matter.task.title })}>
         <header className="pp-xray-embedded-head">
           <div className="pp-xray-embedded-head-main">
             {onBack && (
-              <Tooltip content="返回任务列表" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("返回任务列表", "Back to tasks")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-ws-preview-back"
-                  aria-label="返回任务列表"
+                  aria-label={tr("返回任务列表", "Back to tasks")}
                   onClick={onBack}
                 >
                   <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
@@ -3886,7 +3974,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   aria-haspopup="menu"
                   aria-expanded={taskSwitcherOpen}
                   data-open={taskSwitcherOpen || undefined}
-                  title={`${matter.task.title}\n点击切换任务`}
+                  title={tr("{title}\n点击切换任务", "{title}\nClick to switch task", { title: matter.task.title })}
                   onClick={() => setTaskSwitcherOpen((v) => !v)}
                 >
                   <MatterStatusGlyph kind={resolveMatterSidebarStatus(matter, phaseMeta.label).iconKind} />
@@ -3908,16 +3996,16 @@ export const MatterXrayView = memo(function MatterXrayView({
                   </svg>
                 </button>
                 {taskSwitcherOpen && (
-                  <div className="pp-xray-switcher-menu" role="menu" aria-label="切换任务">
+                  <div className="pp-xray-switcher-menu" role="menu" aria-label={tr("切换任务", "Switch task")}>
                     {switcherOwnerCount > 0 && switcherParticipantCount > 0 ? (
-                      <div className="pp-xray-switcher-filters" role="group" aria-label="按参与角色筛选">
+                      <div className="pp-xray-switcher-filters" role="group" aria-label={tr("按参与角色筛选", "Filter by role")}>
                         <button
                           type="button"
                           className="pp-ws-task-filter-btn"
                           data-active={switcherRoleFilter === "all" || undefined}
                           onClick={() => setSwitcherRoleFilter("all")}
                         >
-                          全部 {switcherList.length}
+                          {tr("全部 {count}", "All {count}", { count: switcherList.length })}
                         </button>
                         <button
                           type="button"
@@ -3925,7 +4013,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           data-active={switcherRoleFilter === "owner" || undefined}
                           onClick={() => setSwitcherRoleFilter("owner")}
                         >
-                          负责 {switcherOwnerCount}
+                          {tr("负责 {count}", "Lead {count}", { count: switcherOwnerCount })}
                         </button>
                         <button
                           type="button"
@@ -3933,17 +4021,17 @@ export const MatterXrayView = memo(function MatterXrayView({
                           data-active={switcherRoleFilter === "participant" || undefined}
                           onClick={() => setSwitcherRoleFilter("participant")}
                         >
-                          参与 {switcherParticipantCount}
+                          {tr("参与 {count}", "Joined {count}", { count: switcherParticipantCount })}
                         </button>
                       </div>
                     ) : (
                       <div className="pp-xray-switcher-caption">
-                        参与的任务 ({switcherList.length})
+                        {tr("参与的任务 ({count})", "Involved tasks ({count})", { count: switcherList.length })}
                       </div>
                     )}
                     <div className="pp-xray-switcher-list">
                       {filteredSwitcherList.length === 0 ? (
-                        <div className="pp-xray-switcher-empty">暂无其他关联任务</div>
+                        <div className="pp-xray-switcher-empty">{tr("暂无其他关联任务", "No other related tasks")}</div>
                       ) : (
                         filteredSwitcherList.map((item) => {
                           const itemPhase = MATTER_PHASE_META[item.matter.matterPhase] ?? MATTER_PHASE_META.running;
@@ -3955,7 +4043,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             metaParts.push(`${item.matter.progressDone}/${item.matter.progressTotal}`);
                           }
                           if (item.role === "participant" && itemOwner) {
-                            metaParts.push(`由 ${itemOwner.name} 负责`);
+                            metaParts.push(tr("由 {name} 负责", "Led by {name}", { name: itemOwner.name }));
                           }
                           metaParts.push(formatRelativeDay(item.matter.task.updatedAt));
                           return (
@@ -3978,7 +4066,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                                 <span className="pp-xray-switcher-item-top">
                                   <span className="pp-xray-switcher-item-title">{item.matter.task.title}</span>
                                   <span className="pp-ws-role-badge" data-role={item.role}>
-                                    {item.role === "owner" ? "负责人" : "参与"}
+                                    {item.role === "owner" ? tr("负责人", "Lead") : tr("参与", "Participant")}
                                   </span>
                                 </span>
                                 <span className="pp-xray-switcher-item-meta">{metaParts.join(" · ")}</span>
@@ -4002,7 +4090,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               onCreateTask();
                             }}
                           >
-                            + 新建任务
+                            {tr("+ 新建任务", "+ New task")}
                           </button>
                         )}
                         {onBack && (
@@ -4014,7 +4102,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               onBack();
                             }}
                           >
-                            返回任务列表
+                            {tr("返回任务列表", "Back to tasks")}
                           </button>
                         )}
                       </div>
@@ -4030,7 +4118,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             )}
             {viewerRole && (
               <span className="pp-ws-role-badge" data-role={viewerRole}>
-                {viewerRole === "owner" ? "负责人" : "参与"}
+                {viewerRole === "owner" ? tr("负责人", "Lead") : tr("参与", "Participant")}
               </span>
             )}
           </div>
@@ -4048,11 +4136,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                   }
                 }}
               >
-                {docSidebarOpen || embeddedPreviewArtifact ? "返回进展" : `文档 (${matterDocs.length})`}
+                {docSidebarOpen || embeddedPreviewArtifact
+                  ? tr("返回进展", "Back to thread")
+                  : tr("文档 ({count})", "Docs ({count})", { count: matterDocs.length })}
               </button>
             )}
             {isActiveMatter && (
-              <Tooltip content="终止任务" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("终止任务", "Terminate task")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
@@ -4060,10 +4150,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                   data-destructive=""
                   disabled={isStoppingRoot}
                   aria-haspopup="dialog"
-                  aria-label={isStoppingRoot ? "正在终止任务" : "终止任务"}
+                  aria-label={isStoppingRoot ? tr("正在终止任务", "Terminating task") : tr("终止任务", "Terminate task")}
                   onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
                 >
-                  {isStoppingRoot ? "终止中…" : "终止"}
+                  {isStoppingRoot ? tr("终止中…", "Terminating…") : tr("终止", "Terminate")}
                 </button>
               )} />
             )}
@@ -4073,16 +4163,16 @@ export const MatterXrayView = memo(function MatterXrayView({
                 className="pp-xray-mini-btn"
                 onClick={() => onRetryTask(matter.task.id)}
               >
-                重启
+                {tr("重启", "Restart")}
               </button>
             )}
             {onDeleteTask && (
-              <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("删除任务", "Delete task")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-ws-icon-btn pp-ws-icon-btn-destructive"
-                  aria-label="删除任务"
+                  aria-label={tr("删除任务", "Delete task")}
                   onClick={() => onDeleteTask(matter)}
                 >
                   <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
@@ -4093,12 +4183,12 @@ export const MatterXrayView = memo(function MatterXrayView({
               )} />
             )}
             {onOpenFullPage && (
-              <Tooltip content="在任务页打开" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("在任务页打开", "Open in Tasks")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-ws-icon-btn"
-                  aria-label="在任务页打开"
+                  aria-label={tr("在任务页打开", "Open in Tasks")}
                   onClick={() => onOpenFullPage(matter.task.id)}
                 >
                   <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
@@ -4159,7 +4249,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               artifact={embeddedPreviewArtifact}
               leadingAction={(
                 <SidebarInlineBackButton
-                  label="返回进展"
+                  label={tr("返回进展", "Back to thread")}
                   onClick={() => setEmbeddedPreviewArtifact(null)}
                 />
               )}
@@ -4197,15 +4287,15 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const taskOverviewExtension: ConversationSidebarExtension = {
     id: "overview",
-    label: "概览",
+    label: tr("概览", "Overview"),
     badge: subtaskProgress.overviewBadgeCount ?? (ledgerStats.unfinishedCount > 0 ? ledgerStats.unfinishedCount : undefined),
     renderHeaderActions: ({ usesExternalHeader }) => (
-      <Tooltip content="刷新任务信息" placement="down" renderAnchor={(props) => (
+      <Tooltip content={tr("刷新任务信息", "Refresh task details")} placement="down" renderAnchor={(props) => (
         <button
           {...props}
           type="button"
           className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-          aria-label="刷新任务信息"
+          aria-label={tr("刷新任务信息", "Refresh task details")}
           onClick={() => {
             setWorkspaceRefreshSeq((n) => n + 1);
             onRefresh(matter.task.id);
@@ -4246,11 +4336,11 @@ export const MatterXrayView = memo(function MatterXrayView({
             renderTaskInfo={() => (
               <div className="pp-xray-card">
                 <div className="pp-kv-row">
-                  <span className="pp-kv-key">状态</span>
+                  <span className="pp-kv-key">{tr("状态", "Status")}</span>
                   <span className="pp-kv-val">{matterSidebarStatus.statusLabel}</span>
                 </div>
                 <div className="pp-kv-row">
-                  <span className="pp-kv-key">负责人</span>
+                  <span className="pp-kv-key">{tr("负责人", "Lead")}</span>
                   <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
                 </div>
                 {(projects.length > 0 || matter.task.projectId) && (() => {
@@ -4260,23 +4350,23 @@ export const MatterXrayView = memo(function MatterXrayView({
                   const selectableProjects = projects.filter((p) => !p.archived || p.id === currentProj?.id);
                   return (
                     <div className="pp-kv-row pp-kv-row-select">
-                      <span className="pp-kv-key">项目</span>
+                      <span className="pp-kv-key">{tr("项目", "Project")}</span>
                       {onChangeProject ? (
                         <CapsuleSelect
                           variant="compact"
                           className="pp-xray-project-select"
-                          aria-label="所属项目"
-                          selectedLabel={currentProj ? currentProj.name : "未分类"}
+                          aria-label={tr("所属项目", "Project")}
+                          selectedLabel={currentProj ? currentProj.name : tr("未分类", "Uncategorized")}
                           value={currentProj ? currentProj.id : ""}
                           onChange={(e) => {
                             const nextId = e.target.value || null;
                             void onChangeProject(matter.task.id, nextId);
                           }}
                         >
-                          <option value="">未分类</option>
+                          <option value="">{tr("未分类", "Uncategorized")}</option>
                           {selectableProjects.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.archived ? `${p.name}（已归档）` : p.name}
+                              {p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}
                             </option>
                           ))}
                         </CapsuleSelect>
@@ -4287,7 +4377,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               <span className="pp-project-dot-xs" style={{ background: currentProj.color }} aria-hidden="true" />
                               <span>{currentProj.name}</span>
                             </>
-                          ) : "未分类"}
+                          ) : tr("未分类", "Uncategorized")}
                         </span>
                       )}
                     </div>
@@ -4295,21 +4385,21 @@ export const MatterXrayView = memo(function MatterXrayView({
                 })()}
                 {collaborators.length > 0 && (
                   <div className="pp-kv-row">
-                    <span className="pp-kv-key">协助伙伴</span>
+                    <span className="pp-kv-key">{tr("协助伙伴", "Collaborators")}</span>
                     <span className="pp-kv-val">
-                      {collaborators.map((ag) => ag.name).join("、")}
+                      {collaborators.map((ag) => ag.name).join(isEn ? ", " : "、")}
                     </span>
                   </div>
                 )}
                 {interactionState === "waiting" && (
                   <div className="pp-kv-row">
-                    <span className="pp-kv-key">搁置条件</span>
+                    <span className="pp-kv-key">{tr("搁置条件", "Shelve conditions")}</span>
                     <span className="pp-kv-val">{formatWaitingSummary(matter.waitingMeta, allMattersById)}</span>
                   </div>
                 )}
                 {rootRunSummary && (
                   <div className="pp-kv-row">
-                    <span className="pp-kv-key">耗时</span>
+                    <span className="pp-kv-key">{tr("耗时", "Duration")}</span>
                     <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
                   </div>
                 )}
@@ -4349,12 +4439,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                             aria-haspopup="dialog"
                             onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
                           >
-                            {isStoppingRoot ? "终止中…" : "终止任务"}
+                            {isStoppingRoot ? tr("终止中…", "Terminating…") : tr("终止任务", "Terminate task")}
                           </Button>
                         )}
                         {canRetryMatter && (
                           <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
-                            重启任务
+                            {tr("重启任务", "Restart task")}
                           </button>
                         )}
                         {canSwitchEngine && (
@@ -4363,7 +4453,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             disabled={Boolean(infoBusyKey)}
                             onClick={() => setRetryEnginePickerOpen((v) => !v)}
                           >
-                            换引擎重做
+                            {tr("换引擎重做", "Retry with another runtime")}
                           </Button>
                         )}
                         {canResumeFromInfo && onSetDisposition && (
@@ -4373,7 +4463,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             aria-haspopup="dialog"
                             onClick={(e) => { openActionConfirm("resume", e.currentTarget); }}
                           >
-                            {infoBusyKey === "resume" ? "恢复中…" : "恢复处理"}
+                            {infoBusyKey === "resume" ? tr("恢复中…", "Resuming…") : tr("恢复处理", "Resume")}
                           </Button>
                         )}
                         {canShelveFromInfo && onSetDisposition && (
@@ -4383,7 +4473,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             aria-haspopup="dialog"
                             onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
                           >
-                            {infoBusyKey === "shelve" ? "搁置中…" : "搁置任务"}
+                            {infoBusyKey === "shelve" ? tr("搁置中…", "Shelving…") : tr("搁置任务", "Shelve task")}
                           </Button>
                         )}
                         {canEditWaitingFromInfo && onRequestWait && (
@@ -4392,7 +4482,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             disabled={Boolean(infoBusyKey)}
                             onClick={() => onRequestWait(matter)}
                           >
-                            {hasCustomWaiting ? "修改搁置条件" : "设置搁置条件"}
+                            {hasCustomWaiting ? tr("修改搁置条件", "Edit shelve conditions") : tr("设置搁置条件", "Set shelve conditions")}
                           </Button>
                         )}
                         {onDeleteTask && (
@@ -4401,13 +4491,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                             data-destructive=""
                             onClick={() => onDeleteTask(matter)}
                           >
-                            删除任务
+                            {tr("删除任务", "Delete task")}
                           </Button>
                         )}
                       </div>
                       {retryEnginePickerOpen && canSwitchEngine && onRetryWithRuntime && (
                         <div className="pp-handoff-engine-drawer" style={{ marginTop: 10 }}>
-                          <span className="pp-handoff-engine-label">选择引擎重跑：</span>
+                          <span className="pp-handoff-engine-label">{tr("选择引擎重跑：", "Choose a runtime to retry:")}</span>
                           {availableRetryProviders.map((p) => {
                             const isCurrent = ownerProvider?.id === p.id;
                             return (
@@ -4421,7 +4511,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                                   void runInfoAction(`retry:${p.id}`, () => onRetryWithRuntime(matter.task.id, p.id));
                                 }}
                               >
-                                {infoBusyKey === `retry:${p.id}` ? "派发中…" : `${p.name}${isCurrent ? "（当前）" : ""}`}
+                                {infoBusyKey === `retry:${p.id}`
+                                  ? tr("派发中…", "Dispatching…")
+                                  : (isCurrent ? tr("{name}（当前）", "{name} (Current)", { name: p.name }) : p.name)}
                               </Button>
                             );
                           })}
@@ -4467,19 +4559,19 @@ export const MatterXrayView = memo(function MatterXrayView({
         compact={compactHeaderActions}
         leading={headerLeading ?? (onBack ? (
           <div className="pp-xray-header-leading-group">
-            <Tooltip content="返回任务列表 (Esc)" placement="down" delay="slow" renderAnchor={(props) => (
+            <Tooltip content={tr("返回任务列表 (Esc)", "Back to tasks (Esc)")} placement="down" delay="slow" renderAnchor={(props) => (
               <Button {...props} variant="glass" onClick={onBack}>
-                ← 任务
+                {tr("← 任务", "← Tasks")}
               </Button>
             )} />
             {queueContext && queueContext.total > 1 && (
-              <div className="pp-queue-stepper" aria-label="待处理队列切换">
+              <div className="pp-queue-stepper" aria-label={tr("待处理队列切换", "Pending queue navigation")}>
                 <button
                   type="button"
                   className="pp-queue-stepper-btn"
                   disabled={!queueContext.onPrev}
-                  title="上一条待处理任务"
-                  aria-label="上一条待处理任务"
+                  title={tr("上一条待处理任务", "Previous pending task")}
+                  aria-label={tr("上一条待处理任务", "Previous pending task")}
                   onClick={queueContext.onPrev}
                 >
                   ↑
@@ -4491,8 +4583,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   type="button"
                   className="pp-queue-stepper-btn"
                   disabled={!queueContext.onNext}
-                  title="下一条待处理任务"
-                  aria-label="下一条待处理任务"
+                  title={tr("下一条待处理任务", "Next pending task")}
+                  aria-label={tr("下一条待处理任务", "Next pending task")}
                   onClick={queueContext.onNext}
                 >
                   ↓
@@ -4506,7 +4598,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             ref={titleInputRef}
             type="text"
             className="pp-shell-title-input"
-            aria-label="编辑任务标题"
+            aria-label={tr("编辑任务标题", "Edit task title")}
             maxLength={240}
             disabled={savingTitle}
             value={titleDraft}
@@ -4532,7 +4624,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         ) : onRenameMatter ? (
           <span
             className="pp-shell-title-editable"
-            title={`${matter.task.title}\n双击重命名`}
+            title={tr("{title}\n双击重命名", "{title}\nDouble-click to rename", { title: matter.task.title })}
             onDoubleClick={(e) => {
               e.stopPropagation();
               startTitleEdit();
@@ -4570,7 +4662,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               />
               {subtasks.length > 0 && (
                 <Tooltip
-                  content={isOverviewOpen ? "收起右侧概览与子任务" : "查看子任务（展开右侧概览）"}
+                  content={isOverviewOpen ? tr("收起右侧概览与子任务", "Collapse overview & subtasks") : tr("查看子任务（展开右侧概览）", "View subtasks (open overview)")}
                   placement="down"
                   renderAnchor={(props) => (
                     <button
@@ -4590,7 +4682,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               )}
               {ledgerStats.headerChipLabel && (
                 <Tooltip
-                  content={isOverviewOpen ? "收起右侧任务概览" : "展开右侧任务概览"}
+                  content={isOverviewOpen ? tr("收起右侧任务概览", "Collapse task overview") : tr("展开右侧任务概览", "Open task overview")}
                   placement="down"
                   renderAnchor={(props) => (
                     <button
@@ -4646,14 +4738,14 @@ export const MatterXrayView = memo(function MatterXrayView({
               <>
                 {hasOverflowTaskActions && (
                   <div className="pp-header-more" ref={headerMoreRef}>
-                    <Tooltip content="更多任务操作" placement="down" renderAnchor={(props) => (
+                    <Tooltip content={tr("更多任务操作", "More task actions")} placement="down" renderAnchor={(props) => (
                       <button
                         {...props}
                         ref={headerMoreBtnRef}
                         type="button"
                         className="pp-topbar-icon-btn"
                         data-active={headerMoreOpen || undefined}
-                        aria-label="更多任务操作"
+                        aria-label={tr("更多任务操作", "More task actions")}
                         aria-haspopup="menu"
                         aria-expanded={headerMoreOpen}
                         onClick={() => {
@@ -4669,7 +4761,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       </button>
                     )} />
                     {headerMoreOpen && (
-                      <div className="pp-header-menu" role="menu" aria-label="任务操作">
+                      <div className="pp-header-menu" role="menu" aria-label={tr("任务操作", "Task actions")}>
                         {onRenameMatter && (
                           <button
                             type="button"
@@ -4681,7 +4773,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             }}
                           >
                             <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">重命名任务</span>
+                              <span className="pp-header-menu-title">{tr("重命名任务", "Rename task")}</span>
                             </span>
                           </button>
                         )}
@@ -4697,7 +4789,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                           >
                             <span className="pp-header-menu-copy">
                               <span className="pp-header-menu-title">
-                                {currentHeaderProj ? `所属项目：${currentHeaderProj.name}` : "移入项目"}
+                                {currentHeaderProj
+                                  ? tr("所属项目：{name}", "Project: {name}", { name: currentHeaderProj.name })
+                                  : tr("移入项目", "Move to project")}
                               </span>
                             </span>
                           </button>
@@ -4712,7 +4806,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             }}
                           >
                             <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">搁置任务</span>
+                              <span className="pp-header-menu-title">{tr("搁置任务", "Shelve task")}</span>
                             </span>
                           </button>
                         )}
@@ -4726,7 +4820,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             }}
                           >
                             <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">恢复任务</span>
+                              <span className="pp-header-menu-title">{tr("恢复任务", "Resume task")}</span>
                             </span>
                           </button>
                         )}
@@ -4742,7 +4836,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           >
                             <span className="pp-header-menu-copy">
                               <span className="pp-header-menu-title">
-                                {hasHeaderWaitingCondition ? "修改搁置条件" : "设置搁置条件"}
+                                {hasHeaderWaitingCondition ? tr("修改搁置条件", "Edit shelve conditions") : tr("设置搁置条件", "Set shelve conditions")}
                               </span>
                             </span>
                           </button>
@@ -4757,7 +4851,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             }}
                           >
                             <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">重新打开</span>
+                              <span className="pp-header-menu-title">{tr("重新打开", "Reopen")}</span>
                             </span>
                           </button>
                         )}
@@ -4771,7 +4865,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             }}
                           >
                             <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">标记完成</span>
+                              <span className="pp-header-menu-title">{tr("标记完成", "Mark complete")}</span>
                             </span>
                           </button>
                         )}
@@ -4787,7 +4881,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             }}
                           >
                             <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">文档 ({matterDocs.length})</span>
+                              <span className="pp-header-menu-title">{tr("文档 ({count})", "Docs ({count})", { count: matterDocs.length })}</span>
                             </span>
                           </button>
                         )}
@@ -4810,7 +4904,9 @@ export const MatterXrayView = memo(function MatterXrayView({
             <>
               {showHeaderProjectBtn && (
                 <Tooltip
-                  content={currentHeaderProj ? `所属项目：${currentHeaderProj.name}（点击切换）` : "将任务移入项目"}
+                  content={currentHeaderProj
+                    ? tr("所属项目：{name}（点击切换）", "Project: {name} (click to switch)", { name: currentHeaderProj.name })
+                    : tr("将任务移入项目", "Move task to a project")}
                   placement="down"
                   renderAnchor={(props) => (
                     <button
@@ -4822,7 +4918,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                       data-open={headerProjectPickerOpen || undefined}
                       aria-haspopup="menu"
                       aria-expanded={headerProjectPickerOpen}
-                      aria-label={currentHeaderProj ? `当前所属项目 ${currentHeaderProj.name}，切换项目` : "将任务移入项目"}
+                      aria-label={currentHeaderProj
+                        ? tr("当前所属项目 {name}，切换项目", "Current project {name}, switch project", { name: currentHeaderProj.name })
+                        : tr("将任务移入项目", "Move task to a project")}
                       onClick={() => {
                         setActionConfirm(null);
                         setHeaderProjectPickerOpen((v) => !v);
@@ -4867,7 +4965,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             <path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.7l1.35 1.4h5.15c.66 0 1.2.54 1.2 1.2v5.8c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4Z" />
                             <path d="M6.3 8.7h3.8m0 0-1.35-1.35M10.1 8.7l-1.35 1.35" />
                           </svg>
-                          <span className="pp-header-project-label">移入项目</span>
+                          <span className="pp-header-project-label">{tr("移入项目", "Move to project")}</span>
                         </>
                       )}
                     </button>
@@ -4881,7 +4979,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   aria-expanded={actionConfirm?.kind === "shelve"}
                   onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
                 >
-                  搁置
+                  {tr("搁置", "Shelve")}
                 </Button>
               )}
               {showResumeWaitingAction && onSetDisposition && (
@@ -4891,7 +4989,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   aria-expanded={actionConfirm?.kind === "resume"}
                   onClick={(e) => { openActionConfirm("resume", e.currentTarget); }}
                 >
-                  恢复
+                  {tr("恢复", "Resume")}
                 </Button>
               )}
               {showReopenClosedAction && onSetDisposition && (
@@ -4901,7 +4999,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   aria-expanded={actionConfirm?.kind === "reopen"}
                   onClick={(e) => { openActionConfirm("reopen", e.currentTarget); }}
                 >
-                  重新打开
+                  {tr("重新打开", "Reopen")}
                 </Button>
               )}
               {showMarkCompleteAction && onSetDisposition && (
@@ -4911,7 +5009,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   aria-expanded={actionConfirm?.kind === "complete"}
                   onClick={(e) => { openActionConfirm("complete", e.currentTarget); }}
                 >
-                  标记完成
+                  {tr("标记完成", "Mark complete")}
                 </Button>
               )}
               {matterDocs.length > 0 && (
@@ -4922,7 +5020,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     if (target) openMatterDoc(target);
                   }}
                 >
-                  文档 ({matterDocs.length})
+                  {tr("文档 ({count})", "Docs ({count})", { count: matterDocs.length })}
                 </Button>
               )}
               {workspacePlugins.statusBadges.length > 0 && (
@@ -4947,15 +5045,15 @@ export const MatterXrayView = memo(function MatterXrayView({
           <ConversationSidebarToggle
             open={taskSidebar.open}
             attentionDot={taskBrowserExt.hasAwaitingTakeover}
-            ariaLabelOpen="展开右侧栏"
-            ariaLabelClose="收起右侧栏"
+            ariaLabelOpen={tr("展开右侧栏", "Open right sidebar")}
+            ariaLabelClose={tr("收起右侧栏", "Close right sidebar")}
             onToggle={() => taskSidebar.setOpen(!taskSidebar.open)}
           />
         )}
       />
 
       <div className="pp-xray-split-wrap">
-        <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
+        <section className="pp-xray-shell" aria-label={tr("任务详情：{title}", "Task details: {title}", { title: matter.task.title })}>
           <div
             ref={threadLayoutRef}
             className="pp-xray-thread-layout"
@@ -5008,8 +5106,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           open={headerProjectPickerOpen}
           anchorEl={headerProjectBtnRef.current ?? headerMoreBtnRef.current}
           align="end"
-          ariaLabel={`选择「${matter.task.title}」所属项目`}
-          sectionTitle="移动到项目"
+          ariaLabel={tr("选择「{title}」所属项目", "Choose project for \"{title}\"", { title: matter.task.title })}
+          sectionTitle={tr("移动到项目", "Move to project")}
           currentProjectId={matter.task.projectId ?? null}
           projects={projects}
           onSelectProject={(projectId) => {

@@ -1,4 +1,5 @@
 import type { TopLevelSpec } from "vega-lite";
+import { tr } from "../shared/i18n.ts";
 
 export type AgentVisualKind = "vega-lite" | "mermaid";
 export const visualSourceLimit = { "vega-lite": 192 * 1024, mermaid: 16_384 } as const;
@@ -32,7 +33,7 @@ function scalar(value: unknown) {
 
 function fields(value: unknown, allowed: string[]) {
   if (!record(value) || Object.keys(value).some((key) => !allowed.includes(key))) {
-    throw new VisualFormatError("图表用了当前预览不支持的字段。");
+    throw new VisualFormatError(tr("图表用了当前预览不支持的字段。", "This chart uses fields not supported by the preview."));
   }
   return value;
 }
@@ -46,21 +47,21 @@ const legendKeys = ["title", "format", "orient", "direction", "columns", "labelL
 
 function checkOption(key: string, value: unknown) {
   if (Array.isArray(value)) {
-    if (value.length > 100 || !value.every(scalar)) throw new VisualFormatError("图表选项过大或格式不正确。");
+    if (value.length > 100 || !value.every(scalar)) throw new VisualFormatError(tr("图表选项过大或格式不正确。", "Chart options are too large or invalid."));
     for (const item of value) checkOption("", item);
   } else if (!scalar(value) || (typeof value === "string" && (value.length > 512 || /url\s*\(/i.test(value)))) {
-    throw new VisualFormatError("图表选项格式不正确。");
+    throw new VisualFormatError(tr("图表选项格式不正确。", "Invalid chart option format."));
   }
   if (["tickCount", "columns", "labelLimit"].includes(key) &&
-      (typeof value !== "number" || value < 0 || value > 128)) throw new VisualFormatError("轴或图例过密。");
-  if (key === "format" && typeof value === "string" && /\d{4,}/.test(value)) throw new VisualFormatError("数字格式过长。");
+      (typeof value !== "number" || value < 0 || value > 128)) throw new VisualFormatError(tr("轴或图例过密。", "Axis or legend is too dense."));
+  if (key === "format" && typeof value === "string" && /\d{4,}/.test(value)) throw new VisualFormatError(tr("数字格式过长。", "Number format is too long."));
 }
 
 function checkEncoding(input: unknown) {
   const definition = fields(input, ["field", "type", "title", "aggregate", "bin", "timeUnit", "stack", "sort", "format", "value",
     "axis", "scale", "legend"]);
   if (!("field" in definition) && !("value" in definition) && definition.aggregate !== "count") {
-    throw new VisualFormatError("图表缺少绘制所需的数据字段。");
+    throw new VisualFormatError(tr("图表缺少绘制所需的数据字段。", "Chart is missing required data fields for rendering."));
   }
   for (const [key, value] of Object.entries(definition)) {
     const options = key === "axis" ? axisKeys : key === "scale" ? scaleKeys : key === "legend" ? legendKeys : null;
@@ -73,27 +74,27 @@ function checkEncoding(input: unknown) {
 }
 
 export function readChart(source: string): TopLevelSpec {
-  if (source.length > visualSourceLimit["vega-lite"]) throw new VisualFormatError("图表数据太大，请减少数据点。");
+  if (source.length > visualSourceLimit["vega-lite"]) throw new VisualFormatError(tr("图表数据太大，请减少数据点。", "Chart data is too large. Please reduce the number of data points."));
   const value = JSON.parse(source, (key, item) => {
-    if (["__proto__", "constructor", "prototype"].includes(key)) throw new VisualFormatError("图表字段无效。");
+    if (["__proto__", "constructor", "prototype"].includes(key)) throw new VisualFormatError(tr("图表字段无效。", "Invalid chart field."));
     return item;
   });
   const spec = fields(value, ["$schema", "description", "title", "data", "width", "height", "mark", "encoding"]);
   const data = fields(spec.data, ["values"]);
   if (!Array.isArray(data.values) || !data.values.length || data.values.length > 5_000 ||
       !data.values.every((row) => record(row) && Object.keys(row).length <= 64 && Object.values(row).every(scalar))) {
-    throw new VisualFormatError("图表需要 1 至 5,000 行内联数据。");
+    throw new VisualFormatError(tr("图表需要 1 至 5,000 行内联数据。", "Charts require 1 to 5,000 inline data rows."));
   }
   const mark = typeof spec.mark === "string" ? { type: spec.mark } :
     fields(spec.mark, ["type", "point", "line", "filled", "opacity", "interpolate", "innerRadius", "cornerRadius", "strokeWidth",
       "size", "color", "tooltip", "orient", "clip"]);
-  if (typeof mark.type !== "string" || !marks.includes(mark.type)) throw new VisualFormatError("这种图表类型暂时无法预览。");
+  if (typeof mark.type !== "string" || !marks.includes(mark.type)) throw new VisualFormatError(tr("这种图表类型暂时无法预览。", "This chart type is not supported for preview yet."));
   for (const [key, item] of Object.entries(mark)) checkOption(key, item);
   const encoding = fields(spec.encoding, channels);
-  if (!Object.keys(encoding).length) throw new VisualFormatError("图表缺少数据与图形的对应关系。");
+  if (!Object.keys(encoding).length) throw new VisualFormatError(tr("图表缺少数据与图形的对应关系。", "Chart is missing data-to-visual encoding mappings."));
   for (const [key, item] of Object.entries(encoding)) {
     if (Array.isArray(item) && ["tooltip", "detail", "order"].includes(key)) {
-      if (item.length > 24) throw new VisualFormatError("编码字段过多。");
+      if (item.length > 24) throw new VisualFormatError(tr("编码字段过多。", "Too many encoding fields."));
       item.forEach(checkEncoding);
     } else checkEncoding(item);
   }
@@ -103,16 +104,16 @@ export function readChart(source: string): TopLevelSpec {
 }
 
 export function readDiagram(source: string) {
-  if (source.length > visualSourceLimit.mermaid || source.split(/[\n;]/).length > 220) throw new VisualFormatError("图解太大，请拆成几张图。");
+  if (source.length > visualSourceLimit.mermaid || source.split(/[\n;]/).length > 220) throw new VisualFormatError(tr("图解太大，请拆成几张图。", "Diagram is too large. Please split it into smaller diagrams."));
   const body = source.trim();
   const lines = body.split("\n").filter((line) => !/^\s*%%(?!\{)/.test(line)).join("\n").trim();
-  if (!/^(?:flowchart\b|graph\b|sequenceDiagram\b)/.test(lines)) throw new VisualFormatError("目前支持流程图和时序图。");
+  if (!/^(?:flowchart\b|graph\b|sequenceDiagram\b)/.test(lines)) throw new VisualFormatError(tr("目前支持流程图和时序图。", "Only flowcharts and sequence diagrams are currently supported."));
   // Only static diagrams: configuration, style rules, navigation and embedded resources
   // are outside the Agent's diagram format. Never attach Mermaid's interaction callbacks.
   if (/%%\s*\{|^\s*---\s*$/m.test(body) ||
       /(?:^|[;\n])\s*(?:click|link|links|linkStyle|style|classDef|class)\s/im.test(body) ||
       /<\s*\/?\s*[a-z!][^>]*>|@\{|url\s*\(|@import|\$\$/i.test(body)) {
-    throw new VisualFormatError("图解只能包含文字、节点和连线。");
+    throw new VisualFormatError(tr("图解只能包含文字、节点和连线。", "Diagrams may only contain text, nodes, and edges."));
   }
   return body;
 }

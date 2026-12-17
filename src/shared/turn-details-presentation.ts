@@ -8,10 +8,8 @@ import type {
   RunUsage,
   ToolExecution,
 } from "../../packages/agent/protocol.ts";
-import {
-  formatCompactTokens,
-  formatElapsedDuration,
-} from "../../packages/agent/execution-trace.ts";
+import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
+import { getIntlLocale, tr } from "./i18n.ts";
 
 export type TurnDetailsStatusTone = "done" | "accent" | "warn" | "error" | "muted";
 
@@ -62,22 +60,41 @@ export interface TurnDetailsPopoverPosition {
 }
 
 const exactTokenFormatter = new Intl.NumberFormat("en-US");
-const exactTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false,
-});
+const exactTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
-const STATUS_META: Record<RunStatus, { label: string; tone: TurnDetailsStatusTone }> = {
-  completed: { label: "已完成", tone: "done" },
-  running: { label: "执行中", tone: "accent" },
-  failed: { label: "已失败", tone: "error" },
-  stopped: { label: "已停止", tone: "muted" },
-  interrupted: { label: "已中断", tone: "warn" },
-};
+function formatExactTime(timestampMs: number): string {
+  const locale = getIntlLocale();
+  let formatter = exactTimeFormatterCache.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    exactTimeFormatterCache.set(locale, formatter);
+  }
+  return formatter.format(timestampMs);
+}
+
+function getStatusMeta(status: RunStatus): { label: string; tone: TurnDetailsStatusTone } {
+  switch (status) {
+    case "completed":
+      return { label: tr("已完成", "Completed"), tone: "done" };
+    case "running":
+      return { label: tr("执行中", "Running"), tone: "accent" };
+    case "failed":
+      return { label: tr("已失败", "Failed"), tone: "error" };
+    case "stopped":
+      return { label: tr("已停止", "Stopped"), tone: "muted" };
+    case "interrupted":
+      return { label: tr("已中断", "Interrupted"), tone: "warn" };
+    default:
+      return { label: tr("已完成", "Completed"), tone: "done" };
+  }
+}
 
 function nonNegativeFinite(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -96,8 +113,14 @@ export function formatTurnDuration(durationMs: number | undefined): string | und
   const valid = nonNegativeFinite(durationMs);
   if (valid === undefined) return undefined;
   if (valid === 0) return undefined;
-  if (valid < 1_000) return "< 1 秒";
-  return formatElapsedDuration(Math.round(valid / 1_000));
+  if (valid < 1_000) return tr("< 1 秒", "< 1s");
+  const safeSec = Math.max(0, Math.round(valid / 1_000));
+  if (safeSec < 60) return tr("{sec} 秒", "{sec}s", { sec: safeSec });
+  const minutes = Math.floor(safeSec / 60);
+  const rem = safeSec % 60;
+  return rem === 0
+    ? tr("{mins} 分钟", "{mins}m", { mins: minutes })
+    : tr("{mins} 分 {secs} 秒", "{mins}m {secs}s", { mins: minutes, secs: rem });
 }
 
 export function resolveTurnProvider(
@@ -131,9 +154,9 @@ function resolveEngineLabel(
 ): string | undefined {
   const providerName = provider?.name?.trim();
   if (providerName) return providerName;
-  if (runtimeKind === "acp_local") return "ACP 本地代理";
-  if (runtimeKind === "cli_process") return "CLI 本地引擎";
-  if (runtimeKind === "builtin_api") return "内置模型";
+  if (runtimeKind === "acp_local") return tr("ACP 本地代理", "Local ACP Agent");
+  if (runtimeKind === "cli_process") return tr("CLI 本地引擎", "Local CLI Runtime");
+  if (runtimeKind === "builtin_api") return tr("内置模型", "Built-in Model");
   const fallbackId = runtimeProviderId?.trim();
   return fallbackId || undefined;
 }
@@ -160,9 +183,9 @@ function resolveModelLabel(input: TurnDetailsInput): { label: string; isFallback
   if (fromProvider) return { label: fromProvider, isFallback: false };
 
   if (input.runtimeKind === "builtin_api") {
-    return { label: "内置默认", isFallback: true };
+    return { label: tr("内置默认", "Built-in default"), isFallback: true };
   }
-  return { label: "引擎默认", isFallback: true };
+  return { label: tr("引擎默认", "Runtime default"), isFallback: true };
 }
 
 function buildTokenSummary(usage: RunUsage | undefined): TurnDetailsTokenSummary {
@@ -236,11 +259,18 @@ function summarizeTools(tools: readonly ToolExecution[] | undefined): string | u
   for (const tool of tools) {
     if (tool.status === "failed") failed += 1;
   }
-  return failed > 0 ? `${tools.length} 次（${failed} 次失败）` : `${tools.length} 次`;
+  const unit = tools.length === 1 ? "call" : "calls";
+  return failed > 0
+    ? tr("{total} 次（{failed} 次失败）", "{total} {unit} ({failed} failed)", {
+      total: tools.length,
+      failed,
+      unit,
+    })
+    : tr("{total} 次", "{total} {unit}", { total: tools.length, unit });
 }
 
 export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel {
-  const statusMeta = STATUS_META[input.status] ?? STATUS_META.completed;
+  const statusMeta = getStatusMeta(input.status);
   const model = resolveModelLabel(input);
   const engineLabel = resolveEngineLabel(input.provider, input.runtimeKind, input.runtimeProviderId);
 
@@ -253,7 +283,7 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
   const durationLabel = formatTurnDuration(computedDurationMs);
   const toolsSummary = summarizeTools(input.tools);
   const finishedAtLabel = typeof input.finishedAt === "number" && Number.isFinite(input.finishedAt) && input.finishedAt > 0
-    ? exactTimeFormatter.format(input.finishedAt)
+    ? formatExactTime(input.finishedAt)
     : undefined;
 
   return {

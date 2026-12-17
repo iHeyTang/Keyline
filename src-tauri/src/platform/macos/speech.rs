@@ -31,9 +31,22 @@ struct VoiceDictationPayload {
 
 fn infer_permission_kind(error: Option<&str>) -> Option<&'static str> {
     let message = error?;
-    if message.contains("麦克风") && (message.contains("权限") || message.contains("允许") || message.contains("系统设置")) {
+    let lower = message.to_ascii_lowercase();
+    if (message.contains("麦克风")
+        && (message.contains("权限") || message.contains("允许") || message.contains("系统设置")))
+        || (lower.contains("microphone")
+            && (lower.contains("permission")
+                || lower.contains("allow")
+                || lower.contains("system settings")))
+    {
         Some("microphone")
-    } else if message.contains("语音识别") && (message.contains("权限") || message.contains("允许") || message.contains("系统设置")) {
+    } else if (message.contains("语音识别")
+        && (message.contains("权限") || message.contains("允许") || message.contains("系统设置")))
+        || (lower.contains("speech recognition")
+            && (lower.contains("permission")
+                || lower.contains("allow")
+                || lower.contains("system settings")))
+    {
         Some("speech_recognition")
     } else {
         None
@@ -81,9 +94,20 @@ pub(crate) fn start_voice_dictation(app: &AppHandle, locale: Option<&str>) -> Re
     unsafe {
         keyline_speech_register_callback(on_speech_event);
     }
-    let clean_locale = locale.unwrap_or("zh-CN").trim();
-    let c_locale = CString::new(if clean_locale.is_empty() { "zh-CN" } else { clean_locale })
-        .map_err(|_| "无效的语音识别语言标识。".to_owned())?;
+    let default_locale = crate::i18n::tr("zh-CN", "en-US");
+    let clean_locale = locale.unwrap_or(default_locale).trim();
+    let c_locale = CString::new(if clean_locale.is_empty() {
+        default_locale
+    } else {
+        clean_locale
+    })
+    .map_err(|_| {
+        crate::i18n::tr(
+            "无效的语音识别语言标识。",
+            "Invalid speech recognition locale identifier.",
+        )
+        .to_owned()
+    })?;
     unsafe {
         keyline_speech_start(c_locale.as_ptr());
     }

@@ -3,6 +3,7 @@ import {
   type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 
 const DEFAULT_WIDTH_STORAGE_KEY = "keyline.paperclip.listRailWidth";
 const WIDTH_SYNC_EVENT = "keyline:list-rail-width";
@@ -127,13 +128,17 @@ export function useDeskListSidebar({
 export function DeskListSidebarToggle({
   open,
   onToggle,
-  label = "列表",
+  label,
 }: {
   open: boolean;
   onToggle: () => void;
   label?: string;
 }) {
-  const tip = open ? `收起${label}` : `展开${label}`;
+  const { tr } = useI18n();
+  const resolvedLabel = label ?? tr("列表", "list");
+  const tip = open
+    ? tr("收起{label}", "Collapse {label}", { label: resolvedLabel })
+    : tr("展开{label}", "Expand {label}", { label: resolvedLabel });
   return (
     <Tooltip
       content={tip}
@@ -207,6 +212,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const { tr } = useI18n();
   const drawerRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLElement>(null);
   const dragRef = useRef<{
@@ -287,8 +293,8 @@ export const DeskListSidebar = memo(function DeskListSidebar({
           className="pp-list-rail-resize-handle"
           role="separator"
           aria-orientation="vertical"
-          aria-label={`拖拽调节${ariaLabel}宽度`}
-          title="拖拽调节宽度，双击恢复默认"
+          aria-label={tr("拖拽调节{label}宽度", "Drag to resize {label}", { label: ariaLabel })}
+          title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize; double-click to reset")}
           data-dragging={resizing || undefined}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}

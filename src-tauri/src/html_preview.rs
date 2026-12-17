@@ -81,12 +81,19 @@ impl HtmlPreviewStore {
         now: Instant,
     ) -> Result<String, String> {
         if html.len() > MAX_ENTRY_BYTES {
-            return Err("HTML 预览内容超过 16 MiB 上限，请保存后使用外部浏览器查看。".into());
+            return Err(crate::i18n::tr(
+                "HTML 预览内容超过 16 MiB 上限，请保存后使用外部浏览器查看。",
+                "HTML preview content exceeds the 16 MiB limit. Save the file and open it in an external browser.",
+            )
+            .into());
         }
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "HTML 预览存储暂时不可用。".to_owned())?;
+        let mut inner = self.inner.lock().map_err(|_| {
+            crate::i18n::tr(
+                "HTML 预览存储暂时不可用。",
+                "HTML preview storage is temporarily unavailable.",
+            )
+            .to_owned()
+        })?;
         Self::prune_expired(&mut inner, now);
         while inner.entries.len() >= MAX_ENTRIES
             || inner.total_bytes.saturating_add(html.len()) > MAX_TOTAL_BYTES
@@ -223,7 +230,11 @@ pub(crate) fn agent_html_preview_register(
     mode: Option<HtmlPreviewMode>,
 ) -> Result<String, String> {
     if !is_allowed_preview_window(window.label()) {
-        return Err("当前窗口不支持 HTML 预览。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口不支持 HTML 预览。",
+            "HTML preview is not supported in this window.",
+        )
+        .into());
     }
     store.register_at(
         window.label(),
@@ -240,7 +251,11 @@ pub(crate) fn agent_html_preview_release(
     token: String,
 ) -> Result<(), String> {
     if !is_allowed_preview_window(window.label()) {
-        return Err("当前窗口不支持 HTML 预览。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口不支持 HTML 预览。",
+            "HTML preview is not supported in this window.",
+        )
+        .into());
     }
     if !valid_preview_token(&token) {
         return Ok(());

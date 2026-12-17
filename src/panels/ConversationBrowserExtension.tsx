@@ -5,6 +5,7 @@ import {
   browserTabMatchesScope,
   type BrowserConversationScope,
 } from "../shared/browser-library";
+import { useI18n } from "../shared/i18n";
 import {
   SidebarSettingsGlyph,
   type ConversationSidebarExtension,
@@ -32,6 +33,7 @@ export function useConversationBrowserExtension({
   scopedTabCount: number;
   hasAwaitingTakeover: boolean;
 } {
+  const { tr } = useI18n();
   const normalizedScope = useMemo<BrowserConversationScope>(() => ({
     kind: scope.kind,
     ...(scope.taskId ? { taskId: scope.taskId } : {}),
@@ -51,19 +53,19 @@ export function useConversationBrowserExtension({
 
   const extension = useMemo<ConversationSidebarExtension>(() => ({
     id: "browser",
-    label: "浏览器",
+    label: tr("浏览器", "Browser"),
     badge: scopedTabs.length,
     statusDot: hasAwaitingTakeover
-      ? { tone: "warn", label: "有网页等待接管" }
+      ? { tone: "warn", label: tr("有网页等待接管", "Page awaiting takeover") }
       : undefined,
     renderHeaderActions: ({ usesExternalHeader }) => (
       onOpenSettings ? (
-        <Tooltip content="浏览器设置" placement="down" renderAnchor={(props) => (
+        <Tooltip content={tr("浏览器设置", "Browser settings")} placement="down" renderAnchor={(props) => (
           <button
             {...props}
             type="button"
             className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label="浏览器设置"
+            aria-label={tr("浏览器设置", "Browser settings")}
             onClick={onOpenSettings}
           >
             <SidebarSettingsGlyph />
@@ -87,6 +89,7 @@ export function useConversationBrowserExtension({
       ) : null
     ),
   }), [
+    tr,
     scopedTabs.length,
     hasAwaitingTakeover,
     onOpenSettings,

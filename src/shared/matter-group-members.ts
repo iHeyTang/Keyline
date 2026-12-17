@@ -10,6 +10,7 @@ import type {
   MatterSummary,
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
+import { getIntlLocale, tr } from "./i18n.ts";
 
 export type MatterMemberLiveState = "working" | "queued" | "idle";
 
@@ -137,10 +138,10 @@ export function buildMatterGroupRoster(params: {
     const live = liveByAgent.get(id);
     const liveState: MatterMemberLiveState = live?.state ?? "idle";
     const roleLabel = isOwner
-      ? "负责人"
+      ? tr("负责人", "Lead")
       : liveState === "working" || liveState === "queued"
-        ? "工作中"
-        : "成员";
+        ? tr("工作中", "Working")
+        : tr("成员", "Member");
     members.push({
       agent,
       isOwner,
@@ -155,7 +156,7 @@ export function buildMatterGroupRoster(params: {
     if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
     const stateDiff = LIVE_STATE_PRIORITY[a.liveState] - LIVE_STATE_PRIORITY[b.liveState];
     if (stateDiff !== 0) return stateDiff;
-    return a.agent.name.localeCompare(b.agent.name, "zh-CN");
+    return a.agent.name.localeCompare(b.agent.name, getIntlLocale());
   });
 
   const matterOrgId = matter.task.orgId ?? agentsById.get(ownerId)?.orgId;
@@ -182,7 +183,7 @@ export function resolveMatterComposerRouting(params: {
   ownerId?: string;
   ownerName?: string;
 }): MatterComposerRoutingHint | null {
-  const { text, agents, ownerId, ownerName = "负责人" } = params;
+  const { text, agents, ownerId, ownerName = tr("负责人", "Lead") } = params;
   const trimmed = text.trim();
 
   const mentioned: MentionableAgent[] = [];
@@ -202,19 +203,23 @@ export function resolveMatterComposerRouting(params: {
     return {
       kind: "direct_partner",
       tone: "accent",
-      badge: "直接发言",
-      text: `本条将由「${target.name}」直接回复`,
+      badge: tr("直接发言", "Direct Reply"),
+      text: tr("本条将由「{name}」直接回复", "{name} will reply directly to this message", { name: target.name }),
       targetAgentIds: [target.id],
     };
   }
 
   if (mentioned.length >= 2) {
-    const names = mentioned.map((a) => a.name).join("、");
+    const names = mentioned.map((a) => a.name).join(tr("、", ", "));
     return {
       kind: "multi_partner_owner",
       tone: "accent",
-      badge: "多人协作",
-      text: `已点名 ${mentioned.length} 位伙伴（${names}）· 由负责人「${ownerName}」统筹推进`,
+      badge: tr("多人协作", "Multi-Partner"),
+      text: tr(
+        "已点名 {count} 位伙伴（{names}）· 由负责人「{owner}」统筹推进",
+        "{count} Partners mentioned ({names}) · Coordinated by Lead {owner}",
+        { count: mentioned.length, names, owner: ownerName },
+      ),
       targetAgentIds: mentioned.map((a) => a.id),
     };
   }

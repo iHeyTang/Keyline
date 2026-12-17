@@ -45,23 +45,37 @@ pub(crate) fn capture_screen_rect_rgba(
     height: u32,
 ) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
-        return Err("截屏区域尺寸无效。".into());
+        return Err(
+            crate::i18n::tr("截屏区域尺寸无效。", "Invalid screenshot region dimensions.").into(),
+        );
     }
     unsafe {
         let screen_dc = GetDC(std::ptr::null_mut());
         if screen_dc.is_null() {
-            return Err("无法获取 Windows 屏幕设备上下文 (GetDC)。".into());
+            return Err(crate::i18n::tr(
+                "无法获取 Windows 屏幕设备上下文 (GetDC)。",
+                "Unable to acquire Windows screen device context (GetDC).",
+            )
+            .into());
         }
         let mem_dc = CreateCompatibleDC(screen_dc);
         if mem_dc.is_null() {
             ReleaseDC(std::ptr::null_mut(), screen_dc);
-            return Err("无法创建 GDI 兼容内存上下文。".into());
+            return Err(crate::i18n::tr(
+                "无法创建 GDI 兼容内存上下文。",
+                "Unable to create compatible GDI memory device context.",
+            )
+            .into());
         }
         let bitmap = CreateCompatibleBitmap(screen_dc, width as i32, height as i32);
         if bitmap.is_null() {
             DeleteDC(mem_dc);
             ReleaseDC(std::ptr::null_mut(), screen_dc);
-            return Err("无法创建 GDI 兼容位图。".into());
+            return Err(crate::i18n::tr(
+                "无法创建 GDI 兼容位图。",
+                "Unable to create compatible GDI bitmap.",
+            )
+            .into());
         }
         let prev = SelectObject(mem_dc, bitmap);
         let blt_ok = BitBlt(
@@ -111,7 +125,11 @@ pub(crate) fn capture_screen_rect_rgba(
         ReleaseDC(std::ptr::null_mut(), screen_dc);
 
         if blt_ok == 0 || scanlines == 0 {
-            return Err("Windows GDI 截屏读取像素失败。".into());
+            return Err(crate::i18n::tr(
+                "Windows GDI 截屏读取像素失败。",
+                "Failed to read pixels from Windows GDI screenshot.",
+            )
+            .into());
         }
         bgra_to_rgba_in_place(&mut pixels);
         Ok(pixels)
@@ -127,7 +145,11 @@ pub(crate) fn capture_window_rect_png(hwnd: HWND) -> Result<Vec<u8>, String> {
     };
     let ok = unsafe { GetWindowRect(hwnd, &mut rect) };
     if ok == 0 {
-        return Err("无法获取目标窗口屏幕坐标。".into());
+        return Err(crate::i18n::tr(
+            "无法获取目标窗口屏幕坐标。",
+            "Unable to get target window screen coordinates.",
+        )
+        .into());
     }
     let width = (rect.right - rect.left).max(0) as u32;
     let height = (rect.bottom - rect.top).max(0) as u32;
@@ -137,7 +159,9 @@ pub(crate) fn capture_window_rect_png(hwnd: HWND) -> Result<Vec<u8>, String> {
 
 fn copy_rgba_to_clipboard_dib(rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
     if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
-        return Err("剪贴板图像数据无效。".into());
+        return Err(
+            crate::i18n::tr("剪贴板图像数据无效。", "Invalid clipboard image data.").into(),
+        );
     }
     let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
     let row_bytes = (width as usize) * 4;
@@ -147,12 +171,20 @@ fn copy_rgba_to_clipboard_dib(rgba: &[u8], width: u32, height: u32) -> Result<()
     unsafe {
         let hmem = GlobalAlloc(GMEM_MOVEABLE, total_bytes);
         if hmem.is_null() {
-            return Err("分配剪贴板 DIB 内存失败。".into());
+            return Err(crate::i18n::tr(
+                "分配剪贴板 DIB 内存失败。",
+                "Failed to allocate clipboard DIB memory.",
+            )
+            .into());
         }
         let ptr = GlobalLock(hmem) as *mut u8;
         if ptr.is_null() {
             GlobalFree(hmem);
-            return Err("锁定剪贴板 DIB 内存失败。".into());
+            return Err(crate::i18n::tr(
+                "锁定剪贴板 DIB 内存失败。",
+                "Failed to lock clipboard DIB memory.",
+            )
+            .into());
         }
         let header = BITMAPINFOHEADER {
             biSize: header_size as u32,
@@ -190,14 +222,21 @@ fn copy_rgba_to_clipboard_dib(rgba: &[u8], width: u32, height: u32) -> Result<()
 
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             GlobalFree(hmem);
-            return Err("打开 Windows 剪贴板失败。".into());
+            return Err(
+                crate::i18n::tr("打开 Windows 剪贴板失败。", "Failed to open Windows clipboard.")
+                    .into(),
+            );
         }
         EmptyClipboard();
         let placed = SetClipboardData(CF_DIB as u32, hmem);
         CloseClipboard();
         if placed.is_null() {
             GlobalFree(hmem);
-            return Err("写入 Windows 剪贴板图像失败。".into());
+            return Err(crate::i18n::tr(
+                "写入 Windows 剪贴板图像失败。",
+                "Failed to write image to Windows clipboard.",
+            )
+            .into());
         }
     }
     Ok(())
@@ -329,12 +368,16 @@ pub fn crop_screenshot_png(
     copy_to_clipboard: bool,
     need_bytes: bool,
 ) -> Result<Vec<u8>, String> {
-    let guard = frame_store()
-        .lock()
-        .map_err(|_| "截屏缓冲区锁异常。".to_owned())?;
-    let frame = guard
-        .as_ref()
-        .ok_or_else(|| "当前没有活动的 Windows 截屏会话。".to_owned())?;
+    let guard = frame_store().lock().map_err(|_| {
+        crate::i18n::tr("截屏缓冲区锁异常。", "Screenshot buffer lock poisoned.").to_owned()
+    })?;
+    let frame = guard.as_ref().ok_or_else(|| {
+        crate::i18n::tr(
+            "当前没有活动的 Windows 截屏会话。",
+            "No active Windows screenshot session.",
+        )
+        .to_owned()
+    })?;
     let scale = frame.scale.max(0.5);
     let px = (x * scale).round();
     let py = (y * scale).round();
@@ -357,11 +400,19 @@ pub(crate) fn sample_cursor_color_hex() -> Result<Option<String>, String> {
     unsafe {
         let mut pt = POINT { x: 0, y: 0 };
         if GetCursorPos(&mut pt) == 0 {
-            return Err("无法读取当前鼠标坐标。".into());
+            return Err(crate::i18n::tr(
+                "无法读取当前鼠标坐标。",
+                "Unable to read current cursor coordinates.",
+            )
+            .into());
         }
         let hdc = GetDC(std::ptr::null_mut());
         if hdc.is_null() {
-            return Err("无法访问 Windows 屏幕设备上下文。".into());
+            return Err(crate::i18n::tr(
+                "无法访问 Windows 屏幕设备上下文。",
+                "Unable to access Windows screen device context.",
+            )
+            .into());
         }
         let colorref = GetPixel(hdc, pt.x, pt.y);
         ReleaseDC(std::ptr::null_mut(), hdc);

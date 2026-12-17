@@ -1,4 +1,5 @@
 import type { BackgroundTask, MatterSummary } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export interface MatterSubtaskProgressSummary {
   /** Total recorded subtasks (including stopped). */
@@ -33,11 +34,13 @@ export function summarizeMatterSubtasks(
   }
   const activeTotal = total - stopped;
   const headerChipLabel = activeTotal > 0
-    ? `子任务 ${done}/${activeTotal}`
-    : `子任务 ${total}`;
+    ? tr("子任务 {done}/{activeTotal}", "Subtasks {done}/{activeTotal}", { done, activeTotal })
+    : tr("子任务 {total}", "Subtasks {total}", { total });
   const overviewCountLabel = activeTotal > 0
-    ? (stopped > 0 ? `${done}/${activeTotal} · ${stopped} 已停止` : `${done}/${activeTotal}`)
-    : (stopped > 0 ? `${stopped} 已停止` : "0/0");
+    ? (stopped > 0
+      ? tr("{done}/{activeTotal} · {stopped} 已停止", "{done}/{activeTotal} · {stopped} stopped", { done, activeTotal, stopped })
+      : `${done}/${activeTotal}`)
+    : (stopped > 0 ? tr("{stopped} 已停止", "{stopped} stopped", { stopped }) : "0/0");
   const overviewBadgeCount = activeTotal > 0 ? activeTotal : (total > 0 ? total : undefined);
   return {
     total,

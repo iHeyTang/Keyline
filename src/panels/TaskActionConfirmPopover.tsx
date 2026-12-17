@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../shared/i18n";
 import {
   describeTaskActionConfirm,
   type TaskConfirmActionKind,
@@ -38,6 +39,7 @@ export function TaskActionConfirmPopover({
   onSecondaryAction,
   onClose,
 }: TaskActionConfirmPopoverProps) {
+  const { tr } = useI18n();
   const popoverRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -204,7 +206,7 @@ export function TaskActionConfirmPopover({
             disabled={effectiveBusy}
             onClick={onClose}
           >
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button
             type="button"

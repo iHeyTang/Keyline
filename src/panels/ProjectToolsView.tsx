@@ -12,6 +12,7 @@ import type {
   ToolScopeMode,
 } from "../../packages/agent/protocol.ts";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import {
   effectiveToolScopeMode,
@@ -83,6 +84,7 @@ export function ProjectToolsView({
   onOpenLink?: (url: string) => void;
   onActiveTabChange?: (tab: string) => void;
 }) {
+  const { tr } = useI18n();
   const { allTools: projectTools } = useMemo(
     () => selectToolsForProjectToolbox(tools, project.id),
     [tools, project.id],
@@ -260,7 +262,7 @@ export function ProjectToolsView({
       onToolsChanged?.();
       setMenuOpen(false);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "更新启停状态失败。");
+      setError(typeof failure === "string" ? failure : tr("更新启停状态失败。", "Failed to update tool status."));
     } finally {
       setBusyMeta(false);
     }
@@ -276,7 +278,7 @@ export function ProjectToolsView({
       });
       onToolsChanged?.();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "更新闪派展示失败。");
+      setError(typeof failure === "string" ? failure : tr("更新闪派展示失败。", "Failed to update Quick Dispatch visibility."));
     } finally {
       setBusyMeta(false);
     }
@@ -304,16 +306,27 @@ export function ProjectToolsView({
       }
       onToolsChanged?.();
       if (scopeMode === "global") {
-        showNotice(`已将「${tool.title}」设为日常通用工具`);
+        showNotice(tr("已将「{title}」设为日常通用工具", 'Set "{title}" as a global daily tool', { title: tool.title }));
       } else if (scopeMode === "project_bound") {
-        showNotice(`已将「${tool.title}」设为所有项目复用（各项目数据独立）`);
+        showNotice(
+          tr(
+            "已将「{title}」设为所有项目复用（各项目数据独立）",
+            'Set "{title}" as shared across all projects (isolated data per project)',
+            { title: tool.title },
+          ),
+        );
       } else {
         const targetId = targetProjectId ?? project.id;
-        const targetName = projects.find((p) => p.id === targetId)?.name ?? "目标项目";
-        showNotice(`已将「${tool.title}」移至项目「${targetName}」`);
+        const targetName = projects.find((p) => p.id === targetId)?.name ?? tr("目标项目", "Target Project");
+        showNotice(
+          tr("已将「{title}」移至项目「{project}」", 'Moved "{title}" to project "{project}"', {
+            title: tool.title,
+            project: targetName,
+          }),
+        );
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "切换工具归属失败。");
+      setError(typeof failure === "string" ? failure : tr("切换工具归属失败。", "Failed to update tool scope."));
     } finally {
       setBusyMeta(false);
     }
@@ -329,9 +342,14 @@ export function ProjectToolsView({
       });
       downloadKtoolArchive(res);
       setMenuOpen(false);
-      showNotice(`已导出 ${res.filename}（${formatBytesCompact(res.sizeBytes)}）`);
+      showNotice(
+        tr("已导出 {filename}（{size}）", "Exported {filename} ({size})", {
+          filename: res.filename,
+          size: formatBytesCompact(res.sizeBytes),
+        }),
+      );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出 .ktool 插件包失败。");
+      setError(typeof failure === "string" ? failure : tr("导出 .ktool 插件包失败。", "Failed to export .ktool package."));
     } finally {
       setBusyMeta(false);
     }
@@ -347,7 +365,7 @@ export function ProjectToolsView({
       });
       setMenuOpen(false);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "无法打开小工具数据目录。");
+      setError(typeof failure === "string" ? failure : tr("无法打开小工具数据目录。", "Unable to open Micro-Tool data folder."));
     } finally {
       setBusyMeta(false);
     }
@@ -360,7 +378,7 @@ export function ProjectToolsView({
       await invoke("agent_tool_source_reveal", { toolId: tool.id });
       setMenuOpen(false);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "无法打开小工具源码目录。");
+      setError(typeof failure === "string" ? failure : tr("无法打开小工具源码目录。", "Unable to open Micro-Tool source folder."));
     } finally {
       setBusyMeta(false);
     }
@@ -383,11 +401,14 @@ export function ProjectToolsView({
       setSessionResetNonce((n) => n + 1);
       showNotice(
         isProjectBound
-          ? `已清空「${tool.title}」在「${project.name}」下的本地数据`
-          : `已清空「${tool.title}」的本地数据`,
+          ? tr("已清空「{title}」在「{project}」下的本地数据", 'Cleared local data for "{title}" in "{project}"', {
+              title: tool.title,
+              project: project.name,
+            })
+          : tr("已清空「{title}」的本地数据", 'Cleared local data for "{title}"', { title: tool.title }),
       );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "清空本地数据失败。");
+      setError(typeof failure === "string" ? failure : tr("清空本地数据失败。", "Failed to clear local data."));
     } finally {
       setBusyMeta(false);
     }
@@ -406,9 +427,13 @@ export function ProjectToolsView({
       setDeleteTarget(null);
       setToolDataInfo(null);
       onToolsChanged?.();
-      showNotice(purgeData ? `已删除「${target.title}」并清空本地数据` : `已删除「${target.title}」`);
+      showNotice(
+        purgeData
+          ? tr("已删除「{title}」并清空本地数据", 'Deleted "{title}" and cleared local data', { title: target.title })
+          : tr("已删除「{title}」", 'Deleted "{title}"', { title: target.title }),
+      );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "删除小工具失败。");
+      setError(typeof failure === "string" ? failure : tr("删除小工具失败。", "Failed to delete Micro-Tool."));
     } finally {
       setBusyMeta(false);
     }
@@ -429,7 +454,7 @@ export function ProjectToolsView({
       });
       setPendingImport({ kind: "archive", archiveBase64, preview });
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "解析 .ktool 插件包失败。");
+      setError(typeof failure === "string" ? failure : tr("解析 .ktool 插件包失败。", "Failed to inspect .ktool package."));
     }
   };
 
@@ -439,7 +464,9 @@ export function ProjectToolsView({
     setImportError("");
     try {
       const sourceDir = await invoke<string | null>("agent_pick_directory", {
-        title: `选择导入到「${project.name}」的小工具文件夹`,
+        title: tr("选择导入到「{project}」的小工具文件夹", 'Select Micro-Tool folder to import into "{project}"', {
+          project: project.name,
+        }),
       });
       if (!sourceDir) return;
       const preview = await invoke<KtoolImportPreview>("agent_workspace_rpc", {
@@ -448,7 +475,7 @@ export function ProjectToolsView({
       });
       setPendingImport({ kind: "directory", sourceDir, preview });
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "解析小工具文件夹失败。");
+      setError(typeof failure === "string" ? failure : tr("解析小工具文件夹失败。", "Failed to inspect Micro-Tool folder."));
     }
   };
 
@@ -471,9 +498,19 @@ export function ProjectToolsView({
       onToolsChanged?.();
       setActiveTab(saved.id);
       setSessionResetNonce((n) => n + 1);
-      showNotice(wasUpgrade ? `已升级「${saved.title}」至 v${saved.version}` : `已将「${saved.title}」安装到「${project.name}」`);
+      showNotice(
+        wasUpgrade
+          ? tr("已升级「{title}」至 v{version}", 'Upgraded "{title}" to v{version}', {
+              title: saved.title,
+              version: saved.version,
+            })
+          : tr("已将「{title}」安装到「{project}」", 'Installed "{title}" into "{project}"', {
+              title: saved.title,
+              project: project.name,
+            }),
+      );
     } catch (failure) {
-      setImportError(typeof failure === "string" ? failure : "安装插件包失败。");
+      setImportError(typeof failure === "string" ? failure : tr("安装插件包失败。", "Failed to install package."));
     } finally {
       setImportBusy(false);
     }
@@ -490,7 +527,7 @@ export function ProjectToolsView({
         projectId: project.id,
       });
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "打开独立工具窗口失败。");
+      setError(typeof failure === "string" ? failure : tr("打开独立工具窗口失败。", "Failed to open standalone tool window."));
     }
   };
 
@@ -517,7 +554,13 @@ export function ProjectToolsView({
       });
       onToolsChanged?.();
     } catch (failure) {
-      setSchemaError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "运行小工具失败。");
+      setSchemaError(
+        typeof failure === "string"
+          ? failure
+          : failure instanceof Error
+            ? failure.message
+            : tr("运行小工具失败。", "Failed to run Micro-Tool."),
+      );
     } finally {
       setSchemaRunning(false);
     }
@@ -561,16 +604,16 @@ export function ProjectToolsView({
       <DeskHeader
         leading={sidebarToggle}
         title={isEmpty
-          ? "工具箱"
+          ? tr("工具箱", "Toolbox")
           : activeTab === "shortcuts"
-            ? "快捷指令"
-            : (selectedTool?.title ?? "工具箱")}
+            ? tr("快捷指令", "Quick Actions")
+            : (selectedTool?.title ?? tr("工具箱", "Toolbox"))}
         badge={(
           <span className="pp-phase-pill">
             <span className="pp-project-dot-xs" style={{ background: project.color }} aria-hidden="true" />
             <span>
               {selectedTool && effectiveToolScopeMode(selectedTool) === "project_bound"
-                ? `${project.name} · 多项目复用`
+                ? tr("{project} · 多项目复用", "{project} · Shared Across Projects", { project: project.name })
                 : project.name}
             </span>
           </span>
@@ -579,21 +622,21 @@ export function ProjectToolsView({
           <div className="pp-header-action-group">
             {activeTab === "shortcuts" && onCreatePlaybook ? (
               <Button variant="glass" size="small" onClick={() => onCreatePlaybook(project.id)}>
-                + 新建项目指令
+                {tr("+ 新建项目指令", "+ New Project Action")}
               </Button>
             ) : (
               <Button variant="glass" size="small" onClick={() => onCreateMicroTool(project.id)}>
-                + 新建小工具
+                {tr("+ 新建小工具", "+ New Micro-Tool")}
               </Button>
             )}
             <div className="pp-header-more" ref={menuWrapRef}>
-              <Tooltip content="更多操作" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-topbar-icon-btn"
                   data-active={menuOpen || undefined}
-                  aria-label="更多操作"
+                  aria-label={tr("更多操作", "More actions")}
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   onClick={() => {
@@ -623,7 +666,7 @@ export function ProjectToolsView({
                           void loadToolDataInfo(selectedTool);
                         }}
                       >
-                        <span>工具设置…</span>
+                        <span>{tr("工具设置…", "Tool Settings…")}</span>
                       </button>
                       {supportsA2UI && selectedTool.enabled && (
                         <button
@@ -635,7 +678,7 @@ export function ProjectToolsView({
                             void handlePopOut(selectedTool);
                           }}
                         >
-                          <span>在独立窗口打开</span>
+                          <span>{tr("在独立窗口打开", "Open in Standalone Window")}</span>
                         </button>
                       )}
                       {selectedTool.sourceKind !== "builtin" && (
@@ -651,7 +694,7 @@ export function ProjectToolsView({
                             void loadToolDataInfo(selectedTool);
                           }}
                         >
-                          <span>删除工具…</span>
+                          <span>{tr("删除工具…", "Delete Tool…")}</span>
                         </button>
                       )}
                       <div className="tools-ws-menu-sep" role="separator" />
@@ -667,7 +710,7 @@ export function ProjectToolsView({
                         onCreatePlaybook(project.id);
                       }}
                     >
-                      <span>新建项目快捷指令</span>
+                      <span>{tr("新建项目快捷指令", "New Project Quick Action")}</span>
                     </button>
                   )}
                   {activeTab === "shortcuts" && (
@@ -680,7 +723,7 @@ export function ProjectToolsView({
                         onCreateMicroTool(project.id);
                       }}
                     >
-                      <span>新建项目小工具</span>
+                      <span>{tr("新建项目小工具", "New Project Micro-Tool")}</span>
                     </button>
                   )}
                   <button
@@ -692,7 +735,7 @@ export function ProjectToolsView({
                       importRef.current?.click();
                     }}
                   >
-                    <span>导入 .ktool…</span>
+                    <span>{tr("导入 .ktool…", "Import .ktool…")}</span>
                   </button>
                   <button
                     type="button"
@@ -700,7 +743,7 @@ export function ProjectToolsView({
                     className="tools-ws-menu-item"
                     onClick={() => { void handleImportFolder(); }}
                   >
-                    <span>导入工具文件夹…</span>
+                    <span>{tr("导入工具文件夹…", "Import Tool Folder…")}</span>
                   </button>
                   {hasMovableGlobalItems && (
                     <button
@@ -712,7 +755,7 @@ export function ProjectToolsView({
                         setMoveModalOpen(true);
                       }}
                     >
-                      <span>从日常工具移入…</span>
+                      <span>{tr("从日常工具移入…", "Move from Daily Tools…")}</span>
                     </button>
                   )}
                   {disabledTools.length > 0 && (
@@ -725,7 +768,7 @@ export function ProjectToolsView({
                         setDisabledModalOpen(true);
                       }}
                     >
-                      <span>已停用工具（{disabledTools.length}）…</span>
+                      <span>{tr("已停用工具（{count}）…", "Disabled Tools ({count})…", { count: disabledTools.length })}</span>
                     </button>
                   )}
                 </div>
@@ -744,33 +787,40 @@ export function ProjectToolsView({
           <div className="proj-tools-empty-card">
             <div className="proj-tools-empty-head">
               <span className="pp-project-dot-xs" style={{ background: project.color }} aria-hidden="true" />
-              <span className="proj-tools-empty-title">「{project.name}」专属工具箱</span>
+              <span className="proj-tools-empty-title">
+                {tr("「{project}」专属工具箱", '"{project}" Toolbox', { project: project.name })}
+              </span>
             </div>
             <p className="proj-tools-empty-copy">
-              把只在这个项目里常用的小工具和 AI 指令收在这里。
               {project.defaultCwd
-                ? "小工具会自动接入本项目目录，项目归档后自动收起，不会把日常工具栏弄乱。"
-                : "项目内输入 / 时优先置顶，项目归档后自动收起，不会把日常工具栏弄乱。"}
+                ? tr(
+                    "把只在这个项目里常用的小工具和 AI 指令收在这里。小工具会自动接入本项目目录，项目归档后自动收起，不会把日常工具栏弄乱。",
+                    "Keep Micro-Tools and AI Quick Actions specific to this project here. Micro-Tools automatically connect to this project directory and tuck away when the project is archived, keeping your daily toolbar clean.",
+                  )
+                : tr(
+                    "把只在这个项目里常用的小工具和 AI 指令收在这里。项目内输入 / 时优先置顶，项目归档后自动收起，不会把日常工具栏弄乱。",
+                    "Keep Micro-Tools and AI Quick Actions specific to this project here. They appear first when typing / inside this project and tuck away when archived, keeping your daily toolbar clean.",
+                  )}
             </p>
             <div className="proj-tools-empty-actions">
               <Button variant="filled" size="small" onClick={() => onCreateMicroTool(project.id)}>
-                + 让伙伴制作项目小工具
+                {tr("+ 让伙伴制作项目小工具", "+ Ask Partner to Build Micro-Tool")}
               </Button>
               {onCreatePlaybook && (
                 <Button variant="glass" size="small" onClick={() => onCreatePlaybook(project.id)}>
-                  + 新建项目快捷指令
+                  {tr("+ 新建项目快捷指令", "+ New Project Quick Action")}
                 </Button>
               )}
             </div>
             {hasMovableGlobalItems && (
               <div className="proj-tools-empty-foot">
-                <span>已有放在日常工具里的小工具或指令？</span>
+                <span>{tr("已有放在日常工具里的小工具或指令？", "Already have Micro-Tools or Quick Actions in Daily Tools?")}</span>
                 <button
                   type="button"
                   className="pp-text-link"
                   onClick={() => setMoveModalOpen(true)}
                 >
-                  移入本项目 →
+                  {tr("移入本项目 →", "Move into Project →")}
                 </button>
               </div>
             )}
@@ -794,14 +844,16 @@ export function ProjectToolsView({
             ) : selectedTool ? (
               !selectedTool.enabled ? (
                 <div className="tools-ws-empty-stage">
-                  <div className="tools-ws-empty-title">「{selectedTool.title}」已停用</div>
+                  <div className="tools-ws-empty-title">
+                    {tr("「{title}」已停用", '"{title}" is disabled', { title: selectedTool.title })}
+                  </div>
                   <Button
                     variant="filled"
                     size="small"
                     disabled={busyMeta}
                     onClick={() => { void handleToggleEnabled(selectedTool, true); }}
                   >
-                    重新启用
+                    {tr("重新启用", "Re-enable")}
                   </Button>
                 </div>
               ) : supportsA2UI ? (
@@ -824,7 +876,7 @@ export function ProjectToolsView({
                   <div className="tools-ws-schema-inner">
                     <ToolSchemaForm
                       schema={selectedTool.inputSchema}
-                      submitLabel="运行"
+                      submitLabel={tr("运行", "Run")}
                       running={schemaRunning}
                       disabled={!selectedTool.enabled}
                       result={schemaResult}
@@ -841,8 +893,11 @@ export function ProjectToolsView({
 
       <Modal
         open={moveModalOpen}
-        title={`移入「${project.name}」`}
-        description="把平时放在日常工具里的自定义工具或快捷指令移进本项目，移入后不再占用日常列表。"
+        title={tr("移入「{project}」", 'Move to "{project}"', { project: project.name })}
+        description={tr(
+          "把平时放在日常工具里的自定义工具或快捷指令移进本项目，移入后不再占用日常列表。",
+          "Move custom Micro-Tools or Quick Actions from Daily Tools into this project so they no longer clutter your daily list.",
+        )}
         onCancel={() => { if (!busyMeta) setMoveModalOpen(false); }}
         className="pp-org-modal"
         actions={(
@@ -853,7 +908,7 @@ export function ProjectToolsView({
               disabled={busyMeta}
               onClick={() => setMoveModalOpen(false)}
             >
-              完成
+              {tr("完成", "Done")}
             </button>
           </div>
         )}
@@ -861,7 +916,7 @@ export function ProjectToolsView({
         <div className="proj-tools-move-list">
           {globalCustomTools.length > 0 && (
             <div className="proj-tools-move-group">
-              <div className="proj-tools-move-group-title">全局自定义小工具</div>
+              <div className="proj-tools-move-group-title">{tr("全局自定义小工具", "Global Custom Micro-Tools")}</div>
               {globalCustomTools.map((tool) => (
                 <div key={tool.id} className="proj-tools-move-row">
                   <div className="proj-tools-move-copy">
@@ -878,7 +933,7 @@ export function ProjectToolsView({
                       });
                     }}
                   >
-                    移入
+                    {tr("移入", "Move In")}
                   </Button>
                 </div>
               ))}
@@ -887,7 +942,7 @@ export function ProjectToolsView({
 
           {globalCustomPlaybooks.length > 0 && onMovePlaybookProject && (
             <div className="proj-tools-move-group">
-              <div className="proj-tools-move-group-title">全局自定义快捷指令</div>
+              <div className="proj-tools-move-group-title">{tr("全局自定义快捷指令", "Global Custom Quick Actions")}</div>
               {globalCustomPlaybooks.map((pb) => (
                 <div key={pb.id} className="proj-tools-move-row">
                   <div className="proj-tools-move-copy">
@@ -902,12 +957,17 @@ export function ProjectToolsView({
                       setBusyMeta(true);
                       void Promise.resolve(onMovePlaybookProject(pb.id, project.id))
                         .then(() => {
-                          showNotice(`已将指令「${pb.title}」移入「${project.name}」`);
+                          showNotice(
+                            tr("已将指令「{title}」移入「{project}」", 'Moved Quick Action "{title}" to "{project}"', {
+                              title: pb.title,
+                              project: project.name,
+                            }),
+                          );
                         })
                         .finally(() => setBusyMeta(false));
                     }}
                   >
-                    移入
+                    {tr("移入", "Move In")}
                   </Button>
                 </div>
               ))}
@@ -915,7 +975,9 @@ export function ProjectToolsView({
           )}
 
           {!hasMovableGlobalItems && (
-            <div className="proj-tools-move-empty">当前没有可从全局移入的自定义小工具或快捷指令。</div>
+            <div className="proj-tools-move-empty">
+              {tr("当前没有可从全局移入的自定义小工具或快捷指令。", "No global custom Micro-Tools or Quick Actions available to move.")}
+            </div>
           )}
         </div>
       </Modal>
@@ -938,7 +1000,11 @@ export function ProjectToolsView({
         projects={projects}
         currentProject={project}
         dataInfo={toolDataInfo}
-        dataScopeLabel={selectedTool && effectiveToolScopeMode(selectedTool) === "project_bound" ? `「${project.name}」本地数据` : "本地数据与文件"}
+        dataScopeLabel={
+          selectedTool && effectiveToolScopeMode(selectedTool) === "project_bound"
+            ? tr("「{project}」本地数据", '"{project}" local data', { project: project.name })
+            : tr("本地数据与文件", "Local data & files")
+        }
         busy={busyMeta}
         onClose={() => setSettingsModalOpen(false)}
         onToggleEnabled={(enabled) => {
@@ -975,8 +1041,11 @@ export function ProjectToolsView({
 
       <Modal
         open={disabledModalOpen}
-        title={`已停用工具（${disabledTools.length}）`}
-        description="重新启用后会恢复到项目工具栏与会话伴随侧栏中。"
+        title={tr("已停用工具（{count}）", "Disabled Tools ({count})", { count: disabledTools.length })}
+        description={tr(
+          "重新启用后会恢复到项目工具栏与会话伴随侧栏中。",
+          "Re-enabled tools will return to the project toolbar and conversation companion sidebar.",
+        )}
         onCancel={() => { if (!busyMeta) setDisabledModalOpen(false); }}
         className="pp-org-modal"
         actions={(
@@ -987,7 +1056,7 @@ export function ProjectToolsView({
               disabled={busyMeta}
               onClick={() => setDisabledModalOpen(false)}
             >
-              完成
+              {tr("完成", "Done")}
             </button>
           </div>
         )}
@@ -1013,7 +1082,7 @@ export function ProjectToolsView({
                       setError("");
                     }}
                   >
-                    查看
+                    {tr("查看", "View")}
                   </Button>
                   <Button
                     variant="glass"
@@ -1026,13 +1095,13 @@ export function ProjectToolsView({
                       });
                     }}
                   >
-                    重新启用
+                    {tr("重新启用", "Re-enable")}
                   </Button>
                 </div>
               </div>
             ))
           ) : (
-            <div className="proj-tools-move-empty">当前没有已停用的工具。</div>
+            <div className="proj-tools-move-empty">{tr("当前没有已停用的工具。", "No disabled tools.")}</div>
           )}
         </div>
       </Modal>

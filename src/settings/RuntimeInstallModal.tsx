@@ -5,6 +5,7 @@ import type { ExternalConnectorPlatform, RuntimeAuthStateInfo } from "../../pack
 import type { RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { makeExtensionMonogramSvg } from "../shared/connector-extension-ui";
+import { useI18n } from "../shared/i18n";
 import {
   hasActiveInstallTarget,
   installTargetDisplayName,
@@ -70,6 +71,7 @@ function renderInstallTargetIcon(
 }
 
 export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect }: RuntimeInstallModalProps) {
+  const { tr, isEn } = useI18n();
   const snapshot = useSyncExternalStore(
     runtimeInstallManager.subscribe,
     runtimeInstallManager.getSnapshot,
@@ -233,7 +235,6 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
     )
     : 0;
 
-  const batchVerb = batchSummary.allInstalls ? "安装" : "更新";
   const batchHeroStatus: "succeeded" | "failed" | "cancelled" = batchSummary.failed > 0
     ? "failed"
     : batchSummary.succeeded > 0
@@ -274,25 +275,51 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
             <span className="rt-install-hero-copy">
               <span className="rt-install-hero-title">
                 {batchSummary.failed === 0
-                  ? `已${batchVerb} ${batchSummary.succeeded} 项组件`
+                  ? (batchSummary.allInstalls
+                    ? tr(
+                      "已安装 {count} 项组件",
+                      batchSummary.succeeded === 1 ? "Installed {count} component" : "Installed {count} components",
+                      { count: batchSummary.succeeded },
+                    )
+                    : tr(
+                      "已更新 {count} 项组件",
+                      batchSummary.succeeded === 1 ? "Updated {count} component" : "Updated {count} components",
+                      { count: batchSummary.succeeded },
+                    ))
                   : batchSummary.succeeded > 0
-                    ? `${batchVerb}完成（${batchSummary.failed} 项失败）`
-                    : `${batchSummary.failed} 项${batchVerb}失败`}
+                    ? (batchSummary.allInstalls
+                      ? tr("安装完成（{failed} 项失败）", "Installation complete ({failed} failed)", {
+                        failed: batchSummary.failed,
+                      })
+                      : tr("更新完成（{failed} 项失败）", "Update complete ({failed} failed)", {
+                        failed: batchSummary.failed,
+                      }))
+                    : (batchSummary.allInstalls
+                      ? tr(
+                        "{failed} 项安装失败",
+                        batchSummary.failed === 1 ? "{failed} installation failed" : "{failed} installations failed",
+                        { failed: batchSummary.failed },
+                      )
+                      : tr(
+                        "{failed} 项更新失败",
+                        batchSummary.failed === 1 ? "{failed} update failed" : "{failed} updates failed",
+                        { failed: batchSummary.failed },
+                      ))}
               </span>
               <span className="rt-install-hero-meta">
                 {batchSummary.succeeded > 0 && (
                   <span className="rt-install-chip" data-tone="ok">
-                    {batchSummary.succeeded} 项成功
+                    {tr("{count} 项成功", "{count} succeeded", { count: batchSummary.succeeded })}
                   </span>
                 )}
                 {batchSummary.failed > 0 && (
                   <span className="rt-install-chip" data-tone="error">
-                    {batchSummary.failed} 项失败
+                    {tr("{count} 项失败", "{count} failed", { count: batchSummary.failed })}
                   </span>
                 )}
                 {batchTotalElapsedMs > 0 && (
                   <span className="rt-install-chip rt-install-chip-mono">
-                    耗时 {formatInstallDuration(batchTotalElapsedMs)}
+                    {tr("耗时 {duration}", "Duration {duration}", { duration: formatInstallDuration(batchTotalElapsedMs) })}
                   </span>
                 )}
               </span>
@@ -333,12 +360,20 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
             <span className="rt-install-hero-copy">
               <span className="rt-install-hero-title">
                 {job.status === "running"
-                  ? `${isUpgrade ? "正在更新" : "正在安装"} ${activeTargetName}`
+                  ? (isUpgrade
+                    ? tr("正在更新 {name}", "Updating {name}", { name: activeTargetName })
+                    : tr("正在安装 {name}", "Installing {name}", { name: activeTargetName }))
                   : job.status === "succeeded"
-                    ? `${activeTargetName} ${isUpgrade ? "已更新" : "安装完成"}`
+                    ? (isUpgrade
+                      ? tr("{name} 已更新", "{name} updated", { name: activeTargetName })
+                      : tr("{name} 安装完成", "{name} installed", { name: activeTargetName }))
                     : job.status === "cancelled"
-                      ? `已取消 ${activeTargetName} ${isUpgrade ? "更新" : "安装"}`
-                      : `${activeTargetName} ${isUpgrade ? "更新失败" : "安装失败"}`}
+                      ? (isUpgrade
+                        ? tr("已取消 {name} 更新", "Cancelled {name} update", { name: activeTargetName })
+                        : tr("已取消 {name} 安装", "Cancelled {name} installation", { name: activeTargetName }))
+                      : (isUpgrade
+                        ? tr("{name} 更新失败", "Failed to update {name}", { name: activeTargetName })
+                        : tr("{name} 安装失败", "Failed to install {name}", { name: activeTargetName }))}
               </span>
               <span className="rt-install-hero-meta">
                 {showVersionArrow && fromVer && versionDisplayTo ? (
@@ -366,15 +401,24 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                   <span
                     className="rt-install-chip"
                     title={sidecar
-                      ? "安装于插件私有隔离目录（免 sudo，卸载时可一并清理）"
-                      : "全局目录无写入权限，已自动安装到 Keyline 托管目录（免 sudo）"}
+                      ? tr(
+                        "安装于插件私有隔离目录（免 sudo，卸载时可一并清理）",
+                        "Installed in an isolated plugin directory (no sudo required; cleaned up on uninstall)",
+                      )
+                      : tr(
+                        "全局目录无写入权限，已自动安装到 Keyline 托管目录（免 sudo）",
+                        "Global directory is not writable; automatically installed to Keyline's managed directory (no sudo required)",
+                      )}
                   >
-                    {sidecar ? "插件隔离目录" : "托管目录"}
+                    {sidecar ? tr("插件隔离目录", "Isolated Plugin Dir") : tr("托管目录", "Managed Dir")}
                   </span>
                 )}
                 {batchTotal > 1 && (
                   <span className="rt-install-chip" data-tone="accent">
-                    第 {Math.min(batchIndex, batchTotal)} / {batchTotal} 项
+                    {tr("第 {current} / {total} 项", "{current} / {total}", {
+                      current: Math.min(batchIndex, batchTotal),
+                      total: batchTotal,
+                    })}
                   </span>
                 )}
               </span>
@@ -400,10 +444,10 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
             </svg>
             <span>
               {logsOpen
-                ? "收起输出"
+                ? tr("收起输出", "Hide Output")
                 : showBatchCompletedView && displayedTargetName
-                  ? `终端输出 · ${displayedTargetName}`
-                  : "终端输出"}
+                  ? tr("终端输出 · {name}", "Terminal Output · {name}", { name: displayedTargetName })
+                  : tr("终端输出", "Terminal Output")}
             </span>
             {logLineCount > 1 && (
               <span className="rt-install-log-count">{logLineCount}</span>
@@ -416,28 +460,30 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                 variant="text"
                 onClick={() => { void runtimeInstallManager.cancelCurrent(); }}
               >
-                取消
+                {tr("取消", "Cancel")}
               </Button>
               <Button
                 variant="filled"
                 className="rt-sheet-primary-btn"
                 onClick={() => runtimeInstallManager.minimizeToBackground()}
               >
-                {isUpgrade ? "后台更新" : "后台安装"}
+                {isUpgrade ? tr("后台更新", "Update in Background") : tr("后台安装", "Install in Background")}
               </Button>
             </>
           ) : showBatchCompletedView ? (
             batchSummary.failed > 0 ? (
               <>
                 <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
-                  关闭
+                  {tr("关闭", "Close")}
                 </Button>
                 <Button
                   variant="filled"
                   className="rt-sheet-primary-btn"
                   onClick={() => { void runtimeInstallManager.retryFailed(); }}
                 >
-                  {batchSummary.failed === 1 ? "重试失败项" : `重试失败项 (${batchSummary.failed})`}
+                  {batchSummary.failed === 1
+                    ? tr("重试失败项", "Retry Failed")
+                    : tr("重试失败项 ({count})", "Retry Failed ({count})", { count: batchSummary.failed })}
                 </Button>
               </>
             ) : (
@@ -446,14 +492,14 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                 className="rt-sheet-primary-btn"
                 onClick={() => runtimeInstallManager.closeModal()}
               >
-                完成
+                {tr("完成", "Done")}
               </Button>
             )
           ) : job.status === "succeeded" ? (
             installCanLoginNext && entry ? (
               <>
                 <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
-                  稍后
+                  {tr("稍后", "Later")}
                 </Button>
                 <Button
                   variant="filled"
@@ -465,13 +511,13 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                     onRequestLogin?.(entryToLogin, providerId);
                   }}
                 >
-                  立即登录
+                  {tr("立即登录", "Sign In Now")}
                 </Button>
               </>
             ) : installCanConnectNext && sidecar?.platform ? (
               <>
                 <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
-                  稍后
+                  {tr("稍后", "Later")}
                 </Button>
                 <Button
                   variant="filled"
@@ -482,7 +528,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                     onRequestConnectorConnect?.(targetPlatform);
                   }}
                 >
-                  立即接入
+                  {tr("立即接入", "Connect Now")}
                 </Button>
               </>
             ) : (
@@ -491,20 +537,20 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                 className="rt-sheet-primary-btn"
                 onClick={() => runtimeInstallManager.closeModal()}
               >
-                完成
+                {tr("完成", "Done")}
               </Button>
             )
           ) : (
             <>
               <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
-                关闭
+                {tr("关闭", "Close")}
               </Button>
               <Button
                 variant="filled"
                 className="rt-sheet-primary-btn"
                 onClick={() => { void runtimeInstallManager.retryFailed(); }}
               >
-                重试
+                {tr("重试", "Retry")}
               </Button>
             </>
           )}
@@ -518,7 +564,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
               <div className="rt-install-progress-card">
                 <div className="rt-install-progress-head">
                   <span className="rt-install-stage">{stageLabel}</span>
-                  <span className="rt-install-elapsed" aria-label="已用时间">
+                  <span className="rt-install-elapsed" aria-label={tr("已用时间", "Elapsed time")}>
                     {formatElapsedClock(elapsedMs)}
                   </span>
                 </div>
@@ -534,9 +580,9 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
               </div>
               {snapshot.queue.length > 0 && (
                 <div className="rt-install-queue-note">
-                  <span className="rt-install-queue-label">接下来</span>
+                  <span className="rt-install-queue-label">{tr("接下来", "Up next")}</span>
                   <span className="rt-install-queue-names">
-                    {snapshot.queue.map((item) => installTargetDisplayName(item)).join("、")}
+                    {snapshot.queue.map((item) => installTargetDisplayName(item)).join(isEn ? ", " : "、")}
                   </span>
                 </div>
               )}
@@ -545,7 +591,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
 
           {showBatchCompletedView && (
             <>
-              <div className="rt-install-batch-list" role="listbox" aria-label="批量更新结果">
+              <div className="rt-install-batch-list" role="listbox" aria-label={tr("批量更新结果", "Batch update results")}>
                 {snapshot.results.map((item) => {
                   const isSelected = selectedBatchItem?.job.jobId === item.job.jobId;
                   const itemFrom = formatShortVersion(item.fromVersion);
@@ -556,10 +602,10 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                       ? `v${itemFrom} → v${itemTo}`
                       : itemTo
                         ? `v${itemTo}`
-                        : item.job.action === "upgrade" ? "已更新" : "已安装")
+                        : item.job.action === "upgrade" ? tr("已更新", "Updated") : tr("已安装", "Installed"))
                     : item.job.status === "failed"
-                      ? "失败"
-                      : "已取消";
+                      ? tr("失败", "Failed")
+                      : tr("已取消", "Cancelled");
                   return (
                     <button
                       key={item.job.jobId}
@@ -594,21 +640,21 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
           {!showBatchCompletedView && job.status === "succeeded" && (
             <div className="rt-install-summary-card">
               <div className="rt-install-kv">
-                <span className="rt-install-k">状态</span>
+                <span className="rt-install-k">{tr("状态", "Status")}</span>
                 <span className="rt-install-v rt-install-v-status">
                   <span className="rt-ready-dot" aria-hidden="true" />
                   <span>
                     {installCanLoginNext
-                      ? "已安装，等待登录授权"
+                      ? tr("已安装，等待登录授权", "Installed, waiting for sign-in")
                       : installCanConnectNext
-                        ? "已安装，点击下方立即扫码接入"
-                        : "已就绪"}
+                        ? tr("已安装，点击下方立即扫码接入", "Installed, click below to scan and connect")
+                        : tr("已就绪", "Ready")}
                   </span>
                 </span>
               </div>
               {(showVersionArrow || singleVersion) && (
                 <div className="rt-install-kv">
-                  <span className="rt-install-k">版本</span>
+                  <span className="rt-install-k">{tr("版本", "Version")}</span>
                   <span className="rt-install-v rt-install-v-mono">
                     {showVersionArrow && fromVer && finalVer ? (
                       <>
@@ -623,17 +669,19 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                 </div>
               )}
               <div className="rt-install-kv">
-                <span className="rt-install-k">方式</span>
+                <span className="rt-install-k">{tr("方式", "Method")}</span>
                 <span className="rt-install-v">
                   {channelLabel}
                   {job.installScope === "managed"
-                    ? (sidecar ? " · Keyline 插件隔离目录（免 sudo）" : " · Keyline 托管目录（免 sudo）")
+                    ? (sidecar
+                      ? tr(" · Keyline 插件隔离目录（免 sudo）", " · Keyline isolated plugin directory (no sudo)")
+                      : tr(" · Keyline 托管目录（免 sudo）", " · Keyline managed directory (no sudo)"))
                     : ""}
                 </span>
               </div>
               {shortPath && (
                 <div className="rt-install-kv">
-                  <span className="rt-install-k">位置</span>
+                  <span className="rt-install-k">{tr("位置", "Location")}</span>
                   <span className="rt-install-v rt-install-v-path">
                     <span className="rt-install-path-text" title={job.installedPath}>
                       {shortPath}
@@ -643,14 +691,14 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                       className="rt-install-copy-chip"
                       onClick={() => copyText("install-path", job.installedPath!)}
                     >
-                      {copiedKey === "install-path" ? "已复制" : "复制"}
+                      {copiedKey === "install-path" ? tr("已复制", "Copied") : tr("复制", "Copy")}
                     </button>
                   </span>
                 </div>
               )}
               {job.finishedAt && (
                 <div className="rt-install-kv">
-                  <span className="rt-install-k">耗时</span>
+                  <span className="rt-install-k">{tr("耗时", "Duration")}</span>
                   <span className="rt-install-v rt-install-v-mono">
                     {formatInstallDuration(elapsedMs)}
                   </span>
@@ -675,7 +723,11 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                 <circle cx="8" cy="8" r="6.2" />
                 <path d="M5.4 8h5.2" />
               </svg>
-              <span>已中止本次{isUpgrade ? "更新" : "安装"}，当前本机环境保持不变。</span>
+              <span>
+                {isUpgrade
+                  ? tr("已中止本次更新，当前本机环境保持不变。", "Update aborted. Your local environment remains unchanged.")
+                  : tr("已中止本次安装，当前本机环境保持不变。", "Installation aborted. Your local environment remains unchanged.")}
+              </span>
             </div>
           )}
 
@@ -691,12 +743,12 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
                     className="rt-install-copy-chip"
                     onClick={() => copyText("install-logs", fullLogsText)}
                   >
-                    {copiedKey === "install-logs" ? "已复制" : "复制"}
+                    {copiedKey === "install-logs" ? tr("已复制", "Copied") : tr("复制", "Copy")}
                   </button>
                 )}
               </div>
               <pre ref={logsRef} className="rt-install-terminal-body">
-                {fullLogsText || "正在准备安装环境…"}
+                {fullLogsText || tr("正在准备安装环境…", "Preparing installation environment…")}
               </pre>
             </div>
           )}
@@ -707,6 +759,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
 }
 
 export function RuntimeBackgroundUpdateCard() {
+  const { tr } = useI18n();
   const snapshot = useSyncExternalStore(
     runtimeInstallManager.subscribe,
     runtimeInstallManager.getSnapshot,
@@ -734,7 +787,6 @@ export function RuntimeBackgroundUpdateCard() {
   const isUpgrade = job.action === "upgrade";
   const elapsedMs = Math.max(0, (job.finishedAt ?? clockNow) - job.startedAt);
   const elapsedClock = formatElapsedClock(elapsedMs);
-  const batchVerb = batchSummary.allInstalls ? "安装" : "更新";
 
   const visualState: "running" | "succeeded" | "failed" = isRunning
     ? "running"
@@ -746,23 +798,49 @@ export function RuntimeBackgroundUpdateCard() {
   let subtitle = "";
 
   if (visualState === "running") {
-    title = `${isUpgrade ? "正在更新" : "正在安装"} ${targetName}`;
+    title = isUpgrade
+      ? tr("正在更新 {name}", "Updating {name}", { name: targetName })
+      : tr("正在安装 {name}", "Installing {name}", { name: targetName });
     subtitle = snapshot.batchTotal > 1
-      ? `第 ${Math.min(snapshot.batchIndex, snapshot.batchTotal)}/${snapshot.batchTotal} 项 · ${elapsedClock}`
-      : `后台${isUpgrade ? "更新" : "安装"}中 · ${elapsedClock}`;
+      ? tr("第 {current}/{total} 项 · {elapsed}", "{current}/{total} · {elapsed}", {
+        current: Math.min(snapshot.batchIndex, snapshot.batchTotal),
+        total: snapshot.batchTotal,
+        elapsed: elapsedClock,
+      })
+      : isUpgrade
+        ? tr("后台更新中 · {elapsed}", "Updating in background · {elapsed}", { elapsed: elapsedClock })
+        : tr("后台安装中 · {elapsed}", "Installing in background · {elapsed}", { elapsed: elapsedClock });
   } else if (visualState === "failed") {
     title = batchSummary.isBatch
-      ? `组件${batchVerb}失败 (${batchSummary.failed})`
-      : `${targetName} ${isUpgrade ? "更新失败" : "安装失败"}`;
-    subtitle = "点击查看输出并重试";
+      ? (batchSummary.allInstalls
+        ? tr("组件安装失败 ({count})", "Component installation failed ({count})", { count: batchSummary.failed })
+        : tr("组件更新失败 ({count})", "Component update failed ({count})", { count: batchSummary.failed }))
+      : (isUpgrade
+        ? tr("{name} 更新失败", "Failed to update {name}", { name: targetName })
+        : tr("{name} 安装失败", "Failed to install {name}", { name: targetName }));
+    subtitle = tr("点击查看输出并重试", "Click to view output and retry");
   } else if (batchSummary.isBatch) {
-    title = `已${batchVerb} ${batchSummary.succeeded} 项组件`;
-    subtitle = "后台已完成 · 点击查看";
+    title = batchSummary.allInstalls
+      ? tr(
+        "已安装 {count} 项组件",
+        batchSummary.succeeded === 1 ? "Installed {count} component" : "Installed {count} components",
+        { count: batchSummary.succeeded },
+      )
+      : tr(
+        "已更新 {count} 项组件",
+        batchSummary.succeeded === 1 ? "Updated {count} component" : "Updated {count} components",
+        { count: batchSummary.succeeded },
+      );
+    subtitle = tr("后台已完成 · 点击查看", "Completed in background · Click to view");
   } else {
     const finalVer = formatShortVersion(job.detectedVersion)
       ?? formatShortVersion(snapshot.activeTargetVersion);
-    title = `${targetName} ${isUpgrade ? "已更新" : "已安装"}`;
-    subtitle = finalVer ? `v${finalVer} · 点击查看` : "后台已完成 · 点击查看";
+    title = isUpgrade
+      ? tr("{name} 已更新", "{name} updated", { name: targetName })
+      : tr("{name} 已安装", "{name} installed", { name: targetName });
+    subtitle = finalVer
+      ? tr("v{ver} · 点击查看", "v{ver} · Click to view", { ver: finalVer })
+      : tr("后台已完成 · 点击查看", "Completed in background · Click to view");
   }
 
   return (
@@ -775,7 +853,9 @@ export function RuntimeBackgroundUpdateCard() {
       <button
         type="button"
         className="rt-bg-card-main"
-        title={visualState === "running" ? "点击查看更新进度与终端输出" : "点击查看详情"}
+        title={visualState === "running"
+          ? tr("点击查看更新进度与终端输出", "Click to view update progress and terminal output")
+          : tr("点击查看详情", "Click to view details")}
         onClick={() => runtimeInstallManager.openModal()}
       >
         <span className="rt-bg-card-icon" data-state={visualState} aria-hidden="true">
@@ -805,8 +885,8 @@ export function RuntimeBackgroundUpdateCard() {
         <button
           type="button"
           className="rt-bg-card-dismiss"
-          aria-label="关闭引擎更新提示"
-          title="关闭提示"
+          aria-label={tr("关闭引擎更新提示", "Dismiss runtime update notice")}
+          title={tr("关闭提示", "Dismiss")}
           onClick={(event) => {
             event.stopPropagation();
             runtimeInstallManager.dismissBackgroundSummary();

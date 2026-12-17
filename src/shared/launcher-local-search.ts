@@ -1,4 +1,5 @@
 import { agentNamePinyinKeys } from "../../packages/agent/agent-mention.ts";
+import { tr } from "./i18n.ts";
 
 export interface LauncherAppItem {
   id: number;
@@ -97,11 +98,27 @@ export interface RankLocalHitsResult {
   primaryHit: LauncherLocalHit | null;
 }
 
-export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
+interface LocalizedText {
+  zh: string;
+  en: string;
+}
+
+interface LauncherSystemActionSpec {
+  id: LauncherSystemActionId;
+  title: LocalizedText;
+  subtitle: LocalizedText;
+  windowsSubtitle?: LocalizedText;
+  keywords: readonly string[];
+  badge: LocalizedText;
+  macOnly?: boolean;
+  iconKind: LauncherSystemIconKind;
+}
+
+const SYSTEM_LAUNCHER_ACTION_SPECS: readonly LauncherSystemActionSpec[] = [
   {
     id: "open_screenshot",
-    title: "截屏提问",
-    subtitle: "框选屏幕区域并直接提问或复制",
+    title: { zh: "截屏提问", en: "Screenshot & Ask" },
+    subtitle: { zh: "框选屏幕区域并直接提问或复制", en: "Capture a screen region to ask or copy" },
     keywords: [
       "截屏",
       "截图",
@@ -115,15 +132,15 @@ export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
       "capture",
       "snip",
     ],
-    badge: "系统动作",
+    badge: { zh: "系统动作", en: "System" },
     macOnly: true,
     iconKind: "screenshot",
   },
   {
     id: "toggle_appearance",
-    title: "切换深浅色模式",
-    subtitle: "在深色与浅色系统外观间即时切换",
-    windowsSubtitle: "系统深色 / 浅色外观",
+    title: { zh: "切换深浅色模式", en: "Toggle Appearance" },
+    subtitle: { zh: "在深色与浅色系统外观间即时切换", en: "Switch instantly between dark and light mode" },
+    windowsSubtitle: { zh: "系统深色 / 浅色外观", en: "System dark / light appearance" },
     keywords: [
       "深浅色",
       "深浅色模式",
@@ -144,13 +161,13 @@ export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
       "qiehuanshenqianse",
       "sqs",
     ],
-    badge: "系统动作",
+    badge: { zh: "系统动作", en: "System" },
     iconKind: "appearance",
   },
   {
     id: "lock_screen",
-    title: "锁定屏幕",
-    subtitle: "立即锁定屏幕并息屏保护隐私",
+    title: { zh: "锁定屏幕", en: "Lock Screen" },
+    subtitle: { zh: "立即锁定屏幕并息屏保护隐私", en: "Lock your screen immediately for privacy" },
     keywords: [
       "锁屏",
       "锁定屏幕",
@@ -162,13 +179,13 @@ export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
       "lockscreen",
       "sleep",
     ],
-    badge: "系统动作",
+    badge: { zh: "系统动作", en: "System" },
     iconKind: "lock",
   },
   {
     id: "open_system_settings",
-    title: "系统设置",
-    subtitle: "打开操作系统偏好设置",
+    title: { zh: "系统设置", en: "System Settings" },
+    subtitle: { zh: "打开操作系统偏好设置", en: "Open operating system preferences" },
     keywords: [
       "系统设置",
       "系统偏好设置",
@@ -181,14 +198,14 @@ export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
       "system settings",
       "syspref",
     ],
-    badge: "系统动作",
+    badge: { zh: "系统动作", en: "System" },
     iconKind: "settings",
   },
   {
     id: "open_trash",
-    title: "打开废纸篓",
-    subtitle: "在访达中查看废纸篓内容（不执行清空）",
-    windowsSubtitle: "打开系统回收站（不执行清空）",
+    title: { zh: "打开废纸篓", en: "Open Trash" },
+    subtitle: { zh: "在访达中查看废纸篓内容（不执行清空）", en: "View Trash in Finder (without emptying)" },
+    windowsSubtitle: { zh: "打开系统回收站（不执行清空）", en: "Open Recycle Bin (without emptying)" },
     keywords: [
       "废纸篓",
       "打开废纸篓",
@@ -202,13 +219,13 @@ export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
       "bin",
       "recycle",
     ],
-    badge: "系统动作",
+    badge: { zh: "系统动作", en: "System" },
     iconKind: "trash",
   },
   {
     id: "open_desk",
-    title: "打开指挥台",
-    subtitle: "前往 Keyline 主工作台管理任务与伙伴",
+    title: { zh: "打开指挥台", en: "Open Workspace" },
+    subtitle: { zh: "前往 Keyline 主工作台管理任务与伙伴", en: "Go to the main Keyline Workspace to manage tasks and Partners" },
     keywords: [
       "指挥台",
       "打开指挥台",
@@ -222,13 +239,13 @@ export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
       "workspace",
       "dashboard",
     ],
-    badge: "Keyline",
+    badge: { zh: "Keyline", en: "Keyline" },
     iconKind: "desk",
   },
   {
     id: "open_preferences",
-    title: "打开 Keyline 设置",
-    subtitle: "调整快捷键、伙伴引擎、权限与外观",
+    title: { zh: "打开 Keyline 设置", en: "Open Keyline Settings" },
+    subtitle: { zh: "调整快捷键、伙伴引擎、权限与外观", en: "Adjust hotkeys, Partner runtimes, permissions, and appearance" },
     keywords: [
       "keyline设置",
       "应用设置",
@@ -240,10 +257,42 @@ export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = [
       "shezhi",
       "klsettings",
     ],
-    badge: "Keyline",
+    badge: { zh: "Keyline", en: "Keyline" },
     iconKind: "preferences",
   },
 ];
+
+function resolveSystemAction(spec: LauncherSystemActionSpec): LauncherSystemAction {
+  return {
+    id: spec.id,
+    title: tr(spec.title.zh, spec.title.en),
+    subtitle: tr(spec.subtitle.zh, spec.subtitle.en),
+    ...(spec.windowsSubtitle
+      ? { windowsSubtitle: tr(spec.windowsSubtitle.zh, spec.windowsSubtitle.en) }
+      : {}),
+    keywords: spec.keywords,
+    badge: tr(spec.badge.zh, spec.badge.en),
+    ...(spec.macOnly !== undefined ? { macOnly: spec.macOnly } : {}),
+    iconKind: spec.iconKind,
+  };
+}
+
+export function getSystemLauncherActions(): LauncherSystemAction[] {
+  return SYSTEM_LAUNCHER_ACTION_SPECS.map(resolveSystemAction);
+}
+
+export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = SYSTEM_LAUNCHER_ACTION_SPECS.map((spec) => ({
+  id: spec.id,
+  get title() { return tr(spec.title.zh, spec.title.en); },
+  get subtitle() { return tr(spec.subtitle.zh, spec.subtitle.en); },
+  ...(spec.windowsSubtitle
+    ? { get windowsSubtitle() { return tr(spec.windowsSubtitle!.zh, spec.windowsSubtitle!.en); } }
+    : {}),
+  keywords: spec.keywords,
+  get badge() { return tr(spec.badge.zh, spec.badge.en); },
+  ...(spec.macOnly !== undefined ? { macOnly: spec.macOnly } : {}),
+  iconKind: spec.iconKind,
+}));
 
 const SENTENCE_PUNCTUATION_RE = /[？?。！!，,；;：:\n\r]/u;
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -714,7 +763,7 @@ export function rankLocalHits(input: RankLocalHitsInput): RankLocalHitsResult {
 
   // 2. Score system actions
   const systemHits: Extract<LauncherLocalHit, { kind: "system" }>[] = [];
-  for (const action of SYSTEM_LAUNCHER_ACTIONS) {
+  for (const action of getSystemLauncherActions()) {
     if (!isMac && action.macOnly) continue;
     if (action.id === "open_system_settings" && hasSystemSettingsApp) continue;
     const scored = scoreSystemAction(action, q, qCompact, isCjk);

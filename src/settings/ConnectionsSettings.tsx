@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
+import { tr, useI18n } from "../shared/i18n";
 import type {
   ConnectorEndpointStatus,
   ConnectorPlatform,
@@ -156,37 +157,41 @@ const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
 
-const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
-  github: "GitHub",
-  feishu: "飞书 / Lark",
-  wechat: "微信（个人号）",
-  wecom: "企业微信",
-  dingtalk: "钉钉",
-  slack: "Slack",
-  telegram: "Telegram",
-  email: "通用邮箱 (IMAP/SMTP)",
-  caldav: "CalDAV 日历",
-  notion: "Notion",
-  linear: "Linear",
-  reddit: "Reddit",
-  webhook: "通用 Webhook",
-};
+function getPlatformLabels(trFn: typeof tr): Record<string, string> {
+  return {
+    github: "GitHub",
+    feishu: trFn("飞书 / Lark", "Feishu / Lark"),
+    wechat: trFn("微信（个人号）", "WeChat (Personal)"),
+    wecom: trFn("企业微信", "WeCom"),
+    dingtalk: trFn("钉钉", "DingTalk"),
+    slack: "Slack",
+    telegram: "Telegram",
+    email: trFn("通用邮箱 (IMAP/SMTP)", "Email (IMAP/SMTP)"),
+    caldav: trFn("CalDAV 日历", "CalDAV Calendar"),
+    notion: "Notion",
+    linear: "Linear",
+    reddit: "Reddit",
+    webhook: trFn("通用 Webhook", "Generic Webhook"),
+  };
+}
 
-const PLATFORM_SHORT: Record<ConnectorPlatform, string> = {
-  github: "GitHub",
-  feishu: "飞书",
-  wechat: "微信",
-  wecom: "企业微信",
-  dingtalk: "钉钉",
-  slack: "Slack",
-  telegram: "Telegram",
-  email: "邮箱",
-  caldav: "CalDAV",
-  notion: "Notion",
-  linear: "Linear",
-  reddit: "Reddit",
-  webhook: "Webhook",
-};
+function getPlatformShortLabels(trFn: typeof tr): Record<string, string> {
+  return {
+    github: "GitHub",
+    feishu: trFn("飞书", "Feishu"),
+    wechat: trFn("微信", "WeChat"),
+    wecom: trFn("企业微信", "WeCom"),
+    dingtalk: trFn("钉钉", "DingTalk"),
+    slack: "Slack",
+    telegram: "Telegram",
+    email: trFn("邮箱", "Email"),
+    caldav: "CalDAV",
+    notion: "Notion",
+    linear: "Linear",
+    reddit: "Reddit",
+    webhook: "Webhook",
+  };
+}
 
 interface PlatformCatalogItem {
   platform: ConnectorPlatform;
@@ -196,108 +201,211 @@ interface PlatformCatalogItem {
   capabilities: readonly string[];
 }
 
-const PLATFORM_CATALOG: readonly PlatformCatalogItem[] = [
-  {
-    platform: "github",
-    name: "GitHub",
-    category: "代码与协作",
-    tagline: "软件层统一绑定个人或企业 GitHub 账号（支持多账号）；全部伙伴可按需读仓库与 Issue/PR，配合「自动化监听」自动响应指定仓库动态",
-    capabilities: ["多账号支持", "Issue / PR 桥接", "仓库监听自动化"],
-  },
-  {
-    platform: "feishu",
-    name: "飞书 / Lark",
-    category: "办公协作",
-    tagline: "软件层接入飞书机器人，支持同时接入多个；独立用于手机远程拍板、飞书文档/知识库桥接，也可一键绑定给指定伙伴聊天",
-    capabilities: ["扫码即用", "通知 / 文档桥接", "可绑伙伴聊天"],
-  },
-  {
-    platform: "wechat",
-    name: "微信（个人号）",
-    category: "即时通讯",
-    tagline: "微信官方 iLink 协议，扫码直连免公网部署；可用于手机远程拍板或绑定给伙伴私聊",
-    capabilities: ["扫码即用", "1 对 1 私聊", "远程拍板"],
-  },
-  {
-    platform: "wecom",
-    name: "企业微信",
-    category: "办公协作",
-    tagline: "企业微信智能机器人 WebSocket 长连接，支持私聊、群聊与手机审批推送",
-    capabilities: ["WebSocket 长连接", "私聊 / 群聊", "远程拍板"],
-  },
-  {
-    platform: "dingtalk",
-    name: "钉钉",
-    category: "办公协作",
-    tagline: "Stream 长连接直连企业群与单聊机器人，支持扫码快速注册",
-    capabilities: ["Stream 长连接", "扫码注册", "远程拍板"],
-  },
-  {
-    platform: "slack",
-    name: "Slack",
-    category: "国际 IM",
-    tagline: "通过 Bot Token 双向接入 Slack 频道与私聊，支持线程回复、历史轮询与远程拍板",
-    capabilities: ["频道 / 私聊", "线程回复", "远程拍板"],
-  },
-  {
-    platform: "telegram",
-    name: "Telegram",
-    category: "国际 IM",
-    tagline: "通过 @BotFather Token 双向接入 Telegram 机器人，免公网部署支持私聊、群组与审批",
-    capabilities: ["免公网轮询", "私聊 / 群组", "远程拍板"],
-  },
-  {
-    platform: "email",
-    name: "通用邮箱 (IMAP/SMTP)",
-    category: "通用协议",
-    tagline: "直连 Gmail / Outlook / iCloud / QQ / 企业邮箱，支持未读邮件收件与自动回信",
-    capabilities: ["纯 TLS IMAP", "SMTP 发信", "跨厂商通用"],
-  },
-  {
-    platform: "caldav",
-    name: "CalDAV 日历",
-    category: "通用协议",
-    tagline: "连接 Apple iCloud / Nextcloud / Fastmail 等标准 CalDAV 日历，读取与创建日程",
-    capabilities: ["WebDAV 标准", "日程查询", "创建事件"],
-  },
-  {
-    platform: "notion",
-    name: "Notion",
-    category: "知识协作",
-    tagline: "接入 Notion Integration，支持伙伴检索、读取、创建页面并在更新时自动同步",
-    capabilities: ["全文检索", "读写页面", "变更监听"],
-  },
-  {
-    platform: "linear",
-    name: "Linear",
-    category: "研发协作",
-    tagline: "接入 Linear GraphQL API，支持伙伴拉取 Issue、创建任务与自动发表评审评论",
-    capabilities: ["Issue 管理", "评论同步", "研发动态"],
-  },
-  {
-    platform: "reddit",
-    name: "Reddit",
-    category: "社区信息流",
-    tagline: "免凭证 RSS 或 OAuth 监听子版块与关键词动态",
-    capabilities: ["子版块监听", "RSS / OAuth"],
-  },
-  {
-    platform: "webhook",
-    name: "通用 Webhook",
-    category: "开放集成",
-    tagline: "推送定时汇报与监听结果到 Slack、Discord、企微群或自定义 HTTP 服务",
-    capabilities: ["HMAC 签名", "定时/监听推送"],
-  },
-];
+function getPlatformCatalog(trFn: typeof tr): readonly PlatformCatalogItem[] {
+  return [
+    {
+      platform: "github",
+      name: "GitHub",
+      category: trFn("代码与协作", "Code & Collaboration"),
+      tagline: trFn(
+        "软件层统一绑定个人或企业 GitHub 账号（支持多账号）；全部伙伴可按需读仓库与 Issue/PR，配合「自动化监听」自动响应指定仓库动态",
+        "Connect personal or enterprise GitHub accounts at the app level (multi-account supported). All Partners can access repos and Issues/PRs, and pair with Automation watchers to react to repo activity.",
+      ),
+      capabilities: [
+        trFn("多账号支持", "Multi-account"),
+        trFn("Issue / PR 桥接", "Issue / PR Bridge"),
+        trFn("仓库监听自动化", "Repo Watchers"),
+      ],
+    },
+    {
+      platform: "feishu",
+      name: trFn("飞书 / Lark", "Feishu / Lark"),
+      category: trFn("办公协作", "Workplace Collaboration"),
+      tagline: trFn(
+        "软件层接入飞书机器人，支持同时接入多个；独立用于手机远程拍板、飞书文档/知识库桥接，也可一键绑定给指定伙伴聊天",
+        "Connect one or more Feishu bots at the app level. Use standalone for mobile remote approvals and Feishu Docs/Wiki bridging, or bind to a specific Partner for chat.",
+      ),
+      capabilities: [
+        trFn("扫码即用", "QR Setup"),
+        trFn("通知 / 文档桥接", "Alerts / Docs Bridge"),
+        trFn("可绑伙伴聊天", "Bind to Partner"),
+      ],
+    },
+    {
+      platform: "wechat",
+      name: trFn("微信（个人号）", "WeChat (Personal)"),
+      category: trFn("即时通讯", "Instant Messaging"),
+      tagline: trFn(
+        "微信官方 iLink 协议，扫码直连免公网部署；可用于手机远程拍板或绑定给伙伴私聊",
+        "Official WeChat iLink protocol — scan QR to connect with no public server needed. Use for mobile remote approvals or bind to a Partner for direct chat.",
+      ),
+      capabilities: [
+        trFn("扫码即用", "QR Setup"),
+        trFn("1 对 1 私聊", "1-on-1 DM"),
+        trFn("远程拍板", "Remote Approval"),
+      ],
+    },
+    {
+      platform: "wecom",
+      name: trFn("企业微信", "WeCom"),
+      category: trFn("办公协作", "Workplace Collaboration"),
+      tagline: trFn(
+        "企业微信智能机器人 WebSocket 长连接，支持私聊、群聊与手机审批推送",
+        "WeCom smart bot over persistent WebSocket — supports direct chat, group chat, and mobile approval notifications.",
+      ),
+      capabilities: [
+        trFn("WebSocket 长连接", "WebSocket Stream"),
+        trFn("私聊 / 群聊", "DM / Group Chat"),
+        trFn("远程拍板", "Remote Approval"),
+      ],
+    },
+    {
+      platform: "dingtalk",
+      name: trFn("钉钉", "DingTalk"),
+      category: trFn("办公协作", "Workplace Collaboration"),
+      tagline: trFn(
+        "Stream 长连接直连企业群与单聊机器人，支持扫码快速注册",
+        "Direct Stream connection for group and DM bots with quick QR registration.",
+      ),
+      capabilities: [
+        trFn("Stream 长连接", "Stream Connection"),
+        trFn("扫码注册", "QR Registration"),
+        trFn("远程拍板", "Remote Approval"),
+      ],
+    },
+    {
+      platform: "slack",
+      name: "Slack",
+      category: trFn("国际 IM", "Global Messaging"),
+      tagline: trFn(
+        "通过 Bot Token 双向接入 Slack 频道与私聊，支持线程回复、历史轮询与远程拍板",
+        "Two-way Slack channel and DM integration via Bot Token with thread replies, history polling, and remote approvals.",
+      ),
+      capabilities: [
+        trFn("频道 / 私聊", "Channels / DMs"),
+        trFn("线程回复", "Thread Replies"),
+        trFn("远程拍板", "Remote Approval"),
+      ],
+    },
+    {
+      platform: "telegram",
+      name: "Telegram",
+      category: trFn("国际 IM", "Global Messaging"),
+      tagline: trFn(
+        "通过 @BotFather Token 双向接入 Telegram 机器人，免公网部署支持私聊、群组与审批",
+        "Two-way Telegram bot via @BotFather Token — no public server required, supporting DMs, groups, and approvals.",
+      ),
+      capabilities: [
+        trFn("免公网轮询", "No Public Server"),
+        trFn("私聊 / 群组", "DMs / Groups"),
+        trFn("远程拍板", "Remote Approval"),
+      ],
+    },
+    {
+      platform: "email",
+      name: trFn("通用邮箱 (IMAP/SMTP)", "Email (IMAP/SMTP)"),
+      category: trFn("通用协议", "Standard Protocols"),
+      tagline: trFn(
+        "直连 Gmail / Outlook / iCloud / QQ / 企业邮箱，支持未读邮件收件与自动回信",
+        "Connect directly to Gmail, Outlook, iCloud, QQ, or custom mail servers for reading unread mail and sending replies.",
+      ),
+      capabilities: [
+        trFn("纯 TLS IMAP", "TLS IMAP"),
+        trFn("SMTP 发信", "SMTP Send"),
+        trFn("跨厂商通用", "Cross-Provider"),
+      ],
+    },
+    {
+      platform: "caldav",
+      name: trFn("CalDAV 日历", "CalDAV Calendar"),
+      category: trFn("通用协议", "Standard Protocols"),
+      tagline: trFn(
+        "连接 Apple iCloud / Nextcloud / Fastmail 等标准 CalDAV 日历，读取与创建日程",
+        "Connect standard CalDAV calendars like Apple iCloud, Nextcloud, or Fastmail to read and create events.",
+      ),
+      capabilities: [
+        trFn("WebDAV 标准", "WebDAV Standard"),
+        trFn("日程查询", "Read Events"),
+        trFn("创建事件", "Create Events"),
+      ],
+    },
+    {
+      platform: "notion",
+      name: "Notion",
+      category: trFn("知识协作", "Knowledge & Docs"),
+      tagline: trFn(
+        "接入 Notion Integration，支持伙伴检索、读取、创建页面并在更新时自动同步",
+        "Connect a Notion Integration so Partners can search, read, create pages, and sync on updates.",
+      ),
+      capabilities: [
+        trFn("全文检索", "Full-Text Search"),
+        trFn("读写页面", "Read & Write Pages"),
+        trFn("变更监听", "Change Watch"),
+      ],
+    },
+    {
+      platform: "linear",
+      name: "Linear",
+      category: trFn("研发协作", "Engineering"),
+      tagline: trFn(
+        "接入 Linear GraphQL API，支持伙伴拉取 Issue、创建任务与自动发表评审评论",
+        "Connect the Linear GraphQL API so Partners can fetch Issues, create tasks, and post review comments.",
+      ),
+      capabilities: [
+        trFn("Issue 管理", "Issue Tracking"),
+        trFn("评论同步", "Comment Sync"),
+        trFn("研发动态", "Dev Activity"),
+      ],
+    },
+    {
+      platform: "reddit",
+      name: "Reddit",
+      category: trFn("社区信息流", "Community Feeds"),
+      tagline: trFn(
+        "免凭证 RSS 或 OAuth 监听子版块与关键词动态",
+        "Watch subreddits and keywords via credential-free RSS or OAuth.",
+      ),
+      capabilities: [
+        trFn("子版块监听", "Subreddit Watch"),
+        "RSS / OAuth",
+      ],
+    },
+    {
+      platform: "webhook",
+      name: trFn("通用 Webhook", "Generic Webhook"),
+      category: trFn("开放集成", "Open Integration"),
+      tagline: trFn(
+        "推送定时汇报与监听结果到 Slack、Discord、企微群或自定义 HTTP 服务",
+        "Push scheduled briefings and watcher events to Slack, Discord, WeCom groups, or custom HTTP endpoints.",
+      ),
+      capabilities: [
+        trFn("HMAC 签名", "HMAC Signing"),
+        trFn("定时/监听推送", "Scheduled / Watcher Push"),
+      ],
+    },
+  ];
+}
 
-const STATUS_META: Record<ConnectorEndpointStatus, { label: string; state: "ready" | "busy" | "warn" | "offline" }> = {
-  connected: { label: "已连接", state: "ready" },
-  connecting: { label: "连接中", state: "busy" },
-  reconnecting: { label: "重连中", state: "warn" },
-  error: { label: "连接异常", state: "warn" },
-  idle: { label: "待启动", state: "offline" },
-  disabled: { label: "已停用", state: "offline" },
-};
+function getStatusMeta(
+  status: ConnectorEndpointStatus,
+  trFn: typeof tr,
+): { label: string; state: "ready" | "busy" | "warn" | "offline" } {
+  switch (status) {
+    case "connected":
+      return { label: trFn("已连接", "Connected"), state: "ready" };
+    case "connecting":
+      return { label: trFn("连接中", "Connecting"), state: "busy" };
+    case "reconnecting":
+      return { label: trFn("重连中", "Reconnecting"), state: "warn" };
+    case "error":
+      return { label: trFn("连接异常", "Connection Error"), state: "warn" };
+    case "disabled":
+      return { label: trFn("已停用", "Disabled"), state: "offline" };
+    case "idle":
+    default:
+      return { label: trFn("待启动", "Idle"), state: "offline" };
+  }
+}
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -308,7 +416,7 @@ function errorText(err: unknown): string {
   if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
     return (err as { message: string }).message;
   }
-  return "操作失败，请检查配置后重试。";
+  return tr("操作失败，请检查配置后重试。", "Operation failed. Please check your configuration and try again.");
 }
 
 function splitCsv(raw: string): string[] {
@@ -323,35 +431,36 @@ function createEmptyForm(
   platform: ConnectorPlatform,
   existingCount: number,
   meta?: ConnectorPlatformMeta,
+  trFn: typeof tr = tr,
 ): EndpointFormState {
   const suffix = existingCount > 0 ? ` ${existingCount + 1}` : "";
   const defaultLabel = isExternalPlatformId(platform)
     ? `${meta?.name || platform.slice(4)}${suffix}`
     : platform === "github"
-      ? `GitHub 账号${suffix}`
+      ? `${trFn("GitHub 账号", "GitHub Account")}${suffix}`
       : platform === "feishu"
-        ? `飞书机器人${suffix}`
+        ? `${trFn("飞书机器人", "Feishu Bot")}${suffix}`
         : platform === "wechat"
-          ? `微信（个人号）${suffix}`
+          ? `${trFn("微信（个人号）", "WeChat (Personal)")}${suffix}`
           : platform === "wecom"
-            ? `企业微信机器人${suffix}`
+            ? `${trFn("企业微信机器人", "WeCom Bot")}${suffix}`
             : platform === "dingtalk"
-              ? `钉钉机器人${suffix}`
+              ? `${trFn("钉钉机器人", "DingTalk Bot")}${suffix}`
               : platform === "slack"
-                ? `Slack 机器人${suffix}`
+                ? `${trFn("Slack 机器人", "Slack Bot")}${suffix}`
                 : platform === "telegram"
-                  ? `Telegram 机器人${suffix}`
+                  ? `${trFn("Telegram 机器人", "Telegram Bot")}${suffix}`
                   : platform === "email"
-                    ? `通用邮箱${suffix}`
+                    ? `${trFn("通用邮箱", "Email")}${suffix}`
                     : platform === "caldav"
-                      ? `CalDAV 日历${suffix}`
+                      ? `${trFn("CalDAV 日历", "CalDAV Calendar")}${suffix}`
                       : platform === "notion"
-                        ? `Notion 工作区${suffix}`
+                        ? `${trFn("Notion 工作区", "Notion Workspace")}${suffix}`
                         : platform === "linear"
-                          ? `Linear 团队${suffix}`
+                          ? `${trFn("Linear 团队", "Linear Team")}${suffix}`
                           : platform === "webhook"
-                            ? `Webhook 推送${suffix}`
-                            : `Reddit 监听${suffix}`;
+                            ? `${trFn("Webhook 推送", "Webhook Push")}${suffix}`
+                            : `${trFn("Reddit 监听", "Reddit Watcher")}${suffix}`;
   return {
     platform,
     label: defaultLabel,
@@ -472,6 +581,7 @@ export function ConnectionsSettings({
   pendingConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
   onConsumePendingConnect?: () => void;
 }) {
+  const { tr: t, isEn } = useI18n();
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
   const [loading, setLoading] = useState(true);
@@ -488,7 +598,7 @@ export function ConnectionsSettings({
   const installCompletionSeqRef = useRef(installSnapshot.completionSeq);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState<EndpointFormState>(() => createEmptyForm("github", 0));
+  const [form, setForm] = useState<EndpointFormState>(() => createEmptyForm("github", 0, undefined, t));
   const [setupMode, setSetupMode] = useState<"qr" | "manual">("manual");
   const [feishuRegion, setFeishuRegion] = useState<"feishu" | "lark">("feishu");
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
@@ -510,15 +620,18 @@ export function ConnectionsSettings({
     return map;
   }, [platformCatalog]);
 
+  const platformLabels = useMemo(() => getPlatformLabels(t), [t]);
+  const platformShorts = useMemo(() => getPlatformShortLabels(t), [t]);
+
   const combinedCatalog = useMemo(() => {
     const builtins: Array<PlatformCatalogItem & { isExtension?: boolean; riskLevel?: "standard" | "elevated"; version?: string }> =
-      PLATFORM_CATALOG.map((item) => ({ ...item }));
+      getPlatformCatalog(t).map((item) => ({ ...item }));
     const externalMetas = platformCatalog.filter((m) => !m.isBuiltin);
     for (const ext of externalMetas) {
       builtins.push({
         platform: ext.platform,
         name: ext.name,
-        category: ext.category || "连接器插件",
+        category: ext.category || t("连接器插件", "Connector Plugin"),
         tagline: ext.tagline,
         capabilities: ext.capabilities,
         isExtension: true,
@@ -527,7 +640,7 @@ export function ConnectionsSettings({
       });
     }
     return builtins;
-  }, [platformCatalog]);
+  }, [platformCatalog, t]);
 
   const supportsQrPlatform = useCallback((platform: ConnectorPlatform) => {
     if (isBuiltinQrPlatform(platform)) return true;
@@ -538,10 +651,12 @@ export function ConnectionsSettings({
     resolvePlatformLogoSrc(platform, catalogByPlatform, PLATFORM_LOGOS), [catalogByPlatform]);
 
   const getLabel = useCallback((platform: ConnectorPlatform) =>
-    resolvePlatformDisplayLabel(platform, catalogByPlatform, PLATFORM_LABELS), [catalogByPlatform]);
+    (!isExternalPlatformId(platform) && platformLabels[platform])
+      || resolvePlatformDisplayLabel(platform, catalogByPlatform, platformLabels), [catalogByPlatform, platformLabels]);
 
   const getShort = useCallback((platform: ConnectorPlatform) =>
-    resolvePlatformShortLabel(platform, catalogByPlatform, PLATFORM_SHORT), [catalogByPlatform]);
+    (!isExternalPlatformId(platform) && platformShorts[platform])
+      || resolvePlatformShortLabel(platform, catalogByPlatform, platformShorts), [catalogByPlatform, platformShorts]);
 
   const loadSummaries = useCallback(async () => {
     setLoading(true);
@@ -649,8 +764,12 @@ export function ConnectionsSettings({
     setSkipSidecarInstall(false);
     await loadSummaries();
     setQrNonce((n) => n + 1);
-    showToast(`已安装 ${extMeta.sidecarInstall?.command ?? "托管服务"}，正在自动拉起服务…`);
-  }, [loadSummaries, showToast]);
+    showToast(
+      t("已安装 {cmd}，正在自动拉起服务…", "Installed {cmd}, starting service automatically…", {
+        cmd: extMeta.sidecarInstall?.command ?? t("托管服务", "managed service"),
+      }),
+    );
+  }, [loadSummaries, showToast, t]);
 
   useEffect(() => {
     if (!shouldAutoFetchQr) {
@@ -714,7 +833,7 @@ export function ConnectionsSettings({
               if (polled.status === "success") {
                 setQrState({ phase: "success" });
                 await loadSummaries();
-                showToast(`已接入 ${getLabel(platform)}`);
+                showToast(t("已接入 {platform}", "Connected {platform}", { platform: getLabel(platform) }));
                 if (!cancelled) {
                   timerId = window.setTimeout(() => {
                     if (!cancelled) setModalOpen(false);
@@ -745,7 +864,7 @@ export function ConnectionsSettings({
         void workspaceRpc("connector_qr_cancel", { sessionId: sid }).catch(() => {});
       }
     };
-  }, [catalogByPlatform, feishuRegion, form.platform, getLabel, loadSummaries, qrNonce, shouldAutoFetchQr, showToast]);
+  }, [catalogByPlatform, feishuRegion, form.platform, getLabel, loadSummaries, qrNonce, shouldAutoFetchQr, showToast, t]);
 
   const countByPlatform = useMemo(() => {
     const map = new Map<ConnectorPlatform, number>();
@@ -760,7 +879,7 @@ export function ConnectionsSettings({
     options?: { enableManagedSidecar?: boolean },
   ) => {
     const meta = catalogByPlatform.get(platform);
-    const nextForm = createEmptyForm(platform, countByPlatform.get(platform) ?? 0, meta);
+    const nextForm = createEmptyForm(platform, countByPlatform.get(platform) ?? 0, meta, t);
     if (options?.enableManagedSidecar && meta) {
       const toggleKey = resolveSidecarToggleKey(meta);
       if (toggleKey) {
@@ -776,7 +895,7 @@ export function ConnectionsSettings({
     setTestResult(null);
     setModalError(null);
     setModalOpen(true);
-  }, [catalogByPlatform, countByPlatform, supportsQrPlatform]);
+  }, [catalogByPlatform, countByPlatform, supportsQrPlatform, t]);
 
   // Handle "立即接入" handoff from global RuntimeInstallModal after a sidecar finishes installing
   const consumedConnectNonceRef = useRef<number | null>(null);
@@ -822,7 +941,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "github",
         identityKind: "user_oauth",
-        label: form.label.trim() || "GitHub 账号",
+        label: form.label.trim() || t("GitHub 账号", "GitHub Account"),
         enabled: form.enabled,
         config: {
           githubApiBaseUrl: form.githubApiBaseUrl.trim() || "https://api.github.com",
@@ -837,7 +956,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "feishu",
         identityKind: "bot",
-        label: form.label.trim() || "飞书机器人",
+        label: form.label.trim() || t("飞书机器人", "Feishu Bot"),
         enabled: form.enabled,
         externalAppId: form.appId.trim() || undefined,
         config: {
@@ -854,7 +973,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "dingtalk",
         identityKind: "bot",
-        label: form.label.trim() || "钉钉机器人",
+        label: form.label.trim() || t("钉钉机器人", "DingTalk Bot"),
         enabled: form.enabled,
         externalAppId: form.clientId.trim() || undefined,
         config: {
@@ -871,7 +990,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "wechat",
         identityKind: "bot",
-        label: form.label.trim() || "微信（个人号）",
+        label: form.label.trim() || t("微信（个人号）", "WeChat (Personal)"),
         enabled: form.enabled,
         externalAppId: form.wechatBotId.trim() || undefined,
         config: {
@@ -886,7 +1005,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "wecom",
         identityKind: "bot",
-        label: form.label.trim() || "企业微信机器人",
+        label: form.label.trim() || t("企业微信机器人", "WeCom Bot"),
         enabled: form.enabled,
         externalAppId: form.wecomBotId.trim() || undefined,
         config: {
@@ -904,7 +1023,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "slack",
         identityKind: "bot",
-        label: form.label.trim() || "Slack 机器人",
+        label: form.label.trim() || t("Slack 机器人", "Slack Bot"),
         enabled: form.enabled,
         config: {
           ...(allowChatIds.length ? { allowChatIds } : {}),
@@ -918,7 +1037,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "telegram",
         identityKind: "bot",
-        label: form.label.trim() || "Telegram 机器人",
+        label: form.label.trim() || t("Telegram 机器人", "Telegram Bot"),
         enabled: form.enabled,
         config: {
           ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
@@ -931,7 +1050,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "email",
         identityKind: "user_oauth",
-        label: form.label.trim() || "通用邮箱",
+        label: form.label.trim() || t("通用邮箱", "Email"),
         enabled: form.enabled,
         config: {
           imapHost: form.imapHost.trim(),
@@ -953,7 +1072,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "caldav",
         identityKind: "user_oauth",
-        label: form.label.trim() || "CalDAV 日历",
+        label: form.label.trim() || t("CalDAV 日历", "CalDAV Calendar"),
         enabled: form.enabled,
         config: {
           caldavUrl: form.caldavUrl.trim(),
@@ -969,7 +1088,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "notion",
         identityKind: "user_oauth",
-        label: form.label.trim() || "Notion 工作区",
+        label: form.label.trim() || t("Notion 工作区", "Notion Workspace"),
         enabled: form.enabled,
         config: {},
         ...(form.notionToken.trim() ? { secrets: { notionToken: form.notionToken.trim() } } : {}),
@@ -980,7 +1099,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "linear",
         identityKind: "user_oauth",
-        label: form.label.trim() || "Linear 团队",
+        label: form.label.trim() || t("Linear 团队", "Linear Team"),
         enabled: form.enabled,
         config: {},
         ...(form.linearApiKey.trim() ? { secrets: { linearApiKey: form.linearApiKey.trim() } } : {}),
@@ -993,7 +1112,7 @@ export function ConnectionsSettings({
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: "reddit",
         identityKind: form.redditMode === "oauth" ? "user_oauth" : "feed_public",
-        label: form.label.trim() || "Reddit 监听",
+        label: form.label.trim() || t("Reddit 监听", "Reddit Watcher"),
         enabled: form.enabled,
         externalAppId: form.redditClientId.trim() || undefined,
         config: {
@@ -1016,7 +1135,7 @@ export function ConnectionsSettings({
       ...(form.endpointId ? { endpointId: form.endpointId } : {}),
       platform: "webhook",
       identityKind: "bot",
-      label: form.label.trim() || "Webhook 推送",
+      label: form.label.trim() || t("Webhook 推送", "Webhook Push"),
       enabled: form.enabled,
       config: {
         webhookUrl: form.webhookUrl.trim(),
@@ -1056,17 +1175,22 @@ export function ConnectionsSettings({
     try {
       const payload = buildPayload();
       if (payload.platform === "github" && !payload.endpointId && !payload.secrets?.githubToken) {
-        setModalError("请填写 GitHub Personal Access Token，或点击上方「从本机 gh CLI 一键导入」。");
+        setModalError(
+          t(
+            "请填写 GitHub Personal Access Token，或点击上方「从本机 gh CLI 一键导入」。",
+            "Please enter a GitHub Personal Access Token or click \"One-Click Import\" from local gh CLI above.",
+          ),
+        );
         return;
       }
       if (payload.platform === "webhook" && !payload.config?.webhookUrl) {
-        setModalError("请填写目标 Webhook URL。");
+        setModalError(t("请填写目标 Webhook URL。", "Please enter the target Webhook URL."));
         return;
       }
       await workspaceRpc("endpoint_upsert", payload as unknown as Record<string, unknown>);
       setModalOpen(false);
       await loadSummaries();
-      showToast("外部连接已保存");
+      showToast(t("外部连接已保存", "Connection saved"));
     } catch (err) {
       setModalError(errorText(err));
     } finally {
@@ -1084,7 +1208,7 @@ export function ConnectionsSettings({
       });
       setModalOpen(false);
       await loadSummaries();
-      showToast(`已导入 ${saved.label}`);
+      showToast(t("已导入 {label}", "Imported {label}", { label: saved.label }));
     } catch (err) {
       setModalError(errorText(err));
     } finally {
@@ -1111,7 +1235,7 @@ export function ConnectionsSettings({
     try {
       const res = await workspaceRpc<{ ok: boolean; message: string }>("endpoint_sync_now", { endpointId });
       await loadSummaries();
-      showToast(res?.message || "已刷新连接");
+      showToast(res?.message || t("已刷新连接", "Connection refreshed"));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -1128,7 +1252,7 @@ export function ConnectionsSettings({
     try {
       await workspaceRpc("endpoint_delete", { endpointId: targetId });
       await loadSummaries();
-      showToast("已删除外部连接");
+      showToast(t("已删除外部连接", "Connection deleted"));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -1140,8 +1264,11 @@ export function ConnectionsSettings({
     <section className="settings-page" aria-labelledby="connections-settings-heading">
       <SettingsHeading
         id="connections-settings-heading"
-        title="外部连接"
-        description="在软件层统一接入 GitHub、飞书、微信等账号与机器人（支持同平台多实例）。系统通知、文档与仓库工具直接走这里桥接；伙伴侧可随时一键绑定或换绑。"
+        title={t("外部连接", "Connections")}
+        description={t(
+          "在软件层统一接入 GitHub、飞书、微信等账号与机器人（支持同平台多实例）。系统通知、文档与仓库工具直接走这里桥接；伙伴侧可随时一键绑定或换绑。",
+          "Connect GitHub, Feishu, WeChat, and other accounts or bots at the app level (multiple instances per platform supported). System notifications, docs, and repository tools bridge through here, and Partners can bind or rebind in one click.",
+        )}
       />
 
       {notice && <p className="settings-saved" role="status" style={{ marginBottom: 10 }}>{notice}</p>}
@@ -1152,7 +1279,7 @@ export function ConnectionsSettings({
         <div className="pp-set-section">
           <div className="pp-set-section-head pp-set-section-head-bar">
             <div className="pp-set-section-title-group">
-              <h3>已接入连接</h3>
+              <h3>{t("已接入连接", "Connected")}</h3>
               <span className="pp-set-count-tag">{summaries.length}</span>
             </div>
             <div className="pp-set-inline-actions">
@@ -1162,7 +1289,7 @@ export function ConnectionsSettings({
                   className="pp-set-inline-btn"
                   onClick={onOpenNotifications}
                 >
-                  配置手机审批通知 →
+                  {t("配置手机审批通知 →", "Configure Mobile Approval Alerts →")}
                 </button>
               )}
             </div>
@@ -1171,16 +1298,19 @@ export function ConnectionsSettings({
           {loading && summaries.length === 0 ? (
             <div className="pp-set-card">
               <div className="pp-set-row">
-                <span className="pp-set-desc">正在读取软件级外部连接…</span>
+                <span className="pp-set-desc">{t("正在读取软件级外部连接…", "Loading app-level connections…")}</span>
               </div>
             </div>
           ) : summaries.length === 0 ? (
             <div className="pp-set-card">
               <div className="pp-set-row">
                 <div className="pp-set-copy">
-                  <span className="pp-set-label">暂未接入外部连接</span>
+                  <span className="pp-set-label">{t("暂未接入外部连接", "No connections yet")}</span>
                   <span className="pp-set-desc">
-                    点击下方任意平台接入一次，密钥仅加密保存在本机系统钥匙串；接入后可用于系统通知、伙伴聊天或自动化仓库监听。
+                    {t(
+                      "点击下方任意平台接入一次，密钥仅加密保存在本机系统钥匙串；接入后可用于系统通知、伙伴聊天或自动化仓库监听。",
+                      "Click any platform below to connect. Credentials are encrypted in your local system keychain and can be used for notifications, Partner chats, or automated repository watchers.",
+                    )}
                   </span>
                 </div>
               </div>
@@ -1189,7 +1319,7 @@ export function ConnectionsSettings({
             <div className="pp-set-card pp-conn-live-card">
               {summaries.map((item) => {
                 const { endpoint, bindings, isRemoteApprovalTarget, hasOwnerDm, githubWatcherCount } = item;
-                const st = STATUS_META[endpoint.status] ?? STATUS_META.idle;
+                const st = getStatusMeta(endpoint.status, t);
                 const liveState = endpoint.enabled ? st.state : "offline";
                 const busy = busyId === endpoint.id;
                 const platformShort = getShort(endpoint.platform);
@@ -1213,29 +1343,33 @@ export function ConnectionsSettings({
                           </div>
                           <div className="pp-conn-live-sub" style={{ flexWrap: "wrap", gap: 6 }}>
                             <span className="pp-conn-status-text" data-state={liveState}>
-                              {endpoint.enabled ? st.label : "已停用"}
+                              {endpoint.enabled ? st.label : t("已停用", "Disabled")}
                             </span>
                             {endpoint.platform === "github" ? (
                               <>
-                                <span className="pp-conn-live-stat">· 全部伙伴可用（桥接工具）</span>
+                                <span className="pp-conn-live-stat">· {t("全部伙伴可用（桥接工具）", "Available to all Partners (Bridge Tool)")}</span>
                                 {(githubWatcherCount ?? 0) > 0 && (
-                                  <span className="pp-conn-live-stat">· {githubWatcherCount} 条仓库监听</span>
+                                  <span className="pp-conn-live-stat">
+                                    · {t("{count} 条仓库监听", "{count} repo watchers", { count: githubWatcherCount })}
+                                  </span>
                                 )}
                               </>
                             ) : (
                               <>
                                 {activeBindings.length > 0 ? (
                                   <span className="pp-conn-live-stat">
-                                    · 聊天归属：{activeBindings.map((b) => b.agentName).join("、")}
+                                    · {t("聊天归属：{names}", "Chat bound to: {names}", {
+                                      names: activeBindings.map((b) => b.agentName).join(t("、", ", ")),
+                                    })}
                                   </span>
                                 ) : (
-                                  <span className="pp-conn-live-stat">· 未绑聊天伙伴（软件级桥接）</span>
+                                  <span className="pp-conn-live-stat">· {t("未绑聊天伙伴（软件级桥接）", "Unbound (App-level bridge)")}</span>
                                 )}
                                 {isRemoteApprovalTarget && (
-                                  <span className="pp-conn-live-stat">· 手机审批通道</span>
+                                  <span className="pp-conn-live-stat">· {t("手机审批通道", "Mobile approval channel")}</span>
                                 )}
                                 {!isRemoteApprovalTarget && hasOwnerDm && (
-                                  <span className="pp-conn-live-stat">· 本人私聊已就绪</span>
+                                  <span className="pp-conn-live-stat">· {t("本人私聊已就绪", "Owner DM ready")}</span>
                                 )}
                               </>
                             )}
@@ -1251,7 +1385,11 @@ export function ConnectionsSettings({
                             disabled={busy}
                             onClick={() => { void handleSync(endpoint.id); }}
                           >
-                            {endpoint.platform === "github" ? "验证" : endpoint.platform === "reddit" || endpoint.platform === "webhook" ? "同步" : "重连"}
+                            {endpoint.platform === "github"
+                              ? t("验证", "Verify")
+                              : endpoint.platform === "reddit" || endpoint.platform === "webhook"
+                                ? t("同步", "Sync")
+                                : t("重连", "Reconnect")}
                           </button>
                           <button
                             type="button"
@@ -1259,7 +1397,7 @@ export function ConnectionsSettings({
                             disabled={busy}
                             onClick={() => openEditModal(endpoint)}
                           >
-                            配置
+                            {t("配置", "Configure")}
                           </button>
                           <button
                             type="button"
@@ -1267,7 +1405,7 @@ export function ConnectionsSettings({
                             disabled={busy}
                             onClick={() => setConfirmDeleteTarget(item)}
                           >
-                            删除
+                            {t("删除", "Delete")}
                           </button>
                         </div>
                         <span className="pp-conn-trail-sep" aria-hidden="true" />
@@ -1281,7 +1419,7 @@ export function ConnectionsSettings({
 
                     {endpoint.lastError && endpoint.enabled && (
                       <div className="pp-conn-warn-banner">
-                        最近异常：{endpoint.lastError}
+                        {t("最近异常：{error}", "Last error: {error}", { error: endpoint.lastError })}
                       </div>
                     )}
                   </div>
@@ -1295,8 +1433,10 @@ export function ConnectionsSettings({
         <div className="pp-set-section">
           <div className="pp-set-section-head pp-set-section-head-bar">
             <div className="pp-set-section-title-group">
-              <h3>添加外部连接</h3>
-              <span className="pp-set-hint">同一平台支持接入多个账号或机器人 · 密钥仅存系统钥匙串</span>
+              <h3>{t("添加外部连接", "Add Connection")}</h3>
+              <span className="pp-set-hint">
+                {t("同一平台支持接入多个账号或机器人 · 密钥仅存系统钥匙串", "Multiple accounts or bots per platform supported · Secrets stored in system keychain only")}
+              </span>
             </div>
             {onOpenPlugins && (
               <button
@@ -1304,7 +1444,7 @@ export function ConnectionsSettings({
                 className="pp-set-inline-btn"
                 onClick={onOpenPlugins}
               >
-                管理连接器插件 (.kplugin) →
+                {t("管理连接器插件 (.kplugin) →", "Manage Connector Plugins (.kplugin) →")}
               </button>
             )}
           </div>
@@ -1329,12 +1469,12 @@ export function ConnectionsSettings({
                         <span className="pp-conn-tile-name">{item.name}</span>
                         <span className="pp-conn-tile-cat">
                           {item.category}
-                          {item.isExtension ? ` · 插件 v${item.version ?? ""}` : ""}
+                          {item.isExtension ? t(" · 插件 v{version}", " · Plugin v{version}", { version: item.version ?? "" }) : ""}
                         </span>
                       </div>
                     </div>
                     <span className="pp-conn-tile-cta">
-                      {count > 0 ? `+ 再添一个 (${count})` : "接入"}
+                      {count > 0 ? t("+ 再添一个 ({count})", "+ Add Another ({count})", { count }) : t("接入", "Connect")}
                     </span>
                   </div>
                   <p className="pp-conn-tile-desc">{item.tagline}</p>
@@ -1355,7 +1495,10 @@ export function ConnectionsSettings({
         open={modalOpen}
         title={(
           <ModalTitleWithClose
-            title={form.endpointId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
+            title={form.endpointId
+              ? t("配置 {platform}", "Configure {platform}", { platform: getLabel(form.platform) })
+              : t("接入 {platform}", "Connect {platform}", { platform: getLabel(form.platform) })}
+            closeLabel={t("关闭", "Close")}
             onClose={handleCloseEndpointModal}
           />
         )}
@@ -1372,7 +1515,7 @@ export function ConnectionsSettings({
         actions={isQrFlowActive ? (
           <div className="kplugin-modal-actions">
             <Button variant="text" size="small" onClick={handleCloseEndpointModal}>
-              关闭
+              {t("关闭", "Close")}
             </Button>
           </div>
         ) : undefined}
@@ -1387,16 +1530,22 @@ export function ConnectionsSettings({
                 <span className="pp-conn-tile-name">{form.label.trim() || getLabel(form.platform)}</span>
                 <span className="pp-conn-tile-cat">
                   {form.platform === "github"
-                    ? "绑定到软件连接池，支持 Personal Access Token 或从本机 gh CLI 一键导入"
+                    ? t(
+                      "绑定到软件连接池，支持 Personal Access Token 或从本机 gh CLI 一键导入",
+                      "Connect to the app connection pool using a Personal Access Token or one-click import from local gh CLI",
+                    )
                     : supportsQrPlatform(form.platform) && !form.endpointId
-                      ? "扫码直接接入软件连接池，接入后可用于通知或绑定任意伙伴"
-                      : "凭证加密保存在本机系统钥匙串"}
+                      ? t(
+                        "扫码直接接入软件连接池，接入后可用于通知或绑定任意伙伴",
+                        "Scan QR to join the app connection pool — usable for notifications or binding to any Partner",
+                      )
+                      : t("凭证加密保存在本机系统钥匙串", "Credentials are encrypted in your local system keychain")}
                 </span>
               </div>
             </div>
 
             {!form.endpointId && supportsQrPlatform(form.platform) && (
-              <div className="pp-set-pills" role="tablist" aria-label="接入方式">
+              <div className="pp-set-pills" role="tablist" aria-label={t("接入方式", "Connection method")}>
                 <button
                   type="button"
                   role="tab"
@@ -1405,7 +1554,7 @@ export function ConnectionsSettings({
                   className="pp-set-pill"
                   onClick={() => { setSetupMode("qr"); setModalError(null); setTestResult(null); }}
                 >
-                  扫码一键接入
+                  {t("扫码一键接入", "Quick QR Setup")}
                 </button>
                 <button
                   type="button"
@@ -1415,7 +1564,7 @@ export function ConnectionsSettings({
                   className="pp-set-pill"
                   onClick={() => { setSetupMode("manual"); setModalError(null); }}
                 >
-                  手动填写凭证
+                  {t("手动填写凭证", "Manual Credentials")}
                 </button>
               </div>
             )}
@@ -1426,15 +1575,15 @@ export function ConnectionsSettings({
               <div className="kplugin-qr-form">
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label">
-                    连接别名
-                    <span className="pp-onboard-optional">选填</span>
+                    {t("连接别名", "Connection Alias")}
+                    <span className="pp-onboard-optional">{t("选填", "Optional")}</span>
                   </label>
                   <input
                     type="text"
                     className="pp-onboard-input"
                     value={form.label}
                     onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
-                    placeholder={`例如：我的${getShort(form.platform)}`}
+                    placeholder={t("例如：我的{platform}", "e.g., My {platform}", { platform: getShort(form.platform) })}
                   />
                 </div>
                 {isExternalPlatformId(form.platform) && (() => {
@@ -1510,7 +1659,7 @@ export function ConnectionsSettings({
                     aria-pressed={feishuRegion === "feishu"}
                     onClick={() => { setFeishuRegion("feishu"); setQrNonce((n) => n + 1); }}
                   >
-                    飞书（中国版）
+                    {t("飞书（中国版）", "Feishu (China)")}
                   </button>
                   <button
                     type="button"
@@ -1518,36 +1667,42 @@ export function ConnectionsSettings({
                     aria-pressed={feishuRegion === "lark"}
                     onClick={() => { setFeishuRegion("lark"); setQrNonce((n) => n + 1); }}
                   >
-                    Lark（国际版）
+                    {t("Lark（国际版）", "Lark (International)")}
                   </button>
                 </div>
               )}
               {needsSidecarInstall && !skipSidecarInstall && activeSidecarTarget && activeExtMeta && (
                 <SidecarInstallerBanner
                   target={activeSidecarTarget}
-                  skipLabel="我已在 Docker / 终端启动，直接获取二维码"
+                  skipLabel={t("我已在 Docker / 终端启动，直接获取二维码", "Already running in Docker / Terminal — fetch QR code")}
                   onSkip={() => { setSkipSidecarInstall(true); setQrNonce((n) => n + 1); }}
                   onBackgrounded={() => setModalOpen(false)}
                   onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                 />
               )}
-              {qrState.phase === "loading" && <p className="pp-set-desc">正在获取授权二维码…</p>}
+              {qrState.phase === "loading" && <p className="pp-set-desc">{t("正在获取授权二维码…", "Fetching authorization QR code…")}</p>}
               {qrState.phase === "waiting" && (
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
                   <img
                     src={qrState.qrDataUrl}
-                    alt="授权二维码"
+                    alt={t("授权二维码", "Authorization QR code")}
                     style={{ width: 196, height: 196, borderRadius: 12, background: "#fff", padding: 8 }}
                   />
-                  {qrState.userCode && <span className="pp-mono">验证码：{qrState.userCode}</span>}
+                  {qrState.userCode && (
+                    <span className="pp-mono">
+                      {t("验证码：{code}", "Verification code: {code}", { code: qrState.userCode })}
+                    </span>
+                  )}
                   <span className="pp-set-desc">
                     {qrState.scanned
-                      ? "已扫码，请在手机端点击确认…"
-                      : `请使用手机${getShort(form.platform)}扫描二维码完成接入`}
+                      ? t("已扫码，请在手机端点击确认…", "Scanned — please confirm on your phone…")
+                      : t("请使用手机{platform}扫描二维码完成接入", "Scan the QR code with {platform} on your phone to connect", {
+                        platform: getShort(form.platform),
+                      })}
                   </span>
                   <div style={{ display: "flex", gap: 8 }}>
                     <Button variant="capsule" size="small" onClick={() => setQrNonce((n) => n + 1)}>
-                      刷新二维码
+                      {t("刷新二维码", "Refresh QR Code")}
                     </Button>
                     {qrState.verificationUri && (
                       <Button
@@ -1555,7 +1710,7 @@ export function ConnectionsSettings({
                         size="small"
                         onClick={() => { void invoke("agent_open_link", { url: qrState.verificationUri }).catch(() => {}); }}
                       >
-                        在浏览器打开
+                        {t("在浏览器打开", "Open in Browser")}
                       </Button>
                     )}
                   </div>
@@ -1563,7 +1718,7 @@ export function ConnectionsSettings({
               )}
               {qrState.phase === "success" && (
                 <p className="pp-set-label" style={{ color: "var(--keyline-status-success, #22c55e)" }}>
-                  ✅ 已成功接入软件连接池！
+                  {t("✅ 已成功接入软件连接池！", "✅ Connected to the app connection pool!")}
                 </p>
               )}
               {qrState.phase === "error" && (
@@ -1578,16 +1733,16 @@ export function ConnectionsSettings({
                   <div className="kplugin-callout" data-tone="error">
                     <div className="kplugin-callout-head">
                       <CalloutAlertIcon tone="error" />
-                      <span>获取登录二维码失败</span>
+                      <span>{t("获取登录二维码失败", "Failed to get login QR code")}</span>
                     </div>
                     <div className="kplugin-callout-copy">{qrState.message}</div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
                     <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>
-                      重新获取二维码
+                      {t("重新获取二维码", "Retry QR Code")}
                     </Button>
                     <Button variant="text" size="small" onClick={() => { setSetupMode("manual"); setModalError(null); }}>
-                      改用手动配置
+                      {t("改用手动配置", "Switch to Manual Setup")}
                     </Button>
                   </div>
                 </div>
@@ -1596,13 +1751,13 @@ export function ConnectionsSettings({
           ) : (
             <div className="pp-conn-form-stack" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="pp-onboard-field">
-                <label className="pp-onboard-label">连接名称</label>
+                <label className="pp-onboard-label">{t("连接名称", "Connection Name")}</label>
                 <input
                   type="text"
                   className="pp-onboard-input"
                   value={form.label}
                   onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
-                  placeholder="例如：个人 GitHub / 公司飞书机器人"
+                  placeholder={t("例如：个人 GitHub / 公司飞书机器人", "e.g., Personal GitHub / Company Feishu Bot")}
                 />
               </div>
 
@@ -1614,7 +1769,7 @@ export function ConnectionsSettings({
                       style={{ padding: "10px 12px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
                     >
                       <div className="pp-set-copy">
-                        <span className="pp-set-label">检测到本机已登录 GitHub CLI</span>
+                        <span className="pp-set-label">{t("检测到本机已登录 GitHub CLI", "Local GitHub CLI login detected")}</span>
                         <span className="pp-set-desc">{ghCliStatus.message}</span>
                       </div>
                       <Button
@@ -1623,7 +1778,7 @@ export function ConnectionsSettings({
                         disabled={importingGhCli || saving}
                         onClick={() => { void handleImportGhCli(); }}
                       >
-                        {importingGhCli ? "导入中…" : "一键导入"}
+                        {importingGhCli ? t("导入中…", "Importing…") : t("一键导入", "One-Click Import")}
                       </Button>
                     </div>
                   )}
@@ -1631,32 +1786,37 @@ export function ConnectionsSettings({
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
                       Personal Access Token (PAT)
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留现有密钥</span>}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留现有密钥", "Leave blank to keep existing secret")}</span>}
                     </label>
                     <input
                       type="password"
                       className="pp-onboard-input"
                       value={form.githubToken}
                       onChange={(e) => setForm((p) => ({ ...p, githubToken: e.target.value, githubAuthKind: "pat" }))}
-                      placeholder={form.hasExistingSecret ? "已保存（输入新 Token 可覆盖）" : "ghp_... 或 github_pat_..."}
+                      placeholder={form.hasExistingSecret
+                        ? t("已保存（输入新 Token 可覆盖）", "Saved (enter a new token to replace)")
+                        : t("ghp_... 或 github_pat_...", "ghp_... or github_pat_...")}
                     />
                     <span className="pp-set-desc" style={{ marginTop: 4 }}>
-                      建议授予仓库 Issues / Pull Requests 读写权限（Fine-grained PAT 或 classic `repo`）。
+                      {t(
+                        "建议授予仓库 Issues / Pull Requests 读写权限（Fine-grained PAT 或 classic `repo`）。",
+                        "Recommended: grant read/write access to repository Issues & Pull Requests (Fine-grained PAT or classic `repo`).",
+                      )}
                       <button
                         type="button"
                         className="pp-text-link"
                         style={{ marginLeft: 6 }}
                         onClick={() => { void invoke("agent_open_link", { url: "https://github.com/settings/personal-access-tokens/new" }).catch(() => {}); }}
                       >
-                        去 GitHub 创建 Token →
+                        {t("去 GitHub 创建 Token →", "Create Token on GitHub →")}
                       </button>
                     </span>
                   </div>
 
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
-                      API 地址
-                      <span className="pp-onboard-optional">GitHub Enterprise 可改</span>
+                      {t("API 地址", "API Base URL")}
+                      <span className="pp-onboard-optional">{t("GitHub Enterprise 可改", "Customizable for GitHub Enterprise")}</span>
                     </label>
                     <input
                       type="text"
@@ -1684,26 +1844,28 @@ export function ConnectionsSettings({
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
                       App Secret
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留现有密钥</span>}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留现有密钥", "Leave blank to keep existing secret")}</span>}
                     </label>
                     <input
                       type="password"
                       className="pp-onboard-input"
                       value={form.appSecret}
                       onChange={(e) => setForm((p) => ({ ...p, appSecret: e.target.value }))}
-                      placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "填写飞书应用 App Secret"}
+                      placeholder={form.hasExistingSecret
+                        ? t("已保存在系统钥匙串", "Saved in system keychain")
+                        : t("填写飞书应用 App Secret", "Enter Feishu App Secret")}
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">服务区域</label>
+                    <label className="pp-onboard-label">{t("服务区域", "Service Region")}</label>
                     <CapsuleSelect
                       variant="compact"
                       value={form.feishuDomain}
-                      selectedLabel={form.feishuDomain.includes("larksuite") ? "Lark 国际版" : "飞书中国版"}
+                      selectedLabel={form.feishuDomain.includes("larksuite") ? t("Lark 国际版", "Lark International") : t("飞书中国版", "Feishu China")}
                       onChange={(e) => setForm((p) => ({ ...p, feishuDomain: e.target.value }))}
                     >
-                      <option value="https://open.feishu.cn">飞书中国版 (open.feishu.cn)</option>
-                      <option value="https://open.larksuite.com">Lark 国际版 (open.larksuite.com)</option>
+                      <option value="https://open.feishu.cn">{t("飞书中国版 (open.feishu.cn)", "Feishu China (open.feishu.cn)")}</option>
+                      <option value="https://open.larksuite.com">{t("Lark 国际版 (open.larksuite.com)", "Lark International (open.larksuite.com)")}</option>
                     </CapsuleSelect>
                   </div>
                 </>
@@ -1723,7 +1885,7 @@ export function ConnectionsSettings({
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
                       Client Secret
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                     </label>
                     <input
                       type="password"
@@ -1733,7 +1895,7 @@ export function ConnectionsSettings({
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">Robot Code（选填）</label>
+                    <label className="pp-onboard-label">{t("Robot Code（选填）", "Robot Code (Optional)")}</label>
                     <input
                       type="text"
                       className="pp-onboard-input"
@@ -1749,7 +1911,7 @@ export function ConnectionsSettings({
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
                       iLink Bot Token
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                     </label>
                     <input
                       type="password"
@@ -1759,7 +1921,7 @@ export function ConnectionsSettings({
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">iLink Bot ID（选填）</label>
+                    <label className="pp-onboard-label">{t("iLink Bot ID（选填）", "iLink Bot ID (Optional)")}</label>
                     <input
                       type="text"
                       className="pp-onboard-input"
@@ -1773,7 +1935,7 @@ export function ConnectionsSettings({
               {form.platform === "wecom" && (
                 <>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">智能机器人 Bot ID</label>
+                    <label className="pp-onboard-label">{t("智能机器人 Bot ID", "Smart Bot ID")}</label>
                     <input
                       type="text"
                       className="pp-onboard-input"
@@ -1784,7 +1946,7 @@ export function ConnectionsSettings({
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
                       Bot Secret
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                     </label>
                     <input
                       type="password"
@@ -1801,24 +1963,24 @@ export function ConnectionsSettings({
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
                       Slack Bot Token (xoxb-...)
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                     </label>
                     <input
                       type="password"
                       className="pp-onboard-input"
                       value={form.slackBotToken}
                       onChange={(e) => setForm((p) => ({ ...p, slackBotToken: e.target.value }))}
-                      placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "xoxb-..."}
+                      placeholder={form.hasExistingSecret ? t("已保存在系统钥匙串", "Saved in system keychain") : "xoxb-..."}
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">限定监听频道 ID（选填，逗号分隔）</label>
+                    <label className="pp-onboard-label">{t("限定监听频道 ID（选填，逗号分隔）", "Restrict to Channel IDs (Optional, comma-separated)")}</label>
                     <input
                       type="text"
                       className="pp-onboard-input"
                       value={form.slackAllowChatIds}
                       onChange={(e) => setForm((p) => ({ ...p, slackAllowChatIds: e.target.value }))}
-                      placeholder="留空则自动拉取 Bot 加入的频道，例如 C01234567"
+                      placeholder={t("留空则自动拉取 Bot 加入的频道，例如 C01234567", "Leave blank to watch all channels the bot joins, e.g., C01234567")}
                     />
                   </div>
                 </>
@@ -1828,14 +1990,14 @@ export function ConnectionsSettings({
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label">
                     Telegram Bot Token (@BotFather)
-                    {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                   </label>
                   <input
                     type="password"
                     className="pp-onboard-input"
                     value={form.telegramBotToken}
                     onChange={(e) => setForm((p) => ({ ...p, telegramBotToken: e.target.value }))}
-                    placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "123456:ABC-DEF..."}
+                    placeholder={form.hasExistingSecret ? t("已保存在系统钥匙串", "Saved in system keychain") : "123456:ABC-DEF..."}
                   />
                 </div>
               )}
@@ -1843,7 +2005,7 @@ export function ConnectionsSettings({
               {form.platform === "email" && (
                 <>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">邮箱账号</label>
+                    <label className="pp-onboard-label">{t("邮箱账号", "Email Address")}</label>
                     <input
                       type="email"
                       className="pp-onboard-input"
@@ -1854,20 +2016,22 @@ export function ConnectionsSettings({
                   </div>
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
-                      应用专用密码 / 授权码
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                      {t("应用专用密码 / 授权码", "App Password / Auth Code")}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                     </label>
                     <input
                       type="password"
                       className="pp-onboard-input"
                       value={form.emailPassword}
                       onChange={(e) => setForm((p) => ({ ...p, emailPassword: e.target.value }))}
-                      placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "应用专用密码"}
+                      placeholder={form.hasExistingSecret
+                        ? t("已保存在系统钥匙串", "Saved in system keychain")
+                        : t("应用专用密码", "App-specific password")}
                     />
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">IMAP 服务器</label>
+                      <label className="pp-onboard-label">{t("IMAP 服务器", "IMAP Server")}</label>
                       <input
                         type="text"
                         className="pp-onboard-input"
@@ -1877,7 +2041,7 @@ export function ConnectionsSettings({
                       />
                     </div>
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">IMAP 端口</label>
+                      <label className="pp-onboard-label">{t("IMAP 端口", "IMAP Port")}</label>
                       <input
                         type="text"
                         className="pp-onboard-input"
@@ -1889,7 +2053,7 @@ export function ConnectionsSettings({
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">SMTP 服务器</label>
+                      <label className="pp-onboard-label">{t("SMTP 服务器", "SMTP Server")}</label>
                       <input
                         type="text"
                         className="pp-onboard-input"
@@ -1899,7 +2063,7 @@ export function ConnectionsSettings({
                       />
                     </div>
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label">SMTP 端口</label>
+                      <label className="pp-onboard-label">{t("SMTP 端口", "SMTP Port")}</label>
                       <input
                         type="text"
                         className="pp-onboard-input"
@@ -1915,7 +2079,7 @@ export function ConnectionsSettings({
               {form.platform === "caldav" && (
                 <>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">CalDAV 日历 URL</label>
+                    <label className="pp-onboard-label">{t("CalDAV 日历 URL", "CalDAV Calendar URL")}</label>
                     <input
                       type="url"
                       className="pp-onboard-input"
@@ -1925,7 +2089,7 @@ export function ConnectionsSettings({
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">用户名</label>
+                    <label className="pp-onboard-label">{t("用户名", "Username")}</label>
                     <input
                       type="text"
                       className="pp-onboard-input"
@@ -1935,8 +2099,8 @@ export function ConnectionsSettings({
                   </div>
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
-                      密码 / 应用专用密码
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                      {t("密码 / 应用专用密码", "Password / App Password")}
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                     </label>
                     <input
                       type="password"
@@ -1952,14 +2116,16 @@ export function ConnectionsSettings({
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label">
                     Notion Integration Token
-                    {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                   </label>
                   <input
                     type="password"
                     className="pp-onboard-input"
                     value={form.notionToken}
                     onChange={(e) => setForm((p) => ({ ...p, notionToken: e.target.value }))}
-                    placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "ntn_... 或 secret_..."}
+                    placeholder={form.hasExistingSecret
+                      ? t("已保存在系统钥匙串", "Saved in system keychain")
+                      : t("ntn_... 或 secret_...", "ntn_... or secret_...")}
                   />
                 </div>
               )}
@@ -1968,14 +2134,14 @@ export function ConnectionsSettings({
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label">
                     Linear Personal API Key
-                    {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留", "Leave blank to keep")}</span>}
                   </label>
                   <input
                     type="password"
                     className="pp-onboard-input"
                     value={form.linearApiKey}
                     onChange={(e) => setForm((p) => ({ ...p, linearApiKey: e.target.value }))}
-                    placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "lin_api_..."}
+                    placeholder={form.hasExistingSecret ? t("已保存在系统钥匙串", "Saved in system keychain") : "lin_api_..."}
                   />
                 </div>
               )}
@@ -1983,7 +2149,7 @@ export function ConnectionsSettings({
               {form.platform === "reddit" && (
                 <>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">监听子版块（逗号分隔）</label>
+                    <label className="pp-onboard-label">{t("监听子版块（逗号分隔）", "Subreddits to Watch (comma-separated)")}</label>
                     <input
                       type="text"
                       className="pp-onboard-input"
@@ -1993,7 +2159,7 @@ export function ConnectionsSettings({
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">关键词过滤（选填）</label>
+                    <label className="pp-onboard-label">{t("关键词过滤（选填）", "Keyword Filter (Optional)")}</label>
                     <input
                       type="text"
                       className="pp-onboard-input"
@@ -2031,15 +2197,15 @@ export function ConnectionsSettings({
                   />
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
-                      本人账号标识（Owner IDs）
-                      <span className="pp-onboard-optional">选填，逗号分隔</span>
+                      {t("本人账号标识（Owner IDs）", "Owner Account IDs")}
+                      <span className="pp-onboard-optional">{t("选填，逗号分隔", "Optional, comma-separated")}</span>
                     </label>
                     <input
                       type="text"
                       className="pp-onboard-input"
                       value={form.ownerCanonicalIds}
                       onChange={(e) => setForm((p) => ({ ...p, ownerCanonicalIds: e.target.value }))}
-                      placeholder="用于识别你的私聊与远程审批权限"
+                      placeholder={t("用于识别你的私聊与远程审批权限", "Used to recognize your DMs and remote approval permissions")}
                     />
                   </div>
                 </>
@@ -2048,7 +2214,7 @@ export function ConnectionsSettings({
               {form.platform === "webhook" && (
                 <>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">目标 Webhook URL</label>
+                    <label className="pp-onboard-label">{t("目标 Webhook URL", "Target Webhook URL")}</label>
                     <input
                       type="url"
                       className="pp-onboard-input"
@@ -2058,7 +2224,7 @@ export function ConnectionsSettings({
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">消息格式</label>
+                    <label className="pp-onboard-label">{t("消息格式", "Message Format")}</label>
                     <CapsuleSelect
                       variant="compact"
                       value={form.webhookFormat}
@@ -2068,11 +2234,11 @@ export function ConnectionsSettings({
                       <option value="generic">Generic JSON</option>
                       <option value="slack">Slack</option>
                       <option value="discord">Discord</option>
-                      <option value="wecom">企业微信群机器人</option>
+                      <option value="wecom">{t("企业微信群机器人", "WeCom Group Bot")}</option>
                     </CapsuleSelect>
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">签名密钥（选填，HMAC-SHA256）</label>
+                    <label className="pp-onboard-label">{t("签名密钥（选填，HMAC-SHA256）", "Signing Secret (Optional, HMAC-SHA256)")}</label>
                     <input
                       type="password"
                       className="pp-onboard-input"
@@ -2087,7 +2253,7 @@ export function ConnectionsSettings({
                 <div className="kplugin-callout" data-tone={testResult.ok ? "ok" : "warn"}>
                   <div className="kplugin-callout-head">
                     <CalloutAlertIcon tone={testResult.ok ? "ok" : "warn"} />
-                    <span>{testResult.ok ? "连通性校验通过" : "连通性校验未通过"}</span>
+                    <span>{testResult.ok ? t("连通性校验通过", "Connectivity check passed") : t("连通性校验未通过", "Connectivity check failed")}</span>
                   </div>
                   <div className="kplugin-callout-copy">{testResult.message}</div>
                 </div>
@@ -2096,14 +2262,14 @@ export function ConnectionsSettings({
 
               <div className="pp-org-modal-footer" style={{ marginTop: 6 }}>
                 <Button variant="capsule" size="small" disabled={testing || saving} onClick={() => { void handleTest(); }}>
-                  {testing ? "测试中…" : "测试连通性"}
+                  {testing ? t("测试中…", "Testing…") : t("测试连通性", "Test Connection")}
                 </Button>
                 <div style={{ flex: 1 }} />
                 <Button variant="text" size="small" disabled={saving} onClick={() => setModalOpen(false)}>
-                  取消
+                  {t("取消", "Cancel")}
                 </Button>
                 <Button variant="filled" size="small" disabled={saving} onClick={() => { void handleSave(); }}>
-                  {saving ? "保存中…" : "保存连接"}
+                  {saving ? t("保存中…", "Saving…") : t("保存连接", "Save Connection")}
                 </Button>
               </div>
             </div>
@@ -2114,28 +2280,42 @@ export function ConnectionsSettings({
       {/* Delete confirmation modal */}
       <Modal
         open={Boolean(confirmDeleteTarget)}
-        title="确认删除外部连接"
+        title={t("确认删除外部连接", "Confirm Delete Connection")}
         onCancel={() => setConfirmDeleteTarget(null)}
       >
         {confirmDeleteTarget && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <p className="pp-set-desc" style={{ margin: 0, lineHeight: 1.6 }}>
-              确定彻底删除「<strong>{confirmDeleteTarget.endpoint.label}</strong>」及其钥匙串中的密钥吗？
+              {isEn ? (
+                <>
+                  Permanently delete <strong>{confirmDeleteTarget.endpoint.label}</strong> and its keychain secrets?
+                </>
+              ) : (
+                <>
+                  确定彻底删除「<strong>{confirmDeleteTarget.endpoint.label}</strong>」及其钥匙串中的密钥吗？
+                </>
+              )}
             </p>
             {(confirmDeleteTarget.bindings.length > 0 || confirmDeleteTarget.isRemoteApprovalTarget || (confirmDeleteTarget.githubWatcherCount ?? 0) > 0) && (
               <div className="pp-conn-warn-banner">
-                该连接当前正在被使用：
-                {confirmDeleteTarget.bindings.length > 0 && ` 绑定伙伴（${confirmDeleteTarget.bindings.map((b) => b.agentName).join("、")}）`}
-                {confirmDeleteTarget.isRemoteApprovalTarget && " · 手机远程拍板渠道"}
-                {(confirmDeleteTarget.githubWatcherCount ?? 0) > 0 && ` · ${confirmDeleteTarget.githubWatcherCount} 条 GitHub 仓库监听（将被自动暂停）`}
+                {t("该连接当前正在被使用：", "This connection is currently in use:")}
+                {confirmDeleteTarget.bindings.length > 0 && t(" 绑定伙伴（{names}）", " bound Partners ({names})", {
+                  names: confirmDeleteTarget.bindings.map((b) => b.agentName).join(t("、", ", ")),
+                })}
+                {confirmDeleteTarget.isRemoteApprovalTarget && t(" · 手机远程拍板渠道", " · Mobile remote approval channel")}
+                {(confirmDeleteTarget.githubWatcherCount ?? 0) > 0 && t(
+                  " · {count} 条 GitHub 仓库监听（将被自动暂停）",
+                  " · {count} GitHub repo watchers (will be paused automatically)",
+                  { count: confirmDeleteTarget.githubWatcherCount },
+                )}
               </div>
             )}
             <div className="pp-org-modal-footer">
               <Button variant="text" size="small" onClick={() => setConfirmDeleteTarget(null)}>
-                取消
+                {t("取消", "Cancel")}
               </Button>
               <Button variant="filled" size="small" onClick={() => { void handleConfirmDelete(); }}>
-                确认删除
+                {t("确认删除", "Delete")}
               </Button>
             </div>
           </div>

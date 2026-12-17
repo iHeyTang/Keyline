@@ -323,8 +323,8 @@ test("MatterXrayView docks queued followups into ComposerQueueTray above compose
 
   // Queue direct-send action is an icon-only button labeled "直接发送" rather than a "插队" text pill
   assert.match(traySrc, /pp-queue-action-btn pp-queue-action-icon pp-queue-action-send/);
-  assert.match(traySrc, /content=\{isBusy \? "正在发送…" : "直接发送"\}/);
-  assert.match(traySrc, /aria-label=\{isBusy \? "正在发送" : "直接发送"\}/);
+  assert.match(traySrc, /content=\{isBusy \? (?:"正在发送…"|tr\("正在发送…",[^)]*\)) : (?:"直接发送"|tr\("直接发送",[^)]*\))\}/);
+  assert.match(traySrc, /aria-label=\{isBusy \? (?:"正在发送"|tr\("正在发送",[^)]*\)) : (?:"直接发送"|tr\("直接发送",[^)]*\))\}/);
   assert.doesNotMatch(traySrc, /插队/);
   assert.match(cssSrc, /\.pp-queue-action-send:hover:not\(:disabled\)\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-queue-action-prioritize\b/);

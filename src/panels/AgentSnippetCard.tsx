@@ -28,7 +28,7 @@ import {
   type TriageSnippetCard,
 } from "./agent-snippets";
 import { encodeQrDataUrl } from "../shared/qr-svg";
-import { SCHEDULE_CADENCE_LABELS, WEEKDAY_LABELS } from "../shared/schedule-helpers";
+import { tr, useI18n } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
   StreamCard,
@@ -172,8 +172,9 @@ const TONES = ["coordinator", "coder", "reviewer", "video", "ppt", "research"] a
 
 export function partnerMonogram(name: string): string {
   const trimmed = name.trim();
-  if (!trimmed) return "伙";
-  const first = Array.from(trimmed)[0] ?? "伙";
+  const fallback = tr("伙", "P");
+  if (!trimmed) return fallback;
+  const first = Array.from(trimmed)[0] ?? fallback;
   return /[a-z]/i.test(first) ? first.toUpperCase() : first;
 }
 
@@ -189,18 +190,75 @@ export function partnerTone(slugOrId: string): string {
   return TONES[Math.abs(hash) % TONES.length]!;
 }
 
-const PHASE_LABEL: Record<string, { label: string; tone: "ready" | "busy" | "warn" | "muted" }> = {
-  completed: { label: "已完成", tone: "ready" },
-  needs_boss: { label: "待拍板", tone: "warn" },
-  recovering: { label: "排查中", tone: "warn" },
-  running: { label: "推进中", tone: "busy" },
-  planning: { label: "规划中", tone: "busy" },
-  triaged: { label: "已接单", tone: "busy" },
-  finalizing: { label: "汇总中", tone: "busy" },
-  stopped: { label: "已停止", tone: "muted" },
-  interrupted: { label: "已中断", tone: "warn" },
-  cancelled: { label: "已终止", tone: "muted" },
-};
+function getPhaseMeta(
+  phase: string,
+  trFn: typeof tr = tr,
+): { label: string; tone: "ready" | "busy" | "warn" | "muted" } {
+  switch (phase) {
+    case "completed":
+      return { label: trFn("已完成", "Completed"), tone: "ready" };
+    case "needs_boss":
+      return { label: trFn("待拍板", "Needs Decision"), tone: "warn" };
+    case "recovering":
+      return { label: trFn("排查中", "Recovering"), tone: "warn" };
+    case "running":
+      return { label: trFn("推进中", "In Progress"), tone: "busy" };
+    case "planning":
+      return { label: trFn("规划中", "Planning"), tone: "busy" };
+    case "triaged":
+      return { label: trFn("已接单", "Triaged"), tone: "busy" };
+    case "finalizing":
+      return { label: trFn("汇总中", "Finalizing"), tone: "busy" };
+    case "stopped":
+      return { label: trFn("已停止", "Stopped"), tone: "muted" };
+    case "interrupted":
+      return { label: trFn("已中断", "Interrupted"), tone: "warn" };
+    case "cancelled":
+      return { label: trFn("已终止", "Cancelled"), tone: "muted" };
+    default:
+      return { label: trFn("任务", "Task"), tone: "muted" };
+  }
+}
+
+function getScheduleCadenceLabel(
+  cadence: ScheduleSnippetCard["cadence"],
+  trFn: typeof tr = tr,
+): string {
+  switch (cadence) {
+    case "once":
+      return trFn("单次", "Once");
+    case "hourly":
+      return trFn("每小时", "Hourly");
+    case "weekdays":
+      return trFn("工作日", "Weekdays");
+    case "weekly":
+      return trFn("每周", "Weekly");
+    case "daily":
+    default:
+      return trFn("每天", "Daily");
+  }
+}
+
+function getWeekdayLabel(weekday: number, trFn: typeof tr = tr): string {
+  switch (weekday) {
+    case 0:
+      return trFn("周日", "Sun");
+    case 1:
+      return trFn("周一", "Mon");
+    case 2:
+      return trFn("周二", "Tue");
+    case 3:
+      return trFn("周三", "Wed");
+    case 4:
+      return trFn("周四", "Thu");
+    case 5:
+      return trFn("周五", "Fri");
+    case 6:
+      return trFn("周六", "Sat");
+    default:
+      return trFn("周一", "Mon");
+  }
+}
 
 function buildPartnerHref(id: string, view: "chat" | "config", prefill?: string): string {
   const base = `keyline://agent/${encodeURIComponent(id)}${view === "config" ? "/config" : ""}`;
@@ -265,9 +323,10 @@ function PartnerCardView({
   card: PartnerSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const { agents, busyByAgent } = useKeylineMarkdownWorkspace();
   const resolved = resolveAgentRef(agents, card);
-  const displayName = resolved?.name || card.name || card.slug || card.agentId || "伙伴";
+  const displayName = resolved?.name || card.name || card.slug || card.agentId || tr("伙伴", "Partner");
   const displayRole = card.role || resolved?.roleTitle || (resolved ? `@${resolved.slug}` : undefined);
   const displaySummary = card.summary || resolved?.description;
   const targetRef = resolved?.id || card.agentId || card.slug || card.name;
@@ -275,9 +334,9 @@ function PartnerCardView({
   // Keep default "ready" state silent; surface a pill only for non-default states.
   const statusPill = resolved
     ? resolved.archived
-      ? { label: "已归档", tone: "muted" as const }
+      ? { label: tr("已归档", "Archived"), tone: "muted" as const }
       : isBusy
-        ? { label: "忙碌", tone: "busy" as const }
+        ? { label: tr("忙碌", "Busy"), tone: "busy" as const }
         : null
     : null;
 
@@ -285,11 +344,29 @@ function PartnerCardView({
   if (card.tags?.length) {
     capabilityMeta.push(...card.tags);
   } else if (resolved) {
-    if (resolved.skillIds.length > 0) capabilityMeta.push(`${resolved.skillIds.length} 项技能`);
+    if (resolved.skillIds.length > 0) {
+      capabilityMeta.push(
+        resolved.skillIds.length === 1
+          ? tr("{count} 项技能", "{count} skill", { count: 1 })
+          : tr("{count} 项技能", "{count} skills", { count: resolved.skillIds.length }),
+      );
+    }
     const mcpCount = resolved.mcpPolicy.serverIds?.length ?? 0;
-    if (mcpCount > 0) capabilityMeta.push(`${mcpCount} 个外部连接`);
+    if (mcpCount > 0) {
+      capabilityMeta.push(
+        mcpCount === 1
+          ? tr("{count} 个外部连接", "{count} connection", { count: 1 })
+          : tr("{count} 个外部连接", "{count} connections", { count: mcpCount }),
+      );
+    }
     if (resolved.extensionIds.length > 0) {
-      capabilityMeta.push(resolved.extensionIds.includes("*") ? "全套工具" : `${resolved.extensionIds.length} 项工具`);
+      capabilityMeta.push(
+        resolved.extensionIds.includes("*")
+          ? tr("全套工具", "All tools")
+          : resolved.extensionIds.length === 1
+            ? tr("{count} 项工具", "{count} tool", { count: 1 })
+            : tr("{count} 项工具", "{count} tools", { count: resolved.extensionIds.length }),
+      );
     }
   }
   const subtitleText = formatStreamCardMeta([displayRole, ...capabilityMeta], 3);
@@ -311,7 +388,7 @@ function PartnerCardView({
         subtitleTitle={subtitleText}
         trailing={canOpenConfig ? (
           <Tooltip
-            content="伙伴配置"
+            content={tr("伙伴配置", "Partner Settings")}
             placement="down"
             renderAnchor={(anchorProps) => (
               <StreamCardAction
@@ -319,7 +396,7 @@ function PartnerCardView({
                 tone="ghost"
                 size="sm"
                 iconOnly
-                aria-label={`${displayName} 伙伴配置`}
+                aria-label={tr("{name} 伙伴配置", "{name} Partner Settings", { name: displayName })}
                 onClick={() => {
                   if (targetRef) onOpenLink(buildPartnerHref(targetRef, "config"));
                 }}
@@ -338,7 +415,7 @@ function PartnerCardView({
       )}
 
       {card.prefill && (
-        <StreamCardPreview label="将带入对话" title={card.prefill}>
+        <StreamCardPreview label={tr("将带入对话", "Will prefill chat")} title={card.prefill}>
           {card.prefill}
         </StreamCardPreview>
       )}
@@ -351,7 +428,7 @@ function PartnerCardView({
             if (targetRef) onOpenLink(buildPartnerHref(targetRef, "chat", card.prefill));
           }}
         >
-          <span>{resolved?.archived ? "已归档" : (card.actionLabel || "发起对话")}</span>
+          <span>{resolved?.archived ? tr("已归档", "Archived") : (card.actionLabel || tr("发起对话", "Start Chat"))}</span>
           {!resolved?.archived && <span aria-hidden="true">→</span>}
         </StreamCardAction>
       </StreamCardFooter>
@@ -366,12 +443,13 @@ function TaskCardView({
   card: TaskSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const { matters, agents } = useKeylineMarkdownWorkspace();
   const matter = matters.find((m) => m.task.id === card.taskId);
   const owner = matter ? agents.find((a) => a.id === matter.ownerAgentId) : undefined;
-  const title = matter?.task.title || card.title || "查看关联任务";
+  const title = matter?.task.title || card.title || tr("查看关联任务", "View Related Task");
   const summary = card.summary || matter?.bossSummary;
-  const phaseMeta = matter ? (PHASE_LABEL[matter.matterPhase] ?? { label: "任务", tone: "muted" as const }) : null;
+  const phaseMeta = matter ? getPhaseMeta(matter.matterPhase, tr) : null;
 
   return (
     <StreamCard
@@ -388,7 +466,7 @@ function TaskCardView({
         title={title}
         titleAttr={title}
         badge={phaseMeta ? <StreamCardPill tone={phaseMeta.tone}>{phaseMeta.label}</StreamCardPill> : undefined}
-        subtitle={owner ? `负责人：${owner.name}` : undefined}
+        subtitle={owner ? tr("负责人：{name}", "Owner: {name}", { name: owner.name }) : undefined}
       />
 
       {summary && (
@@ -402,7 +480,7 @@ function TaskCardView({
           tone="primary"
           onClick={() => onOpenLink(`keyline://task/${encodeURIComponent(card.taskId)}`)}
         >
-          <span>{card.actionLabel || "查看任务详情"}</span>
+          <span>{card.actionLabel || tr("查看任务详情", "View Task Details")}</span>
           <span aria-hidden="true">→</span>
         </StreamCardAction>
       </StreamCardFooter>
@@ -470,14 +548,18 @@ function ScheduleCardView({
   card: ScheduleSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const { agents } = useKeylineMarkdownWorkspace();
   const [dismissed, setDismissed] = useState(false);
   const target = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
   if (dismissed) return null;
 
-  const cadenceLabel = card.cadence ? SCHEDULE_CADENCE_LABELS[card.cadence] : "每天";
+  const cadenceLabel = getScheduleCadenceLabel(card.cadence, tr);
   const timeBadge = card.cadence === "weekly" && card.weekday !== undefined
-    ? `每${WEEKDAY_LABELS[card.weekday]} ${card.time || "09:00"}`
+    ? tr("每{weekday} {time}", "Every {weekday} {time}", {
+        weekday: getWeekdayLabel(card.weekday, tr),
+        time: card.time || "09:00",
+      })
     : `${cadenceLabel}${card.time ? ` ${card.time}` : ""}`;
 
   const params = new URLSearchParams();
@@ -499,13 +581,13 @@ function ScheduleCardView({
         title={card.title}
         titleAttr={card.title}
         badge={<StreamCardPill tone="accent">{timeBadge}</StreamCardPill>}
-        subtitle={target ? `执行伙伴：${target.name}` : "建议设为定时任务"}
+        subtitle={target ? tr("执行伙伴：{name}", "Partner: {name}", { name: target.name }) : tr("建议设为定时任务", "Suggested scheduled task")}
       />
 
       {card.reason ? (
         <>
           <StreamCardBody><p>{card.reason}</p></StreamCardBody>
-          <StreamCardPreview label="执行内容" title={card.text}>{card.text}</StreamCardPreview>
+          <StreamCardPreview label={tr("执行内容", "Task Prompt")} title={card.text}>{card.text}</StreamCardPreview>
         </>
       ) : (
         <StreamCardBody><p>{card.text}</p></StreamCardBody>
@@ -516,11 +598,11 @@ function ScheduleCardView({
           tone="primary"
           onClick={() => onOpenLink(`keyline://schedule/new?${params.toString()}`)}
         >
-          <span>{card.actionLabel || "设为定时任务"}</span>
+          <span>{card.actionLabel || tr("设为定时任务", "Schedule Task")}</span>
           <span aria-hidden="true">→</span>
         </StreamCardAction>
         <StreamCardAction tone="ghost" onClick={() => setDismissed(true)}>
-          暂不需要
+          {tr("暂不需要", "Not Now")}
         </StreamCardAction>
       </StreamCardFooter>
     </StreamCard>
@@ -534,6 +616,7 @@ function PlaybookCardView({
   card: PlaybookSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr, isEn } = useI18n();
   const { agents } = useKeylineMarkdownWorkspace();
   const [dismissed, setDismissed] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -562,7 +645,7 @@ function PlaybookCardView({
         method: "quick_action_upsert",
         args: {
           title: card.title,
-          description: effectiveReason || `通过 /${effectiveSlug} 快速复用的常用流程`,
+          description: effectiveReason || tr("通过 /{slug} 快速复用的常用流程", "Reusable workflow via /{slug}", { slug: effectiveSlug }),
           kind: "agent_prompt",
           slashSlug: effectiveSlug,
           defaultMode: card.defaultMode ?? "chat",
@@ -578,7 +661,11 @@ function PlaybookCardView({
       setSavedAction(saved);
       window.dispatchEvent(new CustomEvent("keyline:workspace-refresh"));
     } catch (failure) {
-      setSaveError(typeof failure === "string" ? failure : "保存失败，可点击「调整后再存」手动确认。");
+      setSaveError(
+        typeof failure === "string"
+          ? failure
+          : tr("保存失败，可点击「调整后再存」手动确认。", "Failed to save. Click \"Edit & Save\" to confirm manually."),
+      );
     } finally {
       setSaving(false);
     }
@@ -596,10 +683,10 @@ function PlaybookCardView({
         titleAttr={card.title}
         badge={
           <StreamCardPill tone={savedAction ? "ready" : "accent"}>
-            {savedAction ? "已存为常用流程" : "建议固化流程"}
+            {savedAction ? tr("已存为常用流程", "Saved as Quick Action") : tr("建议固化流程", "Suggested Quick Action")}
           </StreamCardPill>
         }
-        subtitle={`${effectiveSlug ? `快捷指令 /${effectiveSlug}` : "可随时一键复用"}${target ? ` · ${target.name}` : ""}`}
+        subtitle={`${effectiveSlug ? tr("快捷指令 /{slug}", "Quick Action /{slug}", { slug: effectiveSlug }) : tr("可随时一键复用", "Ready to reuse in one click")}${target ? ` · ${target.name}` : ""}`}
       />
 
       {effectiveReason && (
@@ -607,7 +694,7 @@ function PlaybookCardView({
           <p>{effectiveReason}</p>
         </StreamCardBody>
       )}
-      <StreamCardPreview label="指令模板" title={card.prompt}>
+      <StreamCardPreview label={tr("指令模板", "Prompt Template")} title={card.prompt}>
         {card.prompt}
       </StreamCardPreview>
 
@@ -616,7 +703,11 @@ function PlaybookCardView({
       {savedAction ? (
         <StreamCardFooter>
           <span className="agent-snippet-done-note">
-            ✓ 已保存，以后在输入框敲 <code>/{savedAction.slashSlug || effectiveSlug}</code> 就能直接调用
+            {isEn ? (
+              <>✓ Saved. Type <code>/{savedAction.slashSlug || effectiveSlug}</code> in the input to invoke it anytime</>
+            ) : (
+              <>✓ 已保存，以后在输入框敲 <code>/{savedAction.slashSlug || effectiveSlug}</code> 就能直接调用</>
+            )}
           </span>
         </StreamCardFooter>
       ) : (
@@ -626,21 +717,21 @@ function PlaybookCardView({
             disabled={saving}
             onClick={() => { void handleQuickSave(); }}
           >
-            <span>{saving ? "保存中…" : (card.actionLabel || "一键存为常用流程")}</span>
+            <span>{saving ? tr("保存中…", "Saving…") : (card.actionLabel || tr("一键存为常用流程", "Save as Quick Action"))}</span>
           </StreamCardAction>
           <StreamCardAction
             tone="secondary"
             disabled={saving}
             onClick={() => onOpenLink(`keyline://playbook/new?${editParams.toString()}`)}
           >
-            调整后再存
+            {tr("调整后再存", "Edit & Save")}
           </StreamCardAction>
           <StreamCardAction
             tone="ghost"
             disabled={saving}
             onClick={() => setDismissed(true)}
           >
-            暂不需要
+            {tr("暂不需要", "Not Now")}
           </StreamCardAction>
         </StreamCardFooter>
       )}
@@ -655,6 +746,7 @@ function MicroToolSuggestionCardView({
   card: MicroToolSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const { agents } = useKeylineMarkdownWorkspace();
   const [dismissed, setDismissed] = useState(false);
   const target = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
@@ -678,8 +770,8 @@ function MicroToolSuggestionCardView({
         )}
         title={card.title}
         titleAttr={card.title}
-        badge={<StreamCardPill tone="accent">建议做成小工具</StreamCardPill>}
-        subtitle={target ? `由 ${target.name} 帮你封装` : "可沉淀为独立小工具"}
+        badge={<StreamCardPill tone="accent">{tr("建议做成小工具", "Suggest Micro-Tool")}</StreamCardPill>}
+        subtitle={target ? tr("由 {name} 帮你封装", "Built for you by {name}", { name: target.name }) : tr("可沉淀为独立小工具", "Can be saved as a standalone Micro-Tool")}
       />
 
       {effectiveReason && (
@@ -688,7 +780,7 @@ function MicroToolSuggestionCardView({
         </StreamCardBody>
       )}
       {card.brief && card.brief !== effectiveReason && (
-        <StreamCardPreview label="工具能力" title={card.brief}>
+        <StreamCardPreview label={tr("工具能力", "Tool Capability")} title={card.brief}>
           {card.brief}
         </StreamCardPreview>
       )}
@@ -698,40 +790,45 @@ function MicroToolSuggestionCardView({
           tone="primary"
           onClick={() => onOpenLink(`keyline://tool/new?${params.toString()}`)}
         >
-          <span>{card.actionLabel || "帮我做成小工具"}</span>
+          <span>{card.actionLabel || tr("帮我做成小工具", "Create Micro-Tool")}</span>
           <span aria-hidden="true">→</span>
         </StreamCardAction>
         <StreamCardAction tone="ghost" onClick={() => setDismissed(true)}>
-          暂不需要
+          {tr("暂不需要", "Not Now")}
         </StreamCardAction>
       </StreamCardFooter>
     </StreamCard>
   );
 }
 
-const QR_PLATFORM_META: Record<
-  ConnectorQrSnippetCard["platform"],
-  { name: string; logo: string; scanHint: string; showOpenBrowser: boolean }
-> = {
-  wechat: {
-    name: "微信",
-    logo: wechatLogoUrl,
-    scanHint: "请打开手机微信扫一扫并点击确认",
-    showOpenBrowser: false,
-  },
-  feishu: {
-    name: "飞书",
-    logo: feishuLogoUrl,
-    scanHint: "请打开手机飞书 / Lark 扫码确认",
-    showOpenBrowser: true,
-  },
-  dingtalk: {
-    name: "钉钉",
-    logo: dingtalkLogoUrl,
-    scanHint: "请打开手机钉钉扫码确认",
-    showOpenBrowser: true,
-  },
-};
+function getQrPlatformMeta(
+  platform: ConnectorQrSnippetCard["platform"],
+  trFn: typeof tr = tr,
+): { name: string; logo: string; scanHint: string; showOpenBrowser: boolean } {
+  switch (platform) {
+    case "wechat":
+      return {
+        name: trFn("微信", "WeChat"),
+        logo: wechatLogoUrl,
+        scanHint: trFn("请打开手机微信扫一扫并点击确认", "Open WeChat on your phone to scan and confirm"),
+        showOpenBrowser: false,
+      };
+    case "feishu":
+      return {
+        name: trFn("飞书", "Feishu"),
+        logo: feishuLogoUrl,
+        scanHint: trFn("请打开手机飞书 / Lark 扫码确认", "Open Feishu / Lark on your phone to scan and confirm"),
+        showOpenBrowser: true,
+      };
+    case "dingtalk":
+      return {
+        name: trFn("钉钉", "DingTalk"),
+        logo: dingtalkLogoUrl,
+        scanHint: trFn("请打开手机钉钉扫码确认", "Open DingTalk on your phone to scan and confirm"),
+        showOpenBrowser: true,
+      };
+  }
+}
 
 type QrCardPhase = "waiting" | "scanned" | "success" | "expired" | "denied" | "failed";
 
@@ -771,23 +868,29 @@ function ConnectorQrCardView({
   card: ConnectorQrSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const { agents } = useKeylineMarkdownWorkspace();
   const resolvedAgent = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
   const targetAgentId = resolvedAgent?.id ?? card.agentId;
   const targetAgentName = resolvedAgent?.name ?? card.agentName;
   const isFeishuUserOAuth = card.flow === "feishu_user_oauth";
-  const meta = QR_PLATFORM_META[card.platform];
+  const meta = getQrPlatformMeta(card.platform, tr);
   const platformName = card.platform === "feishu" && card.feishuRegion === "lark" ? "Lark" : meta.name;
   const defaultHint = isFeishuUserOAuth
-    ? `请使用手机${platformName}扫码确认个人文档权限`
+    ? tr("请使用手机{platform}扫码确认个人文档权限", "Scan with {platform} on your phone to authorize personal doc access", { platform: platformName })
     : meta.scanHint;
 
   const [sessionId, setSessionId] = useState(card.sessionId);
   const [verificationUri, setVerificationUri] = useState(card.verificationUri);
   const [userCode, setUserCode] = useState(card.userCode);
-  const [phase, setPhase] = useState<QrCardPhase>(card.sessionId ? "waiting" : "waiting");
-  const [statusMessage, setStatusMessage] = useState<string>(defaultHint);
-  const [connectedLabel, setConnectedLabel] = useState<string | undefined>(undefined);
+  const [phase, setPhase] = useState<QrCardPhase>("waiting");
+  const [customStatusMessage, setCustomStatusMessage] = useState<string | null>(null);
+  const [regenerateErrorKind, setRegenerateErrorKind] = useState<"feishu_perms" | "regen_failed" | null>(null);
+  const [successInfo, setSuccessInfo] = useState<{
+    scopeCount?: number;
+    appId?: string;
+    epLabel?: string;
+  } | null>(null);
   const [fallbackConsoleUrl, setFallbackConsoleUrl] = useState<string | undefined>(undefined);
   const [regenerating, setRegenerating] = useState(false);
   const pollRunRef = useRef(0);
@@ -797,10 +900,11 @@ function ConnectorQrCardView({
     setVerificationUri(card.verificationUri);
     setUserCode(card.userCode);
     setPhase("waiting");
-    setStatusMessage(defaultHint);
-    setConnectedLabel(undefined);
+    setCustomStatusMessage(null);
+    setRegenerateErrorKind(null);
+    setSuccessInfo(null);
     setFallbackConsoleUrl(undefined);
-  }, [card.sessionId, card.verificationUri, card.userCode, defaultHint]);
+  }, [card.sessionId, card.verificationUri, card.userCode]);
 
   const qrImageUrl = useMemo(() => {
     try {
@@ -839,43 +943,44 @@ function ConnectorQrCardView({
           if (cancelled || pollRunRef.current !== runToken) return;
           if (res.status === "success") {
             setPhase("success");
+            setCustomStatusMessage(null);
+            setRegenerateErrorKind(null);
             if (isFeishuUserOAuth) {
               const scopeCount = Array.isArray(res.scopes) ? res.scopes.length : 0;
-              setConnectedLabel(`${platformName}个人文档权限已授权`);
-              setStatusMessage(
-                scopeCount > 0
-                  ? `已完成授权（${scopeCount} 项权限，复用现有机器人 ${res.appId ?? ""}），可回到对话继续读取飞书文档`
-                  : "已完成个人身份授权，可回到对话继续读取飞书文档",
-              );
+              setSuccessInfo({ scopeCount, appId: res.appId ?? "" });
             } else {
               const epLabel = res.record?.endpoint?.externalActorName || res.record?.endpoint?.label;
-              setConnectedLabel(epLabel);
-              setStatusMessage(epLabel ? `已完成授权并启动连接（${epLabel}）` : "已完成扫码授权并启动连接");
+              setSuccessInfo({ epLabel });
             }
             return;
           }
           if (res.status === "expired") {
             setPhase("expired");
-            setStatusMessage(res.error || "二维码已过期，请重新生成");
+            setCustomStatusMessage(res.error || null);
+            setRegenerateErrorKind(null);
             return;
           }
           if (res.status === "denied") {
             setPhase("denied");
-            setStatusMessage(res.error || "已取消授权");
+            setCustomStatusMessage(res.error || null);
+            setRegenerateErrorKind(null);
             return;
           }
           if (res.status === "failed") {
             setPhase("failed");
-            setStatusMessage(res.error || "授权失败，请重试");
+            setCustomStatusMessage(res.error || null);
+            setRegenerateErrorKind(null);
             return;
           }
           if (res.scanned) {
             setPhase("scanned");
-            setStatusMessage(`已扫码，请在手机${platformName}上点击确认…`);
+            setCustomStatusMessage(null);
+            setRegenerateErrorKind(null);
             delayMs = 800;
           } else {
             setPhase("waiting");
-            setStatusMessage(defaultHint);
+            setCustomStatusMessage(null);
+            setRegenerateErrorKind(null);
             delayMs = card.platform === "wechat"
               ? 1000
               : Math.max(2500, (res.intervalSeconds ?? 4) * 1000);
@@ -897,7 +1002,7 @@ function ConnectorQrCardView({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, targetAgentId, isFeishuUserOAuth, card.platform, card.label, defaultHint, platformName]);
+  }, [sessionId, targetAgentId, isFeishuUserOAuth, card.platform, card.label]);
 
   const handleRegenerate = useCallback(async () => {
     setRegenerating(true);
@@ -920,7 +1025,8 @@ function ConnectorQrCardView({
           });
       if (res.ok === false || !res.sessionId || !res.verificationUri) {
         setPhase("failed");
-        setStatusMessage(res.guidance?.message || "无法重新生成授权二维码，请检查飞书应用权限");
+        setCustomStatusMessage(res.guidance?.message || null);
+        setRegenerateErrorKind(res.guidance?.message ? null : "feishu_perms");
         setFallbackConsoleUrl(res.guidance?.authConsoleUrl);
         return;
       }
@@ -928,24 +1034,73 @@ function ConnectorQrCardView({
       setVerificationUri(res.verificationUri);
       setUserCode(res.userCode);
       setPhase("waiting");
-      setStatusMessage(defaultHint);
-      setConnectedLabel(undefined);
+      setCustomStatusMessage(null);
+      setRegenerateErrorKind(null);
+      setSuccessInfo(null);
       setFallbackConsoleUrl(undefined);
     } catch (err) {
       setPhase("failed");
-      setStatusMessage(err instanceof Error ? err.message : "重新生成二维码失败");
+      setCustomStatusMessage(err instanceof Error ? err.message : null);
+      setRegenerateErrorKind(err instanceof Error ? null : "regen_failed");
     } finally {
       setRegenerating(false);
     }
-  }, [isFeishuUserOAuth, card.endpointId, card.scopes, card.platform, card.feishuRegion, targetAgentId, defaultHint]);
+  }, [isFeishuUserOAuth, card.endpointId, card.scopes, card.platform, card.feishuRegion, targetAgentId]);
+
+  const connectedLabel = phase === "success"
+    ? (isFeishuUserOAuth
+      ? tr("{platform}个人文档权限已授权", "{platform} personal doc access authorized", { platform: platformName })
+      : successInfo?.epLabel)
+    : undefined;
+
+  const statusMessage = (() => {
+    if (customStatusMessage) return customStatusMessage;
+    if (phase === "success") {
+      if (isFeishuUserOAuth) {
+        const scopeCount = successInfo?.scopeCount ?? 0;
+        return scopeCount > 0
+          ? tr(
+              "已完成授权（{count} 项权限，复用现有机器人 {appId}），可回到对话继续读取飞书文档",
+              "Authorized ({count} permissions, reusing bot {appId}). Return to chat to continue reading Feishu docs",
+              { count: scopeCount, appId: successInfo?.appId ?? "" },
+            )
+          : tr(
+              "已完成个人身份授权，可回到对话继续读取飞书文档",
+              "Personal authorization complete. Return to chat to continue reading Feishu docs",
+            );
+      }
+      return successInfo?.epLabel
+        ? tr("已完成授权并启动连接（{label}）", "Authorized and connected ({label})", { label: successInfo.epLabel })
+        : tr("已完成扫码授权并启动连接", "QR authorization complete and connected");
+    }
+    if (phase === "scanned") {
+      return tr("已扫码，请在手机{platform}上点击确认…", "Scanned. Please tap Confirm in {platform} on your phone…", { platform: platformName });
+    }
+    if (phase === "expired") {
+      return tr("二维码已过期，请重新生成", "QR code expired. Please regenerate");
+    }
+    if (phase === "denied") {
+      return tr("已取消授权", "Authorization cancelled");
+    }
+    if (phase === "failed") {
+      if (regenerateErrorKind === "feishu_perms") {
+        return tr("无法重新生成授权二维码，请检查飞书应用权限", "Unable to regenerate authorization QR code. Please check Feishu app permissions");
+      }
+      if (regenerateErrorKind === "regen_failed") {
+        return tr("重新生成二维码失败", "Failed to regenerate QR code");
+      }
+      return tr("授权失败，请重试", "Authorization failed. Please retry");
+    }
+    return defaultHint;
+  })();
 
   const statusPill = phase === "success"
-    ? { label: isFeishuUserOAuth ? "已授权" : "已连接", tone: "ready" as const }
+    ? { label: isFeishuUserOAuth ? tr("已授权", "Authorized") : tr("已连接", "Connected"), tone: "ready" as const }
     : phase === "scanned"
-      ? { label: "待确认", tone: "busy" as const }
+      ? { label: tr("待确认", "Confirming"), tone: "busy" as const }
       : phase === "expired" || phase === "denied" || phase === "failed"
-        ? { label: phase === "expired" ? "已过期" : "未完成", tone: "warn" as const }
-        : { label: "等待扫码", tone: "busy" as const };
+        ? { label: phase === "expired" ? tr("已过期", "Expired") : tr("未完成", "Incomplete"), tone: "warn" as const }
+        : { label: tr("等待扫码", "Scan QR"), tone: "busy" as const };
 
   const isTerminalError = phase === "expired" || phase === "denied" || phase === "failed";
 
@@ -962,9 +1117,9 @@ function ConnectorQrCardView({
             <img src={meta.logo} alt={platformName} />
           </div>
         )}
-        title={card.title || `扫码接入${platformName}`}
+        title={card.title || tr("扫码接入{platform}", "Connect {platform} via QR", { platform: platformName })}
         badge={<StreamCardPill tone={statusPill.tone}>{statusPill.label}</StreamCardPill>}
-        subtitle={targetAgentName ? `绑定伙伴：${targetAgentName}` : undefined}
+        subtitle={targetAgentName ? tr("绑定伙伴：{name}", "Partner: {name}", { name: targetAgentName }) : undefined}
       />
 
       {card.description && phase !== "success" && (
@@ -977,7 +1132,7 @@ function ConnectorQrCardView({
         <div className="agent-snippet-qr-done">
           <span className="agent-snippet-qr-done-icon" aria-hidden="true">✓</span>
           <div className="agent-snippet-qr-done-text">
-            <strong>{connectedLabel || `${platformName}已接入`}</strong>
+            <strong>{connectedLabel || tr("{platform}已接入", "{platform} Connected", { platform: platformName })}</strong>
             <span>{statusMessage}</span>
           </div>
         </div>
@@ -987,11 +1142,11 @@ function ConnectorQrCardView({
             {qrImageUrl ? (
               <img
                 src={qrImageUrl}
-                alt={`${platformName}授权二维码`}
+                alt={tr("{platform}授权二维码", "{platform} authorization QR code", { platform: platformName })}
                 className="agent-snippet-qr-img"
               />
             ) : (
-              <div className="agent-snippet-qr-fallback">二维码加载失败</div>
+              <div className="agent-snippet-qr-fallback">{tr("二维码加载失败", "Failed to load QR code")}</div>
             )}
             {isTerminalError && (
               <div className="agent-snippet-qr-overlay">
@@ -1000,7 +1155,7 @@ function ConnectorQrCardView({
                   disabled={regenerating}
                   onClick={() => void handleRegenerate()}
                 >
-                  {regenerating ? "生成中…" : "重新生成二维码"}
+                  {regenerating ? tr("生成中…", "Generating…") : tr("重新生成二维码", "Regenerate QR Code")}
                 </StreamCardAction>
               </div>
             )}
@@ -1014,7 +1169,7 @@ function ConnectorQrCardView({
             </div>
             {userCode && (
               <div className="agent-snippet-qr-code">
-                授权码：<code>{userCode}</code>
+                {tr("授权码：", "Code: ")}<code>{userCode}</code>
               </div>
             )}
           </div>
@@ -1027,7 +1182,7 @@ function ConnectorQrCardView({
             tone="primary"
             onClick={() => onOpenLink(buildPartnerHref(targetAgentId, "config"))}
           >
-            <span>查看连接配置</span>
+            <span>{tr("查看连接配置", "View Connection Settings")}</span>
             <span aria-hidden="true">→</span>
           </StreamCardAction>
         )}
@@ -1037,7 +1192,7 @@ function ConnectorQrCardView({
             disabled={regenerating}
             onClick={() => void handleRegenerate()}
           >
-            {regenerating ? "生成中…" : "刷新二维码"}
+            {regenerating ? tr("生成中…", "Generating…") : tr("刷新二维码", "Refresh QR Code")}
           </StreamCardAction>
         )}
         {phase !== "success" && fallbackConsoleUrl && (
@@ -1045,7 +1200,7 @@ function ConnectorQrCardView({
             tone="primary"
             onClick={() => onOpenLink(fallbackConsoleUrl)}
           >
-            <span>前往飞书后台开通权限</span>
+            <span>{tr("前往飞书后台开通权限", "Open Feishu Admin Console")}</span>
             <span aria-hidden="true">↗</span>
           </StreamCardAction>
         )}
@@ -1054,7 +1209,7 @@ function ConnectorQrCardView({
             tone="secondary"
             onClick={() => onOpenLink(verificationUri)}
           >
-            <span>在浏览器中打开</span>
+            <span>{tr("在浏览器中打开", "Open in Browser")}</span>
             <span aria-hidden="true">↗</span>
           </StreamCardAction>
         )}
@@ -1063,7 +1218,7 @@ function ConnectorQrCardView({
             tone="secondary"
             onClick={() => onOpenLink(buildPartnerHref(targetAgentId, "config"))}
           >
-            伙伴配置
+            {tr("伙伴配置", "Partner Settings")}
           </StreamCardAction>
         )}
       </StreamCardFooter>
@@ -1108,6 +1263,7 @@ function TriageCardView({
   card: TriageSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const interaction = useMatterReplyInteraction();
   const groupById = useMemo(
     () => new Map(card.groups.map((g) => [g.id, g])),
@@ -1214,10 +1370,19 @@ function TriageCardView({
 
   const activeGroupMeta = activeGroupId !== "all" ? groupById.get(activeGroupId) : undefined;
   const primaryActionText = selectedIds.size > 0
-    ? `${card.actionLabel || "按已选执行"}（${selectedIds.size} 项）`
+    ? tr("{label}（{count} 项）", "{label} ({count})", {
+        label: card.actionLabel || tr("按已选执行", "Run Selected"),
+        count: selectedIds.size,
+      })
     : activeGroupMeta
-      ? `执行「${activeGroupMeta.label}」（${filteredItems.length} 项）`
-      : `${card.actionLabel || "按当前分类执行"}（${card.items.length} 项）`;
+      ? tr("执行「{label}」（{count} 项）", "Run \"{label}\" ({count})", {
+          label: activeGroupMeta.label,
+          count: filteredItems.length,
+        })
+      : tr("{label}（{count} 项）", "{label} ({count})", {
+          label: card.actionLabel || tr("按当前分类执行", "Run Current Group"),
+          count: card.items.length,
+        });
 
   const handleSyncToLedger = async () => {
     if (!interaction.onPatchLedger || syncState === "syncing") return;
@@ -1271,9 +1436,13 @@ function TriageCardView({
         <div className="agent-rich-head-copy">
           <div className="agent-rich-title-row">
             <h4 className="agent-rich-title">{card.title}</h4>
-            <StreamCardPill tone="muted">{card.items.length} 项</StreamCardPill>
+            <StreamCardPill tone="muted">
+              {card.items.length === 1
+                ? tr("{count} 项", "{count} item", { count: 1 })
+                : tr("{count} 项", "{count} items", { count: card.items.length })}
+            </StreamCardPill>
             {hasUserGroupEdits && (
-              <StreamCardPill tone="accent">已调整分类</StreamCardPill>
+              <StreamCardPill tone="accent">{tr("已调整分类", "Regrouped")}</StreamCardPill>
             )}
           </div>
           {card.subtitle && <p className="agent-rich-subtitle">{card.subtitle}</p>}
@@ -1281,7 +1450,7 @@ function TriageCardView({
       </div>
 
       {card.groups.length > 1 && (
-        <div className="agent-triage-tabs" role="tablist" aria-label="按处置分组筛选">
+        <div className="agent-triage-tabs" role="tablist" aria-label={tr("按处置分组筛选", "Filter by triage group")}>
           <button
             type="button"
             role="tab"
@@ -1290,7 +1459,7 @@ function TriageCardView({
             data-active={activeGroupId === "all" || undefined}
             onClick={() => setActiveGroupId("all")}
           >
-            <span>全部</span>
+            <span>{tr("全部", "All")}</span>
             <span className="agent-triage-tab-count">{card.items.length}</span>
           </button>
           {card.groups.map((g) => {
@@ -1336,7 +1505,7 @@ function TriageCardView({
                     type="checkbox"
                     className="agent-triage-checkbox"
                     checked={isChecked}
-                    aria-label={`选择 ${item.title}`}
+                    aria-label={tr("选择 {title}", "Select {title}", { title: item.title })}
                     onChange={() => toggleSelectItem(item.id)}
                   />
                 </label>
@@ -1366,7 +1535,7 @@ function TriageCardView({
                     title={item.href}
                     onClick={() => onOpenLink(item.href!)}
                   >
-                    <span>{item.linkLabel || "查看"}</span>
+                    <span>{item.linkLabel || tr("查看", "View")}</span>
                     <span aria-hidden="true">↗</span>
                   </button>
                 )}
@@ -1374,7 +1543,7 @@ function TriageCardView({
                   <select
                     className="agent-triage-group-select"
                     data-tone={groupTone}
-                    aria-label={`调整「${item.title}」的分类`}
+                    aria-label={tr("调整「{title}」的分类", "Change group for \"{title}\"", { title: item.title })}
                     value={curGroupId}
                     onChange={(e) => handleChangeItemGroup(item.id, e.target.value)}
                   >
@@ -1395,7 +1564,9 @@ function TriageCardView({
           className="agent-rich-expand-btn"
           onClick={() => setExpanded(true)}
         >
-          展开其余 {hiddenCount} 项
+          {hiddenCount === 1
+            ? tr("展开其余 {count} 项", "Show 1 more item", { count: 1 })
+            : tr("展开其余 {count} 项", "Show {count} more items", { count: hiddenCount })}
         </button>
       ) : (expanded && filteredItems.length > collapseLimit) ? (
         <button
@@ -1403,7 +1574,7 @@ function TriageCardView({
           className="agent-rich-expand-btn"
           onClick={() => setExpanded(false)}
         >
-          收起列表
+          {tr("收起列表", "Collapse list")}
         </button>
       ) : null}
 
@@ -1415,7 +1586,7 @@ function TriageCardView({
               size="sm"
               onClick={toggleSelectVisible}
             >
-              {allVisibleSelected ? "取消全选" : `全选当前 (${filteredItems.length})`}
+              {allVisibleSelected ? tr("取消全选", "Deselect All") : tr("全选当前 ({count})", "Select Visible ({count})", { count: filteredItems.length })}
             </StreamCardAction>
           )}
           <StreamCardAction
@@ -1426,9 +1597,9 @@ function TriageCardView({
           >
             <span>
               {execBusy
-                ? "派发中…"
+                ? tr("派发中…", "Dispatching…")
                 : copiedPrompt
-                  ? "已复制执行指令"
+                  ? tr("已复制执行指令", "Prompt Copied")
                   : primaryActionText}
             </span>
           </StreamCardAction>
@@ -1439,7 +1610,7 @@ function TriageCardView({
               disabled={execBusy || Boolean(interaction.busy)}
               onClick={handlePrefill}
             >
-              填入输入框
+              {tr("填入输入框", "Insert into Input")}
             </StreamCardAction>
           )}
         </div>
@@ -1451,7 +1622,7 @@ function TriageCardView({
                 className="agent-triage-synced-pill"
                 onClick={() => interaction.onOpenLedger?.()}
               >
-                ✓ 已同步进度
+                {tr("✓ 已同步进度", "✓ Synced to Progress")}
               </button>
             ) : (
               <StreamCardAction
@@ -1460,7 +1631,11 @@ function TriageCardView({
                 disabled={syncState === "syncing" || Boolean(interaction.busy)}
                 onClick={() => { void handleSyncToLedger(); }}
               >
-                {syncState === "syncing" ? "同步中…" : syncState === "error" ? "重试同步进度" : "同步到进度"}
+                {syncState === "syncing"
+                  ? tr("同步中…", "Syncing…")
+                  : syncState === "error"
+                    ? tr("重试同步进度", "Retry Progress Sync")
+                    : tr("同步到进度", "Sync to Progress")}
               </StreamCardAction>
             )}
           </div>
@@ -1477,6 +1652,7 @@ function TableCardView({
   card: TableSnippetCard;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
   const limit = card.defaultVisibleRows ?? 6;
@@ -1503,7 +1679,11 @@ function TableCardView({
               <div className="agent-rich-title-row">
                 {card.title && <h4 className="agent-rich-title">{card.title}</h4>}
                 <StreamCardPill tone="muted">
-                  {query.trim() ? `${filteredRows.length}/${card.rows.length}` : `${card.rows.length} 行`}
+                  {query.trim()
+                    ? `${filteredRows.length}/${card.rows.length}`
+                    : card.rows.length === 1
+                      ? tr("{count} 行", "{count} row", { count: 1 })
+                      : tr("{count} 行", "{count} rows", { count: card.rows.length })}
                 </StreamCardPill>
               </div>
             )}
@@ -1513,15 +1693,15 @@ function TableCardView({
             <input
               type="search"
               className="agent-table-search"
-              placeholder="筛选关键词…"
-              aria-label="筛选表格内容"
+              placeholder={tr("筛选关键词…", "Filter keywords…")}
+              aria-label={tr("筛选表格内容", "Filter table rows")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           )}
         </div>
       )}
-      <div className="agent-rich-table-wrap" role="region" aria-label={card.title || "结构化表格"} tabIndex={0}>
+      <div className="agent-rich-table-wrap" role="region" aria-label={card.title || tr("结构化表格", "Structured table")} tabIndex={0}>
         <table className="agent-rich-table">
           <thead>
             <tr>
@@ -1536,7 +1716,7 @@ function TableCardView({
             {visibleRows.length === 0 ? (
               <tr>
                 <td colSpan={card.columns.length} className="agent-rich-table-empty">
-                  没有匹配「{query.trim()}」的条目
+                  {tr("没有匹配「{query}」的条目", "No rows matching \"{query}\"", { query: query.trim() })}
                 </td>
               </tr>
             ) : (
@@ -1554,7 +1734,7 @@ function TableCardView({
                             title={cell.href}
                             onClick={() => onOpenLink(cell.href!)}
                           >
-                            <span>{cell.text || "查看"}</span>
+                            <span>{cell.text || tr("查看", "View")}</span>
                             <span aria-hidden="true">↗</span>
                           </button>
                         </td>
@@ -1589,7 +1769,7 @@ function TableCardView({
           className="agent-rich-expand-btn"
           onClick={() => setExpanded(true)}
         >
-          展开全部 {filteredRows.length} 行（还有 {hiddenCount} 行）
+          {tr("展开全部 {total} 行（还有 {hidden} 行）", "Show all {total} rows ({hidden} more)", { total: filteredRows.length, hidden: hiddenCount })}
         </button>
       ) : (!query.trim() && expanded && filteredRows.length > limit) ? (
         <button
@@ -1597,7 +1777,7 @@ function TableCardView({
           className="agent-rich-expand-btn"
           onClick={() => setExpanded(false)}
         >
-          收起表格
+          {tr("收起表格", "Collapse table")}
         </button>
       ) : null}
     </StreamCard>

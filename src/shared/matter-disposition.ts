@@ -5,6 +5,7 @@ import type {
   MatterSummary,
   MatterWaitingMeta,
 } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export type TasksWorkbenchView =
   | "my_turn"
@@ -317,34 +318,65 @@ export function formatProjectNavStatusSummary(
 ): string {
   if (!summary) return "";
   const parts: string[] = [];
-  if (summary.pendingCount > 0) parts.push(`${summary.pendingCount} 项待确认`);
-  if (summary.runningCount > 0) parts.push(`${summary.runningCount} 项运行中`);
+  if (summary.pendingCount > 0) {
+    parts.push(tr("{count} 项待确认", "{count} pending", { count: summary.pendingCount }));
+  }
+  if (summary.runningCount > 0) {
+    parts.push(tr("{count} 项运行中", "{count} running", { count: summary.runningCount }));
+  }
   return parts.join(" · ");
 }
 
 export function getMatterCurrentStateLine(matter: MatterSummary): string {
   if (resolveMatterInteractionState(matter) === "awaiting_approval") {
-    return "执行暂停，等待你的授权或确认后继续";
+    return tr(
+      "执行暂停，等待你的授权或确认后继续",
+      "Paused, waiting for your approval or confirmation to continue",
+    );
   }
   const fromBoss = matter.bossSummary?.trim();
   if (fromBoss) return fromBoss;
   if (hasActiveWakeAsyncCommands(matter)) {
     const wakeCmds = matter.activeAsyncCommands!.filter((c) => c.wakeOnComplete);
     return wakeCmds.length === 1
-      ? `正在后台执行命令：${wakeCmds[0]!.label}（完成后自动续跑）`
-      : `正在后台执行 ${wakeCmds.length} 项命令（完成后自动续跑）`;
+      ? tr(
+          "正在后台执行命令：{label}（完成后自动续跑）",
+          "Running command in background: {label} (auto-resumes when done)",
+          { label: wakeCmds[0]!.label },
+        )
+      : tr(
+          "正在后台执行 {count} 项命令（完成后自动续跑）",
+          "Running {count} commands in background (auto-resumes when done)",
+          { count: wakeCmds.length },
+        );
   }
   if (hasActiveWakeupWatches(matter)) {
     const watches = matter.activeWakeupWatches!.filter((w) => w.status === "active");
     return watches.length === 1
-      ? `等待唤醒中：${watches[0]!.label}（命中后自动续跑）`
-      : `等待唤醒中（${watches.length} 项监听，命中后自动续跑）`;
+      ? tr(
+          "等待唤醒中：{label}（命中后自动续跑）",
+          "Waiting to wake: {label} (auto-resumes when triggered)",
+          { label: watches[0]!.label },
+        )
+      : tr(
+          "等待唤醒中（{count} 项监听，命中后自动续跑）",
+          "Waiting to wake ({count} active watches, auto-resumes when triggered)",
+          { count: watches.length },
+        );
   }
-  if (matter.matterPhase === "completed") return "本轮交付已完成，待你确认";
-  if (matter.matterPhase === "stopped") return "已停止当前回复，可继续补充或重试";
-  if (matter.matterPhase === "needs_boss") return "任务遇到阻塞，待你确认处理方式";
-  if (matter.matterPhase === "interrupted") return "任务已中断，已有进展已保留";
-  return "负责人正在推进执行";
+  if (matter.matterPhase === "completed") {
+    return tr("本轮交付已完成，待你确认", "This round is delivered and ready for your review");
+  }
+  if (matter.matterPhase === "stopped") {
+    return tr("已停止当前回复，可继续补充或重试", "Reply stopped; add details or retry anytime");
+  }
+  if (matter.matterPhase === "needs_boss") {
+    return tr("任务遇到阻塞，待你确认处理方式", "Task is blocked and needs your guidance");
+  }
+  if (matter.matterPhase === "interrupted") {
+    return tr("任务已中断，已有进展已保留", "Task interrupted; existing progress is saved");
+  }
+  return tr("负责人正在推进执行", "Owner is actively working on this");
 }
 
 export function formatWakeClockLabel(wakeAt: number, now = Date.now()): string {
@@ -355,12 +387,12 @@ export function formatWakeClockLabel(wakeAt: number, now = Date.now()): string {
   const sameDay = target.getFullYear() === current.getFullYear()
     && target.getMonth() === current.getMonth()
     && target.getDate() === current.getDate();
-  if (sameDay) return `今天 ${hh}:${mm}`;
+  if (sameDay) return tr("今天 {hh}:{mm}", "Today {hh}:{mm}", { hh, mm });
   const tomorrow = new Date(current.getFullYear(), current.getMonth(), current.getDate() + 1);
   const isTomorrow = target.getFullYear() === tomorrow.getFullYear()
     && target.getMonth() === tomorrow.getMonth()
     && target.getDate() === tomorrow.getDate();
-  if (isTomorrow) return `明天 ${hh}:${mm}`;
+  if (isTomorrow) return tr("明天 {hh}:{mm}", "Tomorrow {hh}:{mm}", { hh, mm });
   return `${target.getMonth() + 1}/${target.getDate()} ${hh}:${mm}`;
 }
 
@@ -369,24 +401,34 @@ export function formatWaitingSummary(
   mattersById: Map<string, MatterSummary>,
   now = Date.now(),
 ): string {
-  if (!meta) return "已搁置，等待后续继续";
+  if (!meta) return tr("已搁置，等待后续继续", "Shelved, waiting to resume later");
   const parts: string[] = [];
   if (meta.waitForMatterIds && meta.waitForMatterIds.length > 0) {
     const names = meta.waitForMatterIds.map((id) => {
       const m = mattersById.get(id);
-      return m ? `「${m.task.title}」` : "前置任务";
+      return m
+        ? tr("「{title}」", "\"{title}\"", { title: m.task.title })
+        : tr("前置任务", "prerequisite task");
     });
-    const suffix = meta.onWakeAction === "auto_resume" ? "完成后自动续跑" : "完成后提醒";
-    parts.push(`等 ${names.join("、")} ${suffix}`);
+    const joinedNames = names.join(tr("、", ", "));
+    parts.push(
+      meta.onWakeAction === "auto_resume"
+        ? tr("等 {names} 完成后自动续跑", "Auto-resume after {names} completes", { names: joinedNames })
+        : tr("等 {names} 完成后提醒", "Notify after {names} completes", { names: joinedNames }),
+    );
   }
   if (meta.wakeAt) {
-    const suffix = meta.onWakeAction === "auto_resume" ? "自动续跑" : "提醒";
-    parts.push(`${formatWakeClockLabel(meta.wakeAt, now)} ${suffix}`);
+    const clock = formatWakeClockLabel(meta.wakeAt, now);
+    parts.push(
+      meta.onWakeAction === "auto_resume"
+        ? tr("{clock} 自动续跑", "Auto-resume at {clock}", { clock })
+        : tr("{clock} 提醒", "Notify at {clock}", { clock }),
+    );
   }
   if (meta.reason?.trim()) {
     parts.push(meta.reason.trim());
   }
-  return parts.join(" · ") || "已搁置，等待后续继续";
+  return parts.join(" · ") || tr("已搁置，等待后续继续", "Shelved, waiting to resume later");
 }
 
 export type MatterStatusIconKind =
@@ -470,7 +512,7 @@ export function resolveMatterSidebarStatus(
         iconKind,
         iconTone: "muted",
         railTag: null,
-        statusLabel: "已终止",
+        statusLabel: tr("已终止", "Terminated"),
         statusTone: "muted",
       };
     }
@@ -478,16 +520,17 @@ export function resolveMatterSidebarStatus(
       iconKind,
       iconTone: "done",
       railTag: null,
-      statusLabel: "已完成",
+      statusLabel: tr("已完成", "Completed"),
       statusTone: "done",
     };
   }
   if (state === "waiting") {
+    const shelvedLabel = tr("已搁置", "Shelved");
     return {
       iconKind,
       iconTone: "muted",
-      railTag: { label: "已搁置", tone: "muted" },
-      statusLabel: "已搁置",
+      railTag: { label: shelvedLabel, tone: "muted" },
+      statusLabel: shelvedLabel,
       statusTone: "muted",
     };
   }
@@ -505,10 +548,10 @@ export function resolveMatterSidebarStatus(
       && !waitingOnAsyncCommand
       && hasActiveWakeupWatches(matter);
     const activeLabel = waitingOnAsyncCommand
-      ? "后台执行中"
+      ? tr("后台执行中", "In Background")
       : waitingOnWakeupWatch
-        ? "等待唤醒中"
-        : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : "推进中");
+        ? tr("等待唤醒中", "Awaiting Wake")
+        : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : tr("推进中", "In Progress"));
     return {
       iconKind,
       iconTone: "busy",
@@ -518,46 +561,51 @@ export function resolveMatterSidebarStatus(
     };
   }
   if (state === "awaiting_approval") {
+    const decisionLabel = tr("待拍板", "Needs Decision");
     return {
       iconKind,
       iconTone: "warn",
-      railTag: { label: "待拍板", tone: "warn" },
-      statusLabel: "待拍板",
+      railTag: { label: decisionLabel, tone: "warn" },
+      statusLabel: decisionLabel,
       statusTone: "warn",
     };
   }
   if (matter.matterPhase === "interrupted") {
+    const interruptedLabel = tr("已中断", "Interrupted");
     return {
       iconKind,
       iconTone: "warn",
-      railTag: { label: "已中断", tone: "warn" },
-      statusLabel: "已中断",
+      railTag: { label: interruptedLabel, tone: "warn" },
+      statusLabel: interruptedLabel,
       statusTone: "warn",
     };
   }
   if (matter.matterPhase === "needs_boss") {
+    const confirmLabel = tr("待确认", "Needs Confirm");
     return {
       iconKind,
       iconTone: "warn",
-      railTag: { label: "待确认", tone: "warn" },
-      statusLabel: "待确认",
+      railTag: { label: confirmLabel, tone: "warn" },
+      statusLabel: confirmLabel,
       statusTone: "warn",
     };
   }
   if (isMatterUnseen(matter)) {
+    const newReplyLabel = tr("新回复", "New Reply");
     return {
       iconKind,
       iconTone: "ready",
-      railTag: { label: "新回复", tone: "ready" },
-      statusLabel: "新回复",
+      railTag: { label: newReplyLabel, tone: "ready" },
+      statusLabel: newReplyLabel,
       statusTone: "ready",
     };
   }
+  const viewedPendingLabel = tr("已看未处理", "Pending Action");
   return {
     iconKind,
     iconTone: "purple",
-    railTag: { label: "已看未处理", tone: "purple" },
-    statusLabel: "已看未处理",
+    railTag: { label: viewedPendingLabel, tone: "purple" },
+    statusLabel: viewedPendingLabel,
     statusTone: "purple",
   };
 }

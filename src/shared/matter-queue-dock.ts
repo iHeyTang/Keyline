@@ -4,6 +4,7 @@ import type {
   MatterRunSummary,
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 import { isSyntheticBossInstructionItem } from "./matter-thread-presentation.ts";
 
 const LEGACY_ATTACHMENT_SUFFIX_RE = /(?:\r?\n){1,2}\[附件[：:][^\]]+\]\s*$/u;
@@ -116,16 +117,18 @@ function buildAttachmentFallbackSummary(attachments: readonly Artifact[], attach
   if (attachments.length > 0) {
     const allImages = attachments.every((att) => /^image\//i.test(att.mimeType));
     if (allImages) {
-      return attachments.length === 1 ? "附上 1 张图片" : `附上 ${attachments.length} 张图片`;
+      return attachments.length === 1
+        ? tr("附上 1 张图片", "1 image attached")
+        : tr("附上 {count} 张图片", "{count} images attached", { count: attachments.length });
     }
     return attachments.length === 1
-      ? `附上 ${attachments[0]!.name}`
-      : `附上 ${attachments.length} 个附件`;
+      ? tr("附上 {name}", "Attached {name}", { name: attachments[0]!.name })
+      : tr("附上 {count} 个附件", "{count} attachments", { count: attachments.length });
   }
   if (attachmentNames.length > 0) {
     return attachmentNames.length === 1
-      ? `附上 ${attachmentNames[0]!}`
-      : `附上 ${attachmentNames.length} 个附件`;
+      ? tr("附上 {name}", "Attached {name}", { name: attachmentNames[0]! })
+      : tr("附上 {count} 个附件", "{count} attachments", { count: attachmentNames.length });
   }
   return "";
 }
@@ -229,7 +232,7 @@ export function extractMatterQueueDockState(params: {
       linkedMail?.metadata?.emptyText === true,
     ).trim();
     const attachmentSummary = buildAttachmentFallbackSummary(attachments, attachmentNames);
-    const displaySummary = text || attachmentSummary || followup.title?.trim() || "排队补充要求";
+    const displaySummary = text || attachmentSummary || followup.title?.trim() || tr("排队补充要求", "Queued follow-up");
     const isSynthetic = linkedMail ? isSyntheticBossInstructionItem(linkedMail) : false;
     const interveningAgentId = typeof linkedMail?.metadata?.interveningAgentId === "string"
       ? linkedMail.metadata.interveningAgentId

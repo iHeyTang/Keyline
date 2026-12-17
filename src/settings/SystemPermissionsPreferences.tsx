@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { tr as translate, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsHeading } from "./controls";
 import { PermissionGlyph } from "../shared/PermissionPromptBanner";
 import {
@@ -12,22 +13,78 @@ import {
 } from "../shared/system-permissions";
 import "./system-permissions.css";
 
-function statusLabel(item: SystemPermissionItem): { text: string; tone: "granted" | "pending" | "denied" | "muted" } {
+type TrFn = ReturnType<typeof useI18n>["tr"];
+
+function statusLabel(
+  item: SystemPermissionItem,
+  tr: TrFn,
+): { text: string; tone: "granted" | "pending" | "denied" | "muted" } {
   switch (item.status) {
     case "granted":
-      return { text: "已授权", tone: "granted" };
+      return { text: tr("已授权", "Granted"), tone: "granted" };
     case "not_determined":
-      return { text: "未授权", tone: "pending" };
+      return { text: tr("未授权", "Not Requested"), tone: "pending" };
     case "denied":
-      return { text: "未开启", tone: "denied" };
+      return { text: tr("未开启", "Disabled"), tone: "denied" };
     case "restricted":
-      return { text: "受系统限制", tone: "denied" };
+      return { text: tr("受系统限制", "Restricted"), tone: "denied" };
     default:
-      return { text: "需在应用包内使用", tone: "muted" };
+      return { text: tr("需在应用包内使用", "App Bundle Required"), tone: "muted" };
+  }
+}
+
+function localizedPermissionCopy(
+  item: SystemPermissionItem,
+  tr: TrFn,
+): { title: string; description: string; settingsPath: string } {
+  switch (item.kind) {
+    case "microphone":
+      return {
+        title: tr(item.title, "Microphone"),
+        description: tr(item.description, "Voice input for commands, conversations, and task descriptions"),
+        settingsPath: tr(item.settingsPath, "System Settings → Privacy & Security → Microphone"),
+      };
+    case "speech_recognition":
+      return {
+        title: tr(item.title, "Speech Recognition"),
+        description: tr(item.description, "Transcribe spoken input to text in real time"),
+        settingsPath: tr(item.settingsPath, "System Settings → Privacy & Security → Speech Recognition"),
+      };
+    case "screen_recording":
+      return {
+        title: tr(item.title, "Screen Recording"),
+        description: tr(item.description, "Global area screenshot (⇧⌥A) and screen color picker"),
+        settingsPath: tr(item.settingsPath, "System Settings → Privacy & Security → Screen Recording"),
+      };
+    case "accessibility":
+      return {
+        title: tr(item.title, "Accessibility"),
+        description: tr(item.description, "Read text selections in other apps and replace rewritten text in place"),
+        settingsPath: tr(item.settingsPath, "System Settings → Privacy & Security → Accessibility"),
+      };
+    case "input_monitoring":
+      return {
+        title: tr(item.title, "Input Monitoring"),
+        description: tr(item.description, "Double-tap Command for Quick Dispatch and long-press right-click for Context Panel"),
+        settingsPath: tr(item.settingsPath, "System Settings → Privacy & Security → Input Monitoring"),
+      };
+    case "notifications":
+      return {
+        title: tr(item.title, "System Notifications"),
+        description: tr(item.description, "Desktop alerts for completed tasks, pending decisions, and errors"),
+        settingsPath: tr(item.settingsPath, "System Settings → Notifications → Keyline"),
+      };
+    default:
+      return {
+        title: item.title,
+        description: item.description,
+        settingsPath: item.settingsPath,
+      };
   }
 }
 
 export function SystemPermissionsPreferences() {
+  const { tr } = useI18n();
   const [snapshot, setSnapshot] = useState<SystemPermissionsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -46,7 +103,7 @@ export function SystemPermissionsPreferences() {
       })
       .catch((failure: unknown) => {
         if (rev !== revRef.current) return;
-        setError(typeof failure === "string" ? failure : "无法读取系统权限状态。");
+        setError(typeof failure === "string" ? failure : translate("无法读取系统权限状态。", "Unable to read system permission status."));
       })
       .finally(() => {
         if (rev === revRef.current) {
@@ -87,7 +144,7 @@ export function SystemPermissionsPreferences() {
       const updated = await requestSystemPermission(item.kind);
       if (updated) setSnapshot(updated);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "无法执行授权操作。");
+      setError(typeof failure === "string" ? failure : tr("无法执行授权操作。", "Unable to perform authorization action."));
     } finally {
       setBusyKind(null);
     }
@@ -100,14 +157,15 @@ export function SystemPermissionsPreferences() {
     try {
       await openSystemPermissionSettings(kind);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "无法打开系统设置。");
+      setError(typeof failure === "string" ? failure : tr("无法打开系统设置。", "Unable to open System Settings."));
     } finally {
       setBusyKind(null);
     }
   }
 
   function renderRow(item: SystemPermissionItem) {
-    const status = statusLabel(item);
+    const status = statusLabel(item, tr);
+    const copy = localizedPermissionCopy(item, tr);
     const isBusy = busyKind === item.kind;
     const isDirectRequest = item.status === "not_determined"
       && (item.kind === "microphone" || item.kind === "speech_recognition" || item.kind === "notifications");
@@ -118,8 +176,8 @@ export function SystemPermissionsPreferences() {
           <PermissionGlyph kind={item.kind} size={15} />
         </span>
         <div className="perm-row-copy">
-          <div className="perm-row-title">{item.title}</div>
-          <div className="perm-row-desc">{item.description}</div>
+          <div className="perm-row-title">{copy.title}</div>
+          <div className="perm-row-desc">{copy.description}</div>
         </div>
         <div className="perm-row-control">
           <span className="perm-status-pill" data-tone={status.tone}>
@@ -133,13 +191,13 @@ export function SystemPermissionsPreferences() {
                 disabled={Boolean(busyKind)}
                 onClick={() => { void handleAction(item); }}
               >
-                {isBusy ? "请求中…" : "申请权限"}
+                {isBusy ? tr("请求中…", "Requesting…") : tr("申请权限", "Request Access")}
               </Button>
             ) : (
               <Button
                 variant="capsule"
                 disabled={Boolean(busyKind)}
-                title={item.settingsPath}
+                title={copy.settingsPath}
                 onClick={() => {
                   if (
                     item.kind === "accessibility"
@@ -152,7 +210,7 @@ export function SystemPermissionsPreferences() {
                   }
                 }}
               >
-                {isBusy ? "打开中…" : "前往设置 ↗"}
+                {isBusy ? tr("打开中…", "Opening…") : tr("前往设置 ↗", "Open Settings ↗")}
               </Button>
             )
           )}
@@ -165,20 +223,20 @@ export function SystemPermissionsPreferences() {
     <section className="settings-page perm-settings-page" aria-labelledby="permissions-settings-heading">
       <SettingsHeading
         id="permissions-settings-heading"
-        title="系统权限"
+        title={tr("系统权限", "System Permissions")}
         actions={
           <Button
             variant="capsule"
             disabled={refreshing}
             onClick={() => refresh(false)}
           >
-            {refreshing ? "检测中…" : "刷新状态"}
+            {refreshing ? tr("检测中…", "Checking…") : tr("刷新状态", "Refresh")}
           </Button>
         }
       />
 
       {loading && !snapshot ? (
-        <p className="settings-note" role="status">正在检测系统权限状态…</p>
+        <p className="settings-note" role="status">{tr("正在检测系统权限状态…", "Checking system permissions…")}</p>
       ) : snapshot && !snapshot.supported ? (
         <SettingsGroup>
           <div className="perm-summary-card">
@@ -188,8 +246,8 @@ export function SystemPermissionsPreferences() {
               </svg>
             </span>
             <div className="perm-summary-copy">
-              <div className="perm-summary-title">当前系统无需额外授权</div>
-              <div className="perm-summary-sub">Keyline 各项能力已在当前平台就绪。</div>
+              <div className="perm-summary-title">{tr("当前系统无需额外授权", "No Additional Permissions Required")}</div>
+              <div className="perm-summary-sub">{tr("Keyline 各项能力已在当前平台就绪。", "All Keyline capabilities are ready on this platform.")}</div>
             </div>
           </div>
         </SettingsGroup>
@@ -210,22 +268,24 @@ export function SystemPermissionsPreferences() {
               </span>
               <div className="perm-summary-copy">
                 <div className="perm-summary-title">
-                  {allGranted ? "全部系统权限已就绪" : `已授权 ${grantedCount} / ${totalCount} 项系统权限`}
+                  {allGranted
+                    ? tr("全部系统权限已就绪", "All system permissions are ready")
+                    : tr("已授权 {granted} / {total} 项系统权限", "{granted} of {total} system permissions granted", { granted: grantedCount, total: totalCount })}
                 </div>
                 <div className="perm-summary-sub">
                   {allGranted
-                    ? "语音输入、截屏与右键闪派、桌面提醒均可正常使用。"
-                    : "点击对应项即可申请或直达 macOS 隐私设置；开启后切回 Keyline 将自动刷新。"}
+                    ? tr("语音输入、截屏与右键闪派、桌面提醒均可正常使用。", "Voice input, screenshot & right-click Quick Dispatch, and desktop alerts are ready to use.")
+                    : tr("点击对应项即可申请或直达 macOS 隐私设置；开启后切回 Keyline 将自动刷新。", "Click any item to request access or open macOS Privacy settings; status refreshes automatically when you return to Keyline.")}
                 </div>
               </div>
             </div>
           </SettingsGroup>
 
-          <SettingsGroup title="语音与截屏">
+          <SettingsGroup title={tr("语音与截屏", "Voice & Screen Capture")}>
             {inputCaptureItems.map(renderRow)}
           </SettingsGroup>
 
-          <SettingsGroup title="全局交互与提醒">
+          <SettingsGroup title={tr("全局交互与提醒", "Global Interaction & Alerts")}>
             {systemInteractionItems.map(renderRow)}
           </SettingsGroup>
         </>

@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export type NativeNotificationDeliveryStatus =
   | "delivered"
   | "delivered_to_pet"
@@ -24,38 +26,53 @@ export function formatNotificationTestReport(
   report: NativeNotificationDeliveryReport | null | undefined,
 ): DesktopNotificationTestFeedback {
   if (!report) {
-    return { notice: "已发送测试通知" };
+    return { notice: tr("已发送测试通知", "Test notification sent") };
   }
   switch (report.status) {
     case "delivered":
-      return { notice: "已送达系统通知" };
+      return { notice: tr("已送达系统通知", "Delivered to system notifications") };
     case "delivered_to_pet":
-      return { notice: "已在桌面宠物弹出测试提醒" };
+      return { notice: tr("已在桌面宠物弹出测试提醒", "Test alert shown on Desktop Pet") };
     case "banners_disabled":
       return {
-        notice: "已送达通知中心",
-        error: "测试通知已进入通知中心，但当前横幅样式为「无」，请在「系统设置 → 通知」中改为「横幅」或「提醒」。",
+        notice: tr("已送达通知中心", "Delivered to Notification Center"),
+        error: tr(
+          "测试通知已进入通知中心，但当前横幅样式为「无」，请在「系统设置 → 通知」中改为「横幅」或「提醒」。",
+          "The test notification reached Notification Center, but alert style is set to \"None\". Change it to \"Banners\" or \"Alerts\" in System Settings → Notifications.",
+        ),
       };
     case "delivered_quietly":
       return {
-        notice: "已送达通知中心",
+        notice: tr("已送达通知中心", "Delivered to Notification Center"),
         error: report.displayMirrored
-          ? "测试通知已送达，但当前处于屏幕镜像状态，macOS 默认隐藏横幅；如需显示请在「系统设置 → 通知」开启「镜像或共享显示器时允许通知」。"
-          : "测试通知已静默送达右上角通知中心；如需弹出横幅，请在「系统设置 → 通知」开启横幅提醒。",
+          ? tr(
+            "测试通知已送达，但当前处于屏幕镜像状态，macOS 默认隐藏横幅；如需显示请在「系统设置 → 通知」开启「镜像或共享显示器时允许通知」。",
+            "The test notification was delivered, but macOS hides banners while mirroring your display. Enable \"Allow notifications when mirroring or sharing the display\" in System Settings → Notifications to show them.",
+          )
+          : tr(
+            "测试通知已静默送达右上角通知中心；如需弹出横幅，请在「系统设置 → 通知」开启横幅提醒。",
+            "The test notification was delivered quietly to Notification Center. Enable banner alerts in System Settings → Notifications to show pop-up banners.",
+          ),
       };
     case "denied":
       return {
         permissionDenied: true,
-        error: "系统未开启 Keyline 通知权限，请先在「系统设置 → 通知」中开启允许通知。",
+        error: tr(
+          "系统未开启 Keyline 通知权限，请先在「系统设置 → 通知」中开启允许通知。",
+          "Notifications are disabled for Keyline. Enable \"Allow Notifications\" in System Settings → Notifications first.",
+        ),
       };
     case "unsupported":
       return {
-        error: report.detail || "当前运行环境不支持原生系统横幅通知。",
+        error: report.detail || tr(
+          "当前运行环境不支持原生系统横幅通知。",
+          "Native system banner notifications are not supported in this environment.",
+        ),
       };
     case "failed":
     default:
       return {
-        error: report.detail || "发送测试通知失败。",
+        error: report.detail || tr("发送测试通知失败。", "Failed to send test notification."),
       };
   }
 }

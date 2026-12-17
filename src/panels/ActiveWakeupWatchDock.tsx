@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useState } from "react";
 import type { ActiveWakeupWatchSummary } from "../../packages/agent/protocol.ts";
+import { useI18n } from "../shared/i18n";
 import {
   buildWakeupWatchDockSummary,
   formatWakeupAgoLabel,
@@ -27,6 +28,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
   onCheckWatchNow,
   onTriggerWatchNow,
 }: ActiveWakeupWatchDockProps) {
+  const { tr } = useI18n();
   const activeWatches = watches.filter((w) => w.status === "active");
   const [expanded, setExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -109,13 +111,15 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
   const singleWatch = activeWatches.length === 1 ? activeWatches[0] : undefined;
   const nextLabel = summary.soonestNextCheckAt
     ? formatWakeupNextCheckLabel(summary.soonestNextCheckAt, nowMs)
-    : `已等待 ${formatWakeupDurationBrief(nowMs - summary.oldestCreatedAt)}`;
+    : tr("已等待 {duration}", "Waited {duration}", {
+        duration: formatWakeupDurationBrief(nowMs - summary.oldestCreatedAt),
+      });
 
   return (
     <section
       className={`pp-async-cmd-dock pp-wakeup-watch-dock${className ? ` ${className}` : ""}`}
       data-expanded={expanded || undefined}
-      aria-label="长周期异步唤醒监听状态"
+      aria-label={tr("长周期异步唤醒监听状态", "Long-running async wakeup watch status")}
       role="status"
       aria-live="polite"
     >
@@ -125,7 +129,12 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
           className="pp-async-cmd-toggle"
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
-          title={singleWatch ? `${singleWatch.label}（${singleWatch.configSummary}）` : summary.headline}
+          title={singleWatch
+            ? tr("{label}（{config}）", "{label} ({config})", {
+                label: singleWatch.label,
+                config: singleWatch.configSummary,
+              })
+            : summary.headline}
         >
           <span className="pp-async-cmd-dot pp-wakeup-watch-dot" aria-hidden="true" />
           <span className="pp-async-cmd-headline">{summary.headline}</span>
@@ -143,7 +152,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
               disabled={Boolean(busyCheck[singleWatch.watchId])}
               onClick={() => { void handleCheckNow(singleWatch.watchId); }}
             >
-              {busyCheck[singleWatch.watchId] ? "检测中…" : "立即检测"}
+              {busyCheck[singleWatch.watchId] ? tr("检测中…", "Checking…") : tr("立即检测", "Check Now")}
             </button>
           )}
           <button
@@ -152,7 +161,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
           >
-            <span>{expanded ? "收起" : "详情"}</span>
+            <span>{expanded ? tr("收起", "Collapse") : tr("详情", "Details")}</span>
             <svg
               className="pp-async-cmd-chev"
               data-open={expanded || undefined}
@@ -177,7 +186,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
               disabled={Boolean(busyCancel[singleWatch.watchId])}
               onClick={() => { void handleCancel(singleWatch.watchId); }}
             >
-              {busyCancel[singleWatch.watchId] ? "取消中…" : "取消"}
+              {busyCancel[singleWatch.watchId] ? tr("取消中…", "Canceling…") : tr("取消", "Cancel")}
             </button>
           )}
         </div>
@@ -190,10 +199,12 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
             const itemNext = formatWakeupNextCheckLabel(w.nextCheckAt, nowMs);
             const itemAgo = formatWakeupAgoLabel(w.lastCheckedAt, nowMs);
             const ttlRemain = w.expiresAt && w.expiresAt > nowMs
-              ? `最长还等 ${formatWakeupDurationBrief(w.expiresAt - nowMs)}`
+              ? tr("最长还等 {duration}", "Up to {duration} left", {
+                  duration: formatWakeupDurationBrief(w.expiresAt - nowMs),
+                })
               : "";
             const canCheck = supportsWakeupManualCheck(w.kind) && Boolean(onCheckWatchNow);
-            const statusText = lastManualNote[w.watchId] || w.lastSummary || "等待触发中…";
+            const statusText = lastManualNote[w.watchId] || w.lastSummary || tr("等待触发中…", "Waiting for trigger…");
 
             return (
               <div key={w.watchId} className="pp-async-cmd-item">
@@ -206,7 +217,9 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                   <div className="pp-async-cmd-item-meta">
                     <span className="pp-mono">
                       {[
-                        w.checkCount > 0 ? `已检 ${w.checkCount} 次` : "实时值守",
+                        w.checkCount > 0
+                          ? tr("已检 {count} 次", "Checked {count}x", { count: w.checkCount })
+                          : tr("实时值守", "Live watch"),
                         itemNext,
                         ttlRemain,
                       ].filter(Boolean).join(" · ")}
@@ -218,7 +231,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                         disabled={Boolean(busyCheck[w.watchId])}
                         onClick={() => { void handleCheckNow(w.watchId); }}
                       >
-                        {busyCheck[w.watchId] ? "检测中…" : "立即检测"}
+                        {busyCheck[w.watchId] ? tr("检测中…", "Checking…") : tr("立即检测", "Check Now")}
                       </button>
                     )}
                     {onTriggerWatchNow && (
@@ -228,7 +241,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                         disabled={Boolean(busyTrigger[w.watchId])}
                         onClick={() => { void handleTriggerNow(w.watchId); }}
                       >
-                        {busyTrigger[w.watchId] ? "唤醒中…" : "立即唤醒"}
+                        {busyTrigger[w.watchId] ? tr("唤醒中…", "Waking…") : tr("立即唤醒", "Wake Now")}
                       </button>
                     )}
                     {activeWatches.length > 1 && (
@@ -239,7 +252,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                         disabled={Boolean(busyCancel[w.watchId])}
                         onClick={() => { void handleCancel(w.watchId); }}
                       >
-                        {busyCancel[w.watchId] ? "取消中…" : "取消"}
+                        {busyCancel[w.watchId] ? tr("取消中…", "Canceling…") : tr("取消", "Cancel")}
                       </button>
                     )}
                   </div>
@@ -252,26 +265,35 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                 {w.signalUrl && (
                   <div className="pp-async-cmd-log-head">
                     <span className="pp-async-cmd-log-meta">
-                      本地回调地址：<code className="pp-async-cmd-id">{w.signalUrl}</code>
+                      {tr("本地回调地址：", "Local callback URL: ")}<code className="pp-async-cmd-id">{w.signalUrl}</code>
                     </span>
                     <button
                       type="button"
                       className="pp-async-cmd-link-btn"
                       onClick={() => { void handleCopySignal(w.watchId, w.signalUrl!); }}
                     >
-                      {copiedId === w.watchId ? "已复制回调地址" : "复制回调地址"}
+                      {copiedId === w.watchId ? tr("已复制回调地址", "Callback URL copied") : tr("复制回调地址", "Copy callback URL")}
                     </button>
                   </div>
                 )}
 
                 <div className="pp-async-cmd-item-plan">
-                  命中后将自动唤醒 {partnerName?.trim() || "伙伴"}：{w.wakePrompt}
+                  {tr(
+                    "命中后将自动唤醒 {partner}：{prompt}",
+                    "Will automatically wake {partner} when matched: {prompt}",
+                    {
+                      partner: partnerName?.trim() || tr("伙伴", "Partner"),
+                      prompt: w.wakePrompt,
+                    },
+                  )}
                 </div>
 
                 <div className="pp-async-cmd-log-head">
                   <span className="pp-async-cmd-log-meta">
-                    最近状态{itemAgo ? `（${itemAgo}）` : ""}：{statusText}
-                    {w.lastError ? ` · 最近错误：${w.lastError}` : ""}
+                    {itemAgo
+                      ? tr("最近状态（{ago}）：{status}", "Latest status ({ago}): {status}", { ago: itemAgo, status: statusText })
+                      : tr("最近状态：{status}", "Latest status: {status}", { status: statusText })}
+                    {w.lastError ? tr(" · 最近错误：{error}", " · Last error: {error}", { error: w.lastError }) : ""}
                   </span>
                 </div>
 

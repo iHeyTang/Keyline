@@ -40,9 +40,16 @@ function setCancelAutofocus(button) {
   if (button) button.autofocus = true;
 }
 
+function defaultCancelLabel() {
+  return typeof document !== "undefined" && document.documentElement?.lang?.toLowerCase().startsWith("en")
+    ? "Cancel"
+    : "取消";
+}
+
 export const ConfirmModal = forwardRef(function ConfirmModal({
-  onCancel, onConfirm, cancelLabel = "取消", confirmLabel, busy = false, destructive = false, ...props
+  onCancel, onConfirm, cancelLabel, confirmLabel, busy = false, destructive = false, ...props
 }, ref) {
+  const resolvedCancelLabel = cancelLabel ?? defaultCancelLabel();
   function cancel() {
     if (!busy) onCancel();
   }
@@ -56,7 +63,7 @@ export const ConfirmModal = forwardRef(function ConfirmModal({
     actions: [
       createElement(Button, {
         key: "cancel", ref: setCancelAutofocus, variant: "text", disabled: busy, onClick: cancel,
-      }, cancelLabel),
+      }, resolvedCancelLabel),
       createElement(Button, {
         key: "confirm",
         variant: "filled",
