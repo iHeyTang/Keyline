@@ -107,6 +107,7 @@ export function TemplateShareModal({
   const [uploadedPluginBase64, setUploadedPluginBase64] = useState<string | null>(null);
   const [uploadedPluginFilename, setUploadedPluginFilename] = useState<string | null>(null);
   const pluginFileInputRef = useRef<HTMLInputElement>(null);
+  const iconFileInputRef = useRef<HTMLInputElement>(null);
 
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
@@ -146,6 +147,7 @@ export function TemplateShareModal({
     setSummary("");
     setDescription("");
     setTagsRaw("");
+    setIcon("🧩");
     setVersion("1.0.0");
     setVisibility("public");
     setKeepRemixAttribution(true);
@@ -190,6 +192,7 @@ export function TemplateShareModal({
           setSummary(res.suggestedSummary || "");
           setCategory(res.suggestedCategory || "engineering");
           if (res.suggestedVersion) setVersion(res.suggestedVersion);
+          if (res.suggestedIcon) setIcon(res.suggestedIcon);
         }
       })
       .catch((err) => {
@@ -256,6 +259,36 @@ export function TemplateShareModal({
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "读取 .kplugin 文件失败。");
+    }
+  };
+
+  const handleIconFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > 48 * 1024) {
+      setError("图标文件不能超过 48 KB（推荐使用 SVG 或小尺寸 PNG/WebP）。");
+      return;
+    }
+    const ext = file.name.toLowerCase();
+    const mime = file.type
+      || (ext.endsWith(".svg") ? "image/svg+xml"
+        : ext.endsWith(".png") ? "image/png"
+          : ext.endsWith(".webp") ? "image/webp"
+            : ext.endsWith(".jpg") || ext.endsWith(".jpeg") ? "image/jpeg"
+              : "");
+    if (!["image/svg+xml", "image/png", "image/jpeg", "image/webp"].includes(mime)) {
+      setError("仅支持 SVG / PNG / JPEG / WebP 格式图标。");
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      const b64 = arrayBufferToBase64(buf);
+      setTouchedMeta(true);
+      setIcon(`data:${mime};base64,${b64}`);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "读取图标文件失败。");
     }
   };
 
@@ -339,6 +372,7 @@ export function TemplateShareModal({
   return (
     <Modal
       open={open}
+      className="kl-market-share-modal"
       title={
         publishedResult
           ? "发布成功，分享链接已就绪"
@@ -752,15 +786,56 @@ export function TemplateShareModal({
               </div>
               <div className="kl-pack-field">
                 <label>图标 / 版本号</label>
-                <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  ref={iconFileInputRef}
+                  type="file"
+                  accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp"
+                  style={{ display: "none" }}
+                  onChange={(e) => void handleIconFileUpload(e)}
+                />
+                <div className="kl-pack-icon-picker">
+                  <div
+                    className="kl-pack-icon-preview"
+                    data-has-image={icon.startsWith("data:image/") ? "true" : "false"}
+                  >
+                    {icon.startsWith("data:image/") ? (
+                      <img src={icon} alt="" />
+                    ) : (
+                      icon || "🧩"
+                    )}
+                  </div>
+                  <Button
+                    size="small"
+                    variant="glass"
+                    onClick={() => iconFileInputRef.current?.click()}
+                  >
+                    上传图标
+                  </Button>
+                  {!icon.startsWith("data:image/") ? (
+                    <input
+                      className="kl-pack-input"
+                      style={{ width: 52, textAlign: "center" }}
+                      value={icon}
+                      onChange={(e) => {
+                        setTouchedMeta(true);
+                        setIcon(e.target.value);
+                      }}
+                    />
+                  ) : (
+                    <Button
+                      size="small"
+                      variant="text"
+                      onClick={() => {
+                        setTouchedMeta(true);
+                        setIcon("🧩");
+                      }}
+                    >
+                      重置
+                    </Button>
+                  )}
                   <input
                     className="kl-pack-input"
-                    style={{ width: 64, textAlign: "center" }}
-                    value={icon}
-                    onChange={(e) => setIcon(e.target.value)}
-                  />
-                  <input
-                    className="kl-pack-input"
+                    style={{ flex: "1 1 80px" }}
                     value={version}
                     placeholder="1.0.0"
                     onChange={(e) => setVersion(e.target.value)}
