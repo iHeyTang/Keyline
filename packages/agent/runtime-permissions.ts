@@ -551,6 +551,9 @@ export function sanitizeRuntimePermissionDetail(
   if (typeof safe.upstreamAutoReviewed === "boolean") {
     compact.upstreamAutoReviewed = safe.upstreamAutoReviewed;
   }
+  if (typeof safe.staticAutoApproveDecision === "string") {
+    compact.staticAutoApproveDecision = safe.staticAutoApproveDecision;
+  }
   return compact;
 }
 
@@ -724,6 +727,52 @@ export function classifyRuntimePermissionAction(
     return { decision: "allow", actionKind };
   }
   return { decision: "ask", actionKind };
+}
+
+/**
+ * In Codex `auto_review` / Claude `auto` parity mode, only pure read-only operations,
+ * Keyline's own native MCP tools, and standard non-sensitive in-workspace file edits
+ * bypass the AI safety classifier at 0ms. Every shell command execution and every other
+ * action defers to the AI safety classifier.
+ */
+export function shouldDeferAutoApproveToAiReviewer(
+  title: string,
+  kindRaw = "",
+  rawInput?: unknown,
+): boolean {
+  const kind = kindRaw.toLowerCase();
+  const titleLower = title.toLowerCase();
+  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve")) {
+    return false;
+  }
+  const inputText = typeof rawInput === "string"
+    ? rawInput
+    : (rawInput !== undefined ? JSON.stringify(rawInput) : "");
+  const haystack = `${titleLower} ${kind} ${inputText}`.toLowerCase();
+  const explicitShellCommand = extractShellCommandFromInput(rawInput);
+  const effectiveShellCommand = explicitShellCommand
+    ?? ((kind === "execute" || !kind) && looksLikeShellCommandTitle(title) ? title.trim() : undefined);
+  const isFileReadKind = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind);
+  const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
+  const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
+
+  const isReadOnlyOp = isFileReadKind
+    || (!effectiveShellCommand && !isExecKind
+      && /\b(read_file|view_file|list_dir|grep|glob|search|read|webfetch|websearch)\b/.test(haystack)
+      && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack));
+  if (isReadOnlyOp && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
+    return false;
+  }
+
+  const isEditOp = isFileEditKind
+    || (!effectiveShellCommand && !isExecKind
+      && /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
+      && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
+  if (isEditOp && !EXTENSION_WRITE_ACTION_RE.test(titleLower) && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
+    return false;
+  }
+
+  return true;
 }
 
 export function summarizeToolInputPreview(input: unknown, maxChars = 600): string | undefined {

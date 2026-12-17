@@ -24,6 +24,7 @@ import {
   normalizePermissionDecision,
   PauseableTimeout,
   sanitizeRuntimePermissionDetail,
+  shouldDeferAutoApproveToAiReviewer,
   summarizeToolInputPreview,
   type RuntimePermissionCallback,
   type RuntimePermissionRequest,
@@ -112,6 +113,8 @@ export interface RuntimeLaunchRequest {
   timeoutMinFloorMs?: number;
   signal: AbortSignal;
   executionSafetyMode?: ExecutionSafetyMode;
+  /** When true under `auto_approve`, routes all non-readonly/non-basic-edit actions through `onPermissionRequest` for AI safety classification. */
+  aiAutoReviewEnabled?: boolean;
   osSandbox?: OsSandboxSettings;
   onPermissionRequest?: RuntimePermissionCallback;
   onSteerReady?: (steer: RuntimeSteerHandler | null) => void;
@@ -2342,6 +2345,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       && !args.includes("--dangerously-skip-permissions");
     if (canUseClaudeControl) {
       let claudeBoundSessionId = useResume ? request.resumeSessionId : undefined;
+      const permModeIdx = args.indexOf("--permission-mode");
+      const claudeNativeAutoMode = safetyMode === "auto_approve"
+        && permModeIdx >= 0
+        && args[permModeIdx + 1] === "auto";
       await runClaudeStreamControl(
         {
           executable,
@@ -2351,6 +2358,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           fullPrompt: activePrompt,
           env: extendedEnv(envExtra),
           safetyMode,
+          ...(claudeNativeAutoMode ? { upstreamAutoReviewed: true } : {}),
           engineLabel: request.provider.name || "Claude Code",
           killGracefully,
           formatCliFailureMessage,
@@ -3169,12 +3177,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const options = Array.isArray(params.options)
           ? params.options as { optionId?: string; kind?: string; name?: string }[]
           : [];
+        const effectiveSafetyMode = turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write";
         const classified = classifyAcpPermissionRequest(
           rawTitle,
           params,
-          turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write",
+          effectiveSafetyMode,
           cwd,
         );
+        const deferToAiReviewer = effectiveSafetyMode === "auto_approve"
+          && turn.request.aiAutoReviewEnabled === true
+          && Boolean(turn.request.onPermissionRequest)
+          && shouldDeferAutoApproveToAiReviewer(rawTitle, kindRaw, rawInput);
         const sessionKey = turn.sessionId() || "__default__";
         const engineLabel = turn.request.provider.name || "ACP";
         const inspection = inspectRuntimePermissionRequest({
@@ -3213,7 +3226,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           let callbackError: string | undefined;
 
           try {
-            if (classified.decision === "allow") {
+            if (classified.decision === "allow" && !deferToAiReviewer) {
               approved = true;
             } else if (classified.decision === "reject") {
               approved = false;
@@ -3241,6 +3254,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                       ...(cwd ? { cwd } : {}),
                       ...(paths.length > 0 ? { paths } : {}),
                       ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 1_200) } : {}),
+                      ...(deferToAiReviewer ? { staticAutoApproveDecision: classified.decision } : {}),
                       ...buildInspectionDetailFields(inspection),
                     }),
                   }),
