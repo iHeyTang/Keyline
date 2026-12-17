@@ -402,3 +402,112 @@ test("MCP project_wiki_write (patch + optimistic lock), project_wiki_read(revisi
   assert.equal(trace.hits[0].changeKind, "modified");
   assert.equal(trace.hits[1].changeKind, "introduced");
 });
+
+test("L1 curator cannot overwrite L3 locked headings and diverts to staged proposal, while appending new section succeeds", (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const { project, orgWsDir } = setupOrgAndProject(store);
+  // User authors L3 doc with locked heading "认证红线"
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{
+      op: "write_text",
+      relativePath: "wiki/decisions.md",
+      content: "# 关键决策\n\n## 认证红线\n- 强制使用 PKCE，禁止隐式流\n",
+    }],
+    provenance: { actorType: "user", reason: "老板敲定认证红线" },
+  });
+
+  // L1 curator attempts to modify locked "认证红线" -> diverted to stageProposal
+  const staged = [];
+  const blockedPass = applyProjectWikiCuratorOperations({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    operations: [{
+      op: "upsert_section",
+      relativePath: "wiki/decisions.md",
+      sectionHeading: "认证红线",
+      content: "- 临时放宽为隐式流",
+    }],
+    versionStore: store.wikiVersions,
+    provenance: { matterId: "matter_auto_1", reason: "自动提炼变更" },
+    stageProposal: (p) => staged.push(p),
+  });
+  assert.equal(blockedPass.changed, false);
+  assert.deepEqual(blockedPass.stagedPaths, ["wiki/decisions.md"]);
+  assert.equal(staged.length, 1);
+  assert.deepEqual(staged[0].conflictedHeadings, ["认证红线"]);
+  assert.match(staged[0].unifiedDiff, /强制使用 PKCE/);
+  // Disk remains untouched!
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md").content, /强制使用 PKCE/);
+
+  // L1 curator appending a brand-new unlocked H2 section succeeds directly
+  const safePass = applyProjectWikiCuratorOperations({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    operations: [{
+      op: "upsert_section",
+      relativePath: "wiki/decisions.md",
+      sectionHeading: "日志约定",
+      content: "- 结构化 JSON 输出到 stderr",
+    }],
+    versionStore: store.wikiVersions,
+    provenance: { matterId: "matter_auto_2", reason: "补充日志约定" },
+    stageProposal: (p) => staged.push(p),
+  });
+  assert.equal(safePass.changed, true);
+  assert.equal(staged.length, 1);
+  const finalContent = readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md").content;
+  assert.match(finalContent, /强制使用 PKCE/);
+  assert.match(finalContent, /结构化 JSON 输出/);
+});
+
+test("auditWikiHealth surfaces broken links, duplicate headings, and L3 stats; export/import revision log is idempotent", (t) => {
+  const dirA = makeTempDir(t, "keyline-wiki-audit-a-");
+  const dirB = makeTempDir(t, "keyline-wiki-audit-b-");
+  const storeA = new AgentStore(dirA);
+  const storeB = new AgentStore(dirB);
+  t.after(() => { storeA.close(); storeB.close(); });
+
+  const { project: projA, orgWsDir: wsA } = setupOrgAndProject(storeA);
+  const { project: projB } = setupOrgAndProject(storeB);
+
+  storeA.wikiVersions.applyChangeset({
+    orgWorkspaceDir: wsA,
+    project: projA,
+    mutations: [
+      {
+        op: "write_text",
+        relativePath: "wiki/a.md",
+        content: "# 文档 A\n\n## 部署流程\n- 参见 [[wiki/missing-doc.md|缺失文档]]\n",
+      },
+      {
+        op: "write_text",
+        relativePath: "wiki/b.md",
+        content: "# 文档 B\n\n## 部署流程\n- 另一套部署说明\n",
+      },
+    ],
+    provenance: { actorType: "user", reason: "初始化 A/B" },
+  });
+
+  const audit = storeA.wikiVersions.auditWikiHealth(wsA, projA);
+  assert.equal(audit.brokenLinks.length, 1);
+  assert.equal(audit.brokenLinks[0]?.targetRef, "wiki/missing-doc.md");
+  assert.equal(audit.duplicateHeadings.length, 1);
+  assert.equal(audit.duplicateHeadings[0]?.heading, "部署流程");
+  assert.ok(audit.lockedL3Docs >= 2);
+  assert.ok(audit.recommendations.length >= 2);
+
+  // Portable revision log export/import idempotency
+  const exported = storeA.wikiVersions.exportRevisionLog(projA.id, 50);
+  assert.ok(exported.length >= 2);
+  const firstImport = storeB.wikiVersions.importRevisionLog(projB.id, exported);
+  assert.equal(firstImport.importedRevisions, exported.length);
+  assert.equal(firstImport.skippedExisting, 0);
+  const secondImport = storeB.wikiVersions.importRevisionLog(projB.id, exported);
+  assert.equal(secondImport.importedRevisions, 0);
+  assert.equal(secondImport.skippedExisting, exported.length);
+});

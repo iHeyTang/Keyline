@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import type { AgentStore } from "./store.ts";
 import {
   createZipArchiveAsync,
@@ -605,6 +606,18 @@ export async function collectWorkspaceBackupV2Entries(
         maxDepth: 6,
       });
       counts.wikiFiles += added.count;
+    }
+    try {
+      const revLog = store.wikiVersions.exportRevisionLog(p.id, 100);
+      if (revLog.length > 0) {
+        const ndjson = revLog.map((row) => JSON.stringify(row)).join("\n");
+        const gz = gzipSync(Buffer.from(ndjson, "utf8"));
+        if (gz.byteLength <= 2 * 1024 * 1024) {
+          entries.push({ name: `wiki-history/${slug}.ndjson.gz`, data: gz });
+        }
+      }
+    } catch {
+      // Best-effort revision log export
     }
     return {
       id: p.id,
@@ -1768,6 +1781,20 @@ async function restoreParsedWorkspaceBackupV2(
           }
           if (fileExists && !isNewlyCreatedProject) updated.wikiFiles += 1;
           else restored.wikiFiles += 1;
+        }
+      }
+      const histBlob = fileMap.get(`wiki-history/${slug}.ndjson.gz`);
+      if (histBlob) {
+        try {
+          const text = gunzipSync(histBlob).toString("utf8");
+          const parsedEntries = text
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => JSON.parse(line));
+          store.wikiVersions.importRevisionLog(targetProject.id, parsedEntries);
+        } catch {
+          // Best-effort revision log import
         }
       }
     }

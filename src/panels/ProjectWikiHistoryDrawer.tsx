@@ -1,0 +1,439 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useState } from "react";
+import { Button } from "../../packages/ui/index.js";
+import type {
+  StagedActionRecord,
+  TaskProject,
+  WikiActorType,
+  WikiHealthAuditReport,
+  WikiRevisionRecord,
+} from "../../packages/agent/protocol.ts";
+import { getIntlLocale, useI18n } from "../shared/i18n";
+
+export interface WikiHistoryRpcResponse {
+  projectId: string;
+  latestSeq: number;
+  revisions: WikiRevisionRecord[];
+  pendingProposals: StagedActionRecord[];
+}
+
+export interface WikiDiffRpcResponse {
+  projectId: string;
+  relativePath: string;
+  fromSeq: number;
+  toSeq: number;
+  isMetaOnly: boolean;
+  unified: string;
+  stats: { added: number; removed: number; modified: number; unchanged: number; identical: boolean };
+  fromRevision?: WikiRevisionRecord;
+  toRevision?: WikiRevisionRecord;
+}
+
+export function formatWikiActorLabel(
+  actorType: WikiActorType,
+  tr: ReturnType<typeof useI18n>["tr"],
+): string {
+  switch (actorType) {
+    case "user": return tr("你", "You");
+    case "agent": return tr("智能体", "Agent");
+    case "curator": return tr("自动维护", "Auto-Curator");
+    case "signal_flow": return tr("连线流", "Signal Flow");
+    case "external": return tr("外部编辑", "External Edit");
+    case "sync": return tr("设备同步", "Device Sync");
+    case "rollback": return tr("版本回滚", "Rollback");
+    case "gardening": return tr("资料整理", "Gardening");
+  }
+}
+
+function formatRevTime(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat(getIntlLocale(), {
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(ms));
+  } catch {
+    return "";
+  }
+}
+
+export function UnifiedDiffView({ unified }: { unified: string }) {
+  const lines = unified.split("\n").slice(0, 260);
+  return (
+    <pre className="pw-diff-pre">
+      {lines.map((line, idx) => {
+        const kind = line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@")
+          ? "meta"
+          : line.startsWith("+")
+            ? "add"
+            : line.startsWith("-")
+              ? "del"
+              : "ctx";
+        return (
+          <div key={idx} className="pw-diff-line" data-kind={kind}>
+            {line || " "}
+          </div>
+        );
+      })}
+    </pre>
+  );
+}
+
+export function ProjectWikiHistoryDrawer({
+  project,
+  activeRelativePath,
+  refreshKey,
+  onClose,
+  onOpenLink,
+  onSelectFile,
+  onRestored,
+}: {
+  project: TaskProject;
+  activeRelativePath?: string;
+  refreshKey: number;
+  onClose: () => void;
+  onOpenLink: (url: string) => void;
+  onSelectFile?: (relativePath: string) => void;
+  onRestored: () => void;
+}) {
+  const { tr } = useI18n();
+  const [scope, setScope] = useState<"file" | "project">(activeRelativePath ? "file" : "project");
+  const [tab, setTab] = useState<"history" | "audit">("history");
+  const [loading, setLoading] = useState(false);
+  const [revisions, setRevisions] = useState<WikiRevisionRecord[]>([]);
+  const [latestSeq, setLatestSeq] = useState(0);
+  const [selectedDiffKey, setSelectedDiffKey] = useState<string | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffData, setDiffData] = useState<WikiDiffRpcResponse | null>(null);
+  const [rollingBackSeq, setRollingBackSeq] = useState<number | null>(null);
+  const [auditReport, setAuditReport] = useState<WikiHealthAuditReport | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await invoke<WikiHistoryRpcResponse>("agent_workspace_rpc", {
+        method: "project_wiki_history",
+        args: {
+          projectId: project.id,
+          ...(scope === "file" && activeRelativePath ? { relativePath: activeRelativePath } : {}),
+          limit: 40,
+        },
+      });
+      setRevisions(res.revisions ?? []);
+      setLatestSeq(res.latestSeq ?? 0);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [activeRelativePath, project.id, scope]);
+
+  const loadAudit = useCallback(async () => {
+    setAuditLoading(true);
+    setErrorMsg(null);
+    try {
+      const report = await invoke<WikiHealthAuditReport>("agent_workspace_rpc", {
+        method: "project_wiki_audit",
+        args: { projectId: project.id },
+      });
+      setAuditReport(report);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    if (tab === "history") {
+      void loadHistory();
+    } else {
+      void loadAudit();
+    }
+  }, [loadAudit, loadHistory, refreshKey, tab]);
+
+  const handleToggleDiff = async (rev: WikiRevisionRecord, targetPath: string) => {
+    const key = `${rev.seq}:${targetPath}`;
+    if (selectedDiffKey === key) {
+      setSelectedDiffKey(null);
+      setDiffData(null);
+      return;
+    }
+    setSelectedDiffKey(key);
+    setDiffLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await invoke<WikiDiffRpcResponse>("agent_workspace_rpc", {
+        method: "project_wiki_diff",
+        args: {
+          projectId: project.id,
+          relativePath: targetPath,
+          toRevision: rev.seq,
+        },
+      });
+      setDiffData(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setDiffData(null);
+    } finally {
+      setDiffLoading(false);
+    }
+  };
+
+  const handleRollback = async (targetPath: string, seq: number) => {
+    setRollingBackSeq(seq);
+    setErrorMsg(null);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "project_wiki_rollback",
+        args: {
+          projectId: project.id,
+          relativePath: targetPath,
+          targetSeq: seq,
+        },
+      });
+      setSelectedDiffKey(null);
+      setDiffData(null);
+      onRestored();
+      void loadHistory();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRollingBackSeq(null);
+    }
+  };
+
+  return (
+    <aside className="pw-history-drawer" aria-label={tr("版本历史与健康巡检", "Version history and health audit")}>
+      <div className="pw-history-head">
+        <div className="pw-history-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "history"}
+            className="pw-mode-btn"
+            onClick={() => setTab("history")}
+          >
+            {tr("版本历史", "History")}
+            {latestSeq > 0 ? ` · v${latestSeq}` : ""}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "audit"}
+            className="pw-mode-btn"
+            onClick={() => setTab("audit")}
+          >
+            {tr("健康巡检", "Health")}
+          </button>
+        </div>
+        <button
+          type="button"
+          className="pw-head-icon-btn"
+          aria-label={tr("关闭历史抽屉", "Close history drawer")}
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+
+      {tab === "history" && activeRelativePath && (
+        <div className="pw-history-scope">
+          <button
+            type="button"
+            className="pw-scope-pill"
+            data-active={scope === "file" || undefined}
+            onClick={() => setScope("file")}
+          >
+            {tr("当前文档", "This File")}
+          </button>
+          <button
+            type="button"
+            className="pw-scope-pill"
+            data-active={scope === "project" || undefined}
+            onClick={() => setScope("project")}
+          >
+            {tr("全项目动态", "All Project")}
+          </button>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="pw-banner" data-tone="error" role="alert">
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {tab === "history" ? (
+        <div className="pw-history-body">
+          {loading && revisions.length === 0 ? (
+            <div className="pw-history-empty">{tr("正在加载版本记录…", "Loading revisions…")}</div>
+          ) : revisions.length === 0 ? (
+            <div className="pw-history-empty">{tr("暂无版本记录。修改或保存文档后将自动开始追踪演进历史。", "No revisions yet. Edits will be tracked automatically.")}</div>
+          ) : (
+            revisions.map((rev) => {
+              const primaryChange = (scope === "file" && activeRelativePath
+                ? rev.changes.find((c) => c.relativePath === activeRelativePath || c.oldPath === activeRelativePath)
+                : rev.changes[0]) ?? rev.changes[0];
+              const targetPath = primaryChange?.relativePath ?? activeRelativePath ?? "";
+              const diffKey = `${rev.seq}:${targetPath}`;
+              const expanded = selectedDiffKey === diffKey;
+              return (
+                <div key={rev.id} className="pw-rev-card" data-expanded={expanded || undefined}>
+                  <div className="pw-rev-top">
+                    <span className="pw-rev-seq">v{rev.seq}</span>
+                    <span className="pw-rev-actor" data-actor={rev.actorType}>
+                      {formatWikiActorLabel(rev.actorType, tr)}
+                    </span>
+                    {rev.trustLevel === 3 && (
+                      <span className="pw-rev-trust" title={tr("L3 高权威锁定保护", "L3 Protected")}>
+                        L3
+                      </span>
+                    )}
+                    <span className="pw-rev-time">{formatRevTime(rev.createdAt)}</span>
+                  </div>
+
+                  {rev.reason && <div className="pw-rev-reason">{rev.reason}</div>}
+
+                  <div className="pw-rev-files">
+                    {rev.changes.map((ch) => (
+                      <div key={ch.id} className="pw-rev-file-row">
+                        <button
+                          type="button"
+                          className="pw-rev-file-link"
+                          onClick={() => onSelectFile?.(ch.relativePath)}
+                          title={ch.relativePath}
+                        >
+                          {ch.relativePath}
+                        </button>
+                        {(ch.linesAdded > 0 || ch.linesRemoved > 0) && (
+                          <span className="pw-rev-stat">
+                            {ch.linesAdded > 0 && <span className="pw-stat-add">+{ch.linesAdded}</span>}
+                            {ch.linesRemoved > 0 && <span className="pw-stat-del">-{ch.linesRemoved}</span>}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pw-rev-actions">
+                    {targetPath && (
+                      <button
+                        type="button"
+                        className="pw-banner-btn"
+                        onClick={() => { void handleToggleDiff(rev, targetPath); }}
+                      >
+                        {expanded ? tr("收起差异", "Hide Diff") : tr("查看差异", "View Diff")}
+                      </button>
+                    )}
+                    {rev.matterId && (
+                      <button
+                        type="button"
+                        className="pw-banner-btn"
+                        onClick={() => onOpenLink(`keyline://task/${encodeURIComponent(rev.matterId!)}`)}
+                      >
+                        {tr("溯源任务", "Source Task")}
+                      </button>
+                    )}
+                    {targetPath && rev.seq < latestSeq && primaryChange?.fileKind !== "asset" && (
+                      <button
+                        type="button"
+                        className="pw-banner-btn"
+                        disabled={rollingBackSeq !== null}
+                        onClick={() => { void handleRollback(targetPath, rev.seq); }}
+                      >
+                        {rollingBackSeq === rev.seq
+                          ? tr("恢复中…", "Restoring…")
+                          : tr("恢复此版", "Restore")}
+                      </button>
+                    )}
+                  </div>
+
+                  {expanded && (
+                    <div className="pw-diff-box">
+                      {diffLoading ? (
+                        <div className="pw-history-empty">{tr("正在计算差异…", "Computing diff…")}</div>
+                      ) : diffData ? (
+                        <UnifiedDiffView unified={diffData.unified} />
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : (
+        <div className="pw-history-body">
+          {auditLoading && !auditReport ? (
+            <div className="pw-history-empty">{tr("正在巡检项目资料库…", "Auditing library health…")}</div>
+          ) : auditReport ? (
+            <div className="pw-audit-panel">
+              <div className="pw-audit-metrics">
+                <div className="pw-audit-metric">
+                  <strong>{auditReport.totalTrackedDocs}</strong>
+                  <span>{tr("文档数", "Docs")}</span>
+                </div>
+                <div className="pw-audit-metric">
+                  <strong>v{auditReport.latestSeq}</strong>
+                  <span>{tr("总版本", "Revisions")}</span>
+                </div>
+                <div className="pw-audit-metric">
+                  <strong>{auditReport.lockedL3Docs}</strong>
+                  <span>{tr("L3 锁定", "L3 Locked")}</span>
+                </div>
+              </div>
+
+              {auditReport.recommendations.length === 0 ? (
+                <div className="pw-audit-ok">
+                  {tr("资料库结构健康，未发现失效双链、重复主题或明显陈旧文档。", "Library looks healthy: no broken links, duplicate sections, or stale docs found.")}
+                </div>
+              ) : (
+                <ul className="pw-audit-list">
+                  {auditReport.recommendations.map((rec, i) => (
+                    <li key={i}>{rec}</li>
+                  ))}
+                </ul>
+              )}
+
+              {auditReport.brokenLinks.length > 0 && (
+                <div className="pw-audit-group">
+                  <div className="pw-audit-group-title">{tr("失效双链", "Broken Links")}</div>
+                  {auditReport.brokenLinks.slice(0, 10).map((b, i) => (
+                    <div key={i} className="pw-audit-item">
+                      <span>{b.sourcePath}</span>
+                      <code>[[{b.targetRef}]]</code>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {auditReport.duplicateHeadings.length > 0 && (
+                <div className="pw-audit-group">
+                  <div className="pw-audit-group-title">{tr("跨文档重复小节", "Duplicate Sections")}</div>
+                  {auditReport.duplicateHeadings.slice(0, 10).map((d, i) => (
+                    <div key={i} className="pw-audit-item">
+                      <strong>{d.heading}</strong>
+                      <span>{d.paths.join(", ")}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="pw-audit-foot">
+                <Button variant="glass" size="small" onClick={() => { void loadAudit(); }}>
+                  {tr("重新巡检", "Re-audit")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </aside>
+  );
+}

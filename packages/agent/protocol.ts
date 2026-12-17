@@ -824,6 +824,29 @@ export interface WikiTraceHit {
   excerpt: string;
 }
 
+export interface WikiTrustConflict {
+  relativePath: string;
+  currentSeq: number;
+  currentTrustLevel: WikiTrustLevel;
+  attemptedTrustLevel: WikiTrustLevel;
+  conflictedHeadings: string[];
+  reason: string;
+  unifiedDiff: string;
+}
+
+export interface WikiHealthAuditReport {
+  projectId: string;
+  latestSeq: number;
+  totalTrackedDocs: number;
+  revisionsSinceLastGardening: number;
+  lockedL3Docs: number;
+  lockedL3Headings: number;
+  brokenLinks: Array<{ sourcePath: string; targetRef: string }>;
+  duplicateHeadings: Array<{ heading: string; paths: string[] }>;
+  staleDocs: Array<{ relativePath: string; lastSeq: number; updatedAt: number; ageDays: number }>;
+  recommendations: string[];
+}
+
 export interface ProjectWikiDocument {
   projectId: string;
   rootKey: string;
