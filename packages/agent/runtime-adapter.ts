@@ -2294,7 +2294,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       && (!cfg.argsTemplate?.length || isLegacyAgyArgsTemplate(cfg.argsTemplate))
       ? "arg"
       : cfg.promptMode;
-    const { promptValue: argSafePrompt, promptFilePath } = prepareSafeArgPrompt(activePrompt, request.taskDir, effectivePromptMode);
+    const { promptValue: argSafePrompt, promptFilePath } = prepareSafeArgPrompt(
+      activePrompt,
+      request.taskDir,
+      effectivePromptMode,
+      request.quickMode ? 8_000 : undefined,
+    );
     if (promptFilePath && isAbsolute(request.taskDir) && request.taskDir !== request.cwd && !extraReadableDirs.includes(request.taskDir)) {
       extraReadableDirs.push(request.taskDir);
     }
@@ -2855,12 +2860,20 @@ export function classifyAcpPermissionRequest(
   title: string,
   params: Record<string, unknown>,
   safetyMode: ExecutionSafetyMode = "workspace_write",
+  cwd?: string,
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
   const kindRaw = String(toolCall.kind ?? params.kind ?? "");
   const rawInput = toolCall.rawInput ?? toolCall.args ?? params.input;
+  const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
+    ? rawInput as Record<string, unknown>
+    : undefined;
+  const resolvedCwd = cwd?.trim()
+    || (typeof rawInputObj?.cwd === "string" && rawInputObj.cwd.trim() ? rawInputObj.cwd.trim() : undefined)
+    || (typeof rawInputObj?.Cwd === "string" && rawInputObj.Cwd.trim() ? rawInputObj.Cwd.trim() : undefined);
   return classifyRuntimePermissionAction(title, kindRaw, rawInput, safetyMode, {
     editActionKind: "destructive_command",
+    ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   });
 }
 
@@ -3151,6 +3164,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           rawTitle,
           params,
           turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write",
+          cwd,
         );
         const sessionKey = turn.sessionId() || "__default__";
         const engineLabel = turn.request.provider.name || "ACP";
@@ -3164,7 +3178,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           cwd,
           paths,
         });
-        const commandRisk = command ? classifyDestructiveCommandRisk(command) : undefined;
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
         const isHighRiskCmd = commandRisk?.level === "high_risk";
         const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
         const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";

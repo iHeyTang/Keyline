@@ -279,6 +279,10 @@ import {
   type RuntimePermissionRequest,
 } from "./runtime-permissions.ts";
 import { generateApprovalExplanationWithCompleter } from "./approval-explainer.ts";
+import {
+  checkAutoReviewEligibility,
+  reviewAutoApprovalWithCompleter,
+} from "./approval-auto-reviewer.ts";
 import type { AuditCategory, AuditOutcome, AuditRiskLevel, SecurityAuditFilter } from "./audit-store.ts";
 import {
   claimSyncExecutionOwner,
@@ -479,6 +483,7 @@ export class AgentEngine {
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private readonly sessionRuntimeCommandGrants = new Map<string, Set<string>>();
   private readonly approvalExplainControllers = new Map<string, AbortController>();
+  private readonly aiAutoApproveCache = new Map<string, { expiresAt: number; reason: string; reviewerProvider: string; reviewerModel?: string }>();
   private readonly runEphemeralSecretHandles = new Map<string, Set<string>>();
   private readonly curatingOverviewMatterIds = new Set<string>();
   private readonly overviewCurationControllers = new Map<string, AbortController>();
@@ -6761,6 +6766,214 @@ export class AgentEngine {
     }
   }
 
+  private async reviewRuntimePermissionForAutoApprove(input: {
+    perm: RuntimePermissionRequest;
+    safetyMode: ExecutionSafetyMode;
+    sessionScopeKey: string;
+    channelId: string;
+    taskId?: string;
+    runId: string;
+    agent: AgentProfile;
+    engineLabel: string;
+    fallbackCwd: string;
+    signal: AbortSignal;
+  }): Promise<{
+    decision: "approved" | "ask" | "aborted";
+    detailOverrides?: Record<string, unknown>;
+  }> {
+    if (this.closed || input.signal.aborted) {
+      return { decision: "aborted" };
+    }
+    const detail = input.perm.detail ?? {};
+    const command = typeof detail.command === "string" ? detail.command.trim() : "";
+    const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : input.fallbackCwd;
+    const upstreamAutoReviewed = detail.upstreamAutoReviewed === true;
+    const eligibility = checkAutoReviewEligibility({
+      safetyMode: input.safetyMode,
+      actionKind: input.perm.actionKind,
+      command,
+      cwd,
+      upstreamAutoReviewed,
+    });
+    if (!eligibility.eligible) {
+      return { decision: "ask" };
+    }
+
+    const now = Date.now();
+    const cacheKey = `${input.sessionScopeKey}\0${cwd}\0${command}`;
+    const cached = this.aiAutoApproveCache.get(cacheKey);
+    const taskProjectId = input.taskId ? this.store.background.findTask(input.taskId)?.projectId : undefined;
+    const targetPreview = boundText(command.replace(/\s+/g, " ").trim(), 240);
+
+    if (cached && cached.expiresAt > now) {
+      this.store.event(input.runId, "cli_log", {
+        stream: "stderr",
+        line: boundText(`[auto-approve] 安全审查缓存放行：${cached.reason}`, 600),
+      });
+      this.store.audit.record({
+        category: "approval",
+        action: "auto_approve_ai_review",
+        actorType: "system",
+        actorId: input.agent.id,
+        actorName: input.agent.name,
+        ...(taskProjectId ? { projectId: taskProjectId } : {}),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        runId: input.runId,
+        target: targetPreview,
+        riskLevel: "low",
+        outcome: "allowed",
+        detail: {
+          engine: input.engineLabel,
+          cwd,
+          reason: cached.reason,
+          reviewerProvider: cached.reviewerProvider,
+          ...(cached.reviewerModel ? { reviewerModel: cached.reviewerModel } : {}),
+          cached: true,
+        },
+      });
+      return { decision: "approved" };
+    }
+    if (cached && cached.expiresAt <= now) {
+      this.aiAutoApproveCache.delete(cacheKey);
+    }
+
+    const picked = this.pickQuickExternalRuntime();
+    if (!picked) {
+      return { decision: "ask" };
+    }
+
+    const reviewTimeoutMs = 15_000;
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    input.signal.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), reviewTimeoutMs);
+    timer.unref?.();
+
+    const riskSignals = Array.isArray(detail.riskSignals)
+      ? detail.riskSignals
+          .filter((item): item is { label: string; tone?: string } => (
+            Boolean(item) && typeof item === "object" && !Array.isArray(item) && typeof (item as { label?: unknown }).label === "string"
+          ))
+      : undefined;
+
+    try {
+      const review = await reviewAutoApprovalWithCompleter(
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: reviewTimeoutMs }),
+        {
+          actionKind: input.perm.actionKind,
+          title: input.perm.title,
+          engineLabel: input.engineLabel,
+          command,
+          cwd,
+          ...(typeof detail.interceptionReason === "string" ? { interceptionReason: detail.interceptionReason } : {}),
+          ...(typeof detail.upstreamSummary === "string" ? { upstreamSummary: detail.upstreamSummary } : {}),
+          ...(riskSignals && riskSignals.length > 0 ? { riskSignals } : {}),
+        },
+        {
+          signal: controller.signal,
+          safetyMode: input.safetyMode,
+          upstreamAutoReviewed,
+        },
+      );
+
+      if (this.closed || input.signal.aborted) {
+        return { decision: "aborted" };
+      }
+
+      if (review.decision === "allow" && review.outcome === "ai_allowed") {
+        const reason = review.reason ?? "低风险局部操作，安全审查通过";
+        if (this.aiAutoApproveCache.size >= 128) {
+          const oldestKey = this.aiAutoApproveCache.keys().next().value;
+          if (oldestKey) this.aiAutoApproveCache.delete(oldestKey);
+        }
+        this.aiAutoApproveCache.set(cacheKey, {
+          expiresAt: Date.now() + 5 * 60_000,
+          reason,
+          reviewerProvider: picked.provider.name,
+          ...(picked.model ? { reviewerModel: picked.model } : {}),
+        });
+        this.store.event(input.runId, "cli_log", {
+          stream: "stderr",
+          line: boundText(`[auto-approve] 安全审查已自动放行：${reason}`, 600),
+        });
+        this.store.audit.record({
+          category: "approval",
+          action: "auto_approve_ai_review",
+          actorType: "system",
+          actorId: input.agent.id,
+          actorName: input.agent.name,
+          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          runId: input.runId,
+          target: targetPreview,
+          riskLevel: "low",
+          outcome: "allowed",
+          detail: {
+            engine: input.engineLabel,
+            cwd,
+            reason,
+            ...(review.explanation?.whatItDoes ? { whatItDoes: review.explanation.whatItDoes } : {}),
+            ...(review.explanation?.impact ? { impact: review.explanation.impact } : {}),
+            reviewerProvider: picked.provider.name,
+            ...(picked.model ? { reviewerModel: picked.model } : {}),
+            cached: false,
+          },
+        });
+        return { decision: "approved" };
+      }
+
+      if (review.outcome === "ai_escalated") {
+        const auditRisk: AuditRiskLevel = review.riskLevel === "high" ? "high" : "medium";
+        this.store.audit.record({
+          category: "approval",
+          action: "auto_approve_ai_escalated",
+          actorType: "system",
+          actorId: input.agent.id,
+          actorName: input.agent.name,
+          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          runId: input.runId,
+          target: targetPreview,
+          riskLevel: auditRisk,
+          outcome: "denied",
+          detail: {
+            escalatedToUser: true,
+            engine: input.engineLabel,
+            cwd,
+            ...(review.reason ? { reason: review.reason } : {}),
+            reviewerProvider: picked.provider.name,
+            ...(picked.model ? { reviewerModel: picked.model } : {}),
+          },
+        });
+        const detailOverrides: Record<string, unknown> = {
+          aiAutoReview: {
+            decision: "ask",
+            ...(review.riskLevel ? { riskLevel: review.riskLevel } : {}),
+            ...(review.reason ? { reason: review.reason } : {}),
+            reviewedAt: Date.now(),
+            providerName: picked.provider.name,
+            ...(picked.model ? { model: picked.model } : {}),
+          },
+        };
+        if (review.reason) {
+          detailOverrides.interceptionReason = `安全审查建议人工确认：${review.reason}`;
+        }
+        if (review.explanation?.whatItDoes) {
+          detailOverrides.aiCommandExplanation = {
+            status: "ready",
+            ...review.explanation,
+          };
+        }
+        return { decision: "ask", detailOverrides };
+      }
+
+      return { decision: "ask" };
+    } finally {
+      clearTimeout(timer);
+      input.signal.removeEventListener("abort", onParentAbort);
+    }
+  }
+
   private decorateProjectWithRuntimeMeta(project: TaskProject): TaskProject {
     const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(project.orgId), project);
     const wikiCurating = this.curatingWikiProjectIds.has(project.id);
@@ -8966,7 +9179,8 @@ export class AgentEngine {
     const detail = perm.detail ?? {};
     if (detail.requestType === "mcp_elicitation") return undefined;
     const command = typeof detail.command === "string" ? detail.command : "";
-    if (command && isHighRiskDestructiveCommand(command)) {
+    const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined;
+    if (command && isHighRiskDestructiveCommand(command, { cwd })) {
       return undefined;
     }
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
@@ -9009,7 +9223,8 @@ export class AgentEngine {
     const detail = resolved.detail ?? {};
     if (detail.requestType === "mcp_elicitation") return;
     const command = typeof detail.command === "string" ? detail.command : "";
-    if (command && isHighRiskDestructiveCommand(command)) return;
+    const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined;
+    if (command && isHighRiskDestructiveCommand(command, { cwd })) return;
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
     if (!exactKey) return;
 
@@ -10420,11 +10635,35 @@ export class AgentEngine {
               }
             }
           },
-          onPermissionRequest: (perm) => {
+          onPermissionRequest: async (perm) => {
             const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
             const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
               ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);
-            if (autoApproved) return Promise.resolve(autoApproved);
+            if (autoApproved) return autoApproved;
+
+            let detailOverrides: Record<string, unknown> | undefined;
+            if (effectiveSafetyMode === "auto_approve") {
+              const aiReview = await this.reviewRuntimePermissionForAutoApprove({
+                perm,
+                safetyMode: effectiveSafetyMode,
+                sessionScopeKey: elicitationSessionScope,
+                channelId: channel.id,
+                taskId: backgroundTaskId,
+                runId,
+                agent,
+                engineLabel: currentProvider.name,
+                fallbackCwd: executionWorkspace.cwd,
+                signal: active.externalAbort!.signal,
+              });
+              if (aiReview.decision === "approved") {
+                return { status: "approved", chosenOptionId: "accept" };
+              }
+              if (aiReview.decision === "aborted") {
+                return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
+              }
+              detailOverrides = aiReview.detailOverrides;
+            }
+
             return this.orchestrator.requestApprovalDecision({
               channelId: channel.id,
               taskId: backgroundTaskId,
@@ -10444,6 +10683,7 @@ export class AgentEngine {
                 runtimeName: currentProvider.name,
                 ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
                 ...perm.detail,
+                ...(detailOverrides ?? {}),
               }),
             }, active.externalAbort!.signal);
           },
@@ -13657,6 +13897,7 @@ export class AgentEngine {
       controller.abort();
     }
     this.approvalExplainControllers.clear();
+    this.aiAutoApproveCache.clear();
     this.sessionRuntimeCommandGrants.clear();
     for (const timer of this.wikiCurationTimers.values()) {
       clearTimeout(timer);

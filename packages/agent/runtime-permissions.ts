@@ -6,16 +6,22 @@ import {
   type ExecutionSafetyMode,
 } from "./protocol.ts";
 import {
+  checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
   type DestructiveCommandRiskAnalysis,
   type DestructiveCommandRiskLevel,
+  type DestructiveCommandRiskOptions,
+  type ShellHardRedlineCheck,
   type ShellRmRiskLevel,
 } from "./shell-rm-risk.ts";
 
 export {
+  checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
   type DestructiveCommandRiskAnalysis,
   type DestructiveCommandRiskLevel,
+  type DestructiveCommandRiskOptions,
+  type ShellHardRedlineCheck,
   type ShellRmRiskLevel,
 };
 
@@ -340,8 +346,11 @@ export function matchesRuntimeCommandGrantTargets(
   return candidate.requiredTargets.every((t) => grantedTargets.has(t));
 }
 
-export function isHighRiskDestructiveCommand(haystack: string): boolean {
-  return classifyDestructiveCommandRisk(haystack).level === "high_risk";
+export function isHighRiskDestructiveCommand(
+  haystack: string,
+  opts?: DestructiveCommandRiskOptions,
+): boolean {
+  return classifyDestructiveCommandRisk(haystack, opts).level === "high_risk";
 }
 
 export const MAX_APPROVAL_TITLE_BYTES = 320;
@@ -535,6 +544,12 @@ export function sanitizeRuntimePermissionDetail(
   if (safe.aiCommandExplanation && typeof safe.aiCommandExplanation === "object") {
     compact.aiCommandExplanation = safe.aiCommandExplanation;
   }
+  if (safe.aiAutoReview && typeof safe.aiAutoReview === "object") {
+    compact.aiAutoReview = safe.aiAutoReview;
+  }
+  if (typeof safe.upstreamAutoReviewed === "boolean") {
+    compact.upstreamAutoReviewed = safe.upstreamAutoReviewed;
+  }
   return compact;
 }
 
@@ -620,7 +635,7 @@ export function classifyRuntimePermissionAction(
   kindRaw = "",
   rawInput?: unknown,
   safetyMode: ExecutionSafetyMode = "workspace_write",
-  opts?: { editActionKind?: ApprovalActionKind },
+  opts?: { editActionKind?: ApprovalActionKind; cwd?: string },
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
@@ -693,7 +708,7 @@ export function classifyRuntimePermissionAction(
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
   if (safetyMode === "auto_approve") {
     const destructiveTarget = effectiveShellCommand ?? haystack;
-    const destructiveRisk = classifyDestructiveCommandRisk(destructiveTarget);
+    const destructiveRisk = classifyDestructiveCommandRisk(destructiveTarget, { cwd: opts?.cwd });
     if (
       isExtensionWrite
       || isCrossChannel
