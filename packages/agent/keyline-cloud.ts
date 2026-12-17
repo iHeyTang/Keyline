@@ -390,6 +390,8 @@ export class KeylineCloudService {
 
   async init(): Promise<void> {
     if (this.closed) return;
+    // Skip OS Keychain hostCall on startup when no cloud account is signed in (keeps headless/fresh startup side-effect-free).
+    if (!this.state.user) return;
     await this.loadTokensFromKeychain();
     if (this.cachedTokens && this.state.user) {
       if (process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
