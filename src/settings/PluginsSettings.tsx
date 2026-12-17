@@ -88,11 +88,19 @@ function formatSidecarStatusLabel(
   if (!sidecar.installed) {
     return { label: `未安装 ${sidecar.command ?? "CLI"}`, tone: "warn" };
   }
-  if (sidecar.detached) {
-    return { label: "后台守护就绪", tone: "ok" };
+  if (sidecar.lastError) {
+    return { label: "后台服务异常", tone: "warn" };
   }
   if (sidecar.running) {
-    return { label: `后台运行中${sidecar.pid ? ` · PID ${sidecar.pid}` : ""}`, tone: "ok" };
+    return {
+      label: sidecar.detached
+        ? "后台守护运行中"
+        : `后台运行中${sidecar.pid ? ` · PID ${sidecar.pid}` : ""}`,
+      tone: "ok",
+    };
+  }
+  if (sidecar.detached) {
+    return { label: "后台守护就绪（随包）", tone: "ok" };
   }
   if (sidecar.source === "managed") {
     return { label: "依赖已就绪（内置）", tone: "ok" };
@@ -106,7 +114,7 @@ function formatSidecarStatusLabel(
   return { label: "后台依赖就绪", tone: "ok" };
 }
 
-type CapabilityKind = "terminal" | "worktree" | "remote" | "connector";
+type CapabilityKind = "terminal" | "worktree" | "connector";
 
 const CAPABILITY_OVERVIEW: ReadonlyArray<{
   kind: CapabilityKind;
@@ -118,19 +126,13 @@ const CAPABILITY_OVERVIEW: ReadonlyArray<{
     kind: "terminal",
     title: "原生交互终端",
     badge: "工作区面板",
-    description: "在工作区底部嵌入分屏 PTY 终端，绑定当前 Worktree 与端口，一键接管后台任务与冲突现场。",
+    description: "在工作区底部嵌入原生 PTY 分屏终端，自动绑定当前 Worktree 与分配端口，一键接管后台任务与冲突现场。",
   },
   {
     kind: "worktree",
     title: "Worktree 环境与端口",
     badge: "环境钩子",
-    description: "新建隔离工作树时自动同步 .env、零拷贝复用依赖，并分配互不冲突的本地服务端口。",
-  },
-  {
-    kind: "remote",
-    title: "容器与远程 SSH",
-    badge: "执行后端",
-    description: "按需接入 Docker、Apple Container 沙箱或远程 Linux / GPU 主机执行环境与端口预览。",
+    description: "新建隔离工作树时自动同步 .env、APFS 零拷贝复用依赖，并分配互不冲突的本地服务端口。",
   },
   {
     kind: "connector",
@@ -158,14 +160,6 @@ function CapabilityIcon({ kind }: { kind: CapabilityKind }) {
           <circle cx="11.5" cy="6.5" r="1.5" />
           <path d="M4.5 5.5v5" />
           <path d="M4.5 9.8c0-2.1 2.2-3.3 5.5-3.3" />
-        </svg>
-      );
-    case "remote":
-      return (
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.2 13.2 5v6L8 13.8 2.8 11V5L8 2.2Z" />
-          <path d="M2.8 5 8 7.8 13.2 5" />
-          <path d="M8 7.8v6" />
         </svg>
       );
     case "connector":
@@ -438,7 +432,7 @@ export function PluginsSettings({
       <SettingsHeading
         id="plugins-settings-heading"
         title="能力插件"
-        description="按需安装 .kplugin 能力插件，扩展终端、Worktree 环境隔离、容器 / SSH 执行后端与外部连接器；未安装时本体保持零冗余。"
+        description="按需安装 .kplugin 能力插件，扩展交互终端、Worktree 环境与端口隔离以及外部连接器；未安装时本体保持零冗余。"
       />
 
       <input
@@ -450,7 +444,7 @@ export function PluginsSettings({
       />
 
       <p className="kplugin-page-lead">
-        通过 <code>.kplugin</code> 按需扩展交互终端、Worktree 环境、容器 / SSH 后端与外部连接器，未安装时本体零冗余。
+        通过 <code>.kplugin</code> 按需扩展交互终端、Worktree 环境隔离与外部连接器，未安装时本体零冗余。
       </p>
 
       {notice && (

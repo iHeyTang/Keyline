@@ -3476,6 +3476,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       request.cwd,
       mcpFingerprint,
       cfg.env ?? {},
+      request.extraEnv ?? {},
     ]);
 
     const entry = this.acquireOrSpawn(
@@ -3485,6 +3486,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       request.cwd,
       extendedEnv({
         ...(cfg.env ?? {}),
+        ...(request.extraEnv ?? {}),
         KEYLINE_RUN_ID: request.runId,
         KEYLINE_CHANNEL_ID: request.channelId,
         KEYLINE_AGENT_ID: request.agent.id,

@@ -1239,6 +1239,9 @@ export class AgentEngine {
       toolSecretStore: this.toolSecretStore,
       microToolHostBridge: this.microToolHostBridge,
       microToolTestHostBridge: this.microToolTestHostBridge,
+      listPluginAgentTools: () => this.plugins.listPluginAgentTools(),
+      callPluginAgentTool: (pluginSlug, toolName, args, context) =>
+        this.plugins.callPluginAgentTool(pluginSlug, toolName, args, context),
       asyncCommands: this.asyncCommands,
       resolveWorkspaceEnv: (runId) => this.workspaceSessions.get(runId)?.env,
       onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
@@ -7165,6 +7168,7 @@ export class AgentEngine {
           ) {
             const remaining = await inspectWorkspaceDiff(workspaceDir, targetDir);
             if (remaining.isGitWorktree) {
+              await this.runTeardownForWorkspacePath(taskId, workspaceDir, targetDir);
               await discardWorkspaceChanges(workspaceDir, targetDir);
             }
           }
@@ -7178,6 +7182,7 @@ export class AgentEngine {
         const taskId = validation(args.taskId, "任务标识", 64);
         return (async () => {
           const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
+          await this.runTeardownForWorkspacePath(taskId, workspaceDir, targetDir);
           return discardWorkspaceChanges(workspaceDir, targetDir);
         })();
       }
@@ -12400,16 +12405,41 @@ export class AgentEngine {
         statusBadges: [...(executionWorkspace.statusBadges ?? [])],
         updatedAt: Date.now(),
       });
+      this.emitCustomEvent?.("plugin-event", {
+        pluginSlug: "__host__",
+        event: "workspace.contextChanged",
+        payload: {
+          runId,
+          taskId: backgroundTaskId,
+          rootTaskId,
+          projectId: earlyProjectId,
+          channelId: channel.id,
+        },
+        timestamp: Date.now(),
+      });
       if (this.workspaceSessions.size > 160) {
         const oldestKey = this.workspaceSessions.keys().next().value;
         if (oldestKey) this.workspaceSessions.delete(oldestKey);
       }
       workspaceCleanup = async () => {
-        if (executionWorkspace.usedWorktree && await hasMeaningfulWorkspaceChanges(executionWorkspace.cwd)) {
+        if (executionWorkspace.usedWorktree && await hasMeaningfulWorkspaceChanges(executionWorkspace.cwd, baseCwd)) {
           // Keep dirty isolated git worktree alive so the user can review Diff & apply/discard cleanly
           return;
         }
         await executionWorkspace.cleanup();
+        this.workspaceSessions.delete(runId);
+        this.emitCustomEvent?.("plugin-event", {
+          pluginSlug: "__host__",
+          event: "workspace.contextChanged",
+          payload: {
+            runId,
+            taskId: backgroundTaskId,
+            rootTaskId,
+            projectId: earlyProjectId,
+            channelId: channel.id,
+          },
+          timestamp: Date.now(),
+        });
       };
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
@@ -14103,7 +14133,7 @@ export class AgentEngine {
         rw.workspacePath
         && existsSync(rw.workspacePath)
         && await isGitWorktreeOfTarget(rw.workspacePath, targetDir)
-        && await hasMeaningfulWorkspaceChanges(rw.workspacePath)
+        && await hasMeaningfulWorkspaceChanges(rw.workspacePath, targetDir)
       ) {
         return { workspaceDir: rw.workspacePath, targetDir };
       }
@@ -16521,6 +16551,49 @@ export class AgentEngine {
       this.emitCustomEvent?.("agent-update-resumed", this.pendingPlannedResumeSummary);
       this.pendingPlannedResumeSummary = null;
     }
+  }
+
+  private async runTeardownForWorkspacePath(
+    taskId: string,
+    workspaceDir: string,
+    targetDir?: string,
+  ): Promise<void> {
+    if (!workspaceDir) return;
+    const taskRecord = this.store.background.findTask(taskId);
+    const rootTaskId = taskRecord?.rootTaskId ?? (taskRecord?.taskKind === "matter" ? taskRecord.id : undefined);
+    const projectId = taskRecord?.projectId
+      ?? (rootTaskId && rootTaskId !== taskRecord?.id
+        ? this.store.background.findTask(rootTaskId)?.projectId
+        : undefined);
+    const matchedSession = this.findLatestWorkspaceSession({
+      cwd: workspaceDir,
+      taskId,
+      rootTaskId,
+    });
+    const runId = matchedSession?.runId ?? `teardown-${taskId}`;
+    try {
+      await this.plugins.runWorkspaceTeardownHooks({
+        runId,
+        taskId,
+        rootTaskId,
+        projectId: matchedSession?.projectId ?? projectId,
+        baseCwd: matchedSession?.baseCwd ?? targetDir,
+        cwd: workspaceDir,
+        usedWorktree: true,
+        backendId: matchedSession?.backendId ?? LOCAL_EXECUTION_BACKEND_ID,
+        backendHandleId: matchedSession?.backendHandleId,
+        metadata: matchedSession?.metadata,
+      });
+    } catch { /* non-fatal teardown hook */ }
+    if (matchedSession) {
+      this.workspaceSessions.delete(matchedSession.runId);
+    }
+    this.emitCustomEvent?.("plugin-event", {
+      pluginSlug: "__host__",
+      event: "workspace.contextChanged",
+      payload: { taskId, rootTaskId, projectId },
+      timestamp: Date.now(),
+    });
   }
 
   private findLatestWorkspaceSession(query: {
