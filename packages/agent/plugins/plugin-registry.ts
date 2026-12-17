@@ -1137,6 +1137,19 @@ export class KeylinePluginRegistry {
     return join(this.pluginsRoot, slug);
   }
 
+  exportPluginArchive(slug: string): {
+    archive: Buffer;
+    filename: string;
+    manifest: KeylinePluginManifest;
+    fileCount: number;
+  } {
+    const pkgDir = this.packageDirFor(slug);
+    if (!existsSync(pkgDir)) {
+      throw new Error(`未找到已安装的插件「${slug}」包目录。`);
+    }
+    return packKeylinePluginDir(pkgDir);
+  }
+
   private dataDirFor(slug: string): string {
     return join(this.pluginDataRoot, slug);
   }

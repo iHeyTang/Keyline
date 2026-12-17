@@ -6112,14 +6112,24 @@ export class AgentEngine {
       case "marketplace_preflight_pack": {
         const toStrList = (v: unknown) =>
           Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
-        return buildPackDraftPreflight(this.store, {
-          agentIds: toStrList(args.agentIds),
-          playbookIds: toStrList(args.playbookIds),
-          toolIds: toStrList(args.toolIds),
-          skillIds: toStrList(args.skillIds),
-          scheduleIds: toStrList(args.scheduleIds),
-          includeLinkedDependencies: args.includeLinkedDependencies === true,
-        });
+        const pluginArchiveBase64 =
+          typeof args.pluginArchiveBase64 === "string" && args.pluginArchiveBase64.trim()
+            ? validation(args.pluginArchiveBase64, ".kplugin 文件内容", 48 * 1024 * 1024)
+            : undefined;
+        return buildPackDraftPreflight(
+          this.store,
+          {
+            agentIds: toStrList(args.agentIds),
+            playbookIds: toStrList(args.playbookIds),
+            toolIds: toStrList(args.toolIds),
+            skillIds: toStrList(args.skillIds),
+            scheduleIds: toStrList(args.scheduleIds),
+            pluginSlugs: toStrList(args.pluginSlugs),
+            ...(pluginArchiveBase64 ? { pluginArchiveBase64 } : {}),
+            includeLinkedDependencies: args.includeLinkedDependencies === true,
+          },
+          this.plugins,
+        );
       }
       case "marketplace_export_kpack": {
         const toStrList = (v: unknown) =>
@@ -6130,43 +6140,13 @@ export class AgentEngine {
           args.remixedFrom && typeof args.remixedFrom === "object"
             ? (args.remixedFrom as KpackRemixedFromRef)
             : undefined;
-        return exportKpackArchive(this.store, {
-          title,
-          slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
-          kind: typeof args.kind === "string" ? (args.kind as KpackTemplateKind) : undefined,
-          summary: typeof args.summary === "string" ? args.summary : "",
-          description: typeof args.description === "string" ? args.description : "",
-          category: typeof args.category === "string" ? (args.category as KpackCategory) : "other",
-          tags: toStrList(args.tags),
-          icon: typeof args.icon === "string" ? args.icon : undefined,
-          version: typeof args.version === "string" && args.version.trim() ? args.version.trim() : "1.0.0",
-          authorName: cloudStatus.user?.displayName || cloudStatus.user?.email?.split("@")[0] || undefined,
-          authorUserId: cloudStatus.user?.id,
-          remixedFrom,
-          agentIds: toStrList(args.agentIds),
-          playbookIds: toStrList(args.playbookIds),
-          toolIds: toStrList(args.toolIds),
-          skillIds: toStrList(args.skillIds),
-          scheduleIds: toStrList(args.scheduleIds),
-          includeLinkedDependencies: args.includeLinkedDependencies === true,
-        });
-      }
-      case "marketplace_publish": {
-        const toStrList = (v: unknown) =>
-          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
-        const title = validation(args.title, "模板名称", 100).trim();
-        const visibility: MarketplaceVisibilityMode = args.visibility === "unlisted" ? "unlisted" : "public";
-        return (async () => {
-          await this.cloudService.init().catch(() => {});
-          if (!this.cloudService.isSignedIn()) {
-            throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择「导出离线 .kpack 文件」）。");
-          }
-          const cloudStatus = this.cloudService.getStatusSnapshot();
-          const remixedFrom =
-            args.remixedFrom && typeof args.remixedFrom === "object"
-              ? (args.remixedFrom as KpackRemixedFromRef)
-              : undefined;
-          const exported = exportKpackArchive(this.store, {
+        const pluginArchiveBase64 =
+          typeof args.pluginArchiveBase64 === "string" && args.pluginArchiveBase64.trim()
+            ? validation(args.pluginArchiveBase64, ".kplugin 文件内容", 48 * 1024 * 1024)
+            : undefined;
+        return exportKpackArchive(
+          this.store,
+          {
             title,
             slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
             kind: typeof args.kind === "string" ? (args.kind as KpackTemplateKind) : undefined,
@@ -6184,8 +6164,58 @@ export class AgentEngine {
             toolIds: toStrList(args.toolIds),
             skillIds: toStrList(args.skillIds),
             scheduleIds: toStrList(args.scheduleIds),
+            pluginSlugs: toStrList(args.pluginSlugs),
+            ...(pluginArchiveBase64 ? { pluginArchiveBase64 } : {}),
             includeLinkedDependencies: args.includeLinkedDependencies === true,
-          });
+          },
+          this.plugins,
+        );
+      }
+      case "marketplace_publish": {
+        const toStrList = (v: unknown) =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+        const title = validation(args.title, "模板名称", 100).trim();
+        const visibility: MarketplaceVisibilityMode = args.visibility === "unlisted" ? "unlisted" : "public";
+        const pluginArchiveBase64 =
+          typeof args.pluginArchiveBase64 === "string" && args.pluginArchiveBase64.trim()
+            ? validation(args.pluginArchiveBase64, ".kplugin 文件内容", 48 * 1024 * 1024)
+            : undefined;
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择导出离线包）。");
+          }
+          const cloudStatus = this.cloudService.getStatusSnapshot();
+          const remixedFrom =
+            args.remixedFrom && typeof args.remixedFrom === "object"
+              ? (args.remixedFrom as KpackRemixedFromRef)
+              : undefined;
+          const exported = exportKpackArchive(
+            this.store,
+            {
+              title,
+              slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
+              kind: typeof args.kind === "string" ? (args.kind as KpackTemplateKind) : undefined,
+              summary: typeof args.summary === "string" ? args.summary : "",
+              description: typeof args.description === "string" ? args.description : "",
+              category: typeof args.category === "string" ? (args.category as KpackCategory) : "other",
+              tags: toStrList(args.tags),
+              icon: typeof args.icon === "string" ? args.icon : undefined,
+              version: typeof args.version === "string" && args.version.trim() ? args.version.trim() : "1.0.0",
+              authorName: cloudStatus.user?.displayName || cloudStatus.user?.email?.split("@")[0] || undefined,
+              authorUserId: cloudStatus.user?.id,
+              remixedFrom,
+              agentIds: toStrList(args.agentIds),
+              playbookIds: toStrList(args.playbookIds),
+              toolIds: toStrList(args.toolIds),
+              skillIds: toStrList(args.skillIds),
+              scheduleIds: toStrList(args.scheduleIds),
+              pluginSlugs: toStrList(args.pluginSlugs),
+              ...(pluginArchiveBase64 ? { pluginArchiveBase64 } : {}),
+              includeLinkedDependencies: args.includeLinkedDependencies === true,
+            },
+            this.plugins,
+          );
           const published = await this.marketplaceClient.publishTemplate({
             slug: exported.slug,
             kind: exported.manifest.kind,
@@ -6258,8 +6288,8 @@ export class AgentEngine {
         return (async () => {
           await this.cloudService.init().catch(() => {});
           if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
-            const b64 = validation(args.archiveBase64, ".kpack 文件内容", 32 * 1024 * 1024);
-            const preview = inspectKpackArchive(this.store, Buffer.from(b64, "base64"));
+            const b64 = validation(args.archiveBase64, "模板或插件文件内容", 48 * 1024 * 1024);
+            const preview = inspectKpackArchive(this.store, Buffer.from(b64, "base64"), this.plugins);
             return {
               source: "file" as const,
               preview,
@@ -6268,7 +6298,7 @@ export class AgentEngine {
           }
           const slug = validation(args.slug, "模板标识", 128).trim();
           const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
-          const preview = inspectKpackArchive(this.store, downloaded.archiveBuf);
+          const preview = inspectKpackArchive(this.store, downloaded.archiveBuf, this.plugins);
           return {
             source: downloaded.source,
             detail: downloaded.detail,
@@ -6297,7 +6327,7 @@ export class AgentEngine {
           let sourceAuthorName = typeof args.authorName === "string" && args.authorName.trim() ? args.authorName.trim() : undefined;
 
           if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
-            const b64 = validation(args.archiveBase64, ".kpack 文件内容", 32 * 1024 * 1024);
+            const b64 = validation(args.archiveBase64, "模板或插件文件内容", 48 * 1024 * 1024);
             archiveBuf = Buffer.from(b64, "base64");
           } else {
             const slug = validation(args.slug, "模板标识", 128).trim();
@@ -6308,19 +6338,25 @@ export class AgentEngine {
             sourceAuthorName = downloaded.detail?.authorName || sourceAuthorName;
           }
 
-          const installed = installKpackArchive(this.store, archiveBuf, {
-            orgId,
-            conflictMode,
-            selectedPartnerKeys: toOptStrList(args.selectedPartnerKeys),
-            selectedPlaybookKeys: toOptStrList(args.selectedPlaybookKeys),
-            selectedToolSlugs: toOptStrList(args.selectedToolSlugs),
-            selectedSkillIds: toOptStrList(args.selectedSkillIds),
-            selectedAutomationKeys: toOptStrList(args.selectedAutomationKeys),
-            partnerOverrides,
-            source,
-            sourceSlug,
-            sourceAuthorName,
-          });
+          const installed = await installKpackArchive(
+            this.store,
+            archiveBuf,
+            {
+              orgId,
+              conflictMode,
+              selectedPartnerKeys: toOptStrList(args.selectedPartnerKeys),
+              selectedPlaybookKeys: toOptStrList(args.selectedPlaybookKeys),
+              selectedToolSlugs: toOptStrList(args.selectedToolSlugs),
+              selectedSkillIds: toOptStrList(args.selectedSkillIds),
+              selectedAutomationKeys: toOptStrList(args.selectedAutomationKeys),
+              selectedPluginSlugs: toOptStrList(args.selectedPluginSlugs),
+              partnerOverrides,
+              source,
+              sourceSlug,
+              sourceAuthorName,
+            },
+            this.plugins,
+          );
 
           for (const t of installed.created.tools) {
             this.a2uiSessions.closeSessionsForTool(t.id);

@@ -5,6 +5,7 @@ import {
   MICRO_TOOL_ELEVATED_PERMISSIONS,
   MICRO_TOOL_PERMISSION_LABELS,
 } from "../../packages/agent/micro-tool-host-api.ts";
+import { KEYLINE_PLUGIN_ELEVATED_PERMISSIONS } from "../../packages/agent/plugins/types.ts";
 import type {
   InstallKpackResult,
   KpackConflictMode,
@@ -20,6 +21,21 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 }
 
 const ELEVATED_SET = new Set<string>(MICRO_TOOL_ELEVATED_PERMISSIONS);
+const PLUGIN_ELEVATED_SET = new Set<string>(KEYLINE_PLUGIN_ELEVATED_PERMISSIONS);
+const PLUGIN_PERMISSION_LABELS: Record<string, string> = {
+  "net:localhost": "本机网络",
+  "net:all": "公网访问",
+  "fs:data": "插件独立数据目录",
+  "fs:project": "项目目录读写",
+  "process:sidecar": "托管 Sidecar 进程",
+  "process:exec": "执行本地命令",
+  "pty:spawn": "创建交互终端 PTY",
+  "workspace:hooks": "Worktree 生命周期钩子",
+  "workspace:backend": "远程 / 容器执行后端",
+  "ui:webview": "工作台 WebView 面板",
+  storage: "持久化存储",
+  secrets: "密钥存储",
+};
 
 export interface TemplateInspectTarget {
   slug?: string;
@@ -34,7 +50,12 @@ export interface TemplateRemixModalProps {
   onClose: () => void;
   onOpenRelatedSlug?: (slug: string) => void;
   onInstalled?: (result: InstallKpackResult) => void;
-  onJumpAfterInstall?: (dest: { section: "chat" | "tools" | "automations"; agentId?: string; toolId?: string }) => void;
+  onJumpAfterInstall?: (dest: {
+    section: "chat" | "tools" | "automations" | "plugins" | "connections";
+    agentId?: string;
+    toolId?: string;
+    pluginSlug?: string;
+  }) => void;
 }
 
 interface InspectRpcResponse {
@@ -62,6 +83,7 @@ export function TemplateRemixModal({
   const [selectedTools, setSelectedTools] = useState<Set<string>>(() => new Set());
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(() => new Set());
   const [selectedAutomations, setSelectedAutomations] = useState<Set<string>>(() => new Set());
+  const [selectedPlugins, setSelectedPlugins] = useState<Set<string>>(() => new Set());
   const [partnerOverrides, setPartnerOverrides] = useState<Record<string, KpackPartnerOverride>>({});
   const [editingPartnerKey, setEditingPartnerKey] = useState<string | null>(null);
   const [conflictMode, setConflictMode] = useState<KpackConflictMode>("rename_copy");
@@ -101,6 +123,8 @@ export function TemplateRemixModal({
         setSelectedTools(new Set((contents.tools ?? []).map((t) => t.slug)));
         setSelectedSkills(new Set((contents.skills ?? []).map((s) => s.id)));
         setSelectedAutomations(new Set((contents.automations ?? []).map((a) => a.localKey)));
+        setSelectedPlugins(new Set((contents.plugins ?? []).map((pl) => pl.slug)));
+        setConflictMode(res.preview.isNativeKplugin || res.preview.manifest.kind === "plugin" ? "overwrite" : "rename_copy");
         setPartnerOverrides({});
         setStarred(Boolean(res.detail?.starredByMe));
         setStarCount(res.detail?.starCount ?? 0);
@@ -136,7 +160,13 @@ export function TemplateRemixModal({
     + selectedPlaybooks.size
     + selectedTools.size
     + selectedSkills.size
-    + selectedAutomations.size;
+    + selectedAutomations.size
+    + selectedPlugins.size;
+
+  const isNativeKplugin = Boolean(data?.preview.isNativeKplugin || manifest?.kind === "plugin");
+  const displayTitle = data?.detail?.title || manifest?.title;
+  const displaySummary = data?.detail?.summary || manifest?.summary;
+  const displayDescription = data?.detail?.description || manifest?.description;
 
   const handleInstall = async () => {
     if (!data || totalChecked === 0) return;
@@ -155,6 +185,7 @@ export function TemplateRemixModal({
         selectedToolSlugs: [...selectedTools],
         selectedSkillIds: [...selectedSkills],
         selectedAutomationKeys: [...selectedAutomations],
+        selectedPluginSlugs: [...selectedPlugins],
         partnerOverrides,
       });
       setInstallResult(res);
@@ -197,18 +228,25 @@ export function TemplateRemixModal({
   };
 
   const elevatedPerms = manifest?.securitySummary.elevatedToolPermissions ?? [];
+  const pluginPerms = manifest?.securitySummary.pluginPermissions ?? [];
+  const hasPluginRisks = Boolean(
+    manifest?.securitySummary.hasPluginDaemon
+    || manifest?.securitySummary.hasPluginSidecar
+    || pluginPerms.some((p) => PLUGIN_ELEVATED_SET.has(p)),
+  );
   const hasScripts = Boolean(
     manifest?.securitySummary.hasMicroToolScripts || manifest?.securitySummary.hasSkillScripts,
   );
+  const firstInstalledPlugin = installResult?.created.plugins?.[0];
 
   return (
     <Modal
       open={Boolean(target)}
       title={
         installResult
-          ? `已安装并 Remix「${installResult.templateTitle}」`
-          : manifest
-            ? `${manifest.icon ? `${manifest.icon} ` : ""}${manifest.title}`
+          ? `${isNativeKplugin ? "已安装能力插件" : "已安装并 Remix"}「${installResult.templateTitle}」`
+          : displayTitle
+            ? `${(data?.detail?.icon || manifest?.icon) ? `${data?.detail?.icon || manifest?.icon} ` : ""}${displayTitle}`
             : "加载模板预览…"
       }
       onCancel={() => {
@@ -221,7 +259,29 @@ export function TemplateRemixModal({
               留在广场
             </Button>
             <div className="kl-pack-modal-footer-right">
-              {installResult.created.partners[0] && onJumpAfterInstall && (
+              {firstInstalledPlugin && firstInstalledPlugin.hasConnectors && onJumpAfterInstall && (
+                <Button
+                  variant="glass"
+                  onClick={() => {
+                    onClose();
+                    onJumpAfterInstall({ section: "connections", pluginSlug: firstInstalledPlugin.slug });
+                  }}
+                >
+                  去配置连接器
+                </Button>
+              )}
+              {firstInstalledPlugin && onJumpAfterInstall && (
+                <Button
+                  variant="filled"
+                  onClick={() => {
+                    onClose();
+                    onJumpAfterInstall({ section: "plugins", pluginSlug: firstInstalledPlugin.slug });
+                  }}
+                >
+                  去插件管理查看
+                </Button>
+              )}
+              {!firstInstalledPlugin && installResult.created.partners[0] && onJumpAfterInstall && (
                 <Button
                   variant="filled"
                   onClick={() => {
@@ -232,7 +292,7 @@ export function TemplateRemixModal({
                   去和「{installResult.created.partners[0].name}」对话
                 </Button>
               )}
-              {!installResult.created.partners[0] && installResult.created.tools[0] && onJumpAfterInstall && (
+              {!firstInstalledPlugin && !installResult.created.partners[0] && installResult.created.tools[0] && onJumpAfterInstall && (
                 <Button
                   variant="filled"
                   onClick={() => {
@@ -243,7 +303,7 @@ export function TemplateRemixModal({
                   去工具台打开小工具
                 </Button>
               )}
-              {!installResult.created.partners[0] && !installResult.created.tools[0] && (
+              {!firstInstalledPlugin && !installResult.created.partners[0] && !installResult.created.tools[0] && (
                 <Button variant="filled" onClick={onClose}>
                   完成
                 </Button>
@@ -286,7 +346,11 @@ export function TemplateRemixModal({
                 disabled={loading || installing || !data || totalChecked === 0}
                 onClick={handleInstall}
               >
-                {installing ? "安装中…" : `一键安装并 Remix (${totalChecked})`}
+                {installing
+                  ? "安装中…"
+                  : isNativeKplugin
+                    ? "确认权限并安装插件"
+                    : `一键安装并 Remix (${totalChecked})`}
               </Button>
             </div>
           </div>
@@ -306,10 +370,18 @@ export function TemplateRemixModal({
           <div className="kl-pack-section">
             <div className="kl-market-banner" data-tone="ok" style={{ marginBottom: 4 }}>
               <span>
-                导入完成！已在本地自动建立伙伴、技能、快捷指令与小工具的绑定关系，并记录 Remix 谱系。
+                {isNativeKplugin
+                  ? "能力插件安装完成！已启用并挂载至 Keyline 插件宿主，可在「设置 → 插件」查看状态或安装 Sidecar。"
+                  : "导入完成！已在本地自动建立伙伴、技能、快捷指令、小工具与能力插件的绑定关系，并记录 Remix 谱系。"}
               </span>
             </div>
             <ul className="kl-pack-sanitize-list">
+              {(installResult.created.plugins?.length ?? 0) > 0 && (
+                <li>
+                  新增/更新能力插件：
+                  {installResult.created.plugins!.map((p) => `${p.name} (v${p.version})`).join("、")}
+                </li>
+              )}
               {installResult.created.partners.length > 0 && (
                 <li>新增/更新伙伴：{installResult.created.partners.map((p) => p.name).join("、")}</li>
               )}
@@ -349,7 +421,7 @@ export function TemplateRemixModal({
                 {data.detail?.official && (
                   <span className="kl-market-badge" data-tone="official">官方精选</span>
                 )}
-                <span>作者：{data.detail?.authorName || manifest.author?.name || "本地 .kpack"}</span>
+                <span>作者：{data.detail?.authorName || manifest.author?.name || (isNativeKplugin ? "本地 .kplugin" : "本地 .kpack")}</span>
                 {data.detail && (
                   <>
                     <span>· {data.detail.installCount} 安装</span>
@@ -357,12 +429,12 @@ export function TemplateRemixModal({
                   </>
                 )}
               </div>
-              {manifest.summary && (
+              {displaySummary && (
                 <p style={{ margin: 0, fontSize: 13, color: "var(--keyline-text-primary)" }}>
-                  {manifest.summary}
+                  {displaySummary}
                 </p>
               )}
-              {manifest.description && (
+              {displayDescription && (
                 <p
                   style={{
                     margin: 0,
@@ -371,7 +443,7 @@ export function TemplateRemixModal({
                     whiteSpace: "pre-wrap",
                   }}
                 >
-                  {manifest.description}
+                  {displayDescription}
                 </p>
               )}
               {(data.detail?.remixedFrom || manifest.remixedFrom) && (
@@ -416,11 +488,11 @@ export function TemplateRemixModal({
             {/* Security & Permission Review */}
             <div
               className="kl-pack-sanitize-box"
-              data-has-findings={elevatedPerms.length > 0 || hasScripts ? "true" : "false"}
+              data-has-findings={elevatedPerms.length > 0 || hasScripts || hasPluginRisks ? "true" : "false"}
             >
               <div style={{ fontWeight: 600 }}>
-                {elevatedPerms.length > 0 || hasScripts
-                  ? "安全与权限审查提示（含脚本或扩展权限）"
+                {elevatedPerms.length > 0 || hasScripts || hasPluginRisks
+                  ? "安全与权限审查提示（含脚本、插件守护进程或扩展权限）"
                   : "安全校验通过 · 纯声明式配置或低风险沙盒"}
               </div>
               <ul className="kl-pack-sanitize-list">
@@ -428,6 +500,18 @@ export function TemplateRemixModal({
                   包完整性：{data.preview.checksumVerified ? "SHA-256 校验通过" : "未附带校验清单"}（
                   {(data.preview.sizeBytes / 1024).toFixed(1)} KB）
                 </li>
+                {manifest.securitySummary.hasPluginDaemon && (
+                  <li>包含能力插件守护进程（daemon），将在独立隔离进程中运行，可随时在「设置 → 插件」停用或卸载。</li>
+                )}
+                {manifest.securitySummary.hasPluginSidecar && (
+                  <li>插件声明了外部 Sidecar 服务，需你明确授权后按需安装或拉起。</li>
+                )}
+                {pluginPerms.length > 0 && (
+                  <li>
+                    插件申请权限：
+                    {pluginPerms.map((p) => PLUGIN_PERMISSION_LABELS[p] || p).join("、")}
+                  </li>
+                )}
                 {elevatedPerms.length > 0 && (
                   <li>
                     小工具申请高风险权限：
@@ -447,17 +531,101 @@ export function TemplateRemixModal({
             {/* Selective Install + Inline Partner Remix */}
             <div className="kl-pack-section">
               <div className="kl-pack-section-title">
-                <span>勾选要导入的内容（可在安装前直接微调伙伴人设）</span>
+                <span>
+                  {isNativeKplugin
+                    ? "确认能力插件详情与申请权限"
+                    : "勾选要导入的内容（可在安装前直接微调伙伴人设）"}
+                </span>
                 <select
                   className="kl-market-select"
                   value={conflictMode}
                   onChange={(e) => setConflictMode(e.target.value as KpackConflictMode)}
                 >
-                  <option value="rename_copy">同名时保留副本 (Remix)</option>
-                  <option value="overwrite">覆盖本地同名项</option>
+                  {!isNativeKplugin && <option value="rename_copy">同名时保留副本 (Remix)</option>}
+                  <option value="overwrite">{isNativeKplugin ? "已安装时升级覆盖" : "覆盖本地同名项"}</option>
                   <option value="skip">跳过本地已有项</option>
                 </select>
               </div>
+
+              {(contents?.plugins ?? []).length > 0 && (
+                <div className="kl-pack-checklist">
+                  <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--keyline-text-secondary)" }}>
+                    能力插件 (.kplugin) ({selectedPlugins.size}/{contents!.plugins!.length})
+                  </div>
+                  {contents!.plugins!.map((pl) => {
+                    const pp = data.preview.pluginPreviews?.[pl.slug];
+                    const perms = pp?.permissions ?? pl.permissions ?? [];
+                    const riskNotice = pp?.riskNotice ?? pl.riskNotice;
+                    const sidecarCommand = pp?.sidecarCommand ?? pl.sidecarCommand;
+                    const sidecarInstallPkg = pp?.sidecarInstallPackage ?? pl.sidecarInstallPackage;
+                    const contribs = pl.contributesSummary ?? [];
+                    return (
+                      <label key={pl.slug} className="kl-pack-check-item">
+                        <input
+                          type="checkbox"
+                          checked={selectedPlugins.has(pl.slug)}
+                          onChange={() => toggleInSet(setSelectedPlugins, pl.slug)}
+                        />
+                        <div className="kl-pack-check-main">
+                          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                            <strong>{pp?.name || pl.name}</strong>
+                            <span style={{ opacity: 0.65 }}>v{pp?.version || pl.version}</span>
+                            {pp?.runtimeMode && (
+                              <span className="kl-market-chip">{pp.runtimeMode}</span>
+                            )}
+                            {pp?.isUpgrade && (
+                              <span className="kl-market-badge" data-tone="warn">
+                                将从 v{pp.existingVersion} 升级
+                              </span>
+                            )}
+                            {!pp?.isUpgrade && data.preview.conflicts.plugins?.includes(pl.slug) && (
+                              <span className="kl-market-badge" data-tone="warn">本地已装</span>
+                            )}
+                          </div>
+                          {(pp?.tagline || pl.tagline) && (
+                            <div className="kl-pack-check-sub">{pp?.tagline || pl.tagline}</div>
+                          )}
+                          {contribs.length > 0 && (
+                            <div className="kl-market-chips" style={{ marginTop: 4 }}>
+                              {contribs.map((c) => (
+                                <span key={c} className="kl-market-chip">{c}</span>
+                              ))}
+                            </div>
+                          )}
+                          {sidecarCommand && (
+                            <div className="kl-pack-check-sub" style={{ marginTop: 4 }}>
+                              托管 Sidecar：<code>{sidecarCommand}</code>
+                              {sidecarInstallPkg ? `（支持一键安装 ${sidecarInstallPkg}）` : ""}
+                            </div>
+                          )}
+                          {perms.length > 0 && (
+                            <div className="kl-market-chips" style={{ marginTop: 4 }}>
+                              {perms.map((perm) => (
+                                <span
+                                  key={perm}
+                                  className="kl-market-badge"
+                                  data-tone={PLUGIN_ELEVATED_SET.has(perm) ? "warn" : undefined}
+                                >
+                                  {PLUGIN_PERMISSION_LABELS[perm] || perm}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {riskNotice && (
+                            <div
+                              className="kl-market-banner"
+                              data-tone="warn"
+                              style={{ marginTop: 6, padding: "6px 8px", fontSize: 11.5 }}
+                            >
+                              <span>{riskNotice}</span>
+                            </div>
+                          )}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
 
               {(contents?.partners ?? []).length > 0 && (
                 <div className="kl-pack-checklist">

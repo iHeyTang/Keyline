@@ -157,7 +157,7 @@ export function MarketplaceWorkspaceView({
       const archiveBase64 = arrayBufferToBase64(buf);
       onOpenInspect({ archiveBase64, filename: file.name });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "读取 .kpack 文件失败。");
+      setActionError(err instanceof Error ? err.message : "读取 .kpack / .kplugin 文件失败。");
     }
   };
 
@@ -218,18 +218,18 @@ export function MarketplaceWorkspaceView({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".kpack,.zip"
+        accept=".kpack,.kplugin,.zip"
         style={{ display: "none" }}
         onChange={(e) => void handleImportFileChange(e)}
       />
 
       <DeskHeader
         title="模板广场"
-        subtitle="发现、安装并一键 Remix 伙伴、快捷指令、.ktool 小工具、技能与场景套件"
+        subtitle="发现、安装并一键 Remix 能力插件 (.kplugin)、伙伴、快捷指令、.ktool 小工具、技能与场景套件"
         actions={(
           <div className="kl-market-header-actions">
             <Button size="small" variant="glass" onClick={() => fileInputRef.current?.click()}>
-              导入 .kpack
+              导入 .kpack / .kplugin
             </Button>
             <Button size="small" variant="filled" onClick={() => onOpenShare()}>
               + 打包分享 / 发布
@@ -399,7 +399,10 @@ export function MarketplaceWorkspaceView({
                       {chips.map((c) => (
                         <span key={c} className="kl-market-chip">{c}</span>
                       ))}
-                      {item.security.elevatedToolPermissions.length > 0 && (
+                      {(item.security.elevatedToolPermissions.length > 0
+                        || item.security.hasPluginDaemon
+                        || item.security.hasPluginSidecar
+                        || (item.security.pluginPermissions?.length ?? 0) > 0) && (
                         <span className="kl-market-badge" data-tone="warn">需权限审查</span>
                       )}
                     </div>
@@ -435,7 +438,7 @@ export function MarketplaceWorkspaceView({
                           variant="filled"
                           onClick={() => onOpenInspect({ slug: item.slug })}
                         >
-                          查看 & Remix
+                          {item.kind === "plugin" ? "查看 & 安装" : "查看 & Remix"}
                         </Button>
                       </div>
                     </div>
@@ -561,6 +564,9 @@ export function MarketplaceWorkspaceView({
                     {rec.entityIds.skills.length > 0 && (
                       <span className="kl-market-chip">{rec.entityIds.skills.length} 技能</span>
                     )}
+                    {(rec.entityIds.plugins?.length ?? 0) > 0 && (
+                      <span className="kl-market-chip">{rec.entityIds.plugins!.length} 能力插件</span>
+                    )}
                     {rec.entityIds.automations.length > 0 && (
                       <span className="kl-market-chip">{rec.entityIds.automations.length} 自动化</span>
                     )}
@@ -579,6 +585,7 @@ export function MarketplaceWorkspaceView({
                           toolIds: rec.entityIds.tools,
                           skillIds: rec.entityIds.skills,
                           scheduleIds: rec.entityIds.automations,
+                          pluginSlugs: rec.entityIds.plugins,
                           remixedFrom: {
                             slug: rec.templateSlug,
                             title: rec.templateTitle,
