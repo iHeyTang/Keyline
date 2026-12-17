@@ -54,14 +54,29 @@ export interface DiagnosticBundleExportResult {
 const SECRET_SCRUB_PATTERNS: readonly RegExp[] = [
   /\b(sk-[a-zA-Z0-9_-]{12,}|ghp_[a-zA-Z0-9]{16,}|github_pat_[a-zA-Z0-9_]{20,}|xox[baprs]-[a-zA-Z0-9-]{12,}|lin_api_[a-zA-Z0-9]{16,}|ntn_[a-zA-Z0-9]{16,}|secret_[a-zA-Z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})\b/g,
   /(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi,
-  /((?:password|passwd|secret|token|api_?key|authorization)\s*[:=]\s*["']?)[^\s"',;}{]{6,}/gi,
+  /((?:password|passwd|secret|token|api_?key|authorization)\s*[:=]\s*["']?)([^\s"',;}{]{6,})/gi,
 ];
+
+function isBenignCodeSecretExpression(prefix: string, rawValue: string): boolean {
+  // Quoted values (e.g. token="...") are always scrubbed as potential literal secrets.
+  if (/["']$/.test(prefix)) return false;
+  // Unquoted function calls, subscripts, shell variable expansions, or null/boolean keywords
+  // (e.g. `token = get_token(...)`, `token = ga_query.get_access_token()`, `token = data['k']`, `token=$TOKEN`)
+  // are code expressions rather than literal secrets.
+  if (/^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_:-]*\})$/.test(rawValue)) return true;
+  if (/^[A-Za-z_][A-Za-z0-9_.]*(?:\(|\[)/.test(rawValue)) return true;
+  if (/^(?:undefined|null|none|true|false)$/i.test(rawValue)) return true;
+  return false;
+}
 
 export function scrubDiagnosticText(input: string): string {
   let out = input;
   for (const pattern of SECRET_SCRUB_PATTERNS) {
-    out = out.replace(pattern, (match, prefix?: string) => {
+    out = out.replace(pattern, (match, prefix?: string, value?: string) => {
       if (typeof prefix === "string" && prefix.length > 0 && prefix !== match) {
+        if (typeof value === "string" && isBenignCodeSecretExpression(prefix, value)) {
+          return match;
+        }
         return `${prefix}[REDACTED]`;
       }
       return "[REDACTED]";

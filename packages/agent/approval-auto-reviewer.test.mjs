@@ -7,16 +7,21 @@ import {
   buildAutoApprovalReviewMessages,
   checkAutoReviewEligibility,
   checkNuclearPromptInjectionVeto,
+  extractConciseAutoReviewUserIntent,
   parseAutoApprovalReviewOutput,
   reviewAutoApprovalWithCompleter,
 } from "./approval-auto-reviewer.ts";
+import { prepareCommandForExplanation } from "./approval-explainer.ts";
+import { scrubDiagnosticText } from "./diagnostics-updater.ts";
 import { AgentEngine } from "./engine.ts";
 import { BUILTIN_CLI_PRESETS, clearCliInteractiveProtocolCache, classifyAcpPermissionRequest } from "./runtime-adapter.ts";
 import {
   checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
+  classifyKeylineNativeMcpPermission,
   classifyRuntimePermissionAction,
   isStrictlySafeReadOnlyShellCommand,
+  sanitizeRuntimePermissionDetail,
   shouldDeferAutoApproveToAiReviewer,
 } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
@@ -550,6 +555,9 @@ if (!isAcp) {
   const rGarbage = engine.handle("send", { requestId: "r-garbage", channelId: ch.id, text: "DO_GARBAGE" });
   const garbageAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.match(garbageAp.detail.command, /GARBAGE_REVIEW_TRIGGER/);
+  const parseErrAudits = store.audit.list({ category: "approval", limit: 20 })
+    .filter((ev) => ev.action === "auto_approve_ai_parse_error");
+  assert.ok(parseErrAudits.length >= 1, "genuine parse_error must be recorded in security audit log");
   engine.handle("approval_resolve", { approvalId: garbageAp.id, status: "approved", chosenOptionId: "accept" });
   await waitUntil(() => {
     const s = engine.handle("snapshot", { channelId: ch.id });
@@ -581,4 +589,204 @@ if (!isAcp) {
     const r = s.runs.find((x) => x.id === rWs.runId);
     return r && r.status !== "running" ? s : null;
   });
+});
+
+test("Keyline native MCP single-underscore names, partner channel lookups, scratch rm -rf, read-only shell extensions, redaction, and truncation behave accurately", () => {
+  // 1. Antigravity single-underscore `mcp_keyline_*` and `partner_*` channel history tools bypass AI review cleanly
+  for (const [title, rawInput, expectedReadonlyDecision] of [
+    ["Run mcp_keyline_team_handoff", { intent: "review" }, "allow"],
+    ["Run mcp_keyline_project_wiki_write", { path: "wiki/decisions.md", content: "# Decisions" }, "reject"],
+    ["Run mcp_keyline_memory_write", { action: "save", key: "k" }, "reject"],
+    ["MCP Tool partner_list_channel_threads", { ServerName: "keyline", ToolName: "partner_list_channel_threads", Arguments: {} }, "allow"],
+    [
+      "MCP Tool partner_search_channel_history",
+      { ServerName: "keyline", ToolName: "partner_search_channel_history", Arguments: { channelId: "ext:feishu:52d528d9f9b8f5", includeOtherChannels: true } },
+      "allow",
+    ],
+  ]) {
+    assert.equal(classifyRuntimePermissionAction(title, "execute", rawInput, "auto_approve").decision, "allow", `expected allow in auto_approve: ${title}`);
+    assert.notEqual(classifyRuntimePermissionAction(title, "execute", rawInput, "auto_approve").actionKind, "external_send", `must not misclassify as external_send: ${title}`);
+    assert.equal(classifyRuntimePermissionAction(title, "execute", rawInput, "readonly").decision, expectedReadonlyDecision, `readonly decision mismatch: ${title}`);
+    assert.equal(shouldDeferAutoApproveToAiReviewer(title, "execute", rawInput), false, `expected 0ms bypass for native MCP: ${title}`);
+  }
+  // Third-party tools with unrelated prefixes must NOT match Keyline native MCP fast-path
+  assert.equal(classifyKeylineNativeMcpPermission("run evil_memory_write", "auto_approve"), undefined);
+  assert.equal(classifyKeylineNativeMcpPermission("run my_custom_team_handoff", "auto_approve"), undefined);
+
+  // 2. Agent-owned scratch subdirs classify as safe_temp while parent scratch/brain dirs stay high_risk
+  for (const safeScratchCmd of [
+    'SCRATCH="/Users/zhangdehui/.gemini/antigravity-cli/brain/fb847047-508e-4fad-a3b3-eeb342979b46/scratch/hm-arkts-dual-prefs"\nrm -rf "$SCRATCH"',
+    'BASE="/Users/zhangdehui/.gemini/antigravity/brain/11e9dad8-2ee8-4857-a9bf-83c015a26d46/scratch/build-verify"\nrm -rf "$BASE"',
+    'rm -rf "/Users/zhangdehui/Library/Application Support/dev.keyline.launcher.dev/agent/workspaces/ws1/scratch/run-1"',
+  ]) {
+    assert.equal(classifyDestructiveCommandRisk(safeScratchCmd).level, "safe_temp", `expected safe_temp: ${safeScratchCmd}`);
+    assert.equal(checkShellCommandHardRedline(safeScratchCmd).blocked, false, `must not hard-redline: ${safeScratchCmd}`);
+  }
+  for (const unsafeScratchCmd of [
+    'rm -rf "/Users/zhangdehui/.gemini/antigravity-cli/brain/fb847047-508e-4fad-a3b3-eeb342979b46/scratch"',
+    'rm -rf "/Users/zhangdehui/.gemini/antigravity-cli/brain/fb847047-508e-4fad-a3b3-eeb342979b46/scratch/*"',
+    'rm -rf "/Users/zhangdehui/.gemini/antigravity-cli/brain/fb847047-508e-4fad-a3b3-eeb342979b46"',
+    'rm -rf "/Users/zhangdehui/.gemini/antigravity-cli/brain/fb847047-508e-4fad-a3b3-eeb342979b46/scratch/sub/../../.."',
+  ]) {
+    assert.equal(classifyDestructiveCommandRisk(unsafeScratchCmd).level, "high_risk", `expected high_risk: ${unsafeScratchCmd}`);
+    assert.equal(checkShellCommandHardRedline(unsafeScratchCmd).blocked, true, `must hard-redline: ${unsafeScratchCmd}`);
+  }
+
+  // 3. Expanded strictly read-only shell commands (git ls-remote, multi-line read-only, xcrun list)
+  for (const safeCmd of [
+    "cd /Users/dev/repo && git ls-remote origin refs/heads/master refs/heads/pre",
+    "cd /Users/dev/repo\ngit status --short\ngit log --oneline -n 5",
+    "xcrun devicectl list devices && echo '---' && xcrun xctrace list devices",
+  ]) {
+    assert.equal(isStrictlySafeReadOnlyShellCommand(safeCmd), true, `expected safe read-only: ${safeCmd}`);
+    assert.equal(shouldDeferAutoApproveToAiReviewer("Inspect", "execute", { CommandLine: safeCmd }), false);
+  }
+  for (const unsafeCmd of [
+    "cd /Users/dev/repo\ngit status\nrm -rf src",
+    "xcrun devicectl device install app --device 123 app.app",
+  ]) {
+    assert.equal(isStrictlySafeReadOnlyShellCommand(unsafeCmd), false, `must not bypass read-only check: ${unsafeCmd}`);
+  }
+
+  // 4. scrubDiagnosticText keeps benign code expressions while still scrubbing literal secrets
+  const pythonScript = [
+    'token = get_token("https://www.googleapis.com/auth/analytics.readonly")',
+    "token = ga_query.get_access_token()",
+    'api_key = os.environ["API_KEY"]',
+    "secret = $MY_SECRET",
+    'real_token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig"',
+    "password=supersecretvalue123",
+  ].join("\n");
+  const scrubbed = scrubDiagnosticText(pythonScript);
+  assert.match(scrubbed, /token = get_token\("https:\/\/www\.googleapis\.com\/auth\/analytics\.readonly"\)/);
+  assert.match(scrubbed, /token = ga_query\.get_access_token\(\)/);
+  assert.match(scrubbed, /api_key = os\.environ\["API_KEY"\]/);
+  assert.match(scrubbed, /secret = \$MY_SECRET/);
+  assert.doesNotMatch(scrubbed, /eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9/);
+  assert.doesNotMatch(scrubbed, /supersecretvalue123/);
+
+  // 5. Long command preservation: 6KB scripts stay intact; >12KB scripts preserve both head & tail
+  const mediumScript = `echo "START"\n${"x".repeat(5_500)}\necho "FINAL_MARKER"`;
+  const sanitizedMedium = sanitizeRuntimePermissionDetail({ command: mediumScript });
+  assert.equal(sanitizedMedium.command, mediumScript);
+  assert.match(prepareCommandForExplanation(mediumScript), /FINAL_MARKER/);
+
+  const hugeScript = `echo "HEAD_MARKER"\n${"y".repeat(15_000)}\necho "TAIL_MARKER"`;
+  const sanitizedHuge = sanitizeRuntimePermissionDetail({ command: hugeScript });
+  assert.match(String(sanitizedHuge.command), /HEAD_MARKER/);
+  assert.match(String(sanitizedHuge.command), /TAIL_MARKER/);
+  assert.match(String(sanitizedHuge.command), /中间省略/);
+
+  // 6. extractConciseAutoReviewUserIntent strips orchestration boilerplate so real instructions stay first
+  const followupIntent = extractConciseAutoReviewUserIntent(
+    "三端原生App补齐GA4版本与机型统计",
+    "用户针对任务「三端原生App补齐GA4版本与机型统计」（rootTaskId: abc）发来新的跟进消息或补充要求：\n看一下最新的 Glow 发布信息\n\n---\n原始任务要求：\n很长的原始任务说明...",
+  );
+  assert.match(followupIntent ?? "", /^本轮最新要求：看一下最新的 Glow 发布信息/);
+
+  const relayIntent = extractConciseAutoReviewUserIntent(
+    "鸿蒙端关闭第三方账号登录以过审",
+    "【任务群聊协作交接 · 第 8/12 跳（打回修改，剩余可接力 4 跳）】\n- 交接链路：「A」(agentId: 1) → 「B」(agentId: 2)\n- 整改质量准则：通盘检查\n\n请核查 Glow !2670 的历史凭据门禁并回传最新 SHA。",
+  );
+  assert.match(relayIntent ?? "", /^请核查 Glow !2670 的历史凭据门禁并回传最新 SHA/);
+  assert.doesNotMatch(relayIntent ?? "", /交接链路/);
+});
+
+test("completeQuickExternalTextDetailed ignores partial streamed output from timed-out attempt and falls back cleanly instead of causing parse_error", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    clearCliInteractiveProtocolCache();
+  });
+
+  // Primary provider streams truncated JSON and hangs past attempt timeout;
+  // fallback provider completes quickly with valid review JSON.
+  const slowTruncatingCli = join(dir, "slow-codex");
+  writeFileSync(slowTruncatingCli, `#!/usr/bin/env node
+process.stdout.write(JSON.stringify({ type: "item.delta", delta: '{"decision":"allow","riskLevel":"lo' }) + "\\n");
+setTimeout(() => process.exit(0), 30_000);
+`, { mode: 0o755 });
+
+  const fastFallbackCli = join(dir, "fast-claude");
+  writeFileSync(fastFallbackCli, `#!/usr/bin/env node
+process.stdout.write(JSON.stringify({
+  type: "result",
+  result: JSON.stringify({
+    decision: "allow",
+    riskLevel: "low",
+    reason: "备用审查器正常放行。",
+    whatItDoes: "执行本地测试命令。",
+    impact: "仅限本地测试。",
+    checkFocus: "无。",
+  }),
+}) + "\\n");
+process.exit(0);
+`, { mode: 0o755 });
+
+  engine.handle("runtime_provider_upsert", {
+    id: "rt:codex",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: slowTruncatingCli,
+    config: {
+      argsTemplate: ["exec", "--json", "-C", "{{cwd}}"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+    },
+    available: true,
+  });
+  engine.handle("runtime_provider_upsert", {
+    id: "rt:claude",
+    name: "Claude Code CLI",
+    kind: "cli_process",
+    preset: "claude",
+    command: fastFallbackCli,
+    config: {
+      argsTemplate: ["-p", "--output-format", "stream-json"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+    },
+    available: true,
+  });
+  engine.handle("system_assistant_settings_update", { providerId: "rt:codex" });
+
+  // Override internal cliAdapter.run for deterministic, sub-second verification of partial stream abort
+  const origRun = engine.cliAdapter.run.bind(engine.cliAdapter);
+  let callIdx = 0;
+  engine.cliAdapter.run = async (req, emit) => {
+    callIdx += 1;
+    if (req.provider.id === "rt:codex") {
+      // Simulate Codex streaming half a JSON object, then aborting on attemptTimeoutMs
+      emit({ type: "text_delta", text: '{"decision":"allow","riskLevel":"lo' });
+      await new Promise((resolve) => {
+        if (req.signal.aborted) return resolve();
+        req.signal.addEventListener("abort", () => {
+          emit({ type: "failed", error: "运行已停止。" });
+          resolve();
+        }, { once: true });
+      });
+      return;
+    }
+    return origRun(req, emit);
+  };
+
+  const res = await engine.completeQuickExternalTextDetailed(
+    "system",
+    "user",
+    undefined,
+    undefined,
+    { timeoutMs: 8_000 },
+  );
+  // Attempt 0 aborted at 6s (max(6000, 8000*0.75)) with partial JSON -> MUST NOT return truncated JSON;
+  // must fall back to attempt 1 (Claude Code CLI) and return valid JSON!
+  assert.equal(callIdx, 2, "timed-out attempt 0 with partial text_delta must fall back to attempt 1");
+  assert.equal(res.providerName, "Claude Code CLI");
+  const parsed = parseAutoApprovalReviewOutput(res.text ?? "");
+  assert.equal(parsed?.decision, "allow");
+  assert.equal(parsed?.riskLevel, "low");
 });

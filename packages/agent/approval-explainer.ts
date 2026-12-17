@@ -31,8 +31,8 @@ export interface GenerateApprovalExplanationResult {
   rawOutput?: string;
 }
 
-const MAX_COMMAND_HEAD_CHARS = 1_600;
-const MAX_COMMAND_TAIL_CHARS = 1_600;
+const MAX_COMMAND_HEAD_CHARS = 4_500;
+const MAX_COMMAND_TAIL_CHARS = 4_500;
 const MAX_FIELD_BYTES = 360;
 
 const REFUSAL_PREFIX_RE =
