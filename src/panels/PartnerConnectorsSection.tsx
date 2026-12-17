@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   ConnectorEndpointStatus,
@@ -29,7 +29,12 @@ import {
   serializeExternalConfigPayload,
   serializeExternalSecretsPayload,
   SidecarInstallerBanner,
+  sidecarTargetFromPlatformMeta,
 } from "../shared/connector-extension-ui";
+import {
+  isSidecarRunning,
+  runtimeInstallManager,
+} from "../settings/runtime-install-manager";
 import { formatExternalChannelBadge } from "../shared/external-message-origin";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -490,6 +495,12 @@ export function PartnerConnectorsSection({
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
   const [qrNonce, setQrNonce] = useState(0);
   const [skipSidecarInstall, setSkipSidecarInstall] = useState(false);
+  const installSnapshot = useSyncExternalStore(
+    runtimeInstallManager.subscribe,
+    runtimeInstallManager.getSnapshot,
+    runtimeInstallManager.getSnapshot,
+  );
+  const installCompletionSeqRef = useRef(installSnapshot.completionSeq);
 
   const catalogByPlatform = useMemo(() => {
     const map = new Map<string, ConnectorPlatformMeta>();
@@ -567,6 +578,14 @@ export function PartnerConnectorsSection({
     void loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    if (installSnapshot.completionSeq === installCompletionSeqRef.current) return;
+    installCompletionSeqRef.current = installSnapshot.completionSeq;
+    if (installSnapshot.lastCompletedJob?.providerId?.startsWith("ext-sidecar:")) {
+      void loadData();
+    }
+  }, [installSnapshot.completionSeq, installSnapshot.lastCompletedJob?.providerId, loadData]);
+
   // Automatic QR device-authorization flow for built-in & extension QR platforms
   const isQrPlatform = useCallback((platform: ConnectorPlatform) =>
     platform === "feishu" || platform === "dingtalk" || platform === "wechat"
@@ -578,11 +597,18 @@ export function PartnerConnectorsSection({
   const activeExtMeta = isExternalPlatformId(form.platform)
     ? catalogByPlatform.get(form.platform)
     : undefined;
+  const activeSidecarTarget = sidecarTargetFromPlatformMeta(activeExtMeta);
   const needsSidecarInstall = Boolean(
-    activeExtMeta?.extensionSlug
-    && activeExtMeta.sidecarInstall
-    && !activeExtMeta.sidecarInstalled,
+    activeSidecarTarget
+    && !activeExtMeta?.sidecarInstalled,
   );
+
+  const handleCloseConnectorModal = useCallback(() => {
+    if (activeSidecarTarget && isSidecarRunning(installSnapshot, activeSidecarTarget.slug)) {
+      runtimeInstallManager.minimizeToBackground();
+    }
+    setModalOpen(false);
+  }, [activeSidecarTarget, installSnapshot]);
 
   const isQrFlowActive = modalOpen
     && !form.bindingId
@@ -1298,7 +1324,7 @@ export function PartnerConnectorsSection({
       <Modal
         open={modalOpen}
         title={form.bindingId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
-        onCancel={() => setModalOpen(false)}
+        onCancel={handleCloseConnectorModal}
       >
         <div className="pp-conn-modal-body">
           {/* Header summary strip with official logo & view tabs */}
@@ -1634,26 +1660,20 @@ export function PartnerConnectorsSection({
                   </div>
                 );
               })()}
-              {needsSidecarInstall && !skipSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall ? (
+              {needsSidecarInstall && !skipSidecarInstall && activeSidecarTarget && activeExtMeta ? (
                 <SidecarInstallerBanner
-                  slug={activeExtMeta.extensionSlug}
-                  command={activeExtMeta.sidecarInstall.command}
-                  manager={activeExtMeta.sidecarInstall.manager}
-                  packageName={activeExtMeta.sidecarInstall.packageName}
-                  description={activeExtMeta.sidecarInstall.description}
+                  target={activeSidecarTarget}
                   skipLabel="我已在 Docker / 终端启动，直接获取二维码"
                   onSkip={() => { setSkipSidecarInstall(true); setQrNonce((n) => n + 1); }}
+                  onBackgrounded={() => setModalOpen(false)}
                   onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                 />
               ) : qrState.phase === "error" ? (
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 10, width: "100%" }}>
-                  {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                  {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                     <SidecarInstallerBanner
-                      slug={activeExtMeta.extensionSlug}
-                      command={activeExtMeta.sidecarInstall.command}
-                      manager={activeExtMeta.sidecarInstall.manager}
-                      packageName={activeExtMeta.sidecarInstall.packageName}
-                      description={activeExtMeta.sidecarInstall.description}
+                      target={activeSidecarTarget}
+                      onBackgrounded={() => setModalOpen(false)}
                       onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                     />
                   )}
@@ -1792,14 +1812,11 @@ export function PartnerConnectorsSection({
 
                 {isExternalPlatformId(form.platform) && (
                   <>
-                    {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                    {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                       <div style={{ padding: "10px 14px" }}>
                         <SidecarInstallerBanner
-                          slug={activeExtMeta.extensionSlug}
-                          command={activeExtMeta.sidecarInstall.command}
-                          manager={activeExtMeta.sidecarInstall.manager}
-                          packageName={activeExtMeta.sidecarInstall.packageName}
-                          description={activeExtMeta.sidecarInstall.description}
+                          target={activeSidecarTarget}
+                          onBackgrounded={() => setModalOpen(false)}
                           onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                         />
                       </div>
@@ -2250,14 +2267,11 @@ export function PartnerConnectorsSection({
 
                     {isExternalPlatformId(form.platform) && (
                   <>
-                    {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                    {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                       <div style={{ padding: "10px 14px" }}>
                         <SidecarInstallerBanner
-                          slug={activeExtMeta.extensionSlug}
-                          command={activeExtMeta.sidecarInstall.command}
-                          manager={activeExtMeta.sidecarInstall.manager}
-                          packageName={activeExtMeta.sidecarInstall.packageName}
-                          description={activeExtMeta.sidecarInstall.description}
+                          target={activeSidecarTarget}
+                          onBackgrounded={() => setModalOpen(false)}
                           onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                         />
                       </div>

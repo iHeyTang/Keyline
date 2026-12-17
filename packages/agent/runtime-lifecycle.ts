@@ -1,19 +1,27 @@
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type {
   RuntimeAuthStateInfo,
   RuntimeAuthStatus,
   RuntimeInstallJob,
   RuntimeLoginJob,
-  RuntimePackageManager,
   RuntimePreset,
   RuntimeProviderInput,
   RuntimeProviderRecord,
   RuntimeUpdateInfo,
 } from "./protocol.ts";
+import {
+  CLI_INSTALL_MAX_LOG_LINES,
+  CLI_INSTALL_TIMEOUT_MS,
+  resolveCliPackageInstallPlan,
+  spawnCliInstallJob,
+  stripAnsi,
+  type CliInstallPlan,
+  type CliInstallProcessHandle,
+} from "./cli-package-installer.ts";
 import {
   BUILTIN_CLI_PRESETS,
   clearLoginShellPathCache,
@@ -29,22 +37,15 @@ import {
   type RuntimeCatalogEntry,
 } from "./runtime-catalog.ts";
 
+export { stripAnsi };
+
 const UPDATE_CACHE_TTL_MS = 15 * 60 * 1000;
 const REGISTRY_TIMEOUT_MS = 8_000;
-const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const AUTH_PROBE_TIMEOUT_MS = 6_000;
-const MAX_JOB_LOG_LINES = 240;
 const MAX_QR_IMAGE_BYTES = 256 * 1024;
 const MAX_INSTALL_SCRIPT_BYTES = 2 * 1024 * 1024;
 const SCRIPT_FETCH_TIMEOUT_MS = 30_000;
-
-// eslint-disable-next-line no-control-regex
-const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
-
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
-}
 
 export function extractSemver(raw?: string | null): string | undefined {
   if (!raw) return undefined;
@@ -164,15 +165,6 @@ export function managedNpmBinDir(dataDir: string): string {
   return join(managedNpmPrefixDir(dataDir), "node_modules", ".bin");
 }
 
-function isWritableDir(dirPath: string): boolean {
-  try {
-    accessSync(dirPath, constants.W_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function runExecFile(
   command: string,
   args: readonly string[],
@@ -219,13 +211,6 @@ function readQrPngAsDataUrl(filePath: string): string | undefined {
   }
 }
 
-interface InternalInstallJob {
-  record: RuntimeInstallJob;
-  child?: ChildProcess;
-  timer?: NodeJS.Timeout;
-  cleanupPath?: string;
-}
-
 interface InternalLoginJob {
   record: RuntimeLoginJob;
   child?: ChildProcess;
@@ -246,7 +231,7 @@ export class RuntimeLifecycleService {
   private readonly onProviderUpdated?: () => void;
   private readonly updateCache = new Map<string, RuntimeUpdateInfo>();
   private readonly authCache = new Map<string, RuntimeAuthStateInfo>();
-  private readonly installJobs = new Map<string, InternalInstallJob>();
+  private readonly installJobs = new Map<string, CliInstallProcessHandle<RuntimeInstallJob>>();
   private readonly loginJobs = new Map<string, InternalLoginJob>();
 
   constructor(options: RuntimeLifecycleOptions) {
@@ -431,14 +416,7 @@ export class RuntimeLifecycleService {
     entry: RuntimeCatalogEntry,
     action: "install" | "upgrade",
     existing?: RuntimeProviderRecord,
-  ): Promise<{
-    executable: string;
-    args: string[];
-    manager: RuntimePackageManager;
-    installScope?: "global" | "managed";
-    commandLine: string;
-    cleanupPath?: string;
-  }> {
+  ): Promise<CliInstallPlan> {
     const spec = entry.packageSpec;
     if (!spec || !canAutoInstallEntry(entry)) {
       throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
@@ -494,79 +472,17 @@ export class RuntimeLifecycleService {
       throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
     }
 
-    if (spec.manager === "npm") {
-      const npmBin = resolveExecutable("npm");
-      if (!npmBin) {
-        throw new Error("未检测到本机 npm，请先安装 Node.js 18+ 后重试。");
-      }
-      const managedPrefix = managedNpmPrefixDir(this.dataDir);
-      const managedResolved = resolve(managedPrefix);
-      const existingResolved = existing?.command ? resolve(existing.command) : "";
-      const existingIsManaged = Boolean(existingResolved && existingResolved.startsWith(managedResolved));
-
-      let useManaged = existingIsManaged;
-      if (!useManaged) {
-        const prefixProbe = await runExecFile(npmBin, ["prefix", "-g"], 5_000);
-        const globalPrefix = prefixProbe.code === 0 ? prefixProbe.stdout.trim() : "";
-        const globalModules = globalPrefix
-          ? (process.platform === "win32" ? join(globalPrefix, "node_modules") : join(globalPrefix, "lib", "node_modules"))
-          : "";
-        const globalBin = globalPrefix
-          ? (process.platform === "win32" ? globalPrefix : join(globalPrefix, "bin"))
-          : "";
-        const globalWritable = Boolean(globalPrefix && isWritableDir(globalModules) && isWritableDir(globalBin));
-        if (!globalWritable) useManaged = true;
-      }
-
-      const pkgSpec = `${spec.packageName}@latest`;
-      const extraFlags = Array.isArray(spec.installFlags) ? spec.installFlags.filter((f) => typeof f === "string" && f.trim()) : [];
-      if (useManaged) {
-        mkdirSync(managedPrefix, { recursive: true, mode: 0o700 });
-        const args = ["install", "--prefix", managedPrefix, "--no-audit", "--no-fund", ...extraFlags, pkgSpec];
-        return {
-          executable: npmBin,
-          args,
-          manager: "npm",
-          installScope: "managed",
-          commandLine: `npm install --prefix <Keyline 托管目录> ${[...extraFlags, pkgSpec].join(" ")}`,
-        };
-      }
-      const args = ["install", "-g", "--no-audit", "--no-fund", ...extraFlags, pkgSpec];
-      return {
-        executable: npmBin,
-        args,
-        manager: "npm",
-        installScope: "global",
-        commandLine: `npm install -g ${[...extraFlags, pkgSpec].join(" ")}`,
-      };
-    }
-
-    if (spec.manager === "pypi") {
-      const uv = resolveExecutable("uv");
-      if (uv) {
-        const args = ["tool", "install", "--upgrade", spec.packageName];
-        return { executable: uv, args, manager: "pypi", commandLine: `uv ${args.join(" ")}` };
-      }
-      const pipx = resolveExecutable("pipx");
-      if (pipx) {
-        const args = action === "upgrade" ? ["upgrade", spec.packageName] : ["install", spec.packageName];
-        return { executable: pipx, args, manager: "pypi", commandLine: `pipx ${args.join(" ")}` };
-      }
-      const pip3 = resolveExecutable("pip3") ?? resolveExecutable("pip");
-      if (pip3) {
-        const args = ["install", "--user", "--upgrade", spec.packageName];
-        return { executable: pip3, args, manager: "pypi", commandLine: `pip3 ${args.join(" ")}` };
-      }
-      throw new Error("未检测到 uv、pipx 或 pip3，请先安装 uv 或 Python 环境后重试。");
-    }
-
-    if (spec.manager === "homebrew") {
-      const brew = resolveExecutable("brew");
-      if (!brew) {
-        throw new Error("未检测到 Homebrew，请先安装 brew 后重试。");
-      }
-      const args = action === "upgrade" ? ["upgrade", spec.packageName] : ["install", spec.packageName];
-      return { executable: brew, args, manager: "homebrew", commandLine: `brew ${args.join(" ")}` };
+    if (spec.manager === "npm" || spec.manager === "pypi" || spec.manager === "homebrew") {
+      return resolveCliPackageInstallPlan({
+        manager: spec.manager,
+        packageName: spec.packageName,
+        action,
+        installFlags: spec.installFlags,
+        npmMode: "auto_global_or_managed",
+        managedPrefixDir: managedNpmPrefixDir(this.dataDir),
+        managedPrefixLabel: "<Keyline 托管目录>",
+        existingCommandPath: existing?.command,
+      });
     }
 
     throw new Error(`暂不支持自动安装 ${entry.shortName}。`);
@@ -582,12 +498,12 @@ export class RuntimeLifecycleService {
     // Reuse an already-running job for the same preset to prevent duplicate concurrent installs
     for (const active of this.installJobs.values()) {
       if (active.record.preset === preset && active.record.status === "running") {
-        return { ...active.record, logs: [...active.record.logs] };
+        return active.snapshot();
       }
     }
 
     const action: "install" | "upgrade" = existing?.available ? "upgrade" : "install";
-    const plan = await this.resolveInstallCommand(entry, action, existing);
+    const plan: CliInstallPlan = await this.resolveInstallCommand(entry, action, existing);
     const jobId = `rtjob:${randomUUID().slice(0, 12)}`;
     const record: RuntimeInstallJob = {
       jobId,
@@ -603,140 +519,75 @@ export class RuntimeLifecycleService {
       startedAt: Date.now(),
     };
 
-    const appendLines = (chunk: string) => {
-      const clean = stripAnsi(chunk);
-      for (const raw of clean.split(/\r?\n/)) {
-        const line = raw.trimEnd();
-        if (!line.trim()) continue;
-        record.logs.push(line.slice(0, 400));
-        if (record.logs.length > MAX_JOB_LOG_LINES) {
-          record.logs.splice(0, record.logs.length - MAX_JOB_LOG_LINES);
-        }
-      }
-    };
+    const handle = spawnCliInstallJob<RuntimeInstallJob>({
+      record,
+      plan,
+      timeoutMs: CLI_INSTALL_TIMEOUT_MS,
+      maxLogLines: CLI_INSTALL_MAX_LOG_LINES,
+      onVerifyAfterExit: async () => {
+        setExtraRuntimeBinDirs([managedNpmBinDir(this.dataDir)]);
+        clearLoginShellPathCache();
 
-    const child = spawn(plan.executable, plan.args, {
-      env: extendedEnv({
-        CI: "1",
-        NO_COLOR: "1",
-        NPM_CONFIG_UPDATE_NOTIFIER: "false",
-        HOMEBREW_NO_AUTO_UPDATE: "1",
-      }),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    const job: InternalInstallJob = { record, child, cleanupPath: plan.cleanupPath };
-    this.installJobs.set(jobId, job);
-
-    const cleanupTempScript = () => {
-      if (!job.cleanupPath) return;
-      const target = job.cleanupPath;
-      job.cleanupPath = undefined;
-      try { unlinkSync(target); } catch { /* ignore */ }
-    };
-
-    child.stdout?.on("data", (buf) => appendLines(String(buf)));
-    child.stderr?.on("data", (buf) => appendLines(String(buf)));
-
-    job.timer = setTimeout(() => {
-      if (record.status !== "running") return;
-      record.status = "failed";
-      record.error = "安装超时（超过 5 分钟），请检查网络连接或代理配置后重试。";
-      record.finishedAt = Date.now();
-      try { child.kill("SIGTERM"); } catch { /* ignore */ }
-      cleanupTempScript();
-    }, INSTALL_TIMEOUT_MS);
-    job.timer.unref();
-
-    child.once("error", (err) => {
-      if (job.timer) clearTimeout(job.timer);
-      cleanupTempScript();
-      if (record.status !== "running") return;
-      record.status = "failed";
-      record.error = err.message || "无法启动安装进程。";
-      record.finishedAt = Date.now();
-    });
-
-    child.once("close", (code) => {
-      if (job.timer) clearTimeout(job.timer);
-      cleanupTempScript();
-      if (record.status !== "running") return;
-      if (code !== 0) {
-        record.status = "failed";
-        const tail = [...record.logs].reverse().find((line) => !line.startsWith("$"));
-        record.error = tail ? `安装进程退出（码 ${code ?? -1}）：${tail}` : `安装失败（退出码 ${code ?? -1}）。`;
-        record.finishedAt = Date.now();
-        return;
-      }
-
-      void (async () => {
-        try {
-          setExtraRuntimeBinDirs([managedNpmBinDir(this.dataDir)]);
-          clearLoginShellPathCache();
-
-          const candidateCommands = [entry.command, ...(entry.fallbackCommands ?? [])];
-          let resolvedPath: string | undefined;
-          // If installed in Keyline managed npm prefix, prioritize that exact binary
-          if (plan.installScope === "managed") {
-            const managedBin = managedNpmBinDir(this.dataDir);
-            for (const cmd of candidateCommands) {
-              const p = join(managedBin, process.platform === "win32" ? `${cmd}.cmd` : cmd);
-              if (existsSync(p)) {
-                resolvedPath = p;
-                break;
-              }
+        const candidateCommands = [entry.command, ...(entry.fallbackCommands ?? [])];
+        let resolvedPath: string | undefined;
+        // If installed in Keyline managed npm prefix, prioritize that exact binary
+        if (plan.installScope === "managed") {
+          const managedBin = managedNpmBinDir(this.dataDir);
+          for (const cmd of candidateCommands) {
+            const p = join(managedBin, process.platform === "win32" ? `${cmd}.cmd` : cmd);
+            if (existsSync(p)) {
+              resolvedPath = p;
+              break;
             }
           }
-          if (!resolvedPath) {
-            for (const cmd of candidateCommands) {
-              resolvedPath = resolveExecutable(cmd, extraPathsForCommand(cmd, entry.preset));
-              if (resolvedPath) break;
-            }
-          }
-
-          if (!resolvedPath) {
-            record.status = "failed";
-            record.error = `安装命令已完成，但未能找到「${entry.command}」可执行文件。请检查 PATH 或手动指定路径。`;
-            record.finishedAt = Date.now();
-            return;
-          }
-
-          const detectedVersion = await runVersionProbe(resolvedPath);
-          const defaults = BUILTIN_CLI_PRESETS[entry.preset];
-          const saved = this.onProviderUpsert({
-            id: existing?.id ?? entry.id,
-            name: existing?.name ?? entry.name,
-            kind: defaults.kind,
-            preset: entry.preset,
-            command: resolvedPath,
-            config: existing?.config ?? { ...defaults.config },
-            available: true,
-            ...(detectedVersion ? { detectedVersion } : {}),
-            lastCheckedAt: Date.now(),
-          });
-          this.updateCache.delete(saved.id);
-          this.authCache.delete(saved.id);
-          this.onProviderUpdated?.();
-
-          record.installedPath = resolvedPath;
-          if (detectedVersion) record.detectedVersion = detectedVersion;
-          record.status = "succeeded";
-          record.finishedAt = Date.now();
-        } catch (err) {
-          record.status = "failed";
-          record.error = err instanceof Error ? err.message : "安装后校验失败。";
-          record.finishedAt = Date.now();
         }
-      })();
+        if (!resolvedPath) {
+          for (const cmd of candidateCommands) {
+            resolvedPath = resolveExecutable(cmd, extraPathsForCommand(cmd, entry.preset));
+            if (resolvedPath) break;
+          }
+        }
+
+        if (!resolvedPath) {
+          return {
+            ok: false,
+            error: `安装命令已完成，但未能找到「${entry.command}」可执行文件。请检查 PATH 或手动指定路径。`,
+          };
+        }
+
+        const detectedVersion = await runVersionProbe(resolvedPath);
+        const defaults = BUILTIN_CLI_PRESETS[entry.preset];
+        const saved = this.onProviderUpsert({
+          id: existing?.id ?? entry.id,
+          name: existing?.name ?? entry.name,
+          kind: defaults.kind,
+          preset: entry.preset,
+          command: resolvedPath,
+          config: existing?.config ?? { ...defaults.config },
+          available: true,
+          ...(detectedVersion ? { detectedVersion } : {}),
+          lastCheckedAt: Date.now(),
+        });
+        this.updateCache.delete(saved.id);
+        this.authCache.delete(saved.id);
+        this.onProviderUpdated?.();
+
+        return {
+          ok: true,
+          installedPath: resolvedPath,
+          ...(detectedVersion ? { detectedVersion } : {}),
+        };
+      },
     });
 
-    return { ...record, logs: [...record.logs] };
+    this.installJobs.set(jobId, handle);
+    return handle.snapshot();
   }
 
   getInstallJob(jobId: string): RuntimeInstallJob | null {
     const job = this.installJobs.get(jobId);
     if (!job) return null;
-    return { ...job.record, logs: [...job.record.logs] };
+    return job.snapshot();
   }
 
   listInstallJobs(options?: { activeOnly?: boolean }): RuntimeInstallJob[] {
@@ -744,7 +595,7 @@ export class RuntimeLifecycleService {
     const items: RuntimeInstallJob[] = [];
     for (const job of this.installJobs.values()) {
       if (activeOnly && job.record.status !== "running") continue;
-      items.push({ ...job.record, logs: [...job.record.logs] });
+      items.push(job.snapshot());
     }
     return items.sort((a, b) => {
       if (a.status === "running" && b.status !== "running") return -1;
@@ -756,18 +607,7 @@ export class RuntimeLifecycleService {
   cancelInstallJob(jobId: string): RuntimeInstallJob | null {
     const job = this.installJobs.get(jobId);
     if (!job) return null;
-    if (job.record.status === "running") {
-      if (job.timer) clearTimeout(job.timer);
-      job.record.status = "cancelled";
-      job.record.finishedAt = Date.now();
-      job.record.logs.push("已取消安装。");
-      try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
-      if (job.cleanupPath) {
-        try { unlinkSync(job.cleanupPath); } catch { /* ignore */ }
-        job.cleanupPath = undefined;
-      }
-    }
-    return { ...job.record, logs: [...job.record.logs] };
+    return job.cancel("已取消安装。");
   }
 
   startLogin(
@@ -921,12 +761,7 @@ export class RuntimeLifecycleService {
 
   shutdown(): void {
     for (const job of this.installJobs.values()) {
-      if (job.timer) clearTimeout(job.timer);
-      try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
-      if (job.cleanupPath) {
-        try { unlinkSync(job.cleanupPath); } catch { /* ignore */ }
-        job.cleanupPath = undefined;
-      }
+      job.dispose();
     }
     for (const job of this.loginJobs.values()) {
       if (job.timer) clearTimeout(job.timer);

@@ -740,16 +740,22 @@ export interface ConnectorExtensionSidecarInstallSpec {
 export interface ConnectorSidecarInstallJob {
   jobId: string;
   slug: string;
+  platform: ExternalConnectorPlatform;
+  extensionName: string;
+  extensionShortName: string;
+  iconDataUrl?: string;
   command: string;
   manager: ConnectorSidecarInstallManager;
   packageName: string;
+  installScope?: "global" | "managed";
   commandLine: string;
-  status: "running" | "succeeded" | "failed";
+  status: "running" | "succeeded" | "failed" | "cancelled";
   logs: string[];
   startedAt: number;
   finishedAt?: number;
   error?: string;
   installedPath?: string;
+  detectedVersion?: string;
 }
 
 export interface ConnectorExtensionSidecarSpec {

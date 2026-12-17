@@ -1,13 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
-import type { RuntimeAuthStateInfo } from "../../packages/agent/protocol.ts";
+import type { ExternalConnectorPlatform, RuntimeAuthStateInfo } from "../../packages/agent/protocol.ts";
 import type { RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
+import { makeExtensionMonogramSvg } from "../shared/connector-extension-ui";
 import {
+  hasActiveInstallTarget,
+  installTargetDisplayName,
   isBackgroundBannerVisible,
   runtimeInstallManager,
   summarizeBatchResults,
+  type ConnectorSidecarInstallTarget,
   type RuntimeInstallResultItem,
 } from "./runtime-install-manager";
 import {
@@ -28,9 +32,44 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 
 export interface RuntimeInstallModalProps {
   onRequestLogin?: (entry: RuntimeCatalogEntry, providerId: string) => void;
+  onRequestConnectorConnect?: (platform: ExternalConnectorPlatform) => void;
 }
 
-export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps) {
+function renderInstallTargetIcon(
+  entry: RuntimeCatalogEntry | null | undefined,
+  sidecar: ConnectorSidecarInstallTarget | null | undefined,
+  size: number,
+) {
+  if (sidecar) {
+    return (
+      <img
+        src={sidecar.iconDataUrl || makeExtensionMonogramSvg(sidecar.shortName || sidecar.command)}
+        alt=""
+        width={size}
+        height={size}
+        draggable={false}
+        style={{ borderRadius: Math.max(4, Math.round(size * 0.24)), objectFit: "cover", display: "block" }}
+      />
+    );
+  }
+  if (entry) {
+    return (
+      <RuntimeEngineIcon
+        provider={{
+          id: entry.id,
+          preset: entry.preset,
+          kind: entry.kind,
+          name: entry.name,
+          command: entry.command,
+        }}
+        size={size}
+      />
+    );
+  }
+  return null;
+}
+
+export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect }: RuntimeInstallModalProps) {
   const snapshot = useSyncExternalStore(
     runtimeInstallManager.subscribe,
     runtimeInstallManager.getSnapshot,
@@ -49,7 +88,9 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
 
   const job = snapshot.activeJob;
   const entry = snapshot.activeEntry;
-  const open = Boolean(snapshot.modalOpen && job && entry);
+  const sidecar = snapshot.activeSidecar;
+  const hasTarget = hasActiveInstallTarget(snapshot);
+  const open = Boolean(snapshot.modalOpen && hasTarget);
   const isRunning = job?.status === "running";
   const batchSummary = summarizeBatchResults(snapshot);
   const showBatchCompletedView = Boolean(
@@ -63,7 +104,10 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
     : undefined;
 
   const displayedJob = selectedBatchItem?.job ?? job;
-  const displayedEntry = selectedBatchItem?.entry ?? entry;
+  const displayedTargetName = selectedBatchItem
+    ? installTargetDisplayName(selectedBatchItem)
+    : installTargetDisplayName({ entry, sidecar });
+  const activeTargetName = installTargetDisplayName({ entry, sidecar });
 
   // Reset log toggle state when switching to a brand new job or opening batch summary
   useEffect(() => {
@@ -174,6 +218,12 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
     && needsLoginForJobId === job.jobId
     && onRequestLogin,
   );
+  const installCanConnectNext = Boolean(
+    !showBatchCompletedView
+    && job?.status === "succeeded"
+    && sidecar
+    && onRequestConnectorConnect,
+  );
 
   const batchTotalElapsedMs = showBatchCompletedView && snapshot.results.length > 0
     ? Math.max(
@@ -203,7 +253,7 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
         }
         backdropDownRef.current = false;
       }}
-      title={job && entry ? (
+      title={job && hasTarget ? (
         showBatchCompletedView ? (
           <span className="rt-install-hero">
             <span className="rt-install-hero-icon" data-status={batchHeroStatus}>
@@ -224,10 +274,10 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
             <span className="rt-install-hero-copy">
               <span className="rt-install-hero-title">
                 {batchSummary.failed === 0
-                  ? `已${batchVerb} ${batchSummary.succeeded} 款引擎`
+                  ? `已${batchVerb} ${batchSummary.succeeded} 项组件`
                   : batchSummary.succeeded > 0
-                    ? `引擎${batchVerb}完成（${batchSummary.failed} 项失败）`
-                    : `${batchSummary.failed} 款引擎${batchVerb}失败`}
+                    ? `${batchVerb}完成（${batchSummary.failed} 项失败）`
+                    : `${batchSummary.failed} 项${batchVerb}失败`}
               </span>
               <span className="rt-install-hero-meta">
                 {batchSummary.succeeded > 0 && (
@@ -257,16 +307,7 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
                   <circle className="rt-install-orbit-arc" cx="22" cy="22" r="20.5" />
                 </svg>
               )}
-              <RuntimeEngineIcon
-                provider={{
-                  id: entry.id,
-                  preset: entry.preset,
-                  kind: entry.kind,
-                  name: entry.name,
-                  command: entry.command,
-                }}
-                size={22}
-              />
+              {renderInstallTargetIcon(entry, sidecar, 22)}
               {job.status === "succeeded" && (
                 <span className="rt-install-hero-badge" data-tone="ok" aria-hidden="true">
                   <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
@@ -292,12 +333,12 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
             <span className="rt-install-hero-copy">
               <span className="rt-install-hero-title">
                 {job.status === "running"
-                  ? `${isUpgrade ? "正在更新" : "正在安装"} ${entry.shortName}`
+                  ? `${isUpgrade ? "正在更新" : "正在安装"} ${activeTargetName}`
                   : job.status === "succeeded"
-                    ? `${entry.shortName} ${isUpgrade ? "已更新" : "安装完成"}`
+                    ? `${activeTargetName} ${isUpgrade ? "已更新" : "安装完成"}`
                     : job.status === "cancelled"
-                      ? `已取消 ${entry.shortName} ${isUpgrade ? "更新" : "安装"}`
-                      : `${entry.shortName} ${isUpgrade ? "更新失败" : "安装失败"}`}
+                      ? `已取消 ${activeTargetName} ${isUpgrade ? "更新" : "安装"}`
+                      : `${activeTargetName} ${isUpgrade ? "更新失败" : "安装失败"}`}
               </span>
               <span className="rt-install-hero-meta">
                 {showVersionArrow && fromVer && versionDisplayTo ? (
@@ -317,13 +358,18 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
                 ) : null}
                 <span
                   className="rt-install-chip"
-                  title={job.manager === "script" ? entry.packageSpec?.scriptUrl : undefined}
+                  title={job.manager === "script" ? entry?.packageSpec?.scriptUrl : sidecar?.packageName}
                 >
-                  {channelLabel}
+                  {sidecar ? `${channelLabel} · ${sidecar.packageName}` : channelLabel}
                 </span>
                 {job.installScope === "managed" && (
-                  <span className="rt-install-chip" title="全局目录无写入权限，已自动安装到 Keyline 托管目录（免 sudo）">
-                    托管目录
+                  <span
+                    className="rt-install-chip"
+                    title={sidecar
+                      ? "安装于扩展私有隔离目录（免 sudo，卸载时可一并清理）"
+                      : "全局目录无写入权限，已自动安装到 Keyline 托管目录（免 sudo）"}
+                  >
+                    {sidecar ? "扩展隔离目录" : "托管目录"}
                   </span>
                 )}
                 {batchTotal > 1 && (
@@ -337,7 +383,7 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
         )
       ) : ""}
       onCancel={() => runtimeInstallManager.closeModal()}
-      actions={job && entry ? (
+      actions={job && hasTarget ? (
         <>
           <button
             type="button"
@@ -355,8 +401,8 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
             <span>
               {logsOpen
                 ? "收起输出"
-                : showBatchCompletedView && displayedEntry
-                  ? `终端输出 · ${displayedEntry.shortName}`
+                : showBatchCompletedView && displayedTargetName
+                  ? `终端输出 · ${displayedTargetName}`
                   : "终端输出"}
             </span>
             {logLineCount > 1 && (
@@ -404,7 +450,7 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
               </Button>
             )
           ) : job.status === "succeeded" ? (
-            installCanLoginNext ? (
+            installCanLoginNext && entry ? (
               <>
                 <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
                   稍后
@@ -420,6 +466,23 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
                   }}
                 >
                   立即登录
+                </Button>
+              </>
+            ) : installCanConnectNext && sidecar ? (
+              <>
+                <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
+                  稍后
+                </Button>
+                <Button
+                  variant="filled"
+                  className="rt-sheet-primary-btn"
+                  onClick={() => {
+                    const targetPlatform = sidecar.platform;
+                    runtimeInstallManager.closeModal();
+                    onRequestConnectorConnect?.(targetPlatform);
+                  }}
+                >
+                  立即接入
                 </Button>
               </>
             ) : (
@@ -473,7 +536,7 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
                 <div className="rt-install-queue-note">
                   <span className="rt-install-queue-label">接下来</span>
                   <span className="rt-install-queue-names">
-                    {snapshot.queue.map((item) => item.entry.shortName).join("、")}
+                    {snapshot.queue.map((item) => installTargetDisplayName(item)).join("、")}
                   </span>
                 </div>
               )}
@@ -508,17 +571,8 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
                       data-status={item.job.status}
                       onClick={() => setSelectedBatchJobId(item.job.jobId)}
                     >
-                      <RuntimeEngineIcon
-                        provider={{
-                          id: item.entry.id,
-                          preset: item.entry.preset,
-                          kind: item.entry.kind,
-                          name: item.entry.name,
-                          command: item.entry.command,
-                        }}
-                        size={16}
-                      />
-                      <span className="rt-install-batch-name">{item.entry.shortName}</span>
+                      {renderInstallTargetIcon(item.entry, item.sidecar, 16)}
+                      <span className="rt-install-batch-name">{installTargetDisplayName(item)}</span>
                       <span className="rt-install-batch-meta">{itemVerText}</span>
                       <span className="rt-install-batch-dot" data-status={item.job.status} aria-hidden="true" />
                     </button>
@@ -543,7 +597,13 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
                 <span className="rt-install-k">状态</span>
                 <span className="rt-install-v rt-install-v-status">
                   <span className="rt-ready-dot" aria-hidden="true" />
-                  <span>{installCanLoginNext ? "已安装，等待登录授权" : "已就绪"}</span>
+                  <span>
+                    {installCanLoginNext
+                      ? "已安装，等待登录授权"
+                      : installCanConnectNext
+                        ? "已安装，点击下方立即扫码接入"
+                        : "已就绪"}
+                  </span>
                 </span>
               </div>
               {(showVersionArrow || singleVersion) && (
@@ -566,7 +626,9 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
                 <span className="rt-install-k">方式</span>
                 <span className="rt-install-v">
                   {channelLabel}
-                  {job.installScope === "managed" ? " · Keyline 托管目录（免 sudo）" : ""}
+                  {job.installScope === "managed"
+                    ? (sidecar ? " · Keyline 扩展隔离目录（免 sudo）" : " · Keyline 托管目录（免 sudo）")
+                    : ""}
                 </span>
               </div>
               {shortPath && (
@@ -664,10 +726,10 @@ export function RuntimeBackgroundUpdateCard() {
     return () => window.clearInterval(timer);
   }, [visible, isRunning, snapshot.activeJob?.jobId]);
 
-  if (!visible || !snapshot.activeJob || !snapshot.activeEntry) return null;
+  if (!visible || !snapshot.activeJob || (!snapshot.activeEntry && !snapshot.activeSidecar)) return null;
 
   const job = snapshot.activeJob;
-  const entry = snapshot.activeEntry;
+  const targetName = installTargetDisplayName({ entry: snapshot.activeEntry, sidecar: snapshot.activeSidecar });
   const batchSummary = summarizeBatchResults(snapshot);
   const isUpgrade = job.action === "upgrade";
   const elapsedMs = Math.max(0, (job.finishedAt ?? clockNow) - job.startedAt);
@@ -684,22 +746,22 @@ export function RuntimeBackgroundUpdateCard() {
   let subtitle = "";
 
   if (visualState === "running") {
-    title = `${isUpgrade ? "正在更新" : "正在安装"} ${entry.shortName}`;
+    title = `${isUpgrade ? "正在更新" : "正在安装"} ${targetName}`;
     subtitle = snapshot.batchTotal > 1
       ? `第 ${Math.min(snapshot.batchIndex, snapshot.batchTotal)}/${snapshot.batchTotal} 项 · ${elapsedClock}`
       : `后台${isUpgrade ? "更新" : "安装"}中 · ${elapsedClock}`;
   } else if (visualState === "failed") {
     title = batchSummary.isBatch
-      ? `引擎${batchVerb}失败 (${batchSummary.failed})`
-      : `${entry.shortName} ${isUpgrade ? "更新失败" : "安装失败"}`;
+      ? `组件${batchVerb}失败 (${batchSummary.failed})`
+      : `${targetName} ${isUpgrade ? "更新失败" : "安装失败"}`;
     subtitle = "点击查看输出并重试";
   } else if (batchSummary.isBatch) {
-    title = `已${batchVerb} ${batchSummary.succeeded} 款引擎`;
+    title = `已${batchVerb} ${batchSummary.succeeded} 项组件`;
     subtitle = "后台已完成 · 点击查看";
   } else {
     const finalVer = formatShortVersion(job.detectedVersion)
       ?? formatShortVersion(snapshot.activeTargetVersion);
-    title = `${entry.shortName} ${isUpgrade ? "已更新" : "已安装"}`;
+    title = `${targetName} ${isUpgrade ? "已更新" : "已安装"}`;
     subtitle = finalVer ? `v${finalVer} · 点击查看` : "后台已完成 · 点击查看";
   }
 

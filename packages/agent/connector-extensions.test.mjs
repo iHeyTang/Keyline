@@ -760,4 +760,9 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   const catalogAfter = await engine.handle("connector_platforms_list", {});
   const metaAfter = catalogAfter.find((m) => m.platform === "ext:install-check");
   assert.equal(metaAfter?.sidecarInstalled, true);
+
+  const activeJobs = await engine.handle("connector_extension_sidecar_install_list", { activeOnly: true });
+  assert.deepEqual(activeJobs, []);
+  const cancelMissing = await engine.handle("connector_extension_sidecar_install_cancel", { slug: "install-check" });
+  assert.equal(cancelMissing, null);
 });

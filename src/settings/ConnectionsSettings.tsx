@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   ConnectorEndpointStatus,
@@ -26,7 +26,14 @@ import {
   serializeExternalConfigPayload,
   serializeExternalSecretsPayload,
   SidecarInstallerBanner,
+  sidecarTargetFromExtensionRecord,
+  sidecarTargetFromPlatformMeta,
 } from "../shared/connector-extension-ui";
+import {
+  isSidecarQueued,
+  isSidecarRunning,
+  runtimeInstallManager,
+} from "./runtime-install-manager";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import dingtalkLogoUrl from "../panels/assets/connectors/dingtalk.png";
 import feishuLogoUrl from "../panels/assets/connectors/feishu.svg";
@@ -456,8 +463,12 @@ function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): E
 
 export function ConnectionsSettings({
   onOpenNotifications,
+  pendingConnectRequest,
+  onConsumePendingConnect,
 }: {
   onOpenNotifications?: () => void;
+  pendingConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
+  onConsumePendingConnect?: () => void;
 }) {
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
@@ -472,9 +483,14 @@ export function ConnectionsSettings({
   const [importingExt, setImportingExt] = useState(false);
   const [confirmUninstallExt, setConfirmUninstallExt] = useState<ConnectorExtensionRecord | null>(null);
   const [uninstallPurgeData, setUninstallPurgeData] = useState(false);
-  const [inlineInstallSlug, setInlineInstallSlug] = useState<string | null>(null);
   const [skipSidecarInstall, setSkipSidecarInstall] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const installSnapshot = useSyncExternalStore(
+    runtimeInstallManager.subscribe,
+    runtimeInstallManager.getSnapshot,
+    runtimeInstallManager.getSnapshot,
+  );
+  const installCompletionSeqRef = useRef(installSnapshot.completionSeq);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<EndpointFormState>(() => createEmptyForm("github", 0));
@@ -554,6 +570,15 @@ export function ConnectionsSettings({
     void loadSummaries();
   }, [loadSummaries]);
 
+  // Refresh extension & platform catalog automatically when any background sidecar install finishes
+  useEffect(() => {
+    if (installSnapshot.completionSeq === installCompletionSeqRef.current) return;
+    installCompletionSeqRef.current = installSnapshot.completionSeq;
+    if (installSnapshot.lastCompletedJob?.providerId?.startsWith("ext-sidecar:")) {
+      void loadSummaries();
+    }
+  }, [installSnapshot.completionSeq, installSnapshot.lastCompletedJob?.providerId, loadSummaries]);
+
   const showToast = useCallback((msg: string) => {
     setNotice(msg);
     window.setTimeout(() => {
@@ -594,16 +619,23 @@ export function ConnectionsSettings({
   const activeExtMeta = isExternalPlatformId(form.platform)
     ? catalogByPlatform.get(form.platform)
     : undefined;
+  const activeSidecarTarget = sidecarTargetFromPlatformMeta(activeExtMeta);
   const needsSidecarInstall = Boolean(
-    activeExtMeta?.extensionSlug
-    && activeExtMeta.sidecarInstall
-    && !activeExtMeta.sidecarInstalled,
+    activeSidecarTarget
+    && !activeExtMeta?.sidecarInstalled,
   );
   const isQrFlowActive = modalOpen
     && !form.endpointId
     && supportsQrPlatform(form.platform)
     && setupMode === "qr";
   const shouldAutoFetchQr = isQrFlowActive && (!needsSidecarInstall || skipSidecarInstall);
+
+  const handleCloseEndpointModal = useCallback(() => {
+    if (activeSidecarTarget && isSidecarRunning(installSnapshot, activeSidecarTarget.slug)) {
+      runtimeInstallManager.minimizeToBackground();
+    }
+    setModalOpen(false);
+  }, [activeSidecarTarget, installSnapshot]);
 
   const handleModalSidecarInstalled = useCallback(async (extMeta: ConnectorPlatformMeta) => {
     const toggleKey = extMeta.sidecarToggleConfigKey
@@ -712,9 +744,20 @@ export function ConnectionsSettings({
     return map;
   }, [summaries]);
 
-  const openCreateModal = (platform: ConnectorPlatform) => {
+  const openCreateModal = useCallback((
+    platform: ConnectorPlatform,
+    options?: { enableManagedSidecar?: boolean },
+  ) => {
     const meta = catalogByPlatform.get(platform);
-    setForm(createEmptyForm(platform, countByPlatform.get(platform) ?? 0, meta));
+    const nextForm = createEmptyForm(platform, countByPlatform.get(platform) ?? 0, meta);
+    if (options?.enableManagedSidecar && meta) {
+      const toggleKey = meta.sidecarToggleConfigKey
+        || meta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))?.key;
+      if (toggleKey) {
+        nextForm.extConfig = { ...nextForm.extConfig, [toggleKey]: true };
+      }
+    }
+    setForm(nextForm);
     setSetupMode(supportsQrPlatform(platform) ? "qr" : "manual");
     setSkipSidecarInstall(false);
     setFeishuRegion("feishu");
@@ -722,7 +765,18 @@ export function ConnectionsSettings({
     setTestResult(null);
     setModalError(null);
     setModalOpen(true);
-  };
+  }, [catalogByPlatform, countByPlatform, supportsQrPlatform]);
+
+  // Handle "立即接入" handoff from global RuntimeInstallModal after a sidecar finishes installing
+  const consumedConnectNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingConnectRequest || loading) return;
+    if (consumedConnectNonceRef.current === pendingConnectRequest.nonce) return;
+    if (!catalogByPlatform.has(pendingConnectRequest.platform)) return;
+    consumedConnectNonceRef.current = pendingConnectRequest.nonce;
+    openCreateModal(pendingConnectRequest.platform, { enableManagedSidecar: true });
+    onConsumePendingConnect?.();
+  }, [catalogByPlatform, loading, onConsumePendingConnect, openCreateModal, pendingConnectRequest]);
 
   const openEditModal = (ep: PlatformEndpoint) => {
     const meta = catalogByPlatform.get(ep.platform);
@@ -1373,6 +1427,9 @@ export function ConnectionsSettings({
               {extensions.map((ext) => {
                 const busy = busyId === `ext:${ext.slug}`;
                 const logoSrc = ext.iconDataUrl || getLogo(ext.platform);
+                const sidecarTarget = sidecarTargetFromExtensionRecord(ext);
+                const sidecarRunningInstall = isSidecarRunning(installSnapshot, ext.slug);
+                const sidecarQueuedInstall = isSidecarQueued(installSnapshot, ext.slug);
                 return (
                   <div key={ext.slug} className="pp-conn-live-item">
                     <div className="pp-conn-live-top">
@@ -1398,14 +1455,18 @@ export function ConnectionsSettings({
                             {ext.sidecarStatus?.configured && (
                               <span
                                 className="pp-conn-live-stat"
-                                style={!ext.sidecarStatus.installed ? { color: "var(--keyline-status-warn, #d97706)" } : undefined}
+                                style={!ext.sidecarStatus.installed && !sidecarRunningInstall ? { color: "var(--keyline-status-warn, #d97706)" } : undefined}
                               >
                                 · Sidecar：
-                                {ext.sidecarStatus.running
-                                  ? `运行中${ext.sidecarStatus.pid ? ` (PID ${ext.sidecarStatus.pid})` : ""}`
-                                  : !ext.sidecarStatus.installed
-                                    ? `未安装 ${ext.sidecarStatus.command ?? "CLI"}`
-                                    : "已就绪（待机）"}
+                                {sidecarRunningInstall
+                                  ? `正在后台安装 ${ext.sidecarStatus.command ?? "CLI"}…`
+                                  : sidecarQueuedInstall
+                                    ? `等待安装 ${ext.sidecarStatus.command ?? "CLI"}…`
+                                    : ext.sidecarStatus.running
+                                      ? `运行中${ext.sidecarStatus.pid ? ` (PID ${ext.sidecarStatus.pid})` : ""}`
+                                      : !ext.sidecarStatus.installed
+                                        ? `未安装 ${ext.sidecarStatus.command ?? "CLI"}`
+                                        : "已就绪（待机）"}
                               </span>
                             )}
                           </div>
@@ -1413,19 +1474,27 @@ export function ConnectionsSettings({
                       </div>
                       <div className="pp-conn-live-trail">
                         <div className="pp-conn-live-actions">
-                          {ext.sidecarStatus?.configured
-                            && !ext.sidecarStatus.installed
-                            && ext.sidecarStatus.canAutoInstall
-                            && ext.sidecarStatus.installPackage && (
+                          {sidecarRunningInstall || sidecarQueuedInstall ? (
                             <button
                               type="button"
                               className="pp-conn-act-btn pp-conn-act-btn-primary"
                               disabled={busy}
-                              onClick={() => setInlineInstallSlug((curr) => (curr === ext.slug ? null : ext.slug))}
+                              onClick={() => runtimeInstallManager.openModal()}
                             >
-                              {inlineInstallSlug === ext.slug ? "收起安装" : `一键安装 ${ext.sidecarStatus.command ?? ""}`}
+                              {sidecarRunningInstall ? "查看安装进度" : "排队安装中"}
                             </button>
-                          )}
+                          ) : sidecarTarget && !ext.sidecarStatus?.installed ? (
+                            <button
+                              type="button"
+                              className="pp-conn-act-btn pp-conn-act-btn-primary"
+                              disabled={busy}
+                              onClick={() => {
+                                void runtimeInstallManager.startSidecarInstall(sidecarTarget, { openModal: true });
+                              }}
+                            >
+                              一键安装 {sidecarTarget.command}
+                            </button>
+                          ) : null}
                           {ext.enabled && (
                             <button
                               type="button"
@@ -1453,27 +1522,6 @@ export function ConnectionsSettings({
                         />
                       </div>
                     </div>
-                    {inlineInstallSlug === ext.slug
-                      && ext.sidecarStatus?.configured
-                      && ext.sidecarStatus.canAutoInstall
-                      && ext.sidecarStatus.installManager
-                      && ext.sidecarStatus.installPackage && (
-                      <div className="klconn-ext-inline-installer">
-                        <SidecarInstallerBanner
-                          slug={ext.slug}
-                          command={ext.sidecarStatus.command || ext.slug}
-                          manager={ext.sidecarStatus.installManager}
-                          packageName={ext.sidecarStatus.installPackage}
-                          description={ext.sidecarStatus.installDescription}
-                          autoStart
-                          onInstalled={() => {
-                            void loadSummaries().then(() => {
-                              showToast(`已安装 ${ext.sidecarStatus?.command ?? ext.name}，现在可以直接「接入」了`);
-                            });
-                          }}
-                        />
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -1535,7 +1583,7 @@ export function ConnectionsSettings({
       <Modal
         open={modalOpen}
         title={form.endpointId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
-        onCancel={() => setModalOpen(false)}
+        onCancel={handleCloseEndpointModal}
       >
         <div className="pp-conn-modal-body">
           <div className="pp-conn-modal-top">
@@ -1657,15 +1705,12 @@ export function ConnectionsSettings({
                   </button>
                 </div>
               )}
-              {needsSidecarInstall && !skipSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+              {needsSidecarInstall && !skipSidecarInstall && activeSidecarTarget && activeExtMeta && (
                 <SidecarInstallerBanner
-                  slug={activeExtMeta.extensionSlug}
-                  command={activeExtMeta.sidecarInstall.command}
-                  manager={activeExtMeta.sidecarInstall.manager}
-                  packageName={activeExtMeta.sidecarInstall.packageName}
-                  description={activeExtMeta.sidecarInstall.description}
+                  target={activeSidecarTarget}
                   skipLabel="我已在 Docker / 终端启动，直接获取二维码"
                   onSkip={() => { setSkipSidecarInstall(true); setQrNonce((n) => n + 1); }}
+                  onBackgrounded={() => setModalOpen(false)}
                   onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                 />
               )}
@@ -1706,13 +1751,10 @@ export function ConnectionsSettings({
               )}
               {qrState.phase === "error" && (
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 10, width: "100%" }}>
-                  {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                  {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                     <SidecarInstallerBanner
-                      slug={activeExtMeta.extensionSlug}
-                      command={activeExtMeta.sidecarInstall.command}
-                      manager={activeExtMeta.sidecarInstall.manager}
-                      packageName={activeExtMeta.sidecarInstall.packageName}
-                      description={activeExtMeta.sidecarInstall.description}
+                      target={activeSidecarTarget}
+                      onBackgrounded={() => setModalOpen(false)}
                       onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                     />
                   )}
@@ -2147,13 +2189,10 @@ export function ConnectionsSettings({
 
               {isExternalPlatformId(form.platform) && (
                 <>
-                  {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                  {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                     <SidecarInstallerBanner
-                      slug={activeExtMeta.extensionSlug}
-                      command={activeExtMeta.sidecarInstall.command}
-                      manager={activeExtMeta.sidecarInstall.manager}
-                      packageName={activeExtMeta.sidecarInstall.packageName}
-                      description={activeExtMeta.sidecarInstall.description}
+                      target={activeSidecarTarget}
+                      onBackgrounded={() => setModalOpen(false)}
                       onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                     />
                   )}

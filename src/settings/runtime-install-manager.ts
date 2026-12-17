@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ConnectorSidecarInstallJob,
+  ConnectorSidecarInstallManager,
+  ExternalConnectorPlatform,
   RuntimeInstallJob,
   RuntimePreset,
 } from "../../packages/agent/protocol.ts";
@@ -9,15 +12,29 @@ import {
 } from "../../packages/agent/runtime-catalog.ts";
 import { formatShortVersion } from "./runtime-install-presentation.ts";
 
+export interface ConnectorSidecarInstallTarget {
+  slug: string;
+  platform: ExternalConnectorPlatform;
+  name: string;
+  shortName: string;
+  command: string;
+  manager: ConnectorSidecarInstallManager;
+  packageName: string;
+  iconDataUrl?: string;
+  description?: string;
+}
+
 export interface RuntimeInstallRequestItem {
-  entry: RuntimeCatalogEntry;
+  entry?: RuntimeCatalogEntry;
+  sidecar?: ConnectorSidecarInstallTarget;
   fromVersion?: string;
   targetVersion?: string;
   action?: "install" | "upgrade";
 }
 
 export interface RuntimeInstallResultItem {
-  entry: RuntimeCatalogEntry;
+  entry?: RuntimeCatalogEntry;
+  sidecar?: ConnectorSidecarInstallTarget;
   fromVersion?: string;
   targetVersion?: string;
   job: RuntimeInstallJob;
@@ -28,12 +45,17 @@ export interface RuntimeInstallNotificationPayload {
   title: string;
   subtitle?: string;
   body: string;
-  target: { section: "settings"; settingsPage: "runtimes"; openRuntimeInstallModal?: boolean };
+  target: {
+    section: "settings";
+    settingsPage: "runtimes" | "connections";
+    openRuntimeInstallModal?: boolean;
+  };
 }
 
 export interface RuntimeInstallSnapshot {
   activeJob: RuntimeInstallJob | null;
   activeEntry: RuntimeCatalogEntry | null;
+  activeSidecar: ConnectorSidecarInstallTarget | null;
   activeFromVersion?: string;
   activeTargetVersion?: string;
   queue: readonly RuntimeInstallRequestItem[];
@@ -42,6 +64,7 @@ export interface RuntimeInstallSnapshot {
   batchTotal: number;
   modalOpen: boolean;
   backgrounded: boolean;
+  inlineHosted: boolean;
   completionSeq: number;
   lastCompletedJob: RuntimeInstallJob | null;
 }
@@ -62,12 +85,22 @@ export interface RuntimeInstallManagerOptions {
   now?: () => number;
 }
 
+export interface RuntimeInstallStartOptions {
+  openModal?: boolean;
+  /** When true, the caller renders an inline progress view (e.g. connector onboarding modal) until minimized to background. */
+  inlineHosted?: boolean;
+}
+
 export interface RuntimeInstallManager {
   getSnapshot: () => RuntimeInstallSnapshot;
   subscribe: (listener: () => void) => () => void;
   startOrEnqueue: (
     items: readonly RuntimeInstallRequestItem[],
-    options?: { openModal?: boolean },
+    options?: RuntimeInstallStartOptions,
+  ) => Promise<void>;
+  startSidecarInstall: (
+    target: ConnectorSidecarInstallTarget,
+    options?: RuntimeInstallStartOptions,
   ) => Promise<void>;
   minimizeToBackground: () => void;
   openModal: () => void;
@@ -102,18 +135,76 @@ function errorMessage(failure: unknown): string {
   return String(failure);
 }
 
+function requestItemKey(item: Pick<RuntimeInstallRequestItem, "entry" | "sidecar">): string {
+  if (item.sidecar) return `sidecar:${item.sidecar.slug}`;
+  if (item.entry) return `runtime:${item.entry.preset}`;
+  return "";
+}
+
+export function installTargetDisplayName(item: {
+  entry?: RuntimeCatalogEntry | null;
+  sidecar?: ConnectorSidecarInstallTarget | null;
+}): string {
+  if (item.sidecar) {
+    return `${item.sidecar.shortName} (${item.sidecar.command})`;
+  }
+  return item.entry?.shortName ?? "";
+}
+
+function normalizeSidecarInstallJob(
+  job: ConnectorSidecarInstallJob,
+  fallbackTarget?: ConnectorSidecarInstallTarget,
+): RuntimeInstallJob {
+  return {
+    jobId: job.jobId,
+    preset: "custom",
+    providerId: `ext-sidecar:${job.slug}`,
+    name: job.command || fallbackTarget?.command || job.slug,
+    action: "install",
+    manager: job.manager,
+    ...(job.installScope ? { installScope: job.installScope } : {}),
+    commandLine: job.commandLine,
+    status: job.status,
+    logs: Array.isArray(job.logs) ? [...job.logs] : [],
+    startedAt: job.startedAt,
+    ...(job.finishedAt ? { finishedAt: job.finishedAt } : {}),
+    ...(job.error ? { error: job.error } : {}),
+    ...(job.installedPath ? { installedPath: job.installedPath } : {}),
+    ...(job.detectedVersion ? { detectedVersion: job.detectedVersion } : {}),
+  };
+}
+
+function sidecarTargetFromJob(job: ConnectorSidecarInstallJob): ConnectorSidecarInstallTarget {
+  return {
+    slug: job.slug,
+    platform: job.platform || (`ext:${job.slug}` as ExternalConnectorPlatform),
+    name: job.extensionName || job.slug,
+    shortName: job.extensionShortName || job.extensionName || job.slug,
+    command: job.command,
+    manager: job.manager,
+    packageName: job.packageName,
+    ...(job.iconDataUrl ? { iconDataUrl: job.iconDataUrl } : {}),
+  };
+}
+
 const INITIAL_SNAPSHOT: RuntimeInstallSnapshot = {
   activeJob: null,
   activeEntry: null,
+  activeSidecar: null,
   queue: [],
   results: [],
   batchIndex: 0,
   batchTotal: 0,
   modalOpen: false,
   backgrounded: false,
+  inlineHosted: false,
   completionSeq: 0,
   lastCompletedJob: null,
 };
+
+export function hasActiveInstallTarget(snapshot: RuntimeInstallSnapshot): boolean {
+  return Boolean(snapshot.activeJob && (snapshot.activeEntry || snapshot.activeSidecar));
+}
 
 export function isPresetRunning(
   snapshot: RuntimeInstallSnapshot,
@@ -126,7 +217,7 @@ export function isPresetQueued(
   snapshot: RuntimeInstallSnapshot,
   preset: RuntimePreset,
 ): boolean {
-  return snapshot.queue.some((item) => item.entry.preset === preset);
+  return snapshot.queue.some((item) => item.entry?.preset === preset);
 }
 
 export function findFailedResultForPreset(
@@ -135,14 +226,41 @@ export function findFailedResultForPreset(
 ): RuntimeInstallResultItem | undefined {
   if (snapshot.activeJob?.status === "running") return undefined;
   return snapshot.results.find(
-    (item) => item.entry.preset === preset && item.job.status === "failed",
+    (item) => item.entry?.preset === preset && item.job.status === "failed",
   );
 }
 
+export function isSidecarRunning(
+  snapshot: RuntimeInstallSnapshot,
+  slug: string,
+): boolean {
+  return snapshot.activeJob?.status === "running" && snapshot.activeSidecar?.slug === slug;
+}
+
+export function isSidecarQueued(
+  snapshot: RuntimeInstallSnapshot,
+  slug: string,
+): boolean {
+  return snapshot.queue.some((item) => item.sidecar?.slug === slug);
+}
+
+export function findSidecarJob(
+  snapshot: RuntimeInstallSnapshot,
+  slug: string,
+): RuntimeInstallJob | null {
+  if (snapshot.activeSidecar?.slug === slug && snapshot.activeJob) {
+    return snapshot.activeJob;
+  }
+  const recorded = [...snapshot.results].reverse().find((item) => item.sidecar?.slug === slug);
+  return recorded?.job ?? null;
+}
+
 export function isBackgroundBannerVisible(snapshot: RuntimeInstallSnapshot): boolean {
-  if (snapshot.modalOpen || !snapshot.activeJob || !snapshot.activeEntry) return false;
-  if (snapshot.activeJob.status === "running") return true;
-  if (snapshot.backgrounded && snapshot.activeJob.status !== "cancelled") return true;
+  if (snapshot.modalOpen || !hasActiveInstallTarget(snapshot)) return false;
+  if (snapshot.activeJob!.status === "running") {
+    return snapshot.backgrounded || !snapshot.inlineHosted;
+  }
+  if (snapshot.backgrounded && snapshot.activeJob!.status !== "cancelled") return true;
   return false;
 }
 
@@ -193,17 +311,19 @@ export function buildRuntimeInstallCompletionNotification(
   const summary = summarizeBatchResults(snapshot);
   if (summary.succeeded === 0 && summary.failed === 0) return null;
 
+  const lastItem = snapshot.results[snapshot.results.length - 1]!;
+  const lastJob = lastItem.job;
+  const allSidecars = snapshot.results.every((item) => Boolean(item.sidecar));
   const target = {
     section: "settings" as const,
-    settingsPage: "runtimes" as const,
+    settingsPage: allSidecars ? ("connections" as const) : ("runtimes" as const),
     openRuntimeInstallModal: true,
   };
-  const lastJob = snapshot.results[snapshot.results.length - 1]!.job;
 
   if (!summary.isBatch) {
     const item = snapshot.results[0]!;
     const isUpgrade = item.job.action === "upgrade";
-    const name = item.entry.shortName;
+    const name = installTargetDisplayName(item);
     if (item.job.status === "succeeded") {
       const fromVer = formatShortVersion(item.fromVersion);
       const finalVer = formatShortVersion(item.job.detectedVersion) ?? formatShortVersion(item.targetVersion);
@@ -211,12 +331,14 @@ export function buildRuntimeInstallCompletionNotification(
         ? `v${fromVer} → v${finalVer}`
         : finalVer
           ? `v${finalVer}`
-          : undefined;
+          : item.sidecar?.packageName;
       return {
         id: `rt-install:${item.job.jobId}`,
         title: isUpgrade ? `${name} 已更新` : `${name} 安装完成`,
         ...(subtitle ? { subtitle } : {}),
-        body: isUpgrade ? "后台更新已完成并就绪，点击查看详情" : "后台安装已完成，点击查看状态",
+        body: item.sidecar
+          ? "后台安装已完成，点击继续扫码接入"
+          : (isUpgrade ? "后台更新已完成并就绪，点击查看详情" : "后台安装已完成，点击查看状态"),
         target,
       };
     }
@@ -228,14 +350,15 @@ export function buildRuntimeInstallCompletionNotification(
     };
   }
 
-  const names = snapshot.results.map((item) => item.entry.shortName);
-  const failedNames = summary.failedItems.map((item) => item.entry.shortName);
+  const names = snapshot.results.map((item) => installTargetDisplayName(item));
+  const failedNames = summary.failedItems.map((item) => installTargetDisplayName(item));
   const verb = summary.allInstalls ? "安装" : "更新";
+  const noun = allSidecars ? "扩展依赖" : "执行引擎";
 
   if (summary.failed === 0) {
     return {
       id: `rt-batch:${lastJob.jobId}`,
-      title: `已${verb} ${summary.succeeded} 款执行引擎`,
+      title: `已${verb} ${summary.succeeded} 款${noun}`,
       subtitle: names.join("、"),
       body: `后台${verb}已全部完成，点击查看详情`,
       target,
@@ -245,8 +368,8 @@ export function buildRuntimeInstallCompletionNotification(
   return {
     id: `rt-batch:${lastJob.jobId}`,
     title: summary.succeeded > 0
-      ? `引擎${verb}完成（${summary.failed} 项失败）`
-      : `${summary.failed} 款引擎${verb}失败`,
+      ? `${allSidecars ? "扩展依赖" : "引擎"}${verb}完成（${summary.failed} 项失败）`
+      : `${summary.failed} 款${allSidecars ? "扩展依赖" : "引擎"}${verb}失败`,
     subtitle: failedNames.join("、"),
     body: "点击查看终端输出并重试失败项",
     target,
@@ -290,7 +413,7 @@ export function createRuntimeInstallManager(
     pollInFlight = false;
   };
 
-  const startPolling = (jobId: string) => {
+  const startPolling = (jobId: string, sidecarTarget?: ConnectorSidecarInstallTarget) => {
     stopPolling();
     pollTimer = setInterval(() => {
       if (pollInFlight) return;
@@ -299,7 +422,13 @@ export function createRuntimeInstallManager(
         return;
       }
       pollInFlight = true;
-      void rpc<RuntimeInstallJob | null>("runtime_install_status", { jobId })
+      const pollPromise: Promise<RuntimeInstallJob | null> = sidecarTarget
+        ? rpc<{ job?: ConnectorSidecarInstallJob } | null>("connector_extension_sidecar_install_status", {
+          slug: sidecarTarget.slug,
+        }).then((snap) => (snap?.job ? normalizeSidecarInstallJob(snap.job, sidecarTarget) : null))
+        : rpc<RuntimeInstallJob | null>("runtime_install_status", { jobId });
+
+      void pollPromise
         .then((latest) => {
           pollInFlight = false;
           if (!latest) return;
@@ -323,7 +452,7 @@ export function createRuntimeInstallManager(
     prev: RuntimeInstallSnapshot,
     finishedJob: RuntimeInstallJob,
   ): readonly RuntimeInstallResultItem[] => {
-    if (!prev.activeEntry) return prev.results;
+    if (!prev.activeEntry && !prev.activeSidecar) return prev.results;
     const alreadyRecorded = prev.results.some((item) => item.job.jobId === finishedJob.jobId);
     if (alreadyRecorded) {
       return prev.results.map((item) => (
@@ -333,7 +462,8 @@ export function createRuntimeInstallManager(
     return [
       ...prev.results,
       {
-        entry: prev.activeEntry,
+        ...(prev.activeEntry ? { entry: prev.activeEntry } : {}),
+        ...(prev.activeSidecar ? { sidecar: prev.activeSidecar } : {}),
         fromVersion: prev.activeFromVersion,
         targetVersion: prev.activeTargetVersion,
         job: finishedJob,
@@ -342,6 +472,7 @@ export function createRuntimeInstallManager(
   };
 
   const fireCompletionNotificationIfNeeded = (snapshot: RuntimeInstallSnapshot) => {
+    if (snapshot.inlineHosted && !snapshot.backgrounded) return;
     const payload = buildRuntimeInstallCompletionNotification(snapshot);
     if (!payload) return;
     try {
@@ -364,8 +495,8 @@ export function createRuntimeInstallManager(
       const nextCompletionSeq = prev.completionSeq + 1;
 
       if (finishedJob.status === "cancelled") {
-        // If user cancelled while minimized in background, clear cleanly.
-        if (!prev.modalOpen) {
+        // If user cancelled while minimized in background (not inline-hosted), clear cleanly.
+        if (!prev.modalOpen && !prev.inlineHosted) {
           return {
             ...INITIAL_SNAPSHOT,
             completionSeq: nextCompletionSeq,
@@ -417,15 +548,81 @@ export function createRuntimeInstallManager(
   const launchItem = async (item: RuntimeInstallRequestItem) => {
     const token = ++startToken;
     const startedAt = now();
+
+    if (item.sidecar) {
+      const sidecar = item.sidecar;
+      const placeholderJob: RuntimeInstallJob = {
+        jobId: `starting:sidecar:${sidecar.slug}:${token}`,
+        preset: "custom",
+        providerId: `ext-sidecar:${sidecar.slug}`,
+        name: sidecar.command,
+        action: "install",
+        manager: sidecar.manager,
+        installScope: sidecar.manager === "npm" ? "managed" : undefined,
+        commandLine: sidecar.manager === "npm"
+          ? `npm install --prefix <Keyline 扩展隔离目录> ${sidecar.packageName}@latest`
+          : `${sidecar.manager} install ${sidecar.packageName}`,
+        status: "running",
+        logs: [],
+        startedAt,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        activeJob: placeholderJob,
+        activeEntry: null,
+        activeSidecar: sidecar,
+        activeFromVersion: undefined,
+        activeTargetVersion: undefined,
+      }));
+
+      try {
+        const startedRaw = await rpc<ConnectorSidecarInstallJob>("connector_extension_sidecar_install", {
+          slug: sidecar.slug,
+        });
+        const started = normalizeSidecarInstallJob(startedRaw, sidecar);
+
+        if (cancelledStartToken === token || startToken !== token) {
+          if (started.status === "running") {
+            void rpc("connector_extension_sidecar_install_cancel", { slug: sidecar.slug }).catch(() => {});
+          }
+          return;
+        }
+
+        if (started.status !== "running") {
+          setState((prev) => ({ ...prev, activeJob: started }));
+          handleTerminalJob(started);
+          return;
+        }
+
+        setState((prev) => ({ ...prev, activeJob: started }));
+        startPolling(started.jobId, sidecar);
+      } catch (failure) {
+        if (cancelledStartToken === token || startToken !== token) return;
+        const failedJob: RuntimeInstallJob = {
+          ...placeholderJob,
+          jobId: `failed:sidecar:${sidecar.slug}:${token}`,
+          status: "failed",
+          finishedAt: now(),
+          error: errorMessage(failure),
+        };
+        setState((prev) => ({ ...prev, activeJob: failedJob }));
+        handleTerminalJob(failedJob);
+      }
+      return;
+    }
+
+    const entry = item.entry;
+    if (!entry) return;
     const action: "install" | "upgrade" = item.action ?? "upgrade";
     const placeholderJob: RuntimeInstallJob = {
-      jobId: `starting:${item.entry.preset}:${token}`,
-      preset: item.entry.preset,
-      providerId: item.entry.id,
-      name: item.entry.shortName,
+      jobId: `starting:${entry.preset}:${token}`,
+      preset: entry.preset,
+      providerId: entry.id,
+      name: entry.shortName,
       action,
-      manager: item.entry.packageSpec?.manager ?? "npm",
-      commandLine: item.entry.installHint,
+      manager: entry.packageSpec?.manager ?? "npm",
+      commandLine: entry.installHint,
       status: "running",
       logs: [],
       startedAt,
@@ -434,14 +631,15 @@ export function createRuntimeInstallManager(
     setState((prev) => ({
       ...prev,
       activeJob: placeholderJob,
-      activeEntry: item.entry,
+      activeEntry: entry,
+      activeSidecar: null,
       activeFromVersion: item.fromVersion,
       activeTargetVersion: item.targetVersion,
     }));
 
     try {
       const started = await rpc<RuntimeInstallJob>("runtime_install_start", {
-        preset: item.entry.preset,
+        preset: entry.preset,
       });
 
       if (cancelledStartToken === token || startToken !== token) {
@@ -468,13 +666,13 @@ export function createRuntimeInstallManager(
     } catch (failure) {
       if (cancelledStartToken === token || startToken !== token) return;
       const failedJob: RuntimeInstallJob = {
-        jobId: `failed:${item.entry.preset}:${token}`,
-        preset: item.entry.preset,
-        providerId: item.entry.id,
-        name: item.entry.shortName,
+        jobId: `failed:${entry.preset}:${token}`,
+        preset: entry.preset,
+        providerId: entry.id,
+        name: entry.shortName,
         action,
-        manager: item.entry.packageSpec?.manager ?? "npm",
-        commandLine: item.entry.installHint,
+        manager: entry.packageSpec?.manager ?? "npm",
+        commandLine: entry.installHint,
         status: "failed",
         logs: [],
         startedAt,
@@ -491,29 +689,35 @@ export function createRuntimeInstallManager(
 
   const startOrEnqueue = async (
     items: readonly RuntimeInstallRequestItem[],
-    startOptions?: { openModal?: boolean },
+    startOptions?: RuntimeInstallStartOptions,
   ) => {
     if (items.length === 0) return;
 
-    // Deduplicate incoming items by preset
     const uniqueIncoming: RuntimeInstallRequestItem[] = [];
-    const seen = new Set<RuntimePreset>();
+    const seen = new Set<string>();
     for (const item of items) {
-      if (seen.has(item.entry.preset)) continue;
-      seen.add(item.entry.preset);
+      const key = requestItemKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
       uniqueIncoming.push(item);
     }
     if (uniqueIncoming.length === 0) return;
 
     if (state.activeJob?.status === "running") {
-      const activePreset = state.activeEntry?.preset;
-      const queuedPresets = new Set(state.queue.map((q) => q.entry.preset));
-      const toAppend = uniqueIncoming.filter(
-        (item) => item.entry.preset !== activePreset && !queuedPresets.has(item.entry.preset),
-      );
+      const activeKey = requestItemKey({
+        entry: state.activeEntry ?? undefined,
+        sidecar: state.activeSidecar ?? undefined,
+      });
+      const queuedKeys = new Set(state.queue.map((q) => requestItemKey(q)));
+      const toAppend = uniqueIncoming.filter((item) => {
+        const key = requestItemKey(item);
+        return key !== activeKey && !queuedKeys.has(key);
+      });
       if (toAppend.length === 0) {
         if (startOptions?.openModal) {
-          setState((prev) => (prev.modalOpen ? prev : { ...prev, modalOpen: true }));
+          setState((prev) => (prev.modalOpen ? prev : { ...prev, modalOpen: true, inlineHosted: false }));
+        } else if (startOptions?.inlineHosted && activeKey === requestItemKey(uniqueIncoming[0]!)) {
+          setState((prev) => ({ ...prev, modalOpen: false, inlineHosted: true, backgrounded: false }));
         }
         return;
       }
@@ -526,11 +730,13 @@ export function createRuntimeInstallManager(
     }
 
     const [first, ...rest] = uniqueIncoming;
-    const shouldOpenModal = startOptions?.openModal ?? true;
+    const inlineHosted = Boolean(startOptions?.inlineHosted);
+    const shouldOpenModal = inlineHosted ? false : (startOptions?.openModal ?? true);
     setState((prev) => ({
       ...prev,
       activeJob: null,
-      activeEntry: first!.entry,
+      activeEntry: first!.entry ?? null,
+      activeSidecar: first!.sidecar ?? null,
       activeFromVersion: first!.fromVersion,
       activeTargetVersion: first!.targetVersion,
       queue: rest,
@@ -538,10 +744,18 @@ export function createRuntimeInstallManager(
       batchIndex: 1,
       batchTotal: uniqueIncoming.length,
       modalOpen: shouldOpenModal,
-      backgrounded: !shouldOpenModal,
+      backgrounded: !shouldOpenModal && !inlineHosted,
+      inlineHosted,
     }));
 
     await launchItem(first!);
+  };
+
+  const startSidecarInstall = async (
+    target: ConnectorSidecarInstallTarget,
+    startOptions?: RuntimeInstallStartOptions,
+  ) => {
+    await startOrEnqueue([{ sidecar: target, action: "install" }], startOptions);
   };
 
   const minimizeToBackground = () => {
@@ -550,12 +764,13 @@ export function createRuntimeInstallManager(
       ...prev,
       modalOpen: false,
       backgrounded: true,
+      inlineHosted: false,
     }));
   };
 
   const openModal = () => {
-    if (!state.activeJob || !state.activeEntry) return;
-    setState((prev) => (prev.modalOpen ? prev : { ...prev, modalOpen: true }));
+    if (!hasActiveInstallTarget(state)) return;
+    setState((prev) => (prev.modalOpen && !prev.inlineHosted ? prev : { ...prev, modalOpen: true, inlineHosted: false }));
   };
 
   const closeModal = () => {
@@ -586,6 +801,7 @@ export function createRuntimeInstallManager(
     }
 
     const currentJob = state.activeJob;
+    const currentSidecar = state.activeSidecar;
     stopPolling();
 
     if (currentJob.jobId.startsWith("starting:")) {
@@ -602,14 +818,24 @@ export function createRuntimeInstallManager(
 
     setState((prev) => ({ ...prev, queue: [] }));
     try {
-      const cancelled = await rpc<RuntimeInstallJob | null>("runtime_install_cancel", {
-        jobId: currentJob.jobId,
-      });
-      const finalJob: RuntimeInstallJob = cancelled ?? {
-        ...currentJob,
-        status: "cancelled",
-        finishedAt: now(),
-      };
+      let finalJob: RuntimeInstallJob;
+      if (currentSidecar) {
+        const cancelled = await rpc<ConnectorSidecarInstallJob | null>("connector_extension_sidecar_install_cancel", {
+          slug: currentSidecar.slug,
+        });
+        finalJob = cancelled
+          ? normalizeSidecarInstallJob(cancelled, currentSidecar)
+          : { ...currentJob, status: "cancelled", finishedAt: now() };
+      } else {
+        const cancelled = await rpc<RuntimeInstallJob | null>("runtime_install_cancel", {
+          jobId: currentJob.jobId,
+        });
+        finalJob = cancelled ?? {
+          ...currentJob,
+          status: "cancelled",
+          finishedAt: now(),
+        };
+      }
       handleTerminalJob(finalJob);
     } catch {
       const finalJob: RuntimeInstallJob = {
@@ -623,32 +849,37 @@ export function createRuntimeInstallManager(
 
   const retryFailed = async () => {
     if (state.activeJob?.status === "running") return;
+    const retryOpts: RuntimeInstallStartOptions = state.inlineHosted
+      ? { openModal: false, inlineHosted: true }
+      : { openModal: true };
     const failedOrCancelled = state.results.filter(
       (item) => item.job.status === "failed" || item.job.status === "cancelled",
     );
     if (failedOrCancelled.length > 0) {
       await startOrEnqueue(
         failedOrCancelled.map((item) => ({
-          entry: item.entry,
+          ...(item.entry ? { entry: item.entry } : {}),
+          ...(item.sidecar ? { sidecar: item.sidecar } : {}),
           fromVersion: item.fromVersion,
           targetVersion: item.targetVersion,
           action: item.job.action,
         })),
-        { openModal: true },
+        retryOpts,
       );
       return;
     }
-    if (state.activeEntry) {
+    if (state.activeEntry || state.activeSidecar) {
       await startOrEnqueue(
         [
           {
-            entry: state.activeEntry,
+            ...(state.activeEntry ? { entry: state.activeEntry } : {}),
+            ...(state.activeSidecar ? { sidecar: state.activeSidecar } : {}),
             fromVersion: state.activeFromVersion,
             targetVersion: state.activeTargetVersion,
             action: state.activeJob?.action,
           },
         ],
-        { openModal: true },
+        retryOpts,
       );
     }
   };
@@ -660,28 +891,61 @@ export function createRuntimeInstallManager(
     hydrated = true;
     if (getSnapshot().activeJob?.status === "running") return;
     try {
-      const jobs = await rpc<RuntimeInstallJob[]>("runtime_install_list", { activeOnly: true });
-      const running = Array.isArray(jobs)
-        ? jobs.find((job) => job.status === "running")
-        : undefined;
-      if (!running) return;
+      const [runtimeJobs, sidecarJobs] = await Promise.all([
+        rpc<RuntimeInstallJob[]>("runtime_install_list", { activeOnly: true }),
+        rpc<ConnectorSidecarInstallJob[]>("connector_extension_sidecar_install_list", { activeOnly: true }).catch(() => []),
+      ]);
       if (getSnapshot().activeJob?.status === "running") return;
-      const entry = RUNTIME_CATALOG_BY_PRESET.get(running.preset);
-      if (!entry) return;
-      setState((prev) => ({
-        ...prev,
-        activeJob: running,
-        activeEntry: entry,
-        activeFromVersion: undefined,
-        activeTargetVersion: undefined,
-        queue: [],
-        results: [],
-        batchIndex: 1,
-        batchTotal: 1,
-        modalOpen: false,
-        backgrounded: true,
-      }));
-      startPolling(running.jobId);
+
+      const runningRuntime = Array.isArray(runtimeJobs)
+        ? runtimeJobs.find((job) => job.status === "running")
+        : undefined;
+      if (runningRuntime) {
+        const entry = RUNTIME_CATALOG_BY_PRESET.get(runningRuntime.preset);
+        if (entry) {
+          setState((prev) => ({
+            ...prev,
+            activeJob: runningRuntime,
+            activeEntry: entry,
+            activeSidecar: null,
+            activeFromVersion: undefined,
+            activeTargetVersion: undefined,
+            queue: [],
+            results: [],
+            batchIndex: 1,
+            batchTotal: 1,
+            modalOpen: false,
+            backgrounded: true,
+            inlineHosted: false,
+          }));
+          startPolling(runningRuntime.jobId);
+          return;
+        }
+      }
+
+      const runningSidecar = Array.isArray(sidecarJobs)
+        ? sidecarJobs.find((job) => job.status === "running")
+        : undefined;
+      if (runningSidecar) {
+        const target = sidecarTargetFromJob(runningSidecar);
+        const normalized = normalizeSidecarInstallJob(runningSidecar, target);
+        setState((prev) => ({
+          ...prev,
+          activeJob: normalized,
+          activeEntry: null,
+          activeSidecar: target,
+          activeFromVersion: undefined,
+          activeTargetVersion: undefined,
+          queue: [],
+          results: [],
+          batchIndex: 1,
+          batchTotal: 1,
+          modalOpen: false,
+          backgrounded: true,
+          inlineHosted: false,
+        }));
+        startPolling(normalized.jobId, target);
+      }
     } catch {
       // Non-fatal: older sidecar or offline during startup
       hydrated = false;
@@ -702,6 +966,7 @@ export function createRuntimeInstallManager(
       };
     },
     startOrEnqueue,
+    startSidecarInstall,
     minimizeToBackground,
     openModal,
     closeModal,

@@ -5,9 +5,11 @@ import {
   buildRuntimeInstallCompletionNotification,
   createRuntimeInstallManager,
   findFailedResultForPreset,
+  findSidecarJob,
   isBackgroundBannerVisible,
   isPresetQueued,
   isPresetRunning,
+  isSidecarRunning,
   summarizeBatchResults,
 } from "./runtime-install-manager.ts";
 
@@ -368,4 +370,117 @@ test("buildRuntimeInstallCompletionNotification formats single upgrade version a
   assert.ok(notif);
   assert.equal(notif.title, "Codex 已更新");
   assert.equal(notif.subtitle, "v0.175.0 → v0.177.1");
+});
+
+test("connector sidecar install shares global background manager: inline -> minimize to background -> desktop notify -> hydrate & cancel", async (t) => {
+  const notifications = [];
+  let sidecarJob = {
+    jobId: "sidecar-install:abc123",
+    slug: "agent-wechat",
+    platform: "ext:agent-wechat",
+    extensionName: "微信（Agent WeChat）",
+    extensionShortName: "微信扩展",
+    command: "wx",
+    manager: "npm",
+    packageName: "@agent-wechat/cli",
+    installScope: "managed",
+    commandLine: "npm install --prefix <Keyline 扩展隔离目录> @agent-wechat/cli@latest",
+    status: "running",
+    logs: ["$ npm install --prefix <Keyline 扩展隔离目录> @agent-wechat/cli@latest"],
+    startedAt: 1000,
+  };
+
+  const mgr = createRuntimeInstallManager({
+    pollIntervalMs: 15,
+    notify: (payload) => notifications.push(payload),
+    rpc: async (method) => {
+      if (method === "connector_extension_sidecar_install") return { ...sidecarJob, logs: [...sidecarJob.logs] };
+      if (method === "connector_extension_sidecar_install_status") {
+        return { slug: "agent-wechat", installed: sidecarJob.status === "succeeded", job: { ...sidecarJob, logs: [...sidecarJob.logs] } };
+      }
+      if (method === "connector_extension_sidecar_install_cancel") {
+        sidecarJob = { ...sidecarJob, status: "cancelled", finishedAt: 2000 };
+        return { ...sidecarJob, logs: [...sidecarJob.logs] };
+      }
+      if (method === "runtime_install_list") return [];
+      if (method === "connector_extension_sidecar_install_list") {
+        return sidecarJob.status === "running" ? [{ ...sidecarJob, logs: [...sidecarJob.logs] }] : [];
+      }
+      return null;
+    },
+  });
+  t.after(() => mgr.dispose());
+
+  // 1. Start inline inside connector onboarding modal (background sidebar banner stays quiet while inline)
+  await mgr.startSidecarInstall(
+    {
+      slug: "agent-wechat",
+      platform: "ext:agent-wechat",
+      name: "微信（Agent WeChat）",
+      shortName: "微信扩展",
+      command: "wx",
+      manager: "npm",
+      packageName: "@agent-wechat/cli",
+    },
+    { openModal: false, inlineHosted: true },
+  );
+  let snap = mgr.getSnapshot();
+  assert.equal(isSidecarRunning(snap, "agent-wechat"), true);
+  assert.equal(snap.inlineHosted, true);
+  assert.equal(isBackgroundBannerVisible(snap), false);
+  assert.equal(findSidecarJob(snap, "agent-wechat")?.jobId, "sidecar-install:abc123");
+
+  // 2. Click "后台安装" -> sidebar background card immediately lights up
+  mgr.minimizeToBackground();
+  snap = mgr.getSnapshot();
+  assert.equal(snap.inlineHosted, false);
+  assert.equal(snap.backgrounded, true);
+  assert.equal(isBackgroundBannerVisible(snap), true);
+
+  // 3. Complete in background -> completion notification navigates to Settings -> Connections
+  sidecarJob = {
+    ...sidecarJob,
+    status: "succeeded",
+    detectedVersion: "1.2.3",
+    installedPath: "/tmp/sidecar-tools/node_modules/.bin/wx",
+    finishedAt: 3500,
+  };
+  for (let i = 0; i < 30 && mgr.getSnapshot().activeJob?.status === "running"; i += 1) {
+    await wait(15);
+  }
+  snap = mgr.getSnapshot();
+  assert.equal(snap.activeJob?.status, "succeeded");
+  assert.equal(snap.completionSeq, 1);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, "微信扩展 (wx) 安装完成");
+  assert.deepEqual(notifications[0].target, {
+    section: "settings",
+    settingsPage: "connections",
+    openRuntimeInstallModal: true,
+  });
+
+  // 4. Fresh manager hydrates active running sidecar install from backend and cancels cleanly
+  sidecarJob = { ...sidecarJob, status: "running", finishedAt: undefined };
+  let cancelCalled = false;
+  const mgr2 = createRuntimeInstallManager({
+    pollIntervalMs: 15,
+    notify: () => {},
+    rpc: async (method) => {
+      if (method === "runtime_install_list") return [];
+      if (method === "connector_extension_sidecar_install_list") return [{ ...sidecarJob, logs: [...sidecarJob.logs] }];
+      if (method === "connector_extension_sidecar_install_status") return { slug: "agent-wechat", job: sidecarJob };
+      if (method === "connector_extension_sidecar_install_cancel") {
+        cancelCalled = true;
+        return { ...sidecarJob, status: "cancelled", finishedAt: 4000 };
+      }
+      return null;
+    },
+  });
+  t.after(() => mgr2.dispose());
+  await mgr2.hydrateFromBackend();
+  assert.equal(isSidecarRunning(mgr2.getSnapshot(), "agent-wechat"), true);
+  assert.equal(isBackgroundBannerVisible(mgr2.getSnapshot()), true);
+  await mgr2.cancelCurrent();
+  assert.equal(cancelCalled, true);
+  assert.equal(mgr2.getSnapshot().activeJob, null);
 });
