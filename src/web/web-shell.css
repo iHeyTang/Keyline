@@ -28,6 +28,13 @@ html[data-web-shell="true"] #root {
   }
 }
 
+html[data-web-shell="true"][data-keyline-appearance="dark"],
+html[data-web-shell="true"][data-keyline-appearance="dark"] body,
+html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
+  background: var(--pp-window-bg, #1c1c1e);
+  color: var(--keyline-text-primary, #f3f4f6);
+}
+
 .kl-web-shell {
   position: relative;
   display: flex;
@@ -194,10 +201,15 @@ html[data-web-shell="true"] #root {
 }
 
 @media (prefers-color-scheme: dark) {
-  .kl-web-beta-pill {
+  :root:not([data-keyline-appearance="light"]) .kl-web-beta-pill {
     background: rgb(245 158 11 / 16%);
     color: #fbbf24;
   }
+}
+
+:root[data-keyline-appearance="dark"] .kl-web-beta-pill {
+  background: rgb(245 158 11 / 16%);
+  color: #fbbf24;
 }
 
 .kl-web-auth-form {

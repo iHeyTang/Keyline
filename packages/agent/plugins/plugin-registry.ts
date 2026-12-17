@@ -981,6 +981,27 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
       if (currentContext && currentContext.appearance) {
         document.documentElement.setAttribute("data-keyline-appearance", currentContext.appearance);
       }
+      if (currentContext && currentContext.themeId) {
+        document.documentElement.setAttribute("data-keyline-theme", currentContext.themeId);
+      }
+      if (currentContext && currentContext.themeCssVars && typeof currentContext.themeCssVars === "object") {
+        var appliedKeys = window.__keylineThemeVarKeys || [];
+        var nextVars = currentContext.themeCssVars;
+        var nextKeys = Object.keys(nextVars);
+        for (var i = 0; i < appliedKeys.length; i++) {
+          var prevKey = appliedKeys[i];
+          if (!(prevKey in nextVars)) {
+            document.documentElement.style.removeProperty(prevKey);
+          }
+        }
+        for (var j = 0; j < nextKeys.length; j++) {
+          var k = nextKeys[j];
+          if (k.indexOf("--keyline-") === 0 && typeof nextVars[k] === "string") {
+            document.documentElement.style.setProperty(k, nextVars[k]);
+          }
+        }
+        window.__keylineThemeVarKeys = nextKeys;
+      }
       contextListeners.forEach(function(fn){ try { fn(currentContext); } catch (e) {} });
     } else if (msg.type === "plugin_event") {
       eventListeners.forEach(function(fn){ try { fn(msg.event, msg.payload); } catch (e) {} });

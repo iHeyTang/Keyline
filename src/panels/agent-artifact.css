@@ -1,7 +1,8 @@
 .agent-file-preview { --agent-file-paper: rgb(255 255 255 / 90%); }
 @media (prefers-color-scheme: dark) {
-  .agent-file-preview { --agent-file-paper: rgb(32 33 37 / 94%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-preview { --agent-file-paper: rgb(32 33 37 / 94%); }
 }
+:root[data-keyline-appearance="dark"] .agent-file-preview { --agent-file-paper: rgb(32 33 37 / 94%); }
 
 .agent-file-card .keyline-button {
   color: var(--keyline-text-secondary);
@@ -215,24 +216,42 @@
 .agent-file-mark[data-kind="html"] { color: #0284c7; background: rgb(2 132 199 / 10%); }
 
 @media (prefers-color-scheme: dark) {
-  .agent-file-mark[data-kind="video"] { color: #60a5fa; background: rgb(96 165 250 / 15%); }
-  .agent-file-mark[data-kind="audio"] { color: #a78bfa; background: rgb(167 139 250 / 15%); }
-  .agent-file-mark[data-kind="pdf"] { color: #f87171; background: rgb(248 113 113 / 15%); }
-  .agent-file-mark[data-kind="docx"],
-  .agent-file-mark[data-kind="rtf"],
-  .agent-file-mark[data-kind="legacy-doc"],
-  .agent-file-mark[data-kind="iwork"] { color: #60a5fa; background: rgb(96 165 250 / 15%); }
-  .agent-file-mark[data-kind="spreadsheet"],
-  .agent-file-mark[data-kind="csv"] { color: #34d399; background: rgb(52 211 153 / 15%); }
-  .agent-file-mark[data-kind="presentation"] { color: #fb923c; background: rgb(251 146 60 / 15%); }
-  .agent-file-mark[data-kind="epub"] { color: #2dd4bf; background: rgb(45 212 191 / 15%); }
-  .agent-file-mark[data-kind="email"] { color: #818cf8; background: rgb(129 140 248 / 15%); }
-  .agent-file-mark[data-kind="font"] { color: #c084fc; background: rgb(192 132 252 / 15%); }
-  .agent-file-mark[data-kind="zip"],
-  .agent-file-mark[data-kind="archive"] { color: #fbbf24; background: rgb(251 191 36 / 15%); }
-  .agent-file-mark[data-kind="code"],
-  .agent-file-mark[data-kind="html"] { color: #38bdf8; background: rgb(56 189 248 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="video"] { color: #60a5fa; background: rgb(96 165 250 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="audio"] { color: #a78bfa; background: rgb(167 139 250 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="pdf"] { color: #f87171; background: rgb(248 113 113 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="docx"],
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="rtf"],
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="legacy-doc"],
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="iwork"] { color: #60a5fa; background: rgb(96 165 250 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="spreadsheet"],
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="csv"] { color: #34d399; background: rgb(52 211 153 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="presentation"] { color: #fb923c; background: rgb(251 146 60 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="epub"] { color: #2dd4bf; background: rgb(45 212 191 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="email"] { color: #818cf8; background: rgb(129 140 248 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="font"] { color: #c084fc; background: rgb(192 132 252 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="zip"],
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="archive"] { color: #fbbf24; background: rgb(251 191 36 / 15%); }
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="code"],
+  :root:not([data-keyline-appearance="light"]) .agent-file-mark[data-kind="html"] { color: #38bdf8; background: rgb(56 189 248 / 15%); }
 }
+
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="video"] { color: #60a5fa; background: rgb(96 165 250 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="audio"] { color: #a78bfa; background: rgb(167 139 250 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="pdf"] { color: #f87171; background: rgb(248 113 113 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="docx"],
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="rtf"],
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="legacy-doc"],
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="iwork"] { color: #60a5fa; background: rgb(96 165 250 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="spreadsheet"],
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="csv"] { color: #34d399; background: rgb(52 211 153 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="presentation"] { color: #fb923c; background: rgb(251 146 60 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="epub"] { color: #2dd4bf; background: rgb(45 212 191 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="email"] { color: #818cf8; background: rgb(129 140 248 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="font"] { color: #c084fc; background: rgb(192 132 252 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="zip"],
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="archive"] { color: #fbbf24; background: rgb(251 191 36 / 15%); }
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="code"],
+:root[data-keyline-appearance="dark"] .agent-file-mark[data-kind="html"] { color: #38bdf8; background: rgb(56 189 248 / 15%); }
 
 /* Inline Media Cards (Video / Audio / Image directly inside Chat & Deliverables) */
 .agent-media-card {

@@ -356,6 +356,34 @@ export async function invoke<T = unknown>(
     return "opaque" as T;
   }
 
+  if (cmd === "theme_settings_get") {
+    try {
+      const raw = window.localStorage.getItem("keyline:theme:v1");
+      if (raw) return JSON.parse(raw) as T;
+    } catch {
+      // ignore malformed storage
+    }
+    return {
+      version: 1,
+      appearanceMode: "system",
+      activeThemeId: "classic",
+      customThemes: [],
+    } as T;
+  }
+
+  if (cmd === "theme_settings_save") {
+    const next = payload.settings && typeof payload.settings === "object"
+      ? payload.settings
+      : { version: 1, appearanceMode: "system", activeThemeId: "classic", customThemes: [] };
+    try {
+      window.localStorage.setItem("keyline:theme:v1", JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent("keyline:theme-changed", { detail: next }));
+    } catch {
+      // ignore storage errors
+    }
+    return next as T;
+  }
+
   if (
     cmd === "desktop_pet_dismiss_bubbles"
     || cmd === "desktop_pet_hide"

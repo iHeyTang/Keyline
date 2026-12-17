@@ -10,6 +10,7 @@ import "../../packages/ui/tooltip.css";
 import { LauncherFrame } from "./LauncherFrame";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
+import { initThemeRuntime } from "../shared/theme-runtime";
 
 const PINNED_TOOL_PREFIX = "pinned-tool-";
 const PINNED_SHOT_PREFIX = "pinned-shot-";
@@ -121,6 +122,7 @@ function watchPanelMotion(root: HTMLElement, label: "context" | "launcher") {
 }
 
 const root = document.getElementById("root")!;
+initThemeRuntime();
 installImePinyinSpaceFix(document);
 const label = isTauri() ? getCurrentWindow().label : "launcher";
 const pinned = label.startsWith(PINNED_TOOL_PREFIX);

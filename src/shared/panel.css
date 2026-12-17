@@ -26,10 +26,13 @@
 :root[data-material="liquid-glass"], :root[data-material="vibrancy"] { background: transparent; }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-
+  :root:not([data-keyline-appearance="light"]) {
     --desktop-fallback: #28282d;
   }
+}
+
+:root[data-keyline-appearance="dark"] {
+  --desktop-fallback: #28282d;
 }
 
 * { box-sizing: border-box; }

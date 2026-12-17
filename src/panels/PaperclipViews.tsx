@@ -109,6 +109,9 @@ const SecurityAuditSettings = lazy(() =>
 const PluginsSettings = lazy(() =>
   import("../settings/PluginsSettings").then(({ PluginsSettings }) => ({ default: PluginsSettings })),
 );
+const AppearanceSettings = lazy(() =>
+  import("../settings/AppearanceSettings").then(({ AppearanceSettings }) => ({ default: AppearanceSettings })),
+);
 
 export type SettingsPageId =
   | "account"
@@ -117,6 +120,7 @@ export type SettingsPageId =
   | "plugins"
   | "connections"
   | "browser"
+  | "appearance"
   | "shortcuts"
   | "context"
   | "notifications"
@@ -3305,6 +3309,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
   {
     title: "系统交互",
     items: [
+      { id: "appearance", label: "外观与主题", summary: "独立切换浅色/深色外观、挑选内置配色方案，或打造并导入导出自定义主题。" },
       { id: "shortcuts", label: "快捷键", summary: "自定义浮窗闪派与截屏闪派的系统快捷键。" },
       { id: "context", label: "闪派", summary: "统一管理右键、截屏、浮窗三种闪派形态、默认承接伙伴与展示内容。" },
       { id: "notifications", label: "通知与提醒", summary: "管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。" },
@@ -3368,6 +3373,15 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.6" />
           <path d="M2.6 8h10.8M8 2.4c1.55 1.5 2.4 3.45 2.4 5.6S9.55 12.1 8 13.6C6.45 12.1 5.6 10.15 5.6 8S6.45 3.9 8 2.4Z" />
+        </svg>
+      );
+    case "appearance":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.6-.6 1.6-1.35 0-.42-.18-.72-.38-.96-.2-.24-.32-.5-.32-.84a1.1 1.1 0 0 1 1.1-1.1h1.25A2.55 2.55 0 0 0 13.8 7c0-2.65-2.6-4.8-5.8-4.8Z" />
+          <circle cx="5.4" cy="7.2" r="0.7" fill="currentColor" stroke="none" />
+          <circle cx="7.4" cy="5.2" r="0.7" fill="currentColor" stroke="none" />
+          <circle cx="10.2" cy="5.6" r="0.7" fill="currentColor" stroke="none" />
         </svg>
       );
     case "shortcuts":
@@ -3550,6 +3564,11 @@ export function SettingsView({
               {activePage === "browser" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取浏览器设置…</p>}>
                   <BrowserSettings />
+                </Suspense>
+              )}
+              {activePage === "appearance" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取外观与主题…</p>}>
+                  <AppearanceSettings />
                 </Suspense>
               )}
               {activePage === "shortcuts" && <ShortcutPreferences />}
