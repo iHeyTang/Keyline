@@ -202,29 +202,14 @@ export function AccountSettings({
                 variant="filled"
                 size="small"
                 onClick={() => openKeylineAccountAuthModal({
-                  initialView: "login",
                   onSuccess: (next) => {
                     setCloudStatus(next);
-                    setNotice(`欢迎回来，${next.user?.displayName || next.user?.email || "Keyline 用户"}。`);
+                    setNotice(`欢迎使用 Keyline，${next.user?.displayName || next.user?.email || "Keyline 用户"}。`);
                     void load();
                   },
                 })}
               >
-                登录 Keyline 账号
-              </Button>
-              <Button
-                variant="capsule"
-                size="small"
-                onClick={() => openKeylineAccountAuthModal({
-                  initialView: "register",
-                  onSuccess: (next) => {
-                    setCloudStatus(next);
-                    setNotice(`账号已创建并登录（${next.user?.email ?? ""}）。`);
-                    void load();
-                  },
-                })}
-              >
-                创建新账号
+                登录 / 注册 Keyline 账号
               </Button>
             </div>
           </div>

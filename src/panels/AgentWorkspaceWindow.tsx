@@ -5960,7 +5960,7 @@ export function AgentWorkspaceWindow({
               type="button"
               className="pp-nav-item pp-sidebar-account-btn is-guest"
               title="登录统一的 Keyline 账号"
-              onClick={() => openKeylineAccountAuthModal({ initialView: "login" })}
+              onClick={() => openKeylineAccountAuthModal()}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="8" cy="5.4" r="2.6" />
@@ -9170,8 +9170,6 @@ export function AgentWorkspaceWindow({
 
       <AccountAuthModal
         open={accountAuthModal.open}
-        initialView={accountAuthModal.initialView}
-        initialLoginTab={accountAuthModal.initialLoginTab}
         contextHint={accountAuthModal.contextHint}
         onClose={() => setAccountAuthModal((prev) => ({ ...prev, open: false }))}
         onSuccess={(nextStatus) => {
