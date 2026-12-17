@@ -6786,7 +6786,7 @@ export class AgentEngine {
   }
 
   private async explainApprovalCommandSynchronously(input: {
-    actionKind: ApprovalActionKind;
+    actionKind: ApprovalRequest["actionKind"];
     title: string;
     detail: Record<string, unknown>;
     engineLabel?: string;
