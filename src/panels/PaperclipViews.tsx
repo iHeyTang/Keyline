@@ -106,11 +106,15 @@ const BackupAndDeeplinkPreferences = lazy(() =>
 const SecurityAuditSettings = lazy(() =>
   import("../settings/SecurityAuditSettings").then(({ SecurityAuditSettings }) => ({ default: SecurityAuditSettings })),
 );
+const PluginsSettings = lazy(() =>
+  import("../settings/PluginsSettings").then(({ PluginsSettings }) => ({ default: PluginsSettings })),
+);
 
 export type SettingsPageId =
   | "account"
   | "runtimes"
   | "skills"
+  | "plugins"
   | "connections"
   | "browser"
   | "shortcuts"
@@ -3293,6 +3297,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
+      { id: "plugins", label: "能力插件", summary: "按需安装与管理 .klplugin 能力扩展（交互终端、Worktree 环境与端口隔离、容器 / SSH 执行后端等）。" },
       { id: "connections", label: "外部连接", summary: "在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。" },
       { id: "browser", label: "浏览器", summary: "统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。" },
     ],
@@ -3342,6 +3347,12 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M8 2.4 2.5 5.3 8 8.2l5.5-2.9L8 2.4Z" />
           <path d="M2.5 8.1 8 11l5.5-2.9" />
           <path d="M2.5 10.9 8 13.8l5.5-2.9" />
+        </svg>
+      );
+    case "plugins":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.2 2.6v2.2M9.8 2.6v2.2M4 4.8h8v3.1a4 4 0 0 1-8 0V4.8ZM8 11.9v1.9" />
         </svg>
       );
     case "connections":
@@ -3513,6 +3524,11 @@ export function SettingsView({
                     <AgentSkills />
                   </Suspense>
                 </section>
+              )}
+              {activePage === "plugins" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取能力插件…</p>}>
+                  <PluginsSettings />
+                </Suspense>
               )}
               {activePage === "connections" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取外部连接…</p>}>

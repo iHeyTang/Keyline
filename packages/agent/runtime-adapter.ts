@@ -106,6 +106,8 @@ export interface RuntimeLaunchRequest {
   stableWritableDir?: string;
   /** Optional additional session-stable writable directories for CLI sandbox policies (e.g. lark-cli state dirs in owner sessions). */
   extraWritableDirs?: readonly string[];
+  /** Optional workspace-level environment variables injected by Worktree/Environment plugins (e.g. PORT). */
+  extraEnv?: Record<string, string>;
   timeoutMs: number;
   /** Optional inactivity timeout (ms) that resets whenever runtime output/progress arrives. */
   idleTimeoutMs?: number;
@@ -2237,6 +2239,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     });
     const envExtra: Record<string, string> = {
       ...(cfg.env ?? {}),
+      ...(request.extraEnv ?? {}),
       KEYLINE_RUN_ID: request.runId,
       KEYLINE_CHANNEL_ID: request.channelId,
       KEYLINE_AGENT_ID: request.agent.id,

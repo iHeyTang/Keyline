@@ -1304,10 +1304,12 @@ export async function handleWorkspaceMcpTool(
         }
 
         const rootId = grant.rootTaskId ?? grant.taskId;
+        const workspaceEnv = ctx.callbacks.resolveWorkspaceEnv?.(grant.runId);
         const job = manager.start({
           command,
           ...(label ? { label } : {}),
           cwd: resolvedCwd,
+          ...(workspaceEnv && Object.keys(workspaceEnv).length > 0 ? { extraEnv: workspaceEnv } : {}),
           ...(timeoutSec !== undefined ? { timeoutSec } : {}),
           wakeOnComplete,
           ...(wakeNote ? { wakeNote } : {}),

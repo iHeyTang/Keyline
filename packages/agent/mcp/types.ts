@@ -493,6 +493,7 @@ export interface McpBridgeCallbacks {
   onGitHubWatcherPollNow?: (watcherId: string) => Promise<{ triggered: number; seeded: boolean; error?: string }>;
   browser?: ControlledBrowserManager;
   asyncCommands?: AsyncCommandManager;
+  resolveWorkspaceEnv?: (runId: string) => Record<string, string> | undefined;
   onAsyncCommandChanged?: (channelId: string) => void;
   asyncWakeups?: AsyncWakeupManager;
   onWakeupWatchChanged?: (channelId: string, rootTaskId?: string) => void;

@@ -29,6 +29,7 @@ export interface AsyncCommandStartInput {
   command: string;
   label?: string;
   cwd: string;
+  extraEnv?: Record<string, string>;
   timeoutSec?: number;
   wakeOnComplete?: boolean;
   wakeNote?: string;
@@ -421,6 +422,7 @@ export class AsyncCommandManager {
     const now = Date.now();
 
     const env = buildEnhancedShellEnv({
+      ...(input.extraEnv ?? {}),
       CI: process.env.CI ?? "1",
       KEYLINE_ASYNC_COMMAND_ID: jobId,
     });

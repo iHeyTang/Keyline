@@ -89,6 +89,12 @@ import { useConversationFilesExtension, type SharedArtifactItem } from "./Conver
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
+import { PluginWebviewHost } from "./PluginWebviewHost";
+import {
+  useWorkspacePluginContributions,
+  WorkspaceBottomDrawer,
+  WorkspacePluginBadges,
+} from "./WorkspaceBottomDrawer";
 import { StagedActionsPanel } from "./StagedActionsPanel";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { DeskHeader } from "./DeskHeader";
@@ -1223,6 +1229,28 @@ export const MatterXrayView = memo(function MatterXrayView({
     occluded: browserOccluded || Boolean(previewArtifact) || Boolean(previewToolImage) || composerPreviewOpen,
     onOpenSettings: onOpenBrowserSettings,
   });
+
+  const workspacePlugins = useWorkspacePluginContributions({
+    taskId: matterId ?? undefined,
+    rootTaskId: matterId ?? undefined,
+    projectId: matter?.task.projectId ?? undefined,
+    channelId: matter?.task.channelId,
+    refreshSeq: workspaceRefreshSeq + (((xray?.activeAsyncCommands ?? matter?.activeAsyncCommands)?.length ?? 0) > 0 ? 1000 : 0),
+  });
+
+  const openPluginPreviewUrl = useCallback((url: string, _title?: string) => {
+    if (!url) return;
+    taskSidebar.openExtension("browser");
+    void invoke("agent_workspace_rpc", {
+      method: "browser_tab_create",
+      args: {
+        url,
+        ...(matterId ? { taskId: matterId } : {}),
+      },
+    }).catch(() => {
+      onOpenLink?.(url);
+    });
+  }, [matterId, onOpenLink, taskSidebar]);
 
   const rootRunSummary = matterId ? runsByTask[matterId] : undefined;
 
@@ -3450,6 +3478,13 @@ export const MatterXrayView = memo(function MatterXrayView({
           compact={embedded}
           collapsible
           defaultCollapsed
+          pluginActions={workspacePlugins.diffActions}
+          onTriggerPluginAction={(act, info) => {
+            void workspacePlugins.triggerContextAction(act, {
+              ...(info.workspacePath ? { cwd: info.workspacePath } : {}),
+              hasConflicts: info.hasConflicts,
+            });
+          }}
           onApplied={() => {
             setWorkspaceRefreshSeq((n) => n + 1);
             onRefresh(matter.task.id);
@@ -3474,6 +3509,16 @@ export const MatterXrayView = memo(function MatterXrayView({
             className="pp-matter-async-dock"
             commands={activeAsyncCommands}
             partnerName={owner?.name}
+            pluginActions={workspacePlugins.asyncCommandActions}
+            onTriggerPluginAction={(act, cmd) => {
+              void workspacePlugins.triggerContextAction(act, {
+                jobId: cmd.jobId,
+                label: cmd.label,
+                command: cmd.command,
+                cwd: cmd.cwd,
+                logPath: cmd.logPath,
+              });
+            }}
             onCancelCommand={async (jobId) => {
               if (onCancelAsyncCommand) {
                 await onCancelAsyncCommand(jobId, matter.task.id);
@@ -4397,6 +4442,21 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskFilesExtension,
     taskBrowserExt.extension,
     ...(taskToolsExt.extension ? [taskToolsExt.extension] : []),
+    ...workspacePlugins.sidebarPanels.map((panel): ConversationSidebarExtension => ({
+      id: `plugin:${panel.pluginSlug}:${panel.panelId}`,
+      label: panel.title,
+      renderContent: ({ open, active }) => (
+        open && active && workspacePlugins.context ? (
+          <PluginWebviewHost
+            pluginSlug={panel.pluginSlug}
+            panelId={panel.panelId}
+            title={panel.title}
+            context={workspacePlugins.context}
+            onOpenBrowserUrl={openPluginPreviewUrl}
+          />
+        ) : null
+      ),
+    })),
   ];
 
   return (
@@ -4734,7 +4794,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                     )}
                   </div>
                 )}
-                {headerExtraActions}
+                {workspacePlugins.statusBadges.length > 0 && (
+                <WorkspacePluginBadges
+                  badges={workspacePlugins.statusBadges}
+                  onOpenBrowserUrl={openPluginPreviewUrl}
+                  onOpenPanel={workspacePlugins.openPanel}
+                />
+              )}
+              {headerExtraActions}
               </>
             );
           }
@@ -4857,6 +4924,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                   文档 ({matterDocs.length})
                 </Button>
               )}
+              {workspacePlugins.statusBadges.length > 0 && (
+                <WorkspacePluginBadges
+                  badges={workspacePlugins.statusBadges}
+                  onOpenBrowserUrl={openPluginPreviewUrl}
+                  onOpenPanel={workspacePlugins.openPanel}
+                />
+              )}
               {headerExtraActions}
             </>
           );
@@ -4914,6 +4988,15 @@ export const MatterXrayView = memo(function MatterXrayView({
               />
             </ConversationSidebarDrawer>
           </div>
+          <WorkspaceBottomDrawer
+            panels={workspacePlugins.bottomPanels}
+            context={workspacePlugins.context}
+            open={workspacePlugins.drawerOpen}
+            activePanelKey={workspacePlugins.activeBottomPanelKey}
+            onToggleOpen={workspacePlugins.setDrawerOpen}
+            onSelectPanelKey={workspacePlugins.setActiveBottomPanelKey}
+            onOpenBrowserUrl={openPluginPreviewUrl}
+          />
         </section>
       </div>
 

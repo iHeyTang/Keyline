@@ -1,0 +1,2066 @@
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
+import {
+  CLI_INSTALL_MAX_LOG_LINES,
+  CLI_INSTALL_TIMEOUT_MS,
+  resolveCliPackageInstallPlan,
+  spawnCliInstallJob,
+  type CliInstallProcessHandle,
+} from "../cli-package-installer.ts";
+import {
+  FORBIDDEN_SIDECAR_COMMANDS,
+  resolveSidecarExecutable,
+  sidecarManagedToolsDir,
+} from "../connectors/external-connector-adapter.ts";
+import { validateConnectorExtensionManifest } from "../connectors/extension-registry.ts";
+import type {
+  ConnectorFieldSpec,
+  ConnectorFieldType,
+  ConnectorSecretFieldSpec,
+  ConnectorSidecarInstallJob,
+  ConnectorSidecarInstallManager,
+  ExternalConnectorPlatform,
+} from "../connectors/types.ts";
+import {
+  buildChecksumsDocument,
+  createZipArchive,
+  extractZipArchive,
+  isZipBuffer,
+  KLTOOL_CHECKSUMS_FILE,
+  verifyArchiveChecksums,
+  type ZipReadEntry,
+  type ZipWriteEntry,
+} from "../kltool-zip.ts";
+import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
+import { LOCAL_EXECUTION_BACKEND_ID, LocalExecutionBackend } from "./local-execution-backend.ts";
+import { PluginProcessHost } from "./plugin-process.ts";
+import {
+  KEYLINE_PLUGIN_BINDINGS_FILE,
+  KEYLINE_PLUGIN_ELEVATED_PERMISSIONS,
+  KEYLINE_PLUGIN_MANIFEST_FILE,
+  KEYLINE_PLUGIN_REGISTRY_FILE,
+  KEYLINE_PLUGINS_DATA_DIR_NAME,
+  KEYLINE_PLUGINS_DIR_NAME,
+  type AggregatedWorkspacePrepareResult,
+  type ExecutionBackendDescriptor,
+  type ExecutionBackendFsEntry,
+  type ExecutionBackendHostTunnelResult,
+  type ExecutionBackendPortForwardResult,
+  type ExecutionBackendPrepareRequest,
+  type ExecutionBackendPrepareResult,
+  type ExecutionBackendProvider,
+  type ExecutionBackendPtyAttachSpec,
+  type ExecutionBackendSpawnResult,
+  type ExecutionBackendSpawnSpec,
+  type ExecutionIsolationStrength,
+  type KeylinePluginContributes,
+  type KeylinePluginImportPreview,
+  type KeylinePluginManifest,
+  type KeylinePluginOs,
+  type KeylinePluginPermission,
+  type KeylinePluginRecord,
+  type KeylinePluginSidecarSpec,
+  type KeylinePluginSidecarStatus,
+  type PartnerExecutionBinding,
+  type PluginAgentToolContribution,
+  type PluginContextActionContribution,
+  type PluginContextActionSlot,
+  type PluginExecutionBackendContribution,
+  type PluginMicroToolContribution,
+  type PluginProjectSettingsContribution,
+  type PluginRuntimeEvent,
+  type PluginStatusBadgeContribution,
+  type PluginWorkspaceHookContribution,
+  type PluginWorkspacePanelContribution,
+  type PluginWorkspacePanelSlot,
+  type ProjectExecutionBinding,
+  type ResolvedContextActionContribution,
+  type ResolvedProjectSettingsSection,
+  type ResolvedWorkspacePanelContribution,
+  type WorkspaceContextSnapshot,
+  type WorkspaceHookPrepareInput,
+  type WorkspaceHookPrepareResult,
+  type WorkspaceHookTeardownInput,
+  type WorkspacePluginContributionsResponse,
+  type WorkspaceStatusBadge,
+} from "./types.ts";
+import { evaluateWhenClause } from "./when-clause.ts";
+
+const MAX_PACKAGE_FILES = 1_024;
+const MAX_PACKAGE_BYTES = 96 * 1024 * 1024;
+const MAX_SINGLE_FILE_BYTES = 48 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 256 * 1024;
+const MAX_ICON_BYTES = 512 * 1024;
+const MAX_DEPTH = 10;
+
+const SLUG_RE = /^[a-z0-9][a-z0-9._-]{1,47}$/;
+const FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
+const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const SAFE_PACKAGE_NAME_RE = /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]{0,127}$/i;
+const FORBIDDEN_FIELD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ALLOWED_SIDECAR_INSTALL_MANAGERS = new Set<ConnectorSidecarInstallManager>(["npm", "pypi", "homebrew"]);
+const ALLOWED_FIELD_TYPES = new Set<ConnectorFieldType>(["text", "url", "number", "boolean", "select", "textarea"]);
+const ALLOWED_OS = new Set<KeylinePluginOs>(["macos", "windows", "linux"]);
+const ALLOWED_PERMISSIONS = new Set<KeylinePluginPermission>([
+  "net:localhost",
+  "net:all",
+  "fs:data",
+  "fs:project",
+  "process:sidecar",
+  "process:exec",
+  "pty:spawn",
+  "workspace:hooks",
+  "workspace:backend",
+  "ui:webview",
+  "storage",
+  "secrets",
+]);
+const ELEVATED_PERM_SET = new Set<KeylinePluginPermission>(KEYLINE_PLUGIN_ELEVATED_PERMISSIONS);
+const ALLOWED_PANEL_SLOTS = new Set<PluginWorkspacePanelSlot>(["conversation.sidebar", "conversation.bottom_drawer"]);
+const ALLOWED_ACTION_SLOTS = new Set<PluginContextActionSlot>([
+  "async_command.actions",
+  "workspace_diff.actions",
+  "run_step.actions",
+  "desk.header",
+]);
+const ALLOWED_ISOLATION = new Set<ExecutionIsolationStrength>(["process", "container", "remote_vm"]);
+
+function currentOsTag(): KeylinePluginOs {
+  if (process.platform === "darwin") return "macos";
+  if (process.platform === "win32") return "windows";
+  return "linux";
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function safeRelativePath(raw: string): boolean {
+  if (!raw || raw.length > 240 || raw.startsWith("/") || raw.includes("\\") || raw.includes("\0")) {
+    return false;
+  }
+  const parts = raw.split("/");
+  if (parts.length > MAX_DEPTH) return false;
+  return parts.every((seg) => seg.length > 0 && seg !== "." && seg !== ".." && /^[a-zA-Z0-9._-]+$/.test(seg));
+}
+
+function imageMimeForExt(filePath: string): string | null {
+  const ext = extname(filePath).toLowerCase();
+  if (ext === ".svg") return "image/svg+xml";
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  return null;
+}
+
+function encodeIconDataUrl(fileName: string, bytes: Buffer): string | undefined {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_ICON_BYTES) return undefined;
+  const mime = imageMimeForExt(fileName);
+  if (!mime) return undefined;
+  return `data:${mime};base64,${bytes.toString("base64")}`;
+}
+
+function parseFieldSpecs(rawFields: unknown, maxLen = 32): ConnectorFieldSpec[] {
+  if (!Array.isArray(rawFields)) return [];
+  if (rawFields.length > maxLen) throw new Error(`configFields 数量超过上限（${maxLen}）。`);
+  return rawFields.map((item) => {
+    if (!isPlainObject(item)) throw new Error("configFields 条目格式非法。");
+    const key = typeof item.key === "string" ? item.key.trim() : "";
+    if (!FIELD_KEY_RE.test(key) || FORBIDDEN_FIELD_KEYS.has(key)) {
+      throw new Error(`configFields 字段 key 非法：${key}`);
+    }
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 80) : key;
+    const type = typeof item.type === "string" && ALLOWED_FIELD_TYPES.has(item.type as ConnectorFieldType)
+      ? (item.type as ConnectorFieldType)
+      : "text";
+    const spec: ConnectorFieldSpec = {
+      key,
+      label,
+      type,
+      ...(item.required === true ? { required: true } : {}),
+      ...(typeof item.defaultValue === "string" || typeof item.defaultValue === "number" || typeof item.defaultValue === "boolean"
+        ? { defaultValue: item.defaultValue }
+        : {}),
+      ...(typeof item.placeholder === "string" && item.placeholder.trim() ? { placeholder: item.placeholder.trim().slice(0, 160) } : {}),
+      ...(typeof item.help === "string" && item.help.trim() ? { help: item.help.trim().slice(0, 280) } : {}),
+    };
+    if (type === "select" && Array.isArray(item.options)) {
+      spec.options = item.options
+        .filter((o): o is Record<string, unknown> => isPlainObject(o))
+        .map((o) => ({ value: String(o.value ?? ""), label: String(o.label ?? o.value ?? "") }))
+        .filter((o) => o.value.length > 0);
+    }
+    return spec;
+  });
+}
+
+function parseSecretFieldSpecs(rawFields: unknown, maxLen = 16): ConnectorSecretFieldSpec[] {
+  if (!Array.isArray(rawFields)) return [];
+  if (rawFields.length > maxLen) throw new Error(`secretFields 数量超过上限（${maxLen}）。`);
+  return rawFields.map((item) => {
+    if (!isPlainObject(item)) throw new Error("secretFields 条目格式非法。");
+    const key = typeof item.key === "string" ? item.key.trim() : "";
+    if (!FIELD_KEY_RE.test(key) || FORBIDDEN_FIELD_KEYS.has(key)) {
+      throw new Error(`secretFields 字段 key 非法：${key}`);
+    }
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 80) : key;
+    return {
+      key,
+      label,
+      ...(item.required === true ? { required: true } : {}),
+      ...(typeof item.placeholder === "string" && item.placeholder.trim() ? { placeholder: item.placeholder.trim().slice(0, 160) } : {}),
+      ...(typeof item.help === "string" && item.help.trim() ? { help: item.help.trim().slice(0, 280) } : {}),
+    };
+  });
+}
+
+function parseSidecarSpec(
+  rawSidecar: unknown,
+  permissions: readonly KeylinePluginPermission[],
+): KeylinePluginSidecarSpec | undefined {
+  if (rawSidecar === undefined) return undefined;
+  if (!isPlainObject(rawSidecar)) throw new Error("manifest.runtime.sidecar 必须是对象。");
+  if (!permissions.includes("process:sidecar")) {
+    throw new Error("声明 runtime.sidecar 时必须在 runtime.permissions 中包含 \"process:sidecar\"。");
+  }
+  const cmd = typeof rawSidecar.command === "string" ? rawSidecar.command.trim() : "";
+  if (!cmd) throw new Error("manifest.runtime.sidecar.command 不能为空。");
+  if (cmd.includes("/")) {
+    if (!safeRelativePath(cmd)) {
+      throw new Error(`manifest.runtime.sidecar.command 相对路径非法：${cmd}`);
+    }
+  } else if (!SAFE_ID_RE.test(cmd) || FORBIDDEN_SIDECAR_COMMANDS.has(cmd.toLowerCase())) {
+    throw new Error(`安全策略拒绝的 Sidecar 命令：${cmd}`);
+  }
+  const args = Array.isArray(rawSidecar.args) ? rawSidecar.args.map((a) => String(a)).slice(0, 64) : undefined;
+  const env = isPlainObject(rawSidecar.env)
+    ? Object.fromEntries(
+      Object.entries(rawSidecar.env)
+        .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k))
+        .map(([k, v]) => [k, String(v)]),
+    )
+    : undefined;
+  const healthcheckUrl = typeof rawSidecar.healthcheckUrl === "string" && rawSidecar.healthcheckUrl.trim()
+    ? rawSidecar.healthcheckUrl.trim().slice(0, 512)
+    : undefined;
+  const socketPath = typeof rawSidecar.socketPath === "string" && rawSidecar.socketPath.trim()
+    ? rawSidecar.socketPath.trim().slice(0, 512)
+    : undefined;
+  const startupTimeoutRaw = Number(rawSidecar.startupTimeoutMs);
+  const startupTimeoutMs = Number.isFinite(startupTimeoutRaw) && startupTimeoutRaw >= 1_000
+    ? Math.min(Math.floor(startupTimeoutRaw), 30_000)
+    : undefined;
+  const toggleConfigKey = typeof rawSidecar.toggleConfigKey === "string" && FIELD_KEY_RE.test(rawSidecar.toggleConfigKey.trim())
+    ? rawSidecar.toggleConfigKey.trim()
+    : undefined;
+
+  let install: KeylinePluginSidecarSpec["install"];
+  if (rawSidecar.install !== undefined) {
+    if (!isPlainObject(rawSidecar.install)) throw new Error("manifest.runtime.sidecar.install 必须是对象。");
+    const rawManager = typeof rawSidecar.install.manager === "string" ? rawSidecar.install.manager.trim().toLowerCase() : "";
+    if (!ALLOWED_SIDECAR_INSTALL_MANAGERS.has(rawManager as ConnectorSidecarInstallManager)) {
+      throw new Error(`不支持的 Sidecar 安装管理器：${rawManager || "(空)"}`);
+    }
+    const pkg = typeof rawSidecar.install.packageName === "string" ? rawSidecar.install.packageName.trim() : "";
+    if (!pkg || pkg.includes("..") || !SAFE_PACKAGE_NAME_RE.test(pkg)) {
+      throw new Error(`安全策略拒绝的 Sidecar 安装包名称：${pkg || "(空)"}`);
+    }
+    const desc = typeof rawSidecar.install.description === "string" && rawSidecar.install.description.trim()
+      ? rawSidecar.install.description.trim().slice(0, 240)
+      : undefined;
+    install = {
+      manager: rawManager as ConnectorSidecarInstallManager,
+      packageName: pkg,
+      ...(desc ? { description: desc } : {}),
+    };
+  }
+
+  return {
+    command: cmd,
+    ...(args ? { args } : {}),
+    ...(env && Object.keys(env).length > 0 ? { env } : {}),
+    ...(healthcheckUrl ? { healthcheckUrl } : {}),
+    ...(socketPath ? { socketPath } : {}),
+    ...(typeof rawSidecar.detached === "boolean" ? { detached: rawSidecar.detached } : {}),
+    ...(startupTimeoutMs ? { startupTimeoutMs } : {}),
+    ...(typeof rawSidecar.autoStart === "boolean" ? { autoStart: rawSidecar.autoStart } : {}),
+    ...(toggleConfigKey ? { toggleConfigKey } : {}),
+    ...(rawSidecar.restartPolicy === "never" || rawSidecar.restartPolicy === "on-failure"
+      ? { restartPolicy: rawSidecar.restartPolicy }
+      : {}),
+    ...(install ? { install } : {}),
+  };
+}
+
+/**
+ * Validates a unified Keyline Plugin v1 manifest (`kind: "plugin"`) OR transparently
+ * normalizes a legacy `.klconn` (`kind: "connector"`) manifest into the unified schema.
+ */
+export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManifest {
+  if (!isPlainObject(raw)) {
+    throw new Error("manifest.json 必须是合法的 JSON 对象。");
+  }
+
+  // Seamless backwards compatibility with `.klconn` v1 (`kind: "connector"`)
+  if (raw.kind === "connector") {
+    const legacy = validateConnectorExtensionManifest(raw);
+    return {
+      schemaVersion: 1,
+      kind: "plugin",
+      sourceKind: "connector",
+      slug: legacy.slug,
+      name: legacy.name,
+      ...(legacy.shortName ? { shortName: legacy.shortName } : {}),
+      version: legacy.version,
+      ...(legacy.author ? { author: legacy.author } : {}),
+      category: legacy.category,
+      tagline: legacy.tagline,
+      ...(legacy.icon ? { icon: legacy.icon } : {}),
+      ...(legacy.os ? { os: legacy.os } : {}),
+      ...(legacy.engines ? { engines: legacy.engines } : {}),
+      riskLevel: legacy.riskLevel ?? (legacy.runtime.sidecar ? "elevated" : "standard"),
+      ...(legacy.riskNotice ? { riskNotice: legacy.riskNotice } : {}),
+      runtime: {
+        mode: "daemon",
+        transport: "stdio",
+        entry: legacy.runtime.entry,
+        permissions: [...legacy.runtime.permissions],
+        ...(legacy.runtime.sidecar ? { sidecar: { ...legacy.runtime.sidecar } } : {}),
+      },
+      contributes: {
+        connectors: [legacy.connector],
+      },
+    };
+  }
+
+  if (raw.schemaVersion !== 1) {
+    throw new Error("不支持的 Keyline Plugin schemaVersion（当前仅支持 1）。");
+  }
+  if (raw.kind !== "plugin") {
+    throw new Error("manifest.json 缺少 kind: \"plugin\"（或兼容的 kind: \"connector\"）。");
+  }
+
+  const slug = typeof raw.slug === "string" ? raw.slug.trim().toLowerCase() : "";
+  if (!SLUG_RE.test(slug)) {
+    throw new Error("插件 slug 无效（需 2~48 位小写字母、数字、点、下划线或连字符）。");
+  }
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!name || name.length > 80) {
+    throw new Error("插件 name 不能为空且不能超过 80 字符。");
+  }
+  const shortName = typeof raw.shortName === "string" && raw.shortName.trim()
+    ? raw.shortName.trim().slice(0, 32)
+    : undefined;
+  const version = typeof raw.version === "string" ? raw.version.trim() : "";
+  if (!version || version.length > 40) {
+    throw new Error("插件 version 不能为空。");
+  }
+  const author = typeof raw.author === "string" && raw.author.trim() ? raw.author.trim().slice(0, 80) : undefined;
+  const category = typeof raw.category === "string" && raw.category.trim() ? raw.category.trim().slice(0, 40) : "能力插件";
+  const tagline = typeof raw.tagline === "string" ? raw.tagline.trim().slice(0, 240) : "";
+  if (!tagline) {
+    throw new Error("插件 tagline 简介不能为空。");
+  }
+  const icon = typeof raw.icon === "string" && raw.icon.trim() ? raw.icon.trim() : undefined;
+  if (icon && !safeRelativePath(icon)) {
+    throw new Error(`插件 icon 路径非法：${icon}`);
+  }
+
+  let osList: KeylinePluginOs[] | undefined;
+  if (raw.os !== undefined) {
+    if (!Array.isArray(raw.os) || raw.os.length === 0) throw new Error("manifest.os 必须为非空数组。");
+    osList = [];
+    for (const item of raw.os) {
+      const tag = String(item).trim().toLowerCase() as KeylinePluginOs;
+      if (!ALLOWED_OS.has(tag)) throw new Error(`不支持的 os 标识：${tag}`);
+      osList.push(tag);
+    }
+  }
+
+  if (!isPlainObject(raw.runtime)) {
+    throw new Error("manifest.json 缺少 runtime 配置块。");
+  }
+  const rt = raw.runtime;
+  const mode = rt.mode === "sandbox-fn" ? "sandbox-fn" : "daemon";
+  if (rt.transport !== undefined && rt.transport !== "stdio") {
+    throw new Error("manifest.runtime.transport 当前仅支持 \"stdio\"。");
+  }
+  const entry = typeof rt.entry === "string" ? rt.entry.trim() : "";
+  if (!safeRelativePath(entry)) {
+    throw new Error(`manifest.runtime.entry 路径非法：${entry}`);
+  }
+  if (!Array.isArray(rt.permissions)) {
+    throw new Error("manifest.runtime.permissions 必须为数组。");
+  }
+  const permissions: KeylinePluginPermission[] = [];
+  for (const p of rt.permissions) {
+    const perm = String(p).trim() as KeylinePluginPermission;
+    if (!ALLOWED_PERMISSIONS.has(perm)) {
+      throw new Error(`不支持的插件权限：${perm}`);
+    }
+    if (!permissions.includes(perm)) permissions.push(perm);
+  }
+  const sidecar = parseSidecarSpec(rt.sidecar, permissions);
+
+  if (!isPlainObject(raw.contributes)) {
+    throw new Error("manifest.json 缺少 contributes 能力贡献块。");
+  }
+  const rawC = raw.contributes;
+  const contributes: KeylinePluginContributes = {};
+
+  if (Array.isArray(rawC.workspaceHooks) && rawC.workspaceHooks.length > 0) {
+    if (!permissions.includes("workspace:hooks")) {
+      throw new Error("声明 contributes.workspaceHooks 需要申请 \"workspace:hooks\" 权限。");
+    }
+    const hooks: PluginWorkspaceHookContribution[] = rawC.workspaceHooks.map((item) => {
+      if (!isPlainObject(item)) throw new Error("workspaceHooks 条目非法。");
+      const events = Array.isArray(item.events)
+        ? item.events.filter((e): e is "onPrepare" | "onTeardown" => e === "onPrepare" || e === "onTeardown")
+        : [];
+      if (events.length === 0) throw new Error("workspaceHooks.events 至少需包含 onPrepare 或 onTeardown。");
+      return {
+        events,
+        ...(typeof item.label === "string" && item.label.trim() ? { label: item.label.trim().slice(0, 64) } : {}),
+        ...(typeof item.priority === "number" && Number.isFinite(item.priority) ? { priority: Math.round(item.priority) } : {}),
+      };
+    });
+    contributes.workspaceHooks = hooks;
+  }
+
+  if (Array.isArray(rawC.projectSettings) && rawC.projectSettings.length > 0) {
+    const sections: PluginProjectSettingsContribution[] = rawC.projectSettings.map((item) => {
+      if (!isPlainObject(item)) throw new Error("projectSettings 条目非法。");
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!SAFE_ID_RE.test(id)) throw new Error(`projectSettings.id 非法：${id}`);
+      const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 64) : id;
+      return {
+        id,
+        title,
+        ...(typeof item.description === "string" && item.description.trim() ? { description: item.description.trim().slice(0, 240) } : {}),
+        fields: parseFieldSpecs(item.fields, 24),
+        ...(item.secretFields ? { secretFields: parseSecretFieldSpecs(item.secretFields, 8) } : {}),
+      };
+    });
+    contributes.projectSettings = sections;
+  }
+
+  if (Array.isArray(rawC.statusBadges) && rawC.statusBadges.length > 0) {
+    const badges: PluginStatusBadgeContribution[] = rawC.statusBadges.map((item) => {
+      if (!isPlainObject(item)) throw new Error("statusBadges 条目非法。");
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!SAFE_ID_RE.test(id)) throw new Error(`statusBadges.id 非法：${id}`);
+      const slot = item.slot === "matter.header" ? "matter.header" : "desk.header";
+      return {
+        id,
+        slot,
+        ...(typeof item.label === "string" && item.label.trim() ? { label: item.label.trim().slice(0, 48) } : {}),
+        ...(typeof item.when === "string" && item.when.trim() ? { when: item.when.trim().slice(0, 256) } : {}),
+      };
+    });
+    contributes.statusBadges = badges;
+  }
+
+  if (Array.isArray(rawC.workspacePanels) && rawC.workspacePanels.length > 0) {
+    const panels: PluginWorkspacePanelContribution[] = rawC.workspacePanels.map((item) => {
+      if (!isPlainObject(item)) throw new Error("workspacePanels 条目非法。");
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!SAFE_ID_RE.test(id)) throw new Error(`workspacePanels.id 非法：${id}`);
+      const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 48) : id;
+      const slot = typeof item.slot === "string" && ALLOWED_PANEL_SLOTS.has(item.slot as PluginWorkspacePanelSlot)
+        ? (item.slot as PluginWorkspacePanelSlot)
+        : null;
+      if (!slot) throw new Error(`不支持的 workspacePanels.slot：${String(item.slot)}`);
+      const ui = item.ui === "a2ui" ? "a2ui" : "webview";
+      let panelEntry: string | undefined;
+      if (ui === "webview") {
+        if (!permissions.includes("ui:webview")) {
+          throw new Error("声明 webview 类型 workspacePanels 需要申请 \"ui:webview\" 权限。");
+        }
+        panelEntry = typeof item.entry === "string" ? item.entry.trim() : "";
+        if (!safeRelativePath(panelEntry)) {
+          throw new Error(`workspacePanels.entry 路径非法：${panelEntry}`);
+        }
+      }
+      return {
+        id,
+        title,
+        ...(typeof item.icon === "string" && item.icon.trim() ? { icon: item.icon.trim().slice(0, 32) } : {}),
+        slot,
+        ui,
+        ...(panelEntry ? { entry: panelEntry } : {}),
+        ...(typeof item.when === "string" && item.when.trim() ? { when: item.when.trim().slice(0, 256) } : {}),
+        ...(typeof item.shortcut === "string" && item.shortcut.trim() ? { shortcut: item.shortcut.trim().slice(0, 32) } : {}),
+        ...(typeof item.defaultHeight === "number" && Number.isFinite(item.defaultHeight)
+          ? { defaultHeight: Math.max(160, Math.min(640, Math.round(item.defaultHeight))) }
+          : {}),
+        ...(typeof item.priority === "number" && Number.isFinite(item.priority) ? { priority: Math.round(item.priority) } : {}),
+      };
+    });
+    contributes.workspacePanels = panels;
+  }
+
+  if (Array.isArray(rawC.contextActions) && rawC.contextActions.length > 0) {
+    const actions: PluginContextActionContribution[] = rawC.contextActions.map((item) => {
+      if (!isPlainObject(item)) throw new Error("contextActions 条目非法。");
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!SAFE_ID_RE.test(id)) throw new Error(`contextActions.id 非法：${id}`);
+      const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 48) : id;
+      const slot = typeof item.slot === "string" && ALLOWED_ACTION_SLOTS.has(item.slot as PluginContextActionSlot)
+        ? (item.slot as PluginContextActionSlot)
+        : null;
+      if (!slot) throw new Error(`不支持的 contextActions.slot：${String(item.slot)}`);
+      const tone = item.tone === "accent" || item.tone === "warn" ? item.tone : "default";
+      return {
+        id,
+        label,
+        ...(typeof item.icon === "string" && item.icon.trim() ? { icon: item.icon.trim().slice(0, 32) } : {}),
+        slot,
+        ...(typeof item.when === "string" && item.when.trim() ? { when: item.when.trim().slice(0, 256) } : {}),
+        ...(typeof item.targetPanelId === "string" && SAFE_ID_RE.test(item.targetPanelId.trim())
+          ? { targetPanelId: item.targetPanelId.trim() }
+          : {}),
+        ...(typeof item.rpcMethod === "string" && item.rpcMethod.trim()
+          ? { rpcMethod: item.rpcMethod.trim().slice(0, 80) }
+          : {}),
+        tone,
+      };
+    });
+    contributes.contextActions = actions;
+  }
+
+  if (Array.isArray(rawC.executionBackends) && rawC.executionBackends.length > 0) {
+    if (!permissions.includes("workspace:backend")) {
+      throw new Error("声明 contributes.executionBackends 需要申请 \"workspace:backend\" 权限。");
+    }
+    const backends: PluginExecutionBackendContribution[] = rawC.executionBackends.map((item) => {
+      if (!isPlainObject(item)) throw new Error("executionBackends 条目非法。");
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!SAFE_ID_RE.test(id)) throw new Error(`executionBackends.id 非法：${id}`);
+      const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 64) : id;
+      const isolationStrength = typeof item.isolationStrength === "string"
+        && ALLOWED_ISOLATION.has(item.isolationStrength as ExecutionIsolationStrength)
+        ? (item.isolationStrength as ExecutionIsolationStrength)
+        : "container";
+      return {
+        id,
+        label,
+        ...(typeof item.description === "string" && item.description.trim() ? { description: item.description.trim().slice(0, 240) } : {}),
+        isolationStrength,
+        supportsPty: item.supportsPty !== false,
+        supportsPortForward: Boolean(item.supportsPortForward),
+        supportsHostTunnel: Boolean(item.supportsHostTunnel),
+        supportsMigration: Boolean(item.supportsMigration),
+        ...(item.configFields ? { configFields: parseFieldSpecs(item.configFields, 20) } : {}),
+      };
+    });
+    contributes.executionBackends = backends;
+  }
+
+  if (Array.isArray(rawC.agentTools) && rawC.agentTools.length > 0) {
+    const tools: PluginAgentToolContribution[] = rawC.agentTools.map((item) => {
+      if (!isPlainObject(item)) throw new Error("agentTools 条目非法。");
+      const toolName = typeof item.name === "string" ? item.name.trim() : "";
+      if (!/^[a-z][a-z0-9_]{1,63}$/.test(toolName)) {
+        throw new Error(`agentTools.name 非法：${toolName}`);
+      }
+      const description = typeof item.description === "string" ? item.description.trim().slice(0, 320) : toolName;
+      const inputSchema = isPlainObject(item.inputSchema) ? item.inputSchema : { type: "object", properties: {} };
+      return {
+        name: toolName,
+        description,
+        inputSchema,
+        riskLevel: item.riskLevel === "write" ? "write" : "read",
+      };
+    });
+    contributes.agentTools = tools;
+  }
+
+  if (Array.isArray(rawC.microTools) && rawC.microTools.length > 0) {
+    const microTools: PluginMicroToolContribution[] = rawC.microTools.map((item) => {
+      if (!isPlainObject(item)) throw new Error("microTools 条目非法。");
+      const tSlug = typeof item.slug === "string" ? item.slug.trim().toLowerCase() : "";
+      if (!SLUG_RE.test(tSlug)) throw new Error(`microTools.slug 非法：${tSlug}`);
+      const tEntry = typeof item.entry === "string" ? item.entry.trim() : "";
+      if (!safeRelativePath(tEntry)) throw new Error(`microTools.entry 路径非法：${tEntry}`);
+      return {
+        slug: tSlug,
+        title: typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 48) : tSlug,
+        description: typeof item.description === "string" ? item.description.trim().slice(0, 200) : "",
+        entry: tEntry,
+        ui: item.ui === "schema" ? "schema" : "a2ui",
+        scopeMode: item.scopeMode === "project_bound" ? "project_bound" : "global",
+      };
+    });
+    contributes.microTools = microTools;
+  }
+
+  const hasElevated = Boolean(sidecar) || permissions.some((p) => ELEVATED_PERM_SET.has(p));
+  const riskLevel: "standard" | "elevated" = hasElevated || raw.riskLevel === "elevated" ? "elevated" : "standard";
+  const riskNotice = typeof raw.riskNotice === "string" && raw.riskNotice.trim()
+    ? raw.riskNotice.trim().slice(0, 500)
+    : undefined;
+
+  return {
+    schemaVersion: 1,
+    kind: "plugin",
+    sourceKind: "plugin",
+    slug,
+    name,
+    ...(shortName ? { shortName } : {}),
+    version,
+    ...(author ? { author } : {}),
+    category,
+    tagline,
+    ...(icon ? { icon } : {}),
+    ...(osList ? { os: osList } : {}),
+    ...(isPlainObject(raw.engines) && typeof raw.engines.keyline === "string"
+      ? { engines: { keyline: raw.engines.keyline.trim() } }
+      : {}),
+    riskLevel,
+    ...(riskNotice ? { riskNotice } : {}),
+    runtime: {
+      mode,
+      transport: "stdio",
+      entry,
+      permissions,
+      ...(sidecar ? { sidecar } : {}),
+    },
+    contributes,
+  };
+}
+
+function collectPluginDirectoryEntries(dirPath: string): ZipReadEntry[] {
+  const root = realpathSync(dirPath);
+  const entries: ZipReadEntry[] = [];
+  let totalBytes = 0;
+
+  const walk = (current: string, relPrefix: string, depth: number) => {
+    if (depth > MAX_DEPTH) throw new Error("插件包目录层级过深。");
+    const items = readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of items) {
+      if (
+        item.name === ".DS_Store"
+        || item.name === ".git"
+        || item.name === "node_modules"
+        || item.name === "target"
+        || item.name === "dist"
+        || item.name === "test"
+      ) continue;
+      const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
+      const full = join(current, item.name);
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`插件包不允许包含符号链接：${rel}`);
+      }
+      if (stat.isDirectory()) {
+        walk(full, rel, depth + 1);
+      } else if (stat.isFile()) {
+        if (!safeRelativePath(rel)) {
+          throw new Error(`插件包包含非法文件路径：${rel}`);
+        }
+        if (entries.length >= MAX_PACKAGE_FILES) {
+          throw new Error(`插件包文件数量超过上限（${MAX_PACKAGE_FILES}）。`);
+        }
+        if (stat.size > MAX_SINGLE_FILE_BYTES) {
+          throw new Error(`插件包单文件 ${rel} 超过上限（48 MiB）。`);
+        }
+        totalBytes += stat.size;
+        if (totalBytes > MAX_PACKAGE_BYTES) {
+          throw new Error("插件包总大小超过上限（96 MiB）。");
+        }
+        const data = readFileSync(full);
+        const mode = stat.mode & 0o777;
+        entries.push({
+          name: rel,
+          data,
+          mode,
+          executable: (mode & 0o111) !== 0,
+        });
+      }
+    }
+  };
+  walk(root, "", 0);
+  return entries;
+}
+
+export function packKeylinePluginDir(dirPath: string): {
+  archive: Buffer;
+  filename: string;
+  manifest: KeylinePluginManifest;
+  fileCount: number;
+} {
+  const entries = collectPluginDirectoryEntries(dirPath);
+  const manifestEntry = entries.find((e) => e.name === KEYLINE_PLUGIN_MANIFEST_FILE);
+  if (!manifestEntry) {
+    throw new Error(`目录缺少 ${KEYLINE_PLUGIN_MANIFEST_FILE}。`);
+  }
+  const manifest = validateKeylinePluginManifest(JSON.parse(manifestEntry.data.toString("utf8")));
+  if (!entries.some((e) => e.name === manifest.runtime.entry)) {
+    throw new Error(`目录缺少 manifest.runtime.entry 指定的入口文件：${manifest.runtime.entry}`);
+  }
+  for (const panel of manifest.contributes.workspacePanels ?? []) {
+    if (panel.ui === "webview" && panel.entry && !entries.some((e) => e.name === panel.entry)) {
+      throw new Error(`目录缺少 WebView 入口文件：${panel.entry}`);
+    }
+  }
+  const filtered = entries.filter((e) => e.name !== KLTOOL_CHECKSUMS_FILE);
+  const checksumsDoc = buildChecksumsDocument(filtered);
+  const writeEntries: ZipWriteEntry[] = [
+    ...filtered.map((e) => ({ name: e.name, data: e.data, mode: e.mode || 0o644 })),
+    { name: KLTOOL_CHECKSUMS_FILE, data: Buffer.from(JSON.stringify(checksumsDoc, null, 2), "utf8"), mode: 0o644 },
+  ];
+  const archive = createZipArchive(writeEntries);
+  return {
+    archive,
+    filename: `${manifest.slug}.klplugin`,
+    manifest,
+    fileCount: writeEntries.length,
+  };
+}
+
+interface PersistedPluginEntry {
+  slug: string;
+  enabled: boolean;
+  installedAt: number;
+  updatedAt: number;
+  checksumVerified: boolean;
+  fileCount: number;
+  totalBytes: number;
+}
+
+interface PersistedPluginRegistryFile {
+  version: 1;
+  plugins: Record<string, PersistedPluginEntry>;
+}
+
+interface PersistedProjectBindingsFile {
+  version: 1;
+  /** projectId -> pluginSlug -> sectionId -> settings object */
+  projectPluginSettings: Record<string, Record<string, Record<string, Record<string, unknown>>>>;
+  /** projectId -> ProjectExecutionBinding */
+  projectExecutionBackends: Record<string, ProjectExecutionBinding>;
+  /** agentId -> PartnerExecutionBinding */
+  partnerExecutionBackends: Record<string, PartnerExecutionBinding>;
+}
+
+export interface KeylinePluginImportSource {
+  archiveBase64?: string;
+  archiveBuffer?: Buffer;
+  directoryPath?: string;
+  enable?: boolean;
+}
+
+export interface KeylinePluginRegistryOptions {
+  dataDir: string;
+  nodePath?: string;
+  disableSandbox?: boolean;
+  onEvent?: (event: PluginRuntimeEvent) => void;
+  onLog?: (slug: string, level: string, message: string) => void;
+  /** Optional callback to look up active workspace handle info for cross-plugin host requests (e.g. Terminal -> ExecutionBackend PTY attach). */
+  resolveWorkspaceBackendHandle?: (query: {
+    taskId?: string;
+    rootTaskId?: string;
+    matterId?: string;
+    cwd?: string;
+  }) => { backendId: string; backendHandleId: string; cwd?: string } | undefined;
+}
+
+class PluginExecutionBackendAdapter implements ExecutionBackendProvider {
+  readonly id: string;
+  readonly descriptor: ExecutionBackendDescriptor;
+  private readonly host: PluginProcessHost;
+  private readonly backendSubId: string;
+
+  constructor(
+    slug: string,
+    pluginName: string,
+    spec: PluginExecutionBackendContribution,
+    host: PluginProcessHost,
+  ) {
+    this.id = `ext:${slug}:${spec.id}`;
+    this.backendSubId = spec.id;
+    this.host = host;
+    this.descriptor = {
+      id: this.id,
+      pluginSlug: slug,
+      pluginName,
+      backendSubId: spec.id,
+      label: spec.label,
+      description: spec.description ?? `${pluginName} 提供的执行后端`,
+      isolationStrength: spec.isolationStrength,
+      supportsPty: spec.supportsPty !== false,
+      supportsPortForward: Boolean(spec.supportsPortForward),
+      supportsHostTunnel: Boolean(spec.supportsHostTunnel),
+      supportsMigration: Boolean(spec.supportsMigration),
+      available: true,
+      ...(spec.configFields ? { configFields: spec.configFields } : {}),
+    };
+  }
+
+  async probe(config?: Record<string, unknown>) {
+    return this.host.request<{ available: boolean; message?: string; targets?: Array<{ id: string; label: string; detail?: string }> }>(
+      "backend.probe",
+      { backendId: this.backendSubId, config: config ?? {} },
+      15_000,
+    );
+  }
+
+  async prepareWorkspace(req: ExecutionBackendPrepareRequest): Promise<ExecutionBackendPrepareResult> {
+    const res = await this.host.request<ExecutionBackendPrepareResult>(
+      "backend.prepareWorkspace",
+      { backendId: this.backendSubId, request: req },
+      60_000,
+    );
+    return {
+      ...res,
+      backendId: this.id,
+      isolationStrength: res.isolationStrength ?? this.descriptor.isolationStrength,
+    };
+  }
+
+  async teardownWorkspace(handleId: string): Promise<void> {
+    await this.host.request("backend.teardownWorkspace", { backendId: this.backendSubId, handleId }, 30_000);
+  }
+
+  async spawnProcess(handleId: string, spec: ExecutionBackendSpawnSpec): Promise<ExecutionBackendSpawnResult> {
+    const timeoutMs = Math.max(10_000, (spec.timeoutMs ?? 60_000) + 5_000);
+    return this.host.request<ExecutionBackendSpawnResult>(
+      "backend.spawnProcess",
+      { backendId: this.backendSubId, handleId, spec },
+      timeoutMs,
+    );
+  }
+
+  async fsListDir(handleId: string, relPath?: string): Promise<ExecutionBackendFsEntry[]> {
+    const res = await this.host.request<{ entries?: ExecutionBackendFsEntry[] }>(
+      "backend.fsListDir",
+      { backendId: this.backendSubId, handleId, relPath: relPath ?? "" },
+      15_000,
+    );
+    return Array.isArray(res?.entries) ? res.entries : [];
+  }
+
+  async fsReadFile(handleId: string, relPath: string, opts?: { maxBytes?: number }) {
+    return this.host.request<{ content: string; encoding: "utf8" | "base64"; size: number }>(
+      "backend.fsReadFile",
+      { backendId: this.backendSubId, handleId, relPath, ...(opts ?? {}) },
+      20_000,
+    );
+  }
+
+  async fsWriteFile(handleId: string, relPath: string, content: string, encoding: "utf8" | "base64" = "utf8") {
+    return this.host.request<{ bytes: number }>(
+      "backend.fsWriteFile",
+      { backendId: this.backendSubId, handleId, relPath, content, encoding },
+      20_000,
+    );
+  }
+
+  async gitDiff(handleId: string): Promise<WorkspaceDiffSummary> {
+    return this.host.request<WorkspaceDiffSummary>(
+      "backend.gitDiff",
+      { backendId: this.backendSubId, handleId },
+      30_000,
+    );
+  }
+
+  async exposeHostEndpoint(handleId: string, opts: { localPort: number; label?: string }): Promise<ExecutionBackendHostTunnelResult> {
+    return this.host.request<ExecutionBackendHostTunnelResult>(
+      "backend.exposeHostEndpoint",
+      { backendId: this.backendSubId, handleId, ...opts },
+      20_000,
+    );
+  }
+
+  async forwardRemotePort(handleId: string, opts: { remotePort: number; label?: string }): Promise<ExecutionBackendPortForwardResult> {
+    return this.host.request<ExecutionBackendPortForwardResult>(
+      "backend.forwardRemotePort",
+      { backendId: this.backendSubId, handleId, ...opts },
+      20_000,
+    );
+  }
+
+  async getPtyAttachCommand(handleId: string, opts?: { cwd?: string }): Promise<ExecutionBackendPtyAttachSpec> {
+    return this.host.request<ExecutionBackendPtyAttachSpec>(
+      "backend.getPtyAttachCommand",
+      { backendId: this.backendSubId, handleId, ...(opts ?? {}) },
+      10_000,
+    );
+  }
+}
+
+function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
+  const safeSlug = JSON.stringify(pluginSlug);
+  const safePanelId = JSON.stringify(panelId);
+  return `<script>
+(function(){
+  var PLUGIN_SLUG = ${safeSlug};
+  var PANEL_ID = ${safePanelId};
+  var seq = 1;
+  var pending = new Map();
+  var contextListeners = new Set();
+  var eventListeners = new Set();
+  var currentContext = null;
+
+  function postHost(payload) {
+    try { window.parent.postMessage(Object.assign({ __keylinePluginBridge: 1, pluginSlug: PLUGIN_SLUG, panelId: PANEL_ID }, payload), "*"); } catch (e) {}
+  }
+
+  window.addEventListener("message", function(ev) {
+    var msg = ev.data;
+    if (!msg || typeof msg !== "object" || msg.__keylinePluginHost !== 1) return;
+    if (msg.type === "rpc_response") {
+      var item = pending.get(msg.id);
+      if (!item) return;
+      pending.delete(msg.id);
+      if (msg.error) item.reject(new Error(msg.error));
+      else item.resolve(msg.result);
+    } else if (msg.type === "context_update") {
+      currentContext = msg.context || null;
+      if (currentContext && currentContext.appearance) {
+        document.documentElement.setAttribute("data-keyline-appearance", currentContext.appearance);
+      }
+      contextListeners.forEach(function(fn){ try { fn(currentContext); } catch (e) {} });
+    } else if (msg.type === "plugin_event") {
+      eventListeners.forEach(function(fn){ try { fn(msg.event, msg.payload); } catch (e) {} });
+    }
+  });
+
+  window.keylinePlugin = {
+    slug: PLUGIN_SLUG,
+    panelId: PANEL_ID,
+    getContext: function() { return currentContext; },
+    onContext: function(fn) {
+      contextListeners.add(fn);
+      if (currentContext) { try { fn(currentContext); } catch (e) {} }
+      return function() { contextListeners.delete(fn); };
+    },
+    onEvent: function(fn) {
+      eventListeners.add(fn);
+      return function() { eventListeners.delete(fn); };
+    },
+    rpc: function(method, params) {
+      var id = seq++;
+      return new Promise(function(resolve, reject) {
+        pending.set(id, { resolve: resolve, reject: reject });
+        postHost({ type: "rpc_request", id: id, method: method, params: params || {} });
+      });
+    },
+    insertComposerText: function(text) {
+      postHost({ type: "host_action", action: "insert_composer_text", text: String(text || "") });
+    },
+    openBrowserUrl: function(url, title) {
+      postHost({ type: "host_action", action: "open_browser_url", url: String(url || ""), title: title ? String(title) : undefined });
+    },
+    copyText: function(text) {
+      postHost({ type: "host_action", action: "copy_text", text: String(text || "") });
+    },
+    closeDrawer: function() {
+      postHost({ type: "host_action", action: "close_drawer" });
+    }
+  };
+
+  postHost({ type: "ready" });
+})();
+</script>`;
+}
+
+export class KeylinePluginRegistry {
+  private readonly pluginsRoot: string;
+  private readonly pluginDataRoot: string;
+  private readonly registryPath: string;
+  private readonly bindingsPath: string;
+  private readonly nodePath: string;
+  private readonly disableSandbox: boolean;
+  private readonly onEvent?: (event: PluginRuntimeEvent) => void;
+  private readonly onLog?: (slug: string, level: string, message: string) => void;
+  private readonly resolveWorkspaceBackendHandle?: KeylinePluginRegistryOptions["resolveWorkspaceBackendHandle"];
+
+  readonly localBackend = new LocalExecutionBackend();
+  private readonly state = new Map<string, PersistedPluginEntry>();
+  private readonly hosts = new Map<string, PluginProcessHost>();
+  private readonly manifests = new Map<string, KeylinePluginManifest>();
+  private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<ConnectorSidecarInstallJob>>();
+  private readonly eventListeners = new Set<(event: PluginRuntimeEvent) => void>();
+  private bindings: PersistedProjectBindingsFile = {
+    version: 1,
+    projectPluginSettings: {},
+    projectExecutionBackends: {},
+    partnerExecutionBackends: {},
+  };
+
+  constructor(options: KeylinePluginRegistryOptions) {
+    this.pluginsRoot = join(options.dataDir, KEYLINE_PLUGINS_DIR_NAME);
+    this.pluginDataRoot = join(options.dataDir, KEYLINE_PLUGINS_DATA_DIR_NAME);
+    this.registryPath = join(this.pluginsRoot, KEYLINE_PLUGIN_REGISTRY_FILE);
+    this.bindingsPath = join(this.pluginsRoot, KEYLINE_PLUGIN_BINDINGS_FILE);
+    this.nodePath = options.nodePath ?? process.execPath;
+    this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
+    this.onEvent = options.onEvent;
+    this.onLog = options.onLog;
+    this.resolveWorkspaceBackendHandle = options.resolveWorkspaceBackendHandle;
+    this.loadRegistryFile();
+    this.loadBindingsFile();
+  }
+
+  private loadRegistryFile(): void {
+    this.state.clear();
+    if (!existsSync(this.registryPath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.registryPath, "utf8")) as PersistedPluginRegistryFile;
+      if (parsed && isPlainObject(parsed.plugins)) {
+        for (const [slug, entry] of Object.entries(parsed.plugins)) {
+          if (SLUG_RE.test(slug) && isPlainObject(entry)) {
+            this.state.set(slug, {
+              slug,
+              enabled: entry.enabled !== false,
+              installedAt: typeof entry.installedAt === "number" ? entry.installedAt : Date.now(),
+              updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
+              checksumVerified: Boolean(entry.checksumVerified),
+              fileCount: typeof entry.fileCount === "number" ? entry.fileCount : 0,
+              totalBytes: typeof entry.totalBytes === "number" ? entry.totalBytes : 0,
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt registry file
+    }
+  }
+
+  private saveRegistryFile(): void {
+    mkdirSync(this.pluginsRoot, { recursive: true, mode: 0o700 });
+    const doc: PersistedPluginRegistryFile = {
+      version: 1,
+      plugins: Object.fromEntries(this.state.entries()),
+    };
+    const tmp = `${this.registryPath}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
+    writeFileSync(tmp, JSON.stringify(doc, null, 2), { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, this.registryPath);
+  }
+
+  private loadBindingsFile(): void {
+    if (!existsSync(this.bindingsPath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.bindingsPath, "utf8")) as Partial<PersistedProjectBindingsFile>;
+      if (parsed && typeof parsed === "object") {
+        this.bindings = {
+          version: 1,
+          projectPluginSettings: isPlainObject(parsed.projectPluginSettings)
+            ? (parsed.projectPluginSettings as PersistedProjectBindingsFile["projectPluginSettings"])
+            : {},
+          projectExecutionBackends: isPlainObject(parsed.projectExecutionBackends)
+            ? (parsed.projectExecutionBackends as Record<string, ProjectExecutionBinding>)
+            : {},
+          partnerExecutionBackends: isPlainObject(parsed.partnerExecutionBackends)
+            ? (parsed.partnerExecutionBackends as Record<string, PartnerExecutionBinding>)
+            : {},
+        };
+      }
+    } catch {
+      // Ignore corrupt bindings file
+    }
+  }
+
+  private saveBindingsFile(): void {
+    mkdirSync(this.pluginsRoot, { recursive: true, mode: 0o700 });
+    const tmp = `${this.bindingsPath}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
+    writeFileSync(tmp, JSON.stringify(this.bindings, null, 2), { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, this.bindingsPath);
+  }
+
+  private packageDirFor(slug: string): string {
+    return join(this.pluginsRoot, slug);
+  }
+
+  private dataDirFor(slug: string): string {
+    return join(this.pluginDataRoot, slug);
+  }
+
+  private readInstalledManifest(slug: string): KeylinePluginManifest | null {
+    const manifestPath = join(this.packageDirFor(slug), KEYLINE_PLUGIN_MANIFEST_FILE);
+    if (!existsSync(manifestPath)) return null;
+    try {
+      return validateKeylinePluginManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+    } catch {
+      return null;
+    }
+  }
+
+  private readInstalledIconDataUrl(slug: string, manifest: KeylinePluginManifest): string | undefined {
+    if (!manifest.icon || !safeRelativePath(manifest.icon)) return undefined;
+    const full = join(this.packageDirFor(slug), manifest.icon);
+    if (!existsSync(full)) return undefined;
+    try {
+      return encodeIconDataUrl(manifest.icon, readFileSync(full));
+    } catch {
+      return undefined;
+    }
+  }
+
+  private emitPluginEvent(ev: PluginRuntimeEvent): void {
+    this.onEvent?.(ev);
+    for (const listener of this.eventListeners) {
+      try {
+        listener(ev);
+      } catch { /* ignore */ }
+    }
+  }
+
+  subscribeEvents(listener: (event: PluginRuntimeEvent) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  }
+
+  private async handlePluginHostRequest(
+    _slug: string,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (method === "host.resolvePtyAttach") {
+      const explicitBackendId = typeof params.backendId === "string" ? params.backendId : undefined;
+      const explicitHandleId = typeof params.backendHandleId === "string" ? params.backendHandleId : undefined;
+      let backendId = explicitBackendId;
+      let handleId = explicitHandleId;
+      let resolvedCwd = typeof params.cwd === "string" ? params.cwd : undefined;
+
+      if ((!backendId || !handleId) && this.resolveWorkspaceBackendHandle) {
+        const found = this.resolveWorkspaceBackendHandle({
+          taskId: typeof params.taskId === "string" ? params.taskId : undefined,
+          rootTaskId: typeof params.rootTaskId === "string" ? params.rootTaskId : undefined,
+          matterId: typeof params.matterId === "string" ? params.matterId : undefined,
+          cwd: resolvedCwd,
+        });
+        if (found) {
+          backendId = found.backendId;
+          handleId = found.backendHandleId;
+          if (!resolvedCwd && found.cwd) resolvedCwd = found.cwd;
+        }
+      }
+
+      if (!backendId || backendId === LOCAL_EXECUTION_BACKEND_ID || !handleId) {
+        return null;
+      }
+      const provider = this.getExecutionBackend(backendId);
+      if (!provider?.getPtyAttachCommand) return null;
+      return provider.getPtyAttachCommand(handleId, { cwd: resolvedCwd });
+    }
+
+    if (method === "host.getProjectSettings") {
+      const projectId = typeof params.projectId === "string" ? params.projectId : "";
+      const pluginSlug = typeof params.pluginSlug === "string" ? params.pluginSlug : _slug;
+      return this.getProjectPluginSettings(projectId, pluginSlug);
+    }
+
+    throw new Error(`未知宿主回调方法：${method}`);
+  }
+
+  private createHostForPlugin(slug: string, manifest: KeylinePluginManifest): PluginProcessHost {
+    const host = new PluginProcessHost({
+      manifest,
+      packageDir: this.packageDirFor(slug),
+      dataDir: this.dataDirFor(slug),
+      nodePath: this.nodePath,
+      disableSandbox: this.disableSandbox,
+      onEvent: (ev) => this.emitPluginEvent(ev),
+      onLog: this.onLog,
+      onHostRequest: (reqSlug, method, params) => this.handlePluginHostRequest(reqSlug, method, params),
+    });
+    this.hosts.set(slug, host);
+    this.manifests.set(slug, manifest);
+    return host;
+  }
+
+  loadInstalledPlugins(): KeylinePluginRecord[] {
+    for (const [slug, entry] of this.state.entries()) {
+      const manifest = this.readInstalledManifest(slug);
+      if (!manifest) continue;
+      this.manifests.set(slug, manifest);
+      if (entry.enabled && manifest.runtime.mode === "daemon") {
+        if (!this.hosts.has(slug)) {
+          this.createHostForPlugin(slug, manifest);
+        }
+      }
+    }
+    return this.listPlugins();
+  }
+
+  private readSourceEntries(source: KeylinePluginImportSource): {
+    format: "klplugin-zip-v1" | "klconn-zip-v1" | "directory";
+    entries: ZipReadEntry[];
+    manifest: KeylinePluginManifest;
+    hasChecksums: boolean;
+    checksumVerified: boolean;
+    iconDataUrl?: string;
+    totalBytes: number;
+  } {
+    let format: "klplugin-zip-v1" | "klconn-zip-v1" | "directory";
+    let entries: ZipReadEntry[];
+
+    if (source.archiveBuffer || source.archiveBase64) {
+      const buf = source.archiveBuffer
+        ?? Buffer.from(source.archiveBase64!.replace(/^data:[^;]+;base64,/, "").trim(), "base64");
+      if (!isZipBuffer(buf)) {
+        throw new Error("导入的文件不是有效的 .klplugin / .klconn (ZIP) 插件包。");
+      }
+      format = "klplugin-zip-v1";
+      entries = extractZipArchive(buf, {
+        maxFiles: MAX_PACKAGE_FILES,
+        maxTotalBytes: MAX_PACKAGE_BYTES,
+        maxSingleFileBytes: MAX_SINGLE_FILE_BYTES,
+      });
+    } else if (source.directoryPath?.trim()) {
+      const targetDir = resolve(source.directoryPath.trim());
+      if (!existsSync(targetDir) || !lstatSync(targetDir).isDirectory()) {
+        throw new Error(`指定的插件目录不存在：${targetDir}`);
+      }
+      format = "directory";
+      entries = collectPluginDirectoryEntries(targetDir);
+    } else {
+      throw new Error("请提供 .klplugin 压缩包或本地插件目录路径。");
+    }
+
+    for (const entry of entries) {
+      if (!safeRelativePath(entry.name)) {
+        throw new Error(`插件包包含非法文件路径：${entry.name}`);
+      }
+    }
+
+    const manifestEntry = entries.find((e) => e.name === KEYLINE_PLUGIN_MANIFEST_FILE);
+    if (!manifestEntry) {
+      throw new Error(`插件包缺少 ${KEYLINE_PLUGIN_MANIFEST_FILE}。`);
+    }
+    if (manifestEntry.data.byteLength > MAX_MANIFEST_BYTES) {
+      throw new Error("manifest.json 超出 256 KiB 大小限制。");
+    }
+    let rawManifest: unknown;
+    try {
+      rawManifest = JSON.parse(manifestEntry.data.toString("utf8"));
+    } catch {
+      throw new Error("manifest.json 解析失败，不是合法的 JSON。");
+    }
+    const manifest = validateKeylinePluginManifest(rawManifest);
+    if (format === "klplugin-zip-v1" && manifest.sourceKind === "connector") {
+      format = "klconn-zip-v1";
+    }
+
+    if (manifest.os && !manifest.os.includes(currentOsTag())) {
+      throw new Error(`此插件仅支持 ${manifest.os.join(" / ")}，当前系统为 ${currentOsTag()}。`);
+    }
+    if (!entries.some((e) => e.name === manifest.runtime.entry)) {
+      throw new Error(`插件包缺少入口文件：${manifest.runtime.entry}`);
+    }
+    if (manifest.runtime.sidecar?.command.includes("/") && !entries.some((e) => e.name === manifest.runtime.sidecar!.command)) {
+      throw new Error(`插件包缺少声明的 Sidecar 可执行文件：${manifest.runtime.sidecar.command}`);
+    }
+    for (const panel of manifest.contributes.workspacePanels ?? []) {
+      if (panel.ui === "webview" && panel.entry && !entries.some((e) => e.name === panel.entry)) {
+        throw new Error(`插件包缺少 WebView 面板文件：${panel.entry}`);
+      }
+    }
+
+    const hasChecksums = entries.some((e) => e.name === KLTOOL_CHECKSUMS_FILE);
+    let checksumVerified = false;
+    if (hasChecksums) {
+      const verifyRes = verifyArchiveChecksums(entries);
+      if (!verifyRes.verified) {
+        throw new Error("插件包完整性校验失败：SHA-256 不匹配。");
+      }
+      checksumVerified = true;
+    }
+
+    let iconDataUrl: string | undefined;
+    if (manifest.icon) {
+      const iconEntry = entries.find((e) => e.name === manifest.icon);
+      if (iconEntry) iconDataUrl = encodeIconDataUrl(iconEntry.name, iconEntry.data);
+    }
+
+    const totalBytes = entries.reduce((acc, e) => acc + e.data.byteLength, 0);
+    return {
+      format,
+      entries,
+      manifest,
+      hasChecksums,
+      checksumVerified,
+      iconDataUrl,
+      totalBytes,
+    };
+  }
+
+  inspectImport(source: KeylinePluginImportSource): KeylinePluginImportPreview {
+    const parsed = this.readSourceEntries(source);
+    const { manifest } = parsed;
+    const existing = this.readInstalledManifest(manifest.slug);
+    const elevatedPermissions = manifest.runtime.permissions.filter((p) => ELEVATED_PERM_SET.has(p));
+    const c = manifest.contributes;
+    return {
+      format: parsed.format,
+      slug: manifest.slug,
+      name: manifest.name,
+      shortName: manifest.shortName?.trim() || manifest.name,
+      version: manifest.version,
+      ...(manifest.author ? { author: manifest.author } : {}),
+      category: manifest.category,
+      tagline: manifest.tagline,
+      sourceKind: manifest.sourceKind ?? "plugin",
+      runtimeMode: manifest.runtime.mode,
+      permissions: manifest.runtime.permissions,
+      elevatedPermissions,
+      ...(manifest.os ? { os: manifest.os } : {}),
+      riskLevel: manifest.riskLevel,
+      ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
+      contributionSummary: {
+        connectors: c.connectors?.length ?? 0,
+        workspaceHooks: c.workspaceHooks?.length ?? 0,
+        projectSettings: c.projectSettings?.length ?? 0,
+        statusBadges: c.statusBadges?.length ?? 0,
+        workspacePanels: c.workspacePanels?.length ?? 0,
+        contextActions: c.contextActions?.length ?? 0,
+        executionBackends: c.executionBackends?.length ?? 0,
+        agentTools: c.agentTools?.length ?? 0,
+        microTools: c.microTools?.length ?? 0,
+      },
+      supportsSidecar: Boolean(manifest.runtime.sidecar),
+      ...(manifest.runtime.sidecar ? {
+        sidecarCommand: manifest.runtime.sidecar.command,
+        sidecarDetached: Boolean(manifest.runtime.sidecar.detached),
+      } : {}),
+      ...(manifest.runtime.sidecar?.install ? {
+        sidecarInstallManager: manifest.runtime.sidecar.install.manager,
+        sidecarInstallPackage: manifest.runtime.sidecar.install.packageName,
+      } : {}),
+      fileCount: parsed.entries.length,
+      totalBytes: parsed.totalBytes,
+      hasChecksums: parsed.hasChecksums,
+      checksumVerified: parsed.checksumVerified,
+      ...(parsed.iconDataUrl ? { iconDataUrl: parsed.iconDataUrl } : {}),
+      isUpgrade: Boolean(existing),
+      ...(existing ? { existingVersion: existing.version } : {}),
+    };
+  }
+
+  async importPlugin(source: KeylinePluginImportSource): Promise<KeylinePluginRecord> {
+    const parsed = this.readSourceEntries(source);
+    const { manifest } = parsed;
+
+    const prevHost = this.hosts.get(manifest.slug);
+    if (prevHost) {
+      await prevHost.stop({ preserveDetachedSidecar: false });
+      this.hosts.delete(manifest.slug);
+    }
+
+    mkdirSync(this.pluginsRoot, { recursive: true, mode: 0o700 });
+    const pkgDir = this.packageDirFor(manifest.slug);
+    const stageDir = join(this.pluginsRoot, `.stage-${manifest.slug}-${Date.now()}`);
+    rmSync(stageDir, { recursive: true, force: true });
+    mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+
+    try {
+      for (const entry of parsed.entries) {
+        const dest = join(stageDir, entry.name);
+        mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+        writeFileSync(dest, entry.data);
+        const mode = entry.executable || entry.name === manifest.runtime.sidecar?.command ? 0o755 : 0o644;
+        try { chmodSync(dest, mode); } catch { /* ignore */ }
+      }
+      rmSync(pkgDir, { recursive: true, force: true });
+      renameSync(stageDir, pkgDir);
+    } catch (err) {
+      rmSync(stageDir, { recursive: true, force: true });
+      throw err;
+    }
+
+    const now = Date.now();
+    const existing = this.state.get(manifest.slug);
+    const enabled = source.enable !== false;
+    this.state.set(manifest.slug, {
+      slug: manifest.slug,
+      enabled,
+      installedAt: existing?.installedAt ?? now,
+      updatedAt: now,
+      checksumVerified: parsed.checksumVerified,
+      fileCount: parsed.entries.length,
+      totalBytes: parsed.totalBytes,
+    });
+    this.saveRegistryFile();
+
+    this.manifests.set(manifest.slug, manifest);
+    mkdirSync(this.dataDirFor(manifest.slug), { recursive: true, mode: 0o700 });
+    if (enabled && manifest.runtime.mode === "daemon") {
+      this.createHostForPlugin(manifest.slug, manifest);
+    }
+
+    const record = this.getPlugin(manifest.slug);
+    if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
+    return record;
+  }
+
+  async togglePlugin(slug: string, enabled: boolean): Promise<KeylinePluginRecord> {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry || !manifest) {
+      throw new Error(`未找到已安装的插件：${slug}`);
+    }
+    entry.enabled = enabled;
+    entry.updatedAt = Date.now();
+    this.saveRegistryFile();
+
+    if (enabled && manifest.runtime.mode === "daemon") {
+      if (!this.hosts.has(slug)) {
+        this.createHostForPlugin(slug, manifest);
+      }
+    } else if (!enabled) {
+      const host = this.hosts.get(slug);
+      if (host) {
+        await host.stop({ preserveDetachedSidecar: false });
+        this.hosts.delete(slug);
+      }
+    }
+    return this.getPlugin(slug)!;
+  }
+
+  async uninstallPlugin(slug: string, options?: { purgeData?: boolean }): Promise<{ removed: boolean }> {
+    const host = this.hosts.get(slug);
+    if (host) {
+      await host.stop({ preserveDetachedSidecar: false });
+      this.hosts.delete(slug);
+    }
+    this.manifests.delete(slug);
+    const existed = this.state.delete(slug);
+    this.saveRegistryFile();
+    rmSync(this.packageDirFor(slug), { recursive: true, force: true });
+    if (options?.purgeData) {
+      rmSync(this.dataDirFor(slug), { recursive: true, force: true });
+    }
+    return { removed: existed };
+  }
+
+  private buildSidecarStatus(slug: string, manifest: KeylinePluginManifest): KeylinePluginSidecarStatus | undefined {
+    const spec = manifest.runtime.sidecar;
+    if (!spec) return undefined;
+    const pkgDir = this.packageDirFor(slug);
+    const dataDir = this.dataDirFor(slug);
+    const probe = resolveSidecarExecutable(pkgDir, dataDir, spec.command, this.nodePath);
+    const host = this.hosts.get(slug);
+    const jobHandle = this.sidecarInstallJobs.get(slug);
+    return {
+      slug,
+      configured: true,
+      command: spec.command,
+      detached: Boolean(spec.detached),
+      installed: probe.found,
+      running: Boolean(host?.isRunning()),
+      ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
+      ...(host?.resolveSidecarSocketPath() ? { socketPath: host.resolveSidecarSocketPath() } : {}),
+      canAutoInstall: Boolean(spec.install),
+      ...(spec.install ? {
+        installManager: spec.install.manager,
+        installPackage: spec.install.packageName,
+        installDescription: spec.install.description,
+      } : {}),
+      ...(jobHandle ? { job: jobHandle.snapshot() } : {}),
+    };
+  }
+
+  getPlugin(slug: string): KeylinePluginRecord | null {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry || !manifest) return null;
+    const host = this.hosts.get(slug);
+    return {
+      slug,
+      enabled: entry.enabled,
+      installedAt: entry.installedAt,
+      updatedAt: entry.updatedAt,
+      packageDir: this.packageDirFor(slug),
+      dataDir: this.dataDirFor(slug),
+      checksumVerified: entry.checksumVerified,
+      fileCount: entry.fileCount,
+      totalBytes: entry.totalBytes,
+      iconDataUrl: this.readInstalledIconDataUrl(slug, manifest),
+      manifest,
+      running: Boolean(host?.isRunning()),
+      ...(host?.getLastError() ? { lastError: host.getLastError() } : {}),
+      ...(manifest.runtime.sidecar ? { sidecar: this.buildSidecarStatus(slug, manifest) } : {}),
+    };
+  }
+
+  listPlugins(): KeylinePluginRecord[] {
+    const out: KeylinePluginRecord[] = [];
+    for (const slug of this.state.keys()) {
+      const rec = this.getPlugin(slug);
+      if (rec) out.push(rec);
+    }
+    return out.sort((a, b) => b.installedAt - a.installedAt);
+  }
+
+  async startSidecarInstall(slug: string): Promise<ConnectorSidecarInstallJob> {
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!manifest?.runtime.sidecar?.install) {
+      throw new Error(`插件「${slug}」未声明可自动安装的 Sidecar。`);
+    }
+    const existing = this.sidecarInstallJobs.get(slug);
+    if (existing && existing.snapshot().status === "running") {
+      return existing.snapshot();
+    }
+    const sidecarSpec = manifest.runtime.sidecar;
+    const spec = sidecarSpec.install!;
+    const toolsDir = sidecarManagedToolsDir(this.dataDirFor(slug));
+    mkdirSync(toolsDir, { recursive: true, mode: 0o700 });
+    const plan = await resolveCliPackageInstallPlan({
+      manager: spec.manager,
+      packageName: spec.packageName,
+      action: "install",
+      npmMode: "isolated_prefix",
+      managedPrefixDir: toolsDir,
+      managedPrefixLabel: "<Keyline 插件隔离目录>",
+      managedPackageJsonName: `keyline-plugin-sidecar-${slug}`,
+    });
+    const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
+    const record: ConnectorSidecarInstallJob = {
+      jobId: `plugin-sidecar:${randomUUID().slice(0, 12)}`,
+      slug,
+      platform: `ext:${slug}` as ExternalConnectorPlatform,
+      extensionName: manifest.name,
+      extensionShortName: manifest.shortName?.trim() || manifest.name,
+      ...(iconDataUrl ? { iconDataUrl } : {}),
+      command: sidecarSpec.command,
+      manager: spec.manager,
+      packageName: spec.packageName,
+      ...(plan.installScope ? { installScope: plan.installScope } : {}),
+      commandLine: plan.commandLine,
+      status: "running",
+      logs: [`$ ${plan.commandLine}`],
+      startedAt: Date.now(),
+    };
+    const handle = spawnCliInstallJob<ConnectorSidecarInstallJob>({
+      record,
+      plan,
+      timeoutMs: CLI_INSTALL_TIMEOUT_MS,
+      maxLogLines: CLI_INSTALL_MAX_LOG_LINES,
+      onVerifyAfterExit: async () => {
+        const probe = resolveSidecarExecutable(
+          this.packageDirFor(slug),
+          this.dataDirFor(slug),
+          sidecarSpec.command,
+          this.nodePath,
+        );
+        if (!probe.found) {
+          return {
+            ok: false,
+            error: `安装包已下载，但未检测到可执行命令「${sidecarSpec.command}」。`,
+          };
+        }
+        return {
+          ok: true,
+          installedPath: probe.resolvedPath,
+          finalLogLine: `✓ 已安装 ${sidecarSpec.command}（${probe.resolvedPath ?? sidecarSpec.command}）`,
+        };
+      },
+    });
+    this.sidecarInstallJobs.set(slug, handle);
+    return handle.snapshot();
+  }
+
+  async getSidecarStatus(slug: string): Promise<KeylinePluginSidecarStatus> {
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!manifest) throw new Error(`未找到已安装的插件：${slug}`);
+    const base = this.buildSidecarStatus(slug, manifest) ?? {
+      slug,
+      configured: false,
+      installed: false,
+      running: false,
+      canAutoInstall: false,
+    };
+    const host = this.hosts.get(slug);
+    if (host && base.configured) {
+      base.running = await host.isSidecarAlive();
+    }
+    return base;
+  }
+
+  private getEnabledHost(slug: string): PluginProcessHost {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry || !manifest) throw new Error(`未找到已安装的插件：${slug}`);
+    if (!entry.enabled) throw new Error(`插件「${manifest.name}」当前未启用。`);
+    let host = this.hosts.get(slug);
+    if (!host) {
+      host = this.createHostForPlugin(slug, manifest);
+    }
+    return host;
+  }
+
+  async invokePluginRpc<T = unknown>(
+    slug: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs?: number,
+  ): Promise<T> {
+    const host = this.getEnabledHost(slug);
+    return host.request<T>(method, params, timeoutMs);
+  }
+
+  // ── Per-project plugin settings & execution backend bindings ──
+
+  getProjectPluginSettings(projectId: string, pluginSlug?: string): Record<string, Record<string, unknown>> {
+    if (!projectId) return {};
+    const projectMap = this.bindings.projectPluginSettings[projectId] ?? {};
+    if (pluginSlug) {
+      return projectMap[pluginSlug] ?? {};
+    }
+    return projectMap as unknown as Record<string, Record<string, unknown>>;
+  }
+
+  setProjectPluginSettings(
+    projectId: string,
+    pluginSlug: string,
+    sectionId: string,
+    values: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (!projectId) throw new Error("缺少 projectId。");
+    if (!this.bindings.projectPluginSettings[projectId]) {
+      this.bindings.projectPluginSettings[projectId] = {};
+    }
+    if (!this.bindings.projectPluginSettings[projectId]![pluginSlug]) {
+      this.bindings.projectPluginSettings[projectId]![pluginSlug] = {};
+    }
+    this.bindings.projectPluginSettings[projectId]![pluginSlug]![sectionId] = { ...values };
+    this.saveBindingsFile();
+    return this.bindings.projectPluginSettings[projectId]![pluginSlug]![sectionId]!;
+  }
+
+  listProjectSettingsSections(projectId?: string): ResolvedProjectSettingsSection[] {
+    const sections: ResolvedProjectSettingsSection[] = [];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      if (!manifest?.contributes.projectSettings?.length) continue;
+      for (const sec of manifest.contributes.projectSettings) {
+        const stored = projectId
+          ? (this.bindings.projectPluginSettings[projectId]?.[slug]?.[sec.id] ?? {})
+          : {};
+        const merged: Record<string, unknown> = {};
+        for (const f of sec.fields) {
+          if (f.defaultValue !== undefined) merged[f.key] = f.defaultValue;
+        }
+        Object.assign(merged, stored);
+        sections.push({
+          pluginSlug: slug,
+          pluginName: manifest.name,
+          sectionId: sec.id,
+          title: sec.title,
+          description: sec.description,
+          fields: sec.fields,
+          values: merged,
+        });
+      }
+    }
+    return sections;
+  }
+
+  getExecutionBackendBinding(query: { projectId?: string; agentId?: string }): {
+    backendId: string;
+    backendConfig: Record<string, unknown>;
+    source: "project" | "partner" | "default";
+  } {
+    if (query.projectId) {
+      const proj = this.bindings.projectExecutionBackends[query.projectId];
+      if (proj && proj.backendId && proj.backendId !== LOCAL_EXECUTION_BACKEND_ID) {
+        return { backendId: proj.backendId, backendConfig: proj.backendConfig ?? {}, source: "project" };
+      }
+    }
+    if (query.agentId) {
+      const partner = this.bindings.partnerExecutionBackends[query.agentId];
+      if (partner && partner.backendId && partner.backendId !== LOCAL_EXECUTION_BACKEND_ID) {
+        return { backendId: partner.backendId, backendConfig: partner.backendConfig ?? {}, source: "partner" };
+      }
+    }
+    return { backendId: LOCAL_EXECUTION_BACKEND_ID, backendConfig: {}, source: "default" };
+  }
+
+  setProjectExecutionBackend(projectId: string, backendId: string, backendConfig: Record<string, unknown> = {}): ProjectExecutionBinding {
+    const next: ProjectExecutionBinding = {
+      projectId,
+      backendId: backendId.trim() || LOCAL_EXECUTION_BACKEND_ID,
+      backendConfig,
+      updatedAt: Date.now(),
+    };
+    if (next.backendId === LOCAL_EXECUTION_BACKEND_ID) {
+      delete this.bindings.projectExecutionBackends[projectId];
+    } else {
+      this.bindings.projectExecutionBackends[projectId] = next;
+    }
+    this.saveBindingsFile();
+    return next;
+  }
+
+  setPartnerExecutionBackend(agentId: string, backendId: string, backendConfig: Record<string, unknown> = {}): PartnerExecutionBinding {
+    const next: PartnerExecutionBinding = {
+      agentId,
+      backendId: backendId.trim() || LOCAL_EXECUTION_BACKEND_ID,
+      backendConfig,
+      updatedAt: Date.now(),
+    };
+    if (next.backendId === LOCAL_EXECUTION_BACKEND_ID) {
+      delete this.bindings.partnerExecutionBackends[agentId];
+    } else {
+      this.bindings.partnerExecutionBackends[agentId] = next;
+    }
+    this.saveBindingsFile();
+    return next;
+  }
+
+  // ── Workspace Lifecycle Hooks (Stage 1) ──
+
+  async runWorkspacePrepareHooks(input: WorkspaceHookPrepareInput): Promise<AggregatedWorkspacePrepareResult> {
+    const aggregated: AggregatedWorkspacePrepareResult = {
+      env: {},
+      extraWritableDirs: [],
+      promptNotes: [],
+      metadata: {},
+      statusBadges: [],
+      warnings: [],
+    };
+
+    const hookPlugins: Array<{ slug: string; priority: number }> = [];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      const hooks = manifest?.contributes.workspaceHooks;
+      if (!hooks?.length) continue;
+      const matched = hooks.filter((h) => h.events.includes("onPrepare"));
+      if (matched.length === 0) continue;
+      const priority = Math.max(...matched.map((h) => h.priority ?? 0));
+      hookPlugins.push({ slug, priority });
+    }
+    hookPlugins.sort((a, b) => b.priority - a.priority);
+
+    for (const item of hookPlugins) {
+      try {
+        const host = this.getEnabledHost(item.slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, item.slug)
+          : {};
+        const res = await host.request<WorkspaceHookPrepareResult>(
+          "workspace.onPrepare",
+          {
+            ...input,
+            projectConfig,
+            accumulatedEnv: { ...aggregated.env },
+          },
+          45_000,
+        );
+        if (!res || typeof res !== "object") continue;
+        if (res.env && isPlainObject(res.env)) {
+          for (const [k, v] of Object.entries(res.env)) {
+            if (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k) && typeof v === "string") {
+              aggregated.env[k] = v;
+            }
+          }
+        }
+        if (Array.isArray(res.extraWritableDirs)) {
+          for (const dir of res.extraWritableDirs) {
+            if (typeof dir === "string" && dir.trim() && !aggregated.extraWritableDirs.includes(dir)) {
+              aggregated.extraWritableDirs.push(dir);
+            }
+          }
+        }
+        if (Array.isArray(res.promptNotes)) {
+          for (const note of res.promptNotes) {
+            if (typeof note === "string" && note.trim()) aggregated.promptNotes.push(note.trim());
+          }
+        }
+        if (res.metadata && isPlainObject(res.metadata)) {
+          aggregated.metadata[item.slug] = res.metadata;
+        }
+        if (Array.isArray(res.statusBadges)) {
+          for (const badge of res.statusBadges) {
+            if (badge && typeof badge.label === "string" && badge.label.trim()) {
+              aggregated.statusBadges.push({
+                ...badge,
+                pluginSlug: item.slug,
+              });
+            }
+          }
+        }
+        if (Array.isArray(res.warnings)) {
+          for (const w of res.warnings) {
+            if (typeof w === "string" && w.trim()) aggregated.warnings.push(w.trim());
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        aggregated.warnings.push(`插件 ${item.slug} 工作区准备钩子执行失败：${msg}`);
+        this.onLog?.(item.slug, "warn", `workspace.onPrepare failed: ${msg}`);
+      }
+    }
+
+    return aggregated;
+  }
+
+  async runWorkspaceTeardownHooks(input: WorkspaceHookTeardownInput): Promise<void> {
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      const hooks = manifest?.contributes.workspaceHooks;
+      if (!hooks?.some((h) => h.events.includes("onTeardown"))) continue;
+      try {
+        const host = this.getEnabledHost(slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, slug)
+          : {};
+        await host.request(
+          "workspace.onTeardown",
+          {
+            ...input,
+            projectConfig,
+            pluginMetadata: input.metadata?.[slug] ?? null,
+          },
+          20_000,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.onLog?.(slug, "warn", `workspace.onTeardown failed: ${msg}`);
+      }
+    }
+  }
+
+  // ── UI Contributions & Sandboxed WebView Panels (Stage 2) ──
+
+  resolveWorkspaceContributions(snapshot: WorkspaceContextSnapshot): WorkspacePluginContributionsResponse {
+    const panels: ResolvedWorkspacePanelContribution[] = [];
+    const actions: Record<PluginContextActionSlot, ResolvedContextActionContribution[]> = {
+      "async_command.actions": [],
+      "workspace_diff.actions": [],
+      "run_step.actions": [],
+      "desk.header": [],
+    };
+    const badges: WorkspaceStatusBadge[] = [...snapshot.statusBadges];
+
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      if (!manifest) continue;
+
+      for (const panel of manifest.contributes.workspacePanels ?? []) {
+        if (!evaluateWhenClause(panel.when, snapshot)) continue;
+        panels.push({
+          pluginSlug: slug,
+          pluginName: manifest.name,
+          panelId: panel.id,
+          title: panel.title,
+          icon: panel.icon,
+          slot: panel.slot,
+          ui: panel.ui,
+          entry: panel.entry,
+          shortcut: panel.shortcut,
+          defaultHeight: panel.defaultHeight,
+          priority: panel.priority ?? 0,
+        });
+      }
+
+      for (const act of manifest.contributes.contextActions ?? []) {
+        if (!evaluateWhenClause(act.when, snapshot)) continue;
+        actions[act.slot].push({
+          pluginSlug: slug,
+          pluginName: manifest.name,
+          actionId: act.id,
+          label: act.label,
+          icon: act.icon,
+          slot: act.slot,
+          targetPanelId: act.targetPanelId,
+          rpcMethod: act.rpcMethod ?? "action.invoke",
+          tone: act.tone ?? "default",
+        });
+      }
+    }
+
+    panels.sort((a, b) => b.priority - a.priority || a.title.localeCompare(b.title));
+    return {
+      context: snapshot,
+      panels,
+      actions,
+      badges,
+    };
+  }
+
+  /**
+   * Builds a self-contained HTML document for a plugin's WebView panel by inlining local
+   * relative `<link rel="stylesheet">` and `<script src="...">` assets from inside the plugin
+   * package and injecting the `window.keylinePlugin` postMessage bridge. Works identically
+   * in Tauri Desktop (`SandboxedHtmlFrame`) and remote Web/PWA (`iframe`).
+   */
+  buildPluginPanelHtml(slug: string, panelId: string): { html: string; title: string; slot: PluginWorkspacePanelSlot } {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry?.enabled || !manifest) {
+      throw new Error(`插件「${slug}」未安装或未启用。`);
+    }
+    const panel = manifest.contributes.workspacePanels?.find((p) => p.id === panelId);
+    if (!panel || panel.ui !== "webview" || !panel.entry) {
+      throw new Error(`插件「${slug}」不存在 WebView 面板：${panelId}`);
+    }
+
+    const pkgRoot = realpathSync(this.packageDirFor(slug));
+    const entryFull = realpathSync(join(pkgRoot, panel.entry));
+    if (!entryFull.startsWith(pkgRoot + "/") && entryFull !== pkgRoot) {
+      throw new Error("WebView 入口路径越界。");
+    }
+    const entryDir = dirname(entryFull);
+    let html = readFileSync(entryFull, "utf8");
+
+    const readSafeLocalAsset = (href: string): string | null => {
+      if (!href || /^https?:|^data:|^\/\//i.test(href)) return null;
+      const clean = href.split(/[?#]/)[0]!.trim();
+      const target = resolve(entryDir, clean);
+      if (!existsSync(target)) return null;
+      const real = realpathSync(target);
+      if (!real.startsWith(pkgRoot + "/")) return null;
+      return readFileSync(real, "utf8");
+    };
+
+    html = html.replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi, (match, href: string) => {
+      const css = readSafeLocalAsset(href);
+      return css !== null ? `<style>\n${css}\n</style>` : match;
+    });
+    html = html.replace(/<script\b[^>]*src=["']([^"']+)["'][^>]*>\s*<\/script>/gi, (match, src: string) => {
+      const js = readSafeLocalAsset(src);
+      return js !== null ? `<script>\n${js}\n</script>` : match;
+    });
+
+    const bridgeTag = buildWebviewBridgeScript(slug, panelId);
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${bridgeTag}`);
+    } else {
+      html = `${bridgeTag}\n${html}`;
+    }
+
+    return {
+      html,
+      title: panel.title,
+      slot: panel.slot,
+    };
+  }
+
+  async invokeContextAction(
+    slug: string,
+    actionId: string,
+    payload: Record<string, unknown>,
+  ): Promise<unknown> {
+    const manifest = this.manifests.get(slug);
+    const act = manifest?.contributes.contextActions?.find((a) => a.id === actionId);
+    const method = act?.rpcMethod ?? "action.invoke";
+    return this.invokePluginRpc(slug, method, { actionId, ...payload });
+  }
+
+  // ── Execution Backends SPI (Stage 3) ──
+
+  listExecutionBackends(): ExecutionBackendDescriptor[] {
+    const list: ExecutionBackendDescriptor[] = [this.localBackend.descriptor];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      if (!manifest?.contributes.executionBackends?.length) continue;
+      for (const spec of manifest.contributes.executionBackends) {
+        list.push({
+          id: `ext:${slug}:${spec.id}`,
+          pluginSlug: slug,
+          pluginName: manifest.name,
+          backendSubId: spec.id,
+          label: spec.label,
+          description: spec.description ?? `${manifest.name} 提供的执行后端`,
+          isolationStrength: spec.isolationStrength,
+          supportsPty: spec.supportsPty !== false,
+          supportsPortForward: Boolean(spec.supportsPortForward),
+          supportsHostTunnel: Boolean(spec.supportsHostTunnel),
+          supportsMigration: Boolean(spec.supportsMigration),
+          available: true,
+          ...(spec.configFields ? { configFields: spec.configFields } : {}),
+        });
+      }
+    }
+    return list;
+  }
+
+  getExecutionBackend(backendId?: string): ExecutionBackendProvider {
+    if (!backendId || backendId === LOCAL_EXECUTION_BACKEND_ID) {
+      return this.localBackend;
+    }
+    const parts = backendId.split(":");
+    if (parts.length !== 3 || parts[0] !== "ext") {
+      return this.localBackend;
+    }
+    const [, slug, subId] = parts;
+    if (!slug || !subId) return this.localBackend;
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug);
+    if (!entry?.enabled || !manifest) {
+      throw new Error(`执行后端「${backendId}」所属插件未启用或未安装。`);
+    }
+    const spec = manifest.contributes.executionBackends?.find((b) => b.id === subId);
+    if (!spec) {
+      throw new Error(`插件「${slug}」未声明执行后端：${subId}`);
+    }
+    const host = this.getEnabledHost(slug);
+    return new PluginExecutionBackendAdapter(slug, manifest.name, spec, host);
+  }
+
+  async probeExecutionBackend(backendId: string, config?: Record<string, unknown>) {
+    const provider = this.getExecutionBackend(backendId);
+    return provider.probe(config);
+  }
+
+  // ── Plugin Agent Tools ──
+
+  listPluginAgentTools(): Array<{ pluginSlug: string; pluginName: string; tool: PluginAgentToolContribution }> {
+    const tools: Array<{ pluginSlug: string; pluginName: string; tool: PluginAgentToolContribution }> = [];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      if (!manifest?.contributes.agentTools?.length) continue;
+      for (const tool of manifest.contributes.agentTools) {
+        tools.push({ pluginSlug: slug, pluginName: manifest.name, tool });
+      }
+    }
+    return tools;
+  }
+
+  async callPluginAgentTool(
+    pluginSlug: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    context?: Record<string, unknown>,
+  ): Promise<unknown> {
+    return this.invokePluginRpc(pluginSlug, "agentTool.call", {
+      name: toolName,
+      arguments: args,
+      context: context ?? {},
+    }, 30_000);
+  }
+
+  // ── Lifecycle ──
+
+  async stopAll(options?: { preserveDetachedSidecars?: boolean }): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    for (const host of this.hosts.values()) {
+      tasks.push(host.stop({ preserveDetachedSidecar: Boolean(options?.preserveDetachedSidecars) }));
+    }
+    await Promise.allSettled(tasks);
+    this.hosts.clear();
+  }
+}

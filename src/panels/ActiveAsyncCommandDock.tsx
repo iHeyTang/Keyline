@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { ActiveAsyncCommandSummary } from "../../packages/agent/protocol.ts";
+import type { ResolvedContextActionContribution } from "../../packages/agent/plugins/types.ts";
 import {
   buildAsyncCommandDockSummary,
   formatAsyncByteSize,
@@ -14,6 +15,8 @@ export interface ActiveAsyncCommandDockProps {
   partnerName?: string;
   onCancelCommand: (jobId: string) => Promise<void> | void;
   onFetchStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
+  pluginActions?: readonly ResolvedContextActionContribution[];
+  onTriggerPluginAction?: (action: ResolvedContextActionContribution, cmd: ActiveAsyncCommandSummary) => void;
 }
 
 export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
@@ -22,6 +25,8 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
   partnerName,
   onCancelCommand,
   onFetchStatus,
+  pluginActions,
+  onTriggerPluginAction,
 }: ActiveAsyncCommandDockProps) {
   const [expanded, setExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -238,6 +243,17 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
                         {loadingDetails ? "刷新中…" : "刷新输出"}
                       </button>
                     )}
+                    {pluginActions && pluginActions.length > 0 && onTriggerPluginAction && pluginActions.map((act) => (
+                      <button
+                        key={`${act.pluginSlug}:${act.actionId}`}
+                        type="button"
+                        className="kl-plugin-ctx-btn"
+                        data-tone={act.tone}
+                        onClick={() => onTriggerPluginAction(act, cmd)}
+                      >
+                        {act.label}
+                      </button>
+                    ))}
                     <button
                       type="button"
                       className="pp-async-cmd-link-btn"

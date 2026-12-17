@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
+import type { ExecutionBackendDescriptor, ResolvedProjectSettingsSection } from "../../packages/agent/plugins/types.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import {
   DEFAULT_PROJECT_COLOR,
@@ -52,6 +53,13 @@ export function ProjectEditorModal({
   const [saving, setSaving] = useState(false);
   const [confirmAction, setConfirmAction] = useState<null | "archive" | "delete">(null);
   const [deleteNameInput, setDeleteNameInput] = useState("");
+  const [executionBackends, setExecutionBackends] = useState<ExecutionBackendDescriptor[]>([]);
+  const [selectedBackendId, setSelectedBackendId] = useState<string>("local");
+  const [backendConfig, setBackendConfig] = useState<Record<string, unknown>>({});
+  const [backendProbeMsg, setBackendProbeMsg] = useState<string | null>(null);
+  const [probingBackend, setProbingBackend] = useState(false);
+  const [pluginSections, setPluginSections] = useState<ResolvedProjectSettingsSection[]>([]);
+  const [pluginDrafts, setPluginDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [colorPopoverPos, setColorPopoverPos] = useState<{ top: number; left: number } | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const deleteInputRef = useRef<HTMLInputElement | null>(null);
@@ -100,8 +108,38 @@ export function ProjectEditorModal({
     autoFilledNameRef.current = null;
     setConfirmAction(null);
     setDeleteNameInput("");
+    setBackendProbeMsg(null);
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
+
+    // Load organic plugin project settings & installed ExecutionBackends (hidden if none installed)
+    let cancelled = false;
+    void Promise.all([
+      invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", { method: "execution_backends_list", args: {} }).catch(() => []),
+      project?.id
+        ? invoke<{ backendId: string; backendConfig: Record<string, unknown> }>("agent_workspace_rpc", {
+            method: "execution_backend_binding_get",
+            args: { projectId: project.id },
+          }).catch(() => ({ backendId: "local", backendConfig: {} }))
+        : Promise.resolve({ backendId: "local", backendConfig: {} }),
+      invoke<ResolvedProjectSettingsSection[]>("agent_workspace_rpc", {
+        method: "plugin_project_settings_list",
+        args: project?.id ? { projectId: project.id } : {},
+      }).catch(() => []),
+    ]).then(([backends, binding, sections]) => {
+      if (cancelled) return;
+      setExecutionBackends(Array.isArray(backends) ? backends : []);
+      setSelectedBackendId(binding?.backendId || "local");
+      setBackendConfig(binding?.backendConfig ?? {});
+      const list = Array.isArray(sections) ? sections : [];
+      setPluginSections(list);
+      const nextDrafts: Record<string, Record<string, unknown>> = {};
+      for (const sec of list) {
+        nextDrafts[`${sec.pluginSlug}:${sec.sectionId}`] = { ...sec.values };
+      }
+      setPluginDrafts(nextDrafts);
+    });
+    return () => { cancelled = true; };
   }, [open, project, activeAgents.length]);
 
   useEffect(() => {
@@ -222,6 +260,33 @@ export function ProjectEditorModal({
         },
         { runBootstrap: !isEditing && runBootstrap && activeAgents.length > 0 },
       );
+      if (project?.id) {
+        if (executionBackends.length > 1) {
+          await invoke("agent_workspace_rpc", {
+            method: "execution_backend_binding_set",
+            args: {
+              scope: "project",
+              targetId: project.id,
+              backendId: selectedBackendId || "local",
+              backendConfig,
+            },
+          }).catch(() => {});
+        }
+        for (const sec of pluginSections) {
+          const key = `${sec.pluginSlug}:${sec.sectionId}`;
+          const vals = pluginDrafts[key];
+          if (!vals) continue;
+          await invoke("agent_workspace_rpc", {
+            method: "plugin_project_settings_set",
+            args: {
+              projectId: project.id,
+              pluginSlug: sec.pluginSlug,
+              sectionId: sec.sectionId,
+              values: vals,
+            },
+          }).catch(() => {});
+        }
+      }
       onClose();
     } finally {
       setSaving(false);
@@ -588,6 +653,147 @@ export function ProjectEditorModal({
             </div>
           )}
         </div>
+
+        {isEditing && project && executionBackends.length > 1 && (() => {
+          const activeBackend = executionBackends.find((b) => b.id === selectedBackendId) ?? executionBackends[0];
+          return (
+            <div className="kl-project-plugin-block">
+              <div className="kl-project-plugin-title">
+                <span>执行后端（容器 / 远程 SSH）</span>
+                {activeBackend && activeBackend.id !== "local" && (
+                  <button
+                    type="button"
+                    className="kl-plugin-ctx-btn"
+                    disabled={probingBackend}
+                    onClick={() => {
+                      setProbingBackend(true);
+                      setBackendProbeMsg(null);
+                      void invoke<{ available: boolean; message?: string }>("agent_workspace_rpc", {
+                        method: "execution_backend_probe",
+                        args: { backendId: activeBackend.id, config: backendConfig },
+                      })
+                        .then((res) => setBackendProbeMsg(res.message || (res.available ? "可用" : "不可用")))
+                        .catch((err) => setBackendProbeMsg(err instanceof Error ? err.message : String(err)))
+                        .finally(() => setProbingBackend(false));
+                    }}
+                  >
+                    {probingBackend ? "探测中…" : "探测环境"}
+                  </button>
+                )}
+              </div>
+              <CapsuleSelect
+                className="pp-onboard-select"
+                variant="compact"
+                selectedLabel={activeBackend?.label || "本机进程（默认）"}
+                value={selectedBackendId}
+                onChange={(e) => {
+                  setSelectedBackendId(e.target.value);
+                  setBackendProbeMsg(null);
+                }}
+              >
+                {executionBackends.map((b) => (
+                  <option key={b.id} value={b.id}>{b.label}</option>
+                ))}
+              </CapsuleSelect>
+              {activeBackend?.description && (
+                <p className="kl-project-plugin-desc">{activeBackend.description}</p>
+              )}
+              {backendProbeMsg && (
+                <p className="kl-project-plugin-desc" style={{ color: "#2563eb" }}>{backendProbeMsg}</p>
+              )}
+              {activeBackend?.configFields?.map((field) => {
+                const rawVal = backendConfig[field.key] ?? field.defaultValue ?? "";
+                return (
+                  <div key={field.key} className="pp-onboard-field">
+                    <label className="pp-onboard-label">{field.label}</label>
+                    {field.type === "select" && field.options ? (
+                      <select
+                        className="pp-onboard-input"
+                        value={String(rawVal)}
+                        onChange={(e) => setBackendConfig((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                      >
+                        {field.options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type={field.type === "number" ? "number" : "text"}
+                        className="pp-onboard-input"
+                        value={String(rawVal)}
+                        placeholder={field.placeholder || ""}
+                        onChange={(e) => setBackendConfig((prev) => ({
+                          ...prev,
+                          [field.key]: field.type === "number" ? Number(e.target.value) : e.target.value,
+                        }))}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
+
+        {isEditing && project && pluginSections.map((sec) => {
+          const key = `${sec.pluginSlug}:${sec.sectionId}`;
+          const vals = pluginDrafts[key] ?? sec.values;
+          const setField = (fieldKey: string, nextVal: unknown) => {
+            setPluginDrafts((prev) => ({
+              ...prev,
+              [key]: { ...(prev[key] ?? sec.values), [fieldKey]: nextVal },
+            }));
+          };
+          return (
+            <div key={key} className="kl-project-plugin-block">
+              <div className="kl-project-plugin-title">
+                <span>{sec.title}</span>
+                <span className="kl-plugin-tag">{sec.pluginName}</span>
+              </div>
+              {sec.description && <p className="kl-project-plugin-desc">{sec.description}</p>}
+              {sec.fields.map((field) => {
+                const rawVal = vals[field.key] ?? field.defaultValue ?? "";
+                if (field.type === "boolean") {
+                  return (
+                    <label key={field.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                      <span>{field.label}</span>
+                      <Switch
+                        checked={Boolean(rawVal)}
+                        onChange={(e) => setField(field.key, e.target.checked)}
+                      />
+                    </label>
+                  );
+                }
+                if (field.type === "textarea") {
+                  return (
+                    <div key={field.key} className="pp-onboard-field">
+                      <label className="pp-onboard-label">{field.label}</label>
+                      <textarea
+                        className="pp-onboard-textarea"
+                        rows={2}
+                        value={String(rawVal)}
+                        placeholder={field.placeholder || ""}
+                        onChange={(e) => setField(field.key, e.target.value)}
+                      />
+                    </div>
+                  );
+                }
+                return (
+                  <div key={field.key} className="pp-onboard-field">
+                    <label className="pp-onboard-label">{field.label}</label>
+                    <input
+                      type={field.type === "number" ? "number" : "text"}
+                      className="pp-onboard-input"
+                      value={String(rawVal)}
+                      placeholder={field.placeholder || ""}
+                      onChange={(e) => setField(field.key, field.type === "number" ? Number(e.target.value) : e.target.value)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
 
         {isEditing && project && (onToggleArchived || onDelete) && (
           <div className="pp-org-danger-zone">

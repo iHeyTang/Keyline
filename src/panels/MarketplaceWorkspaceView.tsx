@@ -27,6 +27,7 @@ type MarketplaceTab = "discover" | "official" | "mine" | "installed";
 const KIND_FILTERS: readonly { id: string; label: string }[] = [
   { id: "all", label: "全部" },
   { id: "bundle", label: "场景套件" },
+  { id: "plugin", label: "能力插件" },
   { id: "partner", label: "AI 伙伴" },
   { id: "playbook", label: "快捷指令" },
   { id: "tool", label: "微工具" },
@@ -35,6 +36,7 @@ const KIND_FILTERS: readonly { id: string; label: string }[] = [
 
 const KIND_LABELS: Record<string, string> = {
   bundle: "场景套件",
+  plugin: "能力插件",
   partner: "AI 伙伴",
   playbook: "快捷指令",
   tool: "微工具",
@@ -58,6 +60,7 @@ function summarizeCountsChips(counts: KlpackCounts): string[] {
   if (counts.partners > 0) chips.push(`${counts.partners} 伙伴`);
   if (counts.playbooks > 0) chips.push(`${counts.playbooks} 指令`);
   if (counts.tools > 0) chips.push(`${counts.tools} 微工具`);
+  if ((counts.plugins ?? 0) > 0) chips.push(`${counts.plugins} 能力插件`);
   if (counts.skills > 0) chips.push(`${counts.skills} 技能`);
   if (counts.automations > 0) chips.push(`${counts.automations} 自动化草稿`);
   return chips;
