@@ -2440,6 +2440,11 @@ export class AgentEngine {
           },
         );
       }
+      case "connector_qr_cancel": {
+        const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
+        if (!sessionId) return { ok: true };
+        return this.qrOnboarding.cancel(sessionId).then(() => ({ ok: true }));
+      }
       case "feishu_oauth_begin": {
         const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
         const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;

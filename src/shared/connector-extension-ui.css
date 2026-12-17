@@ -16,6 +16,51 @@
   width: 100%;
 }
 
+.klconn-modal-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.klconn-modal-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.klconn-modal-close-btn {
+  appearance: none;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.klconn-modal-close-btn:hover {
+  background: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.klconn-modal-close-btn:active {
+  background: color-mix(in srgb, var(--keyline-text-primary) 12%, transparent);
+}
+
+.klconn-modal-close-btn:focus-visible {
+  outline: 2px solid var(--keyline-accent, #0a84ff);
+  outline-offset: 1px;
+}
+
 .klconn-review-body {
   display: flex;
   flex-direction: column;

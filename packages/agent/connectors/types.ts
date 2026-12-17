@@ -1039,6 +1039,7 @@ export interface ConnectorPlugin {
   ): Promise<void>;
   beginQrOnboarding?(input: ConnectorPluginQrBeginInput): Promise<ConnectorPluginQrBeginResult>;
   pollQrOnboarding?(sessionId: string): Promise<ConnectorPluginQrPollResult>;
+  cancelQrOnboarding?(sessionId: string): Promise<void>;
   stopEndpointRuntime?(endpointId: string): Promise<void> | void;
   getSidecarStatus?(endpointId?: string): ConnectorSidecarStatus | undefined;
   dispose?(): Promise<void> | void;

@@ -89,6 +89,33 @@ export function formatExtensionBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function ModalTitleWithClose({
+  title,
+  onClose,
+  closeLabel = "关闭",
+}: {
+  title: string;
+  onClose: () => void;
+  closeLabel?: string;
+}) {
+  return (
+    <span className="klconn-modal-title-row">
+      <span className="klconn-modal-title-text">{title}</span>
+      <button
+        type="button"
+        className="klconn-modal-close-btn"
+        aria-label={closeLabel}
+        title={closeLabel}
+        onClick={onClose}
+      >
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+          <path d="M3.25 3.25l7.5 7.5M10.75 3.25l-7.5 7.5" />
+        </svg>
+      </button>
+    </span>
+  );
+}
+
 export function CalloutAlertIcon({ tone = "warn" }: { tone?: "warn" | "error" | "ok" | "info" }) {
   if (tone === "ok") {
     return (

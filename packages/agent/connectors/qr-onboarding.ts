@@ -436,6 +436,19 @@ export class QrOnboardingService {
     return this.pollExternalPlugin(session, input, upsertConnector, upsertEndpoint);
   }
 
+  async cancel(sessionId: string): Promise<void> {
+    this.pruneExpired();
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.sessions.delete(sessionId);
+    if (session.externalSessionId) {
+      const resolved = this.pluginResolver?.(session.platform);
+      if (resolved?.plugin.cancelQrOnboarding) {
+        await resolved.plugin.cancelQrOnboarding(session.externalSessionId).catch(() => {});
+      }
+    }
+  }
+
   private async pollExternalPlugin(
     session: QrOnboardingSession,
     input: QrOnboardingPollInput,
