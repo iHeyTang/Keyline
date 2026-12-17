@@ -1,4 +1,5 @@
 import { CapsuleSelect, Switch } from "../../packages/ui/index.js";
+import "./connector-extension-ui.css";
 import type {
   ConnectorExtensionPermission,
   ConnectorFieldSpec,
@@ -11,11 +12,50 @@ export const CONNECTOR_EXTENSION_PERMISSION_LABELS: Record<
   ConnectorExtensionPermission,
   { label: string; elevated: boolean }
 > = {
-  "net:localhost": { label: "仅本机回环网络 (127.0.0.1)", elevated: false },
-  "net:all": { label: "访问外部网络", elevated: false },
+  "net:localhost": { label: "本机回环网络 (127.0.0.1)", elevated: false },
+  "net:all": { label: "访问本机与外部网络", elevated: false },
   "fs:data": { label: "读写扩展私有数据目录", elevated: false },
-  "process:sidecar": { label: "托管并运行后台服务进程 (Sidecar)", elevated: true },
+  "process:sidecar": { label: "托管后台服务进程 (Sidecar)", elevated: true },
 };
+
+export function normalizeDisplayPermissions(
+  permissions: readonly ConnectorExtensionPermission[],
+): ConnectorExtensionPermission[] {
+  const hasNetAll = permissions.includes("net:all");
+  return permissions.filter((p) => !(hasNetAll && p === "net:localhost"));
+}
+
+export function formatExtensionBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function CalloutAlertIcon({ tone = "warn" }: { tone?: "warn" | "error" | "ok" | "info" }) {
+  if (tone === "ok") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" />
+        <path d="m5.4 8.2 1.8 1.8 3.5-3.8" />
+      </svg>
+    );
+  }
+  if (tone === "info") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" />
+        <path d="M8 7.2v3.6M8 5h.01" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7.15 2.65a1 1 0 0 1 1.7 0l5.3 9.15a1 1 0 0 1-.85 1.5H2.7a1 1 0 0 1-.85-1.5l5.3-9.15Z" />
+      <path d="M8 6.1v3.2M8 11.4h.01" />
+    </svg>
+  );
+}
 
 export function makeExtensionMonogramSvg(label: string): string {
   const clean = (label || "EXT").replace(/^ext:/i, "").trim();
@@ -148,8 +188,14 @@ export function DynamicConnectorFields({
 
   if (!meta) {
     return (
-      <div className="pp-conn-warn-banner">
-        当前扩展尚未安装或已停用，无法读取其配置项定义；请先在「设置 → 外部连接」中重新启用扩展。
+      <div className="klconn-callout" data-tone="warn">
+        <div className="klconn-callout-head">
+          <CalloutAlertIcon tone="warn" />
+          <span>扩展不可用</span>
+        </div>
+        <div className="klconn-callout-copy">
+          当前扩展尚未安装或已停用，无法读取其配置项定义；请先在「设置 → 外部连接」中重新启用扩展。
+        </div>
       </div>
     );
   }
@@ -157,9 +203,12 @@ export function DynamicConnectorFields({
   return (
     <>
       {meta.riskNotice && (
-        <div className="pp-conn-warn-banner" style={{ marginBottom: 4 }}>
-          {meta.riskLevel === "elevated" ? "⚠ 扩展风险提示：" : "说明："}
-          {meta.riskNotice}
+        <div className="klconn-callout" data-tone={meta.riskLevel === "elevated" ? "warn" : "info"}>
+          <div className="klconn-callout-head">
+            <CalloutAlertIcon tone={meta.riskLevel === "elevated" ? "warn" : "info"} />
+            <span>{meta.riskLevel === "elevated" ? "扩展安全与风控提示" : "使用说明"}</span>
+          </div>
+          <div className="klconn-callout-copy">{meta.riskNotice}</div>
         </div>
       )}
 

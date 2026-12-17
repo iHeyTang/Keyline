@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   ConnectorEndpointStatus,
@@ -569,6 +569,9 @@ export function PartnerConnectorsSection({
     platform === "feishu" || platform === "dingtalk" || platform === "wechat"
     || Boolean(catalogByPlatform.get(platform)?.supportsQrOnboarding), [catalogByPlatform]);
 
+  const qrLatestExtRef = useRef({ extConfig: form.extConfig, extSecrets: form.extSecrets });
+  qrLatestExtRef.current = { extConfig: form.extConfig, extSecrets: form.extSecrets };
+
   const isQrFlowActive = modalOpen
     && !form.bindingId
     && Boolean(agentId)
@@ -589,12 +592,13 @@ export function PartnerConnectorsSection({
     const run = async () => {
       setQrState({ phase: "loading" });
       try {
+        const snapshot = qrLatestExtRef.current;
         const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
           platform,
           ...(platform === "feishu" ? { feishuRegion } : {}),
           ...(isExt ? {
-            config: serializeExternalConfigPayload(form.extConfig, extMeta?.configFields),
-            secrets: serializeExternalSecretsPayload(form.extSecrets),
+            config: serializeExternalConfigPayload(snapshot.extConfig, extMeta?.configFields),
+            secrets: serializeExternalSecretsPayload(snapshot.extSecrets),
           } : {}),
         });
         if (cancelled) return;
@@ -658,7 +662,7 @@ export function PartnerConnectorsSection({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [agentId, catalogByPlatform, feishuRegion, form.extConfig, form.extSecrets, form.platform, isQrFlowActive, loadData, qrNonce]);
+  }, [agentId, catalogByPlatform, feishuRegion, form.platform, isQrFlowActive, loadData, qrNonce]);
 
   const openCreateModal = (platform: ConnectorPlatform) => {
     const meta = catalogByPlatform.get(platform);
