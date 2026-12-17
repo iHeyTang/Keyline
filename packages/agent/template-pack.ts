@@ -18,6 +18,16 @@ import {
   inspectMicroToolImport,
 } from "./micro-tool-runner.ts";
 import { MICRO_TOOL_ELEVATED_PERMISSIONS } from "./micro-tool-host-api.ts";
+import {
+  type KeylinePluginRegistry,
+  validateKeylinePluginManifest,
+} from "./plugins/plugin-registry.ts";
+import {
+  KEYLINE_PLUGIN_ELEVATED_PERMISSIONS,
+  KEYLINE_PLUGIN_MANIFEST_FILE,
+  type KeylinePluginImportPreview,
+  type KeylinePluginManifest,
+} from "./plugins/types.ts";
 import type {
   AgentAvatar,
   AgentProfile,
@@ -84,6 +94,12 @@ export interface KpackPluginRefEntry {
   archivePath?: string;
   permissions: string[];
   hasSidecar?: boolean;
+  runtimeMode?: "daemon" | "sandbox-fn";
+  sidecarCommand?: string;
+  sidecarInstallPackage?: string;
+  riskLevel?: "standard" | "elevated";
+  riskNotice?: string;
+  os?: string[];
   contributesSummary?: string[];
 }
 
@@ -202,6 +218,8 @@ export interface KpackPackSelectionInput {
   toolIds?: string[];
   skillIds?: string[];
   scheduleIds?: string[];
+  pluginSlugs?: string[];
+  pluginArchiveBase64?: string;
   includeLinkedDependencies?: boolean;
 }
 
@@ -211,6 +229,8 @@ export interface KpackPreflightResult {
   suggestedSlug: string;
   suggestedSummary: string;
   suggestedCategory: KpackCategory;
+  suggestedVersion?: string;
+  isStandalonePlugin?: boolean;
   detectedRemixedFrom?: KpackRemixedFromRef;
   resolvedSelection: {
     agentIds: string[];
@@ -218,6 +238,7 @@ export interface KpackPreflightResult {
     toolIds: string[];
     skillIds: string[];
     scheduleIds: string[];
+    pluginSlugs?: string[];
   };
   linkedSuggestions: {
     playbookIds: string[];
@@ -227,6 +248,7 @@ export interface KpackPreflightResult {
   };
   counts: KpackCounts;
   securitySummary: KpackSecuritySummary;
+  pluginPreviews?: Record<string, KeylinePluginImportPreview>;
   sanitization: KpackSanitizationReport;
   warnings: string[];
 }
@@ -261,13 +283,16 @@ export interface KpackInstallPreview {
   sha256: string;
   sizeBytes: number;
   checksumVerified: boolean;
+  isNativeKplugin?: boolean;
   toolPreviews: Record<string, KtoolImportPreview>;
+  pluginPreviews: Record<string, KeylinePluginImportPreview>;
   conflicts: {
     partners: string[];
     playbooks: string[];
     tools: string[];
     skills: string[];
     automations: string[];
+    plugins: string[];
   };
   warnings: string[];
 }
@@ -287,6 +312,7 @@ export interface InstallKpackOptions {
   selectedToolSlugs?: string[];
   selectedSkillIds?: string[];
   selectedAutomationKeys?: string[];
+  selectedPluginSlugs?: string[];
   partnerOverrides?: Record<string, KpackPartnerOverride>;
   source?: "cloud" | "file";
   sourceSlug?: string;
@@ -303,6 +329,7 @@ export interface InstallKpackResult {
     tools: Array<{ id: string; slug: string; title: string }>;
     skills: Array<{ id: string; name: string }>;
     automations: Array<{ id: string; title: string }>;
+    plugins: Array<{ slug: string; name: string; version: string; hasConnectors?: boolean }>;
   };
   skipped: string[];
   warnings: string[];
@@ -324,6 +351,7 @@ export interface InstalledTemplateRecord {
     tools: string[];
     skills: string[];
     automations: string[];
+    plugins?: string[];
   };
 }
 
@@ -479,6 +507,7 @@ export function findRemixSourceForEntities(
     playbookIds?: string[];
     toolIds?: string[];
     skillIds?: string[];
+    pluginSlugs?: string[];
   },
 ): KpackRemixedFromRef | undefined {
   const records = listInstalledTemplates(store);
@@ -486,13 +515,15 @@ export function findRemixSourceForEntities(
   const pbSet = new Set(selection.playbookIds ?? []);
   const toolSet = new Set(selection.toolIds ?? []);
   const skillSet = new Set(selection.skillIds ?? []);
+  const pluginSet = new Set(selection.pluginSlugs ?? []);
 
   for (const rec of records) {
     const matched =
       rec.entityIds.partners.some((id) => agentSet.has(id))
       || rec.entityIds.playbooks.some((id) => pbSet.has(id))
       || rec.entityIds.tools.some((id) => toolSet.has(id))
-      || rec.entityIds.skills.some((id) => skillSet.has(id));
+      || rec.entityIds.skills.some((id) => skillSet.has(id))
+      || (rec.entityIds.plugins ?? []).some((slug) => pluginSet.has(slug));
     if (matched) {
       return {
         slug: rec.templateSlug,
@@ -575,12 +606,209 @@ function inferProviderPreset(store: AgentStore, runtimeProviderId?: string): str
   }
 }
 
+const PLUGIN_ELEVATED_PERM_SET = new Set<string>(KEYLINE_PLUGIN_ELEVATED_PERMISSIONS);
+
+function summarizePluginContributions(summary: KeylinePluginImportPreview["contributionSummary"]): string[] {
+  const parts: string[] = [];
+  if (summary.connectors > 0) parts.push(`外部连接器 ×${summary.connectors}`);
+  if (summary.workspacePanels > 0) parts.push(`工作台面板 ×${summary.workspacePanels}`);
+  if (summary.executionBackends > 0) parts.push(`执行后端 ×${summary.executionBackends}`);
+  if (summary.workspaceHooks > 0) parts.push(`工作区钩子 ×${summary.workspaceHooks}`);
+  if (summary.projectSettings > 0) parts.push(`项目设置 ×${summary.projectSettings}`);
+  if (summary.contextActions > 0) parts.push(`快捷动作 ×${summary.contextActions}`);
+  if (summary.statusBadges > 0) parts.push(`状态徽章 ×${summary.statusBadges}`);
+  if (summary.agentTools > 0) parts.push(`Agent 工具 ×${summary.agentTools}`);
+  if (summary.microTools > 0) parts.push(`小工具 ×${summary.microTools}`);
+  return parts;
+}
+
+function mapPluginCategoryToKpackCategory(raw?: string): KpackCategory {
+  const val = (raw || "").trim().toLowerCase();
+  if (!val) return "other";
+  if (["engineering", "product", "writing", "research", "ops", "design", "personal", "other"].includes(val)) {
+    return val as KpackCategory;
+  }
+  if (/研发|工程|开发|终端|代码|git|worktree|dev|terminal|ide|remote|ssh|docker/.test(val)) return "engineering";
+  if (/通讯|协作|产品|消息|微信|飞书|chat|im|collab|connector/.test(val)) return "product";
+  if (/运维|自动化|部署|监控|ops|infra|automation/.test(val)) return "ops";
+  if (/调研|分析|搜索|数据|research|data|analytics/.test(val)) return "research";
+  if (/设计|视觉|ui|design|image|media/.test(val)) return "design";
+  if (/写作|文档|内容|笔记|writing|note|doc/.test(val)) return "writing";
+  if (/效率|个人|日程|待办|personal|productivity/.test(val)) return "personal";
+  return "other";
+}
+
+function inspectPluginArchiveBuffer(
+  archiveBuf: Buffer,
+  pluginRegistry?: KeylinePluginRegistry,
+): KeylinePluginImportPreview {
+  if (pluginRegistry) {
+    return pluginRegistry.inspectImport({ archiveBuffer: archiveBuf });
+  }
+  if (!isZipBuffer(archiveBuf)) {
+    throw new Error("无效的 .kplugin 文件：不是合法的 ZIP 归档格式。");
+  }
+  const entries = extractZipArchive(archiveBuf, {
+    maxFiles: 1024,
+    maxTotalBytes: 96 * 1024 * 1024,
+    maxSingleFileBytes: 48 * 1024 * 1024,
+  });
+  const manifestEntry = entries.find((e) => e.name === KEYLINE_PLUGIN_MANIFEST_FILE);
+  if (!manifestEntry) {
+    throw new Error(`插件包缺少 ${KEYLINE_PLUGIN_MANIFEST_FILE}。`);
+  }
+  const manifest: KeylinePluginManifest = validateKeylinePluginManifest(
+    JSON.parse(manifestEntry.data.toString("utf8")),
+  );
+  const checksumEntry = entries.find((e) => e.name === KTOOL_CHECKSUMS_FILE);
+  let checksumVerified = false;
+  if (checksumEntry) {
+    const parsed = JSON.parse(checksumEntry.data.toString("utf8")) as KtoolChecksumsV1;
+    if (parsed.algorithm === "sha256" && parsed.files && typeof parsed.files === "object") {
+      const entryMap = new Map(entries.map((e) => [e.name, e.data]));
+      for (const [fileName, expected] of Object.entries(parsed.files)) {
+        const data = entryMap.get(fileName);
+        if (!data || sha256Hex(data) !== expected) {
+          throw new Error(`插件包完整性校验失败：${fileName} 哈希不匹配。`);
+        }
+      }
+      checksumVerified = true;
+    }
+  }
+  const c = manifest.contributes;
+  const totalBytes = entries.reduce((acc, e) => acc + e.data.byteLength, 0);
+  return {
+    format: "kplugin-zip-v1",
+    slug: manifest.slug,
+    name: manifest.name,
+    shortName: manifest.shortName?.trim() || manifest.name,
+    version: manifest.version,
+    ...(manifest.author ? { author: manifest.author } : {}),
+    category: manifest.category,
+    tagline: manifest.tagline,
+    runtimeMode: manifest.runtime.mode,
+    permissions: manifest.runtime.permissions,
+    elevatedPermissions: manifest.runtime.permissions.filter((p) => PLUGIN_ELEVATED_PERM_SET.has(p)),
+    ...(manifest.os ? { os: manifest.os } : {}),
+    riskLevel: manifest.riskLevel,
+    ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
+    contributionSummary: {
+      connectors: c.connectors?.length ?? 0,
+      workspaceHooks: c.workspaceHooks?.length ?? 0,
+      projectSettings: c.projectSettings?.length ?? 0,
+      statusBadges: c.statusBadges?.length ?? 0,
+      workspacePanels: c.workspacePanels?.length ?? 0,
+      contextActions: c.contextActions?.length ?? 0,
+      executionBackends: c.executionBackends?.length ?? 0,
+      agentTools: c.agentTools?.length ?? 0,
+      microTools: c.microTools?.length ?? 0,
+    },
+    supportsSidecar: Boolean(manifest.runtime.sidecar),
+    ...(manifest.runtime.sidecar ? {
+      sidecarCommand: manifest.runtime.sidecar.command,
+      sidecarDetached: Boolean(manifest.runtime.sidecar.detached),
+    } : {}),
+    ...(manifest.runtime.sidecar?.install ? {
+      sidecarInstallManager: manifest.runtime.sidecar.install.manager,
+      sidecarInstallPackage: manifest.runtime.sidecar.install.packageName,
+    } : {}),
+    fileCount: entries.length,
+    totalBytes,
+    hasChecksums: Boolean(checksumEntry),
+    checksumVerified,
+    isUpgrade: false,
+  };
+}
+
+function buildPluginRefEntryFromPreview(
+  preview: KeylinePluginImportPreview,
+  archivePath?: string,
+): KpackPluginRefEntry {
+  return {
+    slug: preview.slug,
+    name: preview.name,
+    tagline: preview.tagline,
+    version: preview.version,
+    ...(archivePath ? { archivePath } : {}),
+    permissions: [...preview.permissions],
+    hasSidecar: preview.supportsSidecar,
+    runtimeMode: preview.runtimeMode,
+    ...(preview.sidecarCommand ? { sidecarCommand: preview.sidecarCommand } : {}),
+    ...(preview.sidecarInstallPackage ? { sidecarInstallPackage: preview.sidecarInstallPackage } : {}),
+    riskLevel: preview.riskLevel,
+    ...(preview.riskNotice ? { riskNotice: preview.riskNotice } : {}),
+    ...(preview.os?.length ? { os: [...preview.os] } : {}),
+    contributesSummary: summarizePluginContributions(preview.contributionSummary),
+  };
+}
+
+function isNativeKpluginArchive(archiveBuf: Buffer): boolean {
+  if (!isZipBuffer(archiveBuf)) return false;
+  try {
+    const entries = extractZipArchive(archiveBuf, {
+      maxFiles: 1024,
+      maxTotalBytes: 96 * 1024 * 1024,
+      maxSingleFileBytes: 48 * 1024 * 1024,
+    });
+    const manifestEntry = entries.find((e) => e.name === KEYLINE_PLUGIN_MANIFEST_FILE);
+    if (!manifestEntry) return false;
+    const raw = JSON.parse(manifestEntry.data.toString("utf8")) as { format?: unknown; kind?: unknown };
+    return raw.format !== KPACK_FORMAT_V1 && raw.kind === "plugin";
+  } catch {
+    return false;
+  }
+}
+
+interface ResolvedPluginPackItem {
+  slug: string;
+  archiveBuf: Buffer;
+  preview: KeylinePluginImportPreview;
+}
+
+function resolvePluginsForPack(
+  input: KpackPackSelectionInput,
+  pluginRegistry: KeylinePluginRegistry | undefined,
+  warnings: string[],
+): ResolvedPluginPackItem[] {
+  const items: ResolvedPluginPackItem[] = [];
+  const seen = new Set<string>();
+
+  if (typeof input.pluginArchiveBase64 === "string" && input.pluginArchiveBase64.trim()) {
+    const cleaned = input.pluginArchiveBase64.replace(/^data:[^;]+;base64,/, "").trim();
+    const archiveBuf = Buffer.from(cleaned, "base64");
+    const preview = inspectPluginArchiveBuffer(archiveBuf, pluginRegistry);
+    seen.add(preview.slug.toLowerCase());
+    items.push({ slug: preview.slug, archiveBuf, preview });
+  }
+
+  for (const rawSlug of input.pluginSlugs ?? []) {
+    const slug = rawSlug.trim();
+    if (!slug || seen.has(slug.toLowerCase())) continue;
+    if (!pluginRegistry) {
+      warnings.push(`能力插件「${slug}」缺少插件宿主上下文，已跳过。`);
+      continue;
+    }
+    try {
+      const exported = pluginRegistry.exportPluginArchive(slug);
+      const preview = inspectPluginArchiveBuffer(exported.archive, pluginRegistry);
+      seen.add(preview.slug.toLowerCase());
+      items.push({ slug: preview.slug, archiveBuf: exported.archive, preview });
+    } catch (err) {
+      warnings.push(`能力插件「${slug}」导出失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  return items;
+}
+
 function inferTemplateKind(counts: KpackCounts): KpackTemplateKind {
+  const pluginCount = counts.plugins ?? 0;
   const nonZeroTypes = [
     counts.partners > 0 ? "partner" : null,
     counts.playbooks > 0 ? "playbook" : null,
     counts.tools > 0 ? "tool" : null,
     counts.skills > 0 ? "skill" : null,
+    pluginCount > 0 ? "plugin" : null,
   ].filter(Boolean) as KpackTemplateKind[];
 
   if (nonZeroTypes.length === 1 && counts.automations === 0) {
@@ -590,6 +818,7 @@ function inferTemplateKind(counts: KpackCounts): KpackTemplateKind {
       || (only === "playbook" && counts.playbooks === 1)
       || (only === "tool" && counts.tools === 1)
       || (only === "skill" && counts.skills === 1)
+      || (only === "plugin" && pluginCount === 1)
     ) {
       return only;
     }
@@ -703,8 +932,10 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
 export function buildPackDraftPreflight(
   store: AgentStore,
   input: KpackPackSelectionInput,
+  pluginRegistry?: KeylinePluginRegistry,
 ): KpackPreflightResult {
   const resolved = resolveAssetsForPack(store, input);
+  const resolvedPlugins = resolvePluginsForPack(input, pluginRegistry, resolved.warnings);
   const findings: SanitizationFinding[] = [];
   let totalRedacted = 0;
 
@@ -722,8 +953,20 @@ export function buildPackDraftPreflight(
 
   let hasMicroToolScripts = false;
   let hasSkillScripts = false;
+  let hasPluginDaemon = false;
+  let hasPluginSidecar = false;
   const elevatedPerms = new Set<string>();
+  const pluginPerms = new Set<string>();
   const toolExecCommands = new Set<string>();
+  const pluginPreviews: Record<string, KeylinePluginImportPreview> = {};
+
+  for (const pl of resolvedPlugins) {
+    pluginPreviews[pl.slug] = pl.preview;
+    if (pl.preview.runtimeMode === "daemon") hasPluginDaemon = true;
+    if (pl.preview.supportsSidecar) hasPluginSidecar = true;
+    if (pl.preview.sidecarCommand) toolExecCommands.add(pl.preview.sidecarCommand);
+    for (const perm of pl.preview.permissions) pluginPerms.add(perm);
+  }
 
   for (const tool of resolved.tools) {
     for (const perm of tool.permissions ?? []) {
@@ -756,22 +999,34 @@ export function buildPackDraftPreflight(
     tools: resolved.tools.length,
     skills: resolved.skills.length,
     automations: resolved.schedules.length,
+    ...(resolvedPlugins.length > 0 ? { plugins: resolvedPlugins.length } : {}),
   };
 
   const suggestedKind = inferTemplateKind(counts);
+  const isStandalonePlugin =
+    resolvedPlugins.length === 1
+    && counts.partners === 0
+    && counts.playbooks === 0
+    && counts.tools === 0
+    && counts.skills === 0
+    && counts.automations === 0;
+
+  const firstPlugin = resolvedPlugins[0]?.preview;
   const firstTitle =
-    resolved.partners[0]?.name
+    firstPlugin?.name
+    || resolved.partners[0]?.name
     || resolved.playbooks[0]?.title
     || resolved.tools[0]?.title
     || resolved.skills[0]?.name
     || resolved.schedules[0]?.title
     || "我的 Keyline 套件";
   const suggestedTitle =
-    suggestedKind === "bundle" && (counts.partners + counts.playbooks + counts.tools + counts.skills) > 1
+    suggestedKind === "bundle" && (counts.partners + counts.playbooks + counts.tools + counts.skills + (counts.plugins ?? 0)) > 1
       ? `${firstTitle} 套件`
       : firstTitle;
   const suggestedSummary =
-    resolved.partners[0]?.description
+    firstPlugin?.tagline
+    || resolved.partners[0]?.description
     || resolved.playbooks[0]?.description
     || resolved.tools[0]?.description
     || resolved.skills[0]?.description
@@ -782,16 +1037,19 @@ export function buildPackDraftPreflight(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
+    pluginSlugs: resolvedPlugins.map((p) => p.slug),
   });
 
   return {
     suggestedKind,
     suggestedTitle: suggestedTitle.slice(0, 80),
     suggestedSlug: slugifyTemplateId(
-      resolved.tools[0]?.slug || resolved.skills[0]?.id || resolved.partners[0]?.slug || suggestedTitle,
+      firstPlugin?.slug || resolved.tools[0]?.slug || resolved.skills[0]?.id || resolved.partners[0]?.slug || suggestedTitle,
     ),
     suggestedSummary: suggestedSummary.slice(0, 300),
-    suggestedCategory: "engineering",
+    suggestedCategory: firstPlugin ? mapPluginCategoryToKpackCategory(firstPlugin.category) : "engineering",
+    ...(firstPlugin?.version ? { suggestedVersion: firstPlugin.version } : {}),
+    isStandalonePlugin,
     ...(detectedRemixedFrom ? { detectedRemixedFrom } : {}),
     resolvedSelection: {
       agentIds: resolved.partners.map((p) => p.id),
@@ -799,17 +1057,22 @@ export function buildPackDraftPreflight(
       toolIds: resolved.tools.map((t) => t.id),
       skillIds: resolved.skills.map((s) => s.id),
       scheduleIds: resolved.schedules.map((s) => s.id),
+      ...(resolvedPlugins.length > 0 ? { pluginSlugs: resolvedPlugins.map((p) => p.slug) } : {}),
     },
     linkedSuggestions: resolved.linkedSuggestions,
     counts,
     securitySummary: {
       hasMicroToolScripts,
       hasSkillScripts,
+      ...(hasPluginDaemon ? { hasPluginDaemon: true } : {}),
+      ...(hasPluginSidecar ? { hasPluginSidecar: true } : {}),
       elevatedToolPermissions: [...elevatedPerms],
+      ...(pluginPerms.size > 0 ? { pluginPermissions: [...pluginPerms] } : {}),
       toolExecCommands: [...toolExecCommands],
       sanitizationApplied: true,
       redactedCount: totalRedacted,
     },
+    ...(resolvedPlugins.length > 0 ? { pluginPreviews } : {}),
     sanitization: {
       clean: totalRedacted === 0,
       redactedCount: totalRedacted,
@@ -828,16 +1091,105 @@ export function buildPackDraftPreflight(
 export function exportKpackArchive(
   store: AgentStore,
   options: ExportKpackOptions,
+  pluginRegistry?: KeylinePluginRegistry,
 ): ExportKpackResult {
   const resolved = resolveAssetsForPack(store, options);
-  const totalSelected =
+  const resolvedPlugins = resolvePluginsForPack(options, pluginRegistry, resolved.warnings);
+  const nonPluginSelected =
     resolved.partners.length
     + resolved.playbooks.length
     + resolved.tools.length
     + resolved.skills.length
     + resolved.schedules.length;
+  const totalSelected = nonPluginSelected + resolvedPlugins.length;
   if (totalSelected === 0) {
-    throw new Error("请至少选择 1 个伙伴、快捷指令、小工具、技能或自动化规则再打包分享。");
+    throw new Error("请至少选择 1 个能力插件、伙伴、快捷指令、小工具、技能或自动化规则再打包分享。");
+  }
+
+  // Standalone single .kplugin export: keep authentic native .kplugin binary untouched!
+  if (resolvedPlugins.length === 1 && nonPluginSelected === 0) {
+    const pluginItem = resolvedPlugins[0]!;
+    const p = pluginItem.preview;
+    const findings: SanitizationFinding[] = [];
+    const title = options.title.trim() || p.name;
+    const slug = slugifyTemplateId(options.slug?.trim() || p.slug || title);
+    const cleanSummary = sanitizeTextForShare(options.summary?.trim() || p.tagline || "", "插件简介", findings);
+    const cleanDescription = sanitizeTextForShare(options.description?.trim() || "", "插件说明", findings);
+    const totalRedacted = cleanSummary.redactedCount + cleanDescription.redactedCount;
+    const pluginRef = buildPluginRefEntryFromPreview(p);
+
+    const manifest: KpackManifestV1 = {
+      format: KPACK_FORMAT_V1,
+      id: randomUUID(),
+      slug,
+      kind: "plugin",
+      title,
+      summary: cleanSummary.text,
+      ...(cleanDescription.text ? { description: cleanDescription.text } : {}),
+      category: options.category ?? mapPluginCategoryToKpackCategory(p.category),
+      tags: Array.from(
+        new Set((options.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean)),
+      ).slice(0, 10),
+      ...(options.icon?.trim() ? { icon: options.icon.trim().slice(0, 32) } : {}),
+      version: options.version?.trim() || p.version || "1.0.0",
+      ...(options.authorName?.trim() || p.author
+        ? {
+            author: {
+              name: options.authorName?.trim() || p.author || "Keyline Community",
+              ...(options.authorUserId ? { userId: options.authorUserId } : {}),
+            },
+          }
+        : {}),
+      ...(options.remixedFrom ? { remixedFrom: options.remixedFrom } : {}),
+      createdAt: Date.now(),
+      appVersion: KEYLINE_APP_VERSION,
+      counts: {
+        partners: 0,
+        playbooks: 0,
+        tools: 0,
+        skills: 0,
+        automations: 0,
+        plugins: 1,
+      },
+      securitySummary: {
+        hasMicroToolScripts: false,
+        hasSkillScripts: false,
+        hasPluginDaemon: p.runtimeMode === "daemon",
+        hasPluginSidecar: p.supportsSidecar,
+        elevatedToolPermissions: [],
+        pluginPermissions: [...p.permissions],
+        toolExecCommands: p.sidecarCommand ? [p.sidecarCommand] : [],
+        sanitizationApplied: true,
+        redactedCount: totalRedacted,
+      },
+      contents: {
+        partners: [],
+        playbooks: [],
+        tools: [],
+        skills: [],
+        automations: [],
+        plugins: [pluginRef],
+      },
+    };
+
+    return {
+      filename: `${slug}.kplugin`,
+      slug,
+      manifest,
+      archiveBase64: pluginItem.archiveBuf.toString("base64"),
+      sha256: sha256Hex(pluginItem.archiveBuf),
+      sizeBytes: pluginItem.archiveBuf.byteLength,
+      sanitization: {
+        clean: totalRedacted === 0,
+        redactedCount: totalRedacted,
+        findings,
+        guaranteedExcluded: [
+          "插件本地数据目录（plugins-data）与运行时缓存",
+          "系统钥匙串与连接器凭据（飞书 / 微信 / GitHub Token 等）",
+          "个人长期记忆、聊天记录与项目私有文件",
+        ],
+      },
+    };
   }
 
   const findings: SanitizationFinding[] = [];
@@ -989,12 +1341,31 @@ export function exportKpackArchive(
     };
   });
 
+  const pluginEntries: KpackPluginRefEntry[] = [];
+  let hasPluginDaemon = false;
+  let hasPluginSidecar = false;
+  const pluginPerms = new Set<string>();
+  for (const pl of resolvedPlugins) {
+    const archivePath = `plugins/${pl.slug}.kplugin`;
+    zipEntries.push({
+      name: archivePath,
+      data: pl.archiveBuf,
+      mode: 0o644,
+    });
+    if (pl.preview.runtimeMode === "daemon") hasPluginDaemon = true;
+    if (pl.preview.supportsSidecar) hasPluginSidecar = true;
+    if (pl.preview.sidecarCommand) toolExecCommands.add(pl.preview.sidecarCommand);
+    for (const perm of pl.preview.permissions) pluginPerms.add(perm);
+    pluginEntries.push(buildPluginRefEntryFromPreview(pl.preview, archivePath));
+  }
+
   const counts: KpackCounts = {
     partners: partnerEntries.length,
     playbooks: playbookEntries.length,
     tools: toolEntries.length,
     skills: skillEntries.length,
     automations: automationEntries.length,
+    ...(pluginEntries.length > 0 ? { plugins: pluginEntries.length } : {}),
   };
 
   const title = options.title.trim() || "未命名 Keyline 模板";
@@ -1009,6 +1380,7 @@ export function exportKpackArchive(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
+    pluginSlugs: resolvedPlugins.map((p) => p.slug),
   });
 
   const manifest: KpackManifestV1 = {
@@ -1040,7 +1412,10 @@ export function exportKpackArchive(
     securitySummary: {
       hasMicroToolScripts,
       hasSkillScripts,
+      ...(hasPluginDaemon ? { hasPluginDaemon: true } : {}),
+      ...(hasPluginSidecar ? { hasPluginSidecar: true } : {}),
       elevatedToolPermissions: [...elevatedPerms],
+      ...(pluginPerms.size > 0 ? { pluginPermissions: [...pluginPerms] } : {}),
       toolExecCommands: [...toolExecCommands],
       sanitizationApplied: true,
       redactedCount: totalRedacted,
@@ -1051,6 +1426,7 @@ export function exportKpackArchive(
       tools: toolEntries,
       skills: skillEntries,
       automations: automationEntries,
+      ...(pluginEntries.length > 0 ? { plugins: pluginEntries } : {}),
     },
   };
 
@@ -1148,8 +1524,79 @@ function parseKpackZip(archiveBuf: Buffer): {
 export function inspectKpackArchive(
   store: AgentStore,
   archiveInput: Buffer | string,
+  pluginRegistry?: KeylinePluginRegistry,
 ): KpackInstallPreview {
   const archiveBuf = typeof archiveInput === "string" ? Buffer.from(archiveInput, "base64") : archiveInput;
+
+  // Support native standalone .kplugin archives directly!
+  if (isNativeKpluginArchive(archiveBuf)) {
+    const p = inspectPluginArchiveBuffer(archiveBuf, pluginRegistry);
+    const warnings: string[] = [];
+    if (!p.checksumVerified) {
+      warnings.push("该 .kplugin 插件包未包含完整性校验清单，安装前请确认来源可信。");
+    }
+    const pluginRef = buildPluginRefEntryFromPreview(p);
+    const manifest: KpackManifestV1 = {
+      format: KPACK_FORMAT_V1,
+      id: p.slug,
+      slug: p.slug,
+      kind: "plugin",
+      title: p.name,
+      summary: p.tagline,
+      category: mapPluginCategoryToKpackCategory(p.category),
+      tags: [p.category].filter(Boolean),
+      version: p.version,
+      ...(p.author ? { author: { name: p.author } } : {}),
+      createdAt: Date.now(),
+      appVersion: KEYLINE_APP_VERSION,
+      counts: {
+        partners: 0,
+        playbooks: 0,
+        tools: 0,
+        skills: 0,
+        automations: 0,
+        plugins: 1,
+      },
+      securitySummary: {
+        hasMicroToolScripts: false,
+        hasSkillScripts: false,
+        hasPluginDaemon: p.runtimeMode === "daemon",
+        hasPluginSidecar: p.supportsSidecar,
+        elevatedToolPermissions: [],
+        pluginPermissions: [...p.permissions],
+        toolExecCommands: p.sidecarCommand ? [p.sidecarCommand] : [],
+        sanitizationApplied: true,
+        redactedCount: 0,
+      },
+      contents: {
+        partners: [],
+        playbooks: [],
+        tools: [],
+        skills: [],
+        automations: [],
+        plugins: [pluginRef],
+      },
+    };
+    return {
+      manifest,
+      sha256: sha256Hex(archiveBuf),
+      sizeBytes: archiveBuf.byteLength,
+      checksumVerified: p.checksumVerified,
+      isNativeKplugin: true,
+      toolPreviews: {},
+      pluginPreviews: { [p.slug]: p },
+      conflicts: {
+        partners: [],
+        playbooks: [],
+        tools: [],
+        skills: [],
+        automations: [],
+        plugins: p.isUpgrade ? [p.slug] : [],
+      },
+      warnings,
+    };
+  }
+
   const { manifest, entryMap, checksumVerified } = parseKpackZip(archiveBuf);
   const warnings: string[] = [];
   if (!checksumVerified) {
@@ -1183,6 +1630,25 @@ export function inspectKpackArchive(
     }
   }
 
+  const pluginPreviews: Record<string, KeylinePluginImportPreview> = {};
+  const conflictPlugins: string[] = [];
+  for (const pluginRef of manifest.contents.plugins ?? []) {
+    const pluginBuf = pluginRef.archivePath ? entryMap.get(pluginRef.archivePath) : undefined;
+    if (!pluginBuf) {
+      warnings.push(`能力插件「${pluginRef.name}」的归档文件缺失（${pluginRef.archivePath ?? pluginRef.slug}）。`);
+      continue;
+    }
+    try {
+      const preview = inspectPluginArchiveBuffer(pluginBuf, pluginRegistry);
+      pluginPreviews[pluginRef.slug] = preview;
+      if (preview.isUpgrade || Boolean(pluginRegistry?.getPlugin(pluginRef.slug))) {
+        conflictPlugins.push(pluginRef.slug);
+      }
+    } catch (err) {
+      warnings.push(`能力插件「${pluginRef.name}」预检失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   const conflicts = {
     partners: (manifest.contents.partners ?? [])
       .filter((p) => agentSlugSet.has(p.localKey.toLowerCase()) || agentNameSet.has(p.name.trim().toLowerCase()))
@@ -1199,6 +1665,7 @@ export function inspectKpackArchive(
     automations: (manifest.contents.automations ?? [])
       .filter((a) => scheduleTitleSet.has(a.title.trim().toLowerCase()))
       .map((a) => a.localKey),
+    plugins: conflictPlugins,
   };
 
   return {
@@ -1207,6 +1674,7 @@ export function inspectKpackArchive(
     sizeBytes: archiveBuf.byteLength,
     checksumVerified,
     toolPreviews,
+    pluginPreviews,
     conflicts,
     warnings,
   };
@@ -1254,14 +1722,84 @@ function uniqueSlug(base: string, existingSet: Set<string>): string {
   return fallback;
 }
 
-export function installKpackArchive(
+export async function installKpackArchive(
   store: AgentStore,
   archiveInput: Buffer | string,
   options: InstallKpackOptions = {},
-): InstallKpackResult {
+  pluginRegistry?: KeylinePluginRegistry,
+): Promise<InstallKpackResult> {
   const archiveBuf = typeof archiveInput === "string" ? Buffer.from(archiveInput, "base64") : archiveInput;
-  const { manifest, entryMap } = parseKpackZip(archiveBuf);
   const conflictMode: KpackConflictMode = options.conflictMode ?? "rename_copy";
+  const selectedPlugins = options.selectedPluginSlugs ? new Set(options.selectedPluginSlugs) : null;
+
+  // Handle native standalone .kplugin archive directly!
+  if (isNativeKpluginArchive(archiveBuf)) {
+    if (!pluginRegistry) {
+      throw new Error("当前运行环境未初始化插件宿主，无法安装 .kplugin 能力插件。");
+    }
+    const preview = inspectPluginArchiveBuffer(archiveBuf, pluginRegistry);
+    const created: InstallKpackResult["created"] = {
+      partners: [],
+      playbooks: [],
+      tools: [],
+      skills: [],
+      automations: [],
+      plugins: [],
+    };
+    const skipped: string[] = [];
+    const warnings: string[] = [];
+
+    if (selectedPlugins && !selectedPlugins.has(preview.slug)) {
+      skipped.push(`能力插件「${preview.name}」未勾选，已跳过`);
+    } else if (preview.isUpgrade && conflictMode === "skip") {
+      skipped.push(`能力插件「${preview.name}」已安装，已跳过`);
+    } else {
+      const record = await pluginRegistry.importPlugin({
+        archiveBuffer: archiveBuf,
+        enable: true,
+      });
+      created.plugins.push({
+        slug: record.slug,
+        name: record.manifest.name,
+        version: record.manifest.version,
+        hasConnectors: (record.manifest.contributes.connectors?.length ?? 0) > 0,
+      });
+    }
+
+    const installedRecordId = randomUUID();
+    const templateSlug = options.sourceSlug || preview.slug;
+    const ledger = readRemixLedger(store);
+    ledger.records.unshift({
+      id: installedRecordId,
+      source: options.source ?? "file",
+      templateSlug,
+      templateTitle: preview.name,
+      templateKind: "plugin",
+      version: preview.version,
+      authorName: options.sourceAuthorName || preview.author,
+      installedAt: Date.now(),
+      entityIds: {
+        partners: [],
+        playbooks: [],
+        tools: [],
+        skills: [],
+        automations: [],
+        plugins: created.plugins.map((p) => p.slug),
+      },
+    });
+    writeRemixLedger(store, ledger);
+
+    return {
+      installedRecordId,
+      templateSlug,
+      templateTitle: preview.name,
+      created,
+      skipped,
+      warnings,
+    };
+  }
+
+  const { manifest, entryMap } = parseKpackZip(archiveBuf);
 
   const orgId = options.orgId || store.workspace.getActiveOrganizationId() || store.workspace.listOrganizations()[0]?.id;
   const selectedPartners = options.selectedPartnerKeys ? new Set(options.selectedPartnerKeys) : null;
@@ -1276,9 +1814,43 @@ export function installKpackArchive(
     tools: [],
     skills: [],
     automations: [],
+    plugins: [],
   };
   const skipped: string[] = [];
   const warnings: string[] = [];
+
+  // 0. Install embedded .kplugin Capability Plugins (if any)
+  for (const pluginRef of manifest.contents.plugins ?? []) {
+    if (selectedPlugins && !selectedPlugins.has(pluginRef.slug)) continue;
+    const pluginBuf = pluginRef.archivePath ? entryMap.get(pluginRef.archivePath) : undefined;
+    if (!pluginBuf) {
+      warnings.push(`能力插件「${pluginRef.name}」归档缺失，已跳过。`);
+      continue;
+    }
+    if (!pluginRegistry) {
+      warnings.push(`当前环境未启用插件宿主，已跳过能力插件「${pluginRef.name}」。`);
+      continue;
+    }
+    const existing = pluginRegistry.getPlugin(pluginRef.slug);
+    if (existing && conflictMode === "skip") {
+      skipped.push(`能力插件「${pluginRef.name}」已安装，已跳过`);
+      continue;
+    }
+    try {
+      const record = await pluginRegistry.importPlugin({
+        archiveBuffer: pluginBuf,
+        enable: true,
+      });
+      created.plugins.push({
+        slug: record.slug,
+        name: record.manifest.name,
+        version: record.manifest.version,
+        hasConnectors: (record.manifest.contributes.connectors?.length ?? 0) > 0,
+      });
+    } catch (err) {
+      warnings.push(`安装能力插件「${pluginRef.name}」失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   // Map template keys/slugs to installed local IDs so cross-references rewire cleanly!
   const installedSkillIdMap = new Map<string, string>();
@@ -1536,6 +2108,7 @@ export function installKpackArchive(
       tools: created.tools.map((t) => t.id),
       skills: created.skills.map((s) => s.id),
       automations: created.automations.map((a) => a.id),
+      ...(created.plugins.length > 0 ? { plugins: created.plugins.map((p) => p.slug) } : {}),
     },
   });
   writeRemixLedger(store, ledger);

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { AgentEngine } from "./engine.ts";
 import { importMicroToolPackage } from "./micro-tool-runner.ts";
+import { packKeylinePluginDir } from "./plugins/plugin-registry.ts";
 import { AgentStore } from "./store.ts";
 import { TemplateMarketplaceClient } from "./template-marketplace-client.ts";
 import {
@@ -57,7 +59,7 @@ export default async function run() { return { output: { ok: true } }; }
   return store.workspace.upsertTool(input);
 }
 
-test("Sanitization preflight strips secrets, webhooks, and host user paths while discovering linked dependencies", (t) => {
+test("Sanitization preflight strips secrets, webhooks, and host user paths while discovering linked dependencies", async (t) => {
   const dir = makeTempDir(t);
   const store = new AgentStore(dir);
   t.after(() => store.close());
@@ -148,7 +150,7 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.ok(preview.toolPreviews["hello-calc"]);
   assert.ok(preview.toolPreviews["hello-calc"].permissions.includes("fs:write"));
 
-  const installed = installKpackArchive(storeB, exported.archiveBase64, {
+  const installed = await installKpackArchive(storeB, exported.archiveBase64, {
     source: "cloud",
     sourceSlug: "release-guard-suite",
     sourceAuthorName: "alice",
@@ -288,4 +290,227 @@ test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RP
   const installedList = await targetEngine.handle("marketplace_installed_list", {});
   assert.equal(installedList.records.length, 1);
   assert.equal(installedList.records[0].source, "file");
+});
+
+test("Native .kplugin standalone publish/inspect/install and .kpack bundle with embedded .kplugin work end-to-end", async (t) => {
+  const srcTmp = makeTempDir(t, "kl-market-kplugin-src-");
+  const pluginDir = join(srcTmp, "demo-wechat-plugin");
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(
+    join(pluginDir, "manifest.json"),
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        kind: "plugin",
+        slug: "demo-wechat",
+        name: "微信测试插件",
+        shortName: "微信",
+        version: "0.2.0",
+        author: "Keyline Community",
+        category: "即时通讯",
+        tagline: "接入个人微信并支持远程审批",
+        os: ["macos", "linux", "windows"],
+        riskLevel: "elevated",
+        riskNotice: "此插件基于非官方微信协议，存在账号风控风险。",
+        runtime: {
+          mode: "daemon",
+          transport: "stdio",
+          entry: "bridge.mjs",
+          permissions: ["net:all", "fs:data", "process:sidecar"],
+          sidecar: {
+            command: "wx",
+            args: ["serve"],
+            install: {
+              manager: "npm",
+              packageName: "@agent-wechat/cli",
+            },
+          },
+        },
+        contributes: {
+          connectors: [
+            {
+              role: "im_chat",
+              capabilities: {
+                ingestion: ["push_ws"],
+                identities: ["bot"],
+                outbound: {
+                  canReply: true,
+                  canSendProactive: true,
+                  supportsThreads: false,
+                  supportsInteractiveCard: false,
+                },
+                supportsGroups: true,
+                supportsRemoteApproval: true,
+                supportsQrOnboarding: true,
+              },
+              defaultPolicies: {
+                allowDm: true,
+                dmPolicy: "owner_only",
+                groupPolicy: "disabled",
+                groupReplyMode: "mention_only",
+                outboundPolicy: "require_approval",
+                modes: ["interactive"],
+              },
+              configFields: [{ key: "baseUrl", label: "服务地址", type: "url", defaultValue: "http://127.0.0.1:6174" }],
+              secretFields: [],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(join(pluginDir, "bridge.mjs"), "export default {};\n");
+  const packed = packKeylinePluginDir(pluginDir);
+  const rawPluginB64 = packed.archive.toString("base64");
+
+  // 1. Author preflights & exports uploaded local .kplugin directly (before even installing it locally)
+  const dirA = makeTempDir(t, "kl-market-plugin-author-");
+  const storeA = new AgentStore(dirA);
+  const engineA = new AgentEngine(storeA, async () => ({}), () => {});
+  t.after(() => {
+    engineA.close();
+    storeA.close();
+  });
+  seedTestTeam(storeA.workspace);
+
+  const preflight = await engineA.handle("marketplace_preflight_pack", {
+    pluginArchiveBase64: rawPluginB64,
+  });
+  assert.equal(preflight.suggestedKind, "plugin");
+  assert.equal(preflight.isStandalonePlugin, true);
+  assert.equal(preflight.suggestedSlug, "demo-wechat");
+  assert.equal(preflight.suggestedVersion, "0.2.0");
+  assert.equal(preflight.suggestedCategory, "product");
+  assert.equal(preflight.counts.plugins, 1);
+  assert.equal(preflight.securitySummary.hasPluginDaemon, true);
+  assert.equal(preflight.securitySummary.hasPluginSidecar, true);
+  assert.ok(preflight.pluginPreviews["demo-wechat"]?.checksumVerified);
+
+  const exportedStandalone = await engineA.handle("marketplace_export_kpack", {
+    title: "微信测试插件",
+    slug: "demo-wechat",
+    summary: "接入个人微信并支持远程审批",
+    category: "product",
+    version: "0.2.0",
+    pluginArchiveBase64: rawPluginB64,
+  });
+  assert.equal(exportedStandalone.filename, "demo-wechat.kplugin");
+  assert.equal(exportedStandalone.manifest.kind, "plugin");
+  assert.equal(exportedStandalone.manifest.counts.plugins, 1);
+  assert.equal(exportedStandalone.archiveBase64, rawPluginB64, "Standalone .kplugin archive must stay untouched");
+
+  // 2. Consumer inspects & installs the native .kplugin via marketplace RPCs
+  const dirB = makeTempDir(t, "kl-market-plugin-consumer-");
+  const storeB = new AgentStore(dirB);
+  const engineB = new AgentEngine(storeB, async () => ({}), () => {});
+  t.after(() => {
+    engineB.close();
+    storeB.close();
+  });
+  seedTestTeam(storeB.workspace);
+
+  const inspected = await engineB.handle("marketplace_inspect_template", {
+    archiveBase64: exportedStandalone.archiveBase64,
+  });
+  assert.equal(inspected.preview.isNativeKplugin, true);
+  assert.equal(inspected.preview.checksumVerified, true);
+  assert.equal(inspected.preview.manifest.kind, "plugin");
+  assert.equal(inspected.preview.pluginPreviews["demo-wechat"]?.sidecarCommand, "wx");
+  assert.equal(inspected.preview.pluginPreviews["demo-wechat"]?.sidecarInstallPackage, "@agent-wechat/cli");
+  assert.match(inspected.preview.pluginPreviews["demo-wechat"]?.riskNotice ?? "", /风控风险/);
+
+  const installed = await engineB.handle("marketplace_install_remix", {
+    source: "cloud",
+    slug: "demo-wechat",
+    archiveBase64: inspected.archiveBase64,
+  });
+  assert.equal(installed.created.plugins.length, 1);
+  assert.equal(installed.created.plugins[0].slug, "demo-wechat");
+  assert.equal(installed.created.plugins[0].name, "微信测试插件");
+  assert.equal(installed.created.plugins[0].version, "0.2.0");
+  assert.equal(installed.created.plugins[0].hasConnectors, true);
+
+  const pluginsAfter = await engineB.handle("plugins_list", {});
+  assert.ok(pluginsAfter.some((p) => p.slug === "demo-wechat" && p.enabled));
+
+  // Re-inspecting shows upgrade conflict cleanly
+  const reInspected = await engineB.handle("marketplace_inspect_template", {
+    archiveBase64: exportedStandalone.archiveBase64,
+  });
+  assert.equal(reInspected.preview.pluginPreviews["demo-wechat"]?.isUpgrade, true);
+  assert.ok(reInspected.preview.conflicts.plugins.includes("demo-wechat"));
+
+  // 3. Re-export installed plugin TOGETHER with a Partner as a .kpack bundle, and install into Workspace C
+  const partnerB = storeB.workspace.upsertAgent({
+    orgId: storeB.workspace.getActiveOrganizationId() ?? undefined,
+    name: "微信值班助理",
+    slug: "wechat-duty-assistant",
+    description: "自动处理微信远程审批与消息摘要",
+    systemPrompt: "你是微信值班助理。",
+  });
+  const exportedBundle = await engineB.handle("marketplace_export_kpack", {
+    title: "微信值班完整套件",
+    summary: "含值班助理伙伴与微信插件",
+    category: "product",
+    agentIds: [partnerB.id],
+    pluginSlugs: ["demo-wechat"],
+  });
+  assert.equal(exportedBundle.filename, "wechat-duty-suite.kpack".replace("wechat-duty-suite", exportedBundle.slug));
+  assert.equal(exportedBundle.manifest.kind, "bundle");
+  assert.equal(exportedBundle.manifest.counts.partners, 1);
+  assert.equal(exportedBundle.manifest.counts.plugins, 1);
+
+  const dirC = makeTempDir(t, "kl-market-bundle-consumer-");
+  const storeC = new AgentStore(dirC);
+  const engineC = new AgentEngine(storeC, async () => ({}), () => {});
+  t.after(() => {
+    engineC.close();
+    storeC.close();
+  });
+  seedTestTeam(storeC.workspace);
+
+  const bundleInspect = await engineC.handle("marketplace_inspect_template", {
+    archiveBase64: exportedBundle.archiveBase64,
+  });
+  assert.equal(bundleInspect.preview.isNativeKplugin, undefined);
+  assert.equal(bundleInspect.preview.checksumVerified, true);
+  assert.ok(bundleInspect.preview.pluginPreviews["demo-wechat"]);
+
+  const bundleInstall = await engineC.handle("marketplace_install_remix", {
+    source: "file",
+    archiveBase64: bundleInspect.archiveBase64,
+  });
+  assert.equal(bundleInstall.created.partners.length, 1);
+  assert.equal(bundleInstall.created.plugins.length, 1);
+  assert.equal(bundleInstall.created.plugins[0].slug, "demo-wechat");
+
+  // 4. Verify real agent-wechat.kplugin binary (if present in sibling dev worktree) passes full preflight + inspect + install
+  const testDir = dirname(fileURLToPath(import.meta.url));
+  const realWechatKplugin = resolve(testDir, "../../../dev/Keyline-Agent-WeChat/dist/agent-wechat.kplugin");
+  const siblingWechatKplugin = resolve(testDir, "../../../Keyline-Agent-WeChat/dist/agent-wechat.kplugin");
+  const resolvedWechatPath = existsSync(realWechatKplugin)
+    ? realWechatKplugin
+    : existsSync(siblingWechatKplugin)
+      ? siblingWechatKplugin
+      : null;
+  if (resolvedWechatPath) {
+    const wechatB64 = readFileSync(resolvedWechatPath).toString("base64");
+    const wechatPreflight = await engineA.handle("marketplace_preflight_pack", {
+      pluginArchiveBase64: wechatB64,
+    });
+    assert.equal(wechatPreflight.suggestedKind, "plugin");
+    assert.equal(wechatPreflight.suggestedSlug, "agent-wechat");
+    assert.equal(wechatPreflight.isStandalonePlugin, true);
+    assert.equal(wechatPreflight.pluginPreviews["agent-wechat"]?.checksumVerified, true);
+
+    const wechatInstall = await engineC.handle("marketplace_install_remix", {
+      source: "file",
+      archiveBase64: wechatB64,
+    });
+    assert.equal(wechatInstall.created.plugins.length, 1);
+    assert.equal(wechatInstall.created.plugins[0].slug, "agent-wechat");
+    assert.equal(wechatInstall.created.plugins[0].hasConnectors, true);
+  }
 });

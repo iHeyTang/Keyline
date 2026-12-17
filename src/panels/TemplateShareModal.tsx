@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
@@ -7,6 +7,7 @@ import type {
   TaskSchedule,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import type {
   ExportKpackResult,
@@ -19,6 +20,7 @@ import type {
   MarketplaceVisibilityMode,
 } from "../../packages/agent/template-marketplace-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { arrayBufferToBase64 } from "./MicroToolModals";
 import "./marketplace.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -31,6 +33,7 @@ export interface TemplateShareInitialSelection {
   toolIds?: string[];
   skillIds?: string[];
   scheduleIds?: string[];
+  pluginSlugs?: string[];
   remixedFrom?: KpackRemixedFromRef;
 }
 
@@ -41,6 +44,7 @@ export interface TemplateShareModalProps {
   tools: readonly ToolRegistryRecord[];
   skills: readonly AgentSkill[];
   schedules: readonly TaskSchedule[];
+  plugins?: readonly KeylinePluginRecord[];
   cloudSignedIn: boolean;
   initialSelection?: TemplateShareInitialSelection | null;
   onClose: () => void;
@@ -83,6 +87,7 @@ export function TemplateShareModal({
   tools,
   skills,
   schedules,
+  plugins = [],
   cloudSignedIn,
   initialSelection,
   onClose,
@@ -98,6 +103,10 @@ export function TemplateShareModal({
   const [selectedTools, setSelectedTools] = useState<Set<string>>(() => new Set());
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(() => new Set());
   const [selectedSchedules, setSelectedSchedules] = useState<Set<string>>(() => new Set());
+  const [selectedPlugins, setSelectedPlugins] = useState<Set<string>>(() => new Set());
+  const [uploadedPluginBase64, setUploadedPluginBase64] = useState<string | null>(null);
+  const [uploadedPluginFilename, setUploadedPluginFilename] = useState<string | null>(null);
+  const pluginFileInputRef = useRef<HTMLInputElement>(null);
 
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
@@ -129,6 +138,9 @@ export function TemplateShareModal({
     setSelectedTools(new Set(initialSelection?.toolIds ?? []));
     setSelectedSkills(new Set(initialSelection?.skillIds ?? []));
     setSelectedSchedules(new Set(initialSelection?.scheduleIds ?? []));
+    setSelectedPlugins(new Set(initialSelection?.pluginSlugs ?? []));
+    setUploadedPluginBase64(null);
+    setUploadedPluginFilename(null);
     setTitle("");
     setSlug("");
     setSummary("");
@@ -148,7 +160,9 @@ export function TemplateShareModal({
     + selectedPlaybooks.size
     + selectedTools.size
     + selectedSkills.size
-    + selectedSchedules.size;
+    + selectedSchedules.size
+    + selectedPlugins.size
+    + (uploadedPluginBase64 ? 1 : 0);
 
   useEffect(() => {
     if (!open || totalSelected === 0) {
@@ -157,12 +171,15 @@ export function TemplateShareModal({
     }
     let cancelled = false;
     setPreflightBusy(true);
+    setError(null);
     void workspaceRpc<KpackPreflightResult>("marketplace_preflight_pack", {
       agentIds: [...selectedAgents],
       playbookIds: [...selectedPlaybooks],
       toolIds: [...selectedTools],
       skillIds: [...selectedSkills],
       scheduleIds: [...selectedSchedules],
+      pluginSlugs: [...selectedPlugins],
+      ...(uploadedPluginBase64 ? { pluginArchiveBase64: uploadedPluginBase64 } : {}),
     })
       .then((res) => {
         if (cancelled) return;
@@ -172,10 +189,14 @@ export function TemplateShareModal({
           setSlug(res.suggestedSlug || "");
           setSummary(res.suggestedSummary || "");
           setCategory(res.suggestedCategory || "engineering");
+          if (res.suggestedVersion) setVersion(res.suggestedVersion);
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) {
+          setPreflight(null);
+          setError(err instanceof Error ? err.message : String(err));
+        }
       })
       .finally(() => {
         if (!cancelled) setPreflightBusy(false);
@@ -183,7 +204,18 @@ export function TemplateShareModal({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedAgents, selectedPlaybooks, selectedTools, selectedSkills, selectedSchedules, totalSelected, touchedMeta]);
+  }, [
+    open,
+    selectedAgents,
+    selectedPlaybooks,
+    selectedTools,
+    selectedSkills,
+    selectedSchedules,
+    selectedPlugins,
+    uploadedPluginBase64,
+    totalSelected,
+    touchedMeta,
+  ]);
 
   if (!open) return null;
 
@@ -211,6 +243,25 @@ export function TemplateShareModal({
     setSelectedSchedules((prev) => new Set([...prev, ...preflight.linkedSuggestions.scheduleIds]));
   };
 
+  const handlePluginFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const b64 = arrayBufferToBase64(buf);
+      setTouchedMeta(false);
+      setUploadedPluginBase64(b64);
+      setUploadedPluginFilename(file.name);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "读取 .kplugin 文件失败。");
+    }
+  };
+
+  const isStandalonePlugin = Boolean(preflight?.isStandalonePlugin);
+  const hasPluginsSelected = (preflight?.counts.plugins ?? 0) > 0 || selectedPlugins.size > 0 || Boolean(uploadedPluginBase64);
+
   const effectiveRemixedFrom = keepRemixAttribution
     ? (initialSelection?.remixedFrom ?? preflight?.detectedRemixedFrom)
     : undefined;
@@ -225,8 +276,8 @@ export function TemplateShareModal({
       .split(/[,，\s]+/)
       .map((t) => t.trim().replace(/^#/, ""))
       .filter(Boolean),
-    icon: icon.trim() || "🧩",
-    version: version.trim() || "1.0.0",
+    icon: icon.trim() || (isStandalonePlugin ? "🔌" : "🧩"),
+    version: version.trim() || preflight?.suggestedVersion || "1.0.0",
     visibility,
     ...(effectiveRemixedFrom ? { remixedFrom: effectiveRemixedFrom } : {}),
     agentIds: [...selectedAgents],
@@ -234,11 +285,13 @@ export function TemplateShareModal({
     toolIds: [...selectedTools],
     skillIds: [...selectedSkills],
     scheduleIds: [...selectedSchedules],
+    pluginSlugs: [...selectedPlugins],
+    ...(uploadedPluginBase64 ? { pluginArchiveBase64: uploadedPluginBase64 } : {}),
   });
 
   const handleExportOffline = async () => {
     if (totalSelected === 0) {
-      setError("请至少勾选一项要分享的能力。");
+      setError("请至少勾选一项要分享的能力，或上传一个 .kplugin 插件包。");
       return;
     }
     setBusy("export");
@@ -247,7 +300,7 @@ export function TemplateShareModal({
     try {
       const exported = await workspaceRpc<ExportKpackResult>("marketplace_export_kpack", buildPayload());
       downloadKpackBase64(exported.filename, exported.archiveBase64);
-      setExportNotice(`已导出离线模板包 ${exported.filename}（已自动完成本地脱敏体检）。`);
+      setExportNotice(`已导出离线包 ${exported.filename}（已自动完成本地脱敏体检）。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -257,7 +310,7 @@ export function TemplateShareModal({
 
   const handlePublishCloud = async () => {
     if (totalSelected === 0) {
-      setError("请至少勾选一项要分享的能力。");
+      setError("请至少勾选一项要分享的能力，或上传一个 .kplugin 插件包。");
       return;
     }
     setBusy("publish");
@@ -286,7 +339,13 @@ export function TemplateShareModal({
   return (
     <Modal
       open={open}
-      title={publishedResult ? "模板已发布，分享链接已就绪" : "一键分享与打包模板 (.kpack)"}
+      title={
+        publishedResult
+          ? "发布成功，分享链接已就绪"
+          : isStandalonePlugin
+            ? "发布能力插件 (.kplugin)"
+            : "一键分享与打包模板 (.kpack / .kplugin)"
+      }
       onCancel={() => {
         if (!busy) onClose();
       }}
@@ -294,7 +353,7 @@ export function TemplateShareModal({
         publishedResult ? (
           <div className="kl-pack-modal-footer">
             <Button variant="text" onClick={handleExportOffline} disabled={Boolean(busy)}>
-              同时导出离线 .kpack
+              {isStandalonePlugin ? "同时导出离线 .kplugin" : "同时导出离线 .kpack"}
             </Button>
             <Button variant="filled" onClick={onClose}>
               完成
@@ -307,7 +366,11 @@ export function TemplateShareModal({
               disabled={Boolean(busy) || totalSelected === 0}
               onClick={handleExportOffline}
             >
-              {busy === "export" ? "导出中…" : "导出离线 .kpack"}
+              {busy === "export"
+                ? "导出中…"
+                : isStandalonePlugin
+                  ? "导出离线 .kplugin"
+                  : "导出离线 .kpack"}
             </Button>
             <div className="kl-pack-modal-footer-right">
               <Button variant="text" disabled={Boolean(busy)} onClick={onClose}>
@@ -399,12 +462,81 @@ export function TemplateShareModal({
 
           {/* 1. Asset selection */}
           <div className="kl-pack-section">
+            <input
+              ref={pluginFileInputRef}
+              type="file"
+              accept=".kplugin,.zip"
+              style={{ display: "none" }}
+              onChange={(e) => void handlePluginFileUpload(e)}
+            />
             <div className="kl-pack-section-title">
-              <span>选择要打包的内容（单项或组合场景套件）</span>
-              <span className="kl-market-badge" data-tone="accent">
-                已选 {totalSelected} 项
-              </span>
+              <span>选择要打包的内容（单项、.kplugin 能力插件或组合场景套件）</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <Button
+                  size="small"
+                  variant="glass"
+                  onClick={() => pluginFileInputRef.current?.click()}
+                >
+                  {uploadedPluginFilename ? "更换 .kplugin 文件" : "上传本地 .kplugin 包"}
+                </Button>
+                <span className="kl-market-badge" data-tone="accent">
+                  已选 {totalSelected} 项
+                </span>
+              </div>
             </div>
+
+            {uploadedPluginFilename && (
+              <div className="kl-market-banner" data-tone="ok" style={{ marginBottom: 6 }}>
+                <span>
+                  已载入本地能力插件包：<strong>{uploadedPluginFilename}</strong>
+                  {preflight?.pluginPreviews && Object.values(preflight.pluginPreviews)[0]
+                    ? `（v${Object.values(preflight.pluginPreviews)[0]!.version} · ${Object.values(preflight.pluginPreviews)[0]!.checksumVerified ? "SHA-256 校验通过" : "未含校验清单"}）`
+                    : ""}
+                </span>
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => {
+                    setUploadedPluginBase64(null);
+                    setUploadedPluginFilename(null);
+                  }}
+                >
+                  移除
+                </Button>
+              </div>
+            )}
+
+            {plugins.length > 0 && (
+              <div className="kl-pack-checklist">
+                <div style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)", fontWeight: 600 }}>
+                  已安装的能力插件 (.kplugin) ({selectedPlugins.size}/{plugins.length})
+                </div>
+                {plugins.map((pl) => (
+                  <label key={pl.slug} className="kl-pack-check-item">
+                    <input
+                      type="checkbox"
+                      checked={selectedPlugins.has(pl.slug)}
+                      onChange={() => toggleId(setSelectedPlugins, pl.slug)}
+                    />
+                    <div className="kl-pack-check-main">
+                      <div>
+                        <strong>{pl.manifest.name}</strong>
+                        <span style={{ opacity: 0.7 }}> · {pl.slug} v{pl.manifest.version}</span>
+                      </div>
+                      {pl.manifest.tagline && <div className="kl-pack-check-sub">{pl.manifest.tagline}</div>}
+                    </div>
+                  </label>
+                ))}
+              </div>
+            )}
+
+            {hasPluginsSelected && (
+              <div className="kl-market-banner" data-tone="warn" style={{ marginBottom: 4 }}>
+                <span>
+                  能力插件 (.kplugin) 公开上架时，社区账号提交将进入审核队列，管理员账号可直接发布；「仅持链接可见」模式立即可用。
+                </span>
+              </div>
+            )}
 
             {linkedExtraCount > 0 && (
               <div className="kl-market-banner" data-tone="ok" style={{ marginBottom: 4 }}>

@@ -195,6 +195,7 @@ import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWor
 import { MarketplaceWorkspaceView } from "./MarketplaceWorkspaceView";
 import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
 import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
+import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
 import type { ProjectToolsLaunchRequest } from "./ProjectToolsView";
@@ -423,12 +424,16 @@ export function AgentWorkspaceWindow({
   const [marketplaceShareInitial, setMarketplaceShareInitial] = useState<TemplateShareInitialSelection | null>(null);
   const [marketplaceRefreshSeq, setMarketplaceRefreshSeq] = useState(0);
   const [marketplaceSkills, setMarketplaceSkills] = useState<AgentSkill[]>([]);
+  const [marketplacePlugins, setMarketplacePlugins] = useState<KeylinePluginRecord[]>([]);
 
   const openTemplateShareModal = useCallback((initial?: TemplateShareInitialSelection) => {
     setMarketplaceShareInitial(initial ?? null);
     setMarketplaceShareOpen(true);
     void invoke<AgentSkill[]>("agent_skills_list")
       .then((rows) => setMarketplaceSkills(Array.isArray(rows) ? rows : []))
+      .catch(() => {});
+    void invoke<KeylinePluginRecord[]>("agent_workspace_rpc", { method: "plugins_list", args: {} })
+      .then((rows) => setMarketplacePlugins(Array.isArray(rows) ? rows : []))
       .catch(() => {});
   }, []);
 
@@ -9492,6 +9497,7 @@ export function AgentWorkspaceWindow({
         tools={bundle?.tools ?? []}
         skills={marketplaceSkills}
         schedules={bundle?.schedules ?? []}
+        plugins={marketplacePlugins}
         cloudSignedIn={Boolean(cloudStatus?.signedIn)}
         initialSelection={marketplaceShareInitial}
         onClose={() => {
@@ -9529,6 +9535,12 @@ export function AgentWorkspaceWindow({
             if (toolId) {
               setToolsLaunchRequest({ toolId, nonce: Date.now() });
             }
+          } else if (dest === "plugins") {
+            setSettingsPage("plugins");
+            setSection("settings");
+          } else if (dest === "connections") {
+            setSettingsPage("connections");
+            setSection("settings");
           } else {
             openAutomationsNav();
           }
