@@ -630,7 +630,11 @@ export function cloneThemeForCustomization(
   customName?: string,
 ): ThemeDefinition {
   const existingNames = new Set(existingThemes.map((t) => t.name.trim().toLowerCase()));
-  const seedName = (customName?.trim() || `${base.name} 副本`).slice(0, 40);
+  const cleanedBaseName = base.name
+    .trim()
+    .replace(/(?:\s*·\s*自定义(?:\s+\d+)?|\s+副本(?:\s+\d+)?|\s*\(\d+\))+$/u, "")
+    .trim() || base.name.trim();
+  const seedName = (customName?.trim() || `${cleanedBaseName} · 自定义`).slice(0, 40);
   let name = seedName;
   let counter = 2;
   while (existingNames.has(name.toLowerCase())) {

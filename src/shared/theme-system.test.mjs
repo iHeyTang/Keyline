@@ -161,6 +161,21 @@ test("theme JSON export & import roundtrip, renaming conflicts and rejecting bad
   assert.equal(parseImportedThemeJson("{}", BUILTIN_THEMES).ok, false);
 });
 
+test("cloneThemeForCustomization never stacks repeated suffixes on chained clones", () => {
+  const classic = BUILTIN_THEMES[0];
+  const first = cloneThemeForCustomization(classic, BUILTIN_THEMES);
+  assert.equal(first.name, "经典原生 · 自定义");
+
+  const second = cloneThemeForCustomization(first, [...BUILTIN_THEMES, first]);
+  assert.equal(second.name, "经典原生 · 自定义 2");
+
+  const third = cloneThemeForCustomization(
+    { ...second, name: "经典原生 副本 副本" },
+    [...BUILTIN_THEMES, first, second],
+  );
+  assert.equal(third.name, "经典原生 · 自定义 3");
+});
+
 test("all prefers-color-scheme: dark CSS rules respect explicit data-keyline-appearance overrides", () => {
   const repoRoot = resolve(import.meta.dirname, "../..");
   const walkCss = (dir, out = []) => {
