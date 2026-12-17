@@ -24,6 +24,12 @@ import redditLogoUrl from "./assets/connectors/reddit.svg";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
 import {
+  AccountAuthModal,
+  openKeylineAccountAuthModal,
+  subscribeKeylineAccountAuthModal,
+  type OpenAccountAuthOptions,
+} from "../shared/AccountAuthModal";
+import {
   formatExternalChannelBadge,
   type ExternalOriginScopeKind,
 } from "../shared/external-message-origin";
@@ -401,6 +407,13 @@ export function AgentWorkspaceWindow({
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
+  const [accountAuthModal, setAccountAuthModal] = useState<OpenAccountAuthOptions & { open: boolean }>({ open: false });
+
+  useEffect(() => {
+    return subscribeKeylineAccountAuthModal((options) => {
+      setAccountAuthModal({ ...options, open: true });
+    });
+  }, []);
   const [selectedWorkstationDeviceId, setSelectedWorkstationDeviceId] = useState<string | null>(null);
   const [singleTurnRuntimeOverride, setSingleTurnRuntimeOverride] = useState<{
     channelId: string;
@@ -5912,6 +5925,50 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
+          {cloudStatus?.signedIn && cloudStatus.user ? (
+            <button
+              type="button"
+              className="pp-nav-item pp-sidebar-account-btn"
+              title={`${cloudStatus.user.displayName || cloudStatus.user.email} · Keyline 账号与在线设备`}
+              aria-current={section === "settings" && settingsPage === "account" ? "page" : undefined}
+              onClick={() => {
+                if (section === "settings" && settingsPage === "account") {
+                  setSection("tasks");
+                } else {
+                  setSettingsPage("account");
+                  setSection("settings");
+                }
+              }}
+            >
+              <span className="pp-sidebar-account-avatar" aria-hidden="true">
+                {(cloudStatus.user.displayName || cloudStatus.user.email || "K").trim().slice(0, 1).toUpperCase()}
+                <span
+                  className={`pp-sidebar-account-dot${cloudStatus.wsStatus === "connected" ? " is-online" : ""}`}
+                />
+              </span>
+              <span className="pp-nav-label">
+                {cloudStatus.user.displayName || cloudStatus.user.email}
+              </span>
+              {cloudStatus.remotePendingApprovals.length > 0 && (
+                <span className="pp-tab-badge" data-tone="warn" title="待处理的异机审批">
+                  {cloudStatus.remotePendingApprovals.length}
+                </span>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="pp-nav-item pp-sidebar-account-btn is-guest"
+              title="登录统一的 Keyline 账号"
+              onClick={() => openKeylineAccountAuthModal({ initialView: "login" })}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="5.4" r="2.6" />
+                <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
+              </svg>
+              <span className="pp-nav-label">登录 Keyline 账号</span>
+            </button>
+          )}
           <button
             type="button"
             className="pp-nav-item"
@@ -5938,8 +5995,15 @@ export function AgentWorkspaceWindow({
             type="button"
             className="pp-nav-item"
             title={`系统设置 (${macShortcut},)`}
-            aria-current={section === "settings" ? "page" : undefined}
-            onClick={() => setSection(section === "settings" ? "tasks" : "settings")}
+            aria-current={section === "settings" && settingsPage !== "account" ? "page" : undefined}
+            onClick={() => {
+              if (section === "settings") {
+                setSection("tasks");
+              } else {
+                if (settingsPage === "account") setSettingsPage("runtimes");
+                setSection("settings");
+              }
+            }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
@@ -9101,6 +9165,18 @@ export function AgentWorkspaceWindow({
           setPendingRuntimeLoginRequest({ preset: entry.preset, nonce: Date.now() });
           setSettingsPage("runtimes");
           setSection("settings");
+        }}
+      />
+
+      <AccountAuthModal
+        open={accountAuthModal.open}
+        initialView={accountAuthModal.initialView}
+        initialLoginTab={accountAuthModal.initialLoginTab}
+        contextHint={accountAuthModal.contextHint}
+        onClose={() => setAccountAuthModal((prev) => ({ ...prev, open: false }))}
+        onSuccess={(nextStatus) => {
+          setCloudStatus(nextStatus);
+          accountAuthModal.onSuccess?.(nextStatus);
         }}
       />
 

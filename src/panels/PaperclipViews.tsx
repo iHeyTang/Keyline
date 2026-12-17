@@ -80,6 +80,9 @@ import { buildTaskRailFilterChips } from "./task-rail-filter-model";
 import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 
+const AccountSettings = lazy(() =>
+  import("../settings/AccountSettings").then(({ AccountSettings }) => ({ default: AccountSettings })),
+);
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
 const ConnectionsSettings = lazy(() =>
@@ -105,6 +108,7 @@ const SecurityAuditSettings = lazy(() =>
 );
 
 export type SettingsPageId =
+  | "account"
   | "runtimes"
   | "skills"
   | "connections"
@@ -3272,6 +3276,12 @@ interface SettingsNavItem {
 
 const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem[] }[] = [
   {
+    title: "账号",
+    items: [
+      { id: "account", label: "Keyline 账号", summary: "管理统一的 Keyline 云账号、已登录设备与同事工位，以及跨设备协作状态。" },
+    ],
+  },
+  {
     title: "引擎与能力",
     items: [
       { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
@@ -3294,7 +3304,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
   {
     title: "数据与生态",
     items: [
-      { id: "sync", label: "云同步", summary: "通过 Keyline 官方云（含实时协同与同事工位）或 iCloud、坚果云、Dropbox、自建云盘在多台电脑间自动同步。" },
+      { id: "sync", label: "云同步", summary: "通过已登录的 Keyline 账号开启官方云同步，或使用 iCloud、坚果云、Dropbox、自建云盘在多台电脑间自动同步。" },
       { id: "usage", label: "用量统计", summary: "按执行引擎、伙伴、项目与日期查看 Token 消耗与调用次数统计。" },
       { id: "backup", label: "备份与恢复", summary: "手动导出或还原本地备份、管理自动时光机，以及在遇到问题时导出排错日志。" },
     ],
@@ -3305,6 +3315,13 @@ const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((
 
 function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
   switch (kind) {
+    case "account":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="5.4" r="2.6" />
+          <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
+        </svg>
+      );
     case "runtimes":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3464,6 +3481,11 @@ export function SettingsView({
               <header className="pp-settings-page-head">
                 <h2>{activeMeta.label}</h2>
               </header>
+              {activePage === "account" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取 Keyline 账号…</p>}>
+                  <AccountSettings onOpenCloudSync={() => onChangePage("sync")} />
+                </Suspense>
+              )}
               {activePage === "runtimes" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">正在读取执行引擎…</p>}>
@@ -3521,7 +3543,7 @@ export function SettingsView({
               )}
               {activePage === "sync" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取云同步设置…</p>}>
-                  <CloudSyncPreferences />
+                  <CloudSyncPreferences onOpenAccount={() => onChangePage("account")} />
                 </Suspense>
               )}
               {activePage === "usage" && (
