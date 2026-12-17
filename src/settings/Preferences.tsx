@@ -15,10 +15,11 @@ import {
   formatShortcutExtensionsChip,
 } from "../panels/automation-view-model";
 import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
+import { tr as trCurrent, useI18n } from "../shared/i18n";
 import "./preferences.css";
 
 export function errorMessage(error: unknown) {
-  return typeof error === "string" ? error : "操作失败，请重试。";
+  return typeof error === "string" ? error : trCurrent("操作失败，请重试。", "Action failed. Please try again.");
 }
 
 interface ContextPermissionStatus {
@@ -54,8 +55,7 @@ interface ScreenshotShortcutSnapshot {
   ready: boolean;
 }
 
-const KEY_LABELS: Record<string, string> = {
-  Space: "空格",
+const KEY_SYMBOLS: Record<string, string> = {
   ArrowUp: "↑",
   ArrowDown: "↓",
   ArrowLeft: "←",
@@ -78,7 +78,8 @@ function acceleratorKeys(accelerator: string, isMac: boolean): string[] {
     if (piece === "Super") return isMac ? "Command" : "Windows";
     if (piece === "Alt" && isMac) return "Option";
     if (piece === "Ctrl" && isMac) return "Control";
-    return KEY_LABELS[piece] ?? piece.replace(/^(?:Key([A-Z])|Digit([0-9]))$/, "$1$2");
+    if (piece === "Space") return trCurrent("空格", "Space");
+    return KEY_SYMBOLS[piece] ?? piece.replace(/^(?:Key([A-Z])|Digit([0-9]))$/, "$1$2");
   });
 }
 
@@ -87,7 +88,8 @@ function formatAgentRuntimeLabel(agent: AgentProfile, providersById: Map<string,
   const overrideModel = typeof agent.runtimeOverride?.model === "string" ? agent.runtimeOverride.model.trim() : "";
   const providerModel = typeof provider?.config?.model === "string" ? provider.config.model.trim() : "";
   const model = overrideModel || providerModel;
-  const engineName = provider?.name ?? (agent.runtimeProviderId === "builtin" ? "内置 AI 服务" : agent.runtimeProviderId);
+  const engineName = provider?.name
+    ?? (agent.runtimeProviderId === "builtin" ? trCurrent("内置 AI 服务", "Built-in AI Service") : agent.runtimeProviderId);
   return model ? `${engineName} · ${model}` : engineName;
 }
 
@@ -106,6 +108,7 @@ export function ContextPreferences({
   onOpenShortcutKeys?: () => void;
   onContentVisibilityChanged?: () => void;
 } = {}) {
+  const { tr } = useI18n();
   const [permissions, setPermissions] = useState<ContextPermissionStatus | null>(null);
   const [holdDraft, setHoldDraft] = useState<string>();
   const statusRevision = useRef(0);
@@ -195,13 +198,13 @@ export function ContextPreferences({
         args: patch,
       });
       setRoutingSnap(updated);
-      flashRoutingNotice("已保存");
+      flashRoutingNotice(tr("已保存", "Saved"));
     } catch (failure) {
       setRoutingError(errorMessage(failure));
     } finally {
       setRoutingBusy(false);
     }
-  }, [flashRoutingNotice]);
+  }, [flashRoutingNotice, tr]);
 
   const providersById = useMemo(
     () => new Map((routingSnap?.providers ?? []).map((p) => [p.id, p])),
@@ -315,17 +318,20 @@ export function ContextPreferences({
     <section className="settings-page" aria-labelledby="context-settings-heading">
       <SettingsHeading
         id="context-settings-heading"
-        title="闪派"
-        description="随时随地不离开当前窗口呼出 Keyline，包含右键闪派、截屏闪派与浮窗闪派三种形态。"
+        title={tr("闪派", "Quick Dispatch")}
+        description={tr(
+          "随时随地不离开当前窗口呼出 Keyline，包含右键闪派、截屏闪派与浮窗闪派三种形态。",
+          "Summon Keyline from anywhere without leaving your current window—via Right-Click Dispatch, Screenshot Dispatch, or Launcher Dispatch.",
+        )}
       />
 
       <SettingsGroup
-        title="默认承接"
+        title={tr("默认承接", "Default Routing")}
         actions={
           <div className="settings-inline-controls">
             {routingNotice && <span className="settings-saved" role="status">{routingNotice}</span>}
             {routingSnap && (
-              <span className="context-routing-org-badge" title="当前生效组织">
+              <span className="context-routing-org-badge" title={tr("当前生效组织", "Active organization")}>
                 {routingSnap.orgName}
               </span>
             )}
@@ -335,20 +341,25 @@ export function ContextPreferences({
         {routingSnap ? (
           agents.length > 0 ? (
             <SettingsRow
-              label="默认承接伙伴"
+              label={tr("默认承接伙伴", "Default Partner")}
               htmlFor="context-default-agent"
-              tooltip="右键闪派、截屏闪派与浮窗闪派默认由该伙伴承接执行，并直接使用该伙伴绑定的引擎与模型。"
+              tooltip={tr(
+                "右键闪派、截屏闪派与浮窗闪派默认由该伙伴承接执行，并直接使用该伙伴绑定的引擎与模型。",
+                "Right-Click Dispatch, Screenshot Dispatch, and Launcher Dispatch are handled by this Partner by default, using its bound runtime and model.",
+              )}
               description={
                 defaultAgent
-                  ? `当前引擎：${formatAgentRuntimeLabel(defaultAgent, providersById)}`
-                  : "未选择伙伴"
+                  ? tr("当前引擎：{runtime}", "Current runtime: {runtime}", {
+                    runtime: formatAgentRuntimeLabel(defaultAgent, providersById),
+                  })
+                  : tr("未选择伙伴", "No Partner selected")
               }
             >
               <SettingsSelect
                 id="context-default-agent"
                 disabled={routingBusy}
                 value={defaultAgent?.id ?? ""}
-                selectedLabel={defaultAgent?.name ?? "选择伙伴"}
+                selectedLabel={defaultAgent?.name ?? tr("选择伙伴", "Select Partner")}
                 onChange={(event) => {
                   const nextId = event.target.value;
                   if (nextId) void updateRouting({ defaultAgentId: nextId });
@@ -356,36 +367,42 @@ export function ContextPreferences({
               >
                 {agents.map((agent) => (
                   <option key={agent.id} value={agent.id}>
-                    {agent.name}（{formatAgentRuntimeLabel(agent, providersById)}）
+                    {tr("{name}（{runtime}）", "{name} ({runtime})", {
+                      name: agent.name,
+                      runtime: formatAgentRuntimeLabel(agent, providersById),
+                    })}
                   </option>
                 ))}
               </SettingsSelect>
             </SettingsRow>
           ) : (
             <SettingsRow
-              label="默认承接伙伴"
-              description="当前组织尚未创建伙伴。创建第一位伙伴后，将自动设为默认承接。"
+              label={tr("默认承接伙伴", "Default Partner")}
+              description={tr(
+                "当前组织尚未创建伙伴。创建第一位伙伴后，将自动设为默认承接。",
+                "No Partners have been created in the current organization yet. The first Partner you create will become the default.",
+              )}
             >
-              <ContextStatus active={false}>待创建</ContextStatus>
+              <ContextStatus active={false}>{tr("待创建", "Not Created")}</ContextStatus>
             </SettingsRow>
           )
         ) : !routingError ? (
-          <SettingsRow label="默认承接伙伴">
-            <span className="context-settings-status">读取中…</span>
+          <SettingsRow label={tr("默认承接伙伴", "Default Partner")}>
+            <span className="context-settings-status">{tr("读取中…", "Loading…")}</span>
           </SettingsRow>
         ) : null}
       </SettingsGroup>
       {routingError && <p className="settings-error keyline-error-text" role="alert">{routingError}</p>}
 
       <SettingsGroup
-        title="闪派中显示的内容"
+        title={tr("闪派中显示的内容", "Shown in Quick Dispatch")}
         actions={onOpenShortcuts ? (
           <Button variant="text" size="small" onClick={onOpenShortcuts}>
-            管理指令与提示词 →
+            {tr("管理指令与提示词 →", "Manage Actions & Prompts →")}
           </Button>
         ) : undefined}
       >
-        <div className="context-routing-tabs" role="tablist" aria-label="闪派内容分类">
+        <div className="context-routing-tabs" role="tablist" aria-label={tr("闪派内容分类", "Quick Dispatch content categories")}>
           <button
             type="button"
             role="tab"
@@ -393,7 +410,7 @@ export function ContextPreferences({
             aria-selected={contentTab === "shortcuts"}
             onClick={() => setContentTab("shortcuts")}
           >
-            <span>快捷指令</span>
+            <span>{tr("快捷指令", "Quick Actions")}</span>
             <span className="context-routing-tab-count">
               {visibleShortcutCount}/{promptShortcuts.length}
             </span>
@@ -405,7 +422,7 @@ export function ContextPreferences({
             aria-selected={contentTab === "tools"}
             onClick={() => setContentTab("tools")}
           >
-            <span>小工具</span>
+            <span>{tr("小工具", "Micro-Tools")}</span>
             <span className="context-routing-tab-count">
               {visibleToolCount}/{enabledTools.length}
             </span>
@@ -413,12 +430,14 @@ export function ContextPreferences({
         </div>
 
         {!contentLoaded ? (
-          <SettingsRow label="读取中…">
-            <span className="context-settings-status">正在加载</span>
+          <SettingsRow label={tr("读取中…", "Loading…")}>
+            <span className="context-settings-status">{tr("正在加载", "Loading")}</span>
           </SettingsRow>
         ) : contentTab === "shortcuts" ? (
           promptShortcuts.length === 0 ? (
-            <div className="flash-content-empty">暂无快捷指令，可在「工具 → 快捷指令」中新建。</div>
+            <div className="flash-content-empty">
+              {tr("暂无快捷指令，可在「工具 → 快捷指令」中新建。", "No Quick Actions yet. Create one in Tools → Quick Actions.")}
+            </div>
           ) : (
             promptShortcuts.map((qa) => {
               const visible = isQuickActionVisibleInFlash(qa);
@@ -435,7 +454,7 @@ export function ContextPreferences({
                   <SettingsSwitch
                     checked={visible}
                     disabled={togglingId === qa.id}
-                    aria-label={`在闪派中显示 ${qa.title}`}
+                    aria-label={tr("在闪派中显示 {title}", "Show {title} in Quick Dispatch", { title: qa.title })}
                     onChange={(event) => { void handleToggleShortcutVisibility(qa, event.target.checked); }}
                   />
                 </SettingsRow>
@@ -444,18 +463,18 @@ export function ContextPreferences({
           )
         ) : (
           enabledTools.length === 0 ? (
-            <div className="flash-content-empty">暂无已启用的小工具。</div>
+            <div className="flash-content-empty">{tr("暂无已启用的小工具。", "No enabled Micro-Tools.")}</div>
           ) : (
             enabledTools.map((tool) => (
               <SettingsRow
                 key={tool.id}
                 label={tool.title}
-                description={tool.description?.trim() || (tool.sourceKind === "builtin" ? "内置小工具" : "自定义小工具")}
+                description={tool.description?.trim() || (tool.sourceKind === "builtin" ? tr("内置小工具", "Built-in Micro-Tool") : tr("自定义小工具", "Custom Micro-Tool"))}
               >
                 <SettingsSwitch
                   checked={tool.showInLauncher}
                   disabled={togglingId === tool.id}
-                  aria-label={`在闪派中显示 ${tool.title}`}
+                  aria-label={tr("在闪派中显示 {title}", "Show {title} in Quick Dispatch", { title: tool.title })}
                   onChange={(event) => { void handleToggleToolVisibility(tool, event.target.checked); }}
                 />
               </SettingsRow>
@@ -465,10 +484,13 @@ export function ContextPreferences({
       </SettingsGroup>
       {contentError && <p className="settings-error keyline-error-text" role="alert">{contentError}</p>}
 
-      <SettingsGroup title="三种闪派形态">
+      <SettingsGroup title={tr("三种闪派形态", "Quick Dispatch Modes")}>
         <SettingsRow
-          label="浮窗闪派"
-          description="全局快捷键呼出闪派浮窗，随时快问快答或调用指令与小工具。"
+          label={tr("浮窗闪派", "Launcher Dispatch")}
+          description={tr(
+            "全局快捷键呼出闪派浮窗，随时快问快答或调用指令与小工具。",
+            "Use a global hotkey to summon the Launcher for quick questions, Quick Actions, and Micro-Tools.",
+          )}
         >
           <div className="settings-inline-controls flash-mode-keys">
             {launcherShortcut && (
@@ -476,7 +498,7 @@ export function ContextPreferences({
                 <ShortcutKeys keys={acceleratorKeys(launcherShortcut.fallback, isMac)} />
               ) : launcherShortcut.binding.kind === "doubleCommand" ? (
                 <span className="settings-inline-controls shortcut-settings-gesture">
-                  双击 <ShortcutKeys keys={["Command"]} />
+                  {tr("双击", "Double-press")} <ShortcutKeys keys={["Command"]} />
                 </span>
               ) : (
                 <ShortcutKeys keys={acceleratorKeys(launcherShortcut.binding.accelerator, isMac)} />
@@ -484,27 +506,30 @@ export function ContextPreferences({
             )}
             {onOpenShortcutKeys && (
               <Button variant="capsule" size="small" onClick={onOpenShortcutKeys}>
-                修改
+                {tr("修改", "Edit")}
               </Button>
             )}
           </div>
         </SettingsRow>
 
         <SettingsRow
-          label="截屏闪派"
-          description="框选屏幕任意区域，在截图旁直接识字、翻译、解释界面或追问。"
+          label={tr("截屏闪派", "Screenshot Dispatch")}
+          description={tr(
+            "框选屏幕任意区域，在截图旁直接识字、翻译、解释界面或追问。",
+            "Select any area of your screen to run OCR, translate, explain UI, or ask follow-up questions right beside the capture.",
+          )}
         >
           <div className="settings-inline-controls flash-mode-keys">
             {shotShortcut ? (
               shotShortcut.enabled ? (
                 <ShortcutKeys keys={acceleratorKeys(shotShortcut.accelerator, isMac)} />
               ) : (
-                <ContextStatus active={false}>已关闭</ContextStatus>
+                <ContextStatus active={false}>{tr("已关闭", "Off")}</ContextStatus>
               )
             ) : null}
             {onOpenShortcutKeys && (
               <Button variant="capsule" size="small" onClick={onOpenShortcutKeys}>
-                修改
+                {tr("修改", "Edit")}
               </Button>
             )}
           </div>
@@ -513,9 +538,12 @@ export function ContextPreferences({
         {permissions ? (
           <>
             <SettingsRow
-              label="右键闪派"
+              label={tr("右键闪派", "Right-Click Dispatch")}
               htmlFor="context-enabled"
-              description="在任意应用选中文本、图片、文件或文件夹后，长按鼠标右键唤出闪派菜单。"
+              description={tr(
+                "在任意应用选中文本、图片、文件或文件夹后，长按鼠标右键唤出闪派菜单。",
+                "Select text, images, files, or folders in any app, then press and hold the right mouse button to open the Quick Dispatch menu.",
+              )}
             >
               <SettingsSwitch
                 id="context-enabled"
@@ -525,9 +553,12 @@ export function ContextPreferences({
               />
             </SettingsRow>
             <SettingsRow
-              label="右键长按时长"
+              label={tr("右键长按时长", "Right-Click Hold Duration")}
               htmlFor="context-hold-duration"
-              tooltip="按住右键多久后打开右键闪派（支持 120–1500 毫秒，默认 200 毫秒）。"
+              tooltip={tr(
+                "按住右键多久后打开右键闪派（支持 120–1500 毫秒，默认 200 毫秒）。",
+                "How long to hold right-click before opening Right-Click Dispatch (120–1500 ms, default 200 ms).",
+              )}
             >
               <form className="settings-inline-controls" onSubmit={(event) => {
                 event.preventDefault();
@@ -567,50 +598,53 @@ export function ContextPreferences({
                     setHoldDraft(value === String(permissions.holdDurationMs) ? undefined : value);
                   }}
                 />
-                <span className="context-settings-status" id="context-hold-unit">毫秒</span>
+                <span className="context-settings-status" id="context-hold-unit">{tr("毫秒", "ms")}</span>
                 {holdDraft !== undefined && (
-                  <Button variant="capsule" type="submit" disabled={busy}>保存</Button>
+                  <Button variant="capsule" type="submit" disabled={busy}>{tr("保存", "Save")}</Button>
                 )}
               </form>
             </SettingsRow>
-            <SettingsRow label="右键手势状态">
+            <SettingsRow label={tr("右键手势状态", "Right-Click Gesture Status")}>
               <ContextStatus active={permissions.enabled}>{permissions.supported
-                ? permissions.enabled ? "已就绪" : permissions.configured ? "未就绪" : "已关闭"
-                : "当前平台不可用"}</ContextStatus>
+                ? permissions.enabled ? tr("已就绪", "Ready") : permissions.configured ? tr("未就绪", "Not Ready") : tr("已关闭", "Off")
+                : tr("当前平台不可用", "Unavailable on this platform")}</ContextStatus>
             </SettingsRow>
           </>
         ) : !error ? (
-          <SettingsRow label="右键闪派">
-            <span className="context-settings-status">读取中…</span>
+          <SettingsRow label={tr("右键闪派", "Right-Click Dispatch")}>
+            <span className="context-settings-status">{tr("读取中…", "Loading…")}</span>
           </SettingsRow>
         ) : null}
       </SettingsGroup>
 
       {isMac && permissions && (
-        <SettingsGroup title="所需系统权限">
+        <SettingsGroup title={tr("所需系统权限", "Required System Permissions")}>
           <SettingsRow
-            label="辅助功能与输入监控"
-            tooltip="右键闪派需要辅助功能（读取选区与访达条目）和输入监控（右键长按手势）；所有权限可在「系统权限」中统一管理。"
+            label={tr("辅助功能与输入监控", "Accessibility & Input Monitoring")}
+            tooltip={tr(
+              "右键闪派需要辅助功能（读取选区与访达条目）和输入监控（右键长按手势）；所有权限可在「系统权限」中统一管理。",
+              "Right-Click Dispatch requires Accessibility (to read selections and Finder items) and Input Monitoring (for the right-click hold gesture). All permissions can be managed in System Permissions.",
+            )}
           >
             <div className="settings-inline-controls">
               <ContextStatus active={permissions.accessibility && permissions.inputMonitoring}>
                 {permissions.accessibility && permissions.inputMonitoring
-                  ? "已就绪"
+                  ? tr("已就绪", "Ready")
                   : !permissions.accessibility && !permissions.inputMonitoring
-                    ? "均未授权"
+                    ? tr("均未授权", "Neither Granted")
                     : !permissions.accessibility
-                      ? "缺少辅助功能"
-                      : "缺少输入监控"}
+                      ? tr("缺少辅助功能", "Missing Accessibility")
+                      : tr("缺少输入监控", "Missing Input Monitoring")}
               </ContextStatus>
               {onOpenPermissions ? (
                 <Button variant="capsule" onClick={onOpenPermissions}>
-                  管理权限
+                  {tr("管理权限", "Manage Permissions")}
                 </Button>
               ) : (!permissions.accessibility || !permissions.inputMonitoring) ? (
                 <Button variant="capsule" onClick={() => {
                   void invoke("open_context_permissions").catch((failure: unknown) => { setError(errorMessage(failure)); });
                 }}>
-                  前往设置 ↗
+                  {tr("前往设置 ↗", "Open Settings ↗")}
                 </Button>
               ) : null}
             </div>

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
+import { tr as i18nTr, useI18n } from "../shared/i18n";
 import {
   applyChromeImportResult,
   collectPreferredCookieDomains,
@@ -40,7 +41,7 @@ function errorMessage(err: unknown): string {
   if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
     return (err as { message: string }).message;
   }
-  return "导入过程中出现错误，请稍后重试。";
+  return i18nTr("导入过程中出现错误，请稍后重试。", "An error occurred during import. Please try again.");
 }
 
 function ChromeEmblem() {
@@ -60,6 +61,7 @@ export function BrowserChromeImportModal({
   onReloadActiveTab,
   onImported,
 }: BrowserChromeImportModalProps) {
+  const { tr } = useI18n();
   const [profiles, setProfiles] = useState<ChromeProfileSummary[]>([]);
   const [loadingProfiles, setLoadingProfiles] = useState(false);
   const [selectedKey, setSelectedKey] = useState("");
@@ -162,7 +164,7 @@ export function BrowserChromeImportModal({
           setError("");
         }}
       >
-        继续导入
+        {tr("继续导入", "Import More")}
       </button>
       <div className="eb-import-footer-right">
         {activeTabHasLivePage && outcome.raw.cookiesImported > 0 && onReloadActiveTab ? (
@@ -172,7 +174,7 @@ export function BrowserChromeImportModal({
               className="eb-import-btn eb-import-btn-ghost"
               onClick={handleClose}
             >
-              完成
+              {tr("完成", "Done")}
             </button>
             <button
               type="button"
@@ -182,7 +184,7 @@ export function BrowserChromeImportModal({
                 handleClose();
               }}
             >
-              完成并刷新当前页
+              {tr("完成并刷新当前页", "Done & Reload Page")}
             </button>
           </>
         ) : (
@@ -191,7 +193,7 @@ export function BrowserChromeImportModal({
             className="eb-import-btn eb-import-btn-primary"
             onClick={handleClose}
           >
-            完成
+            {tr("完成", "Done")}
           </button>
         )}
       </div>
@@ -206,7 +208,7 @@ export function BrowserChromeImportModal({
           disabled={importing}
           onClick={handleClose}
         >
-          取消
+          {tr("取消", "Cancel")}
         </button>
         <button
           type="button"
@@ -214,7 +216,7 @@ export function BrowserChromeImportModal({
           disabled={importing || loadingProfiles || !selectedProfile || nothingSelected}
           onClick={() => { void handleImport(); }}
         >
-          {importing ? "正在导入…" : "一键导入"}
+          {importing ? tr("正在导入…", "Importing…") : tr("一键导入", "Import Now")}
         </button>
       </div>
     </div>
@@ -230,8 +232,8 @@ export function BrowserChromeImportModal({
         }
       }}
       className="eb-import-modal"
-      title="从 Chrome 导入"
-      description="将书签、浏览历史与站点登录态迁入 Keyline 共享浏览器。"
+      title={tr("从 Chrome 导入", "Import from Chrome")}
+      description={tr("将书签、浏览历史与站点登录态迁入 Keyline 共享浏览器。", "Bring bookmarks, browsing history, and site sign-in sessions into Keyline's shared browser.")}
       actions={actions}
     >
       {outcome ? (
@@ -243,45 +245,49 @@ export function BrowserChromeImportModal({
               </svg>
             </span>
             <div className="eb-import-result-copy">
-              <strong>已完成导入</strong>
+              <strong>{tr("已完成导入", "Import Complete")}</strong>
               <span>{outcome.raw.browserName} · {outcome.raw.profileName}</span>
             </div>
           </div>
 
           <div className="eb-import-stats">
             <div className="eb-import-stat-card">
-              <span className="eb-import-stat-label">书签</span>
+              <span className="eb-import-stat-label">{tr("书签", "Bookmarks")}</span>
               <strong className="eb-import-stat-value">+{outcome.merged.bookmarksAdded}</strong>
-              <span className="eb-import-stat-meta">共 {outcome.merged.bookmarksTotal} 项</span>
+              <span className="eb-import-stat-meta">{tr("共 {count} 项", "{count} total", { count: outcome.merged.bookmarksTotal })}</span>
             </div>
             <div className="eb-import-stat-card">
-              <span className="eb-import-stat-label">常用网站</span>
+              <span className="eb-import-stat-label">{tr("常用网站", "Quick Sites")}</span>
               <strong className="eb-import-stat-value">+{outcome.merged.quickSitesAdded}</strong>
-              <span className="eb-import-stat-meta">起始页快捷方式</span>
+              <span className="eb-import-stat-meta">{tr("起始页快捷方式", "Start page shortcuts")}</span>
             </div>
             <div className="eb-import-stat-card">
-              <span className="eb-import-stat-label">登录态</span>
+              <span className="eb-import-stat-label">{tr("登录态", "Sign-in Sessions")}</span>
               <strong className="eb-import-stat-value">
                 {outcome.raw.cookiesStatus === "imported"
-                  ? `${outcome.raw.cookiesImported} 条`
+                  ? tr("{count} 条", "{count}", { count: outcome.raw.cookiesImported })
                   : outcome.raw.cookiesStatus === "keychain_denied"
-                    ? "未授权"
+                    ? tr("未授权", "Denied")
                     : outcome.raw.cookiesStatus === "skipped"
-                      ? "已跳过"
-                      : "0 条"}
+                      ? tr("已跳过", "Skipped")
+                      : tr("0 条", "0")}
               </strong>
               <span className="eb-import-stat-meta">
                 {outcome.raw.cookiesStatus === "imported"
-                  ? `覆盖 ${outcome.raw.cookiesDomains} 个站点`
+                  ? tr(
+                      "覆盖 {count} 个站点",
+                      outcome.raw.cookiesDomains === 1 ? "Across {count} site" : "Across {count} sites",
+                      { count: outcome.raw.cookiesDomains },
+                    )
                   : outcome.raw.cookiesStatus === "keychain_denied"
-                    ? "钥匙串未允许"
-                    : "未写入新 Cookie"}
+                    ? tr("钥匙串未允许", "Keychain access denied")
+                    : tr("未写入新 Cookie", "No new cookies added")}
               </span>
             </div>
             <div className="eb-import-stat-card">
-              <span className="eb-import-stat-label">浏览历史</span>
+              <span className="eb-import-stat-label">{tr("浏览历史", "Browsing History")}</span>
               <strong className="eb-import-stat-value">+{outcome.merged.historyAdded}</strong>
-              <span className="eb-import-stat-meta">共 {outcome.merged.historyTotal} 条</span>
+              <span className="eb-import-stat-meta">{tr("共 {count} 条", "{count} total", { count: outcome.merged.historyTotal })}</span>
             </div>
           </div>
 
@@ -296,7 +302,10 @@ export function BrowserChromeImportModal({
 
           {outcome.raw.cookiesImported > 0 && (
             <p className="eb-import-footnote">
-              登录态已写入共享浏览器存储，你与伙伴均可直接复用；少数仅靠本地缓存保活的站点可能需要重新登录一次。
+              {tr(
+                "登录态已写入共享浏览器存储，你与伙伴均可直接复用；少数仅靠本地缓存保活的站点可能需要重新登录一次。",
+                "Sign-in sessions have been saved to the shared browser storage for both you and your Partners. A few sites that rely solely on local cache may require signing in again.",
+              )}
             </p>
           )}
         </div>
@@ -305,22 +314,25 @@ export function BrowserChromeImportModal({
           {/* Source Browser Profile */}
           <div className="eb-import-section">
             <div className="eb-import-section-row">
-              <span className="eb-import-field-label">数据来源</span>
+              <span className="eb-import-field-label">{tr("数据来源", "Source")}</span>
               <button
                 type="button"
                 className="eb-import-refresh-btn"
                 disabled={loadingProfiles || importing}
                 onClick={() => { void loadProfiles(); }}
               >
-                {loadingProfiles ? "检测中…" : "重新检测"}
+                {loadingProfiles ? tr("检测中…", "Detecting…") : tr("重新检测", "Rescan")}
               </button>
             </div>
 
             {loadingProfiles && profiles.length === 0 ? (
-              <div className="eb-import-empty-box">正在扫描本机 Chrome 配置文件…</div>
+              <div className="eb-import-empty-box">{tr("正在扫描本机 Chrome 配置文件…", "Scanning local Chrome profiles…")}</div>
             ) : profiles.length === 0 ? (
               <div className="eb-import-empty-box">
-                未检测到本机 Chrome（或 Arc / Edge / Brave）用户配置目录。请确认已安装并至少打开过一次浏览器。
+                {tr(
+                  "未检测到本机 Chrome（或 Arc / Edge / Brave）用户配置目录。请确认已安装并至少打开过一次浏览器。",
+                  "No local Chrome (or Arc / Edge / Brave) user profile was detected. Make sure the browser is installed and has been opened at least once.",
+                )}
               </div>
             ) : selectedProfile && (
               <div className="eb-import-source-row">
@@ -340,10 +352,10 @@ export function BrowserChromeImportModal({
                     variant="compact"
                     className="eb-import-source-picker"
                     value={profileKey(selectedProfile)}
-                    selectedLabel="切换配置"
+                    selectedLabel={tr("切换配置", "Switch Profile")}
                     disabled={importing}
                     onChange={(e) => setSelectedKey(e.target.value)}
-                    aria-label="切换源浏览器配置文件"
+                    aria-label={tr("切换源浏览器配置文件", "Switch source browser profile")}
                   >
                     {profiles.map((p) => (
                       <option key={profileKey(p)} value={profileKey(p)}>
@@ -359,26 +371,26 @@ export function BrowserChromeImportModal({
           {/* Native macOS Grouped Options List */}
           {selectedProfile && (
             <div className="eb-import-section">
-              <span className="eb-import-field-label">导入内容</span>
+              <span className="eb-import-field-label">{tr("导入内容", "What to Import")}</span>
               <div className="eb-import-group">
                 {/* 1. Bookmarks & Quick Sites */}
                 <div className="eb-import-row" data-enabled={importBookmarks ? "true" : "false"}>
                   <div className="eb-import-row-main">
                     <div className="eb-import-row-copy">
                       <div className="eb-import-row-heading">
-                        <span className="eb-import-row-title">书签与常用网站</span>
+                        <span className="eb-import-row-title">{tr("书签与常用网站", "Bookmarks & Quick Sites")}</span>
                         {selectedProfile.bookmarkCount > 0 && (
                           <span className="eb-import-row-count">{selectedProfile.bookmarkCount}</span>
                         )}
                       </div>
                       <span className="eb-import-row-desc">
-                        保留书签栏与文件夹层级，自动开启轻量书签栏
+                        {tr("保留书签栏与文件夹层级，自动开启轻量书签栏", "Preserves bookmarks bar and folders, and enables the compact bookmarks bar")}
                       </span>
                     </div>
                     <Switch
                       checked={importBookmarks}
                       disabled={importing || (!selectedProfile.hasBookmarks && !selectedProfile.hasTopSites)}
-                      aria-label="导入书签与常用网站"
+                      aria-label={tr("导入书签与常用网站", "Import bookmarks and quick sites")}
                       onChange={(e) => setImportBookmarks(e.target.checked)}
                     />
                   </div>
@@ -391,7 +403,7 @@ export function BrowserChromeImportModal({
                         disabled={importing}
                         onChange={(e) => setAddToQuickSites(e.target.checked)}
                       />
-                      <span>同时将常访问站点补充到起始页「常用网站」</span>
+                      <span>{tr("同时将常访问站点补充到起始页「常用网站」", 'Also add frequently visited sites to Start Page "Quick Sites"')}</span>
                     </label>
                   )}
                 </div>
@@ -401,22 +413,22 @@ export function BrowserChromeImportModal({
                   <div className="eb-import-row-main">
                     <div className="eb-import-row-copy">
                       <div className="eb-import-row-heading">
-                        <span className="eb-import-row-title">站点登录态</span>
+                        <span className="eb-import-row-title">{tr("站点登录态", "Site Sign-in Sessions")}</span>
                         <span className="eb-import-row-count">Cookies</span>
                       </div>
                       <span className="eb-import-row-desc">
-                        你与伙伴共享登录状态 · 首次需钥匙串授权
+                        {tr("你与伙伴共享登录状态 · 首次需钥匙串授权", "Shared between you and your Partners · Keychain approval required once")}
                       </span>
                     </div>
                     <Switch
                       checked={importCookies}
                       disabled={importing || !selectedProfile.hasCookies}
-                      aria-label="导入站点登录态"
+                      aria-label={tr("导入站点登录态", "Import site sign-in sessions")}
                       onChange={(e) => setImportCookies(e.target.checked)}
                     />
                   </div>
                   {importCookies && (
-                    <div className="eb-import-seg" role="radiogroup" aria-label="登录态导入范围">
+                    <div className="eb-import-seg" role="radiogroup" aria-label={tr("登录态导入范围", "Sign-in session import scope")}>
                       <button
                         type="button"
                         role="radio"
@@ -426,7 +438,7 @@ export function BrowserChromeImportModal({
                         disabled={importing}
                         onClick={() => setCookieScope("all")}
                       >
-                        全部站点
+                        {tr("全部站点", "All Sites")}
                       </button>
                       <button
                         type="button"
@@ -437,7 +449,7 @@ export function BrowserChromeImportModal({
                         disabled={importing}
                         onClick={() => setCookieScope("domains")}
                       >
-                        仅书签与常用站点
+                        {tr("仅书签与常用站点", "Bookmarks & Quick Sites Only")}
                       </button>
                     </div>
                   )}
@@ -448,16 +460,16 @@ export function BrowserChromeImportModal({
                   <div className="eb-import-row-main">
                     <div className="eb-import-row-copy">
                       <div className="eb-import-row-heading">
-                        <span className="eb-import-row-title">浏览历史</span>
+                        <span className="eb-import-row-title">{tr("浏览历史", "Browsing History")}</span>
                       </div>
                       <span className="eb-import-row-desc">
-                        导入最近 2,000 条访问记录，用于地址栏即时联想
+                        {tr("导入最近 2,000 条访问记录，用于地址栏即时联想", "Import the last 2,000 visits for instant address bar suggestions")}
                       </span>
                     </div>
                     <Switch
                       checked={importHistory}
                       disabled={importing || !selectedProfile.hasHistory}
-                      aria-label="导入浏览历史"
+                      aria-label={tr("导入浏览历史", "Import browsing history")}
                       onChange={(e) => setImportHistory(e.target.checked)}
                     />
                   </div>
@@ -468,7 +480,10 @@ export function BrowserChromeImportModal({
 
           {importing && importCookies && (
             <div className="eb-import-progress-hint" role="status">
-              正在读取并写入登录态；如弹出系统钥匙串授权框，请点击「允许」或使用触控 ID。
+              {tr(
+                "正在读取并写入登录态；如弹出系统钥匙串授权框，请点击「允许」或使用触控 ID。",
+                'Reading and importing sign-in sessions. If a macOS Keychain prompt appears, click "Allow" or use Touch ID.',
+              )}
             </div>
           )}
 

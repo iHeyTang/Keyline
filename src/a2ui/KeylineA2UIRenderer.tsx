@@ -62,6 +62,7 @@ import { AgentChartTooltip, type ChartHover } from "../panels/AgentChartTooltip"
 import { normalizeChartHeight, visualKind } from "../panels/agent-visual-source";
 import { splitMarkdownDisclosures } from "../panels/markdown-disclosure";
 import { renderHighlightedCode } from "../shared/code-highlight";
+import { useI18n } from "../shared/i18n";
 import "../../packages/ui/tooltip.css";
 import "../panels/agent-visual.css";
 import "./a2ui.css";
@@ -293,6 +294,7 @@ function A2UICodeBlockView({
   autoFormat?: boolean;
   showHeaderBar?: boolean;
 }) {
+  const { tr } = useI18n();
   const [copied, setCopied] = useState(false);
   const normalizedLang = normalizeCodeLanguage(language);
   const langLabel = getCodeLanguageLabel(language);
@@ -358,12 +360,12 @@ function A2UICodeBlockView({
                 size="small"
                 onClick={() => setFormattedMode((prev) => !prev)}
               >
-                {formattedMode ? "原文" : "格式化"}
+                {formattedMode ? tr("原文", "Raw") : tr("格式化", "Format")}
               </Button>
             )}
             {copyable && displayCode.trim().length > 0 && (
               <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
-                {copied ? "已复制" : "复制"}
+                {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
               </Button>
             )}
           </div>
@@ -372,7 +374,7 @@ function A2UICodeBlockView({
       {showFloatingCopy && (
         <div className="a2ui-codeblock-floating-copy">
           <Button variant="glass" size="small" onClick={() => { void handleCopy(); }}>
-            {copied ? "已复制" : "复制"}
+            {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
           </Button>
         </div>
       )}
@@ -386,7 +388,7 @@ function A2UICodeBlockView({
         </pre>
       ) : (
         <div className="a2ui-empty" style={{ padding: "24px 16px" }}>
-          <span className="a2ui-empty-desc">{emptyText || "暂无内容"}</span>
+          <span className="a2ui-empty-desc">{emptyText || tr("暂无内容", "No content")}</span>
         </div>
       )}
     </div>
@@ -404,6 +406,7 @@ function JsonTreeNode({
   path: string;
   depth: number;
 }) {
+  const { tr } = useI18n();
   const isArr = Array.isArray(value);
   const isObj = value !== null && typeof value === "object";
   const entries = useMemo(() => {
@@ -443,7 +446,7 @@ function JsonTreeNode({
         <span style={{ opacity: 0.55 }}>:</span>
         {renderPrimitive(value)}
         <button type="button" className="a2ui-json-path-copy" onClick={() => { void copyPath(); }}>
-          {copiedPath ? "已复制路径" : "复制路径"}
+          {copiedPath ? tr("已复制路径", "Path copied") : tr("复制路径", "Copy path")}
         </button>
       </div>
     );
@@ -453,12 +456,12 @@ function JsonTreeNode({
   return (
     <div>
       <div className="a2ui-json-node-row" style={{ paddingLeft: depth * 16 + 4 }}>
-        <Tooltip content={expanded ? "收起节点" : "展开节点"} placement="down" renderAnchor={(props) => (
+        <Tooltip content={expanded ? tr("收起节点", "Collapse node") : tr("展开节点", "Expand node")} placement="down" renderAnchor={(props) => (
           <button
             {...props}
             type="button"
             className="a2ui-json-toggle"
-            aria-label={expanded ? "收起节点" : "展开节点"}
+            aria-label={expanded ? tr("收起节点", "Collapse node") : tr("展开节点", "Expand node")}
             aria-expanded={expanded}
             onClick={() => setExpanded((e) => !e)}
           >
@@ -469,7 +472,7 @@ function JsonTreeNode({
         <span style={{ opacity: 0.55 }}>:</span>
         <span style={{ color: "var(--keyline-text-secondary)" }}>{summary}</span>
         <button type="button" className="a2ui-json-path-copy" onClick={() => { void copyPath(); }}>
-          {copiedPath ? "已复制路径" : "复制路径"}
+          {copiedPath ? tr("已复制路径", "Path copied") : tr("复制路径", "Copy path")}
         </button>
       </div>
       {expanded && entries.slice(0, 200).map(([k, v]) => (
@@ -483,7 +486,7 @@ function JsonTreeNode({
       ))}
       {expanded && entries.length > 200 && (
         <div style={{ paddingLeft: (depth + 1) * 16 + 24, color: "var(--keyline-text-secondary)", fontSize: 11 }}>
-          … 其余 {entries.length - 200} 项已折叠
+          {tr("… 其余 {count} 项已折叠", "… {count} more items collapsed", { count: entries.length - 200 })}
         </div>
       )}
     </div>
@@ -507,6 +510,7 @@ function A2UIDiffView({
   beforeLabel?: string;
   afterLabel?: string;
 }) {
+  const { tr } = useI18n();
   const diff = useMemo(
     () => computeTextDiff(before, after, { ignoreWhitespace, beforeLabel, afterLabel }),
     [before, after, ignoreWhitespace, beforeLabel, afterLabel],
@@ -517,8 +521,13 @@ function A2UIDiffView({
       <div className="a2ui-diff">
         <div className="a2ui-empty">
           <div className="a2ui-empty-icon">{renderGlyph("diff")}</div>
-          <div className="a2ui-empty-title">输入两段文本即可实时对比</div>
-          <div className="a2ui-empty-desc">支持并排差异、统一补丁与忽略空白，全程本地 0 Token 计算。</div>
+          <div className="a2ui-empty-title">{tr("输入两段文本即可实时对比", "Enter two texts to compare in real time")}</div>
+          <div className="a2ui-empty-desc">
+            {tr(
+              "支持并排差异、统一补丁与忽略空白，全程本地 0 Token 计算。",
+              "Supports side-by-side diff, unified patch, and ignore whitespace—100% local with zero tokens.",
+            )}
+          </div>
         </div>
       </div>
     );
@@ -528,8 +537,16 @@ function A2UIDiffView({
     return (
       <div className="a2ui-diff">
         <div className="a2ui-empty">
-          <div className="a2ui-empty-title">两段文本完全一致</div>
-          <div className="a2ui-empty-desc">共 {diff.stats.totalBeforeLines} 行，未检测到差异。</div>
+          <div className="a2ui-empty-title">{tr("两段文本完全一致", "Both texts are identical")}</div>
+          <div className="a2ui-empty-desc">
+            {tr(
+              "共 {count} 行，未检测到差异。",
+              diff.stats.totalBeforeLines === 1
+                ? "{count} line total, no differences found."
+                : "{count} lines total, no differences found.",
+              { count: diff.stats.totalBeforeLines },
+            )}
+          </div>
         </div>
       </div>
     );
@@ -566,9 +583,9 @@ function A2UIDiffView({
           <thead>
             <tr>
               <th style={{ width: 42 }}>#</th>
-              <th>{beforeLabel || "原文本"}</th>
+              <th>{beforeLabel || tr("原文本", "Original")}</th>
               <th style={{ width: 42 }}>#</th>
-              <th>{afterLabel || "新文本"}</th>
+              <th>{afterLabel || tr("新文本", "Modified")}</th>
             </tr>
           </thead>
           <tbody>
@@ -660,6 +677,7 @@ function A2UIFileDropView({
   footer?: ReactNode;
   onFileData: (payload: { name: string; mime: string; base64?: string; text?: string }) => void;
 }) {
+  const { tr } = useI18n();
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -790,20 +808,20 @@ function A2UIFileDropView({
           <Button
             variant="glass"
             size="small"
-            aria-label={clearLabel || "移除图片"}
+            aria-label={clearLabel || tr("移除图片", "Remove image")}
             onClick={() => onClear()}
           >
-            {clearLabel || "移除"}
+            {clearLabel || tr("移除", "Remove")}
           </Button>
         </div>
       )}
       {previewSrc ? (
-        <img className="a2ui-filedrop-preview" src={previewSrc} alt="已选择图片" />
+        <img className="a2ui-filedrop-preview" src={previewSrc} alt={tr("已选择图片", "Selected image")} />
       ) : (
         <div className="a2ui-empty-icon">{renderGlyph(accept === "image" ? "image" : "text")}</div>
       )}
       <div className={previewSrc ? "a2ui-empty-desc" : "a2ui-empty-title"}>
-        {label || "拖入或点击选择文件"}
+        {label || tr("拖入或点击选择文件", "Drop a file here or click to choose")}
       </div>
       {hint && <div className="a2ui-empty-desc">{hint}</div>}
       {footer && (
@@ -881,11 +899,14 @@ const A2UIMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   );
 };
 
-const A2UIMarkdownTable: Components["table"] = ({ children }) => (
-  <div className="a2ui-markdown-table" role="region" aria-label="表格" tabIndex={0}>
-    <table>{children}</table>
-  </div>
-);
+const A2UIMarkdownTable: Components["table"] = ({ children }) => {
+  const { tr } = useI18n();
+  return (
+    <div className="a2ui-markdown-table" role="region" aria-label={tr("表格", "Table")} tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  );
+};
 
 const A2UI_MARKDOWN_COMPONENTS: Components = {
   a: A2UIMarkdownAnchor,
@@ -975,6 +996,7 @@ function A2UICollapsibleView({
   onOpenLink?: (href: string) => void;
   children?: ReactNode;
 }) {
+  const { tr } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
   const hasExplicitCode = Boolean(code && code.trim().length > 0);
   const hasContent = Boolean(content && content.trim().length > 0);
@@ -1011,7 +1033,7 @@ function A2UICollapsibleView({
           <path d="M6 3.5 10.5 8 6 12.5" />
         </svg>
         <span className="a2ui-collapsible-copy">
-          <span className="a2ui-collapsible-title">{title || "查看详情"}</span>
+          <span className="a2ui-collapsible-title">{title || tr("查看详情", "View details")}</span>
           {subtitle && <span className="a2ui-collapsible-sub">{subtitle}</span>}
         </span>
         {badge && (
@@ -1063,6 +1085,7 @@ export function KeylineA2UIRenderer({
   busy = false,
   inline = false,
 }: KeylineA2UIRendererProps) {
+  const { tr } = useI18n();
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const latestDataRef = useRef(surface.dataModel);
   latestDataRef.current = surface.dataModel;
@@ -1225,7 +1248,7 @@ export function KeylineA2UIRenderer({
       }
 
       case "Collapsible": {
-        const title = resolveA2UIText(comp.title, dm) ?? "查看详情";
+        const title = resolveA2UIText(comp.title, dm) ?? tr("查看详情", "View details");
         const subtitle = resolveA2UIText(comp.subtitle, dm);
         const resolvedBadge = resolveA2UIBadge(comp.badge, comp.badgeTone, dm);
         const badge = resolvedBadge.label;
@@ -1527,7 +1550,9 @@ export function KeylineA2UIRenderer({
           return (
             <div key={comp.id} className="a2ui-json-tree">
               <div className="a2ui-empty">
-                <span className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || "输入合法 JSON 后在此展开树形结构"}</span>
+                <span className="a2ui-empty-desc">
+                  {coerceA2UIText(comp.emptyText) || tr("输入合法 JSON 后在此展开树形结构", "Enter valid JSON to inspect its tree structure here")}
+                </span>
               </div>
             </div>
           );
@@ -1579,7 +1604,7 @@ export function KeylineA2UIRenderer({
                   <img
                     className="a2ui-image-img"
                     src={src}
-                    alt={coerceA2UIText(comp.alt) || "二维码"}
+                    alt={coerceA2UIText(comp.alt) || tr("二维码", "QR Code")}
                     style={{ width: 224, height: 224 }}
                   />
                 </div>
@@ -1587,14 +1612,14 @@ export function KeylineA2UIRenderer({
                 <img
                   className="a2ui-image-img"
                   src={src}
-                  alt={coerceA2UIText(comp.alt) || "预览图片"}
+                  alt={coerceA2UIText(comp.alt) || tr("预览图片", "Preview image")}
                   style={comp.maxHeight ? { maxHeight: comp.maxHeight } : undefined}
                 />
               )
             ) : (
               <div className="a2ui-empty">
                 <div className="a2ui-empty-icon">{renderGlyph(frame === "qr" ? "qr" : "image")}</div>
-                <div className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || "暂无预览图片"}</div>
+                <div className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || tr("暂无预览图片", "No preview image")}</div>
               </div>
             )}
             {caption && <div className="a2ui-image-caption">{caption}</div>}
@@ -1649,7 +1674,7 @@ export function KeylineA2UIRenderer({
           return (
             <div key={comp.id} className="a2ui-empty">
               <div className="a2ui-empty-icon">{renderGlyph("clipboard")}</div>
-              <div className="a2ui-empty-title">{coerceA2UIText(comp.emptyTitle) || "暂无记录"}</div>
+              <div className="a2ui-empty-title">{coerceA2UIText(comp.emptyTitle) || tr("暂无记录", "No items")}</div>
               {emptyDesc && <div className="a2ui-empty-desc">{emptyDesc}</div>}
             </div>
           );
@@ -1850,12 +1875,12 @@ export function KeylineA2UIRenderer({
               <span className="a2ui-search-icon" aria-hidden="true">{renderGlyph("search")}</span>
               {inputNode}
               {comp.clearable && val && (
-                <Tooltip className="a2ui-search-clear-anchor" content="清空搜索" placement="down" renderAnchor={(props) => (
+                <Tooltip className="a2ui-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="a2ui-search-clear"
-                    aria-label="清空搜索"
+                    aria-label={tr("清空搜索", "Clear search")}
                     onClick={() => updateVal("")}
                   >
                     ×
@@ -1925,7 +1950,7 @@ export function KeylineA2UIRenderer({
             variant="compact"
             value={val}
             selectedLabel={selectedLabel}
-            aria-label={coerceA2UIText(comp.label) || "选择"}
+            aria-label={coerceA2UIText(comp.label) || tr("选择", "Select")}
             onChange={(e) => {
               const nextVal = e.target.value;
               const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
@@ -1955,7 +1980,7 @@ export function KeylineA2UIRenderer({
           <label key={comp.id} className="a2ui-switch-label">
             <Switch
               checked={checked}
-              aria-label={label || "开关"}
+              aria-label={label || tr("开关", "Toggle")}
               onChange={(e) => {
                 const nextVal = e.target.checked;
                 const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
@@ -2120,7 +2145,7 @@ export function KeylineA2UIRenderer({
         if (items.length === 0) {
           return (
             <div key={comp.id} className="a2ui-empty" style={{ padding: "16px 12px" }}>
-              <span className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || "暂无时间线记录"}</span>
+              <span className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || tr("暂无时间线记录", "No timeline events")}</span>
             </div>
           );
         }
@@ -2209,6 +2234,7 @@ function A2UITableView({
   onOpenLink?: (href: string) => void;
   onRowClick?: (row: Record<string, unknown>, index: number) => void;
 }) {
+  const { tr } = useI18n();
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
@@ -2255,7 +2281,13 @@ function A2UITableView({
           <TextField
             type="text"
             value={filter}
-            placeholder={searchPlaceholder || `筛选 ${rows.length} 行数据…`}
+            placeholder={
+              searchPlaceholder || tr(
+                "筛选 {count} 行数据…",
+                rows.length === 1 ? "Filter {count} row…" : "Filter {count} rows…",
+                { count: rows.length },
+              )
+            }
             onChange={(e) => setFilter(e.target.value)}
           />
         </div>
@@ -2263,7 +2295,7 @@ function A2UITableView({
       <div className="a2ui-table-scroll" style={maxHeight ? { maxHeight } : undefined}>
         {visibleRows.length === 0 ? (
           <div className="a2ui-empty" style={{ padding: "24px 12px" }}>
-            <span className="a2ui-empty-desc">{emptyText || "暂无数据"}</span>
+            <span className="a2ui-empty-desc">{emptyText || tr("暂无数据", "No data")}</span>
           </div>
         ) : (
           <table className="a2ui-table">
@@ -2377,6 +2409,7 @@ function A2UIChartView({
   title?: string;
   height?: number;
 }) {
+  const { tr } = useI18n();
   const viewportRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
   const lastPaletteSigRef = useRef("");
@@ -2384,7 +2417,7 @@ function A2UIChartView({
   const [hover, setHover] = useState<ChartHover>();
   const [width, setWidth] = useState(0);
   const [theme, setTheme] = useState(0);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const normalizedHeight = normalizeChartHeight(height);
   const serialized = useMemo(() => {
     if (typeof spec === "string") return spec;
@@ -2438,7 +2471,7 @@ function A2UIChartView({
     if (!serialized.trim()) {
       setSvgHtml(null);
       setHover(undefined);
-      setError("");
+      setError(null);
       return;
     }
     if (kind === "vega-lite" && width === 0) return;
@@ -2450,7 +2483,7 @@ function A2UIChartView({
 
     void (async () => {
       try {
-        setError("");
+        setError(null);
         const palette = readA2UIVisualPalette(viewportRef.current);
         if (kind === "mermaid") {
           const mod = await import("../panels/agent-diagram-renderer");
@@ -2484,7 +2517,7 @@ function A2UIChartView({
         stage?.remove();
         if (!cancelled) {
           setHover(undefined);
-          setError(err instanceof Error ? err.message : "这段图表暂时无法显示。");
+          setError(err instanceof Error && err.message ? err.message : "");
         }
       }
     })();
@@ -2517,6 +2550,10 @@ function A2UIChartView({
     };
   }, [hovering]);
 
+  const errorText = error === null
+    ? ""
+    : (error || tr("这段图表暂时无法显示。", "This chart could not be displayed right now."));
+
   return (
     <div className="a2ui-chart-card">
       {title && <div className="a2ui-chart-title">{title}</div>}
@@ -2531,13 +2568,13 @@ function A2UIChartView({
           <div
             ref={chartRef}
             className="a2ui-chart-vega"
-            hidden={Boolean(error)}
+            hidden={Boolean(errorText)}
             style={normalizedHeight ? { minHeight: normalizedHeight } : undefined}
           />
         )}
-        {error ? (
+        {errorText ? (
           <div className="a2ui-empty" style={{ padding: "18px 12px" }}>
-            <span className="a2ui-empty-desc">{error}</span>
+            <span className="a2ui-empty-desc">{errorText}</span>
           </div>
         ) : kind === "mermaid" ? (
           <div
@@ -2547,7 +2584,7 @@ function A2UIChartView({
             dangerouslySetInnerHTML={svgHtml ? { __html: svgHtml } : undefined}
           />
         ) : null}
-        {kind === "vega-lite" && !error && hover && <AgentChartTooltip hover={hover} />}
+        {kind === "vega-lite" && !errorText && hover && <AgentChartTooltip hover={hover} />}
       </div>
     </div>
   );

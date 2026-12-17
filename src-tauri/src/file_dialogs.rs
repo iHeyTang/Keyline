@@ -16,7 +16,9 @@ use crate::launcher::pinned::is_pinned_label;
 const MAX_EXPORT_BYTES: usize = 96 * 1024 * 1024;
 const MAX_PICK_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_NAME_BYTES: usize = 240;
-const WRITE_ERROR: &str = "无法写入所选文件。";
+fn write_error() -> &'static str {
+    crate::i18n::tr("无法写入所选文件。", "Could not write to the selected file.")
+}
 
 fn friendly(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -50,7 +52,11 @@ impl FileSaveState {
         if (panel && (active.contains("launcher") || active.contains("context")))
             || !active.insert(label.to_owned())
         {
-            return Err("请先关闭已打开的系统对话框。".into());
+            return Err(crate::i18n::tr(
+                "请先关闭已打开的系统对话框。",
+                "Please close the open system dialog first.",
+            )
+            .into());
         }
         Ok(SaveDialog(self.0.clone(), label.to_owned()))
     }
@@ -93,7 +99,10 @@ pub(crate) fn pick_files(window: &WebviewWindow, title: &'static str) -> Result<
         .blocking_pick_files()
         .unwrap_or_default()
         .into_iter()
-        .map(|file| file.into_path().map_err(|_| "附件必须是本地文件。".into()))
+        .map(|file| {
+            file.into_path()
+                .map_err(|_| crate::i18n::tr("附件必须是本地文件。", "Attachments must be local files.").into())
+        })
         .collect()
 }
 
@@ -167,7 +176,7 @@ pub(crate) fn sanitize_name(input: &str) -> String {
         .collect();
     let name = sanitized.trim_matches(['.', ' ']);
     if name.is_empty() {
-        return "导出文件".into();
+        return crate::i18n::tr("导出文件", "export").into();
     }
     let stem = name.split('.').next().unwrap_or_default().trim_end();
     let stem = stem.to_ascii_uppercase();
@@ -200,21 +209,24 @@ pub(crate) fn sanitize_name(input: &str) -> String {
 }
 
 pub(crate) fn write_export(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or(WRITE_ERROR)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| WRITE_ERROR)?;
-    temporary.write_all(bytes).map_err(|_| WRITE_ERROR)?;
-    temporary.as_file().sync_all().map_err(|_| WRITE_ERROR)?;
-    temporary.persist(path).map_err(|_| WRITE_ERROR)?;
+    let err = write_error();
+    let parent = path.parent().ok_or(err)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| err)?;
+    temporary.write_all(bytes).map_err(|_| err)?;
+    temporary.as_file().sync_all().map_err(|_| err)?;
+    temporary.persist(path).map_err(|_| err)?;
     Ok(())
 }
 
 pub(crate) fn copy_export(source: &Path, destination: &Path) -> Result<(), String> {
-    let parent = destination.parent().ok_or(WRITE_ERROR)?;
-    let mut src_file = fs::File::open(source).map_err(|_| "无法读取源文件。".to_owned())?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| WRITE_ERROR)?;
-    std::io::copy(&mut src_file, &mut temporary).map_err(|_| WRITE_ERROR)?;
-    temporary.as_file().sync_all().map_err(|_| WRITE_ERROR)?;
-    temporary.persist(destination).map_err(|_| WRITE_ERROR)?;
+    let err = write_error();
+    let parent = destination.parent().ok_or(err)?;
+    let mut src_file = fs::File::open(source)
+        .map_err(|_| crate::i18n::tr("无法读取源文件。", "Could not read the source file.").to_owned())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| err)?;
+    std::io::copy(&mut src_file, &mut temporary).map_err(|_| err)?;
+    temporary.as_file().sync_all().map_err(|_| err)?;
+    temporary.persist(destination).map_err(|_| err)?;
     Ok(())
 }
 
@@ -252,22 +264,41 @@ pub async fn tool_save_file(
     text: Option<String>,
     base64: Option<String>,
 ) -> Result<bool, String> {
-    let slot = window_slot(window.label()).ok_or("当前窗口无法保存文件。")?;
+    let slot = window_slot(window.label()).ok_or(crate::i18n::tr(
+        "当前窗口无法保存文件。",
+        "This window cannot save files.",
+    ))?;
     let bytes = match (text, base64) {
         (Some(t), None) => t.into_bytes(),
-        (None, Some(b64)) => STANDARD
-            .decode(b64.trim())
-            .map_err(|_| "导出文件的二进制内容无效。".to_owned())?,
-        _ => return Err("请提供要导出的文本或二进制内容。".into()),
+        (None, Some(b64)) => STANDARD.decode(b64.trim()).map_err(|_| {
+            crate::i18n::tr(
+                "导出文件的二进制内容无效。",
+                "Invalid binary content for file export.",
+            )
+            .to_owned()
+        })?,
+        _ => {
+            return Err(crate::i18n::tr(
+                "请提供要导出的文本或二进制内容。",
+                "Please provide text or binary content to export.",
+            )
+            .into())
+        }
     };
     if bytes.len() > MAX_EXPORT_BYTES {
-        return Err("导出文件大小不能超过 96 MiB。".into());
+        return Err(crate::i18n::tr(
+            "导出文件大小不能超过 96 MiB。",
+            "Exported file size cannot exceed 96 MiB.",
+        )
+        .into());
     }
     let name = sanitize_name(&suggested_name);
     let _dialog = state.begin(slot)?;
-    let selected = tauri::async_runtime::spawn_blocking(move || save_file(&window, "保存文件", name))
-        .await
-        .map_err(friendly)??;
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        save_file(&window, crate::i18n::tr("保存文件", "Save File"), name)
+    })
+    .await
+    .map_err(friendly)??;
     let Some(path) = selected else {
         return Ok(false);
     };
@@ -282,15 +313,21 @@ pub async fn tool_pick_image(
     window: WebviewWindow,
     state: State<'_, FileSaveState>,
 ) -> Result<Option<PickedImagePayload>, String> {
-    let slot = window_slot(window.label()).ok_or("当前窗口无法选择图片。")?;
+    let slot = window_slot(window.label()).ok_or(crate::i18n::tr(
+        "当前窗口无法选择图片。",
+        "This window cannot pick images.",
+    ))?;
     let _dialog = state.begin(slot)?;
     let selected = tauri::async_runtime::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
         #[cfg(target_os = "macos")]
         if is_transient_panel(window.label()) {
             return crate::platform::run_panel_modal(&window, || {
                 rfd::FileDialog::new()
-                    .set_title("选择图片")
-                    .add_filter("图片文件", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"])
+                    .set_title(crate::i18n::tr("选择图片", "Select Image"))
+                    .add_filter(
+                        crate::i18n::tr("图片文件", "Image Files"),
+                        &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"],
+                    )
                     .pick_file()
             });
         }
@@ -299,8 +336,11 @@ pub async fn tool_pick_image(
             .dialog()
             .file()
             .set_parent(&window)
-            .set_title("选择图片")
-            .add_filter("图片文件", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"])
+            .set_title(crate::i18n::tr("选择图片", "Select Image"))
+            .add_filter(
+                crate::i18n::tr("图片文件", "Image Files"),
+                &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"],
+            )
             .blocking_pick_file()
             .map(|file| file.into_path().map_err(friendly))
             .transpose()
@@ -312,11 +352,19 @@ pub async fn tool_pick_image(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || -> Result<Option<PickedImagePayload>, String> {
-        let meta = fs::metadata(&path).map_err(|_| "无法读取所选图片。".to_owned())?;
+        let meta = fs::metadata(&path).map_err(|_| {
+            crate::i18n::tr("无法读取所选图片。", "Could not read the selected image.").to_owned()
+        })?;
         if meta.len() as usize > MAX_PICK_IMAGE_BYTES {
-            return Err("图片大小不能超过 16 MiB。".into());
+            return Err(crate::i18n::tr(
+                "图片大小不能超过 16 MiB。",
+                "Image size cannot exceed 16 MiB.",
+            )
+            .into());
         }
-        let bytes = fs::read(&path).map_err(|_| "无法读取所选图片。".to_owned())?;
+        let bytes = fs::read(&path).map_err(|_| {
+            crate::i18n::tr("无法读取所选图片。", "Could not read the selected image.").to_owned()
+        })?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())

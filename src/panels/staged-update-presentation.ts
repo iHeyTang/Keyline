@@ -3,6 +3,7 @@ import type {
   RuntimeWorkActiveItem,
   UpdateStateSnapshot,
 } from "../../packages/agent/protocol.ts";
+import { tr } from "../shared/i18n.ts";
 
 export type StagedUpdateCardVisualState = "ui_only" | "draining" | "busy" | "ready";
 export type StagedUpdateTone = "accent" | "busy" | "draining" | "success";
@@ -69,25 +70,49 @@ export interface StagedUpdatePopoverPosition {
 function formatActiveItemKind(kind: RuntimeWorkActiveItem["kind"]): string {
   switch (kind) {
     case "foreground_chat":
-      return "对话";
+      return tr("对话", "Chat");
     case "matter":
-      return "任务";
+      return tr("任务", "Task");
     case "async_command":
-      return "命令";
+      return tr("命令", "Command");
     case "browser":
-      return "网页";
+      return tr("网页", "Web");
     default:
-      return "任务";
+      return tr("任务", "Task");
   }
 }
 
 export function formatPlannedRestartResumeWhisper(summary: PlannedRestartResumeSummary): string {
   const parts: string[] = [];
-  if (summary.resumedCount > 0) parts.push(`已自动续跑 ${summary.resumedCount} 项任务`);
-  if (summary.reattachedAsyncCommandCount > 0) parts.push(`已重新接管 ${summary.reattachedAsyncCommandCount} 条后台命令`);
-  if (summary.failedCount > 0) parts.push(`另有 ${summary.failedCount} 项需手动确认`);
-  if (parts.length === 0) return "Keyline 已平滑更新完成";
-  return `Keyline 已更新完成：${parts.join("，")}`;
+  if (summary.resumedCount > 0) {
+    parts.push(tr(
+      "已自动续跑 {n} 项任务",
+      summary.resumedCount === 1 ? "resumed 1 task" : "resumed {n} tasks",
+      { n: summary.resumedCount },
+    ));
+  }
+  if (summary.reattachedAsyncCommandCount > 0) {
+    parts.push(tr(
+      "已重新接管 {n} 条后台命令",
+      summary.reattachedAsyncCommandCount === 1
+        ? "reattached 1 background command"
+        : "reattached {n} background commands",
+      { n: summary.reattachedAsyncCommandCount },
+    ));
+  }
+  if (summary.failedCount > 0) {
+    parts.push(tr(
+      "另有 {n} 项需手动确认",
+      summary.failedCount === 1
+        ? "1 item needs manual confirmation"
+        : "{n} items need manual confirmation",
+      { n: summary.failedCount },
+    ));
+  }
+  if (parts.length === 0) return tr("Keyline 已平滑更新完成", "Keyline updated smoothly");
+  return tr("Keyline 已更新完成：{summary}", "Keyline updated: {summary}", {
+    summary: parts.join(tr("，", ", ")),
+  });
 }
 
 export function computeStagedUpdatePopoverPosition(
@@ -145,35 +170,61 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     ? `v${staged.version}`
     : (staged.revision ? staged.revision.slice(0, 7) : `v${staged.version}`);
   const versionMeta = isRelease
-    ? `正式版 ${versionTag}`
-    : `开发版 · ${versionTag}`;
+    ? tr("正式版 {version}", "Release {version}", { version: versionTag })
+    : tr("开发版 · {version}", "Dev · {version}", { version: versionTag });
   const headerMeta = isRelease
-    ? `Keyline v${staged.version} 更新包已就绪`
-    : `Keyline 开发版 (${versionTag}) 已就绪`;
+    ? tr("Keyline v{version} 更新包已就绪", "Keyline v{version} update ready", { version: staged.version })
+    : tr("Keyline 开发版 ({version}) 已就绪", "Keyline Dev ({version}) ready", { version: versionTag });
   const tooltip = work.activeItems.length > 0
-    ? `${headerMeta}\n当前活跃工作：\n${work.activeItems.map((item) => `• ${item.title}`).join("\n")}\n点击展开详情与操作`
-    : `${headerMeta}\n当前没有进行中的任务，点击展开更新操作`;
+    ? tr(
+      "{header}\n当前活跃工作：\n{items}\n点击展开详情与操作",
+      "{header}\nActive work:\n{items}\nClick to view details & actions",
+      {
+        header: headerMeta,
+        items: work.activeItems.map((item) => `• ${item.title}`).join("\n"),
+      },
+    )
+    : tr(
+      "{header}\n当前没有进行中的任务，点击展开更新操作",
+      "{header}\nNo active tasks. Click to view update actions",
+      { header: headerMeta },
+    );
 
   if (staged.uiOnly && !work.uiCoupledBusy) {
     return {
       visualState: "ui_only",
       tone: "success",
-      stripLabel: "界面更新",
-      stripTag: "免重启",
-      title: isRelease ? `新版 ${versionTag} 就绪` : "界面更新已就绪",
+      stripLabel: tr("界面更新", "UI Update"),
+      stripTag: tr("免重启", "Hot Swap"),
+      title: isRelease
+        ? tr("新版 {version} 就绪", "{version} Ready", { version: versionTag })
+        : tr("界面更新已就绪", "UI Update Ready"),
       versionMeta,
-      statusBadge: "0 中断热切",
+      statusBadge: tr("0 中断热切", "Zero-Downtime Swap"),
       detail: activeCount > 0
-        ? `${activeCount} 项后台保持运行`
-        : `${versionTag} · 0 中断热切`,
+        ? tr(
+          "{count} 项后台保持运行",
+          activeCount === 1 ? "1 background task keeps running" : "{count} background tasks keep running",
+          { count: activeCount },
+        )
+        : tr("{version} · 0 中断热切", "{version} · Zero-downtime swap", { version: versionTag }),
       explanation: activeCount > 0
-        ? `本次仅包含界面改动，直接热切不会中断后台运行中的 ${activeCount} 项工作。`
-        : "本次仅包含界面改动，可直接热切至新版本，无需重启后台服务。",
-      footerHint: "不中断后台任务",
+        ? tr(
+          "本次仅包含界面改动，直接热切不会中断后台运行中的 {count} 项工作。",
+          activeCount === 1
+            ? "This update only changes the UI. Hot-swapping won't interrupt the 1 running background task."
+            : "This update only changes the UI. Hot-swapping won't interrupt the {count} running background tasks.",
+          { count: activeCount },
+        )
+        : tr(
+          "本次仅包含界面改动，可直接热切至新版本，无需重启后台服务。",
+          "This update only changes the UI. You can hot-swap immediately without restarting background services.",
+        ),
+      footerHint: tr("不中断后台任务", "Background tasks uninterrupted"),
       activeItems,
       tooltip,
-      applyLabel: "热切界面",
-      drainLabel: "空闲时更新",
+      applyLabel: tr("热切界面", "Hot-Swap UI"),
+      drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: false,
       draining: false,
     };
@@ -186,20 +237,36 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     return {
       visualState: "draining",
       tone: "draining",
-      stripLabel: "待空闲更新",
-      stripTag: `${waitingCount} 项`,
-      title: "待空闲自动更新",
+      stripLabel: tr("待空闲更新", "Update Pending"),
+      stripTag: tr("{count} 项", "{count} left", { count: waitingCount }),
+      title: tr("待空闲自动更新", "Auto-Update When Idle"),
       versionMeta,
-      statusBadge: `等待 ${waitingCount} 项`,
-      detail: `等待当前 ${waitingCount} 项完成…`,
+      statusBadge: tr("等待 {count} 项", "Waiting on {count}", { count: waitingCount }),
+      detail: tr(
+        "等待当前 {count} 项完成…",
+        waitingCount === 1 ? "Waiting for 1 active item to finish…" : "Waiting for {count} active items to finish…",
+        { count: waitingCount },
+      ),
       explanation: staged.uiOnly
-        ? `已开启空闲自动更新，当前 ${waitingCount} 个内嵌浏览器会话结束后将自动切换界面。`
-        : `已开启空闲自动更新，当前 ${waitingCount} 项工作全部完成后将自动平滑重启并切换。`,
-      footerHint: "完成后自动切换",
+        ? tr(
+          "已开启空闲自动更新，当前 {count} 个内嵌浏览器会话结束后将自动切换界面。",
+          waitingCount === 1
+            ? "Auto-update when idle is armed. The UI will switch automatically once the 1 embedded browser session ends."
+            : "Auto-update when idle is armed. The UI will switch automatically once all {count} embedded browser sessions end.",
+          { count: waitingCount },
+        )
+        : tr(
+          "已开启空闲自动更新，当前 {count} 项工作全部完成后将自动平滑重启并切换。",
+          waitingCount === 1
+            ? "Auto-update when idle is armed. Keyline will smoothly restart and update once the 1 active item finishes."
+            : "Auto-update when idle is armed. Keyline will smoothly restart and update once all {count} active items finish.",
+          { count: waitingCount },
+        ),
+      footerHint: tr("完成后自动切换", "Switches automatically when done"),
       activeItems,
       tooltip,
-      applyLabel: staged.uiOnly ? "立即重启" : "立即平滑重启",
-      drainLabel: "取消等待",
+      applyLabel: staged.uiOnly ? tr("立即重启", "Restart Now") : tr("立即平滑重启", "Smooth Restart Now"),
+      drainLabel: tr("取消等待", "Cancel Wait"),
       showDrainButton: false,
       draining: true,
     };
@@ -209,18 +276,23 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     return {
       visualState: "busy",
       tone: "busy",
-      stripLabel: "界面更新",
-      stripTag: "网页中",
-      title: isRelease ? `新版 ${versionTag} 就绪` : "界面更新已就绪",
+      stripLabel: tr("界面更新", "UI Update"),
+      stripTag: tr("网页中", "Browser"),
+      title: isRelease
+        ? tr("新版 {version} 就绪", "{version} Ready", { version: versionTag })
+        : tr("界面更新已就绪", "UI Update Ready"),
       versionMeta,
-      statusBadge: "网页会话中",
-      detail: "浏览器会话中 · 暂不打断",
-      explanation: "当前有内嵌浏览器会话正在运行，已暂缓自动切换。可预约空闲后自动更新，或现在立即重启。",
-      footerHint: "新包已暂存本地",
+      statusBadge: tr("网页会话中", "Browser Active"),
+      detail: tr("浏览器会话中 · 暂不打断", "Browser session active · Deferred"),
+      explanation: tr(
+        "当前有内嵌浏览器会话正在运行，已暂缓自动切换。可预约空闲后自动更新，或现在立即重启。",
+        "An embedded browser session is currently running, so automatic switching is paused. You can schedule an update when idle or restart now.",
+      ),
+      footerHint: tr("新包已暂存本地", "Update staged locally"),
       activeItems,
       tooltip,
-      applyLabel: "立即重启",
-      drainLabel: "空闲时更新",
+      applyLabel: tr("立即重启", "Restart Now"),
+      drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: true,
       draining: false,
     };
@@ -230,18 +302,27 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     return {
       visualState: "busy",
       tone: "busy",
-      stripLabel: "新版本就绪",
-      stripTag: activeCount > 0 ? `${activeCount} 项` : "运行中",
-      title: isRelease ? `新版 ${versionTag} 就绪` : "新版本已就绪",
+      stripLabel: tr("新版本就绪", "Update Ready"),
+      stripTag: activeCount > 0 ? tr("{count} 项", "{count} busy", { count: activeCount }) : tr("运行中", "Busy"),
+      title: isRelease
+        ? tr("新版 {version} 就绪", "{version} Ready", { version: versionTag })
+        : tr("新版本已就绪", "Update Ready"),
       versionMeta,
-      statusBadge: activeCount > 0 ? `${activeCount} 项进行中` : "任务进行中",
-      detail: activeCount > 0 ? `${activeCount} 项进行中 · 暂不打断` : "任务进行中 · 暂不打断",
-      explanation: "检测到进行中的工作，暂不自动打断。可预约空闲时自动更新；立即平滑重启会保存任务进度并在重启后自动续跑。",
-      footerHint: "新包已暂存本地",
+      statusBadge: activeCount > 0
+        ? tr("{count} 项进行中", "{count} active", { count: activeCount })
+        : tr("任务进行中", "Tasks Active"),
+      detail: activeCount > 0
+        ? tr("{count} 项进行中 · 暂不打断", "{count} active · Not interrupting", { count: activeCount })
+        : tr("任务进行中 · 暂不打断", "Tasks active · Not interrupting"),
+      explanation: tr(
+        "检测到进行中的工作，暂不自动打断。可预约空闲时自动更新；立即平滑重启会保存任务进度并在重启后自动续跑。",
+        "Active work detected, so updates won't interrupt automatically. Schedule an update when idle, or run a smooth restart to save progress and auto-resume.",
+      ),
+      footerHint: tr("新包已暂存本地", "Update staged locally"),
       activeItems,
       tooltip,
-      applyLabel: "立即平滑重启",
-      drainLabel: "空闲时更新",
+      applyLabel: tr("立即平滑重启", "Smooth Restart Now"),
+      drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: true,
       draining: false,
     };
@@ -250,18 +331,23 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
   return {
     visualState: "ready",
     tone: "accent",
-    stripLabel: "新版本就绪",
-    stripTag: "可更新",
-    title: isRelease ? `新版 ${versionTag} 就绪` : "新版本已就绪",
+    stripLabel: tr("新版本就绪", "Update Ready"),
+    stripTag: tr("可更新", "Ready"),
+    title: isRelease
+      ? tr("新版 {version} 就绪", "{version} Ready", { version: versionTag })
+      : tr("新版本已就绪", "Update Ready"),
     versionMeta,
-    statusBadge: "空闲可切换",
-    detail: `${versionTag} · 空闲可切换`,
-    explanation: "当前没有进行中的任务，可随时平滑重启并切换到新版本。",
-    footerHint: "新包已暂存本地",
+    statusBadge: tr("空闲可切换", "Ready to Switch"),
+    detail: tr("{version} · 空闲可切换", "{version} · Idle & ready", { version: versionTag }),
+    explanation: tr(
+      "当前没有进行中的任务，可随时平滑重启并切换到新版本。",
+      "No active tasks right now. You can smoothly restart and switch to the new version anytime.",
+    ),
+    footerHint: tr("新包已暂存本地", "Update staged locally"),
     activeItems,
     tooltip,
-    applyLabel: "立即更新重启",
-    drainLabel: "空闲时更新",
+    applyLabel: tr("立即更新重启", "Update & Restart"),
+    drainLabel: tr("空闲时更新", "Update When Idle"),
     showDrainButton: false,
     draining: false,
   };

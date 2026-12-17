@@ -4,6 +4,7 @@ import {
   pickOnlinePeerWorkstations,
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation.ts";
+import { tr } from "../shared/i18n.ts";
 
 export type SidebarAccountPresenceTone = "online" | "connecting" | "offline";
 export type SidebarAccountSubtitleTone = "warn" | "online" | "muted";
@@ -38,11 +39,11 @@ export function describeSidebarAccountDock(
     return null;
   }
 
-  const displayName = (cloudStatus.user.displayName || cloudStatus.user.email || "Keyline 用户").trim();
+  const displayName = (cloudStatus.user.displayName || cloudStatus.user.email || tr("Keyline 用户", "Keyline User")).trim();
   const email = cloudStatus.user.email || "";
   const initial = (displayName || email || "K").slice(0, 1).toUpperCase() || "K";
   const regionLabel = formatCloudRegionLabel(cloudStatus.user.region);
-  const deviceName = cloudStatus.deviceName || "当前设备";
+  const deviceName = cloudStatus.deviceName || tr("当前设备", "This device");
   const onlinePeers = pickOnlinePeerWorkstations(cloudStatus.devices ?? []);
   const pendingApprovalCount = cloudStatus.remotePendingApprovals?.length ?? 0;
 
@@ -59,22 +60,54 @@ export function describeSidebarAccountDock(
   let subtitleTone: SidebarAccountSubtitleTone = "muted";
 
   if (pendingApprovalCount > 0) {
-    subtitle = `${pendingApprovalCount} 项异机审批待处理`;
+    subtitle = tr(
+      "{count} 项异机审批待处理",
+      pendingApprovalCount === 1
+        ? "{count} remote approval pending"
+        : "{count} remote approvals pending",
+      { count: pendingApprovalCount },
+    );
     subtitleTone = "warn";
   } else if (presenceTone === "online" && onlinePeers.length > 0) {
-    subtitle = `在线 · ${onlinePeers.length} 台同事工位`;
+    subtitle = tr(
+      "在线 · {count} 台同事工位",
+      onlinePeers.length === 1
+        ? "Online · {count} peer workstation"
+        : "Online · {count} peer workstations",
+      { count: onlinePeers.length },
+    );
     subtitleTone = "online";
   } else if (presenceTone === "online") {
-    subtitle = "云端已连接";
+    subtitle = tr("云端已连接", "Cloud connected");
     subtitleTone = "muted";
   } else if (presenceTone === "connecting") {
-    subtitle = "正在连接云端…";
+    subtitle = tr("正在连接云端…", "Connecting to cloud…");
     subtitleTone = "muted";
   }
 
   const tooltipParts = [displayName, presenceLabel];
-  if (onlinePeers.length > 0) tooltipParts.push(`${onlinePeers.length} 台在线同事工位`);
-  if (pendingApprovalCount > 0) tooltipParts.push(`${pendingApprovalCount} 项待审批`);
+  if (onlinePeers.length > 0) {
+    tooltipParts.push(
+      tr(
+        "{count} 台在线同事工位",
+        onlinePeers.length === 1
+          ? "{count} online peer workstation"
+          : "{count} online peer workstations",
+        { count: onlinePeers.length },
+      ),
+    );
+  }
+  if (pendingApprovalCount > 0) {
+    tooltipParts.push(
+      tr(
+        "{count} 项待审批",
+        pendingApprovalCount === 1
+          ? "{count} pending approval"
+          : "{count} pending approvals",
+        { count: pendingApprovalCount },
+      ),
+    );
+  }
 
   return {
     signedIn: true,

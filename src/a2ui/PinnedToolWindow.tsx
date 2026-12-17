@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 import { ToolPanelHost } from "./ToolPanelHost";
 import "./a2ui.css";
 
@@ -17,8 +18,10 @@ interface PinnedToolBoot {
 const IS_MACOS = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
 
 export function PinnedToolWindow() {
+  const { tr } = useI18n();
   const [boot, setBoot] = useState<PinnedToolBoot | null>(null);
   const [error, setError] = useState("");
+  const [hasGenericError, setHasGenericError] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
 
   useEffect(() => {
@@ -30,7 +33,12 @@ export function PinnedToolWindow() {
         setAlwaysOnTop(Boolean(payload.alwaysOnTop));
       })
       .catch((err) => {
-        if (active) setError(typeof err === "string" ? err : "无法加载工具窗口。");
+        if (!active) return;
+        if (typeof err === "string") {
+          setError(err);
+        } else {
+          setHasGenericError(true);
+        }
       });
     return () => { active = false; };
   }, []);
@@ -56,17 +64,19 @@ export function PinnedToolWindow() {
     }
   };
 
+  const errorMessage = error || (hasGenericError ? tr("无法加载工具窗口。", "Unable to load the tool window.") : "");
+
   return (
     <div className="pinned-tool-shell" data-macos={IS_MACOS ? "true" : undefined}>
       <header className="pinned-tool-header" data-tauri-drag-region>
         <div className="pinned-tool-title-group" data-tauri-drag-region>
           <span className="pinned-tool-title" data-tauri-drag-region>
-            {boot?.title || "Keyline 工具"}
+            {boot?.title || tr("Keyline 工具", "Keyline Tool")}
           </span>
         </div>
         <div className="pinned-tool-actions">
           <Tooltip
-            content={alwaysOnTop ? "取消窗口置顶" : "保持窗口始终置顶"}
+            content={alwaysOnTop ? tr("取消窗口置顶", "Unpin from top") : tr("保持窗口始终置顶", "Keep window always on top")}
             delay="slow"
             renderAnchor={(props) => (
               <Button
@@ -76,17 +86,17 @@ export function PinnedToolWindow() {
                 aria-pressed={alwaysOnTop}
                 onClick={() => { void toggleAlwaysOnTop(); }}
               >
-                {alwaysOnTop ? "已置顶" : "置顶"}
+                {alwaysOnTop ? tr("已置顶", "Pinned") : tr("置顶", "Pin")}
               </Button>
             )}
           />
         </div>
       </header>
       <main className="pinned-tool-body">
-        {error ? (
+        {errorMessage ? (
           <div className="a2ui-empty">
-            <div className="a2ui-empty-title">无法加载独立工具窗口</div>
-            <div className="a2ui-empty-desc">{error}</div>
+            <div className="a2ui-empty-title">{tr("无法加载独立工具窗口", "Unable to load pinned tool window")}</div>
+            <div className="a2ui-empty-desc">{errorMessage}</div>
           </div>
         ) : boot ? (
           <ToolPanelHost
@@ -97,7 +107,7 @@ export function PinnedToolWindow() {
           />
         ) : (
           <div className="a2ui-empty">
-            <div className="a2ui-empty-desc">正在打开工具…</div>
+            <div className="a2ui-empty-desc">{tr("正在打开工具…", "Opening tool…")}</div>
           </div>
         )}
       </main>

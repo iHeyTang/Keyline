@@ -5,6 +5,7 @@ import {
   detectSystemPermissionFromMessage,
   type SystemPermissionKind,
 } from "./system-permissions";
+import { tr, useI18n } from "./i18n.ts";
 
 interface NativeVoiceEvent {
   state: "listening" | "stopped" | "error";
@@ -28,12 +29,14 @@ interface WebSpeechRecognitionLike {
 export function useVoiceDictation({
   getCurrentText,
   onTextChange,
-  locale = "zh-CN",
+  locale,
 }: {
   getCurrentText: () => string;
   onTextChange: (nextText: string) => void;
   locale?: string;
 }) {
+  const { locale: appLocale } = useI18n();
+  const effectiveLocale = locale ?? appLocale;
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [permissionKind, setPermissionKind] = useState<SystemPermissionKind | null>(null);
@@ -70,7 +73,7 @@ export function useVoiceDictation({
       } else if (payload.state === "error") {
         activeSessionRef.current = false;
         setListening(false);
-        const msg = payload.error || "语音输入失败。";
+        const msg = payload.error || tr("语音输入失败。", "Voice dictation failed.");
         setError(msg);
         setPermissionKind(payload.permissionKind ?? detectSystemPermissionFromMessage(msg));
       } else {
@@ -117,11 +120,11 @@ export function useVoiceDictation({
     if (isTauri()) {
       try {
         setListening(true);
-        await invoke("voice_dictation_start", { locale });
+        await invoke("voice_dictation_start", { locale: effectiveLocale });
       } catch (failure) {
         activeSessionRef.current = false;
         setListening(false);
-        const msg = typeof failure === "string" ? failure : "无法启动语音输入。";
+        const msg = typeof failure === "string" ? failure : tr("无法启动语音输入。", "Unable to start voice dictation.");
         setError(msg);
         setPermissionKind(detectSystemPermissionFromMessage(msg));
       }
@@ -135,12 +138,12 @@ export function useVoiceDictation({
     const Ctor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
     if (!Ctor) {
       activeSessionRef.current = false;
-      setError("当前环境不支持语音输入。");
+      setError(tr("当前环境不支持语音输入。", "Voice dictation is not supported in this environment."));
       return;
     }
     try {
       const rec = new Ctor();
-      rec.lang = locale;
+      rec.lang = effectiveLocale;
       rec.continuous = true;
       rec.interimResults = true;
       rec.onresult = (event) => {
@@ -156,7 +159,11 @@ export function useVoiceDictation({
       rec.onerror = (event) => {
         activeSessionRef.current = false;
         setListening(false);
-        setError(event.error ? `语音识别出错：${event.error}` : "语音识别出错。");
+        setError(
+          event.error
+            ? tr("语音识别出错：{error}", "Speech recognition error: {error}", { error: event.error })
+            : tr("语音识别出错。", "Speech recognition error."),
+        );
       };
       rec.onend = () => {
         activeSessionRef.current = false;
@@ -169,9 +176,9 @@ export function useVoiceDictation({
     } catch {
       activeSessionRef.current = false;
       setListening(false);
-      setError("无法启动浏览器语音输入。");
+      setError(tr("无法启动浏览器语音输入。", "Unable to start browser voice dictation."));
     }
-  }, [combineWithPrefix, locale]);
+  }, [combineWithPrefix, effectiveLocale]);
 
   const toggle = useCallback(() => {
     if (listening) {

@@ -6,6 +6,7 @@ import {
   type PetConfig,
   type PetRegistry,
 } from "@mofli/core";
+import { tr } from "../shared/i18n.ts";
 import { createMofliRenderer } from "./mofli-renderer";
 
 export interface MountMofliPetOptions {
@@ -42,6 +43,7 @@ export interface MountedMofliPet {
   setPose(pose: Record<string, number>): void;
   setChoreography(activity: Activity, mood: Mood, stateIndex: number): void;
   setGazeTarget(target: HTMLElement | Window | null): void;
+  setAriaLabel(label: string): void;
   nudgeTap(): void;
   destroy(): void;
 }
@@ -84,7 +86,10 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   if (interactive) {
     svg.setAttribute("role", "button");
     svg.setAttribute("tabindex", "0");
-    svg.setAttribute("aria-label", ariaLabel || `${engine.getSkin().name}，点击可互动`);
+    svg.setAttribute(
+      "aria-label",
+      ariaLabel || tr("{name}，点击可互动", "{name}, click to interact", { name: engine.getSkin().name }),
+    );
     svg.style.width = "100%";
     svg.style.height = "100%";
     svg.style.touchAction = "none";
@@ -492,6 +497,11 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     },
     setGazeTarget(target: HTMLElement | Window | null) {
       bindGazeTarget(target);
+    },
+    setAriaLabel(label: string) {
+      if (interactive) {
+        svg.setAttribute("aria-label", label);
+      }
     },
     nudgeTap() {
       lastInteractionMs = performance.now();

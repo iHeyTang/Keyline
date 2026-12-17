@@ -5,6 +5,7 @@ import {
   parseZipDirectory,
   type ZipEntryInfo,
 } from "./artifact-preview-model.ts";
+import { tr } from "../shared/i18n.ts";
 
 /* --------------------------------------------------------------------------
    Shared Types for Rich Document, Spreadsheet, Presentation, EPUB & Email
@@ -902,7 +903,10 @@ function hasVisibleInlineContent(inlines: RichInlineNode[]): boolean {
 export async function parseDocxBytes(bytes: Uint8Array): Promise<ParsedRichDocument> {
   const zip = openZipLookup(bytes);
   if (zip.entries.length === 0) {
-    throw new Error("无法解析该 Word 文档（ZIP 结构无效或已加密）。");
+    throw new Error(tr(
+      "无法解析该 Word 文档（ZIP 结构无效或已加密）。",
+      "Unable to parse this Word document (invalid ZIP structure or encrypted).",
+    ));
   }
 
   // Locate main document path from _rels/.rels or default word/document.xml
@@ -917,7 +921,10 @@ export async function parseDocxBytes(bytes: Uint8Array): Promise<ParsedRichDocum
 
   const docXml = await zip.readText(docPath);
   if (!docXml) {
-    throw new Error("文档缺少正文内容（word/document.xml），可能为加密或损坏的 DOCX 文件。");
+    throw new Error(tr(
+      "文档缺少正文内容（word/document.xml），可能为加密或损坏的 DOCX 文件。",
+      "Document is missing body content (word/document.xml). The DOCX file may be encrypted or corrupted.",
+    ));
   }
 
   const docDir = docPath.includes("/") ? docPath.slice(0, docPath.lastIndexOf("/")) : "";
@@ -1517,7 +1524,10 @@ export async function parseOdtBytes(bytes: Uint8Array): Promise<ParsedRichDocume
   const zip = openZipLookup(bytes);
   const contentXml = await zip.readText("content.xml");
   if (!contentXml) {
-    throw new Error("无法解析该 ODT 文档（缺少 content.xml）。");
+    throw new Error(tr(
+      "无法解析该 ODT 文档（缺少 content.xml）。",
+      "Unable to parse this ODT document (missing content.xml).",
+    ));
   }
   const contentDoc = parseXml(contentXml);
   const styles = parseOdfAutoStyles(contentDoc);
@@ -2151,7 +2161,10 @@ export async function parseXlsxBytes(bytes: Uint8Array): Promise<ParsedSpreadshe
   const zip = openZipLookup(bytes);
   const workbookXml = await zip.readText("xl/workbook.xml");
   if (!workbookXml) {
-    throw new Error("无法解析该 Excel 工作簿（缺少 xl/workbook.xml，文件可能已加密或损坏）。");
+    throw new Error(tr(
+      "无法解析该 Excel 工作簿（缺少 xl/workbook.xml，文件可能已加密或损坏）。",
+      "Unable to parse this Excel workbook (missing xl/workbook.xml; file may be encrypted or corrupted).",
+    ));
   }
 
   const [relsXml, sharedStringsXml, stylesXml] = await Promise.all([
@@ -2336,7 +2349,10 @@ export async function parseOdsBytes(bytes: Uint8Array): Promise<ParsedSpreadshee
   const zip = openZipLookup(bytes);
   const contentXml = await zip.readText("content.xml");
   if (!contentXml) {
-    throw new Error("无法解析该 ODS 表格（缺少 content.xml）。");
+    throw new Error(tr(
+      "无法解析该 ODS 表格（缺少 content.xml）。",
+      "Unable to parse this ODS spreadsheet (missing content.xml).",
+    ));
   }
   const doc = parseXml(contentXml);
   const sheets: SpreadsheetSheet[] = [];
@@ -2522,7 +2538,10 @@ export async function parsePptxBytes(bytes: Uint8Array): Promise<ParsedPresentat
   const zip = openZipLookup(bytes);
   const presXml = await zip.readText("ppt/presentation.xml");
   if (!presXml) {
-    throw new Error("无法解析该 PowerPoint 演示文稿（缺少 ppt/presentation.xml）。");
+    throw new Error(tr(
+      "无法解析该 PowerPoint 演示文稿（缺少 ppt/presentation.xml）。",
+      "Unable to parse this PowerPoint presentation (missing ppt/presentation.xml).",
+    ));
   }
   const presDoc = parseXml(presXml);
   const presRels = parseRelsXml(await zip.readText("ppt/_rels/presentation.xml.rels"));
@@ -2706,7 +2725,10 @@ export async function parseOdpBytes(bytes: Uint8Array): Promise<ParsedPresentati
   const zip = openZipLookup(bytes);
   const contentXml = await zip.readText("content.xml");
   if (!contentXml) {
-    throw new Error("无法解析该 ODP 演示文稿（缺少 content.xml）。");
+    throw new Error(tr(
+      "无法解析该 ODP 演示文稿（缺少 content.xml）。",
+      "Unable to parse this ODP presentation (missing content.xml).",
+    ));
   }
   const doc = parseXml(contentXml);
   const media = new Map<string, { bytes: Uint8Array; mimeType: string }>();
@@ -2937,15 +2959,18 @@ export async function parseEpubBytes(bytes: Uint8Array): Promise<ParsedEpub> {
   const zip = openZipLookup(bytes);
   const containerXml = await zip.readText("META-INF/container.xml");
   if (!containerXml) {
-    throw new Error("无法解析该 EPUB 文件（缺少 META-INF/container.xml）。");
+    throw new Error(tr(
+      "无法解析该 EPUB 文件（缺少 META-INF/container.xml）。",
+      "Unable to parse this EPUB file (missing META-INF/container.xml).",
+    ));
   }
   const containerDoc = parseXml(containerXml);
   const rootfile = xmlFindAll(containerDoc, "rootfile")[0];
   const opfPath = xmlAttr(rootfile, "full-path");
-  if (!opfPath) throw new Error("EPUB 目录索引（OPF）缺失。");
+  if (!opfPath) throw new Error(tr("EPUB 目录索引（OPF）缺失。", "EPUB package manifest (OPF) is missing."));
 
   const opfXml = await zip.readText(opfPath);
-  if (!opfXml) throw new Error("无法读取 EPUB 内容清单。");
+  if (!opfXml) throw new Error(tr("无法读取 EPUB 内容清单。", "Unable to read EPUB content manifest."));
 
   const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/")) : "";
   const opfDoc = parseXml(opfXml);
@@ -3014,7 +3039,7 @@ export async function parseEpubBytes(bytes: Uint8Array): Promise<ParsedEpub> {
       : "";
     const chapterTitle = titleByHref.get(chapterPath.toLowerCase())
       || headingText
-      || `第 ${chapters.length + 1} 节`;
+      || tr("第 {n} 节", "Section {n}", { n: chapters.length + 1 });
 
     chapters.push({
       id: idref,
@@ -3220,7 +3245,7 @@ export function parseEmlBytes(bytes: Uint8Array): ParsedEmail {
   }
 
   return {
-    subject: decodeRfc2047Header(root.headers.get("subject") ?? "") || "（无主题）",
+    subject: decodeRfc2047Header(root.headers.get("subject") ?? "") || tr("（无主题）", "(No Subject)"),
     from: decodeRfc2047Header(root.headers.get("from") ?? ""),
     to: decodeRfc2047Header(root.headers.get("to") ?? ""),
     cc: decodeRfc2047Header(root.headers.get("cc") ?? ""),

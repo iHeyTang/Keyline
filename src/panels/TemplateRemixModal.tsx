@@ -14,6 +14,7 @@ import type {
 } from "../../packages/agent/template-pack.ts";
 import type { MarketplaceTemplateDetail } from "../../packages/agent/template-marketplace-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useI18n } from "../shared/i18n";
 import "./marketplace.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -23,22 +24,22 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 const ELEVATED_SET = new Set<string>(MICRO_TOOL_ELEVATED_PERMISSIONS);
 const PLUGIN_ELEVATED_SET = new Set<string>(KEYLINE_PLUGIN_ELEVATED_PERMISSIONS);
 
-const KIND_SPEC_LABELS: Record<string, string> = {
-  plugin: "能力插件 (.kplugin)",
-  tool: "小工具 (.ktool)",
-  partner: "AI 伙伴",
-  playbook: "快捷指令",
-  skill: "技能 (SKILL)",
-  bundle: "场景套件",
+const KIND_SPEC_LABELS: Record<string, { zh: string; en: string }> = {
+  plugin: { zh: "能力插件 (.kplugin)", en: "Plugin (.kplugin)" },
+  tool: { zh: "小工具 (.ktool)", en: "Micro-Tool (.ktool)" },
+  partner: { zh: "AI 伙伴", en: "AI Partner" },
+  playbook: { zh: "快捷指令", en: "Quick Action" },
+  skill: { zh: "技能 (SKILL)", en: "Skill (SKILL)" },
+  bundle: { zh: "场景套件", en: "Scenario Bundle" },
 };
 
-const KIND_SHORT_LABELS: Record<string, string> = {
-  plugin: "能力插件",
-  tool: "小工具",
-  partner: "AI 伙伴",
-  playbook: "快捷指令",
-  skill: "技能",
-  bundle: "场景套件",
+const KIND_SHORT_LABELS: Record<string, { zh: string; en: string }> = {
+  plugin: { zh: "能力插件", en: "Plugin" },
+  tool: { zh: "小工具", en: "Micro-Tool" },
+  partner: { zh: "AI 伙伴", en: "AI Partner" },
+  playbook: { zh: "快捷指令", en: "Quick Action" },
+  skill: { zh: "技能", en: "Skill" },
+  bundle: { zh: "场景套件", en: "Bundle" },
 };
 
 const KIND_FALLBACK_ICONS: Record<string, string> = {
@@ -50,19 +51,42 @@ const KIND_FALLBACK_ICONS: Record<string, string> = {
   bundle: "🧩",
 };
 
-const PLUGIN_PERMISSION_LABELS: Record<string, string> = {
-  "net:localhost": "本机网络",
-  "net:all": "公网访问",
-  "fs:data": "插件独立数据目录",
-  "fs:project": "项目目录读写",
-  "process:sidecar": "托管 Sidecar 进程",
-  "process:exec": "执行本地命令",
-  "pty:spawn": "创建交互终端 PTY",
-  "workspace:hooks": "Worktree 生命周期钩子",
-  "workspace:backend": "远程 / 容器执行后端",
-  "ui:webview": "工作台 WebView 面板",
-  storage: "持久化存储",
-  secrets: "密钥存储",
+const PLUGIN_PERMISSION_LABELS: Record<string, { zh: string; en: string }> = {
+  "net:localhost": { zh: "本机网络", en: "Localhost network" },
+  "net:all": { zh: "公网访问", en: "Internet access" },
+  "fs:data": { zh: "插件独立数据目录", en: "Isolated plugin data directory" },
+  "fs:project": { zh: "项目目录读写", en: "Project directory read/write" },
+  "process:sidecar": { zh: "托管 Sidecar 进程", en: "Managed Sidecar process" },
+  "process:exec": { zh: "执行本地命令", en: "Execute local commands" },
+  "pty:spawn": { zh: "创建交互终端 PTY", en: "Spawn interactive PTY terminal" },
+  "workspace:hooks": { zh: "Worktree 生命周期钩子", en: "Worktree lifecycle hooks" },
+  "workspace:backend": { zh: "远程 / 容器执行后端", en: "Remote / container execution backend" },
+  "ui:webview": { zh: "工作台 WebView 面板", en: "Workspace WebView panel" },
+  storage: { zh: "持久化存储", en: "Persistent storage" },
+  secrets: { zh: "密钥存储", en: "Secret storage" },
+};
+
+const MICRO_TOOL_PERMISSION_EN_LABELS: Record<string, string> = {
+  storage: "Managed local persistent storage",
+  secrets: "Secure keychain (isolated tool secrets)",
+  "fs:read": "Read-only local files",
+  "fs:write": "Write local files",
+  "net:read": "Read-only network requests (GET/HEAD)",
+  "net:write": "Write network requests (POST/PUT/DELETE)",
+  "clipboard:write": "Write to clipboard",
+  "env:read": "Read environment variables (sanitized)",
+  "process:exec": "Execute allowlisted scripts / local commands",
+  "keyline:tasks:read": "Read Keyline tasks, inbox, and activity",
+  "keyline:tasks:write": "Update existing Keyline tasks (instructions, rename, status, project, ledger)",
+  "keyline:projects:read": "Read Keyline projects, Wiki, documents, and artifacts",
+  "keyline:projects:write": "Write Keyline project Wiki and versioned documents",
+  "keyline:workspace:read": "Search and read Partners, tools, Skills, and memory",
+  "keyline:memory:write": "Update and delete Keyline unified memory",
+  "keyline:automations:read": "Read Keyline schedules and watchers",
+  "keyline:automations:write": "Manage or trigger Keyline schedules and watchers",
+  "keyline:connectors:read": "Read authorized connections (Feishu / GitHub / Apple Calendar & Reminders)",
+  "keyline:connectors:write": "Write external content via authorized connections (GitHub / Apple / channel messages)",
+  "keyline:tools:call": "Invoke other Keyline Micro-Tools",
 };
 
 const OS_LABELS: Record<string, string> = {
@@ -157,6 +181,7 @@ export function TemplateRemixModal({
   onInstalled,
   onJumpAfterInstall,
 }: TemplateRemixModalProps) {
+  const { tr, isEn } = useI18n();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<InspectRpcResponse | null>(null);
@@ -267,11 +292,14 @@ export function TemplateRemixModal({
     && (contents?.automations.length ?? 0) === 0,
   );
 
-  const displayTitle = data?.detail?.title || manifest?.title || "加载中…";
+  const displayTitle = data?.detail?.title || manifest?.title || tr("加载中…", "Loading…");
   const displaySummary = data?.detail?.summary || manifest?.summary || "";
   const displayDescription = data?.detail?.description || manifest?.description || "";
   const displayVersion = data?.detail?.version || manifest?.version || "1.0.0";
-  const displayAuthor = data?.detail?.authorName || manifest?.author?.name || (isStandalonePlugin ? "本地 .kplugin" : "本地 .kpack");
+  const displayAuthor =
+    data?.detail?.authorName
+    || manifest?.author?.name
+    || (isStandalonePlugin ? tr("本地 .kplugin", "Local .kplugin") : tr("本地 .kpack", "Local .kpack"));
   const displayIcon =
     (isImageDataUrl(data?.detail?.icon) ? data?.detail?.icon : undefined)
     || (isImageDataUrl(manifest?.icon) ? manifest?.icon : undefined)
@@ -331,7 +359,7 @@ export function TemplateRemixModal({
       await workspaceRpc("marketplace_report", {
         slug: data.detail.slug,
         reason: "safety_or_quality",
-        detail: "用户通过桌面端模板预览页发起举报复核",
+        detail: tr("用户通过桌面端模板预览页发起举报复核", "Reported for review via desktop template preview"),
       });
       setReportDone(true);
     } catch (err) {
@@ -347,21 +375,30 @@ export function TemplateRemixModal({
   for (const perm of manifest?.securitySummary.pluginPermissions ?? primaryPluginPreview?.permissions ?? []) {
     if (seenPermIds.has(perm)) continue;
     seenPermIds.add(perm);
+    const permEntry = PLUGIN_PERMISSION_LABELS[perm];
     combinedPermissions.push({
       id: perm,
-      label: PLUGIN_PERMISSION_LABELS[perm] || perm,
+      label: permEntry ? tr(permEntry.zh, permEntry.en) : perm,
       elevated: PLUGIN_ELEVATED_SET.has(perm),
     });
   }
   for (const perm of manifest?.securitySummary.elevatedToolPermissions ?? []) {
     if (seenPermIds.has(perm)) continue;
     seenPermIds.add(perm);
+    const zhLabel = MICRO_TOOL_PERMISSION_LABELS[perm] || perm;
+    const enLabel = MICRO_TOOL_PERMISSION_EN_LABELS[perm] || zhLabel;
     combinedPermissions.push({
       id: perm,
-      label: MICRO_TOOL_PERMISSION_LABELS[perm] || perm,
+      label: tr(zhLabel, enLabel),
       elevated: ELEVATED_SET.has(perm),
     });
   }
+
+  const listSep = isEn ? ", " : "、";
+  const kindShortEntry = KIND_SHORT_LABELS[kind];
+  const kindShortLabel = kindShortEntry ? tr(kindShortEntry.zh, kindShortEntry.en) : tr("套件", "Bundle");
+  const kindSpecEntry = KIND_SPEC_LABELS[kind];
+  const kindSpecLabel = kindSpecEntry ? tr(kindSpecEntry.zh, kindSpecEntry.en) : tr("场景套件", "Scenario Bundle");
 
   const riskNotice = primaryPluginPreview?.riskNotice || primaryPluginEntry?.riskNotice;
   const sidecarCommand = primaryPluginPreview?.sidecarCommand || primaryPluginEntry?.sidecarCommand;
@@ -374,14 +411,14 @@ export function TemplateRemixModal({
   const firstInstalledPlugin = installResult?.created.plugins?.[0];
 
   const primaryCtaLabel = installing
-    ? "安装中…"
+    ? tr("安装中…", "Installing…")
     : isStandalonePlugin
       ? primaryPluginPreview?.isUpgrade
-        ? `升级到 v${displayVersion}`
-        : "安装并启用"
+        ? tr("升级到 v{version}", "Upgrade to v{version}", { version: displayVersion })
+        : tr("安装并启用", "Install & Enable")
       : totalChecked > 1
-        ? `安装并 Remix (${totalChecked})`
-        : "一键安装";
+        ? tr("安装并 Remix ({count})", "Install & Remix ({count})", { count: totalChecked })
+        : tr("一键安装", "Install");
 
   const showAssetsSection = !isStandalonePlugin && Boolean(
     (contents?.plugins?.length ?? 0) > 0
@@ -403,7 +440,7 @@ export function TemplateRemixModal({
     >
       <div className="kl-pd-shell">
         {loading && (
-          <div className="kl-pd-loading">正在读取并校验内容…</div>
+          <div className="kl-pd-loading">{tr("正在读取并校验内容…", "Reading and verifying package…")}</div>
         )}
 
         {!loading && error && !data && (
@@ -412,7 +449,7 @@ export function TemplateRemixModal({
               <span>{error}</span>
             </div>
             <div className="kl-pd-installed-actions">
-              <Button variant="glass" onClick={onClose}>关闭</Button>
+              <Button variant="glass" onClick={onClose}>{tr("关闭", "Close")}</Button>
             </div>
           </div>
         )}
@@ -424,7 +461,7 @@ export function TemplateRemixModal({
               <button
                 type="button"
                 className="kl-pd-close-btn"
-                aria-label="关闭详情"
+                aria-label={tr("关闭详情", "Close details")}
                 disabled={installing}
                 onClick={onClose}
               >
@@ -449,19 +486,19 @@ export function TemplateRemixModal({
                 <div className="kl-pd-title-row">
                   <h2 className="kl-pd-title">{displayTitle}</h2>
                   {data.detail?.official && (
-                    <span className="kl-market-badge" data-tone="official">官方精选</span>
+                    <span className="kl-market-badge" data-tone="official">{tr("官方精选", "Official")}</span>
                   )}
                   {installResult ? (
-                    <span className="kl-market-badge" data-tone="official">已安装</span>
+                    <span className="kl-market-badge" data-tone="official">{tr("已安装", "Installed")}</span>
                   ) : isStandalonePlugin && primaryPluginPreview?.isUpgrade ? (
                     <span className="kl-market-badge" data-tone="warn">
-                      已装 v{primaryPluginPreview.existingVersion}
+                      {tr("已装 v{version}", "Installed v{version}", { version: primaryPluginPreview.existingVersion })}
                     </span>
                   ) : null}
                 </div>
 
                 <div className="kl-pd-subtitle-meta">
-                  <span>{KIND_SHORT_LABELS[kind] || "套件"}</span>
+                  <span>{kindShortLabel}</span>
                   <span className="kl-pd-dot">·</span>
                   <span>v{displayVersion}</span>
                   <span className="kl-pd-dot">·</span>
@@ -469,7 +506,11 @@ export function TemplateRemixModal({
                   {data.detail && (
                     <>
                       <span className="kl-pd-dot">·</span>
-                      <span>{data.detail.installCount} 安装</span>
+                      <span>
+                        {tr("{count} 安装", data.detail.installCount === 1 ? "1 install" : "{count} installs", {
+                          count: data.detail.installCount,
+                        })}
+                      </span>
                     </>
                   )}
                 </div>
@@ -496,7 +537,7 @@ export function TemplateRemixModal({
                         className="kl-pd-ghost-btn"
                         data-active={starred ? "true" : "false"}
                         disabled={!cloudSignedIn}
-                        title={cloudSignedIn ? "点赞" : "登录后可点赞"}
+                        title={cloudSignedIn ? tr("点赞", "Star") : tr("登录后可点赞", "Sign in to star")}
                         onClick={() => void handleStar()}
                       >
                         {starred ? "★" : "☆"} {starCount}
@@ -512,7 +553,7 @@ export function TemplateRemixModal({
                           window.setTimeout(() => setCopiedShare(false), 1800);
                         }}
                       >
-                        {copiedShare ? "已复制" : "分享"}
+                        {copiedShare ? tr("已复制", "Copied") : tr("分享", "Share")}
                       </button>
                     )}
                     {data.source === "cloud" && cloudSignedIn && !data.detail?.official && !data.detail?.isMine && (
@@ -522,7 +563,7 @@ export function TemplateRemixModal({
                         disabled={reporting || reportDone}
                         onClick={() => void handleReport()}
                       >
-                        {reportDone ? "已举报" : "举报"}
+                        {reportDone ? tr("已举报", "Reported") : tr("举报", "Report")}
                       </button>
                     )}
                   </div>
@@ -544,37 +585,55 @@ export function TemplateRemixModal({
                 <div className="kl-pd-installed-card">
                   <div style={{ fontWeight: 600, fontSize: 13.5, color: "#059669" }}>
                     {isStandalonePlugin
-                      ? "能力插件已安装并启用"
-                      : "模板套件已安装完成"}
+                      ? tr("能力插件已安装并启用", "Plugin Installed & Enabled")
+                      : tr("模板套件已安装完成", "Template Bundle Installed")}
                   </div>
                   <div style={{ fontSize: 12.5, color: "var(--keyline-text-secondary)", lineHeight: 1.55 }}>
                     {isStandalonePlugin
-                      ? "已挂载至 Keyline 插件宿主。前往「设置 → 插件」可查看运行状态或一键安装 Sidecar，前往「设置 → 连接器」可完成绑定配置。"
-                      : "已在本地自动建立伙伴、技能、快捷指令、小工具与能力插件的绑定关系，并记录 Remix 来源谱系。"}
+                      ? tr(
+                          "已挂载至 Keyline 插件宿主。前往「设置 → 插件」可查看运行状态或一键安装 Sidecar，前往「设置 → 连接器」可完成绑定配置。",
+                          "Mounted to the Keyline plugin host. Go to Settings → Plugins to view runtime status or install the Sidecar in one click, or Settings → Connections to finish setup.",
+                        )
+                      : tr(
+                          "已在本地自动建立伙伴、技能、快捷指令、小工具与能力插件的绑定关系，并记录 Remix 来源谱系。",
+                          "Local bindings for Partners, Skills, Quick Actions, Micro-Tools, and Plugins have been configured, and the Remix lineage has been recorded.",
+                        )}
                   </div>
                   <ul className="kl-pack-sanitize-list" style={{ marginTop: 4 }}>
                     {(installResult.created.plugins?.length ?? 0) > 0 && (
                       <li>
-                        能力插件：
-                        {installResult.created.plugins!.map((p) => `${p.name} (v${p.version})`).join("、")}
+                        {tr("能力插件：", "Plugins: ")}
+                        {installResult.created.plugins!.map((p) => `${p.name} (v${p.version})`).join(listSep)}
                       </li>
                     )}
                     {installResult.created.partners.length > 0 && (
-                      <li>AI 伙伴：{installResult.created.partners.map((p) => p.name).join("、")}</li>
+                      <li>
+                        {tr("AI 伙伴：", "AI Partners: ")}
+                        {installResult.created.partners.map((p) => p.name).join(listSep)}
+                      </li>
                     )}
                     {installResult.created.playbooks.length > 0 && (
-                      <li>快捷指令：{installResult.created.playbooks.map((p) => p.title).join("、")}</li>
+                      <li>
+                        {tr("快捷指令：", "Quick Actions: ")}
+                        {installResult.created.playbooks.map((p) => p.title).join(listSep)}
+                      </li>
                     )}
                     {installResult.created.tools.length > 0 && (
-                      <li>小工具：{installResult.created.tools.map((t) => t.title).join("、")}</li>
+                      <li>
+                        {tr("小工具：", "Micro-Tools: ")}
+                        {installResult.created.tools.map((t) => t.title).join(listSep)}
+                      </li>
                     )}
                     {installResult.created.skills.length > 0 && (
-                      <li>技能：{installResult.created.skills.map((s) => s.name).join("、")}</li>
+                      <li>
+                        {tr("技能：", "Skills: ")}
+                        {installResult.created.skills.map((s) => s.name).join(listSep)}
+                      </li>
                     )}
                     {installResult.created.automations.length > 0 && (
                       <li>
-                        自动化草稿（已默认暂停）：
-                        {installResult.created.automations.map((a) => a.title).join("、")}
+                        {tr("自动化草稿（已默认暂停）：", "Automation drafts (paused by default): ")}
+                        {installResult.created.automations.map((a) => a.title).join(listSep)}
                       </li>
                     )}
                     {installResult.skipped.map((msg, i) => (
@@ -588,7 +647,7 @@ export function TemplateRemixModal({
 
                 <div className="kl-pd-installed-actions">
                   <Button variant="text" onClick={onClose}>
-                    留在广场
+                    {tr("留在广场", "Stay in Marketplace")}
                   </Button>
                   {firstInstalledPlugin && firstInstalledPlugin.hasConnectors && onJumpAfterInstall && (
                     <Button
@@ -598,7 +657,7 @@ export function TemplateRemixModal({
                         onJumpAfterInstall({ section: "connections", pluginSlug: firstInstalledPlugin.slug });
                       }}
                     >
-                      去配置连接器
+                      {tr("去配置连接器", "Configure Connections")}
                     </Button>
                   )}
                   {firstInstalledPlugin && onJumpAfterInstall && (
@@ -610,7 +669,7 @@ export function TemplateRemixModal({
                         onJumpAfterInstall({ section: "plugins", pluginSlug: firstInstalledPlugin.slug });
                       }}
                     >
-                      去插件管理查看
+                      {tr("去插件管理查看", "View in Plugins")}
                     </button>
                   )}
                   {!firstInstalledPlugin && installResult.created.partners[0] && onJumpAfterInstall && (
@@ -622,7 +681,7 @@ export function TemplateRemixModal({
                         onJumpAfterInstall({ section: "chat", agentId: installResult.created.partners[0]!.id });
                       }}
                     >
-                      去和「{installResult.created.partners[0].name}」对话
+                      {tr("去和「{name}」对话", "Chat with {name}", { name: installResult.created.partners[0].name })}
                     </button>
                   )}
                   {!firstInstalledPlugin && !installResult.created.partners[0] && installResult.created.tools[0] && onJumpAfterInstall && (
@@ -634,7 +693,7 @@ export function TemplateRemixModal({
                         onJumpAfterInstall({ section: "tools", toolId: installResult.created.tools[0]!.id });
                       }}
                     >
-                      去工具台打开小工具
+                      {tr("去工具台打开小工具", "Open in Micro-Tools")}
                     </button>
                   )}
                 </div>
@@ -646,16 +705,16 @@ export function TemplateRemixModal({
                   {/* Editorial Overview */}
                   {displayDescription ? (
                     <section>
-                      <h3 className="kl-pd-block-heading">介绍</h3>
+                      <h3 className="kl-pd-block-heading">{tr("介绍", "Overview")}</h3>
                       <div className="kl-pd-desc">
                         {renderFormattedDescription(displayDescription)}
                       </div>
                     </section>
                   ) : !showAssetsSection ? (
                     <section>
-                      <h3 className="kl-pd-block-heading">介绍</h3>
+                      <h3 className="kl-pd-block-heading">{tr("介绍", "Overview")}</h3>
                       <div className="kl-pd-desc">
-                        <p>{displaySummary || "暂无详细说明。"}</p>
+                        <p>{displaySummary || tr("暂无详细说明。", "No detailed description available.")}</p>
                       </div>
                     </section>
                   ) : null}
@@ -663,7 +722,7 @@ export function TemplateRemixModal({
                   {/* Single Clean Risk Notice Callout (never duplicated) */}
                   {riskNotice && (
                     <div className="kl-pd-risk">
-                      <div className="kl-pd-risk-title">使用与风控提示</div>
+                      <div className="kl-pd-risk-title">{tr("使用与风控提示", "Usage & Risk Notice")}</div>
                       <div>{riskNotice}</div>
                     </div>
                   )}
@@ -671,7 +730,7 @@ export function TemplateRemixModal({
                   {/* Warnings from package preflight */}
                   {data.preview.warnings.length > 0 && (
                     <div className="kl-pd-risk">
-                      <div className="kl-pd-risk-title">校验提示</div>
+                      <div className="kl-pd-risk-title">{tr("校验提示", "Verification Warnings")}</div>
                       <ul className="kl-pd-desc-list" style={{ marginTop: 4 }}>
                         {data.preview.warnings.map((w, i) => (
                           <li key={`pw-${i}`}>{w}</li>
@@ -684,15 +743,19 @@ export function TemplateRemixModal({
                   {showAssetsSection && (
                     <section className="kl-pd-asset-group">
                       <div className="kl-pd-block-heading">
-                        <span>包含内容与定制（已选 {totalChecked} 项）</span>
+                        <span>
+                          {tr("包含内容与定制（已选 {count} 项）", "Included Items & Customization ({count} selected)", {
+                            count: totalChecked,
+                          })}
+                        </span>
                         <select
                           className="kl-market-select"
                           value={conflictMode}
                           onChange={(e) => setConflictMode(e.target.value as KpackConflictMode)}
                         >
-                          <option value="rename_copy">同名保留副本 (Remix)</option>
-                          <option value="overwrite">覆盖本地同名项</option>
-                          <option value="skip">跳过本地已有项</option>
+                          <option value="rename_copy">{tr("同名保留副本 (Remix)", "Keep copy on conflict (Remix)")}</option>
+                          <option value="overwrite">{tr("覆盖本地同名项", "Overwrite local duplicates")}</option>
+                          <option value="skip">{tr("跳过本地已有项", "Skip existing local items")}</option>
                         </select>
                       </div>
 
@@ -709,12 +772,12 @@ export function TemplateRemixModal({
                                 />
                                 <div className="kl-pack-check-main">
                                   <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                                    <span className="kl-market-chip">能力插件</span>
+                                    <span className="kl-market-chip">{tr("能力插件", "Plugin")}</span>
                                     <strong>{pp?.name || pl.name}</strong>
                                     <span style={{ opacity: 0.65 }}>v{pp?.version || pl.version}</span>
                                     {pp?.isUpgrade && (
                                       <span className="kl-market-badge" data-tone="warn">
-                                        将从 v{pp.existingVersion} 升级
+                                        {tr("将从 v{version} 升级", "Upgrade from v{version}", { version: pp.existingVersion })}
                                       </span>
                                     )}
                                   </div>
@@ -742,12 +805,12 @@ export function TemplateRemixModal({
                                 />
                                 <div className="kl-pack-check-main">
                                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                                    <span className="kl-market-chip">AI 伙伴</span>
+                                    <span className="kl-market-chip">{tr("AI 伙伴", "AI Partner")}</span>
                                     <strong>{ov.name || p.name}</strong>
                                     {(ov.roleTitle || p.roleTitle) && (
                                       <span style={{ opacity: 0.65 }}>· {ov.roleTitle || p.roleTitle}</span>
                                     )}
-                                    {isConflict && <span className="kl-market-badge" data-tone="warn">本地同名</span>}
+                                    {isConflict && <span className="kl-market-badge" data-tone="warn">{tr("本地同名", "Local duplicate")}</span>}
                                   </div>
                                   {p.description && <div className="kl-pack-check-sub">{p.description}</div>}
                                 </div>
@@ -756,14 +819,14 @@ export function TemplateRemixModal({
                                   variant="text"
                                   onClick={() => setEditingPartnerKey(isEditing ? null : p.localKey)}
                                 >
-                                  {isEditing ? "收起" : "Remix 定制"}
+                                  {isEditing ? tr("收起", "Collapse") : tr("Remix 定制", "Customize (Remix)")}
                                 </Button>
                               </div>
                               {isEditing && (
                                 <div style={{ display: "grid", gap: 8, padding: "8px 0 4px 22px" }}>
                                   <div className="kl-pack-field-grid">
                                     <div className="kl-pack-field">
-                                      <label>自定义伙伴名称</label>
+                                      <label>{tr("自定义伙伴名称", "Custom Partner Name")}</label>
                                       <input
                                         className="kl-pack-input"
                                         value={ov.name ?? p.name}
@@ -776,7 +839,7 @@ export function TemplateRemixModal({
                                       />
                                     </div>
                                     <div className="kl-pack-field">
-                                      <label>自定义角色定位</label>
+                                      <label>{tr("自定义角色定位", "Custom Role Title")}</label>
                                       <input
                                         className="kl-pack-input"
                                         value={ov.roleTitle ?? p.roleTitle ?? ""}
@@ -790,7 +853,7 @@ export function TemplateRemixModal({
                                     </div>
                                   </div>
                                   <div className="kl-pack-field">
-                                    <label>系统提示词</label>
+                                    <label>{tr("系统提示词", "System Prompt")}</label>
                                     <textarea
                                       className="kl-pack-textarea"
                                       value={ov.systemPrompt ?? p.systemPrompt}
@@ -818,11 +881,11 @@ export function TemplateRemixModal({
                               />
                               <div className="kl-pack-check-main">
                                 <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                                  <span className="kl-market-chip">快捷指令</span>
+                                  <span className="kl-market-chip">{tr("快捷指令", "Quick Action")}</span>
                                   <strong>{pb.title}</strong>
                                   {pb.slashSlug && <span style={{ opacity: 0.65 }}>/{pb.slashSlug}</span>}
                                   {data.preview.conflicts.playbooks.includes(pb.localKey) && (
-                                    <span className="kl-market-badge" data-tone="warn">本地同名</span>
+                                    <span className="kl-market-badge" data-tone="warn">{tr("本地同名", "Local duplicate")}</span>
                                   )}
                                 </div>
                                 {pb.description && <div className="kl-pack-check-sub">{pb.description}</div>}
@@ -841,11 +904,11 @@ export function TemplateRemixModal({
                               />
                               <div className="kl-pack-check-main">
                                 <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                                  <span className="kl-market-chip">小工具</span>
+                                  <span className="kl-market-chip">{tr("小工具", "Micro-Tool")}</span>
                                   <strong>{tool.title}</strong>
                                   <span style={{ opacity: 0.65 }}>v{tool.version}</span>
                                   {data.preview.conflicts.tools.includes(tool.slug) && (
-                                    <span className="kl-market-badge" data-tone="warn">本地同名</span>
+                                    <span className="kl-market-badge" data-tone="warn">{tr("本地同名", "Local duplicate")}</span>
                                   )}
                                 </div>
                                 {tool.description && <div className="kl-pack-check-sub">{tool.description}</div>}
@@ -864,11 +927,13 @@ export function TemplateRemixModal({
                               />
                               <div className="kl-pack-check-main">
                                 <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                                  <span className="kl-market-chip">技能</span>
+                                  <span className="kl-market-chip">{tr("技能", "Skill")}</span>
                                   <strong>{sk.name}</strong>
-                                  <span style={{ opacity: 0.65 }}>{sk.fileCount} 文件</span>
+                                  <span style={{ opacity: 0.65 }}>
+                                    {tr("{count} 文件", sk.fileCount === 1 ? "1 file" : "{count} files", { count: sk.fileCount })}
+                                  </span>
                                   {data.preview.conflicts.skills.includes(sk.id) && (
-                                    <span className="kl-market-badge" data-tone="warn">本地同名</span>
+                                    <span className="kl-market-badge" data-tone="warn">{tr("本地同名", "Local duplicate")}</span>
                                   )}
                                 </div>
                                 {sk.description && <div className="kl-pack-check-sub">{sk.description}</div>}
@@ -887,9 +952,9 @@ export function TemplateRemixModal({
                               />
                               <div className="kl-pack-check-main">
                                 <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                                  <span className="kl-market-chip">自动化草稿</span>
+                                  <span className="kl-market-chip">{tr("自动化草稿", "Automation Draft")}</span>
                                   <strong>{auto.title}</strong>
-                                  <span style={{ opacity: 0.65 }}>导入后默认暂停</span>
+                                  <span style={{ opacity: 0.65 }}>{tr("导入后默认暂停", "Paused on import")}</span>
                                 </div>
                                 <div className="kl-pack-check-sub">{auto.text}</div>
                               </div>
@@ -904,10 +969,10 @@ export function TemplateRemixModal({
                   {((data.detail?.remixedFrom || manifest.remixedFrom)
                     || (data.detail && data.detail.recentRemixes.length > 0)) && (
                     <section>
-                      <h3 className="kl-pd-block-heading">Remix 谱系</h3>
+                      <h3 className="kl-pd-block-heading">{tr("Remix 谱系", "Remix Lineage")}</h3>
                       {(data.detail?.remixedFrom || manifest.remixedFrom) && (
                         <div style={{ fontSize: 12.5, color: "var(--keyline-text-secondary)", marginBottom: 8 }}>
-                          Remix 自{" "}
+                          {tr("Remix 自", "Remixed from")}{" "}
                           <button
                             type="button"
                             style={{
@@ -949,7 +1014,7 @@ export function TemplateRemixModal({
                 {/* Right Specification & Permissions Inspector Sidebar */}
                 <aside className="kl-pd-sidebar">
                   <div className="kl-pd-side-group">
-                    <h4 className="kl-pd-block-heading">安全校验</h4>
+                    <h4 className="kl-pd-block-heading">{tr("安全校验", "Security Checks")}</h4>
                     <div className="kl-pd-check-rows">
                       <div className="kl-pd-check-row">
                         <span
@@ -957,44 +1022,48 @@ export function TemplateRemixModal({
                           data-tone={data.preview.checksumVerified ? "ok" : "warn"}
                         />
                         <span>
-                          {data.preview.checksumVerified ? "SHA-256 校验通过" : "未附带校验清单"}
+                          {data.preview.checksumVerified
+                            ? tr("SHA-256 校验通过", "SHA-256 checksum verified")
+                            : tr("未附带校验清单", "No checksum manifest included")}
                         </span>
                       </div>
                       <div className="kl-pd-check-row">
                         <span className="kl-pd-status-dot" data-tone="ok" />
-                        <span>已通过本地脱敏 · 不含凭据</span>
+                        <span>{tr("已通过本地脱敏 · 不含凭据", "Locally sanitized · No credentials")}</span>
                       </div>
                       {manifest.securitySummary.hasPluginDaemon && (
                         <div className="kl-pd-check-row">
                           <span className="kl-pd-status-dot" data-tone="accent" />
-                          <span>独立隔离进程 · 可随时停用</span>
+                          <span>{tr("独立隔离进程 · 可随时停用", "Isolated process · Can be disabled anytime")}</span>
                         </div>
                       )}
                       {hasScripts && (
                         <div className="kl-pd-check-row">
                           <span className="kl-pd-status-dot" data-tone="warn" />
-                          <span>含可执行脚本 · 受沙箱约束</span>
+                          <span>{tr("含可执行脚本 · 受沙箱约束", "Contains executable scripts · Sandboxed")}</span>
                         </div>
                       )}
                     </div>
                   </div>
 
                   <div className="kl-pd-side-group">
-                    <h4 className="kl-pd-block-heading">信息</h4>
+                    <h4 className="kl-pd-block-heading">{tr("信息", "Details")}</h4>
                     <div className="kl-pd-spec-list">
                       <div className="kl-pd-spec-row">
-                        <span className="kl-pd-spec-key">类型</span>
-                        <span className="kl-pd-spec-val">{KIND_SPEC_LABELS[kind] || "场景套件"}</span>
+                        <span className="kl-pd-spec-key">{tr("类型", "Type")}</span>
+                        <span className="kl-pd-spec-val">{kindSpecLabel}</span>
                       </div>
                       <div className="kl-pd-spec-row">
-                        <span className="kl-pd-spec-key">大小</span>
+                        <span className="kl-pd-spec-key">{tr("大小", "Size")}</span>
                         <span className="kl-pd-spec-val">{(data.preview.sizeBytes / 1024).toFixed(1)} KB</span>
                       </div>
                       {primaryPluginPreview?.runtimeMode && (
                         <div className="kl-pd-spec-row">
-                          <span className="kl-pd-spec-key">运行模式</span>
+                          <span className="kl-pd-spec-key">{tr("运行模式", "Runtime Mode")}</span>
                           <span className="kl-pd-spec-val">
-                            {primaryPluginPreview.runtimeMode === "daemon" ? "守护进程 (daemon)" : "沙箱函数"}
+                            {primaryPluginPreview.runtimeMode === "daemon"
+                              ? tr("守护进程 (daemon)", "Daemon process")
+                              : tr("沙箱函数", "Sandboxed function")}
                           </span>
                         </div>
                       )}
@@ -1005,19 +1074,21 @@ export function TemplateRemixModal({
                             <span className="kl-pd-spec-val"><code>{sidecarCommand}</code></span>
                           </div>
                           {sidecarInstallPkg && (
-                            <div className="kl-pd-spec-sub">支持一键安装 {sidecarInstallPkg}</div>
+                            <div className="kl-pd-spec-sub">
+                              {tr("支持一键安装 {pkg}", "One-click install supported for {pkg}", { pkg: sidecarInstallPkg })}
+                            </div>
                           )}
                         </>
                       )}
                       {pluginContribs.length > 0 && (
                         <div className="kl-pd-spec-row">
-                          <span className="kl-pd-spec-key">扩展能力</span>
-                          <span className="kl-pd-spec-val">{pluginContribs.join("、")}</span>
+                          <span className="kl-pd-spec-key">{tr("扩展能力", "Capabilities")}</span>
+                          <span className="kl-pd-spec-val">{pluginContribs.join(listSep)}</span>
                         </div>
                       )}
                       {pluginOsList && pluginOsList.length > 0 && (
                         <div className="kl-pd-spec-row">
-                          <span className="kl-pd-spec-key">支持系统</span>
+                          <span className="kl-pd-spec-key">{tr("支持系统", "Platforms")}</span>
                           <span className="kl-pd-spec-val">
                             {pluginOsList.map((o) => OS_LABELS[o] || o).join(" / ")}
                           </span>
@@ -1025,15 +1096,15 @@ export function TemplateRemixModal({
                       )}
                       {isStandalonePlugin && primaryPluginPreview?.isUpgrade && (
                         <div className="kl-pd-spec-row" style={{ alignItems: "center", marginTop: 2 }}>
-                          <span className="kl-pd-spec-key">更新策略</span>
+                          <span className="kl-pd-spec-key">{tr("更新策略", "Update Policy")}</span>
                           <select
                             className="kl-market-select"
                             style={{ fontSize: 11.5, padding: "2px 6px" }}
                             value={conflictMode}
                             onChange={(e) => setConflictMode(e.target.value as KpackConflictMode)}
                           >
-                            <option value="overwrite">升级覆盖</option>
-                            <option value="skip">保持当前版本</option>
+                            <option value="overwrite">{tr("升级覆盖", "Overwrite & Upgrade")}</option>
+                            <option value="skip">{tr("保持当前版本", "Keep Current Version")}</option>
                           </select>
                         </div>
                       )}
@@ -1042,7 +1113,9 @@ export function TemplateRemixModal({
 
                   {combinedPermissions.length > 0 && (
                     <div className="kl-pd-side-group">
-                      <h4 className="kl-pd-block-heading">申请权限 ({combinedPermissions.length})</h4>
+                      <h4 className="kl-pd-block-heading">
+                        {tr("申请权限 ({count})", "Requested Permissions ({count})", { count: combinedPermissions.length })}
+                      </h4>
                       <div className="kl-pd-perm-list">
                         {combinedPermissions.map((perm) => (
                           <div
@@ -1063,7 +1136,7 @@ export function TemplateRemixModal({
 
                   {displayTags.length > 0 && (
                     <div className="kl-pd-side-group">
-                      <h4 className="kl-pd-block-heading">标签</h4>
+                      <h4 className="kl-pd-block-heading">{tr("标签", "Tags")}</h4>
                       <div className="kl-market-chips">
                         {displayTags.map((tag) => (
                           <span key={tag} className="kl-market-chip">#{tag}</span>

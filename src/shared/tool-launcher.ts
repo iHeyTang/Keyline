@@ -3,6 +3,7 @@ import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import { readAgentArtifactBytes } from "../panels/agent-image";
 import type { AgentArtifactFile } from "../panels/AgentArtifactPreview";
+import { tr } from "./i18n.ts";
 
 export interface ArtifactToolHandoff {
   toolId: string;
@@ -46,16 +47,34 @@ export function findArtifactToolHandoff(
   const mime = (artifact.mimeType || "").toLowerCase();
 
   if (mime === "application/json" || name.endsWith(".json")) {
-    return { toolId: "keyline.json-viewer", label: "JSON 工具", mode: "json" };
+    return {
+      toolId: "keyline.json-viewer",
+      get label() {
+        return tr("JSON 工具", "JSON Tool");
+      },
+      mode: "json",
+    };
   }
   if (mime.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name)) {
-    return { toolId: "keyline.qr-code", label: "识别二维码", mode: "qr-decode" };
+    return {
+      toolId: "keyline.qr-code",
+      get label() {
+        return tr("识别二维码", "Scan QR Code");
+      },
+      mode: "qr-decode",
+    };
   }
   if (
     mime.startsWith("text/")
     || /\.(md|txt|ts|tsx|js|jsx|py|rs|go|java|swift|css|html|yaml|yml|toml|sql|diff|patch|csv|xml)$/i.test(name)
   ) {
-    return { toolId: "keyline.diff", label: "文本对比", mode: "diff" };
+    return {
+      toolId: "keyline.diff",
+      get label() {
+        return tr("文本对比", "Text Diff");
+      },
+      mode: "diff",
+    };
   }
   return null;
 }

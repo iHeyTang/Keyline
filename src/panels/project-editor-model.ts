@@ -1,3 +1,5 @@
+import { tr } from "../shared/i18n.ts";
+
 export interface ProjectColorSwatch {
   readonly hex: string;
   readonly label: string;
@@ -5,27 +7,40 @@ export interface ProjectColorSwatch {
 
 export const DEFAULT_PROJECT_COLOR = "#2563eb";
 
+interface ProjectColorSpec {
+  readonly hex: string;
+  readonly zh: string;
+  readonly en: string;
+}
+
+const PROJECT_COLOR_SPECS: readonly ProjectColorSpec[] = [
+  { hex: "#dc2626", zh: "绯红", en: "Crimson" },
+  { hex: "#ea580c", zh: "橘橙", en: "Orange" },
+  { hex: "#b45309", zh: "琥珀", en: "Amber" },
+  { hex: "#ca8a04", zh: "姜黄", en: "Gold" },
+  { hex: "#16a34a", zh: "翠绿", en: "Emerald" },
+  { hex: "#0f766e", zh: "青黛", en: "Teal" },
+  { hex: "#0284c7", zh: "天蓝", en: "Sky Blue" },
+  { hex: "#2563eb", zh: "钴蓝", en: "Cobalt" },
+  { hex: "#4f46e5", zh: "靛蓝", en: "Indigo" },
+  { hex: "#6d28d9", zh: "靛紫", en: "Violet" },
+  { hex: "#a21caf", zh: "梅紫", en: "Plum" },
+  { hex: "#db2777", zh: "玫红", en: "Rose" },
+  { hex: "#64748b", zh: "雾灰", en: "Mist Gray" },
+  { hex: "#334155", zh: "石板", en: "Slate" },
+  { hex: "#18191c", zh: "墨黑", en: "Ink Black" },
+] as const;
+
 /**
  * 15 curated macOS-inspired project hues (plus 1 custom color wheel slot = 8x2 grid).
  * Preserves all 6 original ORG_COLORS values so existing projects stay highlighted.
  */
-export const PROJECT_COLORS: readonly ProjectColorSwatch[] = [
-  { hex: "#dc2626", label: "绯红" },
-  { hex: "#ea580c", label: "橘橙" },
-  { hex: "#b45309", label: "琥珀" },
-  { hex: "#ca8a04", label: "姜黄" },
-  { hex: "#16a34a", label: "翠绿" },
-  { hex: "#0f766e", label: "青黛" },
-  { hex: "#0284c7", label: "天蓝" },
-  { hex: "#2563eb", label: "钴蓝" },
-  { hex: "#4f46e5", label: "靛蓝" },
-  { hex: "#6d28d9", label: "靛紫" },
-  { hex: "#a21caf", label: "梅紫" },
-  { hex: "#db2777", label: "玫红" },
-  { hex: "#64748b", label: "雾灰" },
-  { hex: "#334155", label: "石板" },
-  { hex: "#18191c", label: "墨黑" },
-] as const;
+export const PROJECT_COLORS: readonly ProjectColorSwatch[] = PROJECT_COLOR_SPECS.map((spec) => ({
+  hex: spec.hex,
+  get label(): string {
+    return tr(spec.zh, spec.en);
+  },
+}));
 
 const AUTO_PROJECT_COLOR_ORDER: readonly string[] = [
   "#2563eb",

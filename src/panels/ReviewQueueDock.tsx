@@ -1,12 +1,28 @@
 import { useState, useSyncExternalStore } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 import {
   formatReviewAnnotationsPrompt,
-  REVIEW_KIND_LABELS,
   reviewQueueStore,
   type ReviewAnnotationItem,
 } from "../shared/review-queue";
 import "./review-queue.css";
+
+function getReviewKindLabel(
+  kind: ReviewAnnotationItem["targetKind"],
+  tr: (zh: string, en: string) => string,
+): string {
+  switch (kind) {
+    case "code_diff":
+      return tr("改动", "Diff");
+    case "document":
+      return tr("文档", "Document");
+    case "wiki":
+      return tr("项目 Wiki", "Project Wiki");
+    case "web_element":
+      return tr("网页元素", "Web Element");
+  }
+}
 
 export function ReviewQueueDock({
   disabled = false,
@@ -17,6 +33,7 @@ export function ReviewQueueDock({
   onInsertPrompt: (formattedPrompt: string) => void;
   onSendPrompt?: (formattedPrompt: string) => Promise<void> | void;
 }) {
+  const { tr } = useI18n();
   const items = useSyncExternalStore(
     reviewQueueStore.subscribe,
     reviewQueueStore.getSnapshot,
@@ -68,7 +85,7 @@ export function ReviewQueueDock({
   };
 
   return (
-    <div className="kl-review-dock" aria-label="待发送定点修订批注">
+    <div className="kl-review-dock" aria-label={tr("待发送定点修订批注", "Pending revision annotations")}>
       <div className="kl-review-dock-head">
         <button
           type="button"
@@ -77,7 +94,7 @@ export function ReviewQueueDock({
           onClick={() => setCollapsed((v) => !v)}
         >
           <span className="kl-review-dock-chev" data-open={!collapsed || undefined} aria-hidden="true">›</span>
-          <span className="kl-review-dock-title">待修订批注</span>
+          <span className="kl-review-dock-title">{tr("待修订批注", "Revision annotations")}</span>
           <span className="kl-review-dock-count">{items.length}</span>
         </button>
         <div className="kl-review-dock-actions">
@@ -87,7 +104,7 @@ export function ReviewQueueDock({
             disabled={disabled || sending}
             onClick={() => reviewQueueStore.clear()}
           >
-            清空
+            {tr("清空", "Clear")}
           </button>
           <Button
             variant="capsule"
@@ -95,7 +112,7 @@ export function ReviewQueueDock({
             disabled={disabled || sending}
             onClick={handleInsert}
           >
-            填入输入框
+            {tr("填入输入框", "Insert into input")}
           </Button>
           {onSendPrompt && (
             <Button
@@ -104,7 +121,7 @@ export function ReviewQueueDock({
               disabled={disabled || sending}
               onClick={() => { void handleSendNow(); }}
             >
-              {sending ? "发送中…" : "发给伙伴修改"}
+              {sending ? tr("发送中…", "Sending…") : tr("发给伙伴修改", "Send to Partner")}
             </Button>
           )}
         </div>
@@ -118,7 +135,7 @@ export function ReviewQueueDock({
               <div key={item.id} className="kl-review-item" data-kind={item.targetKind}>
                 <div className="kl-review-item-top">
                   <span className="kl-review-kind-pill" data-kind={item.targetKind}>
-                    {REVIEW_KIND_LABELS[item.targetKind]}
+                    {getReviewKindLabel(item.targetKind, tr)}
                   </span>
                   <span className="kl-review-item-title" title={item.title}>
                     {item.title}
@@ -131,7 +148,7 @@ export function ReviewQueueDock({
                   <button
                     type="button"
                     className="kl-review-item-remove"
-                    aria-label="移除该批注"
+                    aria-label={tr("移除该批注", "Remove annotation")}
                     disabled={sending}
                     onClick={() => reviewQueueStore.remove(item.id)}
                   >
@@ -167,7 +184,7 @@ export function ReviewQueueDock({
                   <button
                     type="button"
                     className="kl-review-item-comment"
-                    title="点击修改批注内容"
+                    title={tr("点击修改批注内容", "Click to edit annotation")}
                     onClick={() => startEdit(item)}
                   >
                     {item.comment}

@@ -540,7 +540,11 @@ fn capture_window(window: &WebviewWindow) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err("此窗口无法使用剪贴板记录能力。".into())
+        Err(crate::i18n::tr(
+            "此窗口无法使用剪贴板记录能力。",
+            "Clipboard recording is not available in this window.",
+        )
+        .into())
     }
 }
 
@@ -684,11 +688,17 @@ pub(crate) async fn launcher_clipboard_preview(
         "launcher" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
     ) && !is_pinned_label(label)
     {
-        return Err("当前窗口无法读取剪贴板预览。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无法读取剪贴板预览。",
+            "This window cannot read the clipboard preview.",
+        )
+        .into());
     }
     tauri::async_runtime::spawn_blocking(read_preview)
         .await
-        .map_err(|_| "无法读取剪贴板内容。".into())
+        .map_err(|_| {
+            crate::i18n::tr("无法读取剪贴板内容。", "Could not read clipboard contents.").into()
+        })
 }
 
 #[tauri::command]
@@ -699,11 +709,17 @@ pub(crate) async fn read_clipboard_text(window: WebviewWindow) -> Result<Option<
         "launcher" | "context" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
     ) && !is_pinned_label(label)
     {
-        return Err("当前窗口无法读取剪贴板文本。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无法读取剪贴板文本。",
+            "This window cannot read clipboard text.",
+        )
+        .into());
     }
     tauri::async_runtime::spawn_blocking(|| native::read_plain_text(MAX_TOOL_CLIPBOARD_TEXT_BYTES))
         .await
-        .map_err(|_| "无法读取剪贴板文本。".into())
+        .map_err(|_| {
+            crate::i18n::tr("无法读取剪贴板文本。", "Could not read clipboard text.").into()
+        })
 }
 
 #[cfg(test)]

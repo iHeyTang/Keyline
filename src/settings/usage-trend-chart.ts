@@ -1,3 +1,5 @@
+import { tr } from "../shared/i18n.ts";
+
 export type UsageChartMetric = "tokens" | "runs";
 export type UsageRangeDays = 1 | 7 | 30 | 90;
 
@@ -94,41 +96,59 @@ export function buildUsageTrendTooltip(
   if (!hasActivity) {
     return {
       title,
-      emptyLabel: "无调用记录",
+      emptyLabel: tr("无调用记录", "No runs"),
       rows: [],
-      ariaLabel: `${title}：无调用记录`,
+      ariaLabel: tr("{title}：无调用记录", "{title}: No runs", { title }),
     };
   }
 
   const rows: UsageTrendTooltipRow[] = [
     {
-      label: "Token",
+      label: tr("Token", "Tokens"),
       value: formatUsageTokens(totalTokens),
       emphasized: metric === "tokens",
     },
     {
-      label: "输入 / 输出",
-      value: `入 ${formatUsageTokens(point.inputTokens)} · 出 ${formatUsageTokens(point.outputTokens)}`,
+      label: tr("输入 / 输出", "Input / Output"),
+      value: tr("入 {input} · 出 {output}", "In {input} · Out {output}", {
+        input: formatUsageTokens(point.inputTokens),
+        output: formatUsageTokens(point.outputTokens),
+      }),
     },
     {
-      label: "调用次数",
-      value: `${point.runs} 次`,
+      label: tr("调用次数", "Runs"),
+      value: tr("{runs} 次", point.runs === 1 ? "{runs} run" : "{runs} runs", { runs: point.runs }),
       emphasized: metric === "runs",
     },
   ];
 
   if (point.estimatedCostUsd > 0) {
     rows.push({
-      label: "API 费用",
+      label: tr("API 费用", "API Cost"),
       value: formatUsageCost(point.estimatedCostUsd),
     });
   }
 
-  const costPart = point.estimatedCostUsd > 0 ? `，API 费用 ${formatUsageCost(point.estimatedCostUsd)}` : "";
+  const costPart = point.estimatedCostUsd > 0
+    ? tr("，API 费用 {cost}", ", API cost {cost}", { cost: formatUsageCost(point.estimatedCostUsd) })
+    : "";
   return {
     title,
     rows,
-    ariaLabel: `${title}：${formatUsageTokens(totalTokens)} tokens（入 ${formatUsageTokens(point.inputTokens)} · 出 ${formatUsageTokens(point.outputTokens)}），${point.runs} 次调用${costPart}`,
+    ariaLabel: tr(
+      "{title}：{total} tokens（入 {input} · 出 {output}），{runs} 次调用{costPart}",
+      point.runs === 1
+        ? "{title}: {total} tokens (In {input} · Out {output}), {runs} run{costPart}"
+        : "{title}: {total} tokens (In {input} · Out {output}), {runs} runs{costPart}",
+      {
+        title,
+        total: formatUsageTokens(totalTokens),
+        input: formatUsageTokens(point.inputTokens),
+        output: formatUsageTokens(point.outputTokens),
+        runs: point.runs,
+        costPart,
+      },
+    ),
   };
 }
 

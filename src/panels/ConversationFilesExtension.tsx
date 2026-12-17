@@ -27,6 +27,7 @@ import {
 } from "./ConversationSidebar";
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
+import { useI18n, tr as globalTr } from "../shared/i18n";
 
 export interface SharedArtifactItem {
   artifact: Artifact;
@@ -55,12 +56,18 @@ type SharedFileEntry =
       item: SharedArtifactItem;
     };
 
-const DOC_KIND_ZH: Record<MatterDocumentKind, string> = {
-  plan: "计划",
-  review: "审校",
-  spec: "方案",
-  doc: "文档",
-};
+function getDocKindLabel(kind: MatterDocumentKind): string {
+  switch (kind) {
+    case "plan":
+      return globalTr("计划", "Plan");
+    case "review":
+      return globalTr("审校", "Review");
+    case "spec":
+      return globalTr("方案", "Spec");
+    case "doc":
+      return globalTr("文档", "Doc");
+  }
+}
 
 const OFFICE_DOC_EXT_RE = /\.(?:docx?|dotx|docm|rtf|pptx?|ppsx|potx|xlsx?|xlsm|xltx|pages|numbers|key|odt|ods|odp|epub|eml)$/i;
 
@@ -280,6 +287,8 @@ export function useConversationFilesExtension({
   onRefreshShared,
   onOpenLink,
 }: UseConversationFilesExtensionOptions): ConversationSidebarExtension {
+  const { tr } = useI18n();
+  const isMac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
   const [fileFilter, setFileFilter] = useState<FileFilterTab>("all");
   const [rootKey, setRootKey] = useState<string | undefined>(undefined);
   const [rootMenuOpen, setRootMenuOpen] = useState(false);
@@ -490,7 +499,7 @@ export function useConversationFilesExtension({
         return;
       }
       if (!opts?.silent) {
-        setError(errorText(failure, "读取工作区文件失败。"));
+        setError(errorText(failure, globalTr("读取工作区文件失败。", "Failed to load workspace files.")));
       }
     } finally {
       if (seq === requestSeq.current) setLoading(false);
@@ -594,16 +603,22 @@ export function useConversationFilesExtension({
         relativePath: relativePath ?? null,
       });
     } catch (failure) {
-      setError(errorText(failure, "无法在访达中打开该路径。"));
+      setError(errorText(
+        failure,
+        globalTr(
+          "无法在访达中打开该路径。",
+          isMac ? "Unable to reveal this path in Finder." : "Unable to open this path in the file manager.",
+        ),
+      ));
     }
-  }, [scope, agentId, taskId, effectiveRootKey]);
+  }, [scope, agentId, taskId, effectiveRootKey, isMac]);
 
   const saveArtifactQuick = useCallback(async (art: Artifact) => {
     setSavingArtifactId(art.id);
     try {
       await invoke("agent_artifact_save", { id: art.id });
     } catch (failure) {
-      setError(errorText(failure, "保存产物失败。"));
+      setError(errorText(failure, globalTr("保存产物失败。", "Failed to save artifact.")));
     } finally {
       setSavingArtifactId((curr) => (curr === art.id ? null : curr));
     }
@@ -688,14 +703,14 @@ export function useConversationFilesExtension({
 
   const renderFileFilterBar = () => (
     <div className="pp-ws-file-bar">
-      <div className="pp-ws-file-filters" role="group" aria-label="按类型筛选文件">
+      <div className="pp-ws-file-filters" role="group" aria-label={tr("按类型筛选文件", "Filter files by type")}>
         <button
           type="button"
           className="pp-ws-file-pill"
           data-active={fileFilter === "all" || undefined}
           onClick={() => selectFileFilter("all")}
         >
-          全部
+          {tr("全部", "All")}
         </button>
         <button
           type="button"
@@ -703,7 +718,7 @@ export function useConversationFilesExtension({
           data-active={fileFilter === "doc" || undefined}
           onClick={() => selectFileFilter("doc")}
         >
-          文档
+          {tr("文档", "Docs")}
         </button>
         <button
           type="button"
@@ -711,7 +726,7 @@ export function useConversationFilesExtension({
           data-active={fileFilter === "media" || undefined}
           onClick={() => selectFileFilter("media")}
         >
-          媒体
+          {tr("媒体", "Media")}
         </button>
         {otherCount > 0 && (
           <button
@@ -720,7 +735,7 @@ export function useConversationFilesExtension({
             data-active={fileFilter === "other" || undefined}
             onClick={() => selectFileFilter("other")}
           >
-            其他
+            {tr("其他", "Other")}
           </button>
         )}
         {hasLocalDirectory && (
@@ -733,18 +748,18 @@ export function useConversationFilesExtension({
               onClick={() => selectFileFilter("local")}
             >
               <LocalFolderMiniGlyph />
-              <span>本地目录</span>
+              <span>{tr("本地目录", "Local Folder")}</span>
             </button>
           </>
         )}
       </div>
       {showDocs && fileFilter !== "local" && (
-        <Tooltip content="新建文档" placement="down" renderAnchor={(props) => (
+        <Tooltip content={tr("新建文档", "New Document")} placement="down" renderAnchor={(props) => (
           <button
             {...props}
             type="button"
             className="pp-ws-file-new-btn"
-            aria-label="新建文档"
+            aria-label={tr("新建文档", "New Document")}
             onClick={startInlineDocCreate}
           >
             <PlusGlyph />
@@ -757,26 +772,26 @@ export function useConversationFilesExtension({
   const renderLocalFilesListContent = () => (
     <>
       {renderFileFilterBar()}
-      <div className="pp-ws-crumb-bar" aria-label="当前路径">
+      <div className="pp-ws-crumb-bar" aria-label={tr("当前路径", "Current path")}>
         {subpath ? (
-          <Tooltip content="返回上级目录" placement="down" renderAnchor={(props) => (
+          <Tooltip content={tr("返回上级目录", "Go to parent folder")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="pp-ws-crumb-up"
-              aria-label="返回上级目录"
+              aria-label={tr("返回上级目录", "Go to parent folder")}
               onClick={() => setSubpath(parentSubpath)}
             >
               <SidebarArrowLeftGlyph />
             </button>
           )} />
         ) : (
-          <Tooltip content="已在根目录" placement="down" renderAnchor={(props) => (
+          <Tooltip content={tr("已在根目录", "Already at root folder")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="pp-ws-crumb-up"
-              aria-label="已在根目录"
+              aria-label={tr("已在根目录", "Already at root folder")}
               disabled
             >
               <SidebarArrowLeftGlyph />
@@ -790,10 +805,10 @@ export function useConversationFilesExtension({
               className="pp-ws-crumb"
               onClick={() => setSubpath("")}
             >
-              根目录
+              {tr("根目录", "Root")}
             </button>
           ) : (
-            <span className="pp-ws-crumb-current">根目录</span>
+            <span className="pp-ws-crumb-current">{tr("根目录", "Root")}</span>
           )}
           {breadcrumbSegments.map((seg, idx) => (
             <span key={seg.path} className="pp-ws-crumb-seg">
@@ -817,12 +832,12 @@ export function useConversationFilesExtension({
       <div className="pp-ws-list-scroll">
         {!listing && loading ? (
           <div className="pp-ws-empty">
-            <p className="pp-ws-empty-desc">正在读取目录…</p>
+            <p className="pp-ws-empty-desc">{tr("正在读取目录…", "Loading folder…")}</p>
           </div>
         ) : !listing || !listing.exists ? (
           <div className="pp-ws-empty">
-            <div className="pp-ws-empty-title">目录尚未创建</div>
-            <p className="pp-ws-empty-desc">开始对话或推进任务后，产生的文件会同步到这里。</p>
+            <div className="pp-ws-empty-title">{tr("目录尚未创建", "Folder not created yet")}</div>
+            <p className="pp-ws-empty-desc">{tr("开始对话或推进任务后，产生的文件会同步到这里。", "Files generated once you start chatting or working on tasks will sync here.")}</p>
           </div>
         ) : listing.entries.length === 0 ? (
           <div className="pp-ws-empty">
@@ -830,12 +845,12 @@ export function useConversationFilesExtension({
               <FolderRowIcon />
             </div>
             <div className="pp-ws-empty-title">
-              {subpath ? "此文件夹为空" : "暂无文件"}
+              {subpath ? tr("此文件夹为空", "This folder is empty") : tr("暂无文件", "No files yet")}
             </div>
             <p className="pp-ws-empty-desc">
               {subpath
-                ? "该子目录下没有可见文件。"
-                : "生成、编辑或渲染的代码、素材和成品会实时出现在这里。"}
+                ? tr("该子目录下没有可见文件。", "There are no visible files in this subfolder.")
+                : tr("生成、编辑或渲染的代码、素材和成品会实时出现在这里。", "Generated, edited, or rendered code, assets, and outputs will appear here in real time.")}
             </p>
             <div className="pp-ws-empty-actions">
               <Button variant="glass" size="small" onClick={() => { void revealInFinder(subpath || undefined); }}>
@@ -843,13 +858,17 @@ export function useConversationFilesExtension({
               </Button>
               {!subpath && sharedEntries.length > 0 && (
                 <Button variant="text" size="small" onClick={() => selectFileFilter("all")}>
-                  查看 {sharedEntries.length} 个往来文件 →
+                  {tr(
+                    "查看 {count} 个往来文件 →",
+                    sharedEntries.length === 1 ? "View {count} shared file →" : "View {count} shared files →",
+                    { count: sharedEntries.length },
+                  )}
                 </Button>
               )}
             </div>
           </div>
         ) : (
-          <ul className="pp-ws-file-list" role="list" aria-label="文件列表">
+          <ul className="pp-ws-file-list" role="list" aria-label={tr("文件列表", "File list")}>
             {listing.entries.map((entry) => {
               const isDir = entry.kind === "dir";
               const previewKind = isDir
@@ -858,6 +877,7 @@ export function useConversationFilesExtension({
               const isSelected = isSplitView && !isDir
                 && selectedFileTarget?.rootKey === listing.rootKey
                 && selectedFileTarget?.relativePath === entry.relativePath;
+              const childCount = entry.childCount ?? 0;
               return (
                 <li key={entry.relativePath} className="pp-ws-file-row" data-selected={isSelected || undefined}>
                   <button
@@ -877,7 +897,7 @@ export function useConversationFilesExtension({
                       <span className="pp-ws-file-name">{entry.name}</span>
                       <span className="pp-ws-file-meta">
                         {isDir
-                          ? `${entry.childCount ?? 0} 项`
+                          ? tr("{count} 项", childCount === 1 ? "{count} item" : "{count} items", { count: childCount })
                           : `${formatArtifactSize(entry.size)} · ${formatRelativeDay(entry.updatedAt)}`}
                       </span>
                     </span>
@@ -914,7 +934,13 @@ export function useConversationFilesExtension({
             })}
             {listing.truncated && (
               <li className="pp-ws-truncated-note">
-                已显示前 {listing.entries.length} 项，更多文件请在访达中查看。
+                {tr(
+                  "已显示前 {count} 项，更多文件请在访达中查看。",
+                  isMac
+                    ? "Showing the first {count} items. View more files in Finder."
+                    : "Showing the first {count} items. View more files in the file manager.",
+                  { count: listing.entries.length },
+                )}
               </li>
             )}
           </ul>
@@ -931,14 +957,14 @@ export function useConversationFilesExtension({
                   className="pp-ws-footer-path pp-ws-footer-picker pp-mono"
                   aria-haspopup="menu"
                   aria-expanded={rootMenuOpen}
-                  title={`${listing.rootPath}\n点击切换目录`}
+                  title={tr("{path}\n点击切换目录", "{path}\nClick to switch folder", { path: listing.rootPath })}
                   onClick={() => setRootMenuOpen((v) => !v)}
                 >
                   <span className="pp-ws-footer-path-text">{shortenWorkspacePath(listing.rootPath)}</span>
                   <ChevronUpDownGlyph />
                 </button>
                 {rootMenuOpen && (
-                  <div className="pp-ws-root-menu pp-ws-root-menu-up" role="menu" aria-label="切换目录">
+                  <div className="pp-ws-root-menu pp-ws-root-menu-up" role="menu" aria-label={tr("切换目录", "Switch folder")}>
                     {listing.roots.map((root) => {
                       const activeRoot = root.rootKey === listing.rootKey;
                       return (
@@ -974,7 +1000,11 @@ export function useConversationFilesExtension({
               <button
                 type="button"
                 className="pp-ws-footer-path pp-mono"
-                title={`${listing.rootPath}\n点击在访达中打开`}
+                title={tr(
+                  "{path}\n点击在访达中打开",
+                  isMac ? "{path}\nClick to reveal in Finder" : "{path}\nClick to open in file manager",
+                  { path: listing.rootPath },
+                )}
                 onClick={() => { void revealInFinder(subpath || undefined); }}
               >
                 <span className="pp-ws-footer-path-text">{shortenWorkspacePath(listing.rootPath)}</span>
@@ -988,9 +1018,17 @@ export function useConversationFilesExtension({
               className="pp-ws-hidden-toggle"
               data-active={showHidden || undefined}
               onClick={() => setShowHidden((v) => !v)}
-              title={showHidden ? "隐藏系统与点文件" : `显示 ${listing.hiddenCount} 个隐藏项`}
+              title={showHidden
+                ? tr("隐藏系统与点文件", "Hide system and dot files")
+                : tr(
+                    "显示 {count} 个隐藏项",
+                    listing.hiddenCount === 1 ? "Show {count} hidden item" : "Show {count} hidden items",
+                    { count: listing.hiddenCount },
+                  )}
             >
-              {showHidden ? "隐藏系统项" : `隐藏项 (${listing.hiddenCount})`}
+              {showHidden
+                ? tr("隐藏系统项", "Hide hidden")
+                : tr("隐藏项 ({count})", "Hidden ({count})", { count: listing.hiddenCount })}
             </button>
           )}
         </footer>
@@ -1000,19 +1038,19 @@ export function useConversationFilesExtension({
 
   const renderSharedFilesListContent = () => {
     const emptyTitle = fileFilter === "doc"
-      ? "暂无文档"
+      ? tr("暂无文档", "No documents yet")
       : fileFilter === "media"
-        ? "暂无媒体文件"
+        ? tr("暂无媒体文件", "No media files yet")
         : fileFilter === "other"
-          ? "暂无其他文件"
-          : "暂无文件";
+          ? tr("暂无其他文件", "No other files yet")
+          : tr("暂无文件", "No files yet");
     const emptyDesc = fileFilter === "doc"
-      ? "对话中的文档附件与协作文档会汇总在这里。"
+      ? tr("对话中的文档附件与协作文档会汇总在这里。", "Document attachments and collaborative docs from the conversation will be collected here.")
       : fileFilter === "media"
-        ? "发送或交付的图片、视频和音频会汇总在这里。"
+        ? tr("发送或交付的图片、视频和音频会汇总在这里。", "Sent or delivered images, videos, and audio files will be collected here.")
         : fileFilter === "other"
-          ? "代码、压缩包等其他文件会汇总在这里。"
-          : "对话中发送的文件、交付产物与协作文档会自动汇总在这里。";
+          ? tr("代码、压缩包等其他文件会汇总在这里。", "Code, archives, and other files will be collected here.")
+          : tr("对话中发送的文件、交付产物与协作文档会自动汇总在这里。", "Files shared in conversation, delivered artifacts, and collaborative docs are collected here automatically.");
 
     return (
       <>
@@ -1025,26 +1063,26 @@ export function useConversationFilesExtension({
               <div className="pp-ws-empty-actions">
                 {showDocs && (fileFilter === "all" || fileFilter === "doc") && (
                   <Button variant="glass" size="small" onClick={startInlineDocCreate}>
-                    + 新建文档
+                    {tr("+ 新建文档", "+ New Document")}
                   </Button>
                 )}
                 {fileFilter === "all" && hasLocalDirectory && activeRootEntryCount > 0 && (
                   <Button variant="text" size="small" onClick={() => selectFileFilter("local")}>
-                    查看本地目录 ({activeRootEntryCount}) →
+                    {tr("查看本地目录 ({count}) →", "View Local Folder ({count}) →", { count: activeRootEntryCount })}
                   </Button>
                 )}
               </div>
             </div>
           ) : (
-            <ul className="pp-ws-file-list" role="list" aria-label="往来文件列表">
+            <ul className="pp-ws-file-list" role="list" aria-label={tr("往来文件列表", "Shared files list")}>
               {filteredSharedEntries.map((entry) => {
                 const isSelected = isSplitView && !inlineDocCreate && activeSharedEntry?.key === entry.key;
                 if (entry.kind === "doc") {
                   const { doc } = entry;
                   const authorAgent = doc.authorAgentId ? agentsById.get(doc.authorAgentId) : undefined;
-                  const authorLabel = doc.authorType === "user" ? "我创建" : (authorAgent?.name ?? "伙伴");
+                  const authorLabel = doc.authorType === "user" ? tr("我创建", "Created by me") : (authorAgent?.name ?? tr("伙伴", "Partner"));
                   const statusMeta = getVisibleDocStatusMeta(doc);
-                  const metaText = `${DOC_KIND_ZH[doc.kind]} v${doc.currentRevision} · ${authorLabel} · ${formatRelativeDay(doc.updatedAt || doc.createdAt)}`;
+                  const metaText = `${getDocKindLabel(doc.kind)} v${doc.currentRevision} · ${authorLabel} · ${formatRelativeDay(doc.updatedAt || doc.createdAt)}`;
                   return (
                     <li key={entry.key} className="pp-ws-file-row" data-selected={isSelected || undefined}>
                       <button
@@ -1090,8 +1128,8 @@ export function useConversationFilesExtension({
                 const { item, previewKind, timestamp } = entry;
                 const { artifact: art, origin, senderName } = item;
                 const originLabel = origin === "user"
-                  ? "我发送"
-                  : (senderName ? `${senderName} 交付` : "交付");
+                  ? tr("我发送", "Sent by me")
+                  : (senderName ? tr("{name} 交付", "Delivered by {name}", { name: senderName }) : tr("交付", "Delivered"));
                 const details = formatArtifactDetails(art);
                 const metaParts = [originLabel];
                 if (details) metaParts.push(details);
@@ -1103,7 +1141,7 @@ export function useConversationFilesExtension({
                       type="button"
                       className="pp-ws-file-main"
                       onClick={() => handleSharedEntryClick(entry)}
-                      title={`预览 ${art.name}`}
+                      title={tr("预览 {name}", "Preview {name}", { name: art.name })}
                     >
                       <span className="pp-ws-file-icon" data-kind={previewKind} aria-hidden="true">
                         <FileTypeIcon kind={previewKind} />
@@ -1114,12 +1152,12 @@ export function useConversationFilesExtension({
                       </span>
                     </button>
                     <div className="pp-ws-row-trail">
-                      <Tooltip content="保存文件" placement="down" renderAnchor={(props) => (
+                      <Tooltip content={tr("保存文件", "Save file")} placement="down" renderAnchor={(props) => (
                         <button
                           {...props}
                           type="button"
                           className="pp-ws-row-action"
-                          aria-label={`保存 ${art.name}`}
+                          aria-label={tr("保存 {name}", "Save {name}", { name: art.name })}
                           disabled={savingArtifactId === art.id}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1142,7 +1180,7 @@ export function useConversationFilesExtension({
 
   const renderSharedPreviewPane = (opts: { compact: boolean; onBack?: () => void }) => {
     const backBtn = opts.onBack
-      ? <SidebarInlineBackButton label="返回文件列表" onClick={opts.onBack} />
+      ? <SidebarInlineBackButton label={tr("返回文件列表", "Back to file list")} onClick={opts.onBack} />
       : undefined;
     if (inlineDocCreate) {
       return (
@@ -1209,15 +1247,15 @@ export function useConversationFilesExtension({
     }
     return (
       <div className="pp-ws-preview-placeholder">
-        <div className="pp-ws-empty-title">选择一个文件预览</div>
-        <p className="pp-ws-empty-desc">点击左侧任意文档、图片、视频或交付产物，即可在此直接预览与编辑。</p>
+        <div className="pp-ws-empty-title">{tr("选择一个文件预览", "Select a file to preview")}</div>
+        <p className="pp-ws-empty-desc">{tr("点击左侧任意文档、图片、视频或交付产物，即可在此直接预览与编辑。", "Click any document, image, video, or artifact on the left to preview and edit it here.")}</p>
       </div>
     );
   };
 
   return {
     id: "files",
-    label: "文件",
+    label: tr("文件", "Files"),
     badge: sharedEntries.length,
     onReselect: () => {
       setInlineFileOpen(false);
@@ -1246,12 +1284,12 @@ export function useConversationFilesExtension({
     },
     renderHeaderActions: ({ usesExternalHeader }) => (
       <>
-        <Tooltip content="刷新" placement="down" renderAnchor={(props) => (
+        <Tooltip content={tr("刷新", "Refresh")} placement="down" renderAnchor={(props) => (
           <button
             {...props}
             type="button"
             className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label="刷新文件"
+            aria-label={tr("刷新文件", "Refresh files")}
             onClick={() => {
               void loadFiles();
               onRefreshShared?.();
@@ -1279,8 +1317,8 @@ export function useConversationFilesExtension({
         {error && (
           <div className="pp-ws-error-bar" role="alert">
             <span>{error}</span>
-            <Tooltip content="关闭提示" placement="up" renderAnchor={(props) => (
-              <button {...props} type="button" onClick={() => setError("")} aria-label="关闭提示">×</button>
+            <Tooltip content={tr("关闭提示", "Dismiss alert")} placement="up" renderAnchor={(props) => (
+              <button {...props} type="button" onClick={() => setError("")} aria-label={tr("关闭提示", "Dismiss alert")}>×</button>
             )} />
           </div>
         )}
@@ -1295,8 +1333,8 @@ export function useConversationFilesExtension({
                   <WorkspaceFilePreview target={selectedFileTarget} onOpenLink={onOpenLink} />
                 ) : (
                   <div className="pp-ws-preview-placeholder">
-                    <div className="pp-ws-empty-title">选择一个文件预览</div>
-                    <p className="pp-ws-empty-desc">点击左侧任意文件，即可在此直接预览视频、图片、代码、文档或压缩包。</p>
+                    <div className="pp-ws-empty-title">{tr("选择一个文件预览", "Select a file to preview")}</div>
+                    <p className="pp-ws-empty-desc">{tr("点击左侧任意文件，即可在此直接预览视频、图片、代码、文档或压缩包。", "Click any file on the left to preview videos, images, code, documents, or archives here.")}</p>
                   </div>
                 )}
               </div>
@@ -1308,7 +1346,7 @@ export function useConversationFilesExtension({
                 target={selectedFileTarget}
                 leadingAction={(
                   <SidebarInlineBackButton
-                    label="返回本地目录"
+                    label={tr("返回本地目录", "Back to local folder")}
                     onClick={() => setInlineFileOpen(false)}
                   />
                 )}

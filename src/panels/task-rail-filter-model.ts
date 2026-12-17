@@ -1,3 +1,5 @@
+import { tr } from "../shared/i18n.ts";
+
 export interface TaskRailFilterProjectLike {
   id: string;
   name: string;
@@ -52,8 +54,8 @@ export function buildTaskRailFilterChips({
     if (projectFilter === "unassigned") {
       chips.push({
         id: "project",
-        label: "未分类",
-        title: "仅显示未分类任务",
+        label: tr("未分类", "Uncategorized"),
+        title: tr("仅显示未分类任务", "Show only uncategorized tasks"),
       });
     } else if (projectFilter !== "all" && selectedProject) {
       chips.push({
@@ -61,8 +63,8 @@ export function buildTaskRailFilterChips({
         label: selectedProject.name,
         color: selectedProject.color,
         title: selectedProject.archived
-          ? `已归档项目 · ${selectedProject.name}`
-          : `项目 · ${selectedProject.name}`,
+          ? tr("已归档项目 · {name}", "Archived project · {name}", { name: selectedProject.name })
+          : tr("项目 · {name}", "Project · {name}", { name: selectedProject.name }),
       });
     }
   }
@@ -71,7 +73,7 @@ export function buildTaskRailFilterChips({
     chips.push({
       id: "agent",
       label: activeFilterAgent.name,
-      title: `伙伴 · ${activeFilterAgent.name}`,
+      title: tr("伙伴 · {name}", "Partner · {name}", { name: activeFilterAgent.name }),
     });
   }
 

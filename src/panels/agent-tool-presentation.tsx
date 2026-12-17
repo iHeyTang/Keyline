@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import { WEB_SEARCH_TOOL_NAME } from "../../packages/agent/protocol";
+import { useI18n, tr } from "../shared/i18n";
 import { agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import "./agent-tool-presentation.css";
@@ -23,7 +24,7 @@ interface AgentToolDetailsProps {
 
 interface AgentToolPresentation {
   Icon: ComponentType;
-  labels: Record<AgentToolCall["status"], string>;
+  labels: Record<AgentToolCall["status"], { zh: string; en: string }>;
   Details?: ComponentType<AgentToolDetailsProps>;
 }
 
@@ -67,10 +68,11 @@ function ToolPreview({ label, text }: { label: string; text?: string }) {
 }
 
 function RawToolDetails({ tool }: { tool: Pick<AgentToolCall, "input" | "output" | "error"> }) {
-  return <div className="agent-tool-data" role="region" aria-label="工具调用数据" tabIndex={0}>
-    <ToolPreview label="输入" text={tool.input} />
-    <ToolPreview label="输出" text={tool.output} />
-    <ToolPreview label="错误" text={tool.error} />
+  const { tr } = useI18n();
+  return <div className="agent-tool-data" role="region" aria-label={tr("工具调用数据", "Tool call data")} tabIndex={0}>
+    <ToolPreview label={tr("输入", "Input")} text={tool.input} />
+    <ToolPreview label={tr("输出", "Output")} text={tool.output} />
+    <ToolPreview label={tr("错误", "Error")} text={tool.error} />
   </div>;
 }
 
@@ -100,20 +102,21 @@ function searchResultItems(output: string) {
 }
 
 function WebSearchDetails({ tool, onOpenLink }: AgentToolDetailsProps) {
+  const { tr } = useI18n();
   const query = textValue(parseRecord(parseJson(tool.input))?.query);
   const output = tool.output?.trim() ?? "";
   const { items, status } = searchResultItems(output);
   const results = searchResults(items);
   let notice;
-  if (status === "clipped") notice = "旧版保存时截断了这次搜索的输出";
-  else if ((output && status === "invalid") || results.length !== items.length) notice = "此记录的搜索结果不完整";
-  else if (tool.status === "completed" && !results.length) notice = output ? "未找到相关网页" : "此记录未保存搜索结果";
+  if (status === "clipped") notice = tr("旧版保存时截断了这次搜索的输出", "Search output was truncated when saved by an older version");
+  else if ((output && status === "invalid") || results.length !== items.length) notice = tr("此记录的搜索结果不完整", "Search results in this record are incomplete");
+  else if (tool.status === "completed" && !results.length) notice = output ? tr("未找到相关网页", "No matching web pages found") : tr("此记录未保存搜索结果", "No search results were saved for this record");
   return <div className="agent-search-details">
     {query && <div className="agent-search-query">
-      <span className="agent-preview-label">搜索词</span>
+      <span className="agent-preview-label">{tr("搜索词", "Query")}</span>
       <span>{query}</span>
     </div>}
-    {results.length > 0 && <ol className="agent-search-results" role="list" aria-label="搜索结果"
+    {results.length > 0 && <ol className="agent-search-results" role="list" aria-label={tr("搜索结果", "Search results")}
       data-scrollable={tool.outputDeferred || undefined} tabIndex={tool.outputDeferred ? 0 : undefined}>
       {results.map(({ url, title, snippet, date }, index) => {
         const link = agentExternalUrl(url);
@@ -142,7 +145,11 @@ function WebSearchDetails({ tool, onOpenLink }: AgentToolDetailsProps) {
 const toolPresentations = new Map<string, AgentToolPresentation>([
   [WEB_SEARCH_TOOL_NAME, {
     Icon: SearchIcon,
-    labels: { running: "正在搜索网页", completed: "已搜索网页", failed: "网页搜索失败" },
+    labels: {
+      running: { zh: "正在搜索网页", en: "Searching the web" },
+      completed: { zh: "已搜索网页", en: "Searched the web" },
+      failed: { zh: "网页搜索失败", en: "Web search failed" },
+    },
     Details: WebSearchDetails,
   }],
 ]);
@@ -150,10 +157,16 @@ const toolPresentations = new Map<string, AgentToolPresentation>([
 export function getAgentToolPresentation(tool: AgentToolCall) {
   const custom = toolPresentations.get(tool.name);
   const name = tool.label?.trim() || tool.name;
-  const labels = custom?.labels ?? { running: `正在${name}`, completed: `${name}已完成`, failed: `${name}失败` };
+  const label = custom
+    ? tr(custom.labels[tool.status].zh, custom.labels[tool.status].en)
+    : tool.status === "running"
+      ? tr("正在{name}", "Running {name}", { name })
+      : tool.status === "completed"
+        ? tr("{name}已完成", "{name} completed", { name })
+        : tr("{name}失败", "{name} failed", { name });
   return {
     Icon: custom?.Icon ?? ToolIcon,
-    label: labels[tool.status],
+    label,
     Details: custom?.Details ?? RawToolDetails,
     hasDetails: Boolean(tool.input?.trim() || tool.output?.trim() || tool.error?.trim() || tool.outputDeferred),
   };

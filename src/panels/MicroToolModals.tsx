@@ -13,12 +13,43 @@ import {
   MICRO_TOOL_PERMISSION_LABELS,
 } from "../../packages/agent/micro-tool-host-api.ts";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
+import { useI18n, type tr } from "../shared/i18n";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 
 export { MICRO_TOOL_PERMISSION_LABELS };
 
 const ELEVATED_PERMISSIONS = MICRO_TOOL_ELEVATED_PERMISSIONS;
+
+const MICRO_TOOL_PERMISSION_EN: Record<string, string> = {
+  storage: "Managed local persistent data",
+  secrets: "Secure vault (isolated access to this tool's secrets)",
+  "fs:read": "Read-only local files",
+  "fs:write": "Write local files",
+  "net:read": "Read-only network requests (GET/HEAD)",
+  "net:write": "Write network requests (POST/PUT/DELETE)",
+  "clipboard:write": "Write to clipboard",
+  "env:read": "Read environment variables (redacted)",
+  "process:exec": "Run allowlisted scripts / local commands",
+  "keyline:tasks:read": "Read Keyline Tasks, Inbox, and activity",
+  "keyline:tasks:write": "Update existing Keyline Tasks (instructions / rename / status / project / ledger)",
+  "keyline:projects:read": "Read Keyline projects, Wiki, documents, and artifacts",
+  "keyline:projects:write": "Write Keyline project Wiki and versioned documents",
+  "keyline:workspace:read": "Search and read Partners, Micro-Tools, Skills, and memory",
+  "keyline:memory:write": "Update and delete Keyline unified memory",
+  "keyline:automations:read": "Read Keyline schedules and watchers",
+  "keyline:automations:write": "Manage or trigger Keyline schedules and watchers",
+  "keyline:connectors:read": "Read authorized Connections (Feishu / GitHub / Apple Calendar & Reminders)",
+  "keyline:connectors:write": "Write external content via authorized Connections (GitHub / Apple / channel messages)",
+  "keyline:tools:call": "Invoke other Keyline Micro-Tools",
+};
+
+function getMicroToolPermissionLabel(perm: string, t: typeof tr): string {
+  const zh = MICRO_TOOL_PERMISSION_LABELS[perm];
+  if (!zh) return perm;
+  const en = MICRO_TOOL_PERMISSION_EN[perm];
+  return en ? t(zh, en) : zh;
+}
 
 export function formatBytesCompact(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -67,13 +98,14 @@ export function KtoolInstallReviewModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { tr: t, isEn } = useI18n();
   if (!preview) return null;
 
   const formatLabel = preview.format === "ktool-zip-v2"
-    ? "ZIP 插件包 (.ktool)"
+    ? t("ZIP 插件包 (.ktool)", "ZIP Plugin Package (.ktool)")
     : preview.format === "ktool-json-v1"
-      ? "兼容 JSON v1"
-      : "本地文件夹";
+      ? t("兼容 JSON v1", "Legacy JSON v1")
+      : t("本地文件夹", "Local Folder");
   const scripts = preview.exec?.scripts ?? [];
   const commands = preview.exec?.commands ?? [];
   const hasExecPolicy = scripts.length > 0 || commands.length > 0;
@@ -82,13 +114,13 @@ export function KtoolInstallReviewModal({
     <Modal
       open
       className="agent-form-modal ktool-install-modal"
-      title={preview.isUpgrade ? "升级插件包" : "安装插件包"}
+      title={preview.isUpgrade ? t("升级插件包", "Upgrade Plugin Package") : t("安装插件包", "Install Plugin Package")}
       onCancel={() => { if (!busy) onCancel(); }}
       actions={(
         <div className="ktool-modal-actions">
-          <Button variant="text" disabled={busy} onClick={onCancel}>取消</Button>
+          <Button variant="text" disabled={busy} onClick={onCancel}>{t("取消", "Cancel")}</Button>
           <Button variant="filled" disabled={busy} onClick={onConfirm}>
-            {busy ? "安装中…" : preview.isUpgrade ? "确认升级" : "确认安装"}
+            {busy ? t("安装中…", "Installing…") : preview.isUpgrade ? t("确认升级", "Confirm Upgrade") : t("确认安装", "Confirm Install")}
           </Button>
         </div>
       )}
@@ -112,13 +144,13 @@ export function KtoolInstallReviewModal({
             <div className="ktool-review-meta">
               <span>{preview.slug}</span>
               {preview.author && <span>· {preview.author}</span>}
-              <span>· {preview.fileCount} 个文件（{formatBytesCompact(preview.totalBytes)}）</span>
+              <span>· {t("{count} 个文件（{size}）", preview.fileCount === 1 ? "{count} file ({size})" : "{count} files ({size})", { count: preview.fileCount, size: formatBytesCompact(preview.totalBytes) })}</span>
             </div>
             <div className="ktool-review-tags">
               <span className="ktool-review-tag">{formatLabel}</span>
-              <span className="ktool-review-tag">{preview.ui === "a2ui" ? "A2UI 交互面板" : "A2UI / 表单"}</span>
+              <span className="ktool-review-tag">{preview.ui === "a2ui" ? t("A2UI 交互面板", "A2UI Interactive Panel") : t("A2UI / 表单", "A2UI / Form")}</span>
               {preview.checksumVerified && (
-                <span className="ktool-review-tag" data-tone="ok">SHA-256 校验通过</span>
+                <span className="ktool-review-tag" data-tone="ok">{t("SHA-256 校验通过", "SHA-256 Verified")}</span>
               )}
             </div>
           </div>
@@ -130,12 +162,20 @@ export function KtoolInstallReviewModal({
 
         {preview.isUpgrade && (
           <div className="ktool-review-callout" data-tone="info">
-            将从 <strong>v{preview.existingVersion || "1.0.0"}</strong> 升级到 <strong>v{preview.version}</strong>。仅更新插件代码包，本体托管的本地持久化数据将完整保留。
+            {isEn ? (
+              <>
+                Upgrading from <strong>v{preview.existingVersion || "1.0.0"}</strong> to <strong>v{preview.version}</strong>. Only the plugin code package will be updated; locally managed persistent data will be preserved.
+              </>
+            ) : (
+              <>
+                将从 <strong>v{preview.existingVersion || "1.0.0"}</strong> 升级到 <strong>v{preview.version}</strong>。仅更新插件代码包，本体托管的本地持久化数据将完整保留。
+              </>
+            )}
           </div>
         )}
 
         <div className="ktool-review-section">
-          <div className="ktool-review-section-title">申请权限</div>
+          <div className="ktool-review-section-title">{t("申请权限", "Requested Permissions")}</div>
           <div className="ktool-review-perms">
             {preview.permissions.length > 0 ? (
               preview.permissions.map((perm) => (
@@ -144,24 +184,24 @@ export function KtoolInstallReviewModal({
                   className="ktool-review-perm"
                   data-elevated={ELEVATED_PERMISSIONS.has(perm) || undefined}
                 >
-                  {MICRO_TOOL_PERMISSION_LABELS[perm] ?? perm}
+                  {getMicroToolPermissionLabel(perm, t)}
                 </span>
               ))
             ) : (
-              <span className="ktool-review-perm">标准沙盒 · 仅访问自身托管数据目录</span>
+              <span className="ktool-review-perm">{t("标准沙盒 · 仅访问自身托管数据目录", "Standard Sandbox · Own managed data directory only")}</span>
             )}
           </div>
         </div>
 
         {(preview.permissions.includes("process:exec") || hasExecPolicy) && (
           <div className="ktool-review-callout" data-tone="warn">
-            <div className="ktool-review-callout-title">脚本与外部命令白名单</div>
+            <div className="ktool-review-callout-title">{t("脚本与外部命令白名单", "Script & External Command Allowlist")}</div>
             <div className="ktool-review-callout-copy">
-              该插件申请了受控脚本执行能力。Keyline 仅放行以下白名单条目，不会开放任意 Shell：
+              {t("该插件申请了受控脚本执行能力。Keyline 仅放行以下白名单条目，不会开放任意 Shell：", "This plugin requests controlled script execution. Keyline only allows the entries below and never exposes arbitrary shell access:")}
             </div>
             {scripts.length > 0 && (
               <div className="ktool-review-exec-group">
-                <span className="ktool-review-exec-label">包内脚本：</span>
+                <span className="ktool-review-exec-label">{t("包内脚本：", "Bundled scripts:")}</span>
                 {scripts.map((s) => (
                   <code key={s} className="ktool-review-code">{s}</code>
                 ))}
@@ -169,20 +209,28 @@ export function KtoolInstallReviewModal({
             )}
             {commands.length > 0 && (
               <div className="ktool-review-exec-group">
-                <span className="ktool-review-exec-label">外部命令：</span>
+                <span className="ktool-review-exec-label">{t("外部命令：", "External commands:")}</span>
                 {commands.map((c) => (
                   <code key={c} className="ktool-review-code">{c}</code>
                 ))}
               </div>
             )}
             {!hasExecPolicy && (
-              <div className="ktool-review-callout-copy">（清单未声明具体白名单条目，运行时不会放行任何外部命令）</div>
+              <div className="ktool-review-callout-copy">{t("（清单未声明具体白名单条目，运行时不会放行任何外部命令）", "(No specific allowlist entries declared in manifest; no external commands will be allowed at runtime)")}</div>
             )}
           </div>
         )}
 
         <div className="ktool-review-footnote">
-          持久化数据由 Keyline 统一托管在隔离目录 <code>micro-tools-data/{preview.slug}</code> 内，插件只能在自己的目录边界内读写，卸载时可按需清理。
+          {isEn ? (
+            <>
+              Persistent data is managed by Keyline inside the isolated directory <code>micro-tools-data/{preview.slug}</code>. The plugin can only read and write within its own directory boundary and can be cleaned up on uninstall.
+            </>
+          ) : (
+            <>
+              持久化数据由 Keyline 统一托管在隔离目录 <code>micro-tools-data/{preview.slug}</code> 内，插件只能在自己的目录边界内读写，卸载时可按需清理。
+            </>
+          )}
         </div>
 
         {error && <div className="ktool-review-error">{error}</div>}
@@ -204,6 +252,7 @@ export function ToolDeleteConfirmModal({
   onCancel: () => void;
   onConfirm: (purgeData: boolean) => void;
 }) {
+  const { tr: t } = useI18n();
   const [purgeData, setPurgeData] = useState(false);
 
   useEffect(() => {
@@ -218,25 +267,25 @@ export function ToolDeleteConfirmModal({
     <Modal
       open
       className="agent-form-modal ktool-delete-modal"
-      title={`删除「${tool.title}」`}
+      title={t("删除「{title}」", 'Delete "{title}"', { title: tool.title })}
       onCancel={() => { if (!busy) onCancel(); }}
       actions={(
         <div className="ktool-modal-actions">
-          <Button variant="text" disabled={busy} onClick={onCancel}>取消</Button>
+          <Button variant="text" disabled={busy} onClick={onCancel}>{t("取消", "Cancel")}</Button>
           <Button
             variant="filled"
             data-destructive="true"
             disabled={busy}
             onClick={() => onConfirm(purgeData)}
           >
-            {busy ? "删除中…" : "确认删除"}
+            {busy ? t("删除中…", "Deleting…") : t("确认删除", "Confirm Delete")}
           </Button>
         </div>
       )}
     >
       <div className="ktool-review-body">
         <p className="ktool-review-desc">
-          将从工具列表与本机代码包目录移除「{tool.title}」。
+          {t("将从工具列表与本机代码包目录移除「{title}」。", 'This will remove "{title}" from your tools list and local package directory.', { title: tool.title })}
         </p>
         {hasData ? (
           <label className="ktool-delete-checkbox">
@@ -247,12 +296,12 @@ export function ToolDeleteConfirmModal({
               onChange={(e) => setPurgeData(e.target.checked)}
             />
             <span>
-              同时清空 Keyline 托管的本地持久化数据（{dataInfo!.fileCount} 个文件，{formatBytesCompact(dataInfo!.bytes)}）
+              {t("同时清空 Keyline 托管的本地持久化数据（{count} 个文件，{size}）", dataInfo!.fileCount === 1 ? "Also purge Keyline-managed local persistent data ({count} file, {size})" : "Also purge Keyline-managed local persistent data ({count} files, {size})", { count: dataInfo!.fileCount, size: formatBytesCompact(dataInfo!.bytes) })}
             </span>
           </label>
         ) : (
           <div className="ktool-review-footnote">
-            该工具当前没有产生本地持久化数据。
+            {t("该工具当前没有产生本地持久化数据。", "This tool currently has no local persistent data.")}
           </div>
         )}
       </div>
@@ -275,6 +324,7 @@ export function MicroToolRunnerModal({
   onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>) => void;
   onOpenLink?: (url: string) => void;
 }) {
+  const { tr: t } = useI18n();
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<ToolExecutionDisplayResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -317,7 +367,7 @@ export function MicroToolRunnerModal({
       });
       onChanged?.();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "运行小工具失败。");
+      setError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : t("运行小工具失败。", "Failed to run Micro-Tool."));
     } finally {
       setRunning(false);
     }
@@ -333,7 +383,7 @@ export function MicroToolRunnerModal({
       });
       onChanged?.();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "更新闪派展示状态失败。");
+      setError(typeof failure === "string" ? failure : t("更新闪派展示状态失败。", "Failed to update Quick Dispatch visibility."));
     } finally {
       setBusyMeta(false);
     }
@@ -349,10 +399,10 @@ export function MicroToolRunnerModal({
         args: { toolId: tool.id },
       });
       downloadKtoolArchive(res);
-      setExportNotice(`已导出 ${res.filename}`);
+      setExportNotice(t("已导出 {filename}", "Exported {filename}", { filename: res.filename }));
       window.setTimeout(() => setExportNotice(""), 2400);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出 .ktool 工具包失败。");
+      setError(typeof failure === "string" ? failure : t("导出 .ktool 工具包失败。", "Failed to export .ktool package."));
     } finally {
       setBusyMeta(false);
     }
@@ -369,15 +419,15 @@ export function MicroToolRunnerModal({
       onChanged?.();
       onClose();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "删除小工具失败。");
+      setError(typeof failure === "string" ? failure : t("删除小工具失败。", "Failed to delete Micro-Tool."));
     } finally {
       setBusyMeta(false);
     }
   };
 
   const permBadges = tool.permissions.length > 0
-    ? tool.permissions.map((p) => MICRO_TOOL_PERMISSION_LABELS[p] ?? p)
-    : ["标准沙盒 · 托管数据目录"];
+    ? tool.permissions.map((p) => getMicroToolPermissionLabel(p, t))
+    : [t("标准沙盒 · 托管数据目录", "Standard Sandbox · Managed Data Directory")];
 
   return (
     <Modal
@@ -398,7 +448,7 @@ export function MicroToolRunnerModal({
                     .catch(() => {});
                 }}
               >
-                在独立窗口打开
+                {t("在独立窗口打开", "Open in Standalone Window")}
               </Button>
             )}
             {tool.sourceKind !== "builtin" && (
@@ -409,7 +459,7 @@ export function MicroToolRunnerModal({
                   disabled={busyMeta}
                   onClick={() => { void handleExportKtool(); }}
                 >
-                  {exportNotice || "导出 .ktool"}
+                  {exportNotice || t("导出 .ktool", "Export .ktool")}
                 </button>
                 {confirmDelete ? (
                   <>
@@ -420,14 +470,14 @@ export function MicroToolRunnerModal({
                       disabled={busyMeta}
                       onClick={() => { void handleDelete(); }}
                     >
-                      确认删除
+                      {t("确认删除", "Confirm Delete")}
                     </button>
                     <button
                       type="button"
                       className="pp-text-link"
                       onClick={() => setConfirmDelete(false)}
                     >
-                      取消
+                      {t("取消", "Cancel")}
                     </button>
                   </>
                 ) : (
@@ -437,13 +487,13 @@ export function MicroToolRunnerModal({
                     data-destructive="true"
                     onClick={() => setConfirmDelete(true)}
                   >
-                    删除
+                    {t("删除", "Delete")}
                   </button>
                 )}
               </>
             )}
           </div>
-          <Button variant="text" onClick={onClose}>关闭</Button>
+          <Button variant="text" onClick={onClose}>{t("关闭", "Close")}</Button>
         </div>
       )}
     >
@@ -467,11 +517,11 @@ export function MicroToolRunnerModal({
               ))}
             </div>
             <label className="pp-vibe-launcher-toggle">
-              <span>闪派可见</span>
+              <span>{t("闪派可见", "Show in Quick Dispatch")}</span>
               <Switch
                 checked={tool.showInLauncher}
                 disabled={busyMeta}
-                aria-label="在闪派中显示"
+                aria-label={t("在闪派中显示", "Show in Quick Dispatch")}
                 onChange={(e) => { void handleToggleLauncher(e.target.checked); }}
               />
             </label>
@@ -479,7 +529,7 @@ export function MicroToolRunnerModal({
 
           <ToolSchemaForm
             schema={tool.inputSchema}
-            submitLabel="运行"
+            submitLabel={t("运行", "Run")}
             running={running}
             disabled={!tool.enabled}
             result={result}

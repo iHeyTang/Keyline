@@ -5,6 +5,7 @@ import { findBuiltinTool, type BuiltinA2UIToolDefinition } from "../../packages/
 import type { ToolEmbedRecord } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
 import { useKeylineMarkdownWorkspace, useMatterReplyInteraction } from "../panels/AgentSnippetCard";
+import { useI18n } from "../shared/i18n";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { getBuiltinA2UIController } from "./builtin-controllers";
@@ -171,18 +172,25 @@ function ExpandHeightGlyph({ expanded }: { expanded: boolean }) {
   );
 }
 
+type EmbedErrorState =
+  | { kind: "env_unsupported" }
+  | { kind: "not_found" }
+  | { kind: "load_failed"; detail?: string }
+  | null;
+
 export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
   spec,
   onOpenLink,
   fallback,
 }: InlineA2UIToolWindowProps) {
+  const { tr } = useI18n();
   const workspace = useKeylineMarkdownWorkspace();
   const interaction = useMatterReplyInteraction();
 
   const initialCached = spec.embedId ? getCachedToolEmbed(spec.embedId) : undefined;
   const [embedRecord, setEmbedRecord] = useState<ToolEmbedRecord | null>(initialCached ?? null);
   const [embedLoading, setEmbedLoading] = useState<boolean>(Boolean(spec.embedId && !initialCached && !spec.input));
-  const [embedError, setEmbedError] = useState<string>("");
+  const [embedErrorState, setEmbedErrorState] = useState<EmbedErrorState>(null);
   const [surfaceLayout, setSurfaceLayout] = useState<"compact" | "split" | "panel">("compact");
   const [expanded, setExpanded] = useState(false);
 
@@ -191,26 +199,26 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
     if (!eid) {
       setEmbedRecord(null);
       setEmbedLoading(false);
-      setEmbedError("");
+      setEmbedErrorState(null);
       return;
     }
     const cached = getCachedToolEmbed(eid);
     if (cached) {
       setEmbedRecord(cached);
       setEmbedLoading(false);
-      setEmbedError("");
+      setEmbedErrorState(null);
       return;
     }
     if (!isTauri()) {
       setEmbedLoading(false);
       if (!spec.input) {
-        setEmbedError("当前环境暂时无法读取这个工具的历史内容。");
+        setEmbedErrorState({ kind: "env_unsupported" });
       }
       return;
     }
     let cancelled = false;
     setEmbedLoading(true);
-    setEmbedError("");
+    setEmbedErrorState(null);
     void invoke<ToolEmbedRecord | null>("agent_workspace_rpc", {
       method: "tool_embed_get",
       args: { embedId: eid },
@@ -221,13 +229,14 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
           setCachedToolEmbed(res);
           setEmbedRecord(res);
         } else if (!spec.input) {
-          setEmbedError("未找到这个工具之前保存的内容。");
+          setEmbedErrorState({ kind: "not_found" });
         }
       })
       .catch((err) => {
         if (cancelled) return;
         if (!spec.input) {
-          setEmbedError(typeof err === "string" ? err : err instanceof Error ? err.message : "工具内容加载失败。");
+          const detail = typeof err === "string" ? err : err instanceof Error ? err.message : undefined;
+          setEmbedErrorState({ kind: "load_failed", detail });
         }
       })
       .finally(() => {
@@ -237,6 +246,14 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
       cancelled = true;
     };
   }, [spec.embedId, spec.input]);
+
+  const embedError = embedErrorState
+    ? embedErrorState.kind === "env_unsupported"
+      ? tr("当前环境暂时无法读取这个工具的历史内容。", "Unable to load saved tool history in this environment.")
+      : embedErrorState.kind === "not_found"
+        ? tr("未找到这个工具之前保存的内容。", "Previously saved content for this tool was not found.")
+        : (embedErrorState.detail || tr("工具内容加载失败。", "Failed to load tool content."))
+    : "";
 
   const rawToolId = embedRecord?.toolId ?? spec.toolId;
   const builtinController = getBuiltinA2UIController(rawToolId);
@@ -339,7 +356,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
       <section
         ref={hostContainerRef}
         className="a2ui-tool-win"
-        aria-label={`${toolDisplayName}工具窗口`}
+        aria-label={tr("{name}工具窗口", "{name} tool window", { name: toolDisplayName })}
         data-layout={surfaceLayout}
         data-expanded={expanded ? "true" : undefined}
       >
@@ -362,36 +379,36 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
           </div>
           <div className="a2ui-tool-win-head-actions">
             <Tooltip
-              content={expanded ? "收起小窗高度" : "展开小窗高度"}
+              content={expanded ? tr("收起小窗高度", "Collapse window height") : tr("展开小窗高度", "Expand window height")}
               placement="down"
               renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="a2ui-tool-win-btn"
-                  aria-label={expanded ? "收起小窗高度" : "展开小窗高度"}
+                  aria-label={expanded ? tr("收起小窗高度", "Collapse window height") : tr("展开小窗高度", "Expand window height")}
                   aria-pressed={expanded}
                   onClick={() => setExpanded((prev) => !prev)}
                 >
                   <ExpandHeightGlyph expanded={expanded} />
-                  <span>{expanded ? "收起" : "展开"}</span>
+                  <span>{expanded ? tr("收起", "Collapse") : tr("展开", "Expand")}</span>
                 </button>
               )}
             />
             {openToolInSidebar && (
               <Tooltip
-                content="在右侧边栏中打开此工具"
+                content={tr("在右侧边栏中打开此工具", "Open this tool in the right sidebar")}
                 placement="down"
                 renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="a2ui-tool-win-btn"
-                    aria-label="在侧边栏打开"
+                    aria-label={tr("在侧边栏打开", "Open in sidebar")}
                     onClick={handleOpenInSidebar}
                   >
                     <OpenInSidebarGlyph />
-                    <span>在侧边栏打开</span>
+                    <span>{tr("在侧边栏打开", "Open in sidebar")}</span>
                   </button>
                 )}
               />
@@ -402,7 +419,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
         <div className="a2ui-tool-win-body" style={bodyStyle}>
           {embedLoading ? (
             <div className="a2ui-tool-win-placeholder" role="status">
-              正在打开工具…
+              {tr("正在打开工具…", "Opening tool…")}
             </div>
           ) : embedError ? (
             <div className="a2ui-tool-win-placeholder" data-tone="warn" role="status">
@@ -411,7 +428,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
             </div>
           ) : !inViewport ? (
             <div className="a2ui-tool-win-placeholder" role="status">
-              滚动到这里自动打开「{toolDisplayName}」…
+              {tr("滚动到这里自动打开「{name}」…", "Scroll here to open \"{name}\" automatically…", { name: toolDisplayName })}
             </div>
           ) : (
             <ToolPanelHost

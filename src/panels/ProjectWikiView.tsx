@@ -14,6 +14,7 @@ import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
 import { agentInternalLink } from "./agent-links";
 import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
+import { getIntlLocale, useI18n } from "../shared/i18n";
 import "./project-wiki.css";
 
 export interface ProjectWikiRevealRequest {
@@ -23,26 +24,40 @@ export interface ProjectWikiRevealRequest {
   nonce: number;
 }
 
-const STARTER_TEMPLATES = [
-  {
-    label: "架构与技术栈",
-    filename: "architecture.md",
-    content: (projectName: string) =>
-      `# ${projectName} · 架构与技术栈\n\n## 核心模块\n- 待补充\n\n## 技术栈与依赖\n- 待补充\n\n## 关键约定\n- 待补充\n`,
-  },
-  {
-    label: "决策记录 (ADR)",
-    filename: "decisions.md",
-    content: (projectName: string) =>
-      `# ${projectName} · 关键决策记录\n\n## ${new Date().toISOString().slice(0, 10)} 初始记录\n- **背景**：\n- **决策**：\n- **原因与取舍**：\n`,
-  },
-  {
-    label: "产品与需求",
-    filename: "product.md",
-    content: (projectName: string) =>
-      `# ${projectName} · 产品与需求\n\n## 目标用户与核心场景\n- 待补充\n\n## 里程碑与优先级\n- 待补充\n`,
-  },
-] as const;
+function getStarterTemplates(tr: ReturnType<typeof useI18n>["tr"]) {
+  return [
+    {
+      label: tr("架构与技术栈", "Architecture & Stack"),
+      filename: "architecture.md",
+      content: (projectName: string) =>
+        tr(
+          "# {projectName} · 架构与技术栈\n\n## 核心模块\n- 待补充\n\n## 技术栈与依赖\n- 待补充\n\n## 关键约定\n- 待补充\n",
+          "# {projectName} · Architecture & Tech Stack\n\n## Core Modules\n- TBD\n\n## Tech Stack & Dependencies\n- TBD\n\n## Key Conventions\n- TBD\n",
+          { projectName },
+        ),
+    },
+    {
+      label: tr("决策记录 (ADR)", "Decision Log (ADR)"),
+      filename: "decisions.md",
+      content: (projectName: string) =>
+        tr(
+          "# {projectName} · 关键决策记录\n\n## {date} 初始记录\n- **背景**：\n- **决策**：\n- **原因与取舍**：\n",
+          "# {projectName} · Key Decisions (ADR)\n\n## {date} Initial Entry\n- **Context**: \n- **Decision**: \n- **Rationale & Trade-offs**: \n",
+          { projectName, date: new Date().toISOString().slice(0, 10) },
+        ),
+    },
+    {
+      label: tr("产品与需求", "Product & Requirements"),
+      filename: "product.md",
+      content: (projectName: string) =>
+        tr(
+          "# {projectName} · 产品与需求\n\n## 目标用户与核心场景\n- 待补充\n\n## 里程碑与优先级\n- 待补充\n",
+          "# {projectName} · Product & Requirements\n\n## Target Users & Core Scenarios\n- TBD\n\n## Milestones & Priorities\n- TBD\n",
+          { projectName },
+        ),
+    },
+  ] as const;
+}
 
 function stripFrontmatterForRender(raw: string): string {
   if (!raw.startsWith("---\n") && !raw.startsWith("---\r\n")) return raw;
@@ -258,7 +273,7 @@ function filterTreeNodes(nodes: ProjectWikiNode[], query: string): ProjectWikiNo
 function formatUpdatedLabel(ms?: number): string {
   if (!ms) return "";
   try {
-    return new Intl.DateTimeFormat("zh-CN", {
+    return new Intl.DateTimeFormat(getIntlLocale(), {
       month: "numeric",
       day: "numeric",
       hour: "2-digit",
@@ -300,6 +315,8 @@ export function ProjectWikiView({
   onCreateTaskFromDoc?: (opts: { projectId: string; initialText: string }) => void;
   onProjectsChanged?: () => void;
 }) {
+  const { tr } = useI18n();
+  const starterTemplates = useMemo(() => getStarterTemplates(tr), [tr]);
   const [tree, setTree] = useState<ProjectWikiTreeResult | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeQuery, setTreeQuery] = useState("");
@@ -346,12 +363,12 @@ export function ProjectWikiView({
       setTree(next);
       return next;
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "无法加载项目资料库") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("无法加载项目资料库", "Failed to load project library")) });
       return null;
     } finally {
       setTreeLoading(false);
     }
-  }, [project.id]);
+  }, [project.id, tr]);
 
   const loadEntry = useCallback(async (
     rootKey: string,
@@ -387,11 +404,11 @@ export function ProjectWikiView({
         setViewMode("edit");
       }
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "无法读取该文档") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("无法读取该文档", "Failed to read document")) });
     } finally {
       setDocLoading(false);
     }
-  }, [project.id, tree]);
+  }, [project.id, tr, tree]);
 
   // Reset and load tree + AGENTS.md when project changes
   useEffect(() => {
@@ -477,16 +494,16 @@ export function ProjectWikiView({
       });
       setDoc(saved);
       setDraftContent(saved.content);
-      setStatusNote({ tone: "ok", text: `已保存 ${saved.relativePath}` });
+      setStatusNote({ tone: "ok", text: tr("已保存 {path}", "Saved {path}", { path: saved.relativePath }) });
       void loadTree();
       return true;
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "保存失败") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("保存失败", "Failed to save")) });
       return false;
     } finally {
       setSaving(false);
     }
-  }, [doc, draftContent, loadTree, project.id, saving]);
+  }, [doc, draftContent, loadTree, project.id, saving, tr]);
 
   // ⌘S / Ctrl+S shortcut to save current document
   useEffect(() => {
@@ -557,7 +574,14 @@ export function ProjectWikiView({
       } else if (!/\.[a-z0-9]{1,20}$/i.test(internal.relativePath) || /\.(?:md|markdown)$/i.test(internal.relativePath)) {
         setMissingWikiTarget(internal.relativePath);
       } else {
-        setStatusNote({ tone: "info", text: `项目资料库中未找到文件「${internal.relativePath}」` });
+        setStatusNote({
+          tone: "info",
+          text: tr(
+            "项目资料库中未找到文件「{path}」",
+            "File \"{path}\" not found in project library",
+            { path: internal.relativePath },
+          ),
+        });
       }
       return;
     }
@@ -571,7 +595,7 @@ export function ProjectWikiView({
       }
     }
     onOpenLink(href);
-  }, [doc?.relativePath, onOpenLink, project.id, requestSelectDoc, resolveWikiLinkTarget]);
+  }, [doc?.relativePath, onOpenLink, project.id, requestSelectDoc, resolveWikiLinkTarget, tr]);
 
   const handleImportLocalFiles = useCallback(async () => {
     if (importingFiles) return;
@@ -589,15 +613,15 @@ export function ProjectWikiView({
       setStatusNote({
         tone: "ok",
         text: imported.length === 1
-          ? `已导入 ${first.relativePath}`
-          : `已导入 ${imported.length} 个文件到项目资料库`,
+          ? tr("已导入 {path}", "Imported {path}", { path: first.relativePath })
+          : tr("已导入 {count} 个文件到项目资料库", "Imported {count} files to project library", { count: imported.length }),
       });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "导入文件失败") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("导入文件失败", "Failed to import files")) });
     } finally {
       setImportingFiles(false);
     }
-  }, [importingFiles, loadEntry, loadTree, onProjectsChanged, project.id]);
+  }, [importingFiles, loadEntry, loadTree, onProjectsChanged, project.id, tr]);
 
   const defaultCreateDir = tree?.defaultCreatePrefix ?? "wiki";
 
@@ -610,7 +634,7 @@ export function ProjectWikiView({
     const relPath = trimmed.includes("/") || !defaultCreateDir
       ? trimmed
       : `${defaultCreateDir}/${trimmed}`;
-    const heading = relPath.split("/").pop()?.replace(/\.md$/i, "") || "新文档";
+    const heading = relPath.split("/").pop()?.replace(/\.md$/i, "") || tr("新文档", "New Document");
     const initialBody = contentOverride ?? `# ${heading}\n\n`;
     try {
       const created = await invoke<ProjectWikiDocument>("agent_workspace_rpc", {
@@ -625,11 +649,11 @@ export function ProjectWikiView({
       setDraftContent(created.content);
       setActiveSelection({ rootKey: "wiki", relativePath: created.relativePath });
       setViewMode("edit");
-      setStatusNote({ tone: "ok", text: `已创建 ${created.relativePath}` });
+      setStatusNote({ tone: "ok", text: tr("已创建 {path}", "Created {path}", { path: created.relativePath }) });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "创建文档失败") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("创建文档失败", "Failed to create document")) });
     }
-  }, [defaultCreateDir, loadTree, project.id]);
+  }, [defaultCreateDir, loadTree, project.id, tr]);
 
   const submitInlineAction = async () => {
     if (!inlineAction) return;
@@ -656,9 +680,9 @@ export function ProjectWikiView({
         });
         setInlineAction(null);
         await loadTree();
-        setStatusNote({ tone: "ok", text: `已创建文件夹 ${relPath}` });
+        setStatusNote({ tone: "ok", text: tr("已创建文件夹 {path}", "Created folder {path}", { path: relPath }) });
       } catch (err) {
-        setStatusNote({ tone: "err", text: errorText(err, "创建文件夹失败") });
+        setStatusNote({ tone: "err", text: errorText(err, tr("创建文件夹失败", "Failed to create folder")) });
       }
       return;
     }
@@ -682,9 +706,9 @@ export function ProjectWikiView({
         if (activeSelection.rootKey === "wiki" && activeSelection.relativePath === fromPath) {
           await loadEntry("wiki", res.toPath, { treeSnapshot: nextTree });
         }
-        setStatusNote({ tone: "ok", text: `已重命名为 ${res.toPath}` });
+        setStatusNote({ tone: "ok", text: tr("已重命名为 {path}", "Renamed to {path}", { path: res.toPath }) });
       } catch (err) {
-        setStatusNote({ tone: "err", text: errorText(err, "重命名失败") });
+        setStatusNote({ tone: "err", text: errorText(err, tr("重命名失败", "Failed to rename")) });
       }
     }
   };
@@ -703,9 +727,9 @@ export function ProjectWikiView({
       ) {
         await loadEntry("wiki", "AGENTS.md", { treeSnapshot: nextTree });
       }
-      setStatusNote({ tone: "ok", text: `已删除 ${relativePath}` });
+      setStatusNote({ tone: "ok", text: tr("已删除 {path}", "Deleted {path}", { path: relativePath }) });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "删除失败") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("删除失败", "Failed to delete")) });
     }
   };
 
@@ -724,9 +748,9 @@ export function ProjectWikiView({
       setDraftContent(res.document.content);
       setActiveSelection({ rootKey: "wiki", relativePath: res.document.relativePath });
       setViewMode("read");
-      setStatusNote({ tone: "ok", text: `已转存到 ${res.document.relativePath}` });
+      setStatusNote({ tone: "ok", text: tr("已转存到 {path}", "Saved to {path}", { path: res.document.relativePath }) });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "转存失败") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("转存失败", "Failed to save to Wiki")) });
     } finally {
       setPromotingDocId(null);
     }
@@ -741,7 +765,7 @@ export function ProjectWikiView({
         relativePath: relativePath ?? (doc ? doc.relativePath : undefined),
       });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "无法在访达中打开") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("无法在访达中打开", "Failed to reveal in Finder")) });
     }
   };
 
@@ -755,7 +779,7 @@ export function ProjectWikiView({
         relativePath: doc.relativePath,
       });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, "无法在外部应用打开") });
+      setStatusNote({ tone: "err", text: errorText(err, tr("无法在外部应用打开", "Failed to open in external app")) });
     }
   };
 
@@ -821,8 +845,8 @@ export function ProjectWikiView({
                     <button
                       type="button"
                       className="pw-tree-icon-btn"
-                      title="在此文件夹下新建文档"
-                      aria-label={`在 ${node.name} 下新建文档`}
+                      title={tr("在此文件夹下新建文档", "New document in this folder")}
+                      aria-label={tr("在 {name} 下新建文档", "New document in {name}", { name: node.name })}
                       onClick={(e) => {
                         e.stopPropagation();
                         setCollapsedDirs((prev) => ({ ...prev, [nodeKey]: false }));
@@ -834,8 +858,8 @@ export function ProjectWikiView({
                     <button
                       type="button"
                       className="pw-tree-icon-btn"
-                      title="删除文件夹"
-                      aria-label={`删除文件夹 ${node.name}`}
+                      title={tr("删除文件夹", "Delete folder")}
+                      aria-label={tr("删除文件夹 {name}", "Delete folder {name}", { name: node.name })}
                       onClick={(e) => {
                         e.stopPropagation();
                         setConfirmDeletePath(node.relativePath);
@@ -877,8 +901,8 @@ export function ProjectWikiView({
                 <button
                   type="button"
                   className="pw-tree-icon-btn"
-                  title="重命名"
-                  aria-label={`重命名 ${node.name}`}
+                  title={tr("重命名", "Rename")}
+                  aria-label={tr("重命名 {name}", "Rename {name}", { name: node.name })}
                   onClick={(e) => {
                     e.stopPropagation();
                     setInlineAction({ kind: "rename", fromPath: node.relativePath, value: node.name });
@@ -889,8 +913,8 @@ export function ProjectWikiView({
                 <button
                   type="button"
                   className="pw-tree-icon-btn"
-                  title="删除"
-                  aria-label={`删除 ${node.name}`}
+                  title={tr("删除", "Delete")}
+                  aria-label={tr("删除 {name}", "Delete {name}", { name: node.name })}
                   onClick={(e) => {
                     e.stopPropagation();
                     setConfirmDeletePath(node.relativePath);
@@ -911,7 +935,7 @@ export function ProjectWikiView({
   return (
     <div className="pw-shell" data-tree-open={treeOpen || undefined}>
       {treeOpen && (
-        <aside className="pw-tree-pane" aria-label={`${project.name} 资料库目录`}>
+        <aside className="pw-tree-pane" aria-label={tr("{name} 资料库目录", "{name} library tree", { name: project.name })}>
           <div className="pw-tree-head">
             <label className="pw-tree-search">
               <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
@@ -921,23 +945,23 @@ export function ProjectWikiView({
               <input
                 type="text"
                 value={treeQuery}
-                placeholder="筛选资料…"
-                aria-label="筛选项目资料"
+                placeholder={tr("筛选资料…", "Filter library…")}
+                aria-label={tr("筛选项目资料", "Filter project library")}
                 onChange={(e) => setTreeQuery(e.target.value)}
               />
               {treeQuery && (
-                <button type="button" className="pw-tree-search-clear" aria-label="清空" onClick={() => setTreeQuery("")}>
+                <button type="button" className="pw-tree-search-clear" aria-label={tr("清空", "Clear")} onClick={() => setTreeQuery("")}>
                   ×
                 </button>
               )}
             </label>
             <div className="pw-tree-head-actions">
-              <Tooltip content="新建 Wiki 文档" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("新建 Wiki 文档", "New Wiki Document")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pw-head-icon-btn"
-                  aria-label="新建 Wiki 文档"
+                  aria-label={tr("新建 Wiki 文档", "New Wiki Document")}
                   onClick={() => setInlineAction({ kind: "new_file", parentDir: defaultCreateDir, value: "" })}
                 >
                   <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -946,12 +970,12 @@ export function ProjectWikiView({
                   </svg>
                 </button>
               )} />
-              <Tooltip content="导入本地文件" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("导入本地文件", "Import Local Files")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pw-head-icon-btn"
-                  aria-label="导入本地文件"
+                  aria-label={tr("导入本地文件", "Import Local Files")}
                   disabled={importingFiles}
                   onClick={() => { void handleImportLocalFiles(); }}
                 >
@@ -962,12 +986,12 @@ export function ProjectWikiView({
                   </svg>
                 </button>
               )} />
-              <Tooltip content="新建文件夹" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("新建文件夹", "New Folder")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pw-head-icon-btn"
-                  aria-label="新建文件夹"
+                  aria-label={tr("新建文件夹", "New Folder")}
                   onClick={() => setInlineAction({ kind: "new_folder", parentDir: defaultCreateDir, value: "" })}
                 >
                   <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -976,12 +1000,12 @@ export function ProjectWikiView({
                   </svg>
                 </button>
               )} />
-              <Tooltip content="刷新目录" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("刷新目录", "Refresh Tree")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pw-head-icon-btn"
-                  aria-label="刷新目录"
+                  aria-label={tr("刷新目录", "Refresh Tree")}
                   disabled={treeLoading}
                   onClick={() => { void loadTree(); }}
                 >
@@ -1004,10 +1028,14 @@ export function ProjectWikiView({
             >
               <div className="pw-inline-form-label">
                 {inlineAction.kind === "new_file"
-                  ? `新建文档${inlineAction.parentDir ? `（${inlineAction.parentDir}/）` : ""}`
+                  ? (inlineAction.parentDir
+                    ? tr("新建文档（{dir}/）", "New Document ({dir}/)", { dir: inlineAction.parentDir })
+                    : tr("新建文档", "New Document"))
                   : inlineAction.kind === "new_folder"
-                    ? `新建文件夹${inlineAction.parentDir ? `（${inlineAction.parentDir}/）` : ""}`
-                    : `重命名 ${inlineAction.fromPath}`}
+                    ? (inlineAction.parentDir
+                      ? tr("新建文件夹（{dir}/）", "New Folder ({dir}/)", { dir: inlineAction.parentDir })
+                      : tr("新建文件夹", "New Folder"))
+                    : tr("重命名 {path}", "Rename {path}", { path: inlineAction.fromPath })}
               </div>
               <div className="pw-inline-form-row">
                 <input
@@ -1015,7 +1043,7 @@ export function ProjectWikiView({
                   type="text"
                   className="pw-inline-input"
                   value={inlineAction.value}
-                  placeholder={inlineAction.kind === "new_folder" ? "例如：decisions" : "例如：architecture.md"}
+                  placeholder={inlineAction.kind === "new_folder" ? tr("例如：decisions", "e.g. decisions") : tr("例如：architecture.md", "e.g. architecture.md")}
                   onChange={(e) => setInlineAction({ ...inlineAction, value: e.target.value })}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {
@@ -1024,18 +1052,18 @@ export function ProjectWikiView({
                     }
                   }}
                 />
-                <button type="submit" className="pw-inline-ok">确定</button>
-                <button type="button" className="pw-inline-cancel" onClick={() => setInlineAction(null)}>取消</button>
+                <button type="submit" className="pw-inline-ok">{tr("确定", "OK")}</button>
+                <button type="button" className="pw-inline-cancel" onClick={() => setInlineAction(null)}>{tr("取消", "Cancel")}</button>
               </div>
             </form>
           )}
 
           {confirmDeletePath && (
             <div className="pw-inline-confirm" role="alert">
-              <span className="pw-inline-confirm-text">确认删除「{confirmDeletePath}」？</span>
+              <span className="pw-inline-confirm-text">{tr("确认删除「{path}」？", "Delete \"{path}\"?", { path: confirmDeletePath })}</span>
               <div className="pw-inline-confirm-actions">
-                <button type="button" className="pw-inline-cancel" onClick={() => setConfirmDeletePath(null)}>取消</button>
-                <button type="button" className="pw-inline-danger" onClick={() => { void handleDeleteEntry(confirmDeletePath); }}>删除</button>
+                <button type="button" className="pw-inline-cancel" onClick={() => setConfirmDeletePath(null)}>{tr("取消", "Cancel")}</button>
+                <button type="button" className="pw-inline-danger" onClick={() => { void handleDeleteEntry(confirmDeletePath); }}>{tr("删除", "Delete")}</button>
               </div>
             </div>
           )}
@@ -1043,7 +1071,7 @@ export function ProjectWikiView({
           <div className="pw-tree-scroll">
             {/* Pinned Core Conventions Section */}
             <div className="pw-tree-section">
-              <div className="pw-tree-section-title">核心规范</div>
+              <div className="pw-tree-section-title">{tr("核心规范", "Core Conventions")}</div>
               <div className="pw-tree-row-wrap" data-selected={isAgentsSelected || undefined}>
                 <button
                   type="button"
@@ -1056,7 +1084,7 @@ export function ProjectWikiView({
                     <path d="m6 8.1 1.4 1.4L10.3 6.5" />
                   </svg>
                   <span className="pw-tree-label">AGENTS.md</span>
-                  <span className="pw-tree-pill">规范</span>
+                  <span className="pw-tree-pill">{tr("规范", "Spec")}</span>
                 </button>
               </div>
             </div>
@@ -1064,10 +1092,10 @@ export function ProjectWikiView({
             {/* Project Library Tree (Wiki Docs & Durable Files) */}
             <div className="pw-tree-section">
               <div className="pw-tree-section-head">
-                <span className="pw-tree-section-title">项目资料</span>
+                <span className="pw-tree-section-title">{tr("项目资料", "Project Library")}</span>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                   {project.wikiCurating && (
-                    <span className="pw-tree-pill" title="系统正在后台增量提炼项目资料">沉淀中…</span>
+                    <span className="pw-tree-pill" title={tr("系统正在后台增量提炼项目资料", "Curating project library incrementally in the background")}>{tr("沉淀中…", "Curating…")}</span>
                   )}
                   {allWikiFiles.length > 0 && (
                     <span className="pw-tree-count">{allWikiFiles.length}</span>
@@ -1078,14 +1106,17 @@ export function ProjectWikiView({
               {filteredWikiNodes.length > 0 ? (
                 renderTreeNodes(filteredWikiNodes, 0)
               ) : treeQuery.trim() ? (
-                <div className="pw-tree-empty">未找到匹配文档</div>
+                <div className="pw-tree-empty">{tr("未找到匹配文档", "No matching documents")}</div>
               ) : (
                 <div className="pw-tree-starters">
                   <div className="pw-tree-empty-hint">
-                    任务推进中会自动提炼架构、决策与排查要点落库，也可随时手写或套用模板。
+                    {tr(
+                      "任务推进中会自动提炼架构、决策与排查要点落库，也可随时手写或套用模板。",
+                      "Architecture, decisions, and troubleshooting notes are distilled automatically as tasks progress, or you can write one or start from a template.",
+                    )}
                   </div>
                   <div className="pw-starter-chips">
-                    {STARTER_TEMPLATES.map((tpl) => (
+                    {starterTemplates.map((tpl) => (
                       <button
                         key={tpl.filename}
                         type="button"
@@ -1103,12 +1134,12 @@ export function ProjectWikiView({
             {/* Read-only Reference Paths */}
             {tree && tree.referenceGroups.length > 0 && (
               <div className="pw-tree-section">
-                <div className="pw-tree-section-title">挂载参考目录</div>
+                <div className="pw-tree-section-title">{tr("挂载参考目录", "Mounted References")}</div>
                 {tree.referenceGroups.map((group) => (
                   <div key={group.rootKey} className="pw-ref-group">
                     <div className="pw-ref-group-head" title={group.displayPath}>
                       <span className="pw-ref-group-label">{group.label}</span>
-                      {!group.exists && <span className="pw-tree-pill" data-tone="warn">路径缺失</span>}
+                      {!group.exists && <span className="pw-tree-pill" data-tone="warn">{tr("路径缺失", "Missing")}</span>}
                     </div>
                     {group.exists && group.nodes.length > 0 && renderTreeNodes(group.nodes, 0)}
                   </div>
@@ -1119,7 +1150,7 @@ export function ProjectWikiView({
             {/* Legacy Pinned MatterDocuments awaiting promotion */}
             {tree && tree.legacyPinnedDocs.length > 0 && (
               <div className="pw-tree-section">
-                <div className="pw-tree-section-title">历史置顶文档</div>
+                <div className="pw-tree-section-title">{tr("历史置顶文档", "Legacy Pinned Docs")}</div>
                 <div className="pw-legacy-list">
                   {tree.legacyPinnedDocs.map((ld) => (
                     <div key={ld.id} className="pw-legacy-row">
@@ -1130,7 +1161,7 @@ export function ProjectWikiView({
                         disabled={promotingDocId === ld.id}
                         onClick={() => { void handlePromoteLegacyDoc(ld.id); }}
                       >
-                        {promotingDocId === ld.id ? "转存中…" : "转存 Wiki"}
+                        {promotingDocId === ld.id ? tr("转存中…", "Saving…") : tr("转存 Wiki", "Save to Wiki")}
                       </button>
                     </div>
                   ))}
@@ -1143,7 +1174,7 @@ export function ProjectWikiView({
             <button
               type="button"
               className="pw-tree-foot-btn"
-              title={tree?.wikiRootPath || "在访达中打开项目资料库目录"}
+              title={tree?.wikiRootPath || tr("在访达中打开项目资料库目录", "Reveal project library folder in Finder")}
               onClick={() => { void handleRevealInFinder("wiki", ""); }}
             >
               <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1158,15 +1189,15 @@ export function ProjectWikiView({
       )}
 
       {/* Main Document / Asset Reading & Editing Stage */}
-      <section className="pw-stage" aria-label={activeAsset?.name || doc?.title || "项目文档舞台"}>
+      <section className="pw-stage" aria-label={activeAsset?.name || doc?.title || tr("项目文档舞台", "Project document stage")}>
         <div className="pw-doc-bar">
           <div className="pw-doc-bar-left">
-            <Tooltip content={treeOpen ? "收起资料目录" : "展开资料目录"} placement="down" renderAnchor={(props) => (
+            <Tooltip content={treeOpen ? tr("收起资料目录", "Collapse library tree") : tr("展开资料目录", "Expand library tree")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="pw-head-icon-btn"
-                aria-label={treeOpen ? "收起资料目录" : "展开资料目录"}
+                aria-label={treeOpen ? tr("收起资料目录", "Collapse library tree") : tr("展开资料目录", "Expand library tree")}
                 onClick={() => setTreeOpen((v) => !v)}
               >
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1180,25 +1211,25 @@ export function ProjectWikiView({
             </span>
             {activeAsset ? (
               <span className="pw-source-tag" data-readonly={activeAsset.readonly || undefined}>
-                {activeAsset.source === "reference" ? "参考文件 · 只读" : "项目资料文件"}
+                {activeAsset.source === "reference" ? tr("参考文件 · 只读", "Reference · Read-only") : tr("项目资料文件", "Library File")}
               </span>
             ) : doc && (
               <span className="pw-source-tag" data-readonly={doc.readonly || undefined}>
                 {doc.source === "repo_agents"
-                  ? "仓库原生规范 · 只读"
+                  ? tr("仓库原生规范 · 只读", "Repo Spec · Read-only")
                   : doc.source === "reference"
-                    ? "参考挂载 · 只读"
+                    ? tr("参考挂载 · 只读", "Reference · Read-only")
                     : doc.relativePath === "AGENTS.md"
-                      ? "项目总纲 · 自动注入"
-                      : "项目 Wiki"}
+                      ? tr("项目总纲 · 自动注入", "Project Spec · Auto-injected")
+                      : tr("项目 Wiki", "Project Wiki")}
               </span>
             )}
-            {isDirty && <span className="pw-dirty-pill">未保存</span>}
+            {isDirty && <span className="pw-dirty-pill">{tr("未保存", "Unsaved")}</span>}
           </div>
 
           <div className="pw-doc-bar-right">
             {!activeAsset && doc && !doc.readonly && (
-              <div className="pw-mode-seg" role="tablist" aria-label="视图模式">
+              <div className="pw-mode-seg" role="tablist" aria-label={tr("视图模式", "View mode")}>
                 {(["read", "edit", "split"] as const).map((m) => (
                   <button
                     key={m}
@@ -1208,7 +1239,7 @@ export function ProjectWikiView({
                     className="pw-mode-btn"
                     onClick={() => setViewMode(m)}
                   >
-                    {m === "read" ? "阅读" : m === "edit" ? "编辑" : "分栏"}
+                    {m === "read" ? tr("阅读", "Read") : m === "edit" ? tr("编辑", "Edit") : tr("分栏", "Split")}
                   </button>
                 ))}
               </div>
@@ -1224,7 +1255,7 @@ export function ProjectWikiView({
                     if (doc) setDraftContent(doc.content);
                   }}
                 >
-                  放弃
+                  {tr("放弃", "Discard")}
                 </Button>
                 <Button
                   variant="filled"
@@ -1232,7 +1263,7 @@ export function ProjectWikiView({
                   disabled={saving}
                   onClick={() => { void handleSave(); }}
                 >
-                  {saving ? "保存中…" : "保存"}
+                  {saving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
                 </Button>
               </>
             )}
@@ -1243,7 +1274,7 @@ export function ProjectWikiView({
                 size="small"
                 onClick={() => { void onBootstrapProject(project); }}
               >
-                AI 自动梳理
+                {tr("AI 自动梳理", "AI Curate")}
               </Button>
             )}
 
@@ -1252,11 +1283,15 @@ export function ProjectWikiView({
                 variant="glass"
                 size="small"
                 onClick={() => {
-                  const seed = `请基于项目资料文件「${activeAsset.name}」（${activeAsset.relativePath}）推进以下事项：\n`;
+                  const seed = tr(
+                    "请基于项目资料文件「{name}」（{path}）推进以下事项：\n",
+                    "Please proceed with the following matter based on project library file \"{name}\" ({path}):\n",
+                    { name: activeAsset.name, path: activeAsset.relativePath },
+                  );
                   onCreateTaskFromDoc({ projectId: project.id, initialText: seed });
                 }}
               >
-                基于此文件建任务
+                {tr("基于此文件建任务", "New Task from File")}
               </Button>
             )}
 
@@ -1265,21 +1300,25 @@ export function ProjectWikiView({
                 variant="glass"
                 size="small"
                 onClick={() => {
-                  const seed = `请基于项目文档「${doc.title}」（${doc.relativePath}）推进以下事项：\n`;
+                  const seed = tr(
+                    "请基于项目文档「{title}」（{path}）推进以下事项：\n",
+                    "Please proceed with the following matter based on project document \"{title}\" ({path}):\n",
+                    { title: doc.title, path: doc.relativePath },
+                  );
                   onCreateTaskFromDoc({ projectId: project.id, initialText: seed });
                 }}
               >
-                基于此文档建任务
+                {tr("基于此文档建任务", "New Task from Doc")}
               </Button>
             )}
 
             {!activeAsset && doc && (
-              <Tooltip content="在外部编辑器打开" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("在外部编辑器打开", "Open in External Editor")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pw-head-icon-btn"
-                  aria-label="在外部编辑器打开"
+                  aria-label={tr("在外部编辑器打开", "Open in External Editor")}
                   onClick={() => { void handleOpenExternal(); }}
                 >
                   <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1301,7 +1340,7 @@ export function ProjectWikiView({
 
         {pendingSwitchTarget && (
           <div className="pw-banner" data-tone="info" role="alert">
-            <span>当前文档有未保存修改，切换前要保存吗？</span>
+            <span>{tr("当前文档有未保存修改，切换前要保存吗？", "This document has unsaved changes. Save before switching?")}</span>
             <div className="pw-banner-actions">
               <button
                 type="button"
@@ -1312,7 +1351,7 @@ export function ProjectWikiView({
                   if (ok) void loadEntry(target.rootKey, target.relativePath);
                 }}
               >
-                保存并切换
+                {tr("保存并切换", "Save & Switch")}
               </button>
               <button
                 type="button"
@@ -1323,14 +1362,14 @@ export function ProjectWikiView({
                   void loadEntry(target.rootKey, target.relativePath);
                 }}
               >
-                放弃修改
+                {tr("放弃修改", "Discard")}
               </button>
               <button
                 type="button"
                 className="pw-banner-btn"
                 onClick={() => setPendingSwitchTarget(null)}
               >
-                留在当前
+                {tr("留在当前", "Stay")}
               </button>
             </div>
           </div>
@@ -1338,21 +1377,21 @@ export function ProjectWikiView({
 
         {missingWikiTarget && (
           <div className="pw-banner" data-tone="info" role="status">
-            <span>双链目标「{missingWikiTarget}」尚未创建</span>
+            <span>{tr("双链目标「{target}」尚未创建", "Linked document \"{target}\" doesn't exist yet", { target: missingWikiTarget })}</span>
             <div className="pw-banner-actions">
               <button
                 type="button"
                 className="pw-banner-btn"
                 onClick={() => { void createNewDoc(missingWikiTarget); }}
               >
-                立即创建
+                {tr("立即创建", "Create Now")}
               </button>
               <button
                 type="button"
                 className="pw-banner-btn"
                 onClick={() => setMissingWikiTarget(null)}
               >
-                忽略
+                {tr("忽略", "Ignore")}
               </button>
             </div>
           </div>
@@ -1379,9 +1418,9 @@ export function ProjectWikiView({
               />
             </div>
           ) : docLoading && !doc ? (
-            <div className="pw-doc-loading">正在读取文档…</div>
+            <div className="pw-doc-loading">{tr("正在读取文档…", "Loading document…")}</div>
           ) : !doc ? (
-            <div className="pw-doc-loading">从左侧选择一份文档查看或编辑</div>
+            <div className="pw-doc-loading">{tr("从左侧选择一份文档查看或编辑", "Select a document from the left to view or edit")}</div>
           ) : viewMode === "read" ? (
             <div className="pw-read-scroll">
               <SelectionAnnotationRegion
@@ -1400,7 +1439,7 @@ export function ProjectWikiView({
                   />
                   <footer className="pw-doc-meta-foot">
                     <span>{doc.absolutePath}</span>
-                    {doc.updatedAt > 0 && <span>更新于 {formatUpdatedLabel(doc.updatedAt)}</span>}
+                    {doc.updatedAt > 0 && <span>{tr("更新于 {time}", "Updated {time}", { time: formatUpdatedLabel(doc.updatedAt) })}</span>}
                   </footer>
                 </article>
               </SelectionAnnotationRegion>
@@ -1412,7 +1451,10 @@ export function ProjectWikiView({
                 className="pw-editor-textarea"
                 value={draftContent}
                 spellCheck={false}
-                placeholder="使用 Markdown 编写项目规范或 Wiki 文档，支持 [[文档名]] 双链，⌘S 保存…"
+                placeholder={tr(
+                  "使用 Markdown 编写项目规范或 Wiki 文档，支持 [[文档名]] 双链，⌘S 保存…",
+                  "Write project conventions or Wiki docs in Markdown. Supports [[wikilinks]]; press ⌘S to save…",
+                )}
                 onChange={(e) => setDraftContent(e.target.value)}
                 onKeyDown={handleEditorKeyDown}
               />
@@ -1425,7 +1467,7 @@ export function ProjectWikiView({
                   className="pw-editor-textarea"
                   value={draftContent}
                   spellCheck={false}
-                  placeholder="Markdown 源码（⌘S 保存）…"
+                  placeholder={tr("Markdown 源码（⌘S 保存）…", "Markdown source (⌘S to save)…")}
                   onChange={(e) => setDraftContent(e.target.value)}
                   onKeyDown={handleEditorKeyDown}
                 />

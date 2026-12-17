@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export interface CloudRegionRoutingView {
   region: string;
   apiBaseUrl: string;
@@ -129,29 +131,29 @@ export interface PartnerEngineConsistencyView {
 export function formatCloudWsStatusLabel(status: CloudWsStatusView): string {
   switch (status) {
     case "connected":
-      return "实时在线";
+      return tr("实时在线", "Connected");
     case "connecting":
-      return "正在连接…";
+      return tr("正在连接…", "Connecting…");
     case "reconnecting":
-      return "正在重连…";
+      return tr("正在重连…", "Reconnecting…");
     default:
-      return "未连接";
+      return tr("未连接", "Disconnected");
   }
 }
 
 export function formatCloudRegionLabel(region?: string | null): string {
   const clean = (region ?? "").trim().toLowerCase();
-  if (!clean) return "默认区域";
+  if (!clean) return tr("默认区域", "Default Region");
   const map: Record<string, string> = {
-    "cn-hangzhou": "国内 · 杭州",
-    "cn-shanghai": "国内 · 上海",
-    "cn-beijing": "国内 · 北京",
-    "cn-shenzhen": "国内 · 深圳",
-    "cn-hongkong": "香港节点",
-    "global-us": "海外 · 美国",
-    "us-west": "海外 · 美西",
-    "eu-central": "海外 · 欧洲",
-    "ap-singapore": "海外 · 新加坡",
+    "cn-hangzhou": tr("国内 · 杭州", "China · Hangzhou"),
+    "cn-shanghai": tr("国内 · 上海", "China · Shanghai"),
+    "cn-beijing": tr("国内 · 北京", "China · Beijing"),
+    "cn-shenzhen": tr("国内 · 深圳", "China · Shenzhen"),
+    "cn-hongkong": tr("香港节点", "Hong Kong"),
+    "global-us": tr("海外 · 美国", "Global · US"),
+    "us-west": tr("海外 · 美西", "Global · US West"),
+    "eu-central": tr("海外 · 欧洲", "Global · Europe"),
+    "ap-singapore": tr("海外 · 新加坡", "Global · Singapore"),
   };
   return map[clean] ?? region!.trim();
 }
@@ -185,12 +187,16 @@ export function evaluateLocalEngineConsistencyClient(params: {
       agentName: params.agent.name,
       status: "unbound",
       primaryProviderId: "",
-      primaryProviderName: "未绑定引擎",
+      primaryProviderName: tr("未绑定引擎", "No Runtime Bound"),
       silentDowngradeBlocked: false,
       canInstallLocally: true,
       matchingRemoteDevices: [],
       localAlternatives,
-      message: `伙伴「${params.agent.name}」尚未绑定主执行引擎。`,
+      message: tr(
+        "伙伴「{name}」尚未绑定主执行引擎。",
+        "Partner \"{name}\" does not have a primary Runtime bound yet.",
+        { name: params.agent.name },
+      ),
     };
   }
 
@@ -220,7 +226,7 @@ export function evaluateLocalEngineConsistencyClient(params: {
       canInstallLocally: false,
       matchingRemoteDevices: [],
       localAlternatives,
-      message: `本机已就绪「${primaryName}」。`,
+      message: tr("本机已就绪「{name}」。", "\"{name}\" is ready on this device.", { name: primaryName }),
     };
   }
 
@@ -254,7 +260,11 @@ export function evaluateLocalEngineConsistencyClient(params: {
       canInstallLocally: Boolean(inferredPreset),
       matchingRemoteDevices,
       localAlternatives,
-      message: `本机未安装「${primaryName}」，可一键切到在线工位「${matchingRemoteDevices[0]!.deviceName}」原装执行。`,
+      message: tr(
+        "本机未安装「{engine}」，可一键切到在线工位「{device}」原装执行。",
+        "\"{engine}\" is not installed on this device. Switch to online workstation \"{device}\" in one click to run natively.",
+        { engine: primaryName, device: matchingRemoteDevices[0]!.deviceName },
+      ),
     };
   }
 
@@ -269,6 +279,10 @@ export function evaluateLocalEngineConsistencyClient(params: {
     canInstallLocally: Boolean(inferredPreset),
     matchingRemoteDevices: [],
     localAlternatives,
-    message: `本机未安装「${primaryName}」，已阻止静默降级；请在本机补装或手动确认单次改用其他引擎。`,
+    message: tr(
+      "本机未安装「{engine}」，已阻止静默降级；请在本机补装或手动确认单次改用其他引擎。",
+      "\"{engine}\" is not installed on this device, and silent fallback is blocked. Install it locally or confirm a one-time switch to another Runtime.",
+      { engine: primaryName },
+    ),
   };
 }

@@ -9,6 +9,7 @@ import "../../packages/ui/menu.css";
 import "../../packages/ui/tooltip.css";
 import { LauncherFrame } from "./LauncherFrame";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
+import { initI18nSync } from "../shared/i18n-sync";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 import { initThemeRuntime } from "../shared/theme-runtime";
 
@@ -122,6 +123,7 @@ function watchPanelMotion(root: HTMLElement, label: "context" | "launcher") {
 }
 
 const root = document.getElementById("root")!;
+initI18nSync();
 initThemeRuntime();
 installImePinyinSpaceFix(document);
 const label = isTauri() ? getCurrentWindow().label : "launcher";

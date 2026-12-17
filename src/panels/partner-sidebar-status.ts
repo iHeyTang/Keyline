@@ -6,12 +6,13 @@ import type {
   RunPhase,
 } from "../../packages/agent/protocol.ts";
 import type { PartnerCompanionScene } from "./mofli-partner";
+import { tr } from "../shared/i18n.ts";
 
 export function formatLiveChatPhaseLabel(phase?: RunPhase): string {
-  if (phase === "answer") return "输出中";
-  if (phase === "tool") return "调用中";
-  if (phase === "thinking") return "思考中";
-  return "回复中";
+  if (phase === "answer") return tr("输出中", "Responding");
+  if (phase === "tool") return tr("调用中", "Using tools");
+  if (phase === "thinking") return tr("思考中", "Thinking");
+  return tr("回复中", "Replying");
 }
 
 export function chatPhaseToAvatarScene(phase?: RunPhase): PartnerCompanionScene {
@@ -230,7 +231,7 @@ export function resolvePartnerRowLiveStatus(params: {
       isBusy,
       avatarScene,
       badgeKind: "approval",
-      badgeLabel: `${pendingApprovalCount} 待批`,
+      badgeLabel: tr("{count} 待批", "{count} pending", { count: pendingApprovalCount }),
     };
   }
   if (activeRowChatRun) {
@@ -251,7 +252,9 @@ export function resolvePartnerRowLiveStatus(params: {
       isBusy,
       avatarScene,
       badgeKind: "async",
-      badgeLabel: rowAsyncCount > 1 ? `${rowAsyncCount} 后台执行中` : "后台执行中",
+      badgeLabel: rowAsyncCount > 1
+        ? tr("{count} 后台执行中", "{count} in background", { count: rowAsyncCount })
+        : tr("后台执行中", "In background"),
     };
   }
   if (taskRunCount > 0) {
@@ -261,7 +264,9 @@ export function resolvePartnerRowLiveStatus(params: {
       isBusy,
       avatarScene,
       badgeKind: "task",
-      badgeLabel: effectiveTaskCount > 1 ? `${effectiveTaskCount} 任务中` : "任务中",
+      badgeLabel: effectiveTaskCount > 1
+        ? tr("{count} 任务中", "{count} tasks", { count: effectiveTaskCount })
+        : tr("任务中", "Task running"),
     };
   }
   if (taskAsyncCmds.length > 0) {
@@ -271,7 +276,9 @@ export function resolvePartnerRowLiveStatus(params: {
       isBusy,
       avatarScene,
       badgeKind: "async",
-      badgeLabel: taskAsyncCmds.length > 1 ? `${taskAsyncCmds.length} 后台执行中` : "后台执行中",
+      badgeLabel: taskAsyncCmds.length > 1
+        ? tr("{count} 后台执行中", "{count} in background", { count: taskAsyncCmds.length })
+        : tr("后台执行中", "In background"),
     };
   }
   if (effectiveTaskCount > 0) {
@@ -281,7 +288,9 @@ export function resolvePartnerRowLiveStatus(params: {
       isBusy,
       avatarScene,
       badgeKind: "task",
-      badgeLabel: effectiveTaskCount > 1 ? `${effectiveTaskCount} 任务中` : "任务中",
+      badgeLabel: effectiveTaskCount > 1
+        ? tr("{count} 任务中", "{count} tasks", { count: effectiveTaskCount })
+        : tr("任务中", "Task running"),
     };
   }
   return {
@@ -311,24 +320,41 @@ export function summarizePartnersNavActivity(params: {
   const activeAsyncCount = (params.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length;
   const pendingApprovals = Math.max(0, params.pendingChatApprovalCount);
 
+  const formatActiveChats = (count: number): string => (
+    count === 1
+      ? tr("{count} 个对话输出中", "1 chat responding", { count })
+      : tr("{count} 个对话输出中", "{count} chats responding", { count })
+  );
+  const formatActiveAsync = (count: number): string => (
+    count === 1
+      ? tr("{count} 项后台执行中", "1 background job", { count })
+      : tr("{count} 项后台执行中", "{count} background jobs", { count })
+  );
+  const formatPendingApprovals = (count: number): string => (
+    count === 1
+      ? tr("{count} 项待审批", "1 pending approval", { count })
+      : tr("{count} 项待审批", "{count} pending approvals", { count })
+  );
+
   if (pendingApprovals > 0) {
     const runningParts: string[] = [];
-    if (activeChatCount > 0) runningParts.push(`${activeChatCount} 个对话输出中`);
-    if (activeAsyncCount > 0) runningParts.push(`${activeAsyncCount} 项后台执行中`);
+    if (activeChatCount > 0) runningParts.push(formatActiveChats(activeChatCount));
+    if (activeAsyncCount > 0) runningParts.push(formatActiveAsync(activeAsyncCount));
+    const pendingLabel = formatPendingApprovals(pendingApprovals);
     return {
       pendingApprovals,
       activeChatCount,
       activeAsyncCount,
       status: "pending",
       tooltipSuffix: runningParts.length > 0
-        ? `${pendingApprovals} 项待审批 · ${runningParts.join(" · ")}`
-        : `${pendingApprovals} 项待审批`,
+        ? `${pendingLabel} · ${runningParts.join(" · ")}`
+        : pendingLabel,
     };
   }
   if (activeChatCount > 0 || activeAsyncCount > 0) {
     const parts: string[] = [];
-    if (activeChatCount > 0) parts.push(`${activeChatCount} 个对话输出中`);
-    if (activeAsyncCount > 0) parts.push(`${activeAsyncCount} 项后台执行中`);
+    if (activeChatCount > 0) parts.push(formatActiveChats(activeChatCount));
+    if (activeAsyncCount > 0) parts.push(formatActiveAsync(activeAsyncCount));
     return {
       pendingApprovals: 0,
       activeChatCount,

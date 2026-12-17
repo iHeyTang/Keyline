@@ -12,7 +12,7 @@ test("sidebar DEV badge renders frosted capsule with live indicator dot, Tooltip
   );
   assert.match(
     workspaceSource,
-    /className="pp-sidebar-dev-sep"[\s\S]*?className="pp-sidebar-dev-state">避让<\/span>/,
+    /className="pp-sidebar-dev-sep"[\s\S]*?className="pp-sidebar-dev-state">(?:避让|\{tr\("避让",[^}]*\})<\/span>/,
   );
 
   const deskCss = readDeskCss(join(import.meta.dirname, "paperclip-desk.css"));

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { WindowErrorBoundary } from "../app/WindowErrorBoundary";
+import { useI18n } from "../shared/i18n";
 import { cloudBridge } from "./cloud-bridge";
 import { WebAuthGate } from "./WebAuthGate";
 
@@ -16,6 +17,7 @@ const AgentWorkspaceWindow = lazy(() =>
  * - On Mobile PWA (<= 840px), provides a clean floating sidebar drawer trigger without adding chrome.
  */
 export function WebWorkbenchShell() {
+  const { tr } = useI18n();
   const snap = useSyncExternalStore(cloudBridge.subscribeState, cloudBridge.getSnapshot);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -45,7 +47,7 @@ export function WebWorkbenchShell() {
       <button
         type="button"
         className="kl-web-mobile-fab"
-        aria-label={mobileNavOpen ? "关闭侧边栏" : "展开侧边栏"}
+        aria-label={mobileNavOpen ? tr("关闭侧边栏", "Close sidebar") : tr("展开侧边栏", "Open sidebar")}
         aria-expanded={mobileNavOpen}
         onClick={() => {
           if (!mobileNavOpen && !document.querySelector(".pp-sidebar")) return;
@@ -70,7 +72,7 @@ export function WebWorkbenchShell() {
           fallback={
             <div className="kl-web-loading-stage">
               <div className="kl-web-spinner" />
-              <p>正在进入你的 Keyline 云工作空间…</p>
+              <p>{tr("正在进入你的 Keyline 云工作空间…", "Loading your Keyline Cloud Workspace…")}</p>
             </div>
           }
         >

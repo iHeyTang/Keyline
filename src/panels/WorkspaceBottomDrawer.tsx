@@ -10,6 +10,7 @@ import type {
   WorkspaceStatusBadge,
 } from "../../packages/agent/plugins/types.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useI18n } from "../shared/i18n";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import "./plugin-surfaces.css";
 
@@ -188,9 +189,10 @@ export const WorkspacePluginBadges = memo(function WorkspacePluginBadges({
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onOpenPanel?: (pluginSlug: string, panelId: string) => void;
 }) {
+  const { tr } = useI18n();
   if (!badges.length) return null;
   return (
-    <div className="kl-plugin-badges" aria-label="工作区环境状态">
+    <div className="kl-plugin-badges" aria-label={tr("工作区环境状态", "Workspace environment status")}>
       {badges.map((badge) => {
         const clickable = Boolean(badge.action);
         const handleClick = () => {
@@ -258,6 +260,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
   onSelectPanelKey,
   onOpenBrowserUrl,
 }: WorkspaceBottomDrawerProps) {
+  const { tr } = useI18n();
   const [height, setHeight] = useState<number>(() => panels[0]?.defaultHeight ?? 290);
   const [mountedKeys, setMountedKeys] = useState<string[]>([]);
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
@@ -299,7 +302,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
   };
 
   return (
-    <section className="kl-bottom-drawer" aria-label="工作区扩展抽屉">
+    <section className="kl-bottom-drawer" aria-label={tr("工作区扩展抽屉", "Workspace extension drawer")}>
       {open && (
         <div
           className="kl-bottom-drawer-resize"
@@ -344,7 +347,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
           className="kl-plugin-ctx-btn"
           onClick={() => onToggleOpen(!open)}
         >
-          {open ? "收起" : "展开"}
+          {open ? tr("收起", "Collapse") : tr("展开", "Expand")}
         </button>
       </div>
       {mountedKeys.length > 0 && (

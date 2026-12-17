@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { subscribeLocale, tr } from "../shared/i18n";
 
 interface WindowErrorBoundaryProps {
   windowLabel: string;
@@ -13,6 +14,17 @@ interface WindowErrorBoundaryState {
 
 export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, WindowErrorBoundaryState> {
   state: WindowErrorBoundaryState = { error: null, copied: false };
+  private unsubLocale?: () => void;
+
+  componentDidMount() {
+    this.unsubLocale = subscribeLocale(() => {
+      if (this.state.error) this.forceUpdate();
+    });
+  }
+
+  componentWillUnmount() {
+    this.unsubLocale?.();
+  }
 
   static getDerivedStateFromError(error: Error): WindowErrorBoundaryState {
     return { error, copied: false };
@@ -77,7 +89,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
             gap: 12,
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 600 }}>页面显示遇到一点问题</div>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{tr("页面显示遇到一点问题", "Something went wrong displaying this view")}</div>
           <div
             style={{
               fontSize: 12.5,
@@ -102,7 +114,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
                 cursor: "pointer",
               }}
             >
-              {this.state.copied ? "已复制" : "复制错误"}
+              {this.state.copied ? tr("已复制", "Copied") : tr("复制错误", "Copy Error")}
             </button>
             <button
               type="button"
@@ -117,7 +129,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
                 cursor: "pointer",
               }}
             >
-              重试
+              {tr("重试", "Retry")}
             </button>
             <button
               type="button"
@@ -133,7 +145,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
                 cursor: "pointer",
               }}
             >
-              重新加载
+              {tr("重新加载", "Reload")}
             </button>
           </div>
         </div>

@@ -125,6 +125,6 @@ test("MatterXrayView removes standalone interrupt picker and delegates running s
   assert.match(xraySrc, /submitTooltip=\{hasActiveLeadTurn/);
   assert.match(xraySrc, /resolveComposerSubmitDeliveryMode\(/);
   assert.match(composerSrc, /isAlternateSubmitKeyEvent\(event,\s*isMac\)/);
-  assert.match(composerSrc, /submitTooltip \?\? "回车发送 · Shift\+回车换行"/);
+  assert.match(composerSrc, /submitTooltip \?\? (?:"回车发送 · Shift\+回车换行"|tr\("回车发送 · Shift\+回车换行",)/);
   assert.match(settingsSrc, /运行中默认发送方式/);
 });

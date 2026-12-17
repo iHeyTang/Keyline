@@ -1,4 +1,5 @@
 import type { MatterInstructionDeliveryMode } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export type RunningSendMode = "queue" | "insert";
 
@@ -16,15 +17,33 @@ export interface RunningSendModeMeta {
 export const RUNNING_SEND_MODE_META: Record<RunningSendMode, RunningSendModeMeta> = {
   queue: {
     id: "queue",
-    label: "排队等待",
-    shortLabel: "排队等待",
-    description: "不打断当前步骤，等本轮结束后再依次执行",
+    get label() {
+      return tr("排队等待", "Queue");
+    },
+    get shortLabel() {
+      return tr("排队等待", "Queue");
+    },
+    get description() {
+      return tr(
+        "不打断当前步骤，等本轮结束后再依次执行",
+        "Wait without interrupting the current step, then run in order after this turn completes",
+      );
+    },
   },
   insert: {
     id: "insert",
-    label: "立即插入",
-    shortLabel: "立即插入",
-    description: "优先实时插话注入当前轮次；不支持实时插话的引擎会自动中止当前步并无缝续接",
+    get label() {
+      return tr("立即插入", "Insert Now");
+    },
+    get shortLabel() {
+      return tr("立即插入", "Insert");
+    },
+    get description() {
+      return tr(
+        "优先实时插话注入当前轮次；不支持实时插话的引擎会自动中止当前步并无缝续接",
+        "Prefer live steering into the active turn; Runtimes without live steering will abort the current step and seamlessly continue",
+      );
+    },
   },
 };
 
@@ -63,7 +82,7 @@ export function isAlternateSubmitKeyEvent(
 }
 
 export function formatAlternateSendShortcut(isMac: boolean): string {
-  return isMac ? "⌘+回车" : "Ctrl+回车";
+  return isMac ? tr("⌘+回车", "⌘+Enter") : tr("Ctrl+回车", "Ctrl+Enter");
 }
 
 export function formatRunningSendSubmitTooltip(
@@ -73,7 +92,11 @@ export function formatRunningSendSubmitTooltip(
   const defaultLabel = RUNNING_SEND_MODE_META[defaultMode].shortLabel;
   const altLabel = RUNNING_SEND_MODE_META[oppositeRunningSendMode(defaultMode)].shortLabel;
   const altKey = formatAlternateSendShortcut(isMac);
-  return `回车${defaultLabel} · ${altKey}${altLabel} · Shift+回车换行`;
+  return tr(
+    "回车{defaultLabel} · {altKey}{altLabel} · Shift+回车换行",
+    "Enter: {defaultLabel} · {altKey}: {altLabel} · Shift+Enter: New line",
+    { defaultLabel, altKey, altLabel },
+  );
 }
 
 export function formatRunningSendPlaceholder(
@@ -83,7 +106,17 @@ export function formatRunningSendPlaceholder(
   const defaultLabel = RUNNING_SEND_MODE_META[defaultMode].shortLabel;
   const altLabel = RUNNING_SEND_MODE_META[oppositeRunningSendMode(defaultMode)].shortLabel;
   const altKey = formatAlternateSendShortcut(isMac);
-  return `任务进行中：回车${defaultLabel}，${altKey}${altLabel}…`;
+  return tr(
+    "任务进行中：回车{defaultLabel}，{altKey}{altLabel}…",
+    "Task in progress: Enter to {defaultAction}, {altKey} to {altAction}…",
+    {
+      defaultLabel,
+      altLabel,
+      defaultAction: defaultLabel.toLowerCase(),
+      altAction: altLabel.toLowerCase(),
+      altKey,
+    },
+  );
 }
 
 export function readRunningSendMode(

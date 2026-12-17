@@ -8,6 +8,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { useI18n, tr as trLocale } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
   describePartnerAppearance,
@@ -29,21 +30,33 @@ function errorMessageText(err: unknown): string {
   if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
     return (err as { message: string }).message;
   }
-  return "生成失败，请重试或切换到手动配置。";
+  return trLocale("生成失败，请重试或切换到手动配置。", "Generation failed. Please try again or switch to manual setup.");
 }
 
 function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
-  if (!provider || !isExternalRuntimeProvider(provider)) return "未绑定引擎";
+  if (!provider || !isExternalRuntimeProvider(provider)) return trLocale("未绑定引擎", "No runtime bound");
   const base = provider.name.replace(/\s*CLI$/i, "").trim();
   const ver = provider.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
   return ver ? `${base} ${ver}` : base;
 }
 
-const EXAMPLE_BRIEFS: readonly string[] = [
-  "审查 ~/Projects 里的代码变更并按 P0/P1 分级输出只读报告",
-  "每天追踪 AI 行业动态与竞品更新，提炼简报",
-  "帮我润色公众号文章、周报与对外沟通文案",
-  "分析 CSV 与业务报表数据，自动生成趋势图表",
+const EXAMPLE_BRIEFS: readonly { zh: string; en: string }[] = [
+  {
+    zh: "审查 ~/Projects 里的代码变更并按 P0/P1 分级输出只读报告",
+    en: "Review code changes in ~/Projects and output a read-only P0/P1 prioritized report",
+  },
+  {
+    zh: "每天追踪 AI 行业动态与竞品更新，提炼简报",
+    en: "Track AI industry news and competitor updates daily and distill a briefing",
+  },
+  {
+    zh: "帮我润色公众号文章、周报与对外沟通文案",
+    en: "Polish articles, weekly reports, and external communications",
+  },
+  {
+    zh: "分析 CSV 与业务报表数据，自动生成趋势图表",
+    en: "Analyze CSV and business report data and automatically generate trend charts",
+  },
 ];
 
 export function QuickCreatePartnerModal({
@@ -63,6 +76,7 @@ export function QuickCreatePartnerModal({
   onSaveAgent: (payload: PartnerSavePayload) => Promise<AgentProfile | undefined>;
   onCreated: (saved: AgentProfile) => void;
 }) {
+  const { tr, locale } = useI18n();
   const externalProviders = useMemo(
     () => sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider)),
     [providers],
@@ -102,11 +116,11 @@ export function QuickCreatePartnerModal({
   );
 
   const previewIdentity = useMemo(() => ({
-    name: customName.trim() || generated?.name || "新伙伴",
+    name: customName.trim() || generated?.name || tr("新伙伴", "New Partner"),
     roleTitle: generated?.roleTitle,
     description: generated?.description,
     isSecretary: isFirstPartner,
-  }), [customName, generated, isFirstPartner]);
+  }), [customName, generated, isFirstPartner, tr]);
 
   const previewMofli = useMemo(
     () => resolvePartnerMofliConfig(previewIdentity, customMofli ?? generated?.avatarMofli),
@@ -114,7 +128,11 @@ export function QuickCreatePartnerModal({
   );
   const previewAppearanceSummary = useMemo(
     () => describePartnerAppearance(previewMofli),
-    [previewMofli],
+    [previewMofli, locale],
+  );
+  const exampleBriefs = useMemo(
+    () => EXAMPLE_BRIEFS.map((item) => tr(item.zh, item.en)),
+    [tr],
   );
 
   const handleGenerate = async (overrideBrief?: string) => {
@@ -142,7 +160,7 @@ export function QuickCreatePartnerModal({
     const finalName = customName.trim() || generated.name;
     const effectiveProviderId = providerId || defaultProviderId;
     if (!finalName || !effectiveProviderId) {
-      setError("请先在系统设置中配置至少一个可用的执行引擎，或点击左下角进入详细配置。");
+      setError(tr("请先在系统设置中配置至少一个可用的执行引擎，或点击左下角进入详细配置。", "Please configure at least one available runtime in Settings first, or click the bottom-left link for detailed setup."));
       return;
     }
     setSaving(true);
@@ -201,7 +219,7 @@ export function QuickCreatePartnerModal({
   return (
     <Modal
       open={open}
-      title={generated ? "确认新伙伴配置" : "新建伙伴"}
+      title={generated ? tr("确认新伙伴配置", "Confirm New Partner") : tr("新建伙伴", "New Partner")}
       onCancel={onClose}
       className="pp-quick-partner-modal"
       actions={(
@@ -212,7 +230,7 @@ export function QuickCreatePartnerModal({
             disabled={generating || saving}
             onClick={handleOpenDetailed}
           >
-            {generated ? "进入详细配置 →" : "手动详细配置 →"}
+            {generated ? tr("进入详细配置 →", "Detailed setup →") : tr("手动详细配置 →", "Manual setup →")}
           </button>
           <div className="pp-quick-partner-actions-right">
             {generated ? (
@@ -226,27 +244,27 @@ export function QuickCreatePartnerModal({
                     requestAnimationFrame(() => textareaRef.current?.focus());
                   }}
                 >
-                  重新描述
+                  {tr("重新描述", "Rewrite brief")}
                 </Button>
                 <Button
                   variant="filled"
                   disabled={saving || !customName.trim() || !selectedProvider}
                   onClick={() => { void handleConfirmCreate(); }}
                 >
-                  {saving ? "创建中…" : "确认创建"}
+                  {saving ? tr("创建中…", "Creating…") : tr("确认创建", "Create Partner")}
                 </Button>
               </>
             ) : (
               <>
                 <Button variant="text" disabled={generating} onClick={onClose}>
-                  取消
+                  {tr("取消", "Cancel")}
                 </Button>
                 <Button
                   variant="filled"
                   disabled={generating || !brief.trim()}
                   onClick={() => { void handleGenerate(); }}
                 >
-                  {generating ? "智能装配中…" : "一键生成"}
+                  {generating ? tr("智能装配中…", "Generating…") : tr("一键生成", "Generate")}
                 </Button>
               </>
             )}
@@ -257,7 +275,7 @@ export function QuickCreatePartnerModal({
       {!generated ? (
         <div className="pp-quick-partner-body">
           <p className="pp-quick-partner-lead">
-            用一句话描述这位伙伴要帮你做什么，自动装配人设、专属提示词、匹配技能与工作目录。
+            {tr("用一句话描述这位伙伴要帮你做什么，自动装配人设、专属提示词、匹配技能与工作目录。", "Describe in one sentence what this Partner should help you with to automatically assemble their persona, prompt, matching skills, and working directory.")}
           </p>
           <textarea
             ref={textareaRef}
@@ -265,7 +283,7 @@ export function QuickCreatePartnerModal({
             rows={3}
             value={brief}
             disabled={generating}
-            placeholder="例如：帮我审查 ~/Projects/app 代码，按 P0/P1 分级输出只读报告"
+            placeholder={tr("例如：帮我审查 ~/Projects/app 代码，按 P0/P1 分级输出只读报告", "e.g., Review code in ~/Projects/app and output a read-only P0/P1 report")}
             onChange={(e) => {
               setBrief(e.target.value);
               if (error) setError(null);
@@ -281,8 +299,8 @@ export function QuickCreatePartnerModal({
               }
             }}
           />
-          <div className="pp-quick-partner-examples" role="group" aria-label="示例灵感">
-            {EXAMPLE_BRIEFS.map((example) => (
+          <div className="pp-quick-partner-examples" role="group" aria-label={tr("示例灵感", "Example ideas")}>
+            {exampleBriefs.map((example) => (
               <button
                 key={example}
                 type="button"
@@ -312,8 +330,8 @@ export function QuickCreatePartnerModal({
               <div className="pp-quick-partner-card-meta">
                 <TextField
                   value={customName}
-                  aria-label="伙伴名称"
-                  placeholder="伙伴名称"
+                  aria-label={tr("伙伴名称", "Partner name")}
+                  placeholder={tr("伙伴名称", "Partner name")}
                   onChange={(e) => setCustomName(e.target.value)}
                 />
                 {generated.roleTitle && (
@@ -327,7 +345,7 @@ export function QuickCreatePartnerModal({
                 disabled={saving}
                 onClick={() => setCustomMofli(randomizePartnerMofli(previewMofli) as unknown as AgentMofliConfig)}
               >
-                换个造型
+                {tr("换个造型", "Randomize look")}
               </Button>
             </div>
             <p className="pp-quick-partner-desc">{generated.description}</p>
@@ -339,21 +357,25 @@ export function QuickCreatePartnerModal({
                     style={{ background: previewAppearanceSummary.colorHex }}
                     aria-hidden="true"
                   />
-                  形象 · {previewAppearanceSummary.summary}
+                  {tr("形象 · {summary}", "Look · {summary}", { summary: previewAppearanceSummary.summary })}
                 </span>
               )}
               {generated.matchedSkillNames.map((skillName) => (
-                <span key={skillName} className="pp-quick-partner-tag">技能 · {skillName}</span>
+                <span key={skillName} className="pp-quick-partner-tag">
+                  {tr("技能 · {skillName}", "Skill · {skillName}", { skillName })}
+                </span>
               ))}
               {generated.defaultCwd && (
-                <span className="pp-quick-partner-tag is-mono">目录 · {generated.defaultCwd}</span>
+                <span className="pp-quick-partner-tag is-mono">
+                  {tr("目录 · {cwd}", "Directory · {cwd}", { cwd: generated.defaultCwd })}
+                </span>
               )}
             </div>
           </div>
 
           <div className="pp-quick-partner-engine-row">
             <label htmlFor="quick-partner-engine" className="pp-quick-partner-engine-label">
-              执行引擎
+              {tr("执行引擎", "Runtime")}
             </label>
             <CapsuleSelect
               id="quick-partner-engine"
@@ -364,7 +386,7 @@ export function QuickCreatePartnerModal({
             >
               {externalProviders.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {runtimeShortLabel(p)}{p.available ? "" : "（未就绪）"}
+                  {runtimeShortLabel(p)}{p.available ? "" : tr("（未就绪）", " (Not ready)")}
                 </option>
               ))}
             </CapsuleSelect>

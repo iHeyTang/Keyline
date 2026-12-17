@@ -58,34 +58,70 @@ impl SystemPermissionKind {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Microphone => "麦克风",
-            Self::SpeechRecognition => "语音识别",
-            Self::ScreenRecording => "屏幕录制",
-            Self::Accessibility => "辅助功能",
-            Self::InputMonitoring => "输入监控",
-            Self::Notifications => "系统通知",
+            Self::Microphone => crate::i18n::tr("麦克风", "Microphone"),
+            Self::SpeechRecognition => crate::i18n::tr("语音识别", "Speech Recognition"),
+            Self::ScreenRecording => crate::i18n::tr("屏幕录制", "Screen Recording"),
+            Self::Accessibility => crate::i18n::tr("辅助功能", "Accessibility"),
+            Self::InputMonitoring => crate::i18n::tr("输入监控", "Input Monitoring"),
+            Self::Notifications => crate::i18n::tr("系统通知", "Notifications"),
         }
     }
 
     fn description(self) -> &'static str {
         match self {
-            Self::Microphone => "语音输入指令、对话与任务描述",
-            Self::SpeechRecognition => "将口述内容实时转写为文字",
-            Self::ScreenRecording => "全局框选截屏（⇧⌥A）与屏幕取色",
-            Self::Accessibility => "读取其他应用选区、原地替换改写文本",
-            Self::InputMonitoring => "双击 Command 唤出闪派框、右键长按随境面板",
-            Self::Notifications => "任务完成、待拍板确认与异常桌面提醒",
+            Self::Microphone => crate::i18n::tr(
+                "语音输入指令、对话与任务描述",
+                "Dictate commands, conversations, and task descriptions",
+            ),
+            Self::SpeechRecognition => crate::i18n::tr(
+                "将口述内容实时转写为文字",
+                "Transcribe spoken input into text in real time",
+            ),
+            Self::ScreenRecording => crate::i18n::tr(
+                "全局框选截屏（⇧⌥A）与屏幕取色",
+                "Capture screen regions (⇧⌥A) and pick colors from screen",
+            ),
+            Self::Accessibility => crate::i18n::tr(
+                "读取其他应用选区、原地替换改写文本",
+                "Read selections in other apps and replace rewritten text in place",
+            ),
+            Self::InputMonitoring => crate::i18n::tr(
+                "双击 Command 唤出闪派框、右键长按随境面板",
+                "Double-tap Command for Quick Dispatch and long-press right-click for Context Panel",
+            ),
+            Self::Notifications => crate::i18n::tr(
+                "任务完成、待拍板确认与异常桌面提醒",
+                "Desktop alerts for completed tasks, pending decisions, and errors",
+            ),
         }
     }
 
     fn settings_path(self) -> &'static str {
         match self {
-            Self::Microphone => "系统设置 → 隐私与安全性 → 麦克风",
-            Self::SpeechRecognition => "系统设置 → 隐私与安全性 → 语音识别",
-            Self::ScreenRecording => "系统设置 → 隐私与安全性 → 屏幕录制",
-            Self::Accessibility => "系统设置 → 隐私与安全性 → 辅助功能",
-            Self::InputMonitoring => "系统设置 → 隐私与安全性 → 输入监控",
-            Self::Notifications => "系统设置 → 通知 → Keyline",
+            Self::Microphone => crate::i18n::tr(
+                "系统设置 → 隐私与安全性 → 麦克风",
+                "System Settings → Privacy & Security → Microphone",
+            ),
+            Self::SpeechRecognition => crate::i18n::tr(
+                "系统设置 → 隐私与安全性 → 语音识别",
+                "System Settings → Privacy & Security → Speech Recognition",
+            ),
+            Self::ScreenRecording => crate::i18n::tr(
+                "系统设置 → 隐私与安全性 → 屏幕录制",
+                "System Settings → Privacy & Security → Screen Recording",
+            ),
+            Self::Accessibility => crate::i18n::tr(
+                "系统设置 → 隐私与安全性 → 辅助功能",
+                "System Settings → Privacy & Security → Accessibility",
+            ),
+            Self::InputMonitoring => crate::i18n::tr(
+                "系统设置 → 隐私与安全性 → 输入监控",
+                "System Settings → Privacy & Security → Input Monitoring",
+            ),
+            Self::Notifications => crate::i18n::tr(
+                "系统设置 → 通知 → Keyline",
+                "System Settings → Notifications → Keyline",
+            ),
         }
     }
 
@@ -154,9 +190,19 @@ mod native {
         let status = std::process::Command::new("/usr/bin/open")
             .arg(url)
             .status()
-            .map_err(|error| format!("无法打开系统设置：{error}"))?;
+            .map_err(|error| {
+                if crate::i18n::is_en() {
+                    format!("Could not open System Settings: {error}")
+                } else {
+                    format!("无法打开系统设置：{error}")
+                }
+            })?;
         if !status.success() {
-            return Err("无法打开 macOS 系统设置对应权限页。".into());
+            return Err(crate::i18n::tr(
+                "无法打开 macOS 系统设置对应权限页。",
+                "Could not open the corresponding macOS System Settings privacy pane.",
+            )
+            .into());
         }
         Ok(())
     }
@@ -278,7 +324,10 @@ fn collect_snapshot() -> SystemPermissionsSnapshot {
 pub(crate) async fn system_permissions_status() -> Result<SystemPermissionsSnapshot, String> {
     tauri::async_runtime::spawn_blocking(collect_snapshot)
         .await
-        .map_err(|_| "读取系统权限状态失败。".to_owned())
+        .map_err(|_| {
+            crate::i18n::tr("读取系统权限状态失败。", "Failed to read system permission status.")
+                .to_owned()
+        })
 }
 
 #[tauri::command]
@@ -292,7 +341,9 @@ pub(crate) async fn system_permission_request(
             Ok(collect_snapshot())
         })
         .await
-        .map_err(|_| "申请系统权限失败。".to_owned())?
+        .map_err(|_| {
+            crate::i18n::tr("申请系统权限失败。", "Failed to request system permission.").to_owned()
+        })?
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -309,7 +360,9 @@ pub(crate) async fn system_permission_open_settings(
     {
         tauri::async_runtime::spawn_blocking(move || native::open_pane(kind))
             .await
-            .map_err(|_| "打开系统设置失败。".to_owned())?
+            .map_err(|_| {
+                crate::i18n::tr("打开系统设置失败。", "Failed to open System Settings.").to_owned()
+            })?
     }
     #[cfg(not(target_os = "macos"))]
     {

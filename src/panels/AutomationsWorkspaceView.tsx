@@ -16,6 +16,7 @@ import type {
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 import { resolveMatterInteractionState } from "../shared/matter-disposition";
 import { AutomationCenterView } from "./AutomationCenterView";
 import { SignalFlowEditorModal } from "./SignalFlowEditorModal";
@@ -177,6 +178,7 @@ export function AutomationsWorkspaceView({
   onAutomationApplied,
   onFineTuneAutomationDraft,
 }: AutomationsWorkspaceViewProps) {
+  const { tr } = useI18n();
   const totalRuleCount = schedules.length + watchers.length + githubWatchers.length + signalFlows.length;
   const [flowEditorOpen, setFlowEditorOpen] = useState(false);
   const [editingFlow, setEditingFlow] = useState<SignalFlowRule | SignalFlowRuleInput | null>(null);
@@ -526,7 +528,7 @@ export function AutomationsWorkspaceView({
     <DeskListSidebarToggle
       open={rail.open}
       onToggle={rail.toggle}
-      label="自动化列表"
+      label={tr("自动化列表", "Automations list")}
     />
   );
 
@@ -536,13 +538,13 @@ export function AutomationsWorkspaceView({
     const isActive = viewMode === "tasks" && selectedRuleKey === rule.id;
     const runMeta = rule.kind === "signal_flow"
       ? (rule.flow.source.kind !== "connector_event" && rule.flow.source.kind !== "webhook"
-        ? { label: "立即检测", run: () => { void pollSignalFlowInWorkspace(rule.flow.id); } }
+        ? { label: tr("立即检测", "Check Now"), run: () => { void pollSignalFlowInWorkspace(rule.flow.id); } }
         : null)
       : rule.kind === "schedule"
-        ? (onRunScheduleNow ? { label: "立即运行", run: () => { void runScheduleInWorkspace(rule.schedule.id, { focusRule: true }); } } : null)
+        ? (onRunScheduleNow ? { label: tr("立即运行", "Run Now"), run: () => { void runScheduleInWorkspace(rule.schedule.id, { focusRule: true }); } } : null)
         : rule.kind === "watcher"
-          ? (onScanWatcherNow ? { label: "立即扫描", run: () => { void scanWatcherInWorkspace(rule.watcher.id); } } : null)
-          : (onPollGitHubWatcherNow ? { label: "立即检查", run: () => { void pollGitHubWatcherInWorkspace(rule.githubWatcher.id); } } : null);
+          ? (onScanWatcherNow ? { label: tr("立即扫描", "Scan Now"), run: () => { void scanWatcherInWorkspace(rule.watcher.id); } } : null)
+          : (onPollGitHubWatcherNow ? { label: tr("立即检查", "Check Now"), run: () => { void pollGitHubWatcherInWorkspace(rule.githubWatcher.id); } } : null);
     const count = taskCountsByRule.get(rule.id) ?? 0;
 
     return (
@@ -554,7 +556,9 @@ export function AutomationsWorkspaceView({
         active={isActive}
         muted={!rule.enabled}
         ariaCurrent={isActive ? "page" : undefined}
-        title={`${title}（${subtitle}${count > 0 ? ` · ${count} 条记录` : ""}）`}
+        title={count > 0
+          ? tr("{title}（{subtitle} · {count} 条记录）", count === 1 ? "{title} ({subtitle} · {count} run)" : "{title} ({subtitle} · {count} runs)", { title, subtitle, count })
+          : tr("{title}（{subtitle}）", "{title} ({subtitle})", { title, subtitle })}
         onClick={() => {
           setSelectedRuleKey(rule.id);
           setViewMode("tasks");
@@ -599,8 +603,8 @@ export function AutomationsWorkspaceView({
           leading={sidebarToggle}
           title={
             viewMode === "config"
-              ? "自动化配置"
-              : focusedRuleTitle ?? "自动化"
+              ? tr("自动化配置", "Automation Settings")
+              : focusedRuleTitle ?? tr("自动化", "Automations")
           }
           badge={
             viewMode === "tasks" && focusedRuleTitle && focusedRuleProject ? (
@@ -612,7 +616,7 @@ export function AutomationsWorkspaceView({
           }
           actions={(
             <div className="pp-header-action-group">
-              <SegmentedCapsule aria-label="自动化视图模式">
+              <SegmentedCapsule aria-label={tr("自动化视图模式", "Automation view mode")}>
                 <Button
                   variant="capsule"
                   aria-pressed={viewMode === "tasks"}
@@ -621,7 +625,7 @@ export function AutomationsWorkspaceView({
                     closeMatterDetail();
                   }}
                 >
-                  运行任务
+                  {tr("运行任务", "Task Runs")}
                 </Button>
                 <Button
                   variant="capsule"
@@ -631,10 +635,10 @@ export function AutomationsWorkspaceView({
                     closeMatterDetail();
                   }}
                 >
-                  规则配置
+                  {tr("规则配置", "Rules")}
                 </Button>
               </SegmentedCapsule>
-              <Button variant="glass" onClick={openUnifiedCreateModal}>+ 新建</Button>
+              <Button variant="glass" onClick={openUnifiedCreateModal}>{tr("+ 新建", "+ New")}</Button>
             </div>
           )}
         />
@@ -650,7 +654,7 @@ export function AutomationsWorkspaceView({
           onResizeWidth={rail.setWidth}
           onResetWidth={rail.resetWidth}
           onResizingChange={rail.setResizing}
-          ariaLabel="自动化规则列表"
+          ariaLabel={tr("自动化规则列表", "Automation rules list")}
           header={(
             <div className="pp-task-rail-header">
               <div className="pp-task-rail-search-row">
@@ -662,17 +666,17 @@ export function AutomationsWorkspaceView({
                   <input
                     type="text"
                     value={searchQuery}
-                    aria-label="搜索自动化规则或任务"
-                    placeholder="搜索规则或任务…"
+                    aria-label={tr("搜索自动化规则或任务", "Search automation rules or tasks")}
+                    placeholder={tr("搜索规则或任务…", "Search rules or tasks…")}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                   {searchQuery && (
-                    <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                    <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                       <button
                         {...props}
                         type="button"
                         className="pp-chat-search-clear"
-                        aria-label="清空搜索"
+                        aria-label={tr("清空搜索", "Clear search")}
                         onClick={() => setSearchQuery("")}
                       >
                         ×
@@ -681,12 +685,12 @@ export function AutomationsWorkspaceView({
                   )}
                 </label>
 
-                <Tooltip content="新建自动化" placement="down" renderAnchor={(props) => (
+                <Tooltip content={tr("新建自动化", "New Automation")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
-                    aria-label="新建自动化"
+                    aria-label={tr("新建自动化", "New Automation")}
                     onClick={openUnifiedCreateModal}
                   >
                     <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
@@ -706,7 +710,7 @@ export function AutomationsWorkspaceView({
                   <path d="M12.8 3.2v3h-3" />
                 </svg>
               )}
-              label="全部自动任务"
+              label={tr("全部自动任务", "All Automated Tasks")}
               active={allTasksOverviewActive}
               ariaCurrent={allTasksOverviewActive ? "page" : undefined}
               trailing={(
@@ -715,8 +719,8 @@ export function AutomationsWorkspaceView({
                     <span
                       className="pp-nav-live-dot"
                       data-status="running"
-                      title={`${runningAutomationCount} 项运行中`}
-                      aria-label={`${runningAutomationCount} 项运行中`}
+                      title={tr("{count} 项运行中", "{count} running", { count: runningAutomationCount })}
+                      aria-label={tr("{count} 项运行中", "{count} running", { count: runningAutomationCount })}
                     />
                   )}
                   {mergedAutomationMatters.length > 0 && (
@@ -739,7 +743,7 @@ export function AutomationsWorkspaceView({
               {sidebarPartition.globalRules.length > 0 && (
                 <div className="pp-rail-group" data-separated="true">
                   <DeskRailSectionHeader
-                    title="全局规则"
+                    title={tr("全局规则", "Global Rules")}
                     count={sidebarPartition.globalRules.length}
                   />
                   <div className="pp-rail-list">
@@ -792,18 +796,18 @@ export function AutomationsWorkspaceView({
             </>
           ) : normalizedQuery ? (
             <div className="pp-task-rail-empty">
-              <span>没有匹配的规则</span>
+              <span>{tr("没有匹配的规则", "No matching rules")}</span>
               <button
                 type="button"
                 className="pp-text-link"
                 onClick={() => setSearchQuery("")}
               >
-                清空搜索
+                {tr("清空搜索", "Clear search")}
               </button>
             </div>
           ) : (
             <div className="pp-task-rail-empty">
-              <span>还没有自动化规则</span>
+              <span>{tr("还没有自动化规则", "No automation rules yet")}</span>
               <button
                 type="button"
                 className="pp-text-link"
@@ -812,7 +816,7 @@ export function AutomationsWorkspaceView({
                   closeMatterDetail();
                 }}
               >
-                去配置规则
+                {tr("去配置规则", "Configure Rules")}
               </button>
             </div>
           )}
@@ -820,10 +824,10 @@ export function AutomationsWorkspaceView({
 
         <section
           className="pp-tasks-md-stage"
-          aria-label={detailMatterId ? "自动化任务详情" : (viewMode === "config" ? "自动化配置" : "自动化运行任务")}
+          aria-label={detailMatterId ? tr("自动化任务详情", "Automation task details") : (viewMode === "config" ? tr("自动化配置", "Automation settings") : tr("自动化运行任务", "Automated task runs"))}
         >
           {detailMatterId && renderMatterDetail ? (() => {
-            const backLabel = focusedRuleTitle ?? "自动化";
+            const backLabel = focusedRuleTitle ?? tr("自动化", "Automations");
             const detailIndex = triggeredMatters.findIndex((m) => m.task.id === detailMatterId);
             const prevMatter = detailIndex > 0 ? triggeredMatters[detailIndex - 1] : undefined;
             const nextMatter = detailIndex >= 0 && detailIndex < triggeredMatters.length - 1
@@ -832,7 +836,7 @@ export function AutomationsWorkspaceView({
             const automationDetailLeading = (
               <div className="pp-auto-detail-leading">
                 {sidebarToggle}
-                <Tooltip content={`返回「${backLabel}」任务列表 (Esc)`} placement="down" delay="slow" renderAnchor={(props) => (
+                <Tooltip content={tr("返回「{label}」任务列表 (Esc)", 'Back to "{label}" task list (Esc)', { label: backLabel })} placement="down" delay="slow" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
@@ -846,13 +850,13 @@ export function AutomationsWorkspaceView({
                   </button>
                 )} />
                 {detailIndex >= 0 && triggeredMatters.length > 1 && (
-                  <div className="pp-queue-stepper" aria-label="自动化运行记录切换">
+                  <div className="pp-queue-stepper" aria-label={tr("自动化运行记录切换", "Switch between automation runs")}>
                     <button
                       type="button"
                       className="pp-queue-stepper-btn"
                       disabled={!prevMatter}
-                      title="较新一次运行"
-                      aria-label="较新一次运行"
+                      title={tr("较新一次运行", "Newer run")}
+                      aria-label={tr("较新一次运行", "Newer run")}
                       onClick={() => { if (prevMatter) openMatterDetail(prevMatter.task.id); }}
                     >
                       ↑
@@ -864,8 +868,8 @@ export function AutomationsWorkspaceView({
                       type="button"
                       className="pp-queue-stepper-btn"
                       disabled={!nextMatter}
-                      title="较早一次运行"
-                      aria-label="较早一次运行"
+                      title={tr("较早一次运行", "Older run")}
+                      aria-label={tr("较早一次运行", "Older run")}
                       onClick={() => { if (nextMatter) openMatterDetail(nextMatter.task.id); }}
                     >
                       ↓

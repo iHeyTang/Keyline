@@ -1,6 +1,7 @@
 import mermaid from "mermaid";
 import { readDiagram, visualSourceLimit } from "./agent-visual-source";
 import type { VisualPalette } from "./agent-chart-renderer";
+import { tr } from "../shared/i18n.ts";
 
 let serial = 0;
 
@@ -29,7 +30,7 @@ export async function renderDiagram(source: string, palette: VisualPalette) {
       root.setAttribute("height", String(box[3]));
     }
     return { svg: new XMLSerializer().serializeToString(root),
-      label: root.querySelector("title")?.textContent || (diagram.includes("sequenceDiagram") ? "时序图" : "流程图") };
+      label: root.querySelector("title")?.textContent || (diagram.includes("sequenceDiagram") ? tr("时序图", "Sequence diagram") : tr("流程图", "Flowchart")) };
   } finally {
     stage.remove();
   }

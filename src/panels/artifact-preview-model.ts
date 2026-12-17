@@ -1,3 +1,5 @@
+import { tr } from "../shared/i18n.ts";
+
 export type ArtifactPreviewKind =
   | "video"
   | "audio"
@@ -371,75 +373,79 @@ export function formatArtifactDetails(file: { name: string; mimeType: string; si
   let label = "";
   switch (kind) {
     case "video":
-      label = `${ext || "视频"} 视频`;
+      label = ext ? tr("{ext} 视频", "{ext} Video", { ext }) : tr("视频 视频", "Video");
       break;
     case "audio":
-      label = `${ext || "音频"} 音频`;
+      label = ext ? tr("{ext} 音频", "{ext} Audio", { ext }) : tr("音频 音频", "Audio");
       break;
     case "image":
-      label = `${ext || "图片"} 图片`;
+      label = ext ? tr("{ext} 图片", "{ext} Image", { ext }) : tr("图片 图片", "Image");
       break;
     case "pdf":
-      label = "PDF 文档";
+      label = tr("PDF 文档", "PDF Document");
       break;
     case "docx":
-      label = ext === "ODT" ? "ODT 文档" : "Word 文档";
+      label = ext === "ODT" ? tr("ODT 文档", "ODT Document") : tr("Word 文档", "Word Document");
       break;
     case "rtf":
-      label = "RTF 富文本";
+      label = tr("RTF 富文本", "RTF Document");
       break;
     case "legacy-doc":
-      label = ext === "WEBARCHIVE" ? "Safari 网页归档" : "Word 文档";
+      label = ext === "WEBARCHIVE" ? tr("Safari 网页归档", "Safari Web Archive") : tr("Word 文档", "Word Document");
       break;
     case "spreadsheet":
-      label = ext === "ODS" ? "ODS 表格" : "Excel 表格";
+      label = ext === "ODS" ? tr("ODS 表格", "ODS Spreadsheet") : tr("Excel 表格", "Excel Spreadsheet");
       break;
     case "presentation":
-      label = ext === "ODP" ? "ODP 演示" : "PowerPoint 演示";
+      label = ext === "ODP" ? tr("ODP 演示", "ODP Presentation") : tr("PowerPoint 演示", "PowerPoint Presentation");
       break;
     case "iwork":
-      label = ext === "NUMBERS" ? "Numbers 表格" : ext === "KEY" ? "Keynote 讲演" : "Pages 文稿";
+      label = ext === "NUMBERS"
+        ? tr("Numbers 表格", "Numbers Spreadsheet")
+        : ext === "KEY"
+          ? tr("Keynote 讲演", "Keynote Presentation")
+          : tr("Pages 文稿", "Pages Document");
       break;
     case "epub":
-      label = "EPUB 电子书";
+      label = tr("EPUB 电子书", "EPUB eBook");
       break;
     case "email":
-      label = "EML 邮件";
+      label = tr("EML 邮件", "EML Email");
       break;
     case "zip":
-      label = "ZIP 压缩包";
+      label = tr("ZIP 压缩包", "ZIP Archive");
       break;
     case "archive":
-      if (/\.tar\.gz$/i.test(file.name) || ext === "TGZ") label = "TAR.GZ 压缩包";
-      else if (ext === "TAR") label = "TAR 归档";
-      else label = "GZIP 压缩文件";
+      if (/\.tar\.gz$/i.test(file.name) || ext === "TGZ") label = tr("TAR.GZ 压缩包", "TAR.GZ Archive");
+      else if (ext === "TAR") label = tr("TAR 归档", "TAR Archive");
+      else label = tr("GZIP 压缩文件", "GZIP Archive");
       break;
     case "font":
-      label = ext ? `${ext} 字体` : "字体文件";
+      label = ext ? tr("{ext} 字体", "{ext} Font", { ext }) : tr("字体文件", "Font File");
       break;
     case "html":
-      label = "HTML 页面";
+      label = tr("HTML 页面", "HTML Page");
       break;
     case "csv":
-      label = ext === "TSV" ? "TSV 表格" : "CSV 表格";
+      label = ext === "TSV" ? tr("TSV 表格", "TSV Table") : tr("CSV 表格", "CSV Table");
       break;
     case "markdown":
-      label = "Markdown 文档";
+      label = tr("Markdown 文档", "Markdown Document");
       break;
     case "mermaid":
-      label = "Mermaid 图解";
+      label = tr("Mermaid 图解", "Mermaid Diagram");
       break;
     case "vega-lite":
-      label = "Vega-Lite 图表";
+      label = tr("Vega-Lite 图表", "Vega-Lite Chart");
       break;
     case "code":
-      label = ext ? `${ext} 代码` : "代码文件";
+      label = ext ? tr("{ext} 代码", "{ext} Code", { ext }) : tr("代码文件", "Code File");
       break;
     case "text":
-      label = ext && ext !== "TXT" ? `${ext} 文本` : "文本文档";
+      label = ext && ext !== "TXT" ? tr("{ext} 文本", "{ext} Text", { ext }) : tr("文本文档", "Text Document");
       break;
     default:
-      label = ext ? `${ext} 文件` : file.mimeType;
+      label = ext ? tr("{ext} 文件", "{ext} File", { ext }) : file.mimeType;
   }
   return `${label} · ${formatArtifactSize(file.size)}`;
 }
@@ -654,7 +660,7 @@ async function decompressStreamBytes(
   maxBytes: number,
 ): Promise<Uint8Array> {
   if (typeof DecompressionStream === "undefined") {
-    throw new Error("当前运行环境不支持在线解压预览，请保存后查看。");
+    throw new Error(tr("当前运行环境不支持在线解压预览，请保存后查看。", "Online decompression preview is not supported in this environment. Please save the file to view it."));
   }
   const stream = new DecompressionStream(format);
   const writer = stream.writable.getWriter();
@@ -673,7 +679,7 @@ async function decompressStreamBytes(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
-        throw new Error(`解压后体积超出 ${Math.round(maxBytes / (1024 * 1024))} MiB 预览上限，请保存后查看。`);
+        throw new Error(tr("解压后体积超出 {limit} MiB 预览上限，请保存后查看。", "Decompressed size exceeds the {limit} MiB preview limit. Please save the file to view it.", { limit: Math.round(maxBytes / (1024 * 1024)) }));
       }
       chunks.push(value);
     }
@@ -700,19 +706,19 @@ export async function extractZipEntryBytes(
 ): Promise<Uint8Array> {
   if (entry.isDirectory) return new Uint8Array(0);
   if (entry.uncompressedSize > maxBytes) {
-    throw new Error(`压缩包内该文件超过 ${Math.round(maxBytes / (1024 * 1024))} MiB 预览上限，请保存压缩包后解压查看。`);
+    throw new Error(tr("压缩包内该文件超过 {limit} MiB 预览上限，请保存压缩包后解压查看。", "This archived file exceeds the {limit} MiB preview limit. Please save and extract the archive to view it.", { limit: Math.round(maxBytes / (1024 * 1024)) }));
   }
   const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
   const offset = entry.localHeaderOffset;
   if (offset + 30 > zipBytes.length || view.getUint32(offset, true) !== 0x04034b50) {
-    throw new Error("压缩包条目头损坏，无法提取预览。");
+    throw new Error(tr("压缩包条目头损坏，无法提取预览。", "Corrupted archive entry header; unable to extract preview."));
   }
   const nameLen = view.getUint16(offset + 26, true);
   const extraLen = view.getUint16(offset + 28, true);
   const dataStart = offset + 30 + nameLen + extraLen;
   const dataEnd = dataStart + entry.compressedSize;
   if (dataEnd > zipBytes.length) {
-    throw new Error("压缩包数据不完整。");
+    throw new Error(tr("压缩包数据不完整。", "Incomplete archive data."));
   }
   const payload = zipBytes.subarray(dataStart, dataEnd);
   if (entry.compressionMethod === 0) {
@@ -721,7 +727,7 @@ export async function extractZipEntryBytes(
   if (entry.compressionMethod === 8) {
     return decompressStreamBytes(payload, "deflate-raw", maxBytes);
   }
-  throw new Error(`暂不支持该压缩方式（method ${entry.compressionMethod}），请保存后解压查看。`);
+  throw new Error(tr("暂不支持该压缩方式（method {method}），请保存后解压查看。", "Unsupported compression method (method {method}). Please save and extract the archive to view it.", { method: entry.compressionMethod }));
 }
 
 /* --------------------------------------------------------------------------

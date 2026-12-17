@@ -10,6 +10,7 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import "./pinned-screenshot.css";
+import { useI18n } from "../shared/i18n";
 
 export const PINNED_SHOT_PREFIX = "pinned-shot-";
 
@@ -23,8 +24,10 @@ interface PinnedShotBoot {
 const OPACITY_STEPS = [1, 0.65, 0.35] as const;
 
 export function PinnedScreenshotWindow() {
+  const { tr } = useI18n();
   const [boot, setBoot] = useState<PinnedShotBoot | null>(null);
   const [error, setError] = useState("");
+  const [loadErrorFallback, setLoadErrorFallback] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [opacityIdx, setOpacityIdx] = useState(0);
   const [scale, setScale] = useState(1);
@@ -55,7 +58,12 @@ export function PinnedScreenshotWindow() {
         setBoot(payload);
       })
       .catch((err) => {
-        if (active) setError(typeof err === "string" ? err : "无法加载屏幕贴图。");
+        if (!active) return;
+        if (typeof err === "string") {
+          setError(err);
+        } else {
+          setLoadErrorFallback(true);
+        }
       });
     return () => {
       active = false;
@@ -73,11 +81,11 @@ export function PinnedScreenshotWindow() {
     if (!boot?.imageBase64) return;
     try {
       await invoke("copy_image_base64", { base64: boot.imageBase64 });
-      showHud("已复制图片");
+      showHud(tr("已复制图片", "Image copied"));
     } catch {
-      showHud("复制失败");
+      showHud(tr("复制失败", "Copy failed"));
     }
-  }, [boot, showHud]);
+  }, [boot, showHud, tr]);
 
   const saveImage = useCallback(async () => {
     if (!boot?.imageBase64) return;
@@ -86,11 +94,11 @@ export function PinnedScreenshotWindow() {
         suggestedName: boot.name || `keyline-pin-${Date.now()}.png`,
         base64: boot.imageBase64,
       });
-      if (saved) showHud("已保存 PNG");
+      if (saved) showHud(tr("已保存 PNG", "Saved PNG"));
     } catch {
-      showHud("保存失败");
+      showHud(tr("保存失败", "Save failed"));
     }
-  }, [boot, showHud]);
+  }, [boot, showHud, tr]);
 
   const askPartner = useCallback(async () => {
     if (!boot?.imageBase64) return;
@@ -98,7 +106,7 @@ export function PinnedScreenshotWindow() {
       await invoke("agent_workspace_open", {
         target: {
           section: "chat",
-          draftText: "请查看这张屏幕贴图并协助我处理。",
+          draftText: tr("请查看这张屏幕贴图并协助我处理。", "Please review this pinned screenshot and help me with it."),
           sendImmediately: false,
           attachments: [
             {
@@ -111,29 +119,29 @@ export function PinnedScreenshotWindow() {
         },
       });
     } catch {
-      showHud("打开对话失败");
+      showHud(tr("打开对话失败", "Failed to open chat"));
     }
-  }, [boot, showHud]);
+  }, [boot, showHud, tr]);
 
   const toggleAlwaysOnTop = useCallback(async () => {
     const next = !alwaysOnTop;
     try {
       await invoke("set_pinned_always_on_top", { enabled: next });
       setAlwaysOnTop(next);
-      showHud(next ? "已恢复置顶" : "已取消置顶");
+      showHud(next ? tr("已恢复置顶", "Pinned on top") : tr("已取消置顶", "Unpinned from top"));
     } catch {
       // ignore
     }
-  }, [alwaysOnTop, showHud]);
+  }, [alwaysOnTop, showHud, tr]);
 
   const cycleOpacity = useCallback(() => {
     setOpacityIdx((prev) => {
       const next = (prev + 1) % OPACITY_STEPS.length;
       const pct = Math.round(OPACITY_STEPS[next]! * 100);
-      showHud(`透明度 ${pct}%`);
+      showHud(tr("透明度 {pct}%", "Opacity {pct}%", { pct }));
       return next;
     });
-  }, [showHud]);
+  }, [showHud, tr]);
 
   const applyZoom = useCallback((nextScale: number) => {
     const clamped = Math.max(0.35, Math.min(3.0, Math.round(nextScale * 20) / 20));
@@ -193,13 +201,14 @@ export function PinnedScreenshotWindow() {
   }, [boot]);
 
   const currentOpacity = OPACITY_STEPS[opacityIdx]!;
+  const displayError = error || (loadErrorFallback ? tr("无法加载屏幕贴图。", "Unable to load pinned screenshot.") : "");
 
-  if (error) {
+  if (displayError) {
     return (
       <div className="pin-shot-root pin-shot-error" onMouseDown={handleMouseDown}>
-        <span>{error}</span>
+        <span>{displayError}</span>
         <button type="button" className="pin-shot-close-fallback" onClick={closeWindow}>
-          关闭
+          {tr("关闭", "Close")}
         </button>
       </div>
     );
@@ -218,7 +227,7 @@ export function PinnedScreenshotWindow() {
       {imageSrc && (
         <img
           src={imageSrc}
-          alt="屏幕贴图"
+          alt={tr("屏幕贴图", "Pinned screenshot")}
           className="pin-shot-img"
           draggable={false}
           style={{ opacity: currentOpacity }}
@@ -227,13 +236,13 @@ export function PinnedScreenshotWindow() {
 
       <div className="pin-shot-frame" aria-hidden="true" />
 
-      <div className="pin-shot-toolbar" role="toolbar" aria-label="屏幕贴图操作">
+      <div className="pin-shot-toolbar" role="toolbar" aria-label={tr("屏幕贴图操作", "Pinned screenshot actions")}>
         <button
           type="button"
           className="pin-shot-btn"
           data-active={opacityIdx !== 0 || undefined}
-          title={`切换透明度（当前 ${Math.round(currentOpacity * 100)}%）`}
-          aria-label="切换透明度"
+          title={tr("切换透明度（当前 {pct}%）", "Cycle opacity ({pct}%)", { pct: Math.round(currentOpacity * 100) })}
+          aria-label={tr("切换透明度", "Cycle opacity")}
           onClick={cycleOpacity}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -246,8 +255,8 @@ export function PinnedScreenshotWindow() {
           type="button"
           className="pin-shot-btn"
           data-active={alwaysOnTop || undefined}
-          title={alwaysOnTop ? "窗口置顶中（点击取消置顶）" : "未置顶（点击置顶）"}
-          aria-label={alwaysOnTop ? "取消置顶" : "置顶显示"}
+          title={alwaysOnTop ? tr("窗口置顶中（点击取消置顶）", "Always on top (click to unpin)") : tr("未置顶（点击置顶）", "Not pinned on top (click to pin)")}
+          aria-label={alwaysOnTop ? tr("取消置顶", "Unpin from top") : tr("置顶显示", "Keep on top")}
           onClick={() => { void toggleAlwaysOnTop(); }}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -259,8 +268,8 @@ export function PinnedScreenshotWindow() {
         <button
           type="button"
           className="pin-shot-btn"
-          title="复制图片 (⌘C)"
-          aria-label="复制图片"
+          title={tr("复制图片 (⌘C)", "Copy image (⌘C)")}
+          aria-label={tr("复制图片", "Copy image")}
           onClick={() => { void copyImage(); }}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -272,8 +281,8 @@ export function PinnedScreenshotWindow() {
         <button
           type="button"
           className="pin-shot-btn"
-          title="发给伙伴深聊"
-          aria-label="发给伙伴"
+          title={tr("发给伙伴深聊", "Send to Partner to discuss")}
+          aria-label={tr("发给伙伴", "Send to Partner")}
           onClick={() => { void askPartner(); }}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -284,8 +293,8 @@ export function PinnedScreenshotWindow() {
         <button
           type="button"
           className="pin-shot-btn"
-          title="保存 PNG (⌘S)"
-          aria-label="保存 PNG"
+          title={tr("保存 PNG (⌘S)", "Save PNG (⌘S)")}
+          aria-label={tr("保存 PNG", "Save PNG")}
           onClick={() => { void saveImage(); }}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -301,8 +310,8 @@ export function PinnedScreenshotWindow() {
           type="button"
           className="pin-shot-btn"
           data-kind="close"
-          title="关闭贴图（双击或 Esc）"
-          aria-label="关闭贴图"
+          title={tr("关闭贴图（双击或 Esc）", "Close screenshot (double-click or Esc)")}
+          aria-label={tr("关闭贴图", "Close screenshot")}
           onClick={closeWindow}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
@@ -319,7 +328,7 @@ export function PinnedScreenshotWindow() {
       )}
 
       <div className="pin-shot-hint" aria-hidden="true">
-        滚轮缩放 · 双击关闭
+        {tr("滚轮缩放 · 双击关闭", "Scroll to zoom · Double-click to close")}
       </div>
     </div>
   );

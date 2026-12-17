@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export type QuickStartStepId =
   | "flash_launcher"
   | "screenshot_ask"
@@ -128,7 +130,6 @@ export function computeQuickStartProgress(state: QuickStartGuideState): {
 }
 
 const KEY_DISPLAY_LABELS: Record<string, string> = {
-  Space: "空格",
   ArrowUp: "↑",
   ArrowDown: "↓",
   ArrowLeft: "←",
@@ -156,6 +157,7 @@ export function formatAcceleratorTokens(accelerator: string, isMac: boolean): st
       if (piece === "Alt") return isMac ? "⌥" : "Alt";
       if (piece === "Ctrl") return isMac ? "⌃" : "Ctrl";
       if (piece === "Shift") return isMac ? "⇧" : "Shift";
+      if (piece === "Space") return tr("空格", "Space");
       return KEY_DISPLAY_LABELS[piece] ?? piece.replace(/^(?:Key([A-Z])|Digit([0-9]))$/, "$1$2");
     });
 }
@@ -165,10 +167,10 @@ export function formatLauncherBindingTokens(
   isMac: boolean,
 ): string[] {
   if (!binding) {
-    return isMac ? ["双击 ⌘"] : ["Ctrl", "Shift", "空格"];
+    return isMac ? [tr("双击 ⌘", "Double-tap ⌘")] : ["Ctrl", "Shift", tr("空格", "Space")];
   }
   if (binding.kind === "doubleCommand") {
-    return ["双击 ⌘"];
+    return [tr("双击 ⌘", "Double-tap ⌘")];
   }
   return formatAcceleratorTokens(binding.accelerator, isMac);
 }
@@ -178,10 +180,12 @@ export function toLauncherKeyCombo(
   isMac: boolean,
 ): KeyComboDisplay {
   if (!binding) {
-    return isMac ? { prefix: "双击", keys: ["⌘"] } : { keys: ["Ctrl", "Shift", "空格"] };
+    return isMac
+      ? { prefix: tr("双击", "Double-tap"), keys: ["⌘"] }
+      : { keys: ["Ctrl", "Shift", tr("空格", "Space")] };
   }
   if (binding.kind === "doubleCommand") {
-    return { prefix: "双击", keys: ["⌘"] };
+    return { prefix: tr("双击", "Double-tap"), keys: ["⌘"] };
   }
   return { keys: formatAcceleratorTokens(binding.accelerator, isMac) };
 }
@@ -189,29 +193,29 @@ export function toLauncherKeyCombo(
 export function formatPttKeyLabel(keyId: string | null | undefined): string {
   switch (keyId) {
     case "right_option":
-      return "右 ⌥ Option";
+      return tr("右 ⌥ Option", "Right ⌥ Option");
     case "left_option":
-      return "左 ⌥ Option";
+      return tr("左 ⌥ Option", "Left ⌥ Option");
     case "right_command":
-      return "右 ⌘ Command";
+      return tr("右 ⌘ Command", "Right ⌘ Command");
     case "fn":
-      return "Fn 地球键";
+      return tr("Fn 地球键", "Fn / Globe");
     default:
-      return "右 ⌥ Option";
+      return tr("右 ⌥ Option", "Right ⌥ Option");
   }
 }
 
 export function formatPttKeyCap(keyId: string | null | undefined): string {
   switch (keyId) {
     case "right_option":
-      return "右 ⌥";
+      return tr("右 ⌥", "Right ⌥");
     case "left_option":
-      return "左 ⌥";
+      return tr("左 ⌥", "Left ⌥");
     case "right_command":
-      return "右 ⌘";
+      return tr("右 ⌘", "Right ⌘");
     case "fn":
       return "Fn";
     default:
-      return "右 ⌥";
+      return tr("右 ⌥", "Right ⌥");
   }
 }

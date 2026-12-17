@@ -15,6 +15,7 @@ import {
   extractPartnerTaskFromMarkdownContext,
 } from "./matter-partner-summon";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { useI18n } from "../shared/i18n";
 import "./agent-snippet.css";
 
 function extractLinkLabelText(node: ReactNode): string {
@@ -27,20 +28,20 @@ function extractLinkLabelText(node: ReactNode): string {
 }
 
 type ReferenceKind = AgentInternalLink["kind"];
-const hints: Record<ReferenceKind, string> = {
-  message: "跳到原消息",
-  artifact: "在侧边栏预览产物",
-  record: "查看原记录",
-  task: "查看任务或话题",
-  task_new: "打开新建任务弹窗",
-  doc: "查看任务文档",
-  wiki: "在项目资料库中打开",
-  agent: "跳转到伙伴对话",
-  inbox: "打开任务 · 待我处理",
-  tool: "在工具工作台打开",
-  tool_new: "做成常驻小工具",
-  playbook_new: "存为常用流程",
-  schedule_new: "创建定时任务",
+const HINT_TEXTS: Record<ReferenceKind, { zh: string; en: string }> = {
+  message: { zh: "跳到原消息", en: "Jump to original message" },
+  artifact: { zh: "在侧边栏预览产物", en: "Preview artifact in sidebar" },
+  record: { zh: "查看原记录", en: "View original record" },
+  task: { zh: "查看任务或话题", en: "View task or topic" },
+  task_new: { zh: "打开新建任务弹窗", en: "Open new task dialog" },
+  doc: { zh: "查看任务文档", en: "View task document" },
+  wiki: { zh: "在项目资料库中打开", en: "Open in project wiki" },
+  agent: { zh: "跳转到伙伴对话", en: "Open chat with Partner" },
+  inbox: { zh: "打开任务 · 待我处理", en: "Open Tasks · Needs Action" },
+  tool: { zh: "在工具工作台打开", en: "Open in Tools workspace" },
+  tool_new: { zh: "做成常驻小工具", en: "Save as Micro-Tool" },
+  playbook_new: { zh: "存为常用流程", en: "Save as Quick Action" },
+  schedule_new: { zh: "创建定时任务", en: "Create scheduled task" },
 };
 
 function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
@@ -90,6 +91,7 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
   className?: string;
   children: ReactNode;
 }) {
+  const { tr } = useI18n();
   const { agents } = useKeylineMarkdownWorkspace();
   const matterReply = useMatterReplyInteraction();
   const labelFromChildren = extractLinkLabelText(children).trim();
@@ -119,14 +121,14 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
     ? buildCanonicalPartnerHref(resolved.id, parsed.view, parsed.prefill)
     : linkProps.href;
   const tip = parsed.view === "config"
-    ? `打开「${displayLabel}」伙伴配置`
+    ? tr("打开「{name}」伙伴配置", 'Open "{name}" Partner settings', { name: displayLabel })
     : canSummonInMatter
       ? (effectivePrefill
-          ? `在当前任务中叫「${displayLabel}」介入并带入任务内容`
-          : `在当前任务中叫「${displayLabel}」介入处理`)
+          ? tr("在当前任务中叫「{name}」介入并带入任务内容", 'Bring "{name}" into this task with task details', { name: displayLabel })
+          : tr("在当前任务中叫「{name}」介入处理", 'Bring "{name}" into this task', { name: displayLabel }))
       : parsed.prefill
-        ? `跳转到「${displayLabel}」对话并预填消息`
-        : `跳转到「${displayLabel}」对话`;
+        ? tr("跳转到「{name}」对话并预填消息", 'Open chat with "{name}" with prefilled message', { name: displayLabel })
+        : tr("跳转到「{name}」对话", 'Open chat with "{name}"', { name: displayLabel });
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     if (canSummonInMatter && resolved && matterReply.onSummonPartner) {
@@ -191,6 +193,7 @@ export const AgentReferenceLink = memo(function AgentReferenceLink({
   children: ReactNode;
   className?: string;
 }) {
+  const { tr } = useI18n();
   const parsed = agentInternalLink(href);
   const kind = parsed?.kind;
   const linkProps = {
@@ -217,9 +220,10 @@ export const AgentReferenceLink = memo(function AgentReferenceLink({
     );
   }
 
+  const hintEntry = HINT_TEXTS[kind];
   const tooltipText = parsed?.kind === "tool" && parsed.id
-    ? "在侧边栏打开工具"
-    : hints[kind];
+    ? tr("在侧边栏打开工具", "Open tool in sidebar")
+    : tr(hintEntry.zh, hintEntry.en);
 
   return <Tooltip className="agent-reference-anchor" placement="up" delay="slow" content={tooltipText} renderAnchor={(hint) =>
     <Button {...linkProps} {...hint} as="a" variant={kind === "artifact" || kind === "wiki" ? "capsule" : "filled"}>

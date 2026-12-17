@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { Modal } from "../../packages/ui/index.js";
 import "../../packages/ui/modal.css";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useI18n } from "../shared/i18n";
 import { useThemeSettings } from "../shared/theme-runtime";
 import {
   BUILTIN_THEMES,
@@ -95,6 +96,7 @@ function ThemeModalPreview({
   palette: ThemePalette;
   mode: ResolvedAppearance;
 }) {
+  const { tr } = useI18n();
   const isDark = mode === "dark";
   const accentHex = normalizeHexColor(palette.accent);
   const accentCss = accentHex ?? `var(--desktop-accent, ${isDark ? "#64a9ff" : "#007aff"})`;
@@ -122,7 +124,7 @@ function ThemeModalPreview({
         color: palette.textPrimary,
         borderColor: hairline,
       }}
-      aria-label="主题实时预览"
+      aria-label={tr("主题实时预览", "Live theme preview")}
     >
       <div
         className="kl-modal-preview-side"
@@ -144,19 +146,19 @@ function ThemeModalPreview({
           }}
         >
           <span className="kl-modal-preview-nav-dot" style={{ background: accentCss }} />
-          <span>指挥台</span>
+          <span>{tr("指挥台", "Workspace")}</span>
         </div>
         <div className="kl-modal-preview-nav" style={{ color: palette.textSecondary }}>
-          <span>伙伴对话</span>
+          <span>{tr("伙伴对话", "Partner Chat")}</span>
         </div>
         <div className="kl-modal-preview-nav" style={{ color: palette.textSecondary }}>
-          <span>工具</span>
+          <span>{tr("工具", "Tools")}</span>
         </div>
       </div>
 
       <div className="kl-modal-preview-main">
         <div className="kl-modal-preview-head" style={{ borderBottomColor: hairline }}>
-          <span className="kl-modal-preview-title">{name.trim() || "未命名主题"}</span>
+          <span className="kl-modal-preview-title">{name.trim() || tr("未命名主题", "Untitled Theme")}</span>
           <div className="kl-modal-preview-dots" aria-hidden="true">
             <span style={{ background: statusSuccess }} />
             <span style={{ background: statusInfo }} />
@@ -172,9 +174,11 @@ function ThemeModalPreview({
             borderColor: hairline,
           }}
         >
-          <span className="kl-modal-preview-card-title">主文字与表面层次</span>
+          <span className="kl-modal-preview-card-title">{tr("主文字与表面层次", "Primary Text & Surface Hierarchy")}</span>
           <span className="kl-modal-preview-card-sub" style={{ color: palette.textSecondary }}>
-            辅助说明 · {isDark ? "深色模式" : "浅色模式"}
+            {tr("辅助说明 · {mode}", "Secondary text · {mode}", {
+              mode: isDark ? tr("深色模式", "Dark Mode") : tr("浅色模式", "Light Mode"),
+            })}
           </span>
         </div>
 
@@ -187,13 +191,13 @@ function ThemeModalPreview({
               borderColor: hairline,
             }}
           >
-            输入指令…
+            {tr("输入指令…", "Type a message…")}
           </div>
           <span
             className="kl-modal-preview-cta"
             style={{ background: primaryBg, color: primary.fg }}
           >
-            发送
+            {tr("发送", "Send")}
           </span>
         </div>
       </div>
@@ -212,6 +216,7 @@ function FlatColorRow({
   warning?: string;
   onChange: (nextHex: string) => void;
 }) {
+  const { tr } = useI18n();
   const [draft, setDraft] = useState(value);
 
   useEffect(() => {
@@ -231,7 +236,7 @@ function FlatColorRow({
           <input
             type="color"
             className="kl-color-swatch"
-            aria-label={`选择${label}`}
+            aria-label={tr("选择{label}", "Pick {label}", { label })}
             value={pickerValue}
             onChange={(event) => {
               const next = normalizeHexColor(event.target.value);
@@ -241,7 +246,7 @@ function FlatColorRow({
           <input
             type="text"
             className="kl-hex-input"
-            aria-label={`${label}色值`}
+            aria-label={tr("{label}色值", "{label} hex color", { label })}
             value={draft}
             spellCheck={false}
             maxLength={7}
@@ -280,6 +285,7 @@ function downloadJsonFile(filename: string, content: string): void {
 }
 
 export function AppearanceSettings() {
+  const { tr, locale } = useI18n();
   const {
     settings,
     systemPrefersDark,
@@ -290,6 +296,12 @@ export function AppearanceSettings() {
     saveSettings,
     previewSettings,
   } = useThemeSettings();
+
+  const formatCustomThemeTag = useCallback((tag?: string) => {
+    if (!tag || tag === "自定义" || tag === "Custom") return tr("自定义", "Custom");
+    if (tag === "导入" || tag === "Imported") return tr("导入", "Imported");
+    return tag;
+  }, [tr]);
 
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -352,7 +364,7 @@ export function AppearanceSettings() {
 
   const openNewThemeModal = useCallback((baseTheme?: ThemeDefinition) => {
     if (settings.customThemes.length >= MAX_CUSTOM_THEMES) {
-      setError(`最多支持保存 ${MAX_CUSTOM_THEMES} 个自定义主题，请先清理不再使用的主题。`);
+      setError(tr("最多支持保存 {max} 个自定义主题，请先清理不再使用的主题。", "Up to {max} custom themes are supported. Please remove an unused theme first.", { max: MAX_CUSTOM_THEMES }));
       return;
     }
     const source = baseTheme ?? persistedActiveTheme;
@@ -366,7 +378,7 @@ export function AppearanceSettings() {
     setEditingTheme(cloned);
     setEditingIsNew(true);
     setEditorMode(resolvedAppearance);
-  }, [allThemes, persistedActiveTheme, resolvedAppearance, settings.customThemes.length]);
+  }, [allThemes, persistedActiveTheme, resolvedAppearance, settings.customThemes.length, tr]);
 
   const openEditThemeModal = useCallback((theme: ThemeDefinition) => {
     setError("");
@@ -404,7 +416,7 @@ export function AppearanceSettings() {
     if (!editingTheme) return;
     const cleanName = editingTheme.name.trim();
     if (!cleanName) {
-      setEditorError("请填写主题名称。");
+      setEditorError(tr("请填写主题名称。", "Please enter a theme name."));
       return;
     }
     setEditorError("");
@@ -428,8 +440,8 @@ export function AppearanceSettings() {
     });
     setEditingTheme(null);
     setEditingIsNew(false);
-    flashNotice(`已保存并应用「${savedTheme.name}」`);
-  }, [editingTheme, flashNotice, saveSettings, settings]);
+    flashNotice(tr("已保存并应用「{name}」", "Saved and applied “{name}”", { name: savedTheme.name }));
+  }, [editingTheme, flashNotice, saveSettings, settings, tr]);
 
   const handleDeleteCustomTheme = useCallback(async (theme: ThemeDefinition) => {
     const nextCustom = settings.customThemes.filter((t) => t.id !== theme.id);
@@ -442,12 +454,12 @@ export function AppearanceSettings() {
       activeThemeId: nextActiveId,
       customThemes: nextCustom,
     });
-    flashNotice(`已删除「${theme.name}」`);
-  }, [exportTheme?.id, flashNotice, saveSettings, settings]);
+    flashNotice(tr("已删除「{name}」", "Deleted “{name}”", { name: theme.name }));
+  }, [exportTheme?.id, flashNotice, saveSettings, settings, tr]);
 
   const handleDuplicateCustomTheme = useCallback(async (theme: ThemeDefinition) => {
     if (settings.customThemes.length >= MAX_CUSTOM_THEMES) {
-      setError(`最多支持保存 ${MAX_CUSTOM_THEMES} 个自定义主题。`);
+      setError(tr("最多支持保存 {max} 个自定义主题。", "Up to {max} custom themes are supported.", { max: MAX_CUSTOM_THEMES }));
       return;
     }
     const copy = cloneThemeForCustomization(theme, allThemes);
@@ -456,37 +468,37 @@ export function AppearanceSettings() {
       activeThemeId: copy.id,
       customThemes: [...settings.customThemes, copy],
     });
-    flashNotice(`已复制为「${copy.name}」`);
-  }, [allThemes, flashNotice, saveSettings, settings]);
+    flashNotice(tr("已复制为「{name}」", "Duplicated as “{name}”", { name: copy.name }));
+  }, [allThemes, flashNotice, saveSettings, settings, tr]);
 
   const handleImportFileChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
     if (file.size > 256 * 1024) {
-      setError("主题文件不能超过 256 KB。");
+      setError(tr("主题文件不能超过 256 KB。", "Theme file must be 256 KB or smaller."));
       return;
     }
     void file.text().then((content) => {
       setImportText(content);
       setError("");
     }).catch(() => {
-      setError("无法读取所选 JSON 文件。");
+      setError(tr("无法读取所选 JSON 文件。", "Could not read the selected JSON file."));
     });
-  }, []);
+  }, [tr]);
 
   const parsedImport = useMemo(() => {
     if (!importText.trim()) return null;
     return parseImportedThemeJson(importText, allThemes);
-  }, [allThemes, importText]);
+  }, [allThemes, importText, locale]);
 
   const handleConfirmImport = useCallback(async () => {
     if (!parsedImport || !parsedImport.ok) {
-      setError(parsedImport && !parsedImport.ok ? parsedImport.error : "请粘贴或选择有效的主题 JSON。");
+      setError(parsedImport && !parsedImport.ok ? parsedImport.error : tr("请粘贴或选择有效的主题 JSON。", "Please paste or choose a valid theme JSON."));
       return;
     }
     if (settings.customThemes.length >= MAX_CUSTOM_THEMES) {
-      setError(`最多支持保存 ${MAX_CUSTOM_THEMES} 个自定义主题，请先清理后再导入。`);
+      setError(tr("最多支持保存 {max} 个自定义主题，请先清理后再导入。", "Up to {max} custom themes are supported. Please remove one before importing.", { max: MAX_CUSTOM_THEMES }));
       return;
     }
     setError("");
@@ -498,22 +510,22 @@ export function AppearanceSettings() {
     });
     setImportOpen(false);
     setImportText("");
-    flashNotice(`已导入并应用「${imported.name}」`);
-  }, [flashNotice, parsedImport, saveSettings, settings]);
+    flashNotice(tr("已导入并应用「{name}」", "Imported and applied “{name}”", { name: imported.name }));
+  }, [flashNotice, parsedImport, saveSettings, settings, tr]);
 
-  const exportJson = useMemo(() => (exportTheme ? serializeThemeExport(exportTheme) : ""), [exportTheme]);
+  const exportJson = useMemo(() => (exportTheme ? serializeThemeExport(exportTheme) : ""), [exportTheme, locale]);
 
   const handleCopyExportJson = useCallback(async (theme: ThemeDefinition) => {
     await copyTextToClipboard(serializeThemeExport(theme));
-    flashNotice(`已复制「${theme.name}」主题 JSON`);
-  }, [flashNotice]);
+    flashNotice(tr("已复制「{name}」主题 JSON", "Copied theme JSON for “{name}”", { name: theme.name }));
+  }, [flashNotice, tr]);
 
   const handleDownloadExportJson = useCallback((theme: ThemeDefinition) => {
     const json = serializeThemeExport(theme);
     const safeName = theme.id.replace(/[^a-z0-9_-]+/gi, "-") || "keyline-theme";
     downloadJsonFile(`${safeName}.keyline-theme.json`, json);
-    flashNotice(`已导出 ${safeName}.keyline-theme.json`);
-  }, [flashNotice]);
+    flashNotice(tr("已导出 {filename}", "Exported {filename}", { filename: `${safeName}.keyline-theme.json` }));
+  }, [flashNotice, tr]);
 
   const updateEditorPalette = useCallback((patch: Partial<ThemePalette>) => {
     setEditingTheme((prev) => {
@@ -532,26 +544,37 @@ export function AppearanceSettings() {
   const lowContrastWarning = useMemo(() => {
     if (!editorPalette) return undefined;
     const ratio = contrastRatio(editorPalette.textPrimary, editorPalette.canvas);
-    return ratio < 4.5 ? `对比度偏低 (${Math.round(ratio * 10) / 10}:1)` : undefined;
-  }, [editorPalette]);
+    return ratio < 4.5
+      ? tr("对比度偏低 ({ratio}:1)", "Low contrast ({ratio}:1)", { ratio: Math.round(ratio * 10) / 10 })
+      : undefined;
+  }, [editorPalette, tr]);
 
   const starterPresetLabel = useMemo(
-    () => BUILTIN_THEMES.find((t) => t.id === starterBaseId)?.name ?? "经典原生",
-    [starterBaseId],
+    () => BUILTIN_THEMES.find((t) => t.id === starterBaseId)?.name ?? tr("经典原生", "Native Classic"),
+    [starterBaseId, tr],
   );
 
   const modeOptions: readonly { mode: AppearanceMode; label: string; sub: string }[] = [
-    { mode: "system", label: "跟随系统", sub: systemPrefersDark ? "当前系统：深色" : "当前系统：浅色" },
-    { mode: "light", label: "浅色", sub: "始终保持明亮外观" },
-    { mode: "dark", label: "深色", sub: "始终保持深邃外观" },
+    {
+      mode: "system",
+      label: tr("跟随系统", "Follow System"),
+      sub: systemPrefersDark
+        ? tr("当前系统：深色", "System: Dark")
+        : tr("当前系统：浅色", "System: Light"),
+    },
+    { mode: "light", label: tr("浅色", "Light"), sub: tr("始终保持明亮外观", "Always use light appearance") },
+    { mode: "dark", label: tr("深色", "Dark"), sub: tr("始终保持深邃外观", "Always use dark appearance") },
   ];
 
   return (
     <section className="settings-page kl-theme-page" aria-labelledby="appearance-settings-heading">
       <SettingsHeading
         id="appearance-settings-heading"
-        title="外观与主题"
-        description="独立切换浅色与深色模式、选用多套内置配色，或打造并导入导出你的专属自定义主题。"
+        title={tr("外观与主题", "Appearance & Themes")}
+        description={tr(
+          "独立切换浅色与深色模式、选用多套内置配色，或打造并导入导出你的专属自定义主题。",
+          "Switch light and dark modes, choose built-in color schemes, or craft and share your own custom themes.",
+        )}
         actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
       />
 
@@ -563,10 +586,10 @@ export function AppearanceSettings() {
 
       {/* 1. Appearance Mode */}
       <SettingsGroup
-        title="外观模式"
+        title={tr("外观模式", "Appearance Mode")}
         actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
       >
-        <div className="kl-appearance-mode-grid" role="group" aria-label="外观模式选择">
+        <div className="kl-appearance-mode-grid" role="group" aria-label={tr("外观模式选择", "Appearance mode selection")}>
           {modeOptions.map((item) => {
             const selected = settings.appearanceMode === item.mode;
             return (
@@ -578,7 +601,7 @@ export function AppearanceSettings() {
                 onClick={() => {
                   setError("");
                   void setAppearanceMode(item.mode).then(() => {
-                    flashNotice(`外观已切换为「${item.label}」`, 1800);
+                    flashNotice(tr("外观已切换为「{label}」", "Switched appearance to “{label}”", { label: item.label }), 1800);
                   });
                 }}
               >
@@ -615,8 +638,8 @@ export function AppearanceSettings() {
       </SettingsGroup>
 
       {/* 2. Built-in Preset Themes */}
-      <SettingsGroup title="内置配色主题">
-        <div className="kl-theme-grid" role="list" aria-label="内置配色主题">
+      <SettingsGroup title={tr("内置配色主题", "Built-in Themes")}>
+        <div className="kl-theme-grid" role="list" aria-label={tr("内置配色主题", "Built-in Themes")}>
           {BUILTIN_THEMES.map((theme) => {
             const isActive = settings.activeThemeId === theme.id;
             const previewPalette = resolvedAppearance === "dark" ? theme.dark : theme.light;
@@ -635,7 +658,7 @@ export function AppearanceSettings() {
                   onClick={() => {
                     setError("");
                     void setActiveThemeId(theme.id).then(() => {
-                      flashNotice(`已切换主题「${theme.name}」`, 1800);
+                      flashNotice(tr("已切换主题「{name}」", "Switched to theme “{name}”", { name: theme.name }), 1800);
                     });
                   }}
                 >
@@ -643,7 +666,7 @@ export function AppearanceSettings() {
                   <div className="kl-theme-card-meta">
                     <div className="kl-theme-card-head">
                       <span className="kl-theme-card-name">{theme.name}</span>
-                      <span className="kl-theme-card-tag">{isActive ? "使用中" : theme.tag || "内置"}</span>
+                      <span className="kl-theme-card-tag">{isActive ? tr("使用中", "Active") : theme.tag || tr("内置", "Built-in")}</span>
                     </div>
                     {theme.description && (
                       <span className="kl-theme-card-desc">{theme.description}</span>
@@ -662,7 +685,7 @@ export function AppearanceSettings() {
                       className="kl-theme-icon-action"
                       onClick={() => openNewThemeModal(theme)}
                     >
-                      微调配色
+                      {tr("微调配色", "Customize")}
                     </button>
                   </div>
                 </div>
@@ -674,7 +697,9 @@ export function AppearanceSettings() {
 
       {/* 3. Custom Themes Library */}
       <SettingsGroup
-        title={`自定义主题${settings.customThemes.length > 0 ? `（${settings.customThemes.length}）` : ""}`}
+        title={settings.customThemes.length > 0
+          ? tr("自定义主题（{count}）", "Custom Themes ({count})", { count: settings.customThemes.length })
+          : tr("自定义主题", "Custom Themes")}
         actions={
           <div className="settings-inline-controls">
             <button
@@ -685,24 +710,27 @@ export function AppearanceSettings() {
                 setImportOpen(true);
               }}
             >
-              导入 JSON
+              {tr("导入 JSON", "Import JSON")}
             </button>
             <button
               type="button"
               className="kl-btn-primary"
               onClick={() => openNewThemeModal()}
             >
-              新建主题
+              {tr("新建主题", "New Theme")}
             </button>
           </div>
         }
       >
         {settings.customThemes.length === 0 ? (
           <div className="kl-theme-empty-quiet">
-            暂未创建自定义主题。点击右上角「新建主题」或在任意预设卡片上点「微调配色」即可调配专属主题，也支持直接导入 JSON 主题包。
+            {tr(
+              "暂未创建自定义主题。点击右上角「新建主题」或在任意预设卡片上点「微调配色」即可调配专属主题，也支持直接导入 JSON 主题包。",
+              "No custom themes yet. Click “New Theme” above or “Customize” on any preset card to create your own, or import a JSON theme package directly.",
+            )}
           </div>
         ) : (
-          <div className="kl-theme-grid" role="list" aria-label="自定义主题">
+          <div className="kl-theme-grid" role="list" aria-label={tr("自定义主题", "Custom Themes")}>
             {settings.customThemes.map((theme) => {
               const isActive = settings.activeThemeId === theme.id;
               const previewPalette = resolvedAppearance === "dark" ? theme.dark : theme.light;
@@ -721,7 +749,7 @@ export function AppearanceSettings() {
                     onClick={() => {
                       setError("");
                       void setActiveThemeId(theme.id).then(() => {
-                        flashNotice(`已切换主题「${theme.name}」`, 1800);
+                        flashNotice(tr("已切换主题「{name}」", "Switched to theme “{name}”", { name: theme.name }), 1800);
                       });
                     }}
                   >
@@ -729,10 +757,10 @@ export function AppearanceSettings() {
                     <div className="kl-theme-card-meta">
                       <div className="kl-theme-card-head">
                         <span className="kl-theme-card-name">{theme.name}</span>
-                        <span className="kl-theme-card-tag">{isActive ? "使用中" : theme.tag || "自定义"}</span>
+                        <span className="kl-theme-card-tag">{isActive ? tr("使用中", "Active") : formatCustomThemeTag(theme.tag)}</span>
                       </div>
                       <span className="kl-theme-card-desc">
-                        {theme.description || "自定义浅色与深色双模式主题"}
+                        {theme.description || tr("自定义浅色与深色双模式主题", "Custom light & dark dual-mode theme")}
                       </span>
                     </div>
                   </button>
@@ -748,28 +776,28 @@ export function AppearanceSettings() {
                         className="kl-theme-icon-action"
                         onClick={() => openEditThemeModal(theme)}
                       >
-                        编辑
+                        {tr("编辑", "Edit")}
                       </button>
                       <button
                         type="button"
                         className="kl-theme-icon-action"
                         onClick={() => setExportTheme(theme)}
                       >
-                        导出
+                        {tr("导出", "Export")}
                       </button>
                       <button
                         type="button"
                         className="kl-theme-icon-action"
                         onClick={() => { void handleDuplicateCustomTheme(theme); }}
                       >
-                        复制
+                        {tr("复制", "Duplicate")}
                       </button>
                       <button
                         type="button"
                         className="kl-theme-icon-action is-danger"
                         onClick={() => { void handleDeleteCustomTheme(theme); }}
                       >
-                        删除
+                        {tr("删除", "Delete")}
                       </button>
                     </div>
                   </div>
@@ -784,8 +812,8 @@ export function AppearanceSettings() {
       <Modal
         open={Boolean(editingTheme && editorPalette)}
         className="kl-theme-editor-modal"
-        title={editingIsNew ? "新建自定义主题" : "编辑自定义主题"}
-        description="调整色板时会实时预览到当前窗口，取消将自动还原。"
+        title={editingIsNew ? tr("新建自定义主题", "New Custom Theme") : tr("编辑自定义主题", "Edit Custom Theme")}
+        description={tr("调整色板时会实时预览到当前窗口，取消将自动还原。", "Palette adjustments preview live in the current window and revert automatically on cancel.")}
         onCancel={closeEditorModal}
         actions={
           editingTheme ? (
@@ -800,14 +828,14 @@ export function AppearanceSettings() {
                   });
                 }}
               >
-                {copiedInModal ? "已复制 JSON ✓" : "复制 JSON"}
+                {copiedInModal ? tr("已复制 JSON ✓", "Copied JSON ✓") : tr("复制 JSON", "Copy JSON")}
               </button>
               <div className="kl-modal-footer-right">
                 <button type="button" className="kl-btn-secondary" onClick={closeEditorModal}>
-                  取消
+                  {tr("取消", "Cancel")}
                 </button>
                 <button type="button" className="kl-btn-primary" onClick={() => { void handleSaveEditor(); }}>
-                  保存并应用
+                  {tr("保存并应用", "Save & Apply")}
                 </button>
               </div>
             </div>
@@ -833,7 +861,7 @@ export function AppearanceSettings() {
               <div className="kl-editor-rows">
                 <div className="kl-editor-row">
                   <label className="kl-editor-row-label" htmlFor="kl-theme-name-input">
-                    主题名称
+                    {tr("主题名称", "Theme Name")}
                   </label>
                   <div className="kl-editor-row-control">
                     <SettingsInput
@@ -841,7 +869,7 @@ export function AppearanceSettings() {
                       className="kl-editor-name-input"
                       value={editingTheme.name}
                       maxLength={40}
-                      placeholder="例如：午夜极光 / 奶油书纸"
+                      placeholder={tr("例如：午夜极光 / 奶油书纸", "e.g. Midnight Aurora / Warm Paper")}
                       onChange={(event) => {
                         const nextName = event.target.value;
                         setEditorError("");
@@ -854,7 +882,7 @@ export function AppearanceSettings() {
                 {editingIsNew && (
                   <div className="kl-editor-row">
                     <label className="kl-editor-row-label" htmlFor="kl-theme-starter-select">
-                      起步预设
+                      {tr("起步预设", "Starter Preset")}
                     </label>
                     <div className="kl-editor-row-control">
                       <SettingsSelect
@@ -878,12 +906,12 @@ export function AppearanceSettings() {
             {/* Palette Section (Light / Dark Segmented Switch + Flat Rows) */}
             <div className="kl-editor-section">
               <div className="kl-editor-section-head">
-                <span className="kl-editor-section-title">配色方案</span>
+                <span className="kl-editor-section-title">{tr("配色方案", "Color Palette")}</span>
                 <div className="kl-editor-section-tools">
                   <button
                     type="button"
                     className="kl-btn-ghost"
-                    title="由当前强调色自动协调生成整套浅/深配色"
+                    title={tr("由当前强调色自动协调生成整套浅/深配色", "Automatically generate a harmonious palette from the current accent color")}
                     onClick={() => {
                       const seedAccent =
                         normalizeHexColor(editorPalette.accent)
@@ -891,21 +919,23 @@ export function AppearanceSettings() {
                       updateEditorPalette(generateHarmoniousPaletteFromAccent(seedAccent, editorMode));
                     }}
                   >
-                    智能配色
+                    {tr("智能配色", "Auto Palette")}
                   </button>
                   <button
                     type="button"
                     className="kl-btn-ghost"
-                    title={`根据当前配色自动推导${editorMode === "light" ? "深色" : "浅色"}版本`}
+                    title={editorMode === "light"
+                      ? tr("根据当前配色自动推导深色版本", "Derive a matching dark palette from the current colors")
+                      : tr("根据当前配色自动推导浅色版本", "Derive a matching light palette from the current colors")}
                     onClick={() => {
                       const otherMode: ResolvedAppearance = editorMode === "light" ? "dark" : "light";
                       const derived = deriveOppositeModePalette(editorPalette, otherMode);
                       setEditingTheme((prev) => (prev ? { ...prev, [otherMode]: derived } : prev));
                     }}
                   >
-                    同步{editorMode === "light" ? "深色" : "浅色"}
+                    {editorMode === "light" ? tr("同步深色", "Sync Dark") : tr("同步浅色", "Sync Light")}
                   </button>
-                  <div className="kl-seg" role="tablist" aria-label="编辑色板模式">
+                  <div className="kl-seg" role="tablist" aria-label={tr("编辑色板模式", "Palette mode")}>
                     <button
                       type="button"
                       role="tab"
@@ -913,7 +943,7 @@ export function AppearanceSettings() {
                       aria-selected={editorMode === "light"}
                       onClick={() => setEditorMode("light")}
                     >
-                      浅色
+                      {tr("浅色", "Light")}
                     </button>
                     <button
                       type="button"
@@ -922,7 +952,7 @@ export function AppearanceSettings() {
                       aria-selected={editorMode === "dark"}
                       onClick={() => setEditorMode("dark")}
                     >
-                      深色
+                      {tr("深色", "Dark")}
                     </button>
                   </div>
                 </div>
@@ -931,14 +961,14 @@ export function AppearanceSettings() {
               <div className="kl-editor-rows">
                 {/* Accent Row: single crisp horizontal dot strip */}
                 <div className="kl-editor-row">
-                  <span className="kl-editor-row-label">强调色</span>
+                  <span className="kl-editor-row-label">{tr("强调色", "Accent Color")}</span>
                   <div className="kl-editor-row-control">
-                    <div className="kl-accent-dots" role="group" aria-label="选择强调色">
+                    <div className="kl-accent-dots" role="group" aria-label={tr("选择强调色", "Select accent color")}>
                       <button
                         type="button"
                         className="kl-accent-dot is-system"
-                        title="跟随系统强调色"
-                        aria-label="跟随系统强调色"
+                        title={tr("跟随系统强调色", "Follow System Accent")}
+                        aria-label={tr("跟随系统强调色", "Follow System Accent")}
                         aria-pressed={editorPalette.accent === "system"}
                         onClick={() => updateEditorPalette({ accent: "system" })}
                       />
@@ -957,8 +987,8 @@ export function AppearanceSettings() {
                       <input
                         type="color"
                         className="kl-accent-custom-picker"
-                        title="自定义强调色"
-                        aria-label="自定义强调色"
+                        title={tr("自定义强调色", "Custom Accent Color")}
+                        aria-label={tr("自定义强调色", "Custom Accent Color")}
                         value={normalizeHexColor(editorPalette.accent) ?? (editorMode === "dark" ? "#64a9ff" : "#007aff")}
                         onChange={(event) => {
                           const next = normalizeHexColor(event.target.value);
@@ -970,44 +1000,44 @@ export function AppearanceSettings() {
                 </div>
 
                 <FlatColorRow
-                  label="主画布背景"
+                  label={tr("主画布背景", "Canvas Background")}
                   value={editorPalette.canvas}
                   onChange={(hex) => updateEditorPalette({ canvas: hex })}
                 />
                 <FlatColorRow
-                  label="侧边栏背景"
+                  label={tr("侧边栏背景", "Sidebar Background")}
                   value={editorPalette.sidebar}
                   onChange={(hex) => updateEditorPalette({ sidebar: hex })}
                 />
                 <FlatColorRow
-                  label="控件表面"
+                  label={tr("控件表面", "Control Surface")}
                   value={editorPalette.surface}
                   onChange={(hex) => updateEditorPalette({ surface: hex })}
                 />
                 <FlatColorRow
-                  label="主文字"
+                  label={tr("主文字", "Primary Text")}
                   value={editorPalette.textPrimary}
                   warning={lowContrastWarning}
                   onChange={(hex) => updateEditorPalette({ textPrimary: hex })}
                 />
                 <FlatColorRow
-                  label="辅助文字"
+                  label={tr("辅助文字", "Secondary Text")}
                   value={editorPalette.textSecondary}
                   onChange={(hex) => updateEditorPalette({ textSecondary: hex })}
                 />
 
                 {/* Primary Button Style */}
                 <div className="kl-editor-row">
-                  <span className="kl-editor-row-label">主按钮风格</span>
+                  <span className="kl-editor-row-label">{tr("主按钮风格", "Primary Button Style")}</span>
                   <div className="kl-editor-row-control">
-                    <div className="kl-seg" role="group" aria-label="主按钮风格">
+                    <div className="kl-seg" role="group" aria-label={tr("主按钮风格", "Primary Button Style")}>
                       <button
                         type="button"
                         className="kl-seg-btn"
                         aria-pressed={!editorPalette.primaryButton || editorPalette.primaryButton === "monochrome"}
                         onClick={() => updateEditorPalette({ primaryButton: "monochrome" })}
                       >
-                        黑白
+                        {tr("黑白", "Monochrome")}
                       </button>
                       <button
                         type="button"
@@ -1015,7 +1045,7 @@ export function AppearanceSettings() {
                         aria-pressed={editorPalette.primaryButton === "accent"}
                         onClick={() => updateEditorPalette({ primaryButton: "accent" })}
                       >
-                        强调色
+                        {tr("强调色", "Accent")}
                       </button>
                       <button
                         type="button"
@@ -1032,7 +1062,7 @@ export function AppearanceSettings() {
                           updateEditorPalette({ primaryButton: seed });
                         }}
                       >
-                        自定义
+                        {tr("自定义", "Custom")}
                       </button>
                     </div>
                     {editorPalette.primaryButton
@@ -1041,7 +1071,7 @@ export function AppearanceSettings() {
                         <input
                           type="color"
                           className="kl-color-swatch"
-                          aria-label="选择主按钮底色"
+                          aria-label={tr("选择主按钮底色", "Pick primary button fill color")}
                           value={normalizeHexColor(editorPalette.primaryButton) ?? "#18191c"}
                           onChange={(event) => {
                             const next = normalizeHexColor(event.target.value);
@@ -1054,13 +1084,13 @@ export function AppearanceSettings() {
 
                 {/* Border Strength */}
                 <div className="kl-editor-row">
-                  <span className="kl-editor-row-label">分割线强度</span>
+                  <span className="kl-editor-row-label">{tr("分割线强度", "Border Contrast")}</span>
                   <div className="kl-editor-row-control">
-                    <div className="kl-seg" role="group" aria-label="分割线强度">
+                    <div className="kl-seg" role="group" aria-label={tr("分割线强度", "Border Contrast")}>
                       {([
-                        ["subtle", "柔和"],
-                        ["normal", "标准"],
-                        ["strong", "高对比"],
+                        ["subtle", tr("柔和", "Subtle")],
+                        ["normal", tr("标准", "Normal")],
+                        ["strong", tr("高对比", "High Contrast")],
                       ] as readonly [ThemeBorderStrength, string][]).map(([val, label]) => (
                         <button
                           key={val}
@@ -1080,25 +1110,25 @@ export function AppearanceSettings() {
 
             {/* Optional Advanced Semantic Status Colors */}
             <details className="kl-advanced-details">
-              <summary>高级语义色（成功 / 警告 / 错误 / 信息）</summary>
+              <summary>{tr("高级语义色（成功 / 警告 / 错误 / 信息）", "Advanced Semantic Colors (Success / Warning / Error / Info)")}</summary>
               <div className="kl-editor-rows">
                 <FlatColorRow
-                  label="成功状态色"
+                  label={tr("成功状态色", "Success Color")}
                   value={editorPalette.statusSuccess ?? (editorMode === "dark" ? "#4ade80" : "#22c55e")}
                   onChange={(hex) => updateEditorPalette({ statusSuccess: hex })}
                 />
                 <FlatColorRow
-                  label="警告状态色"
+                  label={tr("警告状态色", "Warning Color")}
                   value={editorPalette.statusWarning ?? (editorMode === "dark" ? "#fbbf24" : "#f59e0b")}
                   onChange={(hex) => updateEditorPalette({ statusWarning: hex })}
                 />
                 <FlatColorRow
-                  label="错误与危险色"
+                  label={tr("错误与危险色", "Error & Danger Color")}
                   value={editorPalette.statusError ?? (editorMode === "dark" ? "#f87171" : "#ef4444")}
                   onChange={(hex) => updateEditorPalette({ statusError: hex })}
                 />
                 <FlatColorRow
-                  label="信息提示色"
+                  label={tr("信息提示色", "Info Color")}
                   value={editorPalette.statusInfo ?? (editorMode === "dark" ? "#60a5fa" : "#3b82f6")}
                   onChange={(hex) => updateEditorPalette({ statusInfo: hex })}
                 />
@@ -1114,7 +1144,7 @@ export function AppearanceSettings() {
                     statusInfo: undefined,
                   })}
                 >
-                  恢复默认语义色
+                  {tr("恢复默认语义色", "Reset Default Semantic Colors")}
                 </button>
               </div>
             </details>
@@ -1126,8 +1156,8 @@ export function AppearanceSettings() {
       <Modal
         open={importOpen}
         className="kl-theme-json-modal"
-        title="导入主题包"
-        description="选择本地 .json 文件，或直接粘贴 Keyline 主题 JSON。"
+        title={tr("导入主题包", "Import Theme Package")}
+        description={tr("选择本地 .json 文件，或直接粘贴 Keyline 主题 JSON。", "Choose a local .json file or paste a Keyline theme JSON directly.")}
         onCancel={() => {
           setImportOpen(false);
           setImportText("");
@@ -1144,7 +1174,7 @@ export function AppearanceSettings() {
                 setError("");
               }}
             >
-              取消
+              {tr("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -1152,14 +1182,14 @@ export function AppearanceSettings() {
               disabled={!parsedImport?.ok}
               onClick={() => { void handleConfirmImport(); }}
             >
-              导入并应用
+              {tr("导入并应用", "Import & Apply")}
             </button>
           </>
         }
       >
         <div className="kl-json-modal-body">
           <div className="kl-json-modal-toolbar">
-            <span className="kl-json-hint">支持双模式完整主题或单模式色板（自动补全另一模式）</span>
+            <span className="kl-json-hint">{tr("支持双模式完整主题或单模式色板（自动补全另一模式）", "Supports full dual-mode themes or single-mode palettes (the opposite mode is auto-derived)")}</span>
             <input
               ref={fileInputRef}
               type="file"
@@ -1172,14 +1202,17 @@ export function AppearanceSettings() {
               className="kl-btn-secondary"
               onClick={() => fileInputRef.current?.click()}
             >
-              选择 JSON 文件
+              {tr("选择 JSON 文件", "Choose JSON File")}
             </button>
           </div>
           <textarea
             className="kl-json-textarea"
             value={importText}
             spellCheck={false}
-            placeholder={'{\n  "format": "keyline-theme",\n  "version": 1,\n  "theme": {\n    "name": "我的主题",\n    "light": { "canvas": "#faf7f0", "sidebar": "#f1ece0", ... },\n    "dark": { "canvas": "#1b1815", "sidebar": "#24201c", ... }\n  }\n}'}
+            placeholder={tr(
+              '{\n  "format": "keyline-theme",\n  "version": 1,\n  "theme": {\n    "name": "我的主题",\n    "light": { "canvas": "#faf7f0", "sidebar": "#f1ece0", ... },\n    "dark": { "canvas": "#1b1815", "sidebar": "#24201c", ... }\n  }\n}',
+              '{\n  "format": "keyline-theme",\n  "version": 1,\n  "theme": {\n    "name": "My Theme",\n    "light": { "canvas": "#faf7f0", "sidebar": "#f1ece0", ... },\n    "dark": { "canvas": "#1b1815", "sidebar": "#24201c", ... }\n  }\n}',
+            )}
             onChange={(event) => {
               setImportText(event.target.value);
               setError("");
@@ -1188,7 +1221,7 @@ export function AppearanceSettings() {
           {parsedImport && (
             parsedImport.ok ? (
               <div className="kl-json-valid-row">
-                <span>校验通过：{parsedImport.theme.name}</span>
+                <span>{tr("校验通过：{name}", "Valid theme: {name}", { name: parsedImport.theme.name })}</span>
                 <div className="kl-theme-swatches-mini">
                   <span className="kl-theme-swatch-dot" style={{ background: parsedImport.theme.light.canvas }} />
                   <span className="kl-theme-swatch-dot" style={{ background: parsedImport.theme.light.sidebar }} />
@@ -1209,8 +1242,8 @@ export function AppearanceSettings() {
       <Modal
         open={Boolean(exportTheme)}
         className="kl-theme-json-modal"
-        title={exportTheme ? `导出主题：${exportTheme.name}` : "导出主题"}
-        description="包含浅色与深色完整色板，可直接发给他人导入。"
+        title={exportTheme ? tr("导出主题：{name}", "Export Theme: {name}", { name: exportTheme.name }) : tr("导出主题", "Export Theme")}
+        description={tr("包含浅色与深色完整色板，可直接发给他人导入。", "Includes full light and dark palettes ready to share and import.")}
         onCancel={() => setExportTheme(null)}
         actions={
           exportTheme ? (
@@ -1220,21 +1253,21 @@ export function AppearanceSettings() {
                 className="kl-btn-secondary"
                 onClick={() => setExportTheme(null)}
               >
-                关闭
+                {tr("关闭", "Close")}
               </button>
               <button
                 type="button"
                 className="kl-btn-secondary"
                 onClick={() => { void handleCopyExportJson(exportTheme); }}
               >
-                复制 JSON
+                {tr("复制 JSON", "Copy JSON")}
               </button>
               <button
                 type="button"
                 className="kl-btn-primary"
                 onClick={() => handleDownloadExportJson(exportTheme)}
               >
-                下载 .json 文件
+                {tr("下载 .json 文件", "Download .json File")}
               </button>
             </>
           ) : null

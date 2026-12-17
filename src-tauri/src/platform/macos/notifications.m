@@ -2,6 +2,10 @@
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 #import <string.h>
+#include <stdbool.h>
+
+extern bool keyline_is_english(void);
+#define KL_TR(zh, en) (keyline_is_english() ? (en) : (zh))
 
 typedef void (*KeylineNotificationClickCallback)(const char *target_json);
 
@@ -203,7 +207,7 @@ int keyline_notifications_deliver_sync(
             return 4;
         }
         if (identifier == NULL || title == NULL) {
-            keyline_copy_cstr(error_buf, error_buf_len, @"通知标识或标题为空。");
+            keyline_copy_cstr(error_buf, error_buf_len, KL_TR(@"通知标识或标题为空。", @"Notification identifier or title is empty."));
             return 5;
         }
 
@@ -220,7 +224,7 @@ int keyline_notifications_deliver_sync(
             : nil;
 
         if (nsId.length == 0 || nsTitle.length == 0) {
-            keyline_copy_cstr(error_buf, error_buf_len, @"通知标识或标题为空。");
+            keyline_copy_cstr(error_buf, error_buf_len, KL_TR(@"通知标识或标题为空。", @"Notification identifier or title is empty."));
             return 5;
         }
 
@@ -239,11 +243,11 @@ int keyline_notifications_deliver_sync(
             dispatch_semaphore_signal(authSem);
         }];
         if (dispatch_semaphore_wait(authSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC))) != 0) {
-            keyline_copy_cstr(error_buf, error_buf_len, @"等待系统通知授权响应超时。");
+            keyline_copy_cstr(error_buf, error_buf_len, KL_TR(@"等待系统通知授权响应超时。", @"Timed out waiting for system notification authorization."));
             return 5;
         }
         if (authError != nil) {
-            keyline_copy_cstr(error_buf, error_buf_len, authError.localizedDescription ?: @"请求系统通知权限失败。");
+            keyline_copy_cstr(error_buf, error_buf_len, authError.localizedDescription ?: KL_TR(@"请求系统通知权限失败。", @"Failed to request system notification permission."));
             return 5;
         }
         if (!authGranted) {
@@ -296,11 +300,11 @@ int keyline_notifications_deliver_sync(
             dispatch_semaphore_signal(addSem);
         }];
         if (dispatch_semaphore_wait(addSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))) != 0) {
-            keyline_copy_cstr(error_buf, error_buf_len, @"提交系统通知超时。");
+            keyline_copy_cstr(error_buf, error_buf_len, KL_TR(@"提交系统通知超时。", @"Timed out delivering system notification."));
             return 5;
         }
         if (addError != nil) {
-            keyline_copy_cstr(error_buf, error_buf_len, addError.localizedDescription ?: @"提交系统通知失败。");
+            keyline_copy_cstr(error_buf, error_buf_len, addError.localizedDescription ?: KL_TR(@"提交系统通知失败。", @"Failed to deliver system notification."));
             return 5;
         }
 

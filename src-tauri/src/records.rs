@@ -76,14 +76,22 @@ pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T, String> {
     let metadata = fs::symlink_metadata(path).map_err(friendly)?;
     if is_link(&metadata) || !metadata.is_file() || metadata.len() > limit {
-        return Err("文件类型或大小超出支持范围。".into());
+        return Err(crate::i18n::tr(
+            "文件类型或大小超出支持范围。",
+            "File type or size is outside the supported range.",
+        )
+        .into());
     }
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
         .map_err(friendly)?;
     if bytes.len() as u64 > limit {
-        return Err("文件大小超出支持范围。".into());
+        return Err(crate::i18n::tr(
+            "文件大小超出支持范围。",
+            "File size exceeds the supported limit.",
+        )
+        .into());
     }
     serde_json::from_slice(&bytes).map_err(friendly)
 }
@@ -91,12 +99,18 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<
 pub(crate) fn save_json(path: &Path, value: &impl Serialize, limit: u64) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(friendly)?;
     if bytes.len() as u64 > limit {
-        return Err("存储内容超出上限。".into());
+        return Err(crate::i18n::tr(
+            "存储内容超出上限。",
+            "Storage payload exceeds the maximum limit.",
+        )
+        .into());
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(friendly)?;
     }
-    let parent = path.parent().ok_or("无效的存储路径。")?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| crate::i18n::tr("无效的存储路径。", "Invalid storage path."))?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(friendly)?;
     temporary.write_all(&bytes).map_err(friendly)?;
     temporary.as_file().sync_all().map_err(friendly)?;
@@ -133,7 +147,7 @@ fn valid_blob_key(key: &str) -> bool {
 fn existing_directory(path: PathBuf) -> Result<Option<PathBuf>, String> {
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => Ok(Some(path)),
-        Ok(_) => Err("本地记录目录无效。".into()),
+        Ok(_) => Err(crate::i18n::tr("本地记录目录无效。", "Invalid local records directory.").into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(friendly(error)),
     }
@@ -143,7 +157,10 @@ fn ensure_directory(path: PathBuf) -> Result<PathBuf, String> {
     match fs::create_dir(&path) {
         Ok(()) => Ok(path),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            existing_directory(path)?.ok_or_else(|| "本地记录目录不存在。".into())
+            existing_directory(path)?.ok_or_else(|| {
+                crate::i18n::tr("本地记录目录不存在。", "Local records directory does not exist.")
+                    .into()
+            })
         }
         Err(error) => Err(friendly(error)),
     }
@@ -151,7 +168,11 @@ fn ensure_directory(path: PathBuf) -> Result<PathBuf, String> {
 
 fn namespace_directory(app: &AppHandle, namespace: &str) -> Result<PathBuf, String> {
     if namespace != CLIPBOARD_NAMESPACE {
-        return Err("不支持的本地记录命名空间。".into());
+        return Err(crate::i18n::tr(
+            "不支持的本地记录命名空间。",
+            "Unsupported local records namespace.",
+        )
+        .into());
     }
     let root = data_path(app, "keyline-extensions")?;
     if let Some(parent) = root.parent() {
@@ -181,7 +202,7 @@ impl Records {
 
     fn location(&self, id: &str, name: &str) -> Result<Option<PathBuf>, String> {
         if !valid_record_id(id) {
-            return Err("记录 ID 无效。".into());
+            return Err(crate::i18n::tr("记录 ID 无效。", "Invalid record ID.").into());
         }
         match self.directory(name)? {
             Some(directory) => existing_directory(directory.join(id)),
@@ -216,7 +237,11 @@ impl Records {
             let mut keys = BTreeSet::new();
             for (key, bytes) in attachments {
                 if !keys.insert(key) {
-                    return Err("记录附件键不能重复。".into());
+                    return Err(crate::i18n::tr(
+                        "记录附件键不能重复。",
+                        "Duplicate record attachment keys are not allowed.",
+                    )
+                    .into());
                 }
                 self.write(&id, key, bytes)?;
             }
@@ -230,16 +255,22 @@ impl Records {
 
     fn blob_file(directory: &Path, key: &str) -> Result<PathBuf, String> {
         if !valid_blob_key(key) {
-            return Err("记录附件键无效。".into());
+            return Err(crate::i18n::tr("记录附件键无效。", "Invalid record attachment key.").into());
         }
         Ok(directory.join(format!("blob-{:x}", Sha256::digest(key.as_bytes()))))
     }
 
     fn write(&self, id: &str, key: &str, bytes: &[u8]) -> Result<(), String> {
         if bytes.len() > MAX_BLOB_BYTES {
-            return Err("记录附件大小不能超过 96 MiB。".into());
+            return Err(crate::i18n::tr(
+                "记录附件大小不能超过 96 MiB。",
+                "Record attachment size cannot exceed 96 MiB.",
+            )
+            .into());
         }
-        let directory = self.location(id, PENDING)?.ok_or("记录暂存不存在。")?;
+        let directory = self.location(id, PENDING)?.ok_or_else(|| {
+            crate::i18n::tr("记录暂存不存在。", "Staged record does not exist.")
+        })?;
         let path = Self::blob_file(&directory, key)?;
         let mut file = tempfile::NamedTempFile::new_in(directory).map_err(friendly)?;
         file.write_all(bytes).map_err(friendly)?;
@@ -255,7 +286,7 @@ impl Records {
             return if record.metadata == metadata {
                 Ok(record)
             } else {
-                Err("记录已发布。".into())
+                Err(crate::i18n::tr("记录已发布。", "Record has already been published.").into())
             };
         }
         let record = Record {
@@ -287,7 +318,9 @@ impl Records {
     }
 
     fn publish(&self, staging_id: &str, record: &Record) -> Result<(), String> {
-        let directory = self.location(staging_id, PENDING)?.ok_or("记录暂存不存在。")?;
+        let directory = self.location(staging_id, PENDING)?.ok_or_else(|| {
+            crate::i18n::tr("记录暂存不存在。", "Staged record does not exist.")
+        })?;
         let committed = self.ensure_directory(COMMITTED)?;
         save_json(&directory.join(DESCRIPTOR), record, DESCRIPTOR_FILE_LIMIT)?;
         fs::rename(&directory, committed.join(&record.id)).map_err(friendly)
@@ -303,7 +336,11 @@ impl Records {
     fn read_descriptor(directory: &Path, id: &str) -> Result<Record, String> {
         let record: Record = read_json(&directory.join(DESCRIPTOR), DESCRIPTOR_FILE_LIMIT)?;
         if record.id != id {
-            return Err("记录 ID 与目录不匹配。".into());
+            return Err(crate::i18n::tr(
+                "记录 ID 与目录不匹配。",
+                "Record ID does not match its directory.",
+            )
+            .into());
         }
         Ok(record)
     }
@@ -331,23 +368,35 @@ impl Records {
     }
 
     fn get(&self, id: &str) -> Result<Record, String> {
-        let directory = self.location(id, COMMITTED)?.ok_or("找不到记录。")?;
+        let directory = self
+            .location(id, COMMITTED)?
+            .ok_or_else(|| crate::i18n::tr("找不到记录。", "Record not found."))?;
         Self::read_descriptor(&directory, id)
     }
 
     fn read(&self, id: &str, key: &str) -> Result<Vec<u8>, String> {
-        let directory = self.location(id, COMMITTED)?.ok_or("找不到记录。")?;
+        let directory = self
+            .location(id, COMMITTED)?
+            .ok_or_else(|| crate::i18n::tr("找不到记录。", "Record not found."))?;
         let path = Self::blob_file(&directory, key)?;
         let metadata = fs::symlink_metadata(&path).map_err(friendly)?;
         if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_BLOB_BYTES as u64 {
-            return Err("记录附件的类型或大小无效。".into());
+            return Err(crate::i18n::tr(
+                "记录附件的类型或大小无效。",
+                "Invalid record attachment type or size.",
+            )
+            .into());
         }
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         File::open(path)
             .and_then(|file| file.take(MAX_BLOB_BYTES as u64 + 1).read_to_end(&mut bytes))
             .map_err(friendly)?;
         if bytes.len() > MAX_BLOB_BYTES {
-            return Err("记录附件大小不能超过 96 MiB。".into());
+            return Err(crate::i18n::tr(
+                "记录附件大小不能超过 96 MiB。",
+                "Record attachment size cannot exceed 96 MiB.",
+            )
+            .into());
         }
         Ok(bytes)
     }
@@ -367,7 +416,11 @@ impl Records {
 
 fn validate_metadata(metadata: &Value) -> Result<(), String> {
     if serde_json::to_vec(metadata).map_err(friendly)?.len() as u64 > MAX_METADATA_BYTES {
-        return Err("记录元数据大小不能超过 512 KiB。".into());
+        return Err(crate::i18n::tr(
+            "记录元数据大小不能超过 512 KiB。",
+            "Record metadata size cannot exceed 512 KiB.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -504,7 +557,11 @@ fn ensure_host_window(window: &WebviewWindow) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err("当前窗口无权访问此接口。".into())
+        Err(crate::i18n::tr(
+            "当前窗口无权访问此接口。",
+            "This window does not have permission to access this API.",
+        )
+        .into())
     }
 }
 
@@ -772,7 +829,12 @@ pub async fn clipboard_history_copy(
                 .metadata
                 .get("text")
                 .and_then(Value::as_str)
-                .ok_or("该记录没有可复制的文本。")?;
+                .ok_or_else(|| {
+                    crate::i18n::tr(
+                        "该记录没有可复制的文本。",
+                        "This record has no copyable text.",
+                    )
+                })?;
             app.clipboard()
                 .write_text(text.to_owned())
                 .map_err(friendly)?;
@@ -782,7 +844,13 @@ pub async fn clipboard_history_copy(
         if kind == "clipboard.image" {
             let png = store.read(&record_id, "png")?;
             let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
-                .map_err(|_| "无法解码剪贴板图片。".to_owned())?
+                .map_err(|_| {
+                    crate::i18n::tr(
+                        "无法解码剪贴板图片。",
+                        "Unable to decode clipboard image.",
+                    )
+                    .to_owned()
+                })?
                 .into_rgba8();
             let (width, height) = decoded.dimensions();
             let tauri_img = tauri::image::Image::new_owned(decoded.as_raw().to_vec(), width, height);
@@ -790,7 +858,11 @@ pub async fn clipboard_history_copy(
             crate::system_clipboard::ignore_image_write(app, CLIPBOARD_NAMESPACE, &decoded);
             return Ok("image".into());
         }
-        Err("不支持复制此类型的剪贴板记录。".into())
+        Err(crate::i18n::tr(
+            "不支持复制此类型的剪贴板记录。",
+            "Copying this clipboard record type is not supported.",
+        )
+        .into())
     })
     .await
 }
@@ -805,11 +877,11 @@ pub async fn copy_image_base64(window: WebviewWindow, base64: String) -> Result<
         .unwrap_or(base64.trim());
     let png = STANDARD
         .decode(clean)
-        .map_err(|_| "图片数据无效。".to_owned())?;
+        .map_err(|_| crate::i18n::tr("图片数据无效。", "Invalid image data.").to_owned())?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let decoded = image::load_from_memory(&png)
-            .map_err(|_| "无法解析图片。".to_owned())?
+            .map_err(|_| crate::i18n::tr("无法解析图片。", "Unable to decode image.").to_owned())?
             .into_rgba8();
         let (width, height) = decoded.dimensions();
         let tauri_img = tauri::image::Image::new_owned(decoded.as_raw().to_vec(), width, height);
@@ -840,7 +912,9 @@ pub async fn clipboard_history_toggle_pin(
             .metadata
             .get("fingerprint")
             .and_then(Value::as_str)
-            .ok_or("该记录不支持置顶。")?
+            .ok_or_else(|| {
+                crate::i18n::tr("该记录不支持置顶。", "Pinning is not supported for this record.")
+            })?
             .to_owned();
         let mut pins = load_pinned_fingerprints(app)?;
         let now_pinned = if pins.contains(&fp) {

@@ -1,5 +1,6 @@
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { tr } from "../shared/i18n.ts";
 
 export const MAX_INLINE_RUNTIME_SLOTS = 6;
 
@@ -24,10 +25,10 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   if (/^Qwen\s+Code\s+CLI$/i.test(trimmed)) return "Qwen Code";
   if (/^Kimi\s+Code\s+CLI$/i.test(trimmed)) return "Kimi CLI";
   if (/^CodeBuddy(?:\s*\/\s*WorkBuddy)?\s+CLI$/i.test(trimmed)) return "CodeBuddy / WorkBuddy";
-  if (/^Doubao\s+CLI$/i.test(trimmed)) return "豆包工作";
+  if (/^Doubao\s+CLI$/i.test(trimmed)) return tr("豆包工作", "Doubao Work");
   if (/^Trae\s+CLI$/i.test(trimmed)) return "Trae";
   if (/^Qoder\s+CLI$/i.test(trimmed)) return "Qoder";
-  if (/^iFlow\s+CLI$/i.test(trimmed)) return "iFlow 心流";
+  if (/^iFlow\s+CLI$/i.test(trimmed)) return tr("iFlow 心流", "iFlow");
   return trimmed;
 }
 
@@ -66,30 +67,34 @@ export function runtimeCapabilityBadges(
       id: "protocol",
       label: provider.kind === "acp_local" ? "ACP" : "CLI",
       supported: true,
-      tooltip: provider.kind === "acp_local" ? "基于 ACP 结构化协议接入" : "基于本地 CLI 进程接入",
+      tooltip: provider.kind === "acp_local"
+        ? tr("基于 ACP 结构化协议接入", "Connected via structured ACP protocol")
+        : tr("基于本地 CLI 进程接入", "Connected via local CLI process"),
     },
     {
       id: "mcp",
-      label: supportsMcp ? "MCP" : "无 MCP",
+      label: supportsMcp ? "MCP" : tr("无 MCP", "No MCP"),
       supported: supportsMcp,
       tooltip: supportsMcp
-        ? "支持注入 Keyline MCP 与外部 MCP 工具、团队协作和长期记忆写入"
-        : "仅支持环境变量传入，无法调用团队协作、外部 MCP 或扩展工具",
+        ? tr("支持注入 Keyline MCP 与外部 MCP 工具、团队协作和长期记忆写入", "Supports Keyline MCP & external MCP tools, team collaboration, and long-term memory")
+        : tr("仅支持环境变量传入，无法调用团队协作、外部 MCP 或扩展工具", "Environment variables only; cannot invoke team collaboration, external MCP, or extension tools"),
     },
     {
       id: "resume",
-      label: supportsResume ? "多轮续接" : "单轮",
+      label: supportsResume ? tr("多轮续接", "Multi-turn") : tr("单轮", "Single-turn"),
       supported: supportsResume,
-      tooltip: supportsResume ? "支持复用外部引擎会话上下文" : "每轮独立调用",
+      tooltip: supportsResume
+        ? tr("支持复用外部引擎会话上下文", "Reuses external runtime session context across turns")
+        : tr("每轮独立调用", "Runs each turn independently"),
     },
   ];
 }
 
 export function revealInFileManagerLabel(): string {
   if (typeof navigator !== "undefined" && navigator.platform.startsWith("Mac")) {
-    return "在访达中打开";
+    return tr("在访达中打开", "Reveal in Finder");
   }
-  return "在文件管理器中打开";
+  return tr("在文件管理器中打开", "Reveal in File Manager");
 }
 
 /**
@@ -194,9 +199,9 @@ export function cliModelPresetsForProvider(
     };
   }
   return {
-    placeholder: "输入模型名覆盖默认配置（留空沿用本机 CLI 默认）",
+    placeholder: tr("输入模型名覆盖默认配置（留空沿用本机 CLI 默认）", "Enter a model name to override default (leave blank for local CLI default)"),
     suggestions: [],
-    hint: "留空则沿用本机 CLI 自身的默认模型设置。",
+    hint: tr("留空则沿用本机 CLI 自身的默认模型设置。", "Leave blank to use the local CLI's own default model setting."),
   };
 }
 

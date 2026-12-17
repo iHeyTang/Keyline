@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { tr } from "./i18n.ts";
 
 export async function copyTextToClipboard(text: string): Promise<void> {
   if (isTauri()) {
@@ -13,5 +14,5 @@ export async function copyTextToClipboard(text: string): Promise<void> {
     await navigator.clipboard.writeText(text);
     return;
   }
-  throw new Error("当前环境无法写入剪贴板。");
+  throw new Error(tr("当前环境无法写入剪贴板。", "Clipboard write is not available in this environment."));
 }

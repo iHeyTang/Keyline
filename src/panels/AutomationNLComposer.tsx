@@ -3,12 +3,22 @@ import { invoke } from "@tauri-apps/api/core";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { SignalFlowDryRunResult } from "../../packages/agent/protocol.ts";
+import { useI18n, tr } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 
-const INSPIRATION_PILLS: readonly string[] = [
-  "盯住飞书多维表格里状态为待排查的记录，自动建任务修复并回写待验证",
-  "工作日 9:00 汇总昨日重要动态",
-  "下载文件夹有新 PDF 发票时提取金额",
+const INSPIRATION_PILLS: readonly { zh: string; en: string }[] = [
+  {
+    zh: "盯住飞书多维表格里状态为待排查的记录，自动建任务修复并回写待验证",
+    en: "Watch Feishu Bitable records marked To Investigate, auto-create a Task to fix them, and update status to Pending Verification",
+  },
+  {
+    zh: "工作日 9:00 汇总昨日重要动态",
+    en: "Summarize yesterday's key updates every weekday at 9:00",
+  },
+  {
+    zh: "下载文件夹有新 PDF 发票时提取金额",
+    en: "Extract invoice amounts whenever a new PDF arrives in Downloads",
+  },
 ];
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -26,7 +36,7 @@ function errorMessageText(err: unknown): string {
   ) {
     return (err as { message: string }).message.trim();
   }
-  return "解析失败，请稍后重试或点击右上角手动新建。";
+  return tr("解析失败，请稍后重试或点击右上角手动新建。", "Failed to parse. Please try again or create manually from the top right.");
 }
 
 export interface AutomationNLComposerProps {
@@ -46,6 +56,7 @@ export function AutomationNLComposer({
   onAutomationApplied,
   onFineTuneAutomationDraft,
 }: AutomationNLComposerProps) {
+  const { tr: t, isEn } = useI18n();
   const [prompt, setPrompt] = useState("");
   const [draft, setDraft] = useState<AutomationDraft | null>(null);
   const [editedTitle, setEditedTitle] = useState("");
@@ -148,11 +159,11 @@ export function AutomationNLComposer({
       setEditedTitle("");
       setPrompt("");
       const kindText = effective.kind === "schedule"
-        ? "定时任务"
+        ? t("定时任务", "scheduled task")
         : effective.kind === "signal_flow"
-          ? "自动化规则"
-          : "文件夹监听";
-      showSuccessToast(`已启用${kindText}「${effective.title}」`);
+          ? t("自动化规则", "automation rule")
+          : t("文件夹监听", "folder watcher");
+      showSuccessToast(t("已启用{kind}「{title}」", 'Enabled {kind} "{title}"', { kind: kindText, title: effective.title }));
       setDryRunResult(null);
       await Promise.resolve(onAutomationApplied({ kind: effective.kind, title: effective.title }));
     } catch (failure) {
@@ -212,7 +223,7 @@ export function AutomationNLComposer({
     <section
       className="pp-nl-auto-card"
       data-has-draft={draft ? "true" : undefined}
-      aria-label="一句话生成自动化"
+      aria-label={t("一句话生成自动化", "Create automation in one sentence")}
     >
       <div className="pp-nl-auto-bar">
         <span className="pp-nl-auto-glyph" aria-hidden="true">
@@ -226,8 +237,8 @@ export function AutomationNLComposer({
           className="pp-nl-auto-input"
           value={prompt}
           disabled={drafting || applying}
-          aria-label="说说你想让伙伴自动做什么"
-          placeholder="说说你想让伙伴自动做什么，例如：工作日早 9 点汇总昨日进展…"
+          aria-label={t("说说你想让伙伴自动做什么", "Describe what you want your Partner to automate")}
+          placeholder={t("说说你想让伙伴自动做什么，例如：工作日早 9 点汇总昨日进展…", "Describe what you want a Partner to automate, e.g. Summarize yesterday's progress every weekday at 9 AM…")}
           onChange={(e) => {
             setPrompt(e.target.value);
             if (error) setError(null);
@@ -250,7 +261,7 @@ export function AutomationNLComposer({
           <button
             type="button"
             className="pp-nl-auto-clear"
-            aria-label="清空描述"
+            aria-label={t("清空描述", "Clear prompt")}
             onClick={() => {
               setPrompt("");
               setDraft(null);
@@ -261,7 +272,7 @@ export function AutomationNLComposer({
             ×
           </button>
         )}
-        <Tooltip content={drafting ? "生成中…" : "回车发送"} placement="up" renderAnchor={(props) => (
+        <Tooltip content={drafting ? t("生成中…", "Generating…") : t("回车发送", "Press Enter to send")} placement="up" renderAnchor={(props) => (
           <Button
             {...props}
             variant="filled"
@@ -269,7 +280,7 @@ export function AutomationNLComposer({
             type="button"
             className="pp-nl-auto-send-btn"
             disabled={!prompt.trim() || drafting || applying}
-            aria-label={drafting ? "生成中" : "发送"}
+            aria-label={drafting ? t("生成中", "Generating") : t("发送", "Send")}
             aria-keyshortcuts="Enter"
             onClick={() => { void handleGenerate(); }}
           >
@@ -295,17 +306,20 @@ export function AutomationNLComposer({
       </div>
 
       {showInspirationPills && (
-        <div className="pp-nl-auto-pills" role="group" aria-label="快捷示例">
-          {INSPIRATION_PILLS.map((example) => (
-            <button
-              key={example}
-              type="button"
-              className="pp-nl-auto-pill"
-              onClick={() => { void handleGenerate(example); }}
-            >
-              {example}
-            </button>
-          ))}
+        <div className="pp-nl-auto-pills" role="group" aria-label={t("快捷示例", "Quick examples")}>
+          {INSPIRATION_PILLS.map((pill) => {
+            const example = t(pill.zh, pill.en);
+            return (
+              <button
+                key={pill.zh}
+                type="button"
+                className="pp-nl-auto-pill"
+                onClick={() => { void handleGenerate(example); }}
+              >
+                {example}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -329,12 +343,12 @@ export function AutomationNLComposer({
           <div className="pp-nl-auto-preview-head">
             <div className="pp-nl-auto-preview-title-row">
               <span className="pp-nl-auto-kind-badge" data-kind={draft.kind}>
-                {draft.kind === "schedule" ? "定时执行" : draft.kind === "signal_flow" ? "事件触发" : "文件夹触发"}
+                {draft.kind === "schedule" ? t("定时执行", "Scheduled") : draft.kind === "signal_flow" ? t("事件触发", "Event Trigger") : t("文件夹触发", "Folder Watch")}
               </span>
               <input
                 type="text"
                 className="pp-nl-auto-title-input"
-                aria-label="自动化名称"
+                aria-label={t("自动化名称", "Automation name")}
                 value={editedTitle}
                 disabled={applying}
                 onChange={(e) => setEditedTitle(e.target.value)}
@@ -343,10 +357,10 @@ export function AutomationNLComposer({
                 onBlur={ime.onBlur}
               />
               {draft.usedAi && (
-                <span className="pp-nl-auto-source-tag">智能解析</span>
+                <span className="pp-nl-auto-source-tag">{t("智能解析", "AI Parsed")}</span>
               )}
               {draft.kind === "schedule" && draft.schedule?.workflowMode === "team_pipeline" && (
-                <span className="pp-nl-auto-source-tag">多伙伴协同</span>
+                <span className="pp-nl-auto-source-tag">{t("多伙伴协同", "Multi-Partner")}</span>
               )}
             </div>
             <p className="pp-nl-auto-summary">{draft.summary}</p>
@@ -354,7 +368,7 @@ export function AutomationNLComposer({
 
           <div className="pp-nl-auto-grid">
             <div className="pp-nl-auto-cell">
-              <span className="pp-nl-auto-cell-label">触发条件</span>
+              <span className="pp-nl-auto-cell-label">{t("触发条件", "Trigger")}</span>
               <span
                 className={draft.kind === "watcher" ? "pp-nl-auto-cell-value pp-mono" : "pp-nl-auto-cell-value"}
                 title={draft.triggerLabel}
@@ -364,9 +378,9 @@ export function AutomationNLComposer({
             </div>
 
             <div className="pp-nl-auto-cell">
-              <span className="pp-nl-auto-cell-label">负责伙伴</span>
+              <span className="pp-nl-auto-cell-label">{t("负责伙伴", "Partner")}</span>
               <span className="pp-nl-auto-cell-value">
-                <span>{draft.targetAgentName || "自动指派"}</span>
+                <span>{draft.targetAgentName || t("自动指派", "Auto-assign")}</span>
                 {draft.projectName && (
                   <span className="pp-nl-auto-inline-tag">{draft.projectName}</span>
                 )}
@@ -374,7 +388,7 @@ export function AutomationNLComposer({
             </div>
 
             <div className="pp-nl-auto-cell">
-              <span className="pp-nl-auto-cell-label">执行动作</span>
+              <span className="pp-nl-auto-cell-label">{t("执行动作", "Action")}</span>
               <span className="pp-nl-auto-cell-value pp-nl-auto-cell-clamp" title={actionPreview}>
                 {draft.playbookTitle ? (
                   <span className="pp-nl-auto-playbook-tag">/{draft.playbookTitle}</span>
@@ -385,10 +399,10 @@ export function AutomationNLComposer({
             </div>
 
             <div className="pp-nl-auto-cell">
-              <span className="pp-nl-auto-cell-label">结果去向</span>
+              <span className="pp-nl-auto-cell-label">{t("结果去向", "Destination")}</span>
               <div className="pp-nl-auto-dest-row">
                 <span className="pp-nl-auto-cell-value">
-                  {draft.notifyChannelLabel || "任务列表"}
+                  {draft.notifyChannelLabel || t("任务列表", "Task List")}
                 </span>
                 {draft.kind === "schedule" && (
                   <button
@@ -401,7 +415,7 @@ export function AutomationNLComposer({
                     onClick={() => setOnlyOnChange((v) => !v)}
                   >
                     <span className="pp-nl-auto-toggle-dot" aria-hidden="true" />
-                    仅变化时通知
+                    {t("仅变化时通知", "Notify only on changes")}
                   </button>
                 )}
               </div>
@@ -426,7 +440,15 @@ export function AutomationNLComposer({
           {dryRunResult && (
             <div className="pp-auto-dryrun-box">
               <div className="pp-auto-dryrun-summary">
-                试跑结果：共读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+                {isEn ? (
+                  <>
+                    Dry run: fetched <strong>{dryRunResult.totalFetched}</strong> · matched <strong>{dryRunResult.matchedCount}</strong> · would trigger <strong>{dryRunResult.wouldDispatchCount}</strong> (no tasks created)
+                  </>
+                ) : (
+                  <>
+                    试跑结果：共读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+                  </>
+                )}
               </div>
               {dryRunResult.samples.length > 0 && (
                 <div className="pp-auto-dryrun-samples">
@@ -438,7 +460,7 @@ export function AutomationNLComposer({
                           className="pp-auto-dryrun-item-status"
                           data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
                         >
-                          {s.matched && s.resolvedTargetPreview ? s.resolvedTargetPreview : (s.skipReason || "跳过")}
+                          {s.matched && s.resolvedTargetPreview ? s.resolvedTargetPreview : (s.skipReason || t("跳过", "Skipped"))}
                         </span>
                       </div>
                     </div>
@@ -456,7 +478,7 @@ export function AutomationNLComposer({
                 disabled={applying}
                 onClick={handleFineTune}
               >
-                微调详情
+                {t("微调详情", "Fine-tune Details")}
               </Button>
               {draft.kind === "signal_flow" && draft.signalFlow && (
                 <Button
@@ -465,7 +487,7 @@ export function AutomationNLComposer({
                   disabled={applying || dryRunning}
                   onClick={() => { void handleDryRunDraft(); }}
                 >
-                  {dryRunning ? "试跑中…" : "试跑预览"}
+                  {dryRunning ? t("试跑中…", "Dry running…") : t("试跑预览", "Dry Run")}
                 </Button>
               )}
             </div>
@@ -476,7 +498,7 @@ export function AutomationNLComposer({
                 disabled={applying}
                 onClick={handleCancelDraft}
               >
-                取消
+                {t("取消", "Cancel")}
               </Button>
               <Button
                 variant="filled"
@@ -484,7 +506,7 @@ export function AutomationNLComposer({
                 disabled={applying || !(editedTitle.trim() || draft.title.trim())}
                 onClick={() => { void handleApply(); }}
               >
-                {applying ? "启用中…" : "确认启用"}
+                {applying ? t("启用中…", "Enabling…") : t("确认启用", "Enable")}
               </Button>
             </div>
           </div>

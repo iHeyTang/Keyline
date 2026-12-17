@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useI18n } from "../shared/i18n";
 import {
   buildUsageTrendTooltip,
   computeUsageTooltipPosition,
@@ -37,6 +38,7 @@ export function UsageTrendChart({
   isHourly,
   maxChartVal,
 }: UsageTrendChartProps) {
+  const { tr, locale } = useI18n();
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -156,7 +158,7 @@ export function UsageTrendChart({
       window.removeEventListener("blur", dismiss);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [isOpen, updateTooltipPosition, chartPoints, chartMetric, isHourly]);
+  }, [isOpen, updateTooltipPosition, chartPoints, chartMetric, isHourly, locale]);
 
   if (chartPoints.length === 0) return null;
 
@@ -169,7 +171,7 @@ export function UsageTrendChart({
       <div
         className={`usage-chart-bars${activeIndex !== null ? " has-active" : ""}`}
         role="group"
-        aria-label={isHourly ? "每小时用量趋势" : "每日用量趋势"}
+        aria-label={isHourly ? tr("每小时用量趋势", "Hourly usage trend") : tr("每日用量趋势", "Daily usage trend")}
         onPointerLeave={() => setHoveredIndex(null)}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -264,9 +266,11 @@ export function UsageTrendChart({
       <div className="usage-chart-axis">
         <span>{chartPoints[0]!.axisLabel}</span>
         <span>
-          峰值 {chartMetric === "tokens" ? `${formatUsageTokens(maxChartVal)} tokens` : `${maxChartVal} 次`}
+          {chartMetric === "tokens"
+            ? tr("峰值 {value} tokens", "Peak {value} tokens", { value: formatUsageTokens(maxChartVal) })
+            : tr("峰值 {count} 次", "Peak {count} runs", { count: maxChartVal })}
         </span>
-        <span>{isHourly ? "现在" : chartPoints[chartPoints.length - 1]!.axisLabel}</span>
+        <span>{isHourly ? tr("现在", "Now") : chartPoints[chartPoints.length - 1]!.axisLabel}</span>
       </div>
     </div>
   );

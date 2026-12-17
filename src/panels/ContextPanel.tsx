@@ -45,7 +45,8 @@ import { matchBuiltinContextToolTriggers, type BuiltinContextToolTrigger } from 
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
-import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
+import { detectSystemPermissionFromMessage, type SystemPermissionKind } from "../shared/system-permissions";
+import { tr, useI18n } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { ContextHandoffTarget, ContextSnapshot } from "./context-handoff";
 import "./context.css";
@@ -81,6 +82,7 @@ interface InlineRunState {
   history: InlineRunHistoryTurn[];
   copied?: boolean;
   notice?: string;
+  permissionKind?: SystemPermissionKind;
 }
 
 interface BackgroundTaskComposerState {
@@ -92,20 +94,40 @@ interface BackgroundTaskComposerState {
 }
 
 function errorMessage(error: unknown) {
-  return typeof error === "string" ? error : error instanceof Error ? error.message : "操作失败，请重试。";
+  return typeof error === "string"
+    ? error
+    : error instanceof Error
+      ? error.message
+      : tr("操作失败，请重试。", "Action failed. Please try again.");
 }
 
-function quickTweakSuggestions(action: InlineContextQuickAction): readonly string[] {
+function quickTweakSuggestions(action: InlineContextQuickAction, trFn: typeof tr = tr): readonly string[] {
   if (action.id === "explain_error" || action.id === "improve_code") {
-    return ["给完整代码", "再简短点", "补充排查步骤"];
+    return [
+      trFn("给完整代码", "Full code"),
+      trFn("再简短点", "Make shorter"),
+      trFn("补充排查步骤", "Add debugging steps"),
+    ];
   }
   if (action.id === "translate" || action.id === "translate_image") {
-    return ["翻成英文", "更地道口语", "对照原句"];
+    return [
+      trFn("翻成英文", "Translate to English"),
+      trFn("更地道口语", "More natural tone"),
+      trFn("对照原句", "Side-by-side"),
+    ];
   }
   if (action.id === "ocr_image") {
-    return ["整理成表格", "提炼要点", "翻译成中文"];
+    return [
+      trFn("整理成表格", "Format as table"),
+      trFn("提炼要点", "Extract key points"),
+      trFn("翻译成中文", "Translate to Chinese"),
+    ];
   }
-  return ["更精炼", "更专业", "列出要点"];
+  return [
+    trFn("更精炼", "More concise"),
+    trFn("更专业", "More professional"),
+    trFn("列出要点", "Bullet points"),
+  ];
 }
 
 function renderPlaybookPrompt(template: string, selectedText: string): string {
@@ -274,6 +296,7 @@ type UnifiedContextMenuItem =
     };
 
 export function ContextPanel() {
+  const { tr, locale } = useI18n();
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [defaultAgentId, setDefaultAgentId] = useState<string>("");
@@ -340,6 +363,7 @@ export function ContextPanel() {
           output: payload.text!,
           copied: false,
           notice: undefined,
+          permissionKind: undefined,
         };
       });
       requestAnimationFrame(() => {
@@ -357,7 +381,7 @@ export function ContextPanel() {
           ...(payload.agentId ? { agentId: payload.agentId } : {}),
           ...(payload.agentName ? { agentName: payload.agentName } : {}),
           status: "done",
-          output: payload.text!.trim() || prev.output || "未生成可用内容。",
+          output: payload.text!.trim() || prev.output || tr("未生成可用内容。", "No usable output was generated."),
         };
       });
     } else if (payload.type === "aborted") {
@@ -372,7 +396,8 @@ export function ContextPanel() {
               ...(payload.agentName ? { agentName: payload.agentName } : {}),
               status: "done",
               output: partial,
-              notice: "已停止生成",
+              notice: tr("已停止生成", "Generation stopped"),
+              permissionKind: undefined,
             }
           : null;
       });
@@ -385,7 +410,7 @@ export function ContextPanel() {
           ...(payload.agentId ? { agentId: payload.agentId } : {}),
           ...(payload.agentName ? { agentName: payload.agentName } : {}),
           status: "error",
-          output: payload.error || "操作失败，请重试。",
+          output: payload.error || tr("操作失败，请重试。", "Action failed. Please try again."),
         };
       });
     }
@@ -479,7 +504,7 @@ export function ContextPanel() {
   const detected = useMemo(() => {
     if (!snapshot) return { resources: [], fileExtensions: [], summary: "" };
     return detectContextResources(snapshot);
-  }, [snapshot]);
+  }, [snapshot, locale]);
 
   const { defaultAgent, otherAgents } = useMemo(
     () => partitionContextPartners(agents, defaultAgentId),
@@ -530,7 +555,7 @@ export function ContextPanel() {
           pageUrl: snapshot.page?.url,
         })
       : []),
-    [activeProjectId, detected.fileExtensions, detected.resources, snapshot, scopedPlaybooks, playbooksLoaded],
+    [activeProjectId, detected.fileExtensions, detected.resources, snapshot, scopedPlaybooks, playbooksLoaded, locale],
   );
   const shortcutActions = useMemo(
     () => inlineActions.filter((a) => a.kind === "inline_ai" || a.kind === "playbook_ai"),
@@ -550,7 +575,7 @@ export function ContextPanel() {
       return hit;
     }
     return null;
-  }, [snapshot?.selectedText]);
+  }, [snapshot?.selectedText, locale]);
 
   // 0-Token Official Built-in A2UI Triggers (content-aware: JSON / URL / QR screenshot / Diff)
   const builtinToolTriggers = useMemo(() => {
@@ -563,7 +588,7 @@ export function ContextPanel() {
       hasImage: Boolean(snapshot.selectedImage),
       enabledBuiltinIds,
     });
-  }, [microTools, snapshot]);
+  }, [microTools, snapshot, locale]);
 
   // Local Micro-Tools compatible with highlighted content OR active desktop project
   const matchedMicroTools = useMemo(() => {
@@ -681,7 +706,7 @@ export function ContextPanel() {
       items.push({
         id: `ctx-agent:${defaultAgent.id}`,
         kind: "partner",
-        title: `交给 ${defaultAgent.name}`,
+        title: tr("交给 {name}", "Send to {name}", { name: defaultAgent.name }),
         agent: defaultAgent,
         isDefault: true,
         dividerBefore: markPartnerDivider(),
@@ -705,7 +730,7 @@ export function ContextPanel() {
       items.push({
         id: backgroundTaskAction.id,
         kind: "background_task",
-        title: "转为后台任务",
+        title: tr("转为后台任务", "Run as Background Task"),
         action: backgroundTaskAction,
         dividerBefore: markPartnerDivider(),
       });
@@ -724,6 +749,7 @@ export function ContextPanel() {
     matchedDesktopProject,
     detected.resources.length,
     backgroundTaskAction,
+    tr,
   ]);
 
   const activePartners = useMemo(
@@ -732,7 +758,7 @@ export function ContextPanel() {
   );
   const bgTaskContextBadge = useMemo(
     () => (snapshot ? formatBackgroundTaskContextBadge(snapshot) : null),
-    [snapshot],
+    [snapshot, locale],
   );
   const inDetailView = Boolean(inlineRun || bgTaskComposer);
 
@@ -948,7 +974,7 @@ export function ContextPanel() {
             mode: "decode",
             imageBase64: bytesToBase64(bytes),
             imageMime: img.type || "image/png",
-            imageName: img.name || "闪派截图.png",
+            imageName: img.name || tr("闪派截图.png", "quick-dispatch-screenshot.png"),
           },
         });
       } else {
@@ -1015,7 +1041,7 @@ export function ContextPanel() {
     setInlineRun({
       action: syntheticAction,
       streamId,
-      agentName: "本地小工具",
+      agentName: tr("本地小工具", "Local Micro-Tool"),
       status: "running",
       output: "",
       history: [],
@@ -1040,7 +1066,7 @@ export function ContextPanel() {
         streamId,
         agentName: `0 Token · ${res.durationMs}ms`,
         status: "done",
-        output: rendered?.trim() || "执行完成（无文本输出）。",
+        output: rendered?.trim() || tr("执行完成（无文本输出）。", "Completed (no text output)."),
         history: [],
       });
     } catch (failure) {
@@ -1048,7 +1074,7 @@ export function ContextPanel() {
       setInlineRun({
         action: syntheticAction,
         streamId,
-        agentName: "0 Token · 本地小工具",
+        agentName: tr("0 Token · 本地小工具", "0 Token · Local Micro-Tool"),
         status: "error",
         output: errorMessage(failure),
         history: [],
@@ -1116,7 +1142,7 @@ export function ContextPanel() {
       const createdTaskId = created?.id ?? created?.task?.id;
       const ownerName = (payload.ownerAgentId ? agentsById.get(payload.ownerAgentId)?.name : undefined)
         ?? defaultAgent?.name
-        ?? "伙伴";
+        ?? tr("伙伴", "Partner");
       setBgTaskComposer(null);
       setInlineRun({
         action,
@@ -1125,7 +1151,11 @@ export function ContextPanel() {
         ...(createdTaskId ? { createdTaskId } : {}),
         status: "done",
         history: [],
-        output: `已派发后台任务「${payload.title}」，${ownerName} 正在后台推进，完成后将通过系统通知与桌宠提醒你。`,
+        output: tr(
+          "已派发后台任务「{title}」，{owner} 正在后台推进，完成后将通过系统通知与桌宠提醒你。",
+          "Dispatched background task \"{title}\". {owner} is working on it in the background and will notify you via system notification and Desktop Pet when done.",
+          { title: payload.title, owner: ownerName },
+        ),
       });
     } catch (failure) {
       if (!isCurrent()) return;
@@ -1193,7 +1223,7 @@ export function ContextPanel() {
           ...(res?.agentId ? { agentId: res.agentId } : {}),
           ...(res?.agentName ? { agentName: res.agentName } : {}),
           status: "done",
-          output: res?.result?.trim() || prev.output || "未生成可用内容。",
+          output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable output was generated."),
         };
       });
     } catch (failure) {
@@ -1238,7 +1268,8 @@ export function ContextPanel() {
       output: "",
       history: nextHistory,
       copied: false,
-      notice: `按「${instruction.slice(0, 16)}」微调中…`,
+      notice: tr("按「{instruction}」微调中…", "Refining with \"{instruction}\"…", { instruction: instruction.slice(0, 16) }),
+      permissionKind: undefined,
     });
 
     try {
@@ -1269,9 +1300,10 @@ export function ContextPanel() {
           ...(res?.agentId ? { agentId: res.agentId } : {}),
           ...(res?.agentName ? { agentName: res.agentName } : {}),
           status: "done",
-          output: res?.result?.trim() || prev.output || "未生成可用内容。",
+          output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable output was generated."),
           history: [...nextHistory, { role: "user", content: instruction }],
           notice: undefined,
+          permissionKind: undefined,
         };
       });
     } catch (failure) {
@@ -1284,6 +1316,7 @@ export function ContextPanel() {
           status: "error",
           output: errorMessage(failure),
           notice: undefined,
+          permissionKind: undefined,
         };
       });
     }
@@ -1293,7 +1326,7 @@ export function ContextPanel() {
     if (!inlineRun?.output) return;
     try {
       await invoke("copy_text", { text: inlineRun.output });
-      setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: "已复制到剪贴板" } : prev));
+      setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: tr("已复制到剪贴板", "Copied to clipboard"), permissionKind: undefined } : prev));
     } catch (failure) {
       setError(errorMessage(failure));
     }
@@ -1304,7 +1337,7 @@ export function ContextPanel() {
     if (!caps.replaceSelection) {
       try {
         await invoke("copy_text", { text: inlineRun.output });
-        setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: "已复制到剪贴板，请直接粘贴替换" } : prev));
+        setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: tr("已复制到剪贴板，请直接粘贴替换", "Copied to clipboard — paste to replace"), permissionKind: undefined } : prev));
       } catch (failure) {
         setError(errorMessage(failure));
       }
@@ -1313,7 +1346,16 @@ export function ContextPanel() {
     try {
       const pasted = await invoke<boolean>("context_replace_selection", { text: inlineRun.output });
       if (!pasted) {
-        setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: "已复制（开启辅助功能权限可自动替换）" } : prev));
+        setInlineRun((prev) => (
+          prev
+            ? {
+                ...prev,
+                copied: true,
+                notice: tr("已复制（开启辅助功能权限可自动替换）", "Copied (enable Accessibility permission to auto-replace)"),
+                permissionKind: "accessibility",
+              }
+            : prev
+        ));
       }
     } catch (failure) {
       setError(errorMessage(failure));
@@ -1324,9 +1366,13 @@ export function ContextPanel() {
     if (!inlineRun || !snapshot) return;
     abortActiveStream();
     const orig = snapshot.selectedText?.trim()
-      ? `\n\n【原文】\n${snapshot.selectedText}`
+      ? tr("\n\n【原文】\n{text}", "\n\n[Original]\n{text}", { text: snapshot.selectedText })
       : "";
-    const promptText = `刚才通过「${inlineRun.action.label}」处理了当前内容，请继续帮我深化或完善：${orig}\n\n【当前结果】\n${inlineRun.output}`;
+    const promptText = tr(
+      "刚才通过「{label}」处理了当前内容，请继续帮我深化或完善：{orig}\n\n【当前结果】\n{output}",
+      "I just processed this content with \"{label}\". Please help me refine or expand on it:{orig}\n\n[Current Result]\n{output}",
+      { label: inlineRun.action.label, orig, output: inlineRun.output },
+    );
     const pbAgentId = inlineRun.action.playbook?.agentId;
     const scopedPbAgentId = pbAgentId && agents.some((a) => !a.archived && a.id === pbAgentId)
       ? pbAgentId
@@ -1427,13 +1473,17 @@ export function ContextPanel() {
     void runInlineTweak(tweakText);
   };
 
+  const inlineNoticePermission = inlineRun
+    ? (inlineRun.permissionKind ?? detectSystemPermissionFromMessage(inlineRun.notice))
+    : null;
+
   return (
     <main
       ref={panel}
       tabIndex={-1}
       className="launcher context-panel"
       data-inline-result={inDetailView || undefined}
-      aria-label="闪派菜单"
+      aria-label={tr("闪派菜单", "Quick Dispatch menu")}
       onKeyDown={keyDown}
       onPointerMove={(event) => {
         if (snapshot && event.pointerType === "mouse") {
@@ -1445,7 +1495,7 @@ export function ContextPanel() {
       {bgTaskComposer ? (
         <form
           className="context-inline-result"
-          aria-label="新建后台任务"
+          aria-label={tr("新建后台任务", "New background task")}
           onSubmit={(e) => {
             e.preventDefault();
             void submitBackgroundTask();
@@ -1458,9 +1508,9 @@ export function ContextPanel() {
               disabled={bgTaskComposer.submitting}
               onClick={() => setBgTaskComposer(null)}
             >
-              ← 返回
+              {tr("← 返回", "← Back")}
             </button>
-            <span className="context-inline-title">转为后台任务</span>
+            <span className="context-inline-title">{tr("转为后台任务", "Run as Background Task")}</span>
           </header>
 
           <div className="context-bg-body">
@@ -1476,8 +1526,8 @@ export function ContextPanel() {
               rows={3}
               value={bgTaskComposer.instruction}
               disabled={bgTaskComposer.submitting}
-              placeholder={snapshot ? getBackgroundTaskPlaceholder(snapshot) : "说说希望后台怎么处理…"}
-              aria-label="后台任务处理要求"
+              placeholder={snapshot ? getBackgroundTaskPlaceholder(snapshot) : tr("说说希望后台怎么处理…", "Describe what should happen in the background…")}
+              aria-label={tr("后台任务处理要求", "Background task instructions")}
               onCompositionStart={bgTaskIme.onCompositionStart}
               onCompositionEnd={bgTaskIme.onCompositionEnd}
               onBlur={bgTaskIme.onBlur}
@@ -1500,11 +1550,11 @@ export function ContextPanel() {
 
           <footer className="context-inline-footer context-bg-footer">
             <label className="context-bg-owner">
-              <span>交给</span>
+              <span>{tr("交给", "Assign to")}</span>
               {activePartners.length > 1 ? (
                 <select
                   className="context-bg-owner-select"
-                  aria-label="选择负责伙伴"
+                  aria-label={tr("选择负责伙伴", "Select responsible partner")}
                   disabled={bgTaskComposer.submitting}
                   value={bgTaskComposer.ownerAgentId || activePartners[0]?.id || ""}
                   onChange={(e) => {
@@ -1518,7 +1568,7 @@ export function ContextPanel() {
                 </select>
               ) : (
                 <span className="context-bg-owner-static">
-                  {activePartners[0]?.name ?? defaultAgent?.name ?? "默认伙伴"}
+                  {activePartners[0]?.name ?? defaultAgent?.name ?? tr("默认伙伴", "Default Partner")}
                 </span>
               )}
             </label>
@@ -1527,12 +1577,12 @@ export function ContextPanel() {
               className="context-inline-btn is-primary"
               disabled={!bgTaskComposer.instruction.trim() || bgTaskComposer.submitting}
             >
-              {bgTaskComposer.submitting ? "派发中…" : "派发任务 ↵"}
+              {bgTaskComposer.submitting ? tr("派发中…", "Dispatching…") : tr("派发任务 ↵", "Dispatch Task ↵")}
             </button>
           </footer>
         </form>
       ) : inlineRun ? (
-        <section className="context-inline-result" aria-label={`闪派快办：${inlineRun.action.label}`}>
+        <section className="context-inline-result" aria-label={tr("闪派快办：{label}", "Quick Dispatch: {label}", { label: inlineRun.action.label })}>
           <header className="context-inline-head">
             <button
               type="button"
@@ -1543,17 +1593,17 @@ export function ContextPanel() {
                 setTweakText("");
               }}
             >
-              ← 返回
+              {tr("← 返回", "← Back")}
             </button>
             <span className="context-inline-title">
               {inlineRun.action.label}{inlineRun.agentName ? ` · ${inlineRun.agentName}` : ""}
             </span>
-            {inlineRun.notice && detectSystemPermissionFromMessage(inlineRun.notice) ? (
+            {inlineRun.notice && inlineNoticePermission ? (
               <PermissionPromptBanner
                 variant="compact"
-                kind={detectSystemPermissionFromMessage(inlineRun.notice)!}
-                title="已复制 · 开启辅助功能可自动替换"
-                onDismiss={() => setInlineRun((prev) => (prev ? { ...prev, notice: undefined } : prev))}
+                kind={inlineNoticePermission}
+                title={tr("已复制 · 开启辅助功能可自动替换", "Copied · Enable Accessibility to auto-replace")}
+                onDismiss={() => setInlineRun((prev) => (prev ? { ...prev, notice: undefined, permissionKind: undefined } : prev))}
               />
             ) : inlineRun.notice ? (
               <span className="context-inline-notice">{inlineRun.notice}</span>
@@ -1564,7 +1614,7 @@ export function ContextPanel() {
                 className="context-inline-stop"
                 onClick={abortActiveStream}
               >
-                停止
+                {tr("停止", "Stop")}
               </button>
             )}
           </header>
@@ -1573,7 +1623,7 @@ export function ContextPanel() {
             {inlineRun.status === "running" && !inlineRun.output ? (
               <div className="context-inline-loading" role="status">
                 <span className="context-inline-thinking-dot" aria-hidden="true" />
-                <span>正在处理…</span>
+                <span>{tr("正在处理…", "Processing…")}</span>
               </div>
             ) : inlineRun.status === "error" ? (
               <div className="context-inline-error">{inlineRun.output}</div>
@@ -1590,8 +1640,8 @@ export function ContextPanel() {
 
           {canTweakInline && (
             <div className="context-inline-tweak">
-              <div className="context-inline-tweak-chips" role="group" aria-label="快捷微调">
-                {quickTweakSuggestions(inlineRun.action).map((chip) => (
+              <div className="context-inline-tweak-chips" role="group" aria-label={tr("快捷微调", "Quick refine")}>
+                {quickTweakSuggestions(inlineRun.action, tr).map((chip) => (
                   <button
                     key={chip}
                     type="button"
@@ -1608,8 +1658,8 @@ export function ContextPanel() {
                   type="text"
                   className="context-inline-tweak-input"
                   value={tweakText}
-                  placeholder="再改一句，回车原地微调…"
-                  aria-label="继续微调结果"
+                  placeholder={tr("再改一句，回车原地微调…", "Refine further, press Enter to update in place…")}
+                  aria-label={tr("继续微调结果", "Continue refining result")}
                   onCompositionStart={tweakIme.onCompositionStart}
                   onCompositionEnd={tweakIme.onCompositionEnd}
                   onBlur={tweakIme.onBlur}
@@ -1623,7 +1673,7 @@ export function ContextPanel() {
                   className="context-inline-tweak-send"
                   disabled={!tweakText.trim()}
                 >
-                  微调
+                  {tr("微调", "Refine")}
                 </button>
               </form>
             </div>
@@ -1637,7 +1687,7 @@ export function ContextPanel() {
                   className="context-inline-btn is-primary"
                   onClick={() => { void handleReplaceSelection(); }}
                 >
-                  替换原文
+                  {tr("替换原文", "Replace Selection")}
                 </button>
               )}
               {inlineRun.action.kind !== "background_task" && (
@@ -1646,17 +1696,17 @@ export function ContextPanel() {
                   className={`context-inline-btn${!caps.replaceSelection && inlineRun.action.replaceable ? " is-primary" : ""}`}
                   onClick={() => { void handleCopyInlineResult(); }}
                 >
-                  {inlineRun.copied ? "已复制" : "复制"}
+                  {inlineRun.copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
                 </button>
               )}
               {inlineRun.action.kind !== "background_task" ? (
                 <button
                   type="button"
                   className="context-inline-btn"
-                  title={`继续深聊 (${isMac ? "⌘↵" : "Ctrl+↵"})`}
+                  title={tr("继续深聊 ({shortcut})", "Continue in Workspace ({shortcut})", { shortcut: isMac ? "⌘↵" : "Ctrl+↵" })}
                   onClick={handleContinueInDesk}
                 >
-                  继续深聊 {isMac ? "⌘↵" : "Ctrl+↵"}
+                  {tr("继续深聊 {shortcut}", "Continue {shortcut}", { shortcut: isMac ? "⌘↵" : "Ctrl+↵" })}
                 </button>
               ) : (
                 <>
@@ -1672,7 +1722,7 @@ export function ContextPanel() {
                         }).catch(() => {});
                       }}
                     >
-                      查看任务
+                      {tr("查看任务", "View Task")}
                     </button>
                   )}
                   <button
@@ -1680,7 +1730,7 @@ export function ContextPanel() {
                     className="context-inline-btn is-primary"
                     onClick={dismiss}
                   >
-                    好的
+                    {tr("好的", "Done")}
                   </button>
                 </>
               )}
@@ -1691,7 +1741,7 @@ export function ContextPanel() {
         <>
           <header ref={panelHeader} className="context-panel-head">
             <span className="context-panel-heading">
-              {detected.summary ? `闪派 · ${detected.summary}` : "闪派"}
+              {detected.summary ? tr("闪派 · {summary}", "Quick Dispatch · {summary}", { summary: detected.summary }) : tr("闪派", "Quick Dispatch")}
               {matchedDesktopProject ? ` · ${matchedDesktopProject.project.name}` : ""}
               {orgCount > 1 && activeOrgLabel ? ` · ${activeOrgLabel}` : ""}
             </span>
@@ -1736,10 +1786,10 @@ export function ContextPanel() {
                   ) : null
                 ) : item.kind === "instant_copy" ? (
                   <span className="context-menu-trailing" data-ok={instantCopied || undefined}>
-                    {instantCopied ? "已复制" : "复制"}
+                    {instantCopied ? tr("已复制", "Copied") : tr("复制", "Copy")}
                   </span>
                 ) : item.kind === "builtin_tool" ? (
-                  <span className="context-menu-trailing">工具</span>
+                  <span className="context-menu-trailing">{tr("工具", "Tool")}</span>
                 ) : item.kind === "micro_tool" ? (
                   item.projectBadge ? (
                     <span className="context-menu-trailing" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
@@ -1747,10 +1797,10 @@ export function ContextPanel() {
                       <span>{item.projectBadge.name}</span>
                     </span>
                   ) : (
-                    <span className="context-menu-trailing">工具</span>
+                    <span className="context-menu-trailing">{tr("工具", "Tool")}</span>
                   )
                 ) : item.kind === "background_task" ? (
-                  <span className="context-menu-trailing">填写要求</span>
+                  <span className="context-menu-trailing">{tr("填写要求", "Add Details")}</span>
                 ) : item.kind === "partner" && !item.isDefault && item.roleHint ? (
                   <span className="context-menu-trailing">{item.roleHint}</span>
                 ) : null;
@@ -1782,7 +1832,13 @@ export function ContextPanel() {
                           type="button"
                           className="context-partner-toggle"
                           aria-expanded={partnersExpanded}
-                          aria-label={partnersExpanded ? "收起其他伙伴" : `展开其他 ${otherAgents.length} 位伙伴`}
+                          aria-label={
+                            partnersExpanded
+                              ? tr("收起其他伙伴", "Collapse other partners")
+                              : otherAgents.length === 1
+                                ? tr("展开其他 {count} 位伙伴", "Show 1 other partner", { count: 1 })
+                                : tr("展开其他 {count} 位伙伴", "Show {count} other partners", { count: otherAgents.length })
+                          }
                           disabled={busy}
                           onMouseDown={(e) => {
                             e.preventDefault();
@@ -1793,7 +1849,7 @@ export function ContextPanel() {
                             setPartnersExpanded((v) => !v);
                           }}
                         >
-                          <span>{partnersExpanded ? "收起" : `其他 ${otherAgents.length}`}</span>
+                          <span>{partnersExpanded ? tr("收起", "Hide") : tr("其他 {count}", "+{count} more", { count: otherAgents.length })}</span>
                           <svg
                             width="10"
                             height="10"
@@ -1819,13 +1875,13 @@ export function ContextPanel() {
                   <div className="context-empty">
                     <span>
                       {detected.resources.length === 0
-                        ? "未检测到选中的文本、图片、文件或文件夹"
-                        : "暂无可用操作"}
+                        ? tr("未检测到选中的文本、图片、文件或文件夹", "No selected text, image, file, or folder detected")
+                        : tr("暂无可用操作", "No actions available")}
                     </span>
                   </div>
                 ) : (
                   <div className="context-empty" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <span>尚未创建伙伴</span>
+                    <span>{tr("尚未创建伙伴", "No Partners yet")}</span>
                     <button
                       type="button"
                       className="context-inline-btn is-primary"
@@ -1834,7 +1890,7 @@ export function ContextPanel() {
                         void invoke("agent_workspace_open", { target: { section: "chat" } }).catch(() => {});
                       }}
                     >
-                      前往创建 →
+                      {tr("前往创建 →", "Create Partner →")}
                     </button>
                   </div>
                 )

@@ -5,12 +5,9 @@ import { ShortcutKeys } from "../shared/ShortcutKeys";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { Button, Switch } from "../../packages/ui/index.js";
+import { tr as translate, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsHeading, SettingsRow, SettingsSelect } from "./controls";
-import {
-  formatAlternateSendShortcut,
-  parseRunningSendMode,
-  RUNNING_SEND_MODE_META,
-} from "../shared/running-send-mode";
+import { parseRunningSendMode } from "../shared/running-send-mode";
 import { useRunningSendMode } from "../shared/use-running-send-mode";
 
 type Binding = { kind: "doubleCommand" } | { kind: "chord"; accelerator: string };
@@ -45,8 +42,9 @@ interface AutostartStatus {
   reason?: string;
 }
 
+type TrFn = ReturnType<typeof useI18n>["tr"];
+
 const keyLabels: Record<string, string> = {
-  Space: "空格",
   ArrowUp: "↑",
   ArrowDown: "↓",
   ArrowLeft: "←",
@@ -71,21 +69,39 @@ const macModifierSymbols: Record<string, string> = {
   Shift: "⇧",
 };
 
-function acceleratorKeys(accelerator: string, isMac: boolean) {
+function acceleratorKeys(accelerator: string, isMac: boolean, tr: TrFn) {
   return accelerator.split("+").map((piece) => {
     if (piece === "Super") return isMac ? "Command" : "Windows";
     if (piece === "Alt" && isMac) return "Option";
     if (piece === "Ctrl" && isMac) return "Control";
+    if (piece === "Space") return tr("空格", "Space");
     return keyLabels[piece] ?? piece.replace(/^(?:Key([A-Z])|Digit([0-9]))$/, "$1$2");
   });
 }
 
-function compactBindingLabel(binding: Binding, isMac: boolean) {
-  if (binding.kind === "doubleCommand") return "双击 ⌘";
-  const keys = acceleratorKeys(binding.accelerator, isMac);
+function compactBindingLabel(binding: Binding, isMac: boolean, tr: TrFn) {
+  if (binding.kind === "doubleCommand") return tr("双击 ⌘", "Double ⌘");
+  const keys = acceleratorKeys(binding.accelerator, isMac, tr);
   return isMac
     ? keys.map((key) => macModifierSymbols[key] ?? key).join(" ")
     : keys.map((key) => key === "Windows" ? "Win" : key).join("+");
+}
+
+function formatPttPresetLabel(preset: { id: string; label: string }, tr: TrFn): string {
+  switch (preset.id) {
+    case "right_option":
+      return tr(preset.label, "Right Option (⌥)");
+    case "left_option":
+      return tr(preset.label, "Left Option (⌥)");
+    case "right_command":
+      return tr(preset.label, "Right Command (⌘)");
+    case "right_control":
+      return tr(preset.label, "Right Control (⌃)");
+    case "fn_key":
+      return tr(preset.label, "Fn Key");
+    default:
+      return preset.label;
+  }
 }
 
 function sameBinding(left: Binding, right: Binding) {
@@ -94,11 +110,12 @@ function sameBinding(left: Binding, right: Binding) {
 }
 
 function BindingKeys({ binding, isMac }: { binding: Binding; isMac: boolean }) {
+  const { tr } = useI18n();
   return binding.kind === "doubleCommand" ? (
     <span className="settings-inline-controls shortcut-settings-gesture">
-      双击 <ShortcutKeys keys={["Command"]} />
+      {tr("双击", "Double-tap")} <ShortcutKeys keys={["Command"]} />
     </span>
-  ) : <ShortcutKeys keys={acceleratorKeys(binding.accelerator, isMac)} />;
+  ) : <ShortcutKeys keys={acceleratorKeys(binding.accelerator, isMac, tr)} />;
 }
 
 function reason(error: unknown, fallback: string) {
@@ -106,6 +123,7 @@ function reason(error: unknown, fallback: string) {
 }
 
 export function ShortcutPreferences() {
+  const { tr } = useI18n();
   const [form, setForm] = useState<{ settings: ShortcutSettings; draft: Binding }>();
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
@@ -151,7 +169,7 @@ export function ShortcutPreferences() {
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
   const [defaultRunningSendMode, setDefaultRunningSendMode] = useRunningSendMode();
-  const altSendShortcut = formatAlternateSendShortcut(isMac);
+  const altSendShortcut = isMac ? tr("⌘+回车", "⌘+Enter") : tr("Ctrl+回车", "Ctrl+Enter");
 
   useEffect(() => {
     let mounted = true;
@@ -213,7 +231,7 @@ export function ShortcutPreferences() {
       const saved = await invoke<AutostartStatus>("set_autostart_enabled", { enabled: nextEnabled });
       setAutostart(saved);
     } catch (failure) {
-      setAutostartError(reason(failure, "无法更新开机自启动设置。"));
+      setAutostartError(reason(failure, tr("无法更新开机自启动设置。", "Unable to update Launch at Login setting.")));
     } finally {
       setAutostartSaving(false);
     }
@@ -227,7 +245,7 @@ export function ShortcutPreferences() {
       const saved = await invoke<string[]>("clipboard_ignored_apps_set", { apps: nextList });
       setIgnoredApps(Array.isArray(saved) ? saved : nextList);
     } catch (failure) {
-      setIgnoredAppsError(reason(failure, "无法保存剪贴板忽略列表。"));
+      setIgnoredAppsError(reason(failure, tr("无法保存剪贴板忽略列表。", "Unable to save clipboard ignore list.")));
     } finally {
       setIgnoredAppsSaving(false);
     }
@@ -255,11 +273,11 @@ export function ShortcutPreferences() {
     }
     if (event.repeat || /^(Alt|Control|Meta|Shift)(Left|Right)$/.test(event.code)) return;
     if (!event.code || event.code === "Unidentified") {
-      setClipError("未识别到按键，请重新录入。");
+      setClipError(tr("未识别到按键，请重新录入。", "Key not recognized. Please record again."));
       return;
     }
     if (!modifiers.length && !/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(event.code)) {
-      setClipError("请按住修饰键再按其他按键，或直接按功能键。");
+      setClipError(tr("请按住修饰键再按其他按键，或直接按功能键。", "Hold a modifier key with another key, or press a function key."));
       return;
     }
     setClipDraftAccel([...modifiers, event.code].join("+"));
@@ -279,7 +297,7 @@ export function ShortcutPreferences() {
       setClipSettings(saved);
       setClipDraftAccel(saved.accelerator);
     } catch (failure) {
-      setClipError(reason(failure, "无法切换剪贴板快捷键。"));
+      setClipError(reason(failure, tr("无法切换剪贴板快捷键。", "Unable to toggle clipboard hotkey.")));
     } finally {
       setClipSaving(false);
     }
@@ -299,7 +317,7 @@ export function ShortcutPreferences() {
       setClipDraftAccel(saved.accelerator);
       setClipEditing(false);
     } catch (failure) {
-      setClipError(reason(failure, "无法保存剪贴板快捷键，请重试。"));
+      setClipError(reason(failure, tr("无法保存剪贴板快捷键，请重试。", "Unable to save clipboard hotkey. Please try again.")));
     } finally {
       setClipSaving(false);
     }
@@ -348,7 +366,7 @@ export function ShortcutPreferences() {
       });
       setPttSettings(saved);
     } catch (failure) {
-      setPttError(reason(failure, "无法保存按住说话设置。"));
+      setPttError(reason(failure, tr("无法保存按住说话设置。", "Unable to save Push-to-Talk settings.")));
     } finally {
       setPttSaving(false);
     }
@@ -371,7 +389,7 @@ export function ShortcutPreferences() {
     void invoke<ShortcutSettings>("launcher_shortcut_settings").then((loaded) => {
       if (mounted && !receivedEvent) setForm({ settings: loaded, draft: loaded.binding });
     }).catch((failure: unknown) => {
-      if (mounted && !receivedEvent) setLoadError(reason(failure, "无法读取快捷键。"));
+      if (mounted && !receivedEvent) setLoadError(reason(failure, translate("无法读取快捷键。", "Unable to load hotkeys.")));
     });
     return () => {
       mounted = false;
@@ -433,11 +451,11 @@ export function ShortcutPreferences() {
     }
     if (event.repeat || /^(Alt|Control|Meta|Shift)(Left|Right)$/.test(event.code)) return;
     if (!event.code || event.code === "Unidentified") {
-      setError("未识别到按键，请重新录入。");
+      setError(tr("未识别到按键，请重新录入。", "Key not recognized. Please record again."));
       return;
     }
     if (!modifiers.length && !/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(event.code)) {
-      setError("请按住修饰键再按其他按键，或直接按功能键。");
+      setError(tr("请按住修饰键再按其他按键，或直接按功能键。", "Hold a modifier key with another key, or press a function key."));
       return;
     }
     setDraft({ kind: "chord", accelerator: [...modifiers, event.code].join("+") });
@@ -457,7 +475,7 @@ export function ShortcutPreferences() {
       setForm({ settings: saved, draft: saved.binding });
       closeEditor();
     } catch (failure) {
-      setError(reason(failure, "无法保存快捷键，请重试。"));
+      setError(reason(failure, tr("无法保存快捷键，请重试。", "Unable to save hotkey. Please try again.")));
     } finally {
       setSaving(false);
     }
@@ -493,11 +511,11 @@ export function ShortcutPreferences() {
     }
     if (event.repeat || /^(Alt|Control|Meta|Shift)(Left|Right)$/.test(event.code)) return;
     if (!event.code || event.code === "Unidentified") {
-      setShotError("未识别到按键，请重新录入。");
+      setShotError(tr("未识别到按键，请重新录入。", "Key not recognized. Please record again."));
       return;
     }
     if (!modifiers.length && !/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(event.code)) {
-      setShotError("请按住修饰键再按其他按键，或直接按功能键。");
+      setShotError(tr("请按住修饰键再按其他按键，或直接按功能键。", "Hold a modifier key with another key, or press a function key."));
       return;
     }
     setShotDraftAccel([...modifiers, event.code].join("+"));
@@ -517,7 +535,7 @@ export function ShortcutPreferences() {
       setShotSettings(saved);
       setShotDraftAccel(saved.accelerator);
     } catch (failure) {
-      setShotError(reason(failure, "无法切换截图快捷键。"));
+      setShotError(reason(failure, tr("无法切换截图快捷键。", "Unable to toggle screenshot hotkey.")));
     } finally {
       setShotSaving(false);
     }
@@ -537,7 +555,7 @@ export function ShortcutPreferences() {
       setShotDraftAccel(saved.accelerator);
       setShotEditing(false);
     } catch (failure) {
-      setShotError(reason(failure, "无法保存截图快捷键，请重试。"));
+      setShotError(reason(failure, tr("无法保存截图快捷键，请重试。", "Unable to save screenshot hotkey. Please try again.")));
     } finally {
       setShotSaving(false);
     }
@@ -561,19 +579,22 @@ export function ShortcutPreferences() {
     <section className="settings-page shortcut-settings-page" aria-labelledby="shortcut-settings-heading">
       {autostart && (
         <>
-          <SettingsHeading title="启动与常驻" />
+          <SettingsHeading title={tr("启动与常驻", "Startup & Background")} />
           <SettingsGroup>
             <SettingsRow
-              label="开机自动启动 Keyline"
+              label={tr("开机自动启动 Keyline", "Launch Keyline at Login")}
               description={
                 autostart.reason
-                  ?? "登录系统后自动在后台启动，确保全局快捷键、定时自动化、文件夹监听与剪贴板历史随时就绪。"
+                  ?? tr(
+                    "登录系统后自动在后台启动，确保全局快捷键、定时自动化、文件夹监听与剪贴板历史随时就绪。",
+                    "Start automatically in the background at login so global hotkeys, scheduled Automations, folder watchers, and clipboard history stay ready.",
+                  )
               }
             >
               <Switch
                 checked={autostart.enabled}
                 disabled={!autostart.supported || autostartSaving}
-                aria-label="开机自动启动 Keyline"
+                aria-label={tr("开机自动启动 Keyline", "Launch Keyline at login")}
                 onChange={(event) => { void toggleAutostart(event.target.checked); }}
               />
             </SettingsRow>
@@ -581,21 +602,27 @@ export function ShortcutPreferences() {
         </>
       )}
 
-      <SettingsHeading id="shortcut-settings-heading" title="快捷键" />
+      <SettingsHeading id="shortcut-settings-heading" title={tr("快捷键", "Hotkeys")} />
       {settings && draft ? (
         <SettingsGroup>
           <SettingsRow
             className="shortcut-settings-row"
-            label="浮窗闪派"
-            tooltip="在任意应用中随时唤出浮窗闪派；主窗口可直接从程序坞打开。"
-            description={settings.fallback ? "当前使用备用快捷键。"
-              : !settings.ready ? "快捷键当前不可用，可从菜单栏或系统托盘唤出。" : undefined}
+            label={tr("浮窗闪派", "Quick Dispatch Launcher")}
+            tooltip={tr(
+              "在任意应用中随时唤出浮窗闪派；主窗口可直接从程序坞打开。",
+              "Summon the Quick Dispatch Launcher from any app; open the main window from the Dock.",
+            )}
+            description={settings.fallback
+              ? tr("当前使用备用快捷键。", "Currently using the fallback hotkey.")
+              : !settings.ready
+                ? tr("快捷键当前不可用，可从菜单栏或系统托盘唤出。", "Hotkey is currently unavailable; open from the menu bar or system tray.")
+                : undefined}
           >
             {editing ? (
               <form className="shortcut-settings-editor" onSubmit={(event) => { void save(event); }} onKeyDown={handleEditorKeys}>
-                <SettingsSelect autoFocus id="launcher-shortcut-preset" aria-label="快捷键预设" disabled={saving}
-                  selectedLabel={compactBindingLabel(draft, isMac)}
-                  title={draft.kind === "chord" ? acceleratorKeys(draft.accelerator, isMac).join(" + ") : "双击 Command"}
+                <SettingsSelect autoFocus id="launcher-shortcut-preset" aria-label={tr("快捷键预设", "Hotkey presets")} disabled={saving}
+                  selectedLabel={compactBindingLabel(draft, isMac, tr)}
+                  title={draft.kind === "chord" ? acceleratorKeys(draft.accelerator, isMac, tr).join(" + ") : tr("双击 Command", "Double-tap Command")}
                   value={preset < 0 ? "custom" : String(preset)} onChange={(event) => {
                     const option = settings.presets[Number(event.target.value)];
                     if (option) {
@@ -604,14 +631,22 @@ export function ShortcutPreferences() {
                     }
                   }}>
                   {preset < 0 && (
-                    <option value="custom" disabled>{compactBindingLabel(draft, isMac)}</option>
+                    <option value="custom" disabled>{compactBindingLabel(draft, isMac, tr)}</option>
                   )}
                   {settings.presets.map((option, index) => (
-                    <option value={index} key={index} aria-label={option.label}>{compactBindingLabel(option.binding, isMac)}</option>
+                    <option
+                      value={index}
+                      key={index}
+                      aria-label={option.binding.kind === "doubleCommand"
+                        ? tr(option.label, "Double-tap Command")
+                        : tr(option.label, acceleratorKeys(option.binding.accelerator, isMac, tr).join(" + "))}
+                    >
+                      {compactBindingLabel(option.binding, isMac, tr)}
+                    </option>
                   ))}
                 </SettingsSelect>
                 <Button variant="capsule" id="launcher-shortcut-recorder" aria-pressed={recording}
-                  title={recording ? "按下组合键，Esc 取消录入" : "录入自定义组合键"} disabled={saving}
+                  title={recording ? tr("按下组合键，Esc 取消录入", "Press a key combination, or Esc to cancel") : tr("录入自定义组合键", "Record custom key combination")} disabled={saving}
                   onKeyDown={record} onBlur={() => { if (recording) stopRecording(); }}
                   onClick={(event) => {
                     if (recording) stopRecording();
@@ -620,21 +655,21 @@ export function ShortcutPreferences() {
                       setError("");
                       setRecording(true);
                     }
-                  }}>{recording ? "录入中…" : "录入"}</Button>
+                  }}>{recording ? tr("录入中…", "Recording…") : tr("录入", "Record")}</Button>
                 <Button variant="capsule" type="submit" disabled={!canSave || recording || saving}>
-                  {saving ? "保存中…" : "保存"}
+                  {saving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
                 </Button>
-                <Button variant="text" onClick={cancelEditing} disabled={saving}>取消</Button>
+                <Button variant="text" onClick={cancelEditing} disabled={saving}>{tr("取消", "Cancel")}</Button>
               </form>
             ) : (
               <div className="shortcut-settings-current">
-                <output aria-label="当前快捷键">
+                <output aria-label={tr("当前快捷键", "Current hotkey")}>
                   {settings.fallback
-                    ? <ShortcutKeys keys={acceleratorKeys(settings.fallback, isMac)} />
+                    ? <ShortcutKeys keys={acceleratorKeys(settings.fallback, isMac, tr)} />
                     : <BindingKeys binding={settings.binding} isMac={isMac} />}
                 </output>
                 <Button variant="capsule" ref={editButton}
-                  onClick={() => { setError(""); setEditing(true); }}>编辑</Button>
+                  onClick={() => { setError(""); setEditing(true); }}>{tr("编辑", "Edit")}</Button>
               </div>
             )}
           </SettingsRow>
@@ -648,10 +683,13 @@ export function ShortcutPreferences() {
           {shotSettings && caps.screenshotOverlay && (
             <SettingsRow
               className="shortcut-settings-row"
-              label="截屏闪派"
-              tooltip="在任意应用中随时框选截屏，可就地识字、翻译、解释界面或追问。"
+              label={tr("截屏闪派", "Screenshot Quick Dispatch")}
+              tooltip={tr(
+                "在任意应用中随时框选截屏，可就地识字、翻译、解释界面或追问。",
+                "Capture a screen region from any app to run OCR, translate, explain the UI, or ask follow-up questions.",
+              )}
               description={shotSettings.enabled && !shotSettings.ready
-                ? "快捷键被其他应用占用，请点击编辑更换组合键。"
+                ? tr("快捷键被其他应用占用，请点击编辑更换组合键。", "Hotkey is in use by another app. Click Edit to choose a different combination.")
                 : undefined}
             >
               {shotEditing ? (
@@ -663,9 +701,9 @@ export function ShortcutPreferences() {
                   <SettingsSelect
                     autoFocus
                     id="screenshot-shortcut-preset"
-                    aria-label="截图快捷键预设"
+                    aria-label={tr("截图快捷键预设", "Screenshot hotkey presets")}
                     disabled={shotSaving}
-                    selectedLabel={compactBindingLabel({ kind: "chord", accelerator: shotDraftAccel }, isMac)}
+                    selectedLabel={compactBindingLabel({ kind: "chord", accelerator: shotDraftAccel }, isMac, tr)}
                     value={shotPreset < 0 ? "custom" : String(shotPreset)}
                     onChange={(event) => {
                       const opt = shotSettings.presets[Number(event.target.value)];
@@ -678,19 +716,23 @@ export function ShortcutPreferences() {
                   >
                     {shotPreset < 0 && (
                       <option value="custom" disabled>
-                        {compactBindingLabel({ kind: "chord", accelerator: shotDraftAccel }, isMac)}
+                        {compactBindingLabel({ kind: "chord", accelerator: shotDraftAccel }, isMac, tr)}
                       </option>
                     )}
                     {shotSettings.presets.map((option, index) => (
-                      <option value={index} key={option.accelerator} aria-label={option.label}>
-                        {compactBindingLabel({ kind: "chord", accelerator: option.accelerator }, isMac)}
+                      <option
+                        value={index}
+                        key={option.accelerator}
+                        aria-label={tr(option.label, acceleratorKeys(option.accelerator, isMac, tr).join(" + "))}
+                      >
+                        {compactBindingLabel({ kind: "chord", accelerator: option.accelerator }, isMac, tr)}
                       </option>
                     ))}
                   </SettingsSelect>
                   <Button
                     variant="capsule"
                     aria-pressed={shotRecording}
-                    title={shotRecording ? "按下组合键，Esc 取消录入" : "录入自定义组合键"}
+                    title={shotRecording ? tr("按下组合键，Esc 取消录入", "Press a key combination, or Esc to cancel") : tr("录入自定义组合键", "Record custom key combination")}
                     disabled={shotSaving}
                     onKeyDown={recordShot}
                     onBlur={() => { if (shotRecording) setShotRecording(false); }}
@@ -703,24 +745,24 @@ export function ShortcutPreferences() {
                       }
                     }}
                   >
-                    {shotRecording ? "录入中…" : "录入"}
+                    {shotRecording ? tr("录入中…", "Recording…") : tr("录入", "Record")}
                   </Button>
                   <Button
                     variant="capsule"
                     type="submit"
                     disabled={shotRecording || shotSaving || (shotDraftAccel === shotSettings.accelerator && shotSettings.enabled && shotSettings.ready)}
                   >
-                    {shotSaving ? "保存中…" : "保存"}
+                    {shotSaving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
                   </Button>
                   <Button variant="text" disabled={shotSaving} onClick={cancelShotEditing}>
-                    取消
+                    {tr("取消", "Cancel")}
                   </Button>
                 </form>
               ) : (
                 <div className="shortcut-settings-current">
                   {shotSettings.enabled && (
-                    <output aria-label="当前截图快捷键">
-                      <ShortcutKeys keys={acceleratorKeys(shotSettings.accelerator, isMac)} />
+                    <output aria-label={tr("当前截图快捷键", "Current screenshot hotkey")}>
+                      <ShortcutKeys keys={acceleratorKeys(shotSettings.accelerator, isMac, tr)} />
                     </output>
                   )}
                   <Button
@@ -732,12 +774,12 @@ export function ShortcutPreferences() {
                       setShotEditing(true);
                     }}
                   >
-                    编辑
+                    {tr("编辑", "Edit")}
                   </Button>
                   <Switch
                     checked={shotSettings.enabled}
                     disabled={shotSaving}
-                    aria-label="启用全局截图快捷键"
+                    aria-label={tr("启用全局截图快捷键", "Enable global screenshot hotkey")}
                     onChange={(event) => { void toggleScreenshotShortcut(event.target.checked); }}
                   />
                 </div>
@@ -747,10 +789,13 @@ export function ShortcutPreferences() {
           {clipSettings && (
             <SettingsRow
               className="shortcut-settings-row"
-              label="剪贴板历史"
-              tooltip="在任意应用中直达剪贴板历史浮窗，搜索、置顶并回车直接粘贴回原窗口。"
+              label={tr("剪贴板历史", "Clipboard History")}
+              tooltip={tr(
+                "在任意应用中直达剪贴板历史浮窗，搜索、置顶并回车直接粘贴回原窗口。",
+                "Open the Clipboard History popup from any app to search, pin, and press Enter to paste directly into the active window.",
+              )}
               description={clipSettings.enabled && !clipSettings.ready
-                ? "快捷键被其他应用占用，请点击编辑更换组合键。"
+                ? tr("快捷键被其他应用占用，请点击编辑更换组合键。", "Hotkey is in use by another app. Click Edit to choose a different combination.")
                 : undefined}
             >
               {clipEditing ? (
@@ -762,9 +807,9 @@ export function ShortcutPreferences() {
                   <SettingsSelect
                     autoFocus
                     id="clipboard-shortcut-preset"
-                    aria-label="剪贴板快捷键预设"
+                    aria-label={tr("剪贴板快捷键预设", "Clipboard hotkey presets")}
                     disabled={clipSaving}
-                    selectedLabel={compactBindingLabel({ kind: "chord", accelerator: clipDraftAccel }, isMac)}
+                    selectedLabel={compactBindingLabel({ kind: "chord", accelerator: clipDraftAccel }, isMac, tr)}
                     value={clipPreset < 0 ? "custom" : String(clipPreset)}
                     onChange={(event) => {
                       const opt = clipSettings.presets[Number(event.target.value)];
@@ -777,19 +822,23 @@ export function ShortcutPreferences() {
                   >
                     {clipPreset < 0 && (
                       <option value="custom" disabled>
-                        {compactBindingLabel({ kind: "chord", accelerator: clipDraftAccel }, isMac)}
+                        {compactBindingLabel({ kind: "chord", accelerator: clipDraftAccel }, isMac, tr)}
                       </option>
                     )}
                     {clipSettings.presets.map((option, index) => (
-                      <option value={index} key={option.accelerator} aria-label={option.label}>
-                        {compactBindingLabel({ kind: "chord", accelerator: option.accelerator }, isMac)}
+                      <option
+                        value={index}
+                        key={option.accelerator}
+                        aria-label={tr(option.label, acceleratorKeys(option.accelerator, isMac, tr).join(" + "))}
+                      >
+                        {compactBindingLabel({ kind: "chord", accelerator: option.accelerator }, isMac, tr)}
                       </option>
                     ))}
                   </SettingsSelect>
                   <Button
                     variant="capsule"
                     aria-pressed={clipRecording}
-                    title={clipRecording ? "按下组合键，Esc 取消录入" : "录入自定义组合键"}
+                    title={clipRecording ? tr("按下组合键，Esc 取消录入", "Press a key combination, or Esc to cancel") : tr("录入自定义组合键", "Record custom key combination")}
                     disabled={clipSaving}
                     onKeyDown={recordClip}
                     onBlur={() => { if (clipRecording) setClipRecording(false); }}
@@ -802,24 +851,24 @@ export function ShortcutPreferences() {
                       }
                     }}
                   >
-                    {clipRecording ? "录入中…" : "录入"}
+                    {clipRecording ? tr("录入中…", "Recording…") : tr("录入", "Record")}
                   </Button>
                   <Button
                     variant="capsule"
                     type="submit"
                     disabled={clipRecording || clipSaving || (clipDraftAccel === clipSettings.accelerator && clipSettings.enabled && clipSettings.ready)}
                   >
-                    {clipSaving ? "保存中…" : "保存"}
+                    {clipSaving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
                   </Button>
                   <Button variant="text" disabled={clipSaving} onClick={cancelClipEditing}>
-                    取消
+                    {tr("取消", "Cancel")}
                   </Button>
                 </form>
               ) : (
                 <div className="shortcut-settings-current">
                   {clipSettings.enabled && (
-                    <output aria-label="当前剪贴板快捷键">
-                      <ShortcutKeys keys={acceleratorKeys(clipSettings.accelerator, isMac)} />
+                    <output aria-label={tr("当前剪贴板快捷键", "Current clipboard hotkey")}>
+                      <ShortcutKeys keys={acceleratorKeys(clipSettings.accelerator, isMac, tr)} />
                     </output>
                   )}
                   <Button
@@ -831,12 +880,12 @@ export function ShortcutPreferences() {
                       setClipEditing(true);
                     }}
                   >
-                    编辑
+                    {tr("编辑", "Edit")}
                   </Button>
                   <Switch
                     checked={clipSettings.enabled}
                     disabled={clipSaving}
-                    aria-label="启用全局剪贴板快捷键"
+                    aria-label={tr("启用全局剪贴板快捷键", "Enable global clipboard hotkey")}
                     onChange={(event) => { void toggleClipboardShortcut(event.target.checked); }}
                   />
                 </div>
@@ -845,22 +894,25 @@ export function ShortcutPreferences() {
           )}
           {pttSettings && pttSettings.supported && (
             <SettingsRow
-              label="按住说话直达桌宠"
+              label={tr("按住说话直达桌宠", "Push-to-Talk to Desktop Pet")}
               description={
                 pttSettings.enabled
                   ? pttSettings.ready
-                    ? "任意界面按住触发键即可呼出桌宠语音派发任务，无需切换窗口。"
-                    : "需要开启「输入监控」或「辅助功能」权限后生效。"
-                  : "已关闭。开启后在桌面任意位置按住触发键即可快速语音派发任务。"
+                    ? tr("任意界面按住触发键即可呼出桌宠语音派发任务，无需切换窗口。", "Hold the trigger key anywhere to wake the Desktop Pet and dispatch tasks by voice without switching windows.")
+                    : tr("需要开启「输入监控」或「辅助功能」权限后生效。", "Requires Input Monitoring or Accessibility permission to take effect.")
+                  : tr("已关闭。开启后在桌面任意位置按住触发键即可快速语音派发任务。", "Off. Enable to hold the trigger key anywhere on your desktop for quick voice task dispatch.")
               }
             >
               <div className="shortcut-settings-current" style={{ flexWrap: "wrap", gap: 8 }}>
                 {pttSettings.enabled && (
                   <>
                     <SettingsSelect
-                      aria-label="选择按住说话触发键"
+                      aria-label={tr("选择按住说话触发键", "Choose Push-to-Talk trigger key")}
                       value={pttSettings.key}
-                      selectedLabel={pttSettings.presets.find((p) => p.id === pttSettings.key)?.label ?? pttSettings.key}
+                      selectedLabel={(() => {
+                        const matched = pttSettings.presets.find((p) => p.id === pttSettings.key);
+                        return matched ? formatPttPresetLabel(matched, tr) : pttSettings.key;
+                      })()}
                       disabled={pttSaving}
                       onChange={(event) => {
                         void updatePttSettings({
@@ -872,14 +924,14 @@ export function ShortcutPreferences() {
                     >
                       {pttSettings.presets.map((presetOpt) => (
                         <option key={presetOpt.id} value={presetOpt.id}>
-                          {presetOpt.label}
+                          {formatPttPresetLabel(presetOpt, tr)}
                         </option>
                       ))}
                     </SettingsSelect>
                     <Button
                       variant={pttSettings.autoSend ? "filled" : "capsule"}
                       disabled={pttSaving}
-                      title="松开按键后自动提交语音识别出的任务"
+                      title={tr("松开按键后自动提交语音识别出的任务", "Automatically submit the transcribed voice task when releasing the key")}
                       onClick={() => {
                         void updatePttSettings({
                           enabled: pttSettings.enabled,
@@ -888,14 +940,14 @@ export function ShortcutPreferences() {
                         });
                       }}
                     >
-                      {pttSettings.autoSend ? "松开自动派发：开" : "松开自动派发：关"}
+                      {pttSettings.autoSend ? tr("松开自动派发：开", "Auto-Send on Release: On") : tr("松开自动派发：关", "Auto-Send on Release: Off")}
                     </Button>
                   </>
                 )}
                 <Switch
                   checked={pttSettings.enabled}
                   disabled={pttSaving}
-                  aria-label="启用全局按住说话"
+                  aria-label={tr("启用全局按住说话", "Enable global Push-to-Talk")}
                   onChange={(event) => {
                     void updatePttSettings({
                       enabled: event.target.checked,
@@ -909,44 +961,58 @@ export function ShortcutPreferences() {
           )}
         </SettingsGroup>
       ) : loadError ? (
-        <Button variant="text" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重新读取</Button>
-      ) : <p className="settings-note" role="status">正在读取快捷键…</p>}
+        <Button variant="text" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>{tr("重新读取", "Retry")}</Button>
+      ) : <p className="settings-note" role="status">{tr("正在读取快捷键…", "Loading hotkeys…")}</p>}
 
-      <SettingsHeading title="任务对话" />
+      <SettingsHeading title={tr("任务对话", "Task Chat")} />
       <SettingsGroup>
         <SettingsRow
-          label="运行中默认发送方式"
+          label={tr("运行中默认发送方式", "Default Send Behavior While Running")}
           description={defaultRunningSendMode === "queue"
-            ? `任务进行中按回车默认排队等待，按 ${altSendShortcut} 立即插入。`
-            : `任务进行中按回车默认立即插入（支持实时插话时直接注入，否则中止当前步并无缝续接），按 ${altSendShortcut} 排队等待。`}
+            ? tr(
+                "任务进行中按回车默认排队等待，按 {shortcut} 立即插入。",
+                "While a task is running, press Enter to queue your message, or {shortcut} to insert immediately.",
+                { shortcut: altSendShortcut },
+              )
+            : tr(
+                "任务进行中按回车默认立即插入（支持实时插话时直接注入，否则中止当前步并无缝续接），按 {shortcut} 排队等待。",
+                "While a task is running, press Enter to insert immediately (injects live if supported, otherwise interrupts the current step and continues seamlessly), or {shortcut} to queue.",
+                { shortcut: altSendShortcut },
+              )}
         >
           <SettingsSelect
-            aria-label="运行中默认发送方式"
+            aria-label={tr("运行中默认发送方式", "Default send behavior while running")}
             value={defaultRunningSendMode}
-            selectedLabel={RUNNING_SEND_MODE_META[defaultRunningSendMode].label}
+            selectedLabel={defaultRunningSendMode === "queue" ? tr("排队等待", "Queue") : tr("立即插入", "Insert Immediately")}
             onChange={(event) => {
               setDefaultRunningSendMode(parseRunningSendMode(event.target.value));
             }}
           >
-            <option value="queue">排队等待（默认）</option>
-            <option value="insert">立即插入</option>
+            <option value="queue">{tr("排队等待（默认）", "Queue (Default)")}</option>
+            <option value="insert">{tr("立即插入", "Insert Immediately")}</option>
           </SettingsSelect>
         </SettingsRow>
       </SettingsGroup>
 
       {isMac && (
         <>
-          <SettingsHeading title="剪贴板隐私保护" />
+          <SettingsHeading title={tr("剪贴板隐私保护", "Clipboard Privacy")} />
           <SettingsGroup>
             <SettingsRow
-              label="自动跳过密码管理器"
-              description="已内置保护 1Password、Bitwarden、钥匙串访问、KeePassXC 与系统隐私标记内容，绝不写入历史。"
+              label={tr("自动跳过密码管理器", "Auto-Skip Password Managers")}
+              description={tr(
+                "已内置保护 1Password、Bitwarden、钥匙串访问、KeePassXC 与系统隐私标记内容，绝不写入历史。",
+                "Built-in protection automatically excludes 1Password, Bitwarden, Keychain Access, KeePassXC, and system-marked concealed items from history.",
+              )}
             >
-              <span className="settings-note">始终生效</span>
+              <span className="settings-note">{tr("始终生效", "Always On")}</span>
             </SettingsRow>
             <SettingsRow
-              label="自定义忽略应用"
-              description="输入应用名称或 Bundle ID（如 微信、com.tencent.xinWeChat），在这些应用中复制的内容不会被记录。"
+              label={tr("自定义忽略应用", "Custom Ignored Apps")}
+              description={tr(
+                "输入应用名称或 Bundle ID（如 微信、com.tencent.xinWeChat），在这些应用中复制的内容不会被记录。",
+                "Enter an app name or Bundle ID (e.g., WeChat, com.tencent.xinWeChat). Content copied in these apps will not be recorded.",
+              )}
             >
               <form
                 style={{ display: "flex", alignItems: "center", gap: 6 }}
@@ -964,11 +1030,11 @@ export function ShortcutPreferences() {
                   style={{ width: 176, height: 28, fontSize: 12 }}
                   value={ignoredAppInput}
                   disabled={ignoredAppsSaving}
-                  placeholder="应用名或 Bundle ID…"
+                  placeholder={tr("应用名或 Bundle ID…", "App name or Bundle ID…")}
                   onChange={(e) => setIgnoredAppInput(e.target.value)}
                 />
                 <Button variant="capsule" type="submit" disabled={ignoredAppsSaving || !ignoredAppInput.trim()}>
-                  添加
+                  {tr("添加", "Add")}
                 </Button>
               </form>
             </SettingsRow>
@@ -991,7 +1057,7 @@ export function ShortcutPreferences() {
                     <button
                       type="button"
                       disabled={ignoredAppsSaving}
-                      aria-label={`移除忽略规则 ${appRule}`}
+                      aria-label={tr("移除忽略规则 {app}", "Remove ignore rule {app}", { app: appRule })}
                       style={{
                         border: "none",
                         background: "transparent",

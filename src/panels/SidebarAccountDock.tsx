@@ -8,6 +8,7 @@ import {
   type StagedUpdatePopoverPosition,
 } from "./staged-update-presentation";
 import { describeSidebarAccountDock } from "./sidebar-account-presentation";
+import { useI18n } from "../shared/i18n";
 import "./sidebar-account-dock.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -29,10 +30,11 @@ export function SidebarAccountDock({
   onOpenAccountSettings,
   onOpenCloudSyncSettings,
 }: SidebarAccountDockProps) {
+  const { tr, isEn } = useI18n();
   const view = describeSidebarAccountDock(cloudStatus);
   const [open, setOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshFeedback, setRefreshFeedback] = useState("");
+  const [refreshFeedback, setRefreshFeedback] = useState<"" | "ok" | "error">("");
   const [loggingOut, setLoggingOut] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [position, setPosition] = useState<StagedUpdatePopoverPosition>({
@@ -136,10 +138,10 @@ export function SidebarAccountDock({
       if (res?.status) {
         onCloudStatusChange(res.status);
       }
-      setRefreshFeedback("已刷新");
+      setRefreshFeedback("ok");
       setTimeout(() => setRefreshFeedback(""), 1800);
     } catch {
-      setRefreshFeedback("刷新失败");
+      setRefreshFeedback("error");
       setTimeout(() => setRefreshFeedback(""), 2200);
     } finally {
       setRefreshing(false);
@@ -184,7 +186,7 @@ export function SidebarAccountDock({
       id={popoverId}
       className="pp-account-popover"
       role="dialog"
-      aria-label="Keyline 账号菜单"
+      aria-label={tr("Keyline 账号菜单", "Keyline account menu")}
       data-placement={position.placement}
       style={popoverStyle}
     >
@@ -208,12 +210,28 @@ export function SidebarAccountDock({
         <div className="pp-account-pop-status-row">
           <span className={`pp-account-pop-status-dot is-${view.presenceTone}`} aria-hidden="true" />
           <span className="pp-account-pop-status-text">{view.presenceLabel}</span>
-          <span className="pp-account-pop-device" title={view.deviceName}>本机「{view.deviceName}」</span>
+          <span className="pp-account-pop-device" title={view.deviceName}>
+            {tr("本机「{name}」", "This device: {name}", { name: view.deviceName })}
+          </span>
         </div>
         {view.onlinePeerCount > 0 && (
           <div className="pp-account-pop-peers">
-            同事工位在线：{view.onlinePeerNames.slice(0, 2).join("、")}
-            {view.onlinePeerCount > 2 ? ` 等 ${view.onlinePeerCount} 台` : ""}
+            {view.onlinePeerCount > 2
+              ? tr(
+                  "同事工位在线：{names} 等 {count} 台",
+                  "Peer workstations online: {names} ({count} total)",
+                  {
+                    names: view.onlinePeerNames.slice(0, 2).join(isEn ? ", " : "、"),
+                    count: view.onlinePeerCount,
+                  },
+                )
+              : tr(
+                  "同事工位在线：{names}",
+                  "Peer workstations online: {names}",
+                  {
+                    names: view.onlinePeerNames.slice(0, 2).join(isEn ? ", " : "、"),
+                  },
+                )}
           </div>
         )}
         {view.pendingApprovalCount > 0 && (
@@ -225,8 +243,12 @@ export function SidebarAccountDock({
               onOpenAccountSettings();
             }}
           >
-            <span>{view.pendingApprovalCount} 项异机审批待处理</span>
-            <span>查看 ›</span>
+            <span>
+              {view.pendingApprovalCount === 1
+                ? tr("{count} 项异机审批待处理", "1 remote approval pending", { count: view.pendingApprovalCount })
+                : tr("{count} 项异机审批待处理", "{count} remote approvals pending", { count: view.pendingApprovalCount })}
+            </span>
+            <span>{tr("查看 ›", "View ›")}</span>
           </button>
         )}
       </div>
@@ -245,7 +267,7 @@ export function SidebarAccountDock({
             <circle cx="8" cy="5.2" r="2.6" />
             <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
           </svg>
-          <span className="pp-account-pop-item-label">账号与在线设备</span>
+          <span className="pp-account-pop-item-label">{tr("账号与在线设备", "Account & Online Devices")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
 
@@ -261,7 +283,7 @@ export function SidebarAccountDock({
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
           </svg>
-          <span className="pp-account-pop-item-label">云同步设置</span>
+          <span className="pp-account-pop-item-label">{tr("云同步设置", "Cloud Sync Settings")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
 
@@ -276,9 +298,15 @@ export function SidebarAccountDock({
             <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
             <path d="M13.5 2.8v2.7h-2.7" />
           </svg>
-          <span className="pp-account-pop-item-label">刷新在线状态</span>
+          <span className="pp-account-pop-item-label">{tr("刷新在线状态", "Refresh Online Status")}</span>
           {(refreshing || refreshFeedback) && (
-            <span className="pp-account-pop-item-meta">{refreshing ? "刷新中…" : refreshFeedback}</span>
+            <span className="pp-account-pop-item-meta">
+              {refreshing
+                ? tr("刷新中…", "Refreshing…")
+                : refreshFeedback === "ok"
+                  ? tr("已刷新", "Refreshed")
+                  : tr("刷新失败", "Refresh failed")}
+            </span>
           )}
         </button>
 
@@ -297,7 +325,11 @@ export function SidebarAccountDock({
             <path d="M13.5 8H6" />
           </svg>
           <span className="pp-account-pop-item-label">
-            {loggingOut ? "正在退出…" : confirmLogout ? "再次点击确认退出" : "退出登录"}
+            {loggingOut
+              ? tr("正在退出…", "Signing out…")
+              : confirmLogout
+                ? tr("再次点击确认退出", "Click again to sign out")
+                : tr("退出登录", "Sign Out")}
           </span>
         </button>
       </div>
@@ -332,7 +364,7 @@ export function SidebarAccountDock({
               <span className={`pp-account-dock-sub is-${view.subtitleTone}`}>{view.subtitle}</span>
             </span>
             {view.pendingApprovalCount > 0 ? (
-              <span className="pp-tab-badge" data-tone="warn" title="待处理的异机审批">
+              <span className="pp-tab-badge" data-tone="warn" title={tr("待处理的异机审批", "Pending remote approvals")}>
                 {view.pendingApprovalCount}
               </span>
             ) : (

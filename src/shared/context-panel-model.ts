@@ -1,4 +1,5 @@
 import type { AgentProfile } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export interface ContextPartnerPartition {
   defaultAgent: AgentProfile | null;
@@ -64,15 +65,15 @@ export function getBackgroundTaskPlaceholder(snapshot: Pick<
   "selectedFolders" | "selectedFiles" | "selectedImage"
 >): string {
   if (snapshot.selectedFolders?.length) {
-    return "说说希望后台怎么处理这个文件夹…";
+    return tr("说说希望后台怎么处理这个文件夹…", "Describe how to handle this folder in the background…");
   }
   if (snapshot.selectedFiles?.length) {
-    return "说说希望后台怎么处理这份文件…";
+    return tr("说说希望后台怎么处理这份文件…", "Describe how to handle this file in the background…");
   }
   if (snapshot.selectedImage) {
-    return "说说希望后台怎么处理这张图片…";
+    return tr("说说希望后台怎么处理这张图片…", "Describe how to handle this image in the background…");
   }
-  return "说说希望后台怎么处理这段内容…";
+  return tr("说说希望后台怎么处理这段内容…", "Describe how to handle this content in the background…");
 }
 
 export function formatBackgroundTaskContextBadge(snapshot: Pick<
@@ -84,18 +85,24 @@ export function formatBackgroundTaskContextBadge(snapshot: Pick<
   if (folders.length > 0 && files.length === 0) {
     const label = folders.length === 1
       ? folders[0]!.name
-      : `${folders[0]!.name} 等 ${folders.length} 个文件夹`;
+      : tr("{name} 等 {count} 个文件夹", "{name} ({count} folders)", {
+        name: folders[0]!.name,
+        count: folders.length,
+      });
     return { kind: "folder", label };
   }
   if (files.length > 0) {
     const total = files.length + folders.length;
     const label = total === 1
       ? files[0]!.name
-      : `${files[0]!.name} 等 ${total} 项`;
+      : tr("{name} 等 {count} 项", "{name} ({count} items)", {
+        name: files[0]!.name,
+        count: total,
+      });
     return { kind: "file", label };
   }
   if (snapshot.selectedImage) {
-    return { kind: "image", label: snapshot.selectedImage.name?.trim() || "选中图片" };
+    return { kind: "image", label: snapshot.selectedImage.name?.trim() || tr("选中图片", "Selected image") };
   }
   const text = snapshot.selectedText?.trim() ?? "";
   if (text) {
@@ -137,13 +144,17 @@ export function buildBackgroundTaskPayload(params: {
   const sections: string[] = [instruction];
   const folderPaths = folders.map((f) => f.path).filter(Boolean);
   if (folderPaths.length > 0) {
-    sections.push(`目标文件夹：\n${folderPaths.join("\n")}`);
+    sections.push(
+      folderPaths.length === 1
+        ? tr("目标文件夹：\n{paths}", "Target folder:\n{paths}", { paths: folderPaths.join("\n") })
+        : tr("目标文件夹：\n{paths}", "Target folders:\n{paths}", { paths: folderPaths.join("\n") }),
+    );
   }
   if (selectedText) {
-    sections.push(`选中内容：\n${selectedText}`);
+    sections.push(tr("选中内容：\n{text}", "Selected content:\n{text}", { text: selectedText }));
   }
   if (snapshot.appName?.trim()) {
-    sections.push(`来源应用：${snapshot.appName.trim()}`);
+    sections.push(tr("来源应用：{app}", "Source app: {app}", { app: snapshot.appName.trim() }));
   }
 
   const cleanOwner = params.ownerAgentId?.trim() || undefined;

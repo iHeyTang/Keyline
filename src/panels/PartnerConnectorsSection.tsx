@@ -41,6 +41,7 @@ import {
   runtimeInstallManager,
 } from "../settings/runtime-install-manager";
 import { formatExternalChannelBadge } from "../shared/external-message-origin";
+import { tr, useI18n } from "../shared/i18n";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { AgentMarkdown } from "./AgentMarkdown";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
@@ -133,50 +134,91 @@ interface ConnectorPlatformCatalogItem {
   capabilities: readonly string[];
 }
 
-const PLATFORM_CATALOG: readonly ConnectorPlatformCatalogItem[] = [
-  {
-    platform: "wechat",
-    name: "微信（个人号）",
-    category: "即时通讯",
-    tagline: "微信官方 iLink 协议，手机微信扫码登录即用，免公网接入 1 对 1 私聊对话与输入状态提示",
-    capabilities: ["扫码即用", "1 对 1 私聊", "免公网部署"],
-  },
-  {
-    platform: "wecom",
-    name: "企业微信",
-    category: "办公协作",
-    tagline: "企业微信智能机器人 WebSocket 长连接，填写 Bot ID 与 Secret 免公网接入私聊与群聊",
-    capabilities: ["WebSocket 长连接", "私聊 / 群聊", "流式思考反馈"],
-  },
-  {
-    platform: "feishu",
-    name: "飞书 / Lark",
-    category: "办公协作",
-    tagline: "长连接免公网接入私聊与群聊，支持 @ 触发、旁听汇总与多伙伴同群接力",
-    capabilities: ["私聊 / 群聊", "观察汇总", "同群接力"],
-  },
-  {
-    platform: "dingtalk",
-    name: "钉钉",
-    category: "办公协作",
-    tagline: "Stream 模式直连企业群与单聊机器人，支持消息分诊与审批外发",
-    capabilities: ["Stream 长连接", "观察汇总", "审批外发"],
-  },
-  {
-    platform: "reddit",
-    name: "Reddit",
-    category: "社区信息流",
-    tagline: "支持免凭证 RSS 监听子版块与关键词动态，或通过 OAuth 授权交互",
-    capabilities: ["子版块监听", "关键词筛选", "RSS / OAuth"],
-  },
-  {
-    platform: "webhook",
-    name: "通用 Webhook",
-    category: "开放集成",
-    tagline: "推送定时汇报与监听结果到 Slack、Discord、企业微信、n8n 或任意 HTTP 服务，支持 HMAC-SHA256 签名",
-    capabilities: ["Slack / Discord / 企微", "HMAC 签名", "定时/监听直推"],
-  },
-];
+type TrFn = typeof tr;
+
+function getPlatformCatalog(t: TrFn): readonly ConnectorPlatformCatalogItem[] {
+  return [
+    {
+      platform: "wechat",
+      name: t("微信（个人号）", "WeChat (Personal)"),
+      category: t("即时通讯", "Messaging"),
+      tagline: t(
+        "微信官方 iLink 协议，手机微信扫码登录即用，免公网接入 1 对 1 私聊对话与输入状态提示",
+        "Official WeChat iLink protocol — scan with mobile WeChat to start 1-on-1 DMs and typing indicators without a public server.",
+      ),
+      capabilities: [t("扫码即用", "QR Sign-In"), t("1 对 1 私聊", "1-on-1 DM"), t("免公网部署", "No Public Server")],
+    },
+    {
+      platform: "wecom",
+      name: t("企业微信", "WeCom"),
+      category: t("办公协作", "Team Collaboration"),
+      tagline: t(
+        "企业微信智能机器人 WebSocket 长连接，填写 Bot ID 与 Secret 免公网接入私聊与群聊",
+        "WeCom Smart Bot via persistent WebSocket — enter Bot ID and Secret to connect DMs and group chats with no public server.",
+      ),
+      capabilities: [t("WebSocket 长连接", "WebSocket"), t("私聊 / 群聊", "DM & Groups"), t("流式思考反馈", "Streaming Status")],
+    },
+    {
+      platform: "feishu",
+      name: t("飞书 / Lark", "Feishu / Lark"),
+      category: t("办公协作", "Team Collaboration"),
+      tagline: t(
+        "长连接免公网接入私聊与群聊，支持 @ 触发、旁听汇总与多伙伴同群接力",
+        "Connect DMs and group chats via persistent connection with no public server — supports @mentions, digests, and multi-Partner group relay.",
+      ),
+      capabilities: [t("私聊 / 群聊", "DM & Groups"), t("观察汇总", "Observe & Digest"), t("同群接力", "Group Relay")],
+    },
+    {
+      platform: "dingtalk",
+      name: t("钉钉", "DingTalk"),
+      category: t("办公协作", "Team Collaboration"),
+      tagline: t(
+        "Stream 模式直连企业群与单聊机器人，支持消息分诊与审批外发",
+        "Connect directly to group and DM bots in Stream mode with message triage and outbound approval.",
+      ),
+      capabilities: [t("Stream 长连接", "Stream Mode"), t("观察汇总", "Observe & Digest"), t("审批外发", "Outbound Approval")],
+    },
+    {
+      platform: "reddit",
+      name: "Reddit",
+      category: t("社区信息流", "Community Feed"),
+      tagline: t(
+        "支持免凭证 RSS 监听子版块与关键词动态，或通过 OAuth 授权交互",
+        "Monitor subreddits and keywords via credential-free RSS, or connect with OAuth for full interaction.",
+      ),
+      capabilities: [t("子版块监听", "Subreddits"), t("关键词筛选", "Keywords"), "RSS / OAuth"],
+    },
+    {
+      platform: "webhook",
+      name: t("通用 Webhook", "Generic Webhook"),
+      category: t("开放集成", "Open Integration"),
+      tagline: t(
+        "推送定时汇报与监听结果到 Slack、Discord、企业微信、n8n 或任意 HTTP 服务，支持 HMAC-SHA256 签名",
+        "Push scheduled reports and alerts to Slack, Discord, WeCom, n8n, or any HTTP endpoint with optional HMAC-SHA256 signing.",
+      ),
+      capabilities: [t("Slack / Discord / 企微", "Slack / Discord / WeCom"), t("HMAC 签名", "HMAC Signing"), t("定时/监听直推", "Scheduled & Live Push")],
+    },
+  ];
+}
+
+function translateExternalCategory(category: string | undefined, t: TrFn): string {
+  if (!category) return t("连接器插件", "Connector Plugin");
+  if (category === "能力插件") return t("能力插件", "Plugins");
+  return category;
+}
+
+function translateExternalCapability(cap: string, t: TrFn): string {
+  switch (cap) {
+    case "扫码接入": return t("扫码接入", "QR Sign-In");
+    case "私聊 / 群聊": return t("私聊 / 群聊", "DM & Groups");
+    case "私聊对话": return t("私聊对话", "DM");
+    case "远程拍板": return t("远程拍板", "Remote Decision");
+    case "支持托管服务": return t("支持托管服务", "Managed Service");
+    case "长连接": return t("长连接", "Persistent Connection");
+    case "定时拉取": return t("定时拉取", "Scheduled Pull");
+    default: return cap;
+  }
+}
 
 const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -222,71 +264,85 @@ type QrUiState =
   | { phase: "success" }
   | { phase: "error"; message: string };
 
-const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
-  feishu: "飞书 / Lark",
-  dingtalk: "钉钉",
-  wechat: "微信（个人号）",
-  wecom: "企业微信",
-  slack: "Slack",
-  telegram: "Telegram",
-  email: "通用邮箱 (IMAP/SMTP)",
-  caldav: "CalDAV 日历",
-  notion: "Notion",
-  linear: "Linear",
-  github: "GitHub",
-  reddit: "Reddit",
-  webhook: "通用 Webhook",
-};
+function getPlatformLabels(t: TrFn): Record<ConnectorPlatform, string> {
+  return {
+    feishu: t("飞书 / Lark", "Feishu / Lark"),
+    dingtalk: t("钉钉", "DingTalk"),
+    wechat: t("微信（个人号）", "WeChat (Personal)"),
+    wecom: t("企业微信", "WeCom"),
+    slack: "Slack",
+    telegram: "Telegram",
+    email: t("通用邮箱 (IMAP/SMTP)", "Email (IMAP/SMTP)"),
+    caldav: t("CalDAV 日历", "CalDAV Calendar"),
+    notion: "Notion",
+    linear: "Linear",
+    github: "GitHub",
+    reddit: "Reddit",
+    webhook: t("通用 Webhook", "Generic Webhook"),
+  };
+}
 
-const PLATFORM_SHORT: Record<"desktop" | ConnectorPlatform, string> = {
-  desktop: "本机",
-  feishu: "飞书",
-  dingtalk: "钉钉",
-  wechat: "微信",
-  wecom: "企业微信",
-  slack: "Slack",
-  telegram: "Telegram",
-  email: "邮箱",
-  caldav: "CalDAV",
-  notion: "Notion",
-  linear: "Linear",
-  github: "GitHub",
-  reddit: "Reddit",
-  webhook: "Webhook",
-};
+function getPlatformShort(t: TrFn): Record<"desktop" | ConnectorPlatform, string> {
+  return {
+    desktop: t("本机", "Local"),
+    feishu: t("飞书", "Feishu"),
+    dingtalk: t("钉钉", "DingTalk"),
+    wechat: t("微信", "WeChat"),
+    wecom: t("企业微信", "WeCom"),
+    slack: "Slack",
+    telegram: "Telegram",
+    email: t("邮箱", "Email"),
+    caldav: "CalDAV",
+    notion: "Notion",
+    linear: "Linear",
+    github: "GitHub",
+    reddit: "Reddit",
+    webhook: "Webhook",
+  };
+}
 
-const STATUS_META: Record<ConnectorEndpointStatus, { label: string; state: "ready" | "busy" | "warn" | "offline" }> = {
-  connected: { label: "已连接", state: "ready" },
-  connecting: { label: "连接中", state: "busy" },
-  reconnecting: { label: "重连中", state: "warn" },
-  error: { label: "连接异常", state: "warn" },
-  idle: { label: "待启动", state: "offline" },
-  disabled: { label: "已停用", state: "offline" },
-};
+function getStatusMeta(t: TrFn): Record<ConnectorEndpointStatus, { label: string; state: "ready" | "busy" | "warn" | "offline" }> {
+  return {
+    connected: { label: t("已连接", "Connected"), state: "ready" },
+    connecting: { label: t("连接中", "Connecting"), state: "busy" },
+    reconnecting: { label: t("重连中", "Reconnecting"), state: "warn" },
+    error: { label: t("连接异常", "Error"), state: "warn" },
+    idle: { label: t("待启动", "Idle"), state: "offline" },
+    disabled: { label: t("已停用", "Disabled"), state: "offline" },
+  };
+}
 
-const MODE_LABELS: Record<ConnectorMode, string> = {
-  interactive: "实时交互",
-  observe_and_digest: "观察汇总",
-  draft_and_approve: "草稿待批",
-  tool_only: "仅工具",
-};
+function getModeLabels(t: TrFn): Record<ConnectorMode, string> {
+  return {
+    interactive: t("实时交互", "Interactive"),
+    observe_and_digest: t("观察汇总", "Observe & Digest"),
+    draft_and_approve: t("草稿待批", "Draft & Approve"),
+    tool_only: t("仅工具", "Tools Only"),
+  };
+}
 
-const GROUP_REPLY_CHOICE_LABELS: Record<ConnectorGroupReplyMode | "disabled", string> = {
-  mention_only: "仅被 @ 时回复",
-  smart_judge: "智能判断是否回复",
-  disabled: "禁用群聊",
-};
+function getGroupReplyChoiceLabels(t: TrFn): Record<ConnectorGroupReplyMode | "disabled", string> {
+  return {
+    mention_only: t("仅被 @ 时回复", "Reply on @mention only"),
+    smart_judge: t("智能判断是否回复", "Smart reply"),
+    disabled: t("禁用群聊", "Disable group chats"),
+  };
+}
 
-const GROUP_REPLY_CHOICE_HINTS: Record<ConnectorGroupReplyMode | "disabled", string> = {
-  mention_only: "入群消息默认全量接入上下文，仅被 @ 时触发回复",
-  smart_judge: "入群消息全量接入，被 @ 必回，其余消息每次先智能判断是否需要回复",
-  disabled: "不接收也不回复任何群聊消息",
-};
+function getGroupReplyChoiceHints(t: TrFn): Record<ConnectorGroupReplyMode | "disabled", string> {
+  return {
+    mention_only: t("入群消息默认全量接入上下文，仅被 @ 时触发回复", "Ingests all group messages into context; replies only when @mentioned."),
+    smart_judge: t("入群消息全量接入，被 @ 必回，其余消息每次先智能判断是否需要回复", "Ingests all group messages; always replies when @mentioned and smartly decides for other messages."),
+    disabled: t("不接收也不回复任何群聊消息", "Does not receive or reply to any group messages."),
+  };
+}
 
-const GROUP_SCOPE_LABELS: Record<"all" | "allowlist", string> = {
-  all: "全部已加入的群",
-  allowlist: "仅白名单群",
-};
+function getGroupScopeLabels(t: TrFn): Record<"all" | "allowlist", string> {
+  return {
+    all: t("全部已加入的群", "All joined groups"),
+    allowlist: t("仅白名单群", "Allowlisted groups only"),
+  };
+}
 
 function resolveUiGroupReplyMode(scope: Pick<ConnectorScopePolicy, "groupPolicy" | "groupReplyMode">): ConnectorGroupReplyMode {
   if (scope.groupReplyMode === "smart_judge" || scope.groupReplyMode === "mention_only") {
@@ -295,17 +351,21 @@ function resolveUiGroupReplyMode(scope: Pick<ConnectorScopePolicy, "groupPolicy"
   return scope.groupPolicy === "all_messages" ? "smart_judge" : "mention_only";
 }
 
-const DM_POLICY_LABELS: Record<"owner_only" | "allowlist" | "open", string> = {
-  owner_only: "仅本人私聊",
-  open: "允许所有私聊",
-  allowlist: "仅白名单私聊",
-};
+function getDmPolicyLabels(t: TrFn): Record<"owner_only" | "allowlist" | "open", string> {
+  return {
+    owner_only: t("仅本人私聊", "Owner only"),
+    open: t("允许所有私聊", "Allow all DMs"),
+    allowlist: t("仅白名单私聊", "Allowlisted DMs only"),
+  };
+}
 
-const OUTBOUND_POLICY_LABELS: Record<ConnectorOutboundPolicy, string> = {
-  require_approval: "对外发送需审批（本人单聊直发）",
-  auto_in_allowlist: "允许自动发送（免审批）",
-  read_only: "仅观察只读（禁止外发）",
-};
+function getOutboundPolicyLabels(t: TrFn): Record<ConnectorOutboundPolicy, string> {
+  return {
+    require_approval: t("对外发送需审批（本人单聊直发）", "Require approval (auto-send in owner DM)"),
+    auto_in_allowlist: t("允许自动发送（免审批）", "Auto-send without approval"),
+    read_only: t("仅观察只读（禁止外发）", "Observe only (no outbound)"),
+  };
+}
 
 const CONFIGURABLE_MODES: readonly ConnectorMode[] = ["interactive", "observe_and_digest"];
 
@@ -325,7 +385,7 @@ function errorText(err: unknown): string {
   if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
     return (err as { message: string }).message;
   }
-  return "操作失败，请检查配置后重试。";
+  return tr("操作失败，请检查配置后重试。", "Operation failed. Check your configuration and try again.");
 }
 
 function splitCsv(raw: string): string[] {
@@ -342,16 +402,16 @@ function createEmptyForm(
   const defaultLabel = isExt
     ? `${agentName} · ${meta?.name || platform.slice(4)}`
     : platform === "feishu"
-      ? `${agentName} · 飞书机器人`
+      ? tr("{agentName} · 飞书机器人", "{agentName} · Feishu Bot", { agentName })
       : platform === "dingtalk"
-        ? `${agentName} · 钉钉机器人`
+        ? tr("{agentName} · 钉钉机器人", "{agentName} · DingTalk Bot", { agentName })
         : platform === "wechat"
-          ? `${agentName} · 微信机器人`
+          ? tr("{agentName} · 微信机器人", "{agentName} · WeChat Bot", { agentName })
           : platform === "wecom"
-            ? `${agentName} · 企业微信机器人`
+            ? tr("{agentName} · 企业微信机器人", "{agentName} · WeCom Bot", { agentName })
             : platform === "webhook"
-              ? `${agentName} · Webhook 推送`
-              : `${agentName} · Reddit 监听`;
+              ? tr("{agentName} · Webhook 推送", "{agentName} · Webhook Push", { agentName })
+              : tr("{agentName} · Reddit 监听", "{agentName} · Reddit Monitor", { agentName });
   return {
     platform,
     label: defaultLabel,
@@ -479,13 +539,25 @@ export function PartnerConnectorsSection({
   onOpenRemoteApprovalSettings?: () => void;
   onOpenGlobalConnections?: () => void;
 }) {
+  const { tr } = useI18n();
+  const platformCatalog = useMemo(() => getPlatformCatalog(tr), [tr]);
+  const platformLabels = useMemo(() => getPlatformLabels(tr), [tr]);
+  const platformShort = useMemo(() => getPlatformShort(tr), [tr]);
+  const statusMeta = useMemo(() => getStatusMeta(tr), [tr]);
+  const modeLabels = useMemo(() => getModeLabels(tr), [tr]);
+  const groupReplyChoiceLabels = useMemo(() => getGroupReplyChoiceLabels(tr), [tr]);
+  const groupReplyChoiceHints = useMemo(() => getGroupReplyChoiceHints(tr), [tr]);
+  const groupScopeLabels = useMemo(() => getGroupScopeLabels(tr), [tr]);
+  const dmPolicyLabels = useMemo(() => getDmPolicyLabels(tr), [tr]);
+  const outboundPolicyLabels = useMemo(() => getOutboundPolicyLabels(tr), [tr]);
+
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
   const [allEndpoints, setAllEndpoints] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalogMeta, setPlatformCatalogMeta] = useState<ConnectorPlatformMeta[]>([]);
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState<ConnectorFormState>(() => createEmptyForm("feishu", agentName || "伙伴"));
+  const [form, setForm] = useState<ConnectorFormState>(() => createEmptyForm("feishu", agentName || tr("伙伴", "Partner")));
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectorVerifyResult | null>(null);
@@ -521,23 +593,30 @@ export function PartnerConnectorsSection({
       .map((m) => ({
         platform: m.platform,
         name: m.name,
-        category: m.category || "连接器插件",
+        category: translateExternalCategory(m.category, tr),
         tagline: m.tagline,
-        capabilities: m.capabilities,
+        capabilities: m.capabilities.map((cap) => translateExternalCapability(cap, tr)),
       }));
-    return [...PLATFORM_CATALOG, ...extItems];
-  }, [platformCatalogMeta]);
+    return [...platformCatalog, ...extItems];
+  }, [platformCatalog, platformCatalogMeta, tr]);
 
   const getLogo = useCallback((platform: ConnectorPlatform) =>
     resolvePlatformLogoSrc(platform, catalogByPlatform, PLATFORM_LOGOS), [catalogByPlatform]);
 
-  const getLabel = useCallback((platform: ConnectorPlatform) =>
-    resolvePlatformDisplayLabel(platform, catalogByPlatform, PLATFORM_LABELS), [catalogByPlatform]);
+  const getLabel = useCallback((platform: ConnectorPlatform) => {
+    if (!isExternalPlatformId(platform) && platformLabels[platform]) {
+      return platformLabels[platform];
+    }
+    return resolvePlatformDisplayLabel(platform, catalogByPlatform, platformLabels);
+  }, [catalogByPlatform, platformLabels]);
 
   const getShort = useCallback((platform: "desktop" | ConnectorPlatform) => {
-    if (platform === "desktop") return "本机";
-    return resolvePlatformShortLabel(platform, catalogByPlatform, PLATFORM_SHORT);
-  }, [catalogByPlatform]);
+    if (platform === "desktop") return tr("本机", "Local");
+    if (!isExternalPlatformId(platform) && platformShort[platform]) {
+      return platformShort[platform];
+    }
+    return resolvePlatformShortLabel(platform, catalogByPlatform, platformShort);
+  }, [catalogByPlatform, platformShort, tr]);
 
   const renderDynamicPlatformIcon = useCallback((platform: ConnectorPlatform) => (
     <img
@@ -743,7 +822,7 @@ export function PartnerConnectorsSection({
 
   const openCreateModal = (platform: ConnectorPlatform) => {
     const meta = catalogByPlatform.get(platform);
-    setForm(createEmptyForm(platform, agentName || "伙伴", meta));
+    setForm(createEmptyForm(platform, agentName || tr("伙伴", "Partner"), meta));
     const boundEndpointIds = new Set(records.map((r) => r.endpoint.id));
     const reusable = allEndpoints.filter(
       (item) => item.endpoint.platform === platform && !boundEndpointIds.has(item.endpoint.id),
@@ -1109,7 +1188,11 @@ export function PartnerConnectorsSection({
             </div>
           </div>
           <span className="pp-conn-tile-cta">
-            {reusableCount > 0 ? `可选已有 (${reusableCount})` : connectedCount > 0 ? `+ 再添一个` : "接入"}
+            {reusableCount > 0
+              ? tr("可选已有 ({count})", "Use existing ({count})", { count: reusableCount })
+              : connectedCount > 0
+                ? tr("+ 再添一个", "+ Add another")
+                : tr("接入", "Connect")}
           </span>
         </div>
         <p className="pp-conn-tile-desc">{item.tagline}</p>
@@ -1128,16 +1211,30 @@ export function PartnerConnectorsSection({
       <div className="pp-set-card">
         <div className="pp-set-row" style={{ alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <div className="pp-set-copy">
-            <span className="pp-set-label">软件级公共桥接</span>
+            <span className="pp-set-label">{tr("软件级公共桥接", "App-Level Shared Bridges")}</span>
             <span className="pp-set-desc">
               {softwareSharedBridges.length > 0
-                ? `已通过软件连接池自动共享：${softwareSharedBridges.map((s) => `${getShort(s.endpoint.platform)}（${s.endpoint.label}）`).join("、")}。GitHub 读写与飞书文档可直接按需使用，无需重复绑定。`
-                : "所有外部账号与机器人均托管在软件层（支持同平台多实例）；在此绑定或解绑仅调整当前伙伴的聊天归属，不会删除底层连接与密钥。"}
+                ? tr(
+                    "已通过软件连接池自动共享：{bridges}。GitHub 读写与飞书文档可直接按需使用，无需重复绑定。",
+                    "Automatically shared via the app connection pool: {bridges}. GitHub access and Feishu Docs can be used on demand without binding again.",
+                    {
+                      bridges: softwareSharedBridges
+                        .map((s) => tr("{platform}（{label}）", "{platform} ({label})", {
+                          platform: getShort(s.endpoint.platform),
+                          label: s.endpoint.label,
+                        }))
+                        .join(tr("、", ", ")),
+                    },
+                  )
+                : tr(
+                    "所有外部账号与机器人均托管在软件层（支持同平台多实例）；在此绑定或解绑仅调整当前伙伴的聊天归属，不会删除底层连接与密钥。",
+                    "All external accounts and bots are managed at the app level (multiple instances per platform supported). Binding or unbinding here only changes which Partner owns the chat and never deletes underlying connections or credentials.",
+                  )}
             </span>
           </div>
           {onOpenGlobalConnections && (
             <Button variant="capsule" size="small" onClick={onOpenGlobalConnections}>
-              管理全局连接
+              {tr("管理全局连接", "Manage Global Connections")}
             </Button>
           )}
         </div>
@@ -1147,9 +1244,12 @@ export function PartnerConnectorsSection({
         <div className="pp-set-card">
           <div className="pp-set-row">
             <div className="pp-set-copy">
-              <span className="pp-set-label">先创建伙伴再接入外部平台</span>
+              <span className="pp-set-label">{tr("先创建伙伴再接入外部平台", "Create Partner before adding connections")}</span>
               <span className="pp-set-desc">
-                点击底部「创建伙伴」保存后，即可从下方平台列表中接入一个或多个外部渠道。密钥仅加密保存在系统钥匙串。
+                {tr(
+                  "点击底部「创建伙伴」保存后，即可从下方平台列表中接入一个或多个外部渠道。密钥仅加密保存在系统钥匙串。",
+                  "Click \"Create Partner\" at the bottom to save first, then connect one or more external platforms below. Credentials are stored encrypted in your system keychain.",
+                )}
               </span>
             </div>
           </div>
@@ -1159,7 +1259,7 @@ export function PartnerConnectorsSection({
       {agentId && loading && records.length === 0 && (
         <div className="pp-set-card">
           <div className="pp-set-row">
-            <span className="pp-set-desc">正在加载该伙伴的外部连接…</span>
+            <span className="pp-set-desc">{tr("正在加载该伙伴的外部连接…", "Loading connections for this Partner…")}</span>
           </div>
         </div>
       )}
@@ -1169,7 +1269,7 @@ export function PartnerConnectorsSection({
         <div className="pp-set-section">
           <div className="pp-set-section-head pp-set-section-head-bar">
             <div className="pp-set-section-title-group">
-              <h3>已接入</h3>
+              <h3>{tr("已接入", "Connected")}</h3>
               <span className="pp-set-count-tag">{records.length}</span>
             </div>
             <div className="pp-set-inline-actions">
@@ -1179,7 +1279,7 @@ export function PartnerConnectorsSection({
                   className="pp-set-action-btn pp-set-head-btn"
                   onClick={() => { void handleDigest(); }}
                 >
-                  汇总动态 ({totalUndigested})
+                  {tr("汇总动态 ({count})", "Digest ({count})", { count: totalUndigested })}
                 </button>
               )}
               {unconnectedPlatforms.length > 0 && connectedPlatforms.map((item) => (
@@ -1189,7 +1289,7 @@ export function PartnerConnectorsSection({
                   className="pp-set-inline-btn"
                   onClick={() => openCreateModal(item.platform)}
                 >
-                  + 添加{getShort(item.platform)}
+                  {tr("+ 添加{platform}", "+ Add {platform}", { platform: getShort(item.platform) })}
                 </button>
               ))}
             </div>
@@ -1197,7 +1297,7 @@ export function PartnerConnectorsSection({
 
           <div className="pp-set-card pp-conn-live-card">
             {records.map((record) => {
-              const st = STATUS_META[record.endpoint.status] ?? STATUS_META.idle;
+              const st = statusMeta[record.endpoint.status] ?? statusMeta.idle;
               const busy = busyBindingId === record.binding.id;
               const liveState = record.binding.enabled ? st.state : "offline";
               const platformShort = getShort(record.endpoint.platform);
@@ -1224,7 +1324,7 @@ export function PartnerConnectorsSection({
                         </div>
                         <div className="pp-conn-live-sub">
                           <span className="pp-conn-status-text" data-state={liveState}>
-                            {record.binding.enabled ? st.label : "已停用"}
+                            {record.binding.enabled ? st.label : tr("已停用", "Disabled")}
                           </span>
                           {connThreads.length > 0 && (
                             <>
@@ -1234,12 +1334,16 @@ export function PartnerConnectorsSection({
                                 className="pp-conn-live-stat-btn"
                                 onClick={() => openEditModal(record, "sessions")}
                               >
-                                {connThreads.length} 个会话
+                                {connThreads.length === 1
+                                  ? tr("{count} 个会话", "{count} session", { count: connThreads.length })
+                                  : tr("{count} 个会话", "{count} sessions", { count: connThreads.length })}
                               </button>
                             </>
                           )}
                           {record.undigestedCount > 0 && (
-                            <span className="pp-conn-live-stat">· {record.undigestedCount} 条待汇总</span>
+                            <span className="pp-conn-live-stat">
+                              {tr("· {count} 条待汇总", "· {count} pending digest", { count: record.undigestedCount })}
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1253,7 +1357,9 @@ export function PartnerConnectorsSection({
                           disabled={busy}
                           onClick={() => { void handleSync(record.binding.id); }}
                         >
-                          {record.endpoint.platform === "reddit" || record.endpoint.platform === "webhook" ? "同步" : "重连"}
+                          {record.endpoint.platform === "reddit" || record.endpoint.platform === "webhook"
+                            ? tr("同步", "Sync")
+                            : tr("重连", "Reconnect")}
                         </button>
                         <button
                           type="button"
@@ -1261,16 +1367,16 @@ export function PartnerConnectorsSection({
                           disabled={busy}
                           onClick={() => openEditModal(record)}
                         >
-                          配置
+                          {tr("配置", "Configure")}
                         </button>
                         <button
                           type="button"
                           className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
                           disabled={busy}
-                          title="仅解除与当前伙伴的绑定，不会删除软件连接池里的机器人与密钥"
+                          title={tr("仅解除与当前伙伴的绑定，不会删除软件连接池里的机器人与密钥", "Unbinds from this Partner only without deleting the bot or credentials from the app connection pool")}
                           onClick={() => { void handleDelete(record.binding.id); }}
                         >
-                          解绑
+                          {tr("解绑", "Unbind")}
                         </button>
                       </div>
                       <span className="pp-conn-trail-sep" aria-hidden="true" />
@@ -1284,17 +1390,23 @@ export function PartnerConnectorsSection({
 
                   {record.binding.enabled && isChatPlatform && record.endpoint.platform !== "wechat" && record.binding.scope.groupPolicy === "disabled" && (
                     <div className="pp-conn-warn-banner">
-                      当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。
+                      {tr(
+                        "当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。",
+                        "Group chat replies are currently disabled. @mentioning the bot in groups will not trigger replies. You can enable this in Configure.",
+                      )}
                     </div>
                   )}
                   {record.binding.enabled && isChatPlatform && record.endpoint.platform !== "wechat" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
                     <div className="pp-conn-warn-banner">
-                      当前为「仅白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。
+                      {tr(
+                        "当前为「仅白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。",
+                        "Set to \"Allowlisted groups only\" with no group IDs configured — all group messages will be ignored.",
+                      )}
                     </div>
                   )}
                   {record.endpoint.lastError && record.binding.enabled && (
                     <div className="pp-conn-warn-banner">
-                      最近异常：{record.endpoint.lastError}
+                      {tr("最近异常：{error}", "Last error: {error}", { error: record.endpoint.lastError })}
                     </div>
                   )}
                 </div>
@@ -1311,21 +1423,25 @@ export function PartnerConnectorsSection({
             <div className="pp-set-section-title-group">
               <h3>
                 {!agentId || records.length === 0
-                  ? "可接入平台"
+                  ? tr("可接入平台", "Available Platforms")
                   : unconnectedPlatforms.length > 0
-                    ? "未接入"
-                    : "添加更多连接"}
+                    ? tr("未接入", "Not Connected")
+                    : tr("添加更多连接", "Add More Connections")}
               </h3>
               <span className="pp-set-hint">
                 {!agentId || records.length === 0
-                  ? `${effectiveCatalog.length} 个平台`
+                  ? (effectiveCatalog.length === 1
+                    ? tr("{count} 个平台", "{count} platform", { count: effectiveCatalog.length })
+                    : tr("{count} 个平台", "{count} platforms", { count: effectiveCatalog.length }))
                   : unconnectedPlatforms.length > 0
-                    ? `${unconnectedPlatforms.length} 个平台`
-                    : "支持同一伙伴挂载多个同平台机器人或账号"}
+                    ? (unconnectedPlatforms.length === 1
+                      ? tr("{count} 个平台", "{count} platform", { count: unconnectedPlatforms.length })
+                      : tr("{count} 个平台", "{count} platforms", { count: unconnectedPlatforms.length }))
+                    : tr("支持同一伙伴挂载多个同平台机器人或账号", "A Partner can bind multiple bots or accounts on the same platform")}
               </span>
             </div>
             {records.length === 0 && (
-              <span className="pp-set-hint">密钥仅加密保存在系统钥匙串</span>
+              <span className="pp-set-hint">{tr("密钥仅加密保存在系统钥匙串", "Credentials are encrypted in your system keychain")}</span>
             )}
           </div>
 
@@ -1348,7 +1464,10 @@ export function PartnerConnectorsSection({
         open={modalOpen}
         title={(
           <ModalTitleWithClose
-            title={form.bindingId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
+            title={form.bindingId
+              ? tr("配置 {platform}", "Configure {platform}", { platform: getLabel(form.platform) })
+              : tr("接入 {platform}", "Connect {platform}", { platform: getLabel(form.platform) })}
+            closeLabel={tr("关闭", "Close")}
             onClose={handleCloseConnectorModal}
           />
         )}
@@ -1365,7 +1484,7 @@ export function PartnerConnectorsSection({
         actions={isQrFlowActive ? (
           <div className="kplugin-modal-actions">
             <Button variant="text" size="small" onClick={handleCloseConnectorModal}>
-              关闭
+              {tr("关闭", "Close")}
             </Button>
           </div>
         ) : undefined}
@@ -1383,24 +1502,26 @@ export function PartnerConnectorsSection({
                 </span>
                 <span className="pp-conn-tile-cat">
                   {form.bindingId
-                    ? (editTab === "sessions" ? "该连接下已接入的群聊与私聊" : "调整该连接的策略与凭证")
+                    ? (editTab === "sessions"
+                      ? tr("该连接下已接入的群聊与私聊", "Connected group chats and DMs on this connection")
+                      : tr("调整该连接的策略与凭证", "Adjust policies and credentials for this connection"))
                     : isExternalPlatformId(form.platform)
-                      ? (catalogByPlatform.get(form.platform)?.tagline || "通过连接器插件接入")
+                      ? (catalogByPlatform.get(form.platform)?.tagline || tr("通过连接器插件接入", "Connect via connector plugin"))
                       : form.platform === "reddit"
-                        ? "输入子版块即可免登录订阅动态"
+                        ? tr("输入子版块即可免登录订阅动态", "Enter subreddits to subscribe without signing in")
                         : form.platform === "webhook"
-                          ? "粘贴目标 Webhook URL 即可接收定时汇报与自动推送"
+                          ? tr("粘贴目标 Webhook URL 即可接收定时汇报与自动推送", "Paste a target Webhook URL to receive scheduled reports and automated pushes")
                           : form.platform === "wecom"
-                            ? "填写企业微信智能机器人 Bot ID 与 Secret，WebSocket 长连接免公网直连"
+                            ? tr("填写企业微信智能机器人 Bot ID 与 Secret，WebSocket 长连接免公网直连", "Enter your WeCom Smart Bot ID and Secret to connect via persistent WebSocket with no public server")
                             : form.platform === "wechat"
-                              ? "手机微信扫码确认即可自动获取凭证并启动 1 对 1 私聊长轮询"
-                              : "手机扫码即可自动创建机器人并连接"}
+                              ? tr("手机微信扫码确认即可自动获取凭证并启动 1 对 1 私聊长轮询", "Scan with mobile WeChat to automatically obtain credentials and start 1-on-1 DM long polling")
+                              : tr("手机扫码即可自动创建机器人并连接", "Scan on your phone to automatically create and connect a bot")}
                 </span>
               </div>
             </div>
 
             {showSessionsTab && (
-              <div className="pp-set-pills" role="tablist" aria-label="连接设置视图">
+              <div className="pp-set-pills" role="tablist" aria-label={tr("连接设置视图", "Connection settings view")}>
                 <button
                   type="button"
                   role="tab"
@@ -1409,7 +1530,7 @@ export function PartnerConnectorsSection({
                   aria-pressed={editTab === "settings"}
                   onClick={() => setEditTab("settings")}
                 >
-                  连接配置
+                  {tr("连接配置", "Configuration")}
                 </button>
                 <button
                   type="button"
@@ -1419,13 +1540,15 @@ export function PartnerConnectorsSection({
                   aria-pressed={editTab === "sessions"}
                   onClick={() => setEditTab("sessions")}
                 >
-                  {activeModalThreads.length > 0 ? `外部会话 (${activeModalThreads.length})` : "外部会话"}
+                  {activeModalThreads.length > 0
+                    ? tr("外部会话 ({count})", "Sessions ({count})", { count: activeModalThreads.length })
+                    : tr("外部会话", "Sessions")}
                 </button>
               </div>
             )}
 
             {!form.bindingId && (reusableEndpointsForModal.length > 0 || isQrPlatform(form.platform)) && (
-              <div className="pp-set-pills" role="tablist" aria-label="接入方式">
+              <div className="pp-set-pills" role="tablist" aria-label={tr("接入方式", "Connection method")}>
                 {reusableEndpointsForModal.length > 0 && (
                   <button
                     type="button"
@@ -1439,7 +1562,7 @@ export function PartnerConnectorsSection({
                       setTestResult(null);
                     }}
                   >
-                    选择已有连接 ({reusableEndpointsForModal.length})
+                    {tr("选择已有连接 ({count})", "Use Existing ({count})", { count: reusableEndpointsForModal.length })}
                   </button>
                 )}
                 {isQrPlatform(form.platform) && (
@@ -1455,7 +1578,7 @@ export function PartnerConnectorsSection({
                       setTestResult(null);
                     }}
                   >
-                    扫码新建
+                    {tr("扫码新建", "QR Setup")}
                   </button>
                 )}
                 <button
@@ -1469,13 +1592,13 @@ export function PartnerConnectorsSection({
                     setModalError(null);
                   }}
                 >
-                  {isQrPlatform(form.platform) ? "手动新建" : "新建连接"}
+                  {isQrPlatform(form.platform) ? tr("手动新建", "Manual Setup") : tr("新建连接", "New Connection")}
                 </button>
               </div>
             )}
 
             {!form.bindingId && form.platform === "reddit" && (
-              <div className="pp-set-pills" role="tablist" aria-label="Reddit 接入方式">
+              <div className="pp-set-pills" role="tablist" aria-label={tr("Reddit 接入方式", "Reddit connection mode")}>
                 <button
                   type="button"
                   role="tab"
@@ -1484,7 +1607,7 @@ export function PartnerConnectorsSection({
                   aria-pressed={form.redditMode === "rss"}
                   onClick={() => setForm((prev) => ({ ...prev, redditMode: "rss" }))}
                 >
-                  免登录订阅
+                  {tr("免登录订阅", "RSS (No Login)")}
                 </button>
                 <button
                   type="button"
@@ -1494,7 +1617,7 @@ export function PartnerConnectorsSection({
                   aria-pressed={form.redditMode === "oauth"}
                   onClick={() => setForm((prev) => ({ ...prev, redditMode: "oauth" }))}
                 >
-                  OAuth 授权
+                  {tr("OAuth 授权", "OAuth")}
                 </button>
               </div>
             )}
@@ -1506,18 +1629,25 @@ export function PartnerConnectorsSection({
               {activeModalThreads.length === 0 ? (
                 <div className="pp-set-card">
                   <div className="pp-conn-modal-threads-empty">
-                    <span className="pp-set-label">暂无外部会话</span>
+                    <span className="pp-set-label">{tr("暂无外部会话", "No external sessions yet")}</span>
                     <span className="pp-set-desc">
                       {form.platform === "feishu"
-                        ? "把机器人拉入飞书群或开始私聊后会自动同步到这里；若刚拉群尚未显示，可点击下方「刷新群聊」。"
-                        : `在${getShort(form.platform)}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。`}
+                        ? tr(
+                            "把机器人拉入飞书群或开始私聊后会自动同步到这里；若刚拉群尚未显示，可点击下方「刷新群聊」。",
+                            "Add the bot to a Feishu group or start a DM and it will sync here automatically. If a newly joined group hasn't appeared yet, click \"Refresh Groups\" below.",
+                          )
+                        : tr(
+                            "在{platform}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。",
+                            "Once you chat with this connection via {platform} DM or group, the session will appear here automatically.",
+                            { platform: getShort(form.platform) },
+                          )}
                     </span>
                   </div>
                 </div>
               ) : (
                 <>
                   <div className="pp-conn-modal-threads-hint">
-                    各渠道独立上下文，共享长期记忆。点击任意会话直接进入对话。
+                    {tr("各渠道独立上下文，共享长期记忆。点击任意会话直接进入对话。", "Each channel keeps its own context while sharing long-term memory. Click any session to open the conversation.")}
                   </div>
                   <div className="pp-set-card pp-conn-modal-threads-card">
                     <div className="pp-conn-modal-threads-list">
@@ -1552,7 +1682,15 @@ export function PartnerConnectorsSection({
                               setModalOpen(false);
                               onOpenChannel?.(th.channelId);
                             }}
-                            title={`${badge.tooltip}${th.externalChatId ? ` (${th.externalChatId})` : ""} · ${th.turnCount} 轮对话`}
+                            title={tr(
+                              "{tooltip}{chatId} · {count} 轮对话",
+                              th.turnCount === 1 ? "{tooltip}{chatId} · {count} turn" : "{tooltip}{chatId} · {count} turns",
+                              {
+                                tooltip: badge.tooltip,
+                                chatId: th.externalChatId ? ` (${th.externalChatId})` : "",
+                                count: th.turnCount,
+                              },
+                            )}
                           >
                             {logoUrl && (
                               <img
@@ -1573,7 +1711,11 @@ export function PartnerConnectorsSection({
                             >
                               {badge.channelScopeLabel}
                             </span>
-                            <span className="pp-conn-thread-turns">{th.turnCount} 轮</span>
+                            <span className="pp-conn-thread-turns">
+                              {th.turnCount === 1
+                                ? tr("{count} 轮", "{count} turn", { count: th.turnCount })
+                                : tr("{count} 轮", "{count} turns", { count: th.turnCount })}
+                            </span>
                             <span className="pp-conn-thread-chev" aria-hidden="true">›</span>
                           </button>
                         );
@@ -1590,22 +1732,29 @@ export function PartnerConnectorsSection({
                     disabled={syncingChats}
                     onClick={() => { void handleSyncChats(form.bindingId); }}
                   >
-                    {syncingChats ? "刷新中…" : "刷新群聊"}
+                    {syncingChats ? tr("刷新中…", "Refreshing…") : tr("刷新群聊", "Refresh Groups")}
                   </Button>
                 )}
-                <Button variant="text" onClick={() => setModalOpen(false)}>关闭</Button>
+                <Button variant="text" onClick={() => setModalOpen(false)}>{tr("关闭", "Close")}</Button>
               </div>
             </div>
           ) : !form.bindingId && setupMode === "existing" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <p className="pp-set-desc" style={{ margin: 0 }}>
-                直接复用软件连接池中已接入的 {getLabel(form.platform)}，无需重复扫码或填密钥。
-                {isImChatPlatform(form.platform) && "（每个 IM 机器人同时仅归属 1 个聊天伙伴，已被占用时可一键转绑）"}
+                {tr(
+                  "直接复用软件连接池中已接入的 {platform}，无需重复扫码或填密钥。",
+                  "Reuse an existing {platform} connection from the app pool without scanning again or re-entering credentials.",
+                  { platform: getLabel(form.platform) },
+                )}
+                {isImChatPlatform(form.platform) && tr(
+                  "（每个 IM 机器人同时仅归属 1 个聊天伙伴，已被占用时可一键转绑）",
+                  " (Each IM bot belongs to one Partner at a time; if already assigned, you can transfer it in one click.)",
+                )}
               </p>
               <div className="pp-set-card pp-conn-live-card">
                 {reusableEndpointsForModal.map((item) => {
                   const ep = item.endpoint;
-                  const st = STATUS_META[ep.status] ?? STATUS_META.idle;
+                  const st = statusMeta[ep.status] ?? statusMeta.idle;
                   const liveState = ep.enabled ? st.state : "offline";
                   const otherHolders = item.bindings.filter((b) => b.agentId !== agentId);
                   const occupiedByOther = isImChatPlatform(ep.platform) && otherHolders.length > 0;
@@ -1624,14 +1773,18 @@ export function PartnerConnectorsSection({
                             </div>
                             <div className="pp-conn-live-sub">
                               <span className="pp-conn-status-text" data-state={liveState}>
-                                {ep.enabled ? st.label : "已停用"}
+                                {ep.enabled ? st.label : tr("已停用", "Disabled")}
                               </span>
                               {occupiedByOther ? (
                                 <span className="pp-conn-live-stat">
-                                  · 当前由「{otherHolders.map((b) => b.agentName).join("、")}」接管聊天
+                                  {tr(
+                                    "· 当前由「{names}」接管聊天",
+                                    "· Currently handled by {names}",
+                                    { names: otherHolders.map((b) => b.agentName).join(tr("、", ", ")) },
+                                  )}
                                 </span>
                               ) : (
-                                <span className="pp-conn-live-stat">· 空闲可用</span>
+                                <span className="pp-conn-live-stat">{tr("· 空闲可用", "· Available")}</span>
                               )}
                             </div>
                           </div>
@@ -1643,7 +1796,11 @@ export function PartnerConnectorsSection({
                             disabled={saving}
                             onClick={() => { void handleBindExistingEndpoint(item, occupiedByOther); }}
                           >
-                            {saving ? "绑定中…" : occupiedByOther ? "转绑给我" : "绑定此连接"}
+                            {saving
+                              ? tr("绑定中…", "Binding…")
+                              : occupiedByOther
+                                ? tr("转绑给我", "Transfer Here")
+                                : tr("绑定此连接", "Bind Connection")}
                           </Button>
                         </div>
                       </div>
@@ -1658,9 +1815,9 @@ export function PartnerConnectorsSection({
                   size="small"
                   onClick={() => setSetupMode(isQrPlatform(form.platform) ? "qr" : "manual")}
                 >
-                  + 改为新建连接
+                  {tr("+ 改为新建连接", "+ Create New Connection")}
                 </Button>
-                <Button variant="text" size="small" onClick={() => setModalOpen(false)}>取消</Button>
+                <Button variant="text" size="small" onClick={() => setModalOpen(false)}>{tr("取消", "Cancel")}</Button>
               </div>
             </div>
           ) : !form.bindingId && isQrPlatform(form.platform) && setupMode === "qr" ? (
@@ -1732,7 +1889,7 @@ export function PartnerConnectorsSection({
               {needsSidecarInstall && !skipSidecarInstall && activeSidecarTarget && activeExtMeta ? (
                 <SidecarInstallerBanner
                   target={activeSidecarTarget}
-                  skipLabel="我已在 Docker / 终端启动，直接获取二维码"
+                  skipLabel={tr("我已在 Docker / 终端启动，直接获取二维码", "Already running in Docker / terminal — fetch QR code")}
                   onSkip={() => { setSkipSidecarInstall(true); setQrNonce((n) => n + 1); }}
                   onBackgrounded={() => setModalOpen(false)}
                   onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
@@ -1749,16 +1906,16 @@ export function PartnerConnectorsSection({
                   <div className="kplugin-callout" data-tone="error">
                     <div className="kplugin-callout-head">
                       <CalloutAlertIcon tone="error" />
-                      <span>获取登录二维码失败</span>
+                      <span>{tr("获取登录二维码失败", "Failed to fetch QR code")}</span>
                     </div>
                     <div className="kplugin-callout-copy">{qrState.message}</div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
                     <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>
-                      重新生成二维码
+                      {tr("重新生成二维码", "Regenerate QR Code")}
                     </Button>
                     <Button variant="text" size="small" onClick={() => setSetupMode("manual")}>
-                      改用手动配置
+                      {tr("改用手动配置", "Configure Manually")}
                     </Button>
                   </div>
                 </div>
@@ -1766,19 +1923,19 @@ export function PartnerConnectorsSection({
               <div className="pp-conn-qr-frame" data-phase={qrState.phase}>
                 {qrState.phase === "loading" || qrState.phase === "idle" ? (
                   <div className="pp-conn-qr-placeholder">
-                    <span className="pp-set-hint">正在生成授权二维码…</span>
+                    <span className="pp-set-hint">{tr("正在生成授权二维码…", "Generating authorization QR code…")}</span>
                   </div>
                 ) : qrState.phase === "waiting" ? (
                   <img
                     className="pp-conn-qr-img"
                     src={qrState.qrDataUrl}
-                    alt={`请使用${getShort(form.platform)}扫描二维码`}
+                    alt={tr("请使用{platform}扫描二维码", "Scan QR code with {platform}", { platform: getShort(form.platform) })}
                     draggable={false}
                   />
                 ) : (
                   <div className="pp-conn-qr-placeholder pp-conn-qr-ok">
                     <span className="pp-conn-qr-check" aria-hidden="true">✓</span>
-                    <span>已授权并完成接入</span>
+                    <span>{tr("已授权并完成接入", "Authorized and connected")}</span>
                   </div>
                 )}
               </div>
@@ -1787,10 +1944,15 @@ export function PartnerConnectorsSection({
               <div className="pp-conn-qr-copy">
                 <p className="pp-conn-qr-lead">
                   {qrState.phase === "success"
-                    ? `正在为「${agentName || "伙伴"}」启动${getShort(form.platform)}连接…`
+                    ? tr("正在为「{agentName}」启动{platform}连接…", "Starting {platform} connection for \"{agentName}\"…", {
+                        agentName: agentName || tr("伙伴", "Partner"),
+                        platform: getShort(form.platform),
+                      })
                     : form.platform === "wechat"
-                      ? "打开手机微信扫一扫并点击确认，授权后自动绑定 1 对 1 私聊"
-                      : `打开手机${getShort(form.platform)}扫一扫，确认后自动创建并完成绑定`}
+                      ? tr("打开手机微信扫一扫并点击确认，授权后自动绑定 1 对 1 私聊", "Scan with mobile WeChat and tap Confirm to automatically bind 1-on-1 DM")
+                      : tr("打开手机{platform}扫一扫，确认后自动创建并完成绑定", "Scan with mobile {platform} and confirm to automatically create and bind the bot", {
+                          platform: getShort(form.platform),
+                        })}
                 </p>
 
                 {qrState.phase === "waiting" && (
@@ -1798,18 +1960,20 @@ export function PartnerConnectorsSection({
                     <span className="pp-conn-qr-pulse" aria-hidden="true" />
                     <span>
                       {qrState.scanned
-                        ? `已扫码，请在手机${getShort(form.platform)}上点击确认…`
-                        : "等待手机端扫码确认…"}
+                        ? tr("已扫码，请在手机{platform}上点击确认…", "Scanned — tap Confirm in mobile {platform}…", {
+                            platform: getShort(form.platform),
+                          })
+                        : tr("等待手机端扫码确认…", "Waiting for scan and confirmation…")}
                     </span>
                     {qrState.userCode && (
-                      <span className="pp-conn-qr-code">校验码：{qrState.userCode}</span>
+                      <span className="pp-conn-qr-code">{tr("校验码：{code}", "Code: {code}", { code: qrState.userCode })}</span>
                     )}
                     <button
                       type="button"
                       className="pp-set-inline-btn"
                       onClick={() => setQrNonce((n) => n + 1)}
                     >
-                      刷新
+                      {tr("刷新", "Refresh")}
                     </button>
                   </div>
                 )}
@@ -1825,7 +1989,7 @@ export function PartnerConnectorsSection({
                       data-active={feishuRegion === "feishu" || undefined}
                       onClick={() => setFeishuRegion("feishu")}
                     >
-                      飞书国内版
+                      {tr("飞书国内版", "Feishu (China)")}
                     </button>
                     <span className="pp-set-hint">·</span>
                     <button
@@ -1835,11 +1999,11 @@ export function PartnerConnectorsSection({
                       data-active={feishuRegion === "lark" || undefined}
                       onClick={() => setFeishuRegion("lark")}
                     >
-                      Lark 国际版
+                      {tr("Lark 国际版", "Lark (International)")}
                     </button>
                   </div>
                 ) : (
-                  <span className="pp-set-hint">凭证将自动加密存入系统钥匙串</span>
+                  <span className="pp-set-hint">{tr("凭证将自动加密存入系统钥匙串", "Credentials are automatically encrypted in your system keychain")}</span>
                 )}
 
                 <div className="pp-set-inline-actions">
@@ -1849,7 +2013,7 @@ export function PartnerConnectorsSection({
                       className="pp-set-inline-btn"
                       onClick={() => handleOpenExternalUrl(qrState.verificationUri)}
                     >
-                      在浏览器中打开 ↗
+                      {tr("在浏览器中打开 ↗", "Open in Browser ↗")}
                     </button>
                   )}
                   <button
@@ -1857,7 +2021,9 @@ export function PartnerConnectorsSection({
                     className="pp-set-inline-btn"
                     onClick={() => setSetupMode("manual")}
                   >
-                    {form.platform === "wechat" ? "已有 Bot Token？手动填写" : "已有 App ID？手动填写"}
+                    {form.platform === "wechat"
+                      ? tr("已有 Bot Token？手动填写", "Have a Bot Token? Enter manually")
+                      : tr("已有 App ID？手动填写", "Have an App ID? Enter manually")}
                   </button>
                 </div>
               </div>
@@ -1868,7 +2034,7 @@ export function PartnerConnectorsSection({
               <div className="pp-set-card">
                 {form.bindingId && (
                   <div className="pp-set-row">
-                    <label className="pp-set-label" htmlFor="conn-label">连接名称</label>
+                    <label className="pp-set-label" htmlFor="conn-label">{tr("连接名称", "Connection Name")}</label>
                     <input
                       id="conn-label"
                       type="text"
@@ -1929,7 +2095,9 @@ export function PartnerConnectorsSection({
                         id="conn-fs-secret"
                         type="password"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "填写飞书应用 App Secret"}
+                        placeholder={form.hasExistingSecret
+                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
+                          : tr("填写飞书应用 App Secret", "Enter Feishu app App Secret")}
                         value={form.appSecret}
                         onChange={(e) => setForm((prev) => ({ ...prev, appSecret: e.target.value }))}
                       />
@@ -1956,7 +2124,9 @@ export function PartnerConnectorsSection({
                         id="conn-dt-secret"
                         type="password"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "填写钉钉应用 AppSecret"}
+                        placeholder={form.hasExistingSecret
+                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
+                          : tr("填写钉钉应用 AppSecret", "Enter DingTalk app AppSecret")}
                         value={form.clientSecret}
                         onChange={(e) => setForm((prev) => ({ ...prev, clientSecret: e.target.value }))}
                       />
@@ -1969,27 +2139,33 @@ export function PartnerConnectorsSection({
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
                         <label className="pp-set-label" htmlFor="conn-wx-token">iLink Bot Token</label>
-                        <span className="pp-set-desc">微信 iLink 扫码登录签发的 bot_token，加密保存在系统钥匙串</span>
+                        <span className="pp-set-desc">
+                          {tr("微信 iLink 扫码登录签发的 bot_token，加密保存在系统钥匙串", "bot_token issued by WeChat iLink QR sign-in, encrypted in your system keychain")}
+                        </span>
                       </div>
                       <input
                         id="conn-wx-token"
                         type="password"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "粘贴微信 iLink bot_token"}
+                        placeholder={form.hasExistingSecret
+                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
+                          : tr("粘贴微信 iLink bot_token", "Paste WeChat iLink bot_token")}
                         value={form.wechatBotToken}
                         onChange={(e) => setForm((prev) => ({ ...prev, wechatBotToken: e.target.value }))}
                       />
                     </div>
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wx-botid">Bot ID（可选）</label>
-                        <span className="pp-set-desc">微信 iLink 分配的 ilink_bot_id，用于标识机器人实例</span>
+                        <label className="pp-set-label" htmlFor="conn-wx-botid">{tr("Bot ID（可选）", "Bot ID (optional)")}</label>
+                        <span className="pp-set-desc">
+                          {tr("微信 iLink 分配的 ilink_bot_id，用于标识机器人实例", "ilink_bot_id assigned by WeChat iLink to identify this bot instance")}
+                        </span>
                       </div>
                       <input
                         id="conn-wx-botid"
                         type="text"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder="例如 xxx@im.bot（留空自动兼容）"
+                        placeholder={tr("例如 xxx@im.bot（留空自动兼容）", "e.g. xxx@im.bot (auto-detected if blank)")}
                         value={form.wechatBotId}
                         onChange={(e) => setForm((prev) => ({ ...prev, wechatBotId: e.target.value }))}
                       />
@@ -2002,13 +2178,15 @@ export function PartnerConnectorsSection({
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
                         <label className="pp-set-label" htmlFor="conn-wc-botid">Bot ID</label>
-                        <span className="pp-set-desc">企业微信管理后台 → 智能机器人 → API 模式 → 长连接获取，无需公网域名</span>
+                        <span className="pp-set-desc">
+                          {tr("企业微信管理后台 → 智能机器人 → API 模式 → 长连接获取，无需公网域名", "Found in WeCom Admin Console → Smart Bot → API Mode → Persistent Connection (no public domain needed)")}
+                        </span>
                       </div>
                       <input
                         id="conn-wc-botid"
                         type="text"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder="例如 aibot_xxxxxxxxxxxx"
+                        placeholder={tr("例如 aibot_xxxxxxxxxxxx", "e.g. aibot_xxxxxxxxxxxx")}
                         value={form.wecomBotId}
                         onChange={(e) => setForm((prev) => ({ ...prev, wecomBotId: e.target.value }))}
                       />
@@ -2016,13 +2194,17 @@ export function PartnerConnectorsSection({
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
                         <label className="pp-set-label" htmlFor="conn-wc-secret">Secret</label>
-                        <span className="pp-set-desc">智能机器人长连接专用 Secret，加密存入系统钥匙串</span>
+                        <span className="pp-set-desc">
+                          {tr("智能机器人长连接专用 Secret，加密存入系统钥匙串", "Smart Bot persistent connection Secret, encrypted in your system keychain")}
+                        </span>
                       </div>
                       <input
                         id="conn-wc-secret"
                         type="password"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "填写企业微信智能机器人 Secret"}
+                        placeholder={form.hasExistingSecret
+                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
+                          : tr("填写企业微信智能机器人 Secret", "Enter WeCom Smart Bot Secret")}
                         value={form.wecomBotSecret}
                         onChange={(e) => setForm((prev) => ({ ...prev, wecomBotSecret: e.target.value }))}
                       />
@@ -2035,7 +2217,9 @@ export function PartnerConnectorsSection({
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
                         <label className="pp-set-label" htmlFor="conn-wh-url">Webhook URL</label>
-                        <span className="pp-set-desc">支持 Slack / Discord / 企业微信 / n8n / 自定义 HTTP 接收地址</span>
+                        <span className="pp-set-desc">
+                          {tr("支持 Slack / Discord / 企业微信 / n8n / 自定义 HTTP 接收地址", "Supports Slack, Discord, WeCom, n8n, or any custom HTTP endpoint")}
+                        </span>
                       </div>
                       <input
                         id="conn-wh-url"
@@ -2047,7 +2231,7 @@ export function PartnerConnectorsSection({
                       />
                     </div>
                     <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-wh-format">消息载荷格式</label>
+                      <label className="pp-set-label" htmlFor="conn-wh-format">{tr("消息载荷格式", "Payload Format")}</label>
                       <CapsuleSelect
                         id="conn-wh-format"
                         className="pp-set-select"
@@ -2055,8 +2239,8 @@ export function PartnerConnectorsSection({
                         selectedLabel={
                           form.webhookFormat === "slack" ? "Slack Incoming Webhook"
                             : form.webhookFormat === "discord" ? "Discord Webhook"
-                              : form.webhookFormat === "wecom" ? "企业微信群机器人"
-                                : "通用 JSON（n8n / 自建）"
+                              : form.webhookFormat === "wecom" ? tr("企业微信群机器人", "WeCom Group Bot")
+                                : tr("通用 JSON（n8n / 自建）", "Generic JSON (n8n / Custom)")
                         }
                         value={form.webhookFormat}
                         onChange={(e) => setForm((prev) => ({
@@ -2064,36 +2248,42 @@ export function PartnerConnectorsSection({
                           webhookFormat: e.target.value as ConnectorFormState["webhookFormat"],
                         }))}
                       >
-                        <option value="generic">通用 JSON（n8n / 自建）</option>
+                        <option value="generic">{tr("通用 JSON（n8n / 自建）", "Generic JSON (n8n / Custom)")}</option>
                         <option value="slack">Slack Incoming Webhook</option>
                         <option value="discord">Discord Webhook</option>
-                        <option value="wecom">企业微信群机器人</option>
+                        <option value="wecom">{tr("企业微信群机器人", "WeCom Group Bot")}</option>
                       </CapsuleSelect>
                     </div>
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wh-secret">签名密钥（可选）</label>
-                        <span className="pp-set-desc">填写后请求头自动附加 X-Keyline-Signature (HMAC-SHA256)，加密存入系统钥匙串</span>
+                        <label className="pp-set-label" htmlFor="conn-wh-secret">{tr("签名密钥（可选）", "Signing Secret (optional)")}</label>
+                        <span className="pp-set-desc">
+                          {tr("填写后请求头自动附加 X-Keyline-Signature (HMAC-SHA256)，加密存入系统钥匙串", "Adds an X-Keyline-Signature (HMAC-SHA256) header when set; encrypted in your system keychain")}
+                        </span>
                       </div>
                       <input
                         id="conn-wh-secret"
                         type="password"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "留空不签名"}
+                        placeholder={form.hasExistingSecret
+                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
+                          : tr("留空不签名", "Leave blank to skip signing")}
                         value={form.webhookSecret}
                         onChange={(e) => setForm((prev) => ({ ...prev, webhookSecret: e.target.value }))}
                       />
                     </div>
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wh-poll">可选订阅源 URL（JSON 列表）</label>
-                        <span className="pp-set-desc">留空仅作推送通道；填写后按轮询间隔自动拉取外部动态</span>
+                        <label className="pp-set-label" htmlFor="conn-wh-poll">{tr("可选订阅源 URL（JSON 列表）", "Optional Feed URL (JSON list)")}</label>
+                        <span className="pp-set-desc">
+                          {tr("留空仅作推送通道；填写后按轮询间隔自动拉取外部动态", "Leave blank for push-only; when set, polls for external updates at the configured interval")}
+                        </span>
                       </div>
                       <input
                         id="conn-wh-poll"
                         type="url"
                         className="pp-set-input pp-set-input-mono"
-                        placeholder="可选，例如 https://example.com/feed.json"
+                        placeholder={tr("可选，例如 https://example.com/feed.json", "Optional, e.g. https://example.com/feed.json")}
                         value={form.webhookPollUrl}
                         onChange={(e) => setForm((prev) => ({ ...prev, webhookPollUrl: e.target.value }))}
                       />
@@ -2105,7 +2295,7 @@ export function PartnerConnectorsSection({
                   <>
                     {form.bindingId && (
                       <div className="pp-set-row">
-                        <span className="pp-set-label">接入方式</span>
+                        <span className="pp-set-label">{tr("接入方式", "Connection Mode")}</span>
                         <div className="pp-set-pills">
                           <button
                             type="button"
@@ -2113,7 +2303,7 @@ export function PartnerConnectorsSection({
                             aria-pressed={form.redditMode === "rss"}
                             onClick={() => setForm((prev) => ({ ...prev, redditMode: "rss" }))}
                           >
-                            免登录订阅
+                            {tr("免登录订阅", "RSS (No Login)")}
                           </button>
                           <button
                             type="button"
@@ -2121,21 +2311,21 @@ export function PartnerConnectorsSection({
                             aria-pressed={form.redditMode === "oauth"}
                             onClick={() => setForm((prev) => ({ ...prev, redditMode: "oauth" }))}
                           >
-                            OAuth 授权
+                            {tr("OAuth 授权", "OAuth")}
                           </button>
                         </div>
                       </div>
                     )}
                     <div className="pp-set-row pp-set-row-stack">
                       <div className="pp-set-row-stack-head">
-                        <label className="pp-set-label" htmlFor="conn-rd-subs">监听子版块（Subreddits）</label>
-                        <span className="pp-set-hint">多个用逗号分隔</span>
+                        <label className="pp-set-label" htmlFor="conn-rd-subs">{tr("监听子版块（Subreddits）", "Subreddits")}</label>
+                        <span className="pp-set-hint">{tr("多个用逗号分隔", "Comma-separated")}</span>
                       </div>
                       <input
                         id="conn-rd-subs"
                         type="text"
                         className="pp-set-input pp-set-input-mono pp-conn-full-input"
-                        placeholder="例如：LocalLLaMA, MachineLearning"
+                        placeholder={tr("例如：LocalLLaMA, MachineLearning", "e.g. LocalLLaMA, MachineLearning")}
                         value={form.subreddits}
                         onChange={(e) => setForm((prev) => ({ ...prev, subreddits: e.target.value }))}
                       />
@@ -2157,12 +2347,12 @@ export function PartnerConnectorsSection({
                       </div>
                     </div>
                     <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-rd-kw">关键词筛选（可选）</label>
+                      <label className="pp-set-label" htmlFor="conn-rd-kw">{tr("关键词筛选（可选）", "Keyword Filter (optional)")}</label>
                       <input
                         id="conn-rd-kw"
                         type="text"
                         className="pp-set-input"
-                        placeholder="留空监听热门动态"
+                        placeholder={tr("留空监听热门动态", "Leave blank to follow hot posts")}
                         value={form.keywords}
                         onChange={(e) => setForm((prev) => ({ ...prev, keywords: e.target.value }))}
                       />
@@ -2185,7 +2375,7 @@ export function PartnerConnectorsSection({
                             id="conn-rd-csec"
                             type="password"
                             className="pp-set-input pp-set-input-mono"
-                            placeholder={form.hasExistingSecret ? "已保存（留空不变）" : "可选"}
+                            placeholder={form.hasExistingSecret ? tr("已保存（留空不变）", "Saved (leave blank to keep)") : tr("可选", "Optional")}
                             value={form.redditClientSecret}
                             onChange={(e) => setForm((prev) => ({ ...prev, redditClientSecret: e.target.value }))}
                           />
@@ -2196,7 +2386,9 @@ export function PartnerConnectorsSection({
                             id="conn-rd-rt"
                             type="password"
                             className="pp-set-input pp-set-input-mono"
-                            placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "填写 Refresh Token"}
+                            placeholder={form.hasExistingSecret
+                              ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
+                              : tr("填写 Refresh Token", "Enter Refresh Token")}
                             value={form.redditRefreshToken}
                             onChange={(e) => setForm((prev) => ({ ...prev, redditRefreshToken: e.target.value }))}
                           />
@@ -2212,8 +2404,10 @@ export function PartnerConnectorsSection({
                     {form.platform === "wechat" && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
-                          <span className="pp-set-label">会话范围说明</span>
-                          <span className="pp-set-desc">个人微信 iLink 协议当前仅支持 1 对 1 私聊对话，不支持群聊接入</span>
+                          <span className="pp-set-label">{tr("会话范围说明", "Chat Scope")}</span>
+                          <span className="pp-set-desc">
+                            {tr("个人微信 iLink 协议当前仅支持 1 对 1 私聊对话，不支持群聊接入", "Personal WeChat iLink currently supports 1-on-1 DMs only; group chats are not supported.")}
+                          </span>
                         </div>
                       </div>
                     )}
@@ -2221,43 +2415,45 @@ export function PartnerConnectorsSection({
                       <>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-group-policy">群聊回复</label>
-                            <span className="pp-set-desc">{GROUP_REPLY_CHOICE_HINTS[form.groupReplyChoice]}</span>
+                            <label className="pp-set-label" htmlFor="conn-group-policy">{tr("群聊回复", "Group Replies")}</label>
+                            <span className="pp-set-desc">{groupReplyChoiceHints[form.groupReplyChoice]}</span>
                           </div>
                           <CapsuleSelect
                             id="conn-group-policy"
                             className="pp-set-select"
                             variant="compact"
-                            selectedLabel={GROUP_REPLY_CHOICE_LABELS[form.groupReplyChoice]}
+                            selectedLabel={groupReplyChoiceLabels[form.groupReplyChoice]}
                             value={form.groupReplyChoice}
                             onChange={(e) => setForm((prev) => ({
                               ...prev,
                               groupReplyChoice: e.target.value as ConnectorGroupReplyMode | "disabled",
                             }))}
                           >
-                            <option value="mention_only">{GROUP_REPLY_CHOICE_LABELS.mention_only}</option>
-                            <option value="smart_judge">{GROUP_REPLY_CHOICE_LABELS.smart_judge}</option>
-                            <option value="disabled">{GROUP_REPLY_CHOICE_LABELS.disabled}</option>
+                            <option value="mention_only">{groupReplyChoiceLabels.mention_only}</option>
+                            <option value="smart_judge">{groupReplyChoiceLabels.smart_judge}</option>
+                            <option value="disabled">{groupReplyChoiceLabels.disabled}</option>
                           </CapsuleSelect>
                         </div>
                       </>
                     )}
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-outbound-policy">外发审批</label>
-                        <span className="pp-set-desc">本人单聊默认直接回复；群聊与对外私聊按此处策略执行</span>
+                        <label className="pp-set-label" htmlFor="conn-outbound-policy">{tr("外发审批", "Outbound Approval")}</label>
+                        <span className="pp-set-desc">
+                          {tr("本人单聊默认直接回复；群聊与对外私聊按此处策略执行", "Owner DMs reply directly by default; group chats and external DMs follow this policy.")}
+                        </span>
                       </div>
                       <CapsuleSelect
                         id="conn-outbound-policy"
                         className="pp-set-select"
                         variant="compact"
-                        selectedLabel={OUTBOUND_POLICY_LABELS[form.outboundPolicy]}
+                        selectedLabel={outboundPolicyLabels[form.outboundPolicy]}
                         value={form.outboundPolicy}
                         onChange={(e) => setForm((prev) => ({ ...prev, outboundPolicy: e.target.value as ConnectorOutboundPolicy }))}
                       >
-                        <option value="require_approval">{OUTBOUND_POLICY_LABELS.require_approval}</option>
-                        <option value="auto_in_allowlist">{OUTBOUND_POLICY_LABELS.auto_in_allowlist}</option>
-                        <option value="read_only">{OUTBOUND_POLICY_LABELS.read_only}</option>
+                        <option value="require_approval">{outboundPolicyLabels.require_approval}</option>
+                        <option value="auto_in_allowlist">{outboundPolicyLabels.auto_in_allowlist}</option>
+                        <option value="read_only">{outboundPolicyLabels.read_only}</option>
                       </CapsuleSelect>
                     </div>
                     {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
@@ -2265,17 +2461,17 @@ export function PartnerConnectorsSection({
                         <div className="pp-set-copy">
                           <span className="pp-set-label">
                             {form.platform === "feishu"
-                              ? "「在做了」表情反馈"
+                              ? tr("「在做了」表情反馈", "\"Working on it\" emoji reaction")
                               : form.platform === "wechat"
-                                ? "「对方正在输入…」状态反馈"
-                                : "「思考中…」流式状态反馈"}
+                                ? tr("「对方正在输入…」状态反馈", "\"Typing…\" indicator")
+                                : tr("「思考中…」流式状态反馈", "\"Thinking…\" streaming status")}
                           </span>
                           <span className="pp-set-desc">
                             {form.platform === "feishu"
-                              ? "接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消"
+                              ? tr("接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消", "Automatically adds a \"Working on it\" reaction to the incoming message while processing, and removes it when done.")
                               : form.platform === "wechat"
-                                ? "接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消"
-                                : "接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复"}
+                                ? tr("接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消", "Sends a \"Typing…\" indicator to mobile WeChat while thinking, and clears it once the reply is sent.")
+                                : tr("接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复", "Shows a streaming \"Thinking…\" placeholder in WeCom while processing, then smoothly updates to the final reply.")}
                           </span>
                         </div>
                         <Switch
@@ -2287,9 +2483,12 @@ export function PartnerConnectorsSection({
                     {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
-                          <span className="pp-set-label">手机远程拍板</span>
+                          <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
                           <span className="pp-set-desc">
-                            所有审批默认由桌面端最先通知；超时未处理时统一转发至「设置 → 通知与提醒」指定的唯一渠道。
+                            {tr(
+                              "所有审批默认由桌面端最先通知；超时未处理时统一转发至「设置 → 通知与提醒」指定的唯一渠道。",
+                              "All approvals notify on desktop first by default. If unhandled after timeout, they are forwarded to the single channel configured in Settings → Notifications & Reminders.",
+                            )}
                           </span>
                         </div>
                         {onOpenRemoteApprovalSettings && (
@@ -2301,7 +2500,7 @@ export function PartnerConnectorsSection({
                               onOpenRemoteApprovalSettings();
                             }}
                           >
-                            前往设置 →
+                            {tr("前往设置 →", "Open Settings →")}
                           </Button>
                         )}
                       </div>
@@ -2317,10 +2516,12 @@ export function PartnerConnectorsSection({
                   onClick={() => setAdvancedOpen((open) => !open)}
                 >
                   <span className="pp-set-label">
-                    {form.bindingId ? "高级与协作策略" : "高级选项（名称、域名与消息策略）"}
+                    {form.bindingId
+                      ? tr("高级与协作策略", "Advanced & Collaboration Policies")
+                      : tr("高级选项（名称、域名与消息策略）", "Advanced Options (Name, Domain & Policies)")}
                   </span>
                   <span className="pp-set-task-trail">
-                    <span className="pp-set-hint">{advancedOpen ? "收起" : "默认已优化"}</span>
+                    <span className="pp-set-hint">{advancedOpen ? tr("收起", "Collapse") : tr("默认已优化", "Optimized defaults")}</span>
                     <span className="pp-set-chev" data-open={advancedOpen || undefined} aria-hidden="true">›</span>
                   </span>
                 </button>
@@ -2329,7 +2530,7 @@ export function PartnerConnectorsSection({
                   <>
                     {!form.bindingId && (
                       <div className="pp-set-row">
-                        <label className="pp-set-label" htmlFor="conn-label-adv">连接名称</label>
+                        <label className="pp-set-label" htmlFor="conn-label-adv">{tr("连接名称", "Connection Name")}</label>
                         <input
                           id="conn-label-adv"
                           type="text"
@@ -2374,7 +2575,7 @@ export function PartnerConnectorsSection({
                 {form.platform === "feishu" && (
                       <>
                         <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-fs-domain">服务域名</label>
+                          <label className="pp-set-label" htmlFor="conn-fs-domain">{tr("服务域名", "Service Domain")}</label>
                           <input
                             id="conn-fs-domain"
                             type="text"
@@ -2385,14 +2586,14 @@ export function PartnerConnectorsSection({
                         </div>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-owner-ids">本人标识（open_id / union_id）</label>
-                            <span className="pp-set-desc">用于识别本人私聊与跨渠道查历史</span>
+                            <label className="pp-set-label" htmlFor="conn-owner-ids">{tr("本人标识（open_id / union_id）", "Owner ID (open_id / union_id)")}</label>
+                            <span className="pp-set-desc">{tr("用于识别本人私聊与跨渠道查历史", "Used to recognize owner DMs and look up cross-channel history")}</span>
                           </div>
                           <input
                             id="conn-owner-ids"
                             type="text"
                             className="pp-set-input pp-set-input-mono"
-                            placeholder="可选，如 ou_xxx"
+                            placeholder={tr("可选，如 ou_xxx", "Optional, e.g. ou_xxx")}
                             value={form.ownerCanonicalIds}
                             onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
                           />
@@ -2408,18 +2609,18 @@ export function PartnerConnectorsSection({
                             id="conn-dt-robot"
                             type="text"
                             className="pp-set-input pp-set-input-mono"
-                            placeholder="留空默认与 Client ID 一致"
+                            placeholder={tr("留空默认与 Client ID 一致", "Defaults to Client ID if blank")}
                             value={form.robotCode}
                             onChange={(e) => setForm((prev) => ({ ...prev, robotCode: e.target.value }))}
                           />
                         </div>
                         <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-dt-owner">本人 staffId</label>
+                          <label className="pp-set-label" htmlFor="conn-dt-owner">{tr("本人 staffId", "Owner staffId")}</label>
                           <input
                             id="conn-dt-owner"
                             type="text"
                             className="pp-set-input pp-set-input-mono"
-                            placeholder="可选，用于识别本人身份"
+                            placeholder={tr("可选，用于识别本人身份", "Optional, used to identify the owner")}
                             value={form.ownerCanonicalIds}
                             onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
                           />
@@ -2430,7 +2631,7 @@ export function PartnerConnectorsSection({
                     {form.platform === "wechat" && (
                       <>
                         <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-wx-domain">iLink 服务地址</label>
+                          <label className="pp-set-label" htmlFor="conn-wx-domain">{tr("iLink 服务地址", "iLink Service URL")}</label>
                           <input
                             id="conn-wx-domain"
                             type="text"
@@ -2441,14 +2642,14 @@ export function PartnerConnectorsSection({
                         </div>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-wx-owner">本人微信 iLink ID</label>
-                            <span className="pp-set-desc">扫码登录时会自动填入，用于识别本人单聊免审批</span>
+                            <label className="pp-set-label" htmlFor="conn-wx-owner">{tr("本人微信 iLink ID", "Owner WeChat iLink ID")}</label>
+                            <span className="pp-set-desc">{tr("扫码登录时会自动填入，用于识别本人单聊免审批", "Auto-filled on QR sign-in; allows owner DMs to bypass approval")}</span>
                           </div>
                           <input
                             id="conn-wx-owner"
                             type="text"
                             className="pp-set-input pp-set-input-mono"
-                            placeholder="可选，如 xxx@im.wechat"
+                            placeholder={tr("可选，如 xxx@im.wechat", "Optional, e.g. xxx@im.wechat")}
                             value={form.ownerCanonicalIds}
                             onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
                           />
@@ -2459,7 +2660,7 @@ export function PartnerConnectorsSection({
                     {form.platform === "wecom" && (
                       <>
                         <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-wc-ws">WebSocket 长连接地址</label>
+                          <label className="pp-set-label" htmlFor="conn-wc-ws">{tr("WebSocket 长连接地址", "WebSocket Endpoint URL")}</label>
                           <input
                             id="conn-wc-ws"
                             type="text"
@@ -2470,14 +2671,14 @@ export function PartnerConnectorsSection({
                         </div>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-wc-owner">本人企业微信 UserID</label>
-                            <span className="pp-set-desc">用于识别本人单聊与跨渠道查历史</span>
+                            <label className="pp-set-label" htmlFor="conn-wc-owner">{tr("本人企业微信 UserID", "Owner WeCom UserID")}</label>
+                            <span className="pp-set-desc">{tr("用于识别本人单聊与跨渠道查历史", "Used to recognize owner DMs and look up cross-channel history")}</span>
                           </div>
                           <input
                             id="conn-wc-owner"
                             type="text"
                             className="pp-set-input pp-set-input-mono"
-                            placeholder="可选，如 ZhangSan"
+                            placeholder={tr("可选，如 ZhangSan", "Optional, e.g. ZhangSan")}
                             value={form.ownerCanonicalIds}
                             onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
                           />
@@ -2486,7 +2687,7 @@ export function PartnerConnectorsSection({
                     )}
 
                     <div className="pp-set-row">
-                      <span className="pp-set-label">工作模式</span>
+                      <span className="pp-set-label">{tr("工作模式", "Working Modes")}</span>
                       <div className="pp-set-pills">
                         {CONFIGURABLE_MODES.map((mode) => (
                           <button
@@ -2496,7 +2697,7 @@ export function PartnerConnectorsSection({
                             aria-pressed={form.modes.includes(mode)}
                             onClick={() => toggleMode(mode)}
                           >
-                            {MODE_LABELS[mode]}
+                            {modeLabels[mode]}
                           </button>
                         ))}
                       </div>
@@ -2507,42 +2708,44 @@ export function PartnerConnectorsSection({
                         {form.platform !== "reddit" && form.platform !== "webhook" && form.platform !== "wechat" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
-                              <label className="pp-set-label" htmlFor="conn-group-policy-adv">群聊回复</label>
-                              <span className="pp-set-desc">{GROUP_REPLY_CHOICE_HINTS[form.groupReplyChoice]}</span>
+                              <label className="pp-set-label" htmlFor="conn-group-policy-adv">{tr("群聊回复", "Group Replies")}</label>
+                              <span className="pp-set-desc">{groupReplyChoiceHints[form.groupReplyChoice]}</span>
                             </div>
                             <CapsuleSelect
                               id="conn-group-policy-adv"
                               className="pp-set-select"
                               variant="compact"
-                              selectedLabel={GROUP_REPLY_CHOICE_LABELS[form.groupReplyChoice]}
+                              selectedLabel={groupReplyChoiceLabels[form.groupReplyChoice]}
                               value={form.groupReplyChoice}
                               onChange={(e) => setForm((prev) => ({
                                 ...prev,
                                 groupReplyChoice: e.target.value as ConnectorGroupReplyMode | "disabled",
                               }))}
                             >
-                              <option value="mention_only">{GROUP_REPLY_CHOICE_LABELS.mention_only}</option>
-                              <option value="smart_judge">{GROUP_REPLY_CHOICE_LABELS.smart_judge}</option>
-                              <option value="disabled">{GROUP_REPLY_CHOICE_LABELS.disabled}</option>
+                              <option value="mention_only">{groupReplyChoiceLabels.mention_only}</option>
+                              <option value="smart_judge">{groupReplyChoiceLabels.smart_judge}</option>
+                              <option value="disabled">{groupReplyChoiceLabels.disabled}</option>
                             </CapsuleSelect>
                           </div>
                         )}
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-outbound-policy-adv">外发审批</label>
-                            <span className="pp-set-desc">本人单聊默认直接回复；群聊与对外私聊按此处策略执行</span>
+                            <label className="pp-set-label" htmlFor="conn-outbound-policy-adv">{tr("外发审批", "Outbound Approval")}</label>
+                            <span className="pp-set-desc">
+                              {tr("本人单聊默认直接回复；群聊与对外私聊按此处策略执行", "Owner DMs reply directly by default; group chats and external DMs follow this policy.")}
+                            </span>
                           </div>
                           <CapsuleSelect
                             id="conn-outbound-policy-adv"
                             className="pp-set-select"
                             variant="compact"
-                            selectedLabel={OUTBOUND_POLICY_LABELS[form.outboundPolicy]}
+                            selectedLabel={outboundPolicyLabels[form.outboundPolicy]}
                             value={form.outboundPolicy}
                             onChange={(e) => setForm((prev) => ({ ...prev, outboundPolicy: e.target.value as ConnectorOutboundPolicy }))}
                           >
-                            <option value="require_approval">{OUTBOUND_POLICY_LABELS.require_approval}</option>
-                            <option value="auto_in_allowlist">{OUTBOUND_POLICY_LABELS.auto_in_allowlist}</option>
-                            <option value="read_only">{OUTBOUND_POLICY_LABELS.read_only}</option>
+                            <option value="require_approval">{outboundPolicyLabels.require_approval}</option>
+                            <option value="auto_in_allowlist">{outboundPolicyLabels.auto_in_allowlist}</option>
+                            <option value="read_only">{outboundPolicyLabels.read_only}</option>
                           </CapsuleSelect>
                         </div>
                         {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
@@ -2550,17 +2753,17 @@ export function PartnerConnectorsSection({
                             <div className="pp-set-copy">
                               <span className="pp-set-label">
                                 {form.platform === "feishu"
-                                  ? "「在做了」表情反馈"
+                                  ? tr("「在做了」表情反馈", "\"Working on it\" emoji reaction")
                                   : form.platform === "wechat"
-                                    ? "「对方正在输入…」状态反馈"
-                                    : "「思考中…」流式状态反馈"}
+                                    ? tr("「对方正在输入…」状态反馈", "\"Typing…\" indicator")
+                                    : tr("「思考中…」流式状态反馈", "\"Thinking…\" streaming status")}
                               </span>
                               <span className="pp-set-desc">
                                 {form.platform === "feishu"
-                                  ? "接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消"
+                                  ? tr("接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消", "Automatically adds a \"Working on it\" reaction to the incoming message while processing, and removes it when done.")
                                   : form.platform === "wechat"
-                                    ? "接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消"
-                                    : "接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复"}
+                                    ? tr("接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消", "Sends a \"Typing…\" indicator to mobile WeChat while thinking, and clears it once the reply is sent.")
+                                    : tr("接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复", "Shows a streaming \"Thinking…\" placeholder in WeCom while processing, then smoothly updates to the final reply.")}
                               </span>
                             </div>
                             <Switch
@@ -2572,9 +2775,12 @@ export function PartnerConnectorsSection({
                         {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
-                              <span className="pp-set-label">手机远程拍板</span>
+                              <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
                               <span className="pp-set-desc">
-                                所有审批默认由桌面端最先通知；超时未处理时统一转发至「设置 → 通知与提醒」指定的唯一渠道。
+                                {tr(
+                                  "所有审批默认由桌面端最先通知；超时未处理时统一转发至「设置 → 通知与提醒」指定的唯一渠道。",
+                                  "All approvals notify on desktop first by default. If unhandled after timeout, they are forwarded to the single channel configured in Settings → Notifications & Reminders.",
+                                )}
                               </span>
                             </div>
                             {onOpenRemoteApprovalSettings && (
@@ -2586,7 +2792,7 @@ export function PartnerConnectorsSection({
                                   onOpenRemoteApprovalSettings();
                                 }}
                               >
-                                前往设置 →
+                                {tr("前往设置 →", "Open Settings →")}
                               </Button>
                             )}
                           </div>
@@ -2599,58 +2805,60 @@ export function PartnerConnectorsSection({
                         {form.platform !== "wechat" && form.groupReplyChoice !== "disabled" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
-                              <label className="pp-set-label" htmlFor="conn-group-scope">群聊接入范围</label>
-                              <span className="pp-set-desc">控制哪些群的消息允许接入该伙伴（与上方回复方式互不冲突）</span>
+                              <label className="pp-set-label" htmlFor="conn-group-scope">{tr("群聊接入范围", "Group Scope")}</label>
+                              <span className="pp-set-desc">
+                                {tr("控制哪些群的消息允许接入该伙伴（与上方回复方式互不冲突）", "Controls which groups can reach this Partner (independent of the reply mode above).")}
+                              </span>
                             </div>
                             <CapsuleSelect
                               id="conn-group-scope"
                               className="pp-set-select"
                               variant="compact"
-                              selectedLabel={GROUP_SCOPE_LABELS[form.groupScope]}
+                              selectedLabel={groupScopeLabels[form.groupScope]}
                               value={form.groupScope}
                               onChange={(e) => setForm((prev) => ({
                                 ...prev,
                                 groupScope: e.target.value as "all" | "allowlist",
                               }))}
                             >
-                              <option value="all">{GROUP_SCOPE_LABELS.all}</option>
-                              <option value="allowlist">{GROUP_SCOPE_LABELS.allowlist}</option>
+                              <option value="all">{groupScopeLabels.all}</option>
+                              <option value="allowlist">{groupScopeLabels.allowlist}</option>
                             </CapsuleSelect>
                           </div>
                         )}
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-dm-policy">私聊策略</label>
+                            <label className="pp-set-label" htmlFor="conn-dm-policy">{tr("私聊策略", "DM Policy")}</label>
                             <span className="pp-set-desc">
                               {form.dmPolicy === "owner_only" && splitCsv(form.ownerCanonicalIds).length === 0
-                                ? "提示：选择「仅本人私聊」需先填写上方本人标识，否则私聊不会触发"
-                                : "控制哪些人的机器人单聊可以触发该伙伴"}
+                                ? tr("提示：选择「仅本人私聊」需先填写上方本人标识，否则私聊不会触发", "Tip: \"Owner only\" requires an Owner ID above, otherwise DMs will not trigger.")
+                                : tr("控制哪些人的机器人单聊可以触发该伙伴", "Controls who can trigger this Partner via bot DM.")}
                             </span>
                           </div>
                           <CapsuleSelect
                             id="conn-dm-policy"
                             className="pp-set-select"
                             variant="compact"
-                            selectedLabel={DM_POLICY_LABELS[form.dmPolicy]}
+                            selectedLabel={dmPolicyLabels[form.dmPolicy]}
                             value={form.dmPolicy}
                             onChange={(e) => setForm((prev) => ({
                               ...prev,
                               dmPolicy: e.target.value as "owner_only" | "allowlist" | "open",
                             }))}
                           >
-                            <option value="owner_only">{DM_POLICY_LABELS.owner_only}</option>
-                            <option value="open">{DM_POLICY_LABELS.open}</option>
-                            <option value="allowlist">{DM_POLICY_LABELS.allowlist}</option>
+                            <option value="owner_only">{dmPolicyLabels.owner_only}</option>
+                            <option value="open">{dmPolicyLabels.open}</option>
+                            <option value="allowlist">{dmPolicyLabels.allowlist}</option>
                           </CapsuleSelect>
                         </div>
                         {((form.platform !== "wechat" && form.groupReplyChoice !== "disabled" && form.groupScope === "allowlist") || form.dmPolicy === "allowlist") && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
-                              <label className="pp-set-label" htmlFor="conn-allow-chats">白名单会话 ID</label>
+                              <label className="pp-set-label" htmlFor="conn-allow-chats">{tr("白名单会话 ID", "Allowlisted Chat IDs")}</label>
                               <span className="pp-set-desc">
                                 {splitCsv(form.allowChatIds).length === 0
-                                  ? "必填：留空会拦截所有白名单范围内的消息，多个 ID 用逗号分隔"
-                                  : "多个群/私聊 ID 用逗号分隔（例如 oc_xxx）"}
+                                  ? tr("必填：留空会拦截所有白名单范围内的消息，多个 ID 用逗号分隔", "Required: leaving this blank blocks all allowlisted chats. Separate multiple IDs with commas.")
+                                  : tr("多个群/私聊 ID 用逗号分隔（例如 oc_xxx）", "Separate multiple group/DM IDs with commas (e.g. oc_xxx)")}
                               </span>
                             </div>
                             <input
@@ -2666,8 +2874,10 @@ export function PartnerConnectorsSection({
                         {form.platform !== "wechat" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
-                              <span className="pp-set-label">同群多伙伴有限跳数接力</span>
-                              <span className="pp-set-desc">允许被 @ 后走内部协作，或限跳在群内 @ 同群其他伙伴接力</span>
+                              <span className="pp-set-label">{tr("同群多伙伴有限跳数接力", "Bounded Multi-Partner Group Relay")}</span>
+                              <span className="pp-set-desc">
+                                {tr("允许被 @ 后走内部协作，或限跳在群内 @ 同群其他伙伴接力", "Allows collaborating internally when @mentioned, or relaying to other Partners in the same group up to the hop limit.")}
+                              </span>
                             </div>
                             <div className="pp-set-control">
                               <Switch
@@ -2678,13 +2888,15 @@ export function PartnerConnectorsSection({
                                 <CapsuleSelect
                                   className="pp-set-select"
                                   variant="compact"
-                                  selectedLabel={`最多 ${form.maxGroupRelayHops} 跳`}
+                                  selectedLabel={form.maxGroupRelayHops === 1
+                                    ? tr("最多 {count} 跳", "Max {count} hop", { count: form.maxGroupRelayHops })
+                                    : tr("最多 {count} 跳", "Max {count} hops", { count: form.maxGroupRelayHops })}
                                   value={String(form.maxGroupRelayHops)}
                                   onChange={(e) => setForm((prev) => ({ ...prev, maxGroupRelayHops: Number(e.target.value) || 2 }))}
                                 >
-                                  <option value="1">最多 1 跳</option>
-                                  <option value="2">最多 2 跳</option>
-                                  <option value="3">最多 3 跳</option>
+                                  <option value="1">{tr("最多 1 跳", "Max 1 hop")}</option>
+                                  <option value="2">{tr("最多 2 跳", "Max 2 hops")}</option>
+                                  <option value="3">{tr("最多 3 跳", "Max 3 hops")}</option>
                                 </CapsuleSelect>
                               )}
                             </div>
@@ -2695,14 +2907,14 @@ export function PartnerConnectorsSection({
 
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-urgent-kw">紧急分诊关键词</label>
-                        <span className="pp-set-desc">命中后直接高优提醒，逗号分隔</span>
+                        <label className="pp-set-label" htmlFor="conn-urgent-kw">{tr("紧急分诊关键词", "Urgent Triage Keywords")}</label>
+                        <span className="pp-set-desc">{tr("命中后直接高优提醒，逗号分隔", "Triggers high-priority alerts on match; comma-separated.")}</span>
                       </div>
                       <input
                         id="conn-urgent-kw"
                         type="text"
                         className="pp-set-input"
-                        placeholder="故障, 线上, 告警, urgent"
+                        placeholder={tr("故障, 线上, 告警, urgent", "outage, prod, alert, urgent")}
                         value={form.urgentKeywords}
                         onChange={(e) => setForm((prev) => ({ ...prev, urgentKeywords: e.target.value }))}
                       />
@@ -2710,7 +2922,7 @@ export function PartnerConnectorsSection({
 
                     {(form.platform === "reddit" || (form.platform === "webhook" && Boolean(form.webhookPollUrl.trim()))) && (
                       <div className="pp-set-row">
-                        <label className="pp-set-label" htmlFor="conn-poll-sec">轮询间隔（秒）</label>
+                        <label className="pp-set-label" htmlFor="conn-poll-sec">{tr("轮询间隔（秒）", "Poll Interval (seconds)")}</label>
                         <input
                           id="conn-poll-sec"
                           type="number"
@@ -2739,12 +2951,12 @@ export function PartnerConnectorsSection({
 
               <div className="pp-conn-modal-actions">
                 <Button variant="text" disabled={testing || saving} onClick={() => { void handleTest(); }}>
-                  {testing ? "测试中…" : "测试连接"}
+                  {testing ? tr("测试中…", "Testing…") : tr("测试连接", "Test Connection")}
                 </Button>
                 <div className="pp-conn-modal-actions-right">
-                  <Button variant="text" disabled={saving} onClick={() => setModalOpen(false)}>取消</Button>
+                  <Button variant="text" disabled={saving} onClick={() => setModalOpen(false)}>{tr("取消", "Cancel")}</Button>
                   <Button variant="filled" className="agent-modal-primary" disabled={saving} onClick={() => { void handleSave(); }}>
-                    {saving ? "连接中…" : form.bindingId ? "保存设置" : "立即接入"}
+                    {saving ? tr("连接中…", "Connecting…") : form.bindingId ? tr("保存设置", "Save Settings") : tr("立即接入", "Connect Now")}
                   </Button>
                 </div>
               </div>
@@ -2756,7 +2968,7 @@ export function PartnerConnectorsSection({
       {/* Cross-Platform Digest Preview Modal */}
       <Modal
         open={Boolean(digestModal)}
-        title={digestModal?.title ?? "跨平台动态汇总"}
+        title={digestModal?.title ?? tr("跨平台动态汇总", "Cross-Platform Activity Digest")}
         onCancel={() => setDigestModal(null)}
       >
         <div style={{ minWidth: 420, maxWidth: 600, maxHeight: 460, overflow: "auto", fontSize: 13, lineHeight: 1.6 }}>

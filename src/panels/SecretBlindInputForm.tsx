@@ -8,6 +8,7 @@ import {
   type ApprovalSecretInputMeta,
 } from "../shared/approval-presentation.ts";
 import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
+import { useI18n } from "../shared/i18n";
 import { ApprovalRichText, openApprovalLink } from "./ApprovalRichText";
 
 export function SecretBlindInputForm({
@@ -25,6 +26,7 @@ export function SecretBlindInputForm({
   onCancel: () => Promise<void> | void;
   onOpenLink?: (href: string) => void;
 }) {
+  const { tr } = useI18n();
   const [values, setValues] = useState<Record<string, string>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -163,7 +165,7 @@ export function SecretBlindInputForm({
 
       {secretMeta.actionUrl && (
         <div className="pp-secret-action-link-row">
-          <span className="pp-secret-target-label">获取页面</span>
+          <span className="pp-secret-target-label">{tr("获取页面", "Source page")}</span>
           <a
             href={secretMeta.actionUrl}
             className="pp-secret-action-link"
@@ -176,7 +178,7 @@ export function SecretBlindInputForm({
             <span className="pp-mono pp-secret-action-url">
               {secretMeta.actionLabel || formatCompactExternalUrl(secretMeta.actionUrl, 58)}
             </span>
-            <span className="pp-secret-action-open" aria-hidden="true">打开 ↗</span>
+            <span className="pp-secret-action-open" aria-hidden="true">{tr("打开 ↗", "Open ↗")}</span>
           </a>
         </div>
       )}
@@ -209,7 +211,7 @@ export function SecretBlindInputForm({
                   autoCorrect="off"
                   autoCapitalize="off"
                   spellCheck={false}
-                  placeholder={field.placeholder || `粘贴或输入 ${field.label}…`}
+                  placeholder={field.placeholder || tr("粘贴或输入 {label}…", "Paste or enter {label}…", { label: field.label })}
                   onChange={(e) => {
                     const next = e.target.value;
                     setValues((prev) => ({ ...prev, [field.id]: next }));
@@ -220,10 +222,10 @@ export function SecretBlindInputForm({
                   type="button"
                   className="pp-secret-reveal-btn"
                   disabled={submitting}
-                  aria-label={isShown ? "隐藏明文" : "显示明文"}
+                  aria-label={isShown ? tr("隐藏明文", "Hide secret") : tr("显示明文", "Show secret")}
                   onClick={() => setRevealed((prev) => ({ ...prev, [field.id]: !prev[field.id] }))}
                 >
-                  {isShown ? "隐藏" : "显示"}
+                  {isShown ? tr("隐藏", "Hide") : tr("显示", "Show")}
                 </button>
               </div>
               {field.hint && (

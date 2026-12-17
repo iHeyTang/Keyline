@@ -1,4 +1,5 @@
 import type { ExecutionSafetyMode, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export interface ExecutionSafetyModeMeta {
   id: ExecutionSafetyMode;
@@ -25,62 +26,62 @@ export const EXECUTION_SAFETY_MODE_ORDER: readonly ExecutionSafetyMode[] = [
 export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSafetyModeMeta> = {
   approve_high_risk: {
     id: "approve_high_risk",
-    shortLabel: "请求批准",
-    optionLabel: "请求批准（写文件与命令逐项确认）",
-    description: "写文件与执行命令前逐项请求你确认，最稳妥",
+    get shortLabel() { return tr("请求批准", "Ask Approval"); },
+    get optionLabel() { return tr("请求批准（写文件与命令逐项确认）", "Ask Approval (confirm each write & command)"); },
+    get description() { return tr("写文件与执行命令前逐项请求你确认，最稳妥", "Ask for your confirmation before every file write or command (safest)"); },
     tone: "neutral",
     engineHints: {
-      codex: "Codex untrusted · 人工逐项审批",
-      claude: "Claude default · 人工逐项审批",
-      other: "写文件与执行命令前均需审批",
+      get codex() { return tr("Codex untrusted · 人工逐项审批", "Codex untrusted · Manual approval per action"); },
+      get claude() { return tr("Claude default · 人工逐项审批", "Claude default · Manual approval per action"); },
+      get other() { return tr("写文件与执行命令前均需审批", "Approval required before file writes and commands"); },
     },
   },
   workspace_write: {
     id: "workspace_write",
-    shortLabel: "按需批准",
-    optionLabel: "按需批准（工作区内放行，高危需确认）",
-    description: "工作区内读写自动放行，越界写入与高危命令需确认",
+    get shortLabel() { return tr("按需批准", "On Request"); },
+    get optionLabel() { return tr("按需批准（工作区内放行，高危需确认）", "On Request (allow workspace edits, confirm high-risk)"); },
+    get description() { return tr("工作区内读写自动放行，越界写入与高危命令需确认", "Allow reads and writes inside the workspace; confirm out-of-bounds writes and high-risk commands"); },
     tone: "neutral",
     engineHints: {
       codex: "Codex workspace-write · on-request",
-      claude: "Claude acceptEdits · 越界/命令需确认",
-      other: "工作区内编辑放行，命令与越界需审批",
+      get claude() { return tr("Claude acceptEdits · 越界/命令需确认", "Claude acceptEdits · Confirm out-of-bounds/commands"); },
+      get other() { return tr("工作区内编辑放行，命令与越界需审批", "Allow workspace edits; commands & out-of-bounds need approval"); },
     },
   },
   auto_approve: {
     id: "auto_approve",
-    shortLabel: "帮我批准",
-    optionLabel: "帮我批准（AI 安全审查自动评估）",
-    description: "只读与工作区编辑自动放行，所有执行命令均由安全审查模型逐项语义评估",
+    get shortLabel() { return tr("帮我批准", "Auto Review"); },
+    get optionLabel() { return tr("帮我批准（AI 安全审查自动评估）", "Auto Review (AI safety review evaluates automatically)"); },
+    get description() { return tr("只读与工作区编辑自动放行，所有执行命令均由安全审查模型逐项语义评估", "Allow read-only and workspace edits automatically; every command is evaluated semantically by a safety review model"); },
     tone: "auto",
     engineHints: {
       codex: "Codex --approve-for-me (auto_review)",
-      claude: "Claude auto · 自动安全分类器",
-      other: "只读与工作区编辑放行 · 所有执行命令由系统辅助模型安全审查",
+      get claude() { return tr("Claude auto · 自动安全分类器", "Claude auto · Automatic safety classifier"); },
+      get other() { return tr("只读与工作区编辑放行 · 所有执行命令由系统辅助模型安全审查", "Allow read-only & workspace edits · Commands reviewed by safety model"); },
     },
   },
   full_auto: {
     id: "full_auto",
-    shortLabel: "完全访问",
-    optionLabel: "完全访问（解除沙箱限制，全程免确认）",
-    description: "解除沙箱与审批限制，全程自动执行（请注意系统风险）",
+    get shortLabel() { return tr("完全访问", "Full Access"); },
+    get optionLabel() { return tr("完全访问（解除沙箱限制，全程免确认）", "Full Access (no sandbox, no confirmations)"); },
+    get description() { return tr("解除沙箱与审批限制，全程自动执行（请注意系统风险）", "Disable sandbox and approval checks for fully automatic execution (use with caution)"); },
     tone: "danger",
     engineHints: {
       codex: "Codex danger-full-access · never",
       claude: "Claude bypassPermissions",
-      other: "解除沙箱与审批限制，全程免确认",
+      get other() { return tr("解除沙箱与审批限制，全程免确认", "No sandbox or approval checks; runs without confirmation"); },
     },
   },
   readonly: {
     id: "readonly",
-    shortLabel: "只读模式",
-    optionLabel: "只读模式（仅分析，禁止写文件与命令）",
-    description: "仅允许浏览与分析，禁止修改文件与执行写命令",
+    get shortLabel() { return tr("只读模式", "Read-Only"); },
+    get optionLabel() { return tr("只读模式（仅分析，禁止写文件与命令）", "Read-Only (analysis only, no file writes or commands)"); },
+    get description() { return tr("仅允许浏览与分析，禁止修改文件与执行写命令", "Allow browsing and analysis only; block file modifications and write commands"); },
     tone: "readonly",
     engineHints: {
       codex: "Codex read-only",
-      claude: "Claude plan · 只读审查",
-      other: "只读沙箱，拒绝写入与写命令",
+      get claude() { return tr("Claude plan · 只读审查", "Claude plan · Read-only review"); },
+      get other() { return tr("只读沙箱，拒绝写入与写命令", "Read-only sandbox; blocks writes and write commands"); },
     },
   },
 };

@@ -85,7 +85,11 @@ fn css_rgb(color: &NSColor, space: &NSColorSpace) -> Option<String> {
 pub fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + 'static) {
     thread_local! { static ACTIVE: Cell<bool> = const { Cell::new(false) }; }
     if ACTIVE.with(|active| active.replace(true)) {
-        done(Err("屏幕取色已在进行中。".into()));
+        done(Err(crate::i18n::tr(
+            "屏幕取色已在进行中。",
+            "Screen color sampling is already in progress.",
+        )
+        .into()));
         return;
     }
     let done = RefCell::new(Some(done));
@@ -95,8 +99,13 @@ pub fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + '
             // AppKit provides a live NSColor during this callback, or nil on Escape.
             let result = unsafe { color.as_ref() }
                 .map(|color| {
-                    css_rgb(color, &NSColorSpace::sRGBColorSpace())
-                        .ok_or_else(|| "无法将颜色转换为 sRGB。".into())
+                    css_rgb(color, &NSColorSpace::sRGBColorSpace()).ok_or_else(|| {
+                        crate::i18n::tr(
+                            "无法将颜色转换为 sRGB。",
+                            "Unable to convert color to sRGB.",
+                        )
+                        .into()
+                    })
                 })
                 .transpose();
             done(result);

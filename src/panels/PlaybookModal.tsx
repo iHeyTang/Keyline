@@ -20,8 +20,44 @@ import {
   parseShortcutExtensions,
   SHORTCUT_FILE_EXTENSION_PRESETS,
 } from "./automation-view-model";
+import { tr, useI18n } from "../shared/i18n";
 
 const SHORTCUT_APP_PRESET_LABELS = APP_RULE_PRESETS.slice(0, 6).map((p) => p.label);
+
+function localizeAppPresetLabel(label: string): string {
+  switch (label) {
+    case "飞书": return tr("飞书", "Feishu");
+    case "微信": return tr("微信", "WeChat");
+    case "浏览器": return tr("浏览器", "Browser");
+    case "代码编辑器": return tr("代码编辑器", "Code Editor");
+    case "终端": return tr("终端", "Terminal");
+    case "邮件": return tr("邮件", "Mail");
+    case "钉钉": return tr("钉钉", "DingTalk");
+    default: return label;
+  }
+}
+
+function localizeFileExtPresetLabel(label: string): string {
+  switch (label) {
+    case "全部文件": return tr("全部文件", "All Files");
+    case "文档": return tr("文档", "Documents");
+    case "表格": return tr("表格", "Spreadsheets");
+    case "代码": return tr("代码", "Code");
+    default: return label;
+  }
+}
+
+function localizeAcceptsLabel(label: string): string {
+  switch (label) {
+    case "任意内容": return tr("任意内容", "Any input");
+    case "文本": return tr("文本", "Text");
+    case "图片": return tr("图片", "Image");
+    case "文件": return tr("文件", "File");
+    case "文件夹": return tr("文件夹", "Folder");
+    case "无需输入": return tr("无需输入", "No input");
+    default: return label;
+  }
+}
 
 function parseCommaList(raw: string): string[] {
   const seen = new Set<string>();
@@ -62,7 +98,7 @@ export interface PlaybookInitialDraft {
 function displayVarLabel(varName: string): string {
   const normalized = varName.trim().toLowerCase();
   if (normalized === "input" || normalized === "content" || normalized === "text") {
-    return "输入内容";
+    return tr("输入内容", "Input");
   }
   return varName;
 }
@@ -84,6 +120,7 @@ export function PlaybookEditorModal({
   onSaved: (saved: QuickAction) => void;
   onDeleted?: (id: string) => void;
 }) {
+  const { tr } = useI18n();
   const isEditing = Boolean(initial?.id);
   const isBuiltinShortcut = Boolean(initial?.isBuiltin);
   const [title, setTitle] = useState("");
@@ -219,7 +256,7 @@ export function PlaybookEditorModal({
       onSaved(saved);
       onClose();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "保存快捷指令失败。");
+      setError(typeof failure === "string" ? failure : tr("保存快捷指令失败。", "Failed to save Quick Action."));
     } finally {
       setSaving(false);
     }
@@ -234,7 +271,7 @@ export function PlaybookEditorModal({
       onDeleted?.(initial.id);
       onClose();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "删除失败。");
+      setError(typeof failure === "string" ? failure : tr("删除失败。", "Failed to delete."));
     } finally {
       setDeleting(false);
     }
@@ -243,8 +280,8 @@ export function PlaybookEditorModal({
   return (
     <Modal
       open={open}
-      title={isEditing ? "编辑快捷指令" : "新建快捷指令"}
-      description="把常用提问存成一键指令，随时在对话和闪派中调用。"
+      title={isEditing ? tr("编辑快捷指令", "Edit Quick Action") : tr("新建快捷指令", "New Quick Action")}
+      description={tr("把常用提问存成一键指令，随时在对话和闪派中调用。", "Save frequent prompts as one-click actions to run anytime in chat or Quick Dispatch.")}
       onCancel={() => {
         if (!saving && !deleting) onClose();
       }}
@@ -260,7 +297,7 @@ export function PlaybookEditorModal({
                   disabled={deleting || saving}
                   onClick={() => setConfirmDelete(false)}
                 >
-                  取消删除
+                  {tr("取消删除", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -268,7 +305,7 @@ export function PlaybookEditorModal({
                   disabled={deleting || saving}
                   onClick={() => { void handleDelete(); }}
                 >
-                  {deleting ? "删除中…" : "确认删除"}
+                  {deleting ? tr("删除中…", "Deleting…") : tr("确认删除", "Confirm Delete")}
                 </button>
               </div>
             ) : (
@@ -279,7 +316,7 @@ export function PlaybookEditorModal({
                 disabled={deleting || saving}
                 onClick={() => setConfirmDelete(true)}
               >
-                删除
+                {tr("删除", "Delete")}
               </button>
             )
           )}
@@ -290,7 +327,7 @@ export function PlaybookEditorModal({
               disabled={saving || deleting}
               onClick={onClose}
             >
-              取消
+              {tr("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -298,7 +335,7 @@ export function PlaybookEditorModal({
               disabled={!title.trim() || !promptTemplate.trim() || saving || deleting}
               onClick={() => { void handleSubmit(); }}
             >
-              {saving ? "保存中…" : isEditing ? "保存" : "创建"}
+              {saving ? tr("保存中…", "Saving…") : isEditing ? tr("保存", "Save") : tr("创建", "Create")}
             </button>
           </div>
         </div>
@@ -306,7 +343,7 @@ export function PlaybookEditorModal({
     >
       <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
         <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pb-title">名称</label>
+          <label className="pp-onboard-label" htmlFor="pb-title">{tr("名称", "Name")}</label>
           <input
             id="pb-title"
             type="text"
@@ -314,25 +351,27 @@ export function PlaybookEditorModal({
             autoFocus
             className="pp-onboard-input"
             value={title}
-            placeholder="例如：3 句话提炼要点、翻译并润色"
+            placeholder={tr("例如：3 句话提炼要点、翻译并润色", "e.g., Summarize in 3 bullets, Translate & polish")}
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
 
         <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pb-template">指令内容</label>
+          <label className="pp-onboard-label" htmlFor="pb-template">{tr("指令内容", "Prompt")}</label>
           <textarea
             id="pb-template"
             className="pp-onboard-textarea"
             rows={5}
             required
             value={promptTemplate}
-            placeholder="写清楚每次调用时想让伙伴做什么；如需每次临时填入内容，可用 {{input}} 占位"
+            placeholder={tr("写清楚每次调用时想让伙伴做什么；如需每次临时填入内容，可用 {{input}} 占位", "Describe what you want your Partner to do each time; use {{input}} for text filled in at run time")}
             onChange={(e) => setPromptTemplate(e.target.value)}
           />
           {detectedVars.length > 0 && (
             <span className="pp-playbook-var-hint">
-              运行时会提示填写：{detectedVars.map(displayVarLabel).join("、")}
+              {tr("运行时会提示填写：{vars}", "Prompts for input when run: {vars}", {
+                vars: detectedVars.map(displayVarLabel).join(tr("、", ", ")),
+              })}
             </span>
           )}
         </div>
@@ -340,21 +379,21 @@ export function PlaybookEditorModal({
         {!isBuiltinShortcut && selectableProjects.length > 0 && (
           <div className="pp-onboard-field">
             <label className="pp-onboard-label" htmlFor="pb-project">
-              归属范围
-              <span className="pp-onboard-optional">日常都能用选「日常通用」，只在这个项目里用选对应项目</span>
+              {tr("归属范围", "Scope")}
+              <span className="pp-onboard-optional">{tr("日常都能用选「日常通用」，只在这个项目里用选对应项目", "Choose \"General\" for everyday use, or bind to a specific project")}</span>
             </label>
             <CapsuleSelect
               id="pb-project"
               className="pp-onboard-select"
               variant="compact"
-              selectedLabel={selectedProject ? `仅「${selectedProject.name}」使用` : "日常通用"}
+              selectedLabel={selectedProject ? tr("仅「{name}」使用", "Only in \"{name}\"", { name: selectedProject.name }) : tr("日常通用", "General")}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
             >
-              <option value="">日常通用</option>
+              <option value="">{tr("日常通用", "General")}</option>
               {selectableProjects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  仅「{p.name}」使用{p.archived ? "（已归档）" : ""}
+                  {tr("仅「{name}」使用", "Only in \"{name}\"", { name: p.name })}{p.archived ? tr("（已归档）", " (Archived)") : ""}
                 </option>
               ))}
             </CapsuleSelect>
@@ -382,9 +421,9 @@ export function PlaybookEditorModal({
             >
               <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
             </svg>
-            <span>更多设置</span>
+            <span>{tr("更多设置", "More Settings")}</span>
             {!showMore && advancedCount > 0 && (
-              <span className="pp-auto-advanced-badge">已设 {advancedCount} 项</span>
+              <span className="pp-auto-advanced-badge">{tr("已设 {count} 项", "{count} configured", { count: advancedCount })}</span>
             )}
           </button>
 
@@ -392,16 +431,16 @@ export function PlaybookEditorModal({
             <div className="pp-project-advanced-body">
               <div className="pp-auto-modal-grid">
                 <div className="pp-onboard-field">
-                  <label className="pp-onboard-label" htmlFor="pb-agent">负责伙伴</label>
+                  <label className="pp-onboard-label" htmlFor="pb-agent">{tr("负责伙伴", "Partner")}</label>
                   <CapsuleSelect
                     id="pb-agent"
                     className="pp-onboard-select"
                     variant="compact"
-                    selectedLabel={selectedAgent ? selectedAgent.name : "跟随默认"}
+                    selectedLabel={selectedAgent ? selectedAgent.name : tr("跟随默认", "Default")}
                     value={agentId}
                     onChange={(e) => setAgentId(e.target.value)}
                   >
-                    <option value="">跟随默认</option>
+                    <option value="">{tr("跟随默认", "Default")}</option>
                     {activeAgents.map((a) => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
@@ -409,20 +448,20 @@ export function PlaybookEditorModal({
                 </div>
 
                 <div className="pp-onboard-field">
-                  <label className="pp-onboard-label" htmlFor="pb-accepts">适用内容</label>
+                  <label className="pp-onboard-label" htmlFor="pb-accepts">{tr("适用内容", "Input Type")}</label>
                   <CapsuleSelect
                     id="pb-accepts"
                     className="pp-onboard-select"
                     variant="compact"
-                    selectedLabel={formatShortcutAcceptsLabel(acceptsInput)}
+                    selectedLabel={localizeAcceptsLabel(formatShortcutAcceptsLabel(acceptsInput))}
                     value={acceptsInput}
                     onChange={(e) => setAcceptsInput(e.target.value as QuickActionAcceptsInput)}
                   >
-                    <option value="any">任意内容</option>
-                    <option value="text">文本（选区文字、代码与对话）</option>
-                    <option value="image">图片（截屏、剪贴板图或图片文件）</option>
-                    <option value="file">文件（文档、表格、代码文件等）</option>
-                    <option value="folder">文件夹（目录概览与任务处理）</option>
+                    <option value="any">{tr("任意内容", "Any input")}</option>
+                    <option value="text">{tr("文本（选区文字、代码与对话）", "Text (selected text, code & chat)")}</option>
+                    <option value="image">{tr("图片（截屏、剪贴板图或图片文件）", "Image (screenshot, clipboard, or image file)")}</option>
+                    <option value="file">{tr("文件（文档、表格、代码文件等）", "File (documents, spreadsheets, code, etc.)")}</option>
+                    <option value="folder">{tr("文件夹（目录概览与任务处理）", "Folder (directory overview & tasks)")}</option>
                   </CapsuleSelect>
                 </div>
               </div>
@@ -430,10 +469,10 @@ export function PlaybookEditorModal({
               {acceptsInput === "file" && (
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label" htmlFor="pb-file-exts">
-                    限定文件类型
-                    <span className="pp-onboard-optional">选填 · 仅选中匹配后缀的文件时在闪派中出现</span>
+                    {tr("限定文件类型", "File Types")}
+                    <span className="pp-onboard-optional">{tr("选填 · 仅选中匹配后缀的文件时在闪派中出现", "Optional · Show in Quick Dispatch only when matching files are selected")}</span>
                   </label>
-                  <div className="pp-shortcut-ext-presets" role="group" aria-label="常用文件类型预设">
+                  <div className="pp-shortcut-ext-presets" role="group" aria-label={tr("常用文件类型预设", "Common file type presets")}>
                     {SHORTCUT_FILE_EXTENSION_PRESETS.map((preset) => {
                       const active = !showCustomExtInput
                         && normalizeExtensionListKey(extensionsText) === normalizeExtensionListKey(preset.value);
@@ -448,7 +487,7 @@ export function PlaybookEditorModal({
                             setExtensionsText(preset.value);
                           }}
                         >
-                          {preset.label}
+                          {localizeFileExtPresetLabel(preset.label)}
                         </button>
                       );
                     })}
@@ -458,7 +497,7 @@ export function PlaybookEditorModal({
                       data-active={showCustomExtInput || undefined}
                       onClick={() => setShowCustomExtInput(true)}
                     >
-                      自定义
+                      {tr("自定义", "Custom")}
                     </button>
                   </div>
                   {showCustomExtInput && (
@@ -467,7 +506,7 @@ export function PlaybookEditorModal({
                       type="text"
                       className="pp-onboard-input"
                       value={extensionsText}
-                      placeholder="例如：.pdf, .csv, .md（逗号或空格分隔）"
+                      placeholder={tr("例如：.pdf, .csv, .md（逗号或空格分隔）", "e.g., .pdf, .csv, .md (comma or space separated)")}
                       onChange={(e) => setExtensionsText(e.target.value)}
                     />
                   )}
@@ -477,7 +516,7 @@ export function PlaybookEditorModal({
               <div className="pp-auto-modal-grid">
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label" htmlFor="pb-slug">
-                    对话触发词
+                    {tr("对话触发词", "Slash Command")}
                   </label>
                   <div className="pp-onboard-prefix-wrap">
                     <span className="pp-onboard-prefix" aria-hidden="true">/</span>
@@ -486,24 +525,24 @@ export function PlaybookEditorModal({
                       type="text"
                       className="pp-onboard-input pp-onboard-input-prefix"
                       value={slashSlug}
-                      placeholder="留空按名称搜索"
+                      placeholder={tr("留空按名称搜索", "Leave blank to search by name")}
                       onChange={(e) => setSlashSlug(e.target.value.replace(/^\/+/, ""))}
                     />
                   </div>
                 </div>
 
                 <div className="pp-onboard-field">
-                  <label className="pp-onboard-label" htmlFor="pb-mode">对话执行方式</label>
+                  <label className="pp-onboard-label" htmlFor="pb-mode">{tr("对话执行方式", "Chat Run Mode")}</label>
                   <CapsuleSelect
                     id="pb-mode"
                     className="pp-onboard-select"
                     variant="compact"
-                    selectedLabel={defaultMode === "task" ? "后台任务" : "当前对话发送"}
+                    selectedLabel={defaultMode === "task" ? tr("后台任务", "Background Task") : tr("当前对话发送", "Send in Chat")}
                     value={defaultMode}
                     onChange={(e) => setDefaultMode(e.target.value as QuickActionRunMode)}
                   >
-                    <option value="chat">当前对话发送</option>
-                    <option value="task">后台任务</option>
+                    <option value="chat">{tr("当前对话发送", "Send in Chat")}</option>
+                    <option value="task">{tr("后台任务", "Background Task")}</option>
                   </CapsuleSelect>
                 </div>
               </div>
@@ -512,10 +551,10 @@ export function PlaybookEditorModal({
                 <>
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
-                      限定出现应用
-                      <span className="pp-onboard-optional">选填 · 仅在指定软件里自动推荐，留空表示所有软件通用</span>
+                      {tr("限定出现应用", "Target Apps")}
+                      <span className="pp-onboard-optional">{tr("选填 · 仅在指定软件里自动推荐，留空表示所有软件通用", "Optional · Auto-suggest only in these apps; leave blank for all apps")}</span>
                     </label>
-                    <div className="pp-shortcut-ext-presets" role="group" aria-label="常用应用预设">
+                    <div className="pp-shortcut-ext-presets" role="group" aria-label={tr("常用应用预设", "Common app presets")}>
                       {SHORTCUT_APP_PRESET_LABELS.map((label) => {
                         const active = matchApps.some((item) => item.toLowerCase() === label.toLowerCase());
                         return (
@@ -532,7 +571,7 @@ export function PlaybookEditorModal({
                               );
                             }}
                           >
-                            {label}
+                            {localizeAppPresetLabel(label)}
                           </button>
                         );
                       })}
@@ -542,7 +581,7 @@ export function PlaybookEditorModal({
                         data-active={(showCustomAppsInput || Boolean(customAppsText.trim())) || undefined}
                         onClick={() => setShowCustomAppsInput((v) => !v)}
                       >
-                        其他应用
+                        {tr("其他应用", "Other Apps")}
                       </button>
                     </div>
                     {showCustomAppsInput && (
@@ -551,7 +590,7 @@ export function PlaybookEditorModal({
                         type="text"
                         className="pp-onboard-input"
                         value={customAppsText}
-                        placeholder="输入应用名，逗号分隔，例如：Notion, Slack, Figma"
+                        placeholder={tr("输入应用名，逗号分隔，例如：Notion, Slack, Figma", "Enter app names separated by commas, e.g., Notion, Slack, Figma")}
                         onChange={(e) => setCustomAppsText(e.target.value)}
                       />
                     )}
@@ -559,15 +598,15 @@ export function PlaybookEditorModal({
 
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label" htmlFor="pb-match-urls">
-                      限定出现网址
-                      <span className="pp-onboard-optional">选填 · 仅在打开匹配网页时自动推荐</span>
+                      {tr("限定出现网址", "Target Websites")}
+                      <span className="pp-onboard-optional">{tr("选填 · 仅在打开匹配网页时自动推荐", "Optional · Auto-suggest only on matching websites")}</span>
                     </label>
                     <input
                       id="pb-match-urls"
                       type="text"
                       className="pp-onboard-input"
                       value={matchUrlsText}
-                      placeholder="例如：github.com, feishu.cn（逗号分隔，留空不限）"
+                      placeholder={tr("例如：github.com, feishu.cn（逗号分隔，留空不限）", "e.g., github.com, feishu.cn (comma separated, blank for any)")}
                       onChange={(e) => setMatchUrlsText(e.target.value)}
                     />
                   </div>
@@ -576,16 +615,18 @@ export function PlaybookEditorModal({
 
               <div className="pp-auto-flat-switch">
                 <div className="pp-auto-flat-switch-copy">
-                  <span className="pp-auto-flat-switch-title">{projectId ? "允许在浮窗搜索中调用" : "在闪派中显示"}</span>
+                  <span className="pp-auto-flat-switch-title">
+                    {projectId ? tr("允许在浮窗搜索中调用", "Allow in Launcher Search") : tr("在闪派中显示", "Show in Quick Dispatch")}
+                  </span>
                   <span className="pp-auto-flat-switch-sub">
                     {projectId
-                      ? "项目专属指令默认不打扰日常闪派；开启后在浮窗输入 / 搜索即可跨应用唤起"
-                      : "开启后在右键闪派、截屏闪派与浮窗闪派中自动展示"}
+                      ? tr("项目专属指令默认不打扰日常闪派；开启后在浮窗输入 / 搜索即可跨应用唤起", "Project-scoped actions stay out of everyday Quick Dispatch by default; enable to invoke from anywhere by typing / in the Launcher")
+                      : tr("开启后在右键闪派、截屏闪派与浮窗闪派中自动展示", "Show automatically in right-click, screenshot, and Launcher Quick Dispatch")}
                   </span>
                 </div>
                 <Switch
                   checked={showInContext}
-                  aria-label={projectId ? "允许在浮窗搜索中调用" : "在闪派中显示"}
+                  aria-label={projectId ? tr("允许在浮窗搜索中调用", "Allow in Launcher Search") : tr("在闪派中显示", "Show in Quick Dispatch")}
                   onChange={(e) => setShowInContext(e.target.checked)}
                 />
               </div>
@@ -610,6 +651,7 @@ export function PlaybookRunParamsModal({
   onCancel: () => void;
   onRun: (renderedText: string, mode: QuickActionRunMode, playbook: QuickAction) => void;
 }) {
+  const { tr } = useI18n();
   const vars = useMemo(
     () => (playbook?.promptTemplate ? extractPlaybookVariables(playbook.promptTemplate) : []),
     [playbook?.promptTemplate],
@@ -655,21 +697,21 @@ export function PlaybookRunParamsModal({
       actions={(
         <div className="pp-org-modal-footer">
           <button type="button" className="pp-org-ghost-btn" onClick={onCancel}>
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button
             type="button"
             className="pp-org-ghost-btn"
             onClick={() => submitWithMode(mode === "task" ? "chat" : "task")}
           >
-            {mode === "task" ? "对话发送" : "后台运行"}
+            {mode === "task" ? tr("对话发送", "Send in Chat") : tr("后台运行", "Run in Background")}
           </button>
           <button
             type="button"
             className="pp-onboard-primary-btn pp-org-save-btn"
             onClick={() => handleRun()}
           >
-            {mode === "task" ? "启动任务" : "发送"}
+            {mode === "task" ? tr("启动任务", "Start Task") : tr("发送", "Send")}
           </button>
         </div>
       )}
@@ -690,7 +732,7 @@ export function PlaybookRunParamsModal({
                   rows={4}
                   className="pp-onboard-textarea"
                   value={values[varName] ?? ""}
-                  placeholder="粘贴或输入要处理的内容…"
+                  placeholder={tr("粘贴或输入要处理的内容…", "Paste or enter content to process…")}
                   onChange={(e) => setValues((prev) => ({ ...prev, [varName]: e.target.value }))}
                   onKeyDown={(e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -706,7 +748,7 @@ export function PlaybookRunParamsModal({
                   autoFocus={idx === 0}
                   className="pp-onboard-input"
                   value={values[varName] ?? ""}
-                  placeholder={`输入${label}…`}
+                  placeholder={tr("输入{label}…", "Enter {label}…", { label })}
                   onChange={(e) => setValues((prev) => ({ ...prev, [varName]: e.target.value }))}
                 />
               )}

@@ -10,6 +10,7 @@ import {
   RUNTIME_CATALOG_BY_PRESET,
   type RuntimeCatalogEntry,
 } from "../../packages/agent/runtime-catalog.ts";
+import { tr } from "../shared/i18n.ts";
 import { formatShortVersion } from "./runtime-install-presentation.ts";
 
 export interface ConnectorSidecarInstallTarget {
@@ -337,44 +338,106 @@ export function buildRuntimeInstallCompletionNotification(
           : item.sidecar?.packageName;
       return {
         id: `rt-install:${item.job.jobId}`,
-        title: isUpgrade ? `${name} 已更新` : `${name} 安装完成`,
+        title: isUpgrade
+          ? tr("{name} 已更新", "{name} updated", { name })
+          : tr("{name} 安装完成", "{name} installed", { name }),
         ...(subtitle ? { subtitle } : {}),
         body: item.sidecar
-          ? (item.sidecar.platform ? "后台安装已完成，点击继续扫码接入" : "后台安装已完成，点击查看插件状态")
-          : (isUpgrade ? "后台更新已完成并就绪，点击查看详情" : "后台安装已完成，点击查看状态"),
+          ? (item.sidecar.platform
+            ? tr("后台安装已完成，点击继续扫码接入", "Background installation finished. Click to continue QR setup.")
+            : tr("后台安装已完成，点击查看插件状态", "Background installation finished. Click to view plugin status."))
+          : (isUpgrade
+            ? tr("后台更新已完成并就绪，点击查看详情", "Background update finished and ready. Click to view details.")
+            : tr("后台安装已完成，点击查看状态", "Background installation finished. Click to view status.")),
         target,
       };
     }
     return {
       id: `rt-install:${item.job.jobId}`,
-      title: isUpgrade ? `${name} 更新失败` : `${name} 安装失败`,
-      body: item.job.error || "点击查看终端输出并重试",
+      title: isUpgrade
+        ? tr("{name} 更新失败", "{name} update failed", { name })
+        : tr("{name} 安装失败", "{name} install failed", { name }),
+      body: item.job.error || tr("点击查看终端输出并重试", "Click to view terminal output and retry."),
       target,
     };
   }
 
   const names = snapshot.results.map((item) => installTargetDisplayName(item));
   const failedNames = summary.failedItems.map((item) => installTargetDisplayName(item));
-  const verb = summary.allInstalls ? "安装" : "更新";
-  const noun = allSidecars ? "插件依赖" : "执行引擎";
+  const sep = tr("、", ", ");
 
   if (summary.failed === 0) {
+    const title = allSidecars
+      ? (summary.allInstalls
+        ? tr(
+            "已安装 {count} 款插件依赖",
+            summary.succeeded === 1 ? "Installed {count} plugin dependency" : "Installed {count} plugin dependencies",
+            { count: summary.succeeded },
+          )
+        : tr(
+            "已更新 {count} 款插件依赖",
+            summary.succeeded === 1 ? "Updated {count} plugin dependency" : "Updated {count} plugin dependencies",
+            { count: summary.succeeded },
+          ))
+      : (summary.allInstalls
+        ? tr(
+            "已安装 {count} 款执行引擎",
+            summary.succeeded === 1 ? "Installed {count} runtime" : "Installed {count} runtimes",
+            { count: summary.succeeded },
+          )
+        : tr(
+            "已更新 {count} 款执行引擎",
+            summary.succeeded === 1 ? "Updated {count} runtime" : "Updated {count} runtimes",
+            { count: summary.succeeded },
+          ));
     return {
       id: `rt-batch:${lastJob.jobId}`,
-      title: `已${verb} ${summary.succeeded} 款${noun}`,
-      subtitle: names.join("、"),
-      body: `后台${verb}已全部完成，点击查看详情`,
+      title,
+      subtitle: names.join(sep),
+      body: summary.allInstalls
+        ? tr("后台安装已全部完成，点击查看详情", "All background installations finished. Click to view details.")
+        : tr("后台更新已全部完成，点击查看详情", "All background updates finished. Click to view details."),
       target,
     };
   }
 
+  const title = summary.succeeded > 0
+    ? (allSidecars
+      ? (summary.allInstalls
+        ? tr("插件依赖安装完成（{failed} 项失败）", "Plugin dependency install finished ({failed} failed)", { failed: summary.failed })
+        : tr("插件依赖更新完成（{failed} 项失败）", "Plugin dependency update finished ({failed} failed)", { failed: summary.failed }))
+      : (summary.allInstalls
+        ? tr("引擎安装完成（{failed} 项失败）", "Runtime install finished ({failed} failed)", { failed: summary.failed })
+        : tr("引擎更新完成（{failed} 项失败）", "Runtime update finished ({failed} failed)", { failed: summary.failed })))
+    : (allSidecars
+      ? (summary.allInstalls
+        ? tr(
+            "{failed} 款插件依赖安装失败",
+            summary.failed === 1 ? "{failed} plugin dependency failed to install" : "{failed} plugin dependencies failed to install",
+            { failed: summary.failed },
+          )
+        : tr(
+            "{failed} 款插件依赖更新失败",
+            summary.failed === 1 ? "{failed} plugin dependency failed to update" : "{failed} plugin dependencies failed to update",
+            { failed: summary.failed },
+          ))
+      : (summary.allInstalls
+        ? tr(
+            "{failed} 款引擎安装失败",
+            summary.failed === 1 ? "{failed} runtime failed to install" : "{failed} runtimes failed to install",
+            { failed: summary.failed },
+          )
+        : tr(
+            "{failed} 款引擎更新失败",
+            summary.failed === 1 ? "{failed} runtime failed to update" : "{failed} runtimes failed to update",
+            { failed: summary.failed },
+          )));
+
   return {
     id: `rt-batch:${lastJob.jobId}`,
-    title: summary.succeeded > 0
-      ? `${allSidecars ? "插件依赖" : "引擎"}${verb}完成（${summary.failed} 项失败）`
-      : `${summary.failed} 款${allSidecars ? "插件依赖" : "引擎"}${verb}失败`,
-    subtitle: failedNames.join("、"),
-    body: "点击查看终端输出并重试失败项",
+    title,
+    subtitle: failedNames.join(sep),
+    body: tr("点击查看终端输出并重试失败项", "Click to view terminal output and retry failed items."),
     target,
   };
 }
@@ -563,7 +626,7 @@ export function createRuntimeInstallManager(
         manager: sidecar.manager,
         installScope: sidecar.manager === "npm" ? "managed" : undefined,
         commandLine: sidecar.manager === "npm"
-          ? `npm install --prefix <Keyline 插件隔离目录> ${sidecar.packageName}@latest`
+          ? `npm install --prefix ${tr("<Keyline 插件隔离目录>", "<Keyline plugin isolated directory>")} ${sidecar.packageName}@latest`
           : `${sidecar.manager} install ${sidecar.packageName}`,
         status: "running",
         logs: [],
@@ -813,7 +876,7 @@ export function createRuntimeInstallManager(
         ...currentJob,
         status: "cancelled",
         finishedAt: now(),
-        logs: [...currentJob.logs, "已取消安装。"],
+        logs: [...currentJob.logs, tr("已取消安装。", "Installation cancelled.")],
       };
       handleTerminalJob(cancelledJob);
       return;

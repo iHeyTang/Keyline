@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
 import type { ExecutionBackendDescriptor, ResolvedProjectSettingsSection } from "../../packages/agent/plugins/types.ts";
+import { useI18n } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import {
   DEFAULT_PROJECT_COLOR,
@@ -14,6 +15,24 @@ import {
   resolveAutoProjectName,
   shortProjectDirLabel,
 } from "./project-editor-model";
+
+const PROJECT_COLOR_EN_BY_HEX: Record<string, string> = {
+  "#dc2626": "Crimson",
+  "#ea580c": "Tangerine",
+  "#b45309": "Amber",
+  "#ca8a04": "Mustard",
+  "#16a34a": "Emerald",
+  "#0f766e": "Teal",
+  "#0284c7": "Sky Blue",
+  "#2563eb": "Cobalt Blue",
+  "#4f46e5": "Indigo",
+  "#6d28d9": "Violet",
+  "#a21caf": "Plum",
+  "#db2777": "Rose",
+  "#64748b": "Slate Mist",
+  "#334155": "Slate",
+  "#18191c": "Charcoal",
+};
 
 export function ProjectEditorModal({
   open,
@@ -38,6 +57,7 @@ export function ProjectEditorModal({
   onToggleArchived?: (project: TaskProject) => Promise<void> | void;
   onDelete?: (project: TaskProject) => Promise<void> | void;
 }) {
+  const { tr, isEn } = useI18n();
   const isEditing = Boolean(project);
   const [name, setName] = useState("");
   const [wikiDir, setWikiDir] = useState("");
@@ -221,7 +241,9 @@ export function ProjectEditorModal({
     setPickingDir(kind);
     try {
       const picked = await invoke<string | null>("agent_pick_directory", {
-        title: kind === "cwd" ? "选择项目工作目录" : "选择项目 Wiki 目录",
+        title: kind === "cwd"
+          ? tr("选择项目工作目录", "Select Project Working Directory")
+          : tr("选择项目 Wiki 目录", "Select Project Wiki Directory"),
       });
       if (picked && picked.trim()) {
         if (kind === "cwd") applyCwdChange(picked.trim(), { fromPicker: true });
@@ -324,8 +346,8 @@ export function ProjectEditorModal({
     activeAgents.length > 0 ? (
       <div className="pp-onboard-field">
         <label className="pp-onboard-label" htmlFor="pp-project-agent">
-          默认负责伙伴
-          <span className="pp-onboard-optional">选填</span>
+          {tr("默认负责伙伴", "Default Partner")}
+          <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
         </label>
         <CapsuleSelect
           id="pp-project-agent"
@@ -335,14 +357,16 @@ export function ProjectEditorModal({
             selectedAgent
               ? selectedAgent.name
               : !isEditing && runBootstrap
-                ? "由 AI 初始化推荐"
-                : "不指定"
+                ? tr("由 AI 初始化推荐", "Recommended by AI initialization")
+                : tr("不指定", "None")
           }
           value={selectedAgent ? defaultAgentId : ""}
           onChange={(e) => setDefaultAgentId(e.target.value)}
         >
           <option value="">
-            {!isEditing && runBootstrap ? "由 AI 初始化推荐" : "不指定"}
+            {!isEditing && runBootstrap
+              ? tr("由 AI 初始化推荐", "Recommended by AI initialization")
+              : tr("不指定", "None")}
           </option>
           {activeAgents.map((ag) => (
             <option key={ag.id} value={ag.id}>{ag.name}</option>
@@ -357,7 +381,7 @@ export function ProjectEditorModal({
       <Modal
         open={open}
         className="pp-org-modal pp-project-modal"
-        title={isEditing ? "项目设置" : "新建项目"}
+        title={isEditing ? tr("项目设置", "Project Settings") : tr("新建项目", "New Project")}
         onCancel={() => {
           if (!confirmAction && !saving) onClose();
         }}
@@ -372,7 +396,7 @@ export function ProjectEditorModal({
             disabled={saving}
             onClick={onClose}
           >
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button
             type="button"
@@ -380,7 +404,7 @@ export function ProjectEditorModal({
             disabled={!name.trim() || saving}
             onClick={() => { void handleSubmit(); }}
           >
-            {saving ? "保存中…" : isEditing ? "保存" : "创建"}
+            {saving ? tr("保存中…", "Saving…") : isEditing ? tr("保存", "Save") : tr("创建", "Create")}
           </button>
         </div>
       )}
@@ -388,8 +412,8 @@ export function ProjectEditorModal({
       <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-cwd">
-            工作目录
-            <span className="pp-onboard-optional">选填</span>
+            {tr("工作目录", "Working Directory")}
+            <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
           </label>
           <div className="pp-project-dir-row">
             <input
@@ -397,7 +421,11 @@ export function ProjectEditorModal({
               type="text"
               className="pp-onboard-input"
               value={defaultCwd}
-              placeholder={isEditing ? "未绑定本地目录" : "选择本地文件夹，自动填入名称"}
+              placeholder={
+                isEditing
+                  ? tr("未绑定本地目录", "No local folder linked")
+                  : tr("选择本地文件夹，自动填入名称", "Select a local folder to auto-fill the name")
+              }
               onChange={(e) => applyCwdChange(e.target.value, { fromPicker: false })}
             />
             <button
@@ -406,19 +434,19 @@ export function ProjectEditorModal({
               disabled={pickingDir !== null || saving}
               onClick={() => { void handlePickDirectory("cwd"); }}
             >
-              {pickingDir === "cwd" ? "选择中…" : "选择目录"}
+              {pickingDir === "cwd" ? tr("选择中…", "Selecting…") : tr("选择目录", "Choose Folder")}
             </button>
           </div>
         </div>
 
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-name">
-            名称
+            {tr("名称", "Name")}
           </label>
           <div className="pp-project-name-row">
             <div className="pp-project-color-anchor">
               <Tooltip
-                content="更换颜色"
+                content={tr("更换颜色", "Change color")}
                 placement="up"
                 delay="instant"
                 renderAnchor={(props) => (
@@ -427,7 +455,7 @@ export function ProjectEditorModal({
                     ref={colorTriggerRef}
                     type="button"
                     className="pp-project-color-trigger"
-                    aria-label="选择项目颜色"
+                    aria-label={tr("选择项目颜色", "Choose project color")}
                     aria-haspopup="menu"
                     aria-expanded={colorPickerOpen}
                     data-open={colorPickerOpen || undefined}
@@ -445,20 +473,21 @@ export function ProjectEditorModal({
                     ref={colorPopoverRef}
                     className="pp-project-swatches-popover"
                     role="dialog"
-                    aria-label="选择项目颜色"
+                    aria-label={tr("选择项目颜色", "Choose project color")}
                     style={{ top: colorPopoverPos.top, left: colorPopoverPos.left }}
                   >
-                    <div className="pp-project-swatches-grid" role="radiogroup" aria-label="预设项目色标">
+                    <div className="pp-project-swatches-grid" role="radiogroup" aria-label={tr("预设项目色标", "Preset project colors")}>
                       {PROJECT_COLORS.map((swatch) => {
                         const selected = normalizedColor === swatch.hex;
+                        const swatchLabel = tr(swatch.label, PROJECT_COLOR_EN_BY_HEX[swatch.hex] ?? swatch.label);
                         return (
-                          <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
+                          <Tooltip key={swatch.hex} content={swatchLabel} placement="up" delay="instant" renderAnchor={(props) => (
                             <button
                               {...props}
                               type="button"
                               role="radio"
                               aria-checked={selected}
-                              aria-label={swatch.label}
+                              aria-label={swatchLabel}
                               className="pp-swatch-dot"
                               data-selected={selected || undefined}
                               onClick={() => {
@@ -472,7 +501,11 @@ export function ProjectEditorModal({
                         );
                       })}
                       <Tooltip
-                        content={isCustomColor ? `自定义颜色 (${normalizedColor.toUpperCase()})` : "自定义颜色"}
+                        content={
+                          isCustomColor
+                            ? tr("自定义颜色 ({color})", "Custom color ({color})", { color: normalizedColor.toUpperCase() })
+                            : tr("自定义颜色", "Custom color")
+                        }
                         placement="up"
                         delay="instant"
                         renderAnchor={(props) => (
@@ -487,7 +520,7 @@ export function ProjectEditorModal({
                               type="color"
                               className="pp-swatch-custom-input"
                               value={normalizedColor}
-                              aria-label="自定义项目颜色"
+                              aria-label={tr("自定义项目颜色", "Custom project color")}
                               onChange={(e) => setColor(normalizeProjectColor(e.target.value))}
                             />
                           </label>
@@ -505,7 +538,7 @@ export function ProjectEditorModal({
               className="pp-onboard-input"
               value={name}
               maxLength={80}
-              placeholder="例如：Keyline、superun"
+              placeholder={tr("例如：Keyline、superun", "e.g., Keyline, superun")}
               onChange={(e) => {
                 autoFilledNameRef.current = null;
                 setName(e.target.value);
@@ -519,8 +552,8 @@ export function ProjectEditorModal({
         {isEditing && project && (onOpenWiki || onBootstrapProject) && (
           <div className="pp-project-wiki-callout">
             <div className="pp-project-wiki-callout-copy">
-              <span className="pp-project-wiki-callout-title">项目资料库</span>
-              <span className="pp-project-wiki-callout-sub">AGENTS.md 规范与文档型 Wiki</span>
+              <span className="pp-project-wiki-callout-title">{tr("项目资料库", "Project Knowledge Base")}</span>
+              <span className="pp-project-wiki-callout-sub">{tr("AGENTS.md 规范与文档型 Wiki", "AGENTS.md guidelines & document Wiki")}</span>
             </div>
             <div className="pp-project-wiki-callout-actions">
               {onBootstrapProject && activeAgents.length > 0 && (
@@ -533,7 +566,7 @@ export function ProjectEditorModal({
                     void onBootstrapProject(project);
                   }}
                 >
-                  AI 梳理
+                  {tr("AI 梳理", "AI Organize")}
                 </button>
               )}
               {onOpenWiki && (
@@ -545,7 +578,7 @@ export function ProjectEditorModal({
                     onOpenWiki(project);
                   }}
                 >
-                  打开 →
+                  {tr("打开 →", "Open →")}
                 </button>
               )}
             </div>
@@ -555,14 +588,14 @@ export function ProjectEditorModal({
         {!isEditing && activeAgents.length > 0 && (
           <div className="pp-project-bootstrap-card">
             <div className="pp-project-bootstrap-copy">
-              <span className="pp-project-bootstrap-title">AI 自动初始化</span>
+              <span className="pp-project-bootstrap-title">{tr("AI 自动初始化", "AI Auto-Initialize")}</span>
               <span className="pp-project-bootstrap-sub">
-                自动了解项目内容、生成规范并推荐负责伙伴
+                {tr("自动了解项目内容、生成规范并推荐负责伙伴", "Automatically analyze the project, generate guidelines, and recommend a Partner")}
               </span>
             </div>
             <Switch
               checked={runBootstrap}
-              aria-label="AI 自动初始化"
+              aria-label={tr("AI 自动初始化", "AI Auto-Initialize")}
               onChange={(e) => setRunBootstrap(e.target.checked)}
             />
           </div>
@@ -589,7 +622,7 @@ export function ProjectEditorModal({
             >
               <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
             </svg>
-            <span>更多设置</span>
+            <span>{tr("更多设置", "More Settings")}</span>
           </button>
 
           {showMore && (
@@ -598,8 +631,8 @@ export function ProjectEditorModal({
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-wiki-dir">
-                  Wiki 存放目录
-                  <span className="pp-onboard-optional">默认独立托管，不污染原仓库</span>
+                  {tr("Wiki 存放目录", "Wiki Directory")}
+                  <span className="pp-onboard-optional">{tr("默认独立托管，不污染原仓库", "Managed separately by default to keep your repo clean")}</span>
                 </label>
                 <div className="pp-project-dir-row">
                   <input
@@ -607,7 +640,7 @@ export function ProjectEditorModal({
                     type="text"
                     className="pp-onboard-input"
                     value={wikiDir}
-                    placeholder="留空使用 Keyline 托管目录"
+                    placeholder={tr("留空使用 Keyline 托管目录", "Leave blank to use Keyline's managed folder")}
                     onChange={(e) => setWikiDir(e.target.value)}
                   />
                   <button
@@ -616,15 +649,15 @@ export function ProjectEditorModal({
                     disabled={pickingDir !== null || saving}
                     onClick={() => { void handlePickDirectory("wiki"); }}
                   >
-                    {pickingDir === "wiki" ? "选择中…" : "选择目录"}
+                    {pickingDir === "wiki" ? tr("选择中…", "Selecting…") : tr("选择目录", "Choose Folder")}
                   </button>
                 </div>
               </div>
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-ref-paths">
-                  参考目录 / 文档路径
-                  <span className="pp-onboard-optional">选填 · 每行一个</span>
+                  {tr("参考目录 / 文档路径", "Reference Folders / Doc Paths")}
+                  <span className="pp-onboard-optional">{tr("选填 · 每行一个", "Optional · One per line")}</span>
                 </label>
                 <textarea
                   id="pp-project-ref-paths"
@@ -638,8 +671,13 @@ export function ProjectEditorModal({
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-context-urls">
-                  关联网址
-                  <span className="pp-onboard-optional">选填 · 打开这些网页时，闪派会自动优先推荐本项目的工具与指令</span>
+                  {tr("关联网址", "Linked URLs")}
+                  <span className="pp-onboard-optional">
+                    {tr(
+                      "选填 · 打开这些网页时，闪派会自动优先推荐本项目的工具与指令",
+                      "Optional · Quick Dispatch prioritizes this project's Tools and Quick Actions when these pages are open",
+                    )}
+                  </span>
                 </label>
                 <textarea
                   id="pp-project-context-urls"
@@ -659,7 +697,7 @@ export function ProjectEditorModal({
           return (
             <div className="kl-project-plugin-block">
               <div className="kl-project-plugin-title">
-                <span>执行后端（容器 / 远程 SSH）</span>
+                <span>{tr("执行后端（容器 / 远程 SSH）", "Execution Backend (Container / Remote SSH)")}</span>
                 {activeBackend && activeBackend.id !== "local" && (
                   <button
                     type="button"
@@ -672,19 +710,19 @@ export function ProjectEditorModal({
                         method: "execution_backend_probe",
                         args: { backendId: activeBackend.id, config: backendConfig },
                       })
-                        .then((res) => setBackendProbeMsg(res.message || (res.available ? "可用" : "不可用")))
+                        .then((res) => setBackendProbeMsg(res.message || (res.available ? tr("可用", "Available") : tr("不可用", "Unavailable"))))
                         .catch((err) => setBackendProbeMsg(err instanceof Error ? err.message : String(err)))
                         .finally(() => setProbingBackend(false));
                     }}
                   >
-                    {probingBackend ? "探测中…" : "探测环境"}
+                    {probingBackend ? tr("探测中…", "Checking…") : tr("探测环境", "Check Environment")}
                   </button>
                 )}
               </div>
               <CapsuleSelect
                 className="pp-onboard-select"
                 variant="compact"
-                selectedLabel={activeBackend?.label || "本机进程（默认）"}
+                selectedLabel={activeBackend?.label || tr("本机进程（默认）", "Local Process (Default)")}
                 value={selectedBackendId}
                 onChange={(e) => {
                   setSelectedBackendId(e.target.value);
@@ -830,12 +868,12 @@ export function ProjectEditorModal({
               <div className="pp-org-danger-row">
                 <div className="pp-org-danger-copy">
                   <span className="pp-org-danger-title">
-                    {project.archived ? "恢复此项目" : "归档此项目"}
+                    {project.archived ? tr("恢复此项目", "Restore This Project") : tr("归档此项目", "Archive This Project")}
                   </span>
                   <span className="pp-org-danger-sub">
                     {project.archived
-                      ? "移回活跃项目列表，相关已完成任务重新纳入全部任务视图"
-                      : "项目结项后收起至「已归档」，保留全部历史任务与交付记录"}
+                      ? tr("移回活跃项目列表，相关已完成任务重新纳入全部任务视图", "Move back to active projects and show completed tasks in All Tasks again")
+                      : tr("项目结项后收起至「已归档」，保留全部历史任务与交付记录", "Move completed project to Archived while keeping all task history and deliverables")}
                   </span>
                 </div>
                 <button
@@ -844,7 +882,7 @@ export function ProjectEditorModal({
                   disabled={saving}
                   onClick={() => setConfirmAction("archive")}
                 >
-                  {project.archived ? "取消归档" : "归档项目"}
+                  {project.archived ? tr("取消归档", "Unarchive") : tr("归档项目", "Archive Project")}
                 </button>
               </div>
             )}
@@ -852,9 +890,12 @@ export function ProjectEditorModal({
             {onDelete && (
               <div className="pp-org-danger-row pp-project-delete-row">
                 <div className="pp-org-danger-copy">
-                  <span className="pp-org-danger-title">删除此项目</span>
+                  <span className="pp-org-danger-title">{tr("删除此项目", "Delete This Project")}</span>
                   <span className="pp-org-danger-sub">
-                    仅移除项目本身，名下任务、自动化、项目小工具与快捷指令将保留并解除关联
+                    {tr(
+                      "仅移除项目本身，名下任务、自动化、项目小工具与快捷指令将保留并解除关联",
+                      "Removes only the project itself; tasks, automations, project Micro-Tools, and Quick Actions are kept and unlinked",
+                    )}
                   </span>
                 </div>
                 <button
@@ -863,7 +904,7 @@ export function ProjectEditorModal({
                   disabled={saving}
                   onClick={() => setConfirmAction("delete")}
                 >
-                  删除项目
+                  {tr("删除项目", "Delete Project")}
                 </button>
               </div>
             )}
@@ -876,11 +917,21 @@ export function ProjectEditorModal({
         <Modal
           open={open && confirmAction === "archive"}
           className="pp-org-modal pp-org-modal-confirm"
-          title={project.archived ? `恢复项目「${project.name}」？` : `归档项目「${project.name}」？`}
+          title={
+            project.archived
+              ? tr("恢复项目「{name}」？", 'Restore project "{name}"?', { name: project.name })
+              : tr("归档项目「{name}」？", 'Archive project "{name}"?', { name: project.name })
+          }
           description={
             project.archived
-              ? "恢复后该项目将重新回到侧边栏活跃项目列表，关联的历史任务与资料库恢复常规展示。"
-              : "归档后该项目会从侧边栏活跃列表收起至「已归档」，后续随时可以恢复。"
+              ? tr(
+                "恢复后该项目将重新回到侧边栏活跃项目列表，关联的历史任务与资料库恢复常规展示。",
+                "Once restored, this project returns to active projects in the sidebar, and its task history and knowledge base will be visible again.",
+              )
+              : tr(
+                "归档后该项目会从侧边栏活跃列表收起至「已归档」，后续随时可以恢复。",
+                'Once archived, this project moves from active projects to "Archived" in the sidebar. You can restore it anytime.',
+              )
           }
           onCancel={() => {
             if (!saving) setConfirmAction(null);
@@ -896,7 +947,7 @@ export function ProjectEditorModal({
                 disabled={saving}
                 onClick={() => setConfirmAction(null)}
               >
-                取消
+                {tr("取消", "Cancel")}
               </button>
               <button
                 type="button"
@@ -905,8 +956,8 @@ export function ProjectEditorModal({
                 onClick={() => { void handleArchiveToggle(); }}
               >
                 {saving
-                  ? (project.archived ? "恢复中…" : "归档中…")
-                  : (project.archived ? "确认恢复" : "确认归档")}
+                  ? (project.archived ? tr("恢复中…", "Restoring…") : tr("归档中…", "Archiving…"))
+                  : (project.archived ? tr("确认恢复", "Confirm Restore") : tr("确认归档", "Confirm Archive"))}
               </button>
             </div>
           )}
@@ -914,15 +965,15 @@ export function ProjectEditorModal({
           <ul className="pp-project-confirm-notes">
             {project.archived ? (
               <>
-                <li>项目会重新显示在左侧活跃项目列表中，并可再次用于新建任务归类。</li>
-                <li>原有的历史任务、项目工具箱（小工具与快捷指令）、自动化规则与项目资料库保持不变并恢复可见。</li>
+                <li>{tr("项目会重新显示在左侧活跃项目列表中，并可再次用于新建任务归类。", "The project will reappear in the active projects list in the sidebar and can be assigned to new tasks again.")}</li>
+                <li>{tr("原有的历史任务、项目工具箱（小工具与快捷指令）、自动化规则与项目资料库保持不变并恢复可见。", "Existing tasks, the project toolbox (Micro-Tools and Quick Actions), automation rules, and the project knowledge base remain intact and become visible again.")}</li>
               </>
             ) : (
               <>
-                <li>历史任务、对话记录与交付产物会完整保留，不会删除任何数据。</li>
-                <li>项目资料库（AGENTS.md 与 Wiki）及绑定的本地目录不受影响。</li>
-                <li>项目专属小工具与快捷指令会自动从活跃推荐、/ 菜单与闪派中收起，恢复项目后即复原。</li>
-                <li>已完成的归档项目任务默认不再显示在「全部任务」中，恢复后即重新可见。</li>
+                <li>{tr("历史任务、对话记录与交付产物会完整保留，不会删除任何数据。", "Task history, conversations, and deliverables are fully preserved—no data will be deleted.")}</li>
+                <li>{tr("项目资料库（AGENTS.md 与 Wiki）及绑定的本地目录不受影响。", "The project knowledge base (AGENTS.md and Wiki) and linked local folder remain unaffected.")}</li>
+                <li>{tr("项目专属小工具与快捷指令会自动从活跃推荐、/ 菜单与闪派中收起，恢复项目后即复原。", "Project-specific Micro-Tools and Quick Actions are hidden from active suggestions, the / menu, and Quick Dispatch, and reappear when restored.")}</li>
+                <li>{tr("已完成的归档项目任务默认不再显示在「全部任务」中，恢复后即重新可见。", 'Completed tasks in archived projects are hidden from "All Tasks" by default and reappear once restored.')}</li>
               </>
             )}
           </ul>
@@ -933,8 +984,14 @@ export function ProjectEditorModal({
         <Modal
           open={open && confirmAction === "delete"}
           className="pp-org-modal pp-org-modal-confirm"
-          title={`删除项目「${project.name}」？`}
-          description={(
+          title={tr("删除项目「{name}」？", 'Delete project "{name}"?', { name: project.name })}
+          description={isEn ? (
+            <>
+              This action{" "}
+              <span className="pp-org-danger-em">cannot be undone</span>
+              . The project entry and its search index will be permanently removed. Please review the impact below:
+            </>
+          ) : (
             <>
               此操作
               <span className="pp-org-danger-em">不可撤销</span>
@@ -955,7 +1012,7 @@ export function ProjectEditorModal({
                 disabled={saving}
                 onClick={() => setConfirmAction(null)}
               >
-                取消
+                {tr("取消", "Cancel")}
               </button>
               <button
                 type="button"
@@ -963,7 +1020,7 @@ export function ProjectEditorModal({
                 disabled={!deleteNameMatched || saving}
                 onClick={() => { void handleConfirmDelete(); }}
               >
-                {saving ? "删除中…" : "确认删除"}
+                {saving ? tr("删除中…", "Deleting…") : tr("确认删除", "Confirm Delete")}
               </button>
             </div>
           )}
@@ -971,16 +1028,25 @@ export function ProjectEditorModal({
           <form className="pp-org-modal-form" onSubmit={(e) => { void handleConfirmDelete(e); }}>
             <ul className="pp-project-confirm-notes pp-project-confirm-notes-danger">
               <li>
-                <strong>将被移除：</strong>
-                项目本身、色标与默认目录 / 默认负责伙伴配置，以及项目资料库的全文搜索索引。
+                <strong>{tr("将被移除：", "Will be removed: ")}</strong>
+                {tr(
+                  "项目本身、色标与默认目录 / 默认负责伙伴配置，以及项目资料库的全文搜索索引。",
+                  "The project itself, its color tag, default folder / default Partner settings, and the full-text search index of the project knowledge base.",
+                )}
               </li>
               <li>
-                <strong>将会保留：</strong>
-                名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，项目小工具与快捷指令将保留并移至全局通用。
+                <strong>{tr("将会保留：", "Will be kept: ")}</strong>
+                {tr(
+                  "名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，项目小工具与快捷指令将保留并移至全局通用。",
+                  'Associated tasks, scheduled rules, and folder watchers will be unlinked and moved to "Uncategorized"; project Micro-Tools and Quick Actions will be kept and moved to global.',
+                )}
               </li>
               <li>
-                <strong>本地文件安全：</strong>
-                绑定的本地工作目录与磁盘上的 AGENTS.md / Wiki 文件不会被自动清理。
+                <strong>{tr("本地文件安全：", "Local files are safe: ")}</strong>
+                {tr(
+                  "绑定的本地工作目录与磁盘上的 AGENTS.md / Wiki 文件不会被自动清理。",
+                  "Your linked local working directory and AGENTS.md / Wiki files on disk will not be deleted.",
+                )}
               </li>
             </ul>
 
@@ -992,15 +1058,25 @@ export function ProjectEditorModal({
                 <span className="pp-org-dir-path pp-mono" title={project.defaultCwd}>
                   {shortProjectDirLabel(project.defaultCwd)}
                 </span>
-                <span className="pp-project-confirm-dir-tag">本地目录将保留</span>
+                <span className="pp-project-confirm-dir-tag">{tr("本地目录将保留", "Local folder will be kept")}</span>
               </div>
             )}
 
             <div className="pp-onboard-field">
               <label className="pp-onboard-label pp-org-confirm-label" htmlFor="pp-delete-project-confirm-input">
-                <span>请输入项目名称</span>
-                <span className="pp-org-confirm-target">{project.name}</span>
-                <span>以确认删除</span>
+                {isEn ? (
+                  <>
+                    <span>Type the project name</span>
+                    <span className="pp-org-confirm-target">{project.name}</span>
+                    <span>to confirm deletion</span>
+                  </>
+                ) : (
+                  <>
+                    <span>请输入项目名称</span>
+                    <span className="pp-org-confirm-target">{project.name}</span>
+                    <span>以确认删除</span>
+                  </>
+                )}
               </label>
               <input
                 id="pp-delete-project-confirm-input"
@@ -1010,7 +1086,7 @@ export function ProjectEditorModal({
                 spellCheck={false}
                 className="pp-onboard-input pp-org-confirm-input"
                 value={deleteNameInput}
-                placeholder={`输入「${project.name}」`}
+                placeholder={tr("输入「{name}」", 'Type "{name}"', { name: project.name })}
                 onChange={(e) => setDeleteNameInput(e.target.value)}
                 onCompositionStart={deleteIme.onCompositionStart}
                 onCompositionEnd={deleteIme.onCompositionEnd}

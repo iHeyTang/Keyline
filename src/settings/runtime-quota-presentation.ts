@@ -1,4 +1,5 @@
 import type { RuntimeQuotaSnapshot, RuntimeQuotaWindow } from "../../packages/agent/protocol.ts";
+import { tr } from "../shared/i18n.ts";
 
 export type QuotaWindowTone = "idle" | "ok" | "warn" | "danger";
 
@@ -36,7 +37,15 @@ export function shouldShowPlanBadge(planLabel?: string, displayTitle?: string): 
   const planKey = normalizeMatchKey(planLabel);
   const titleKey = normalizeMatchKey(displayTitle);
   if (!planKey) return false;
-  if (titleKey && (planKey === titleKey || planKey === `${titleKey}账号` || planKey === `${titleKey}cli`)) {
+  if (
+    titleKey
+    && (
+      planKey === titleKey
+      || planKey === `${titleKey}账号`
+      || planKey === `${titleKey}account`
+      || planKey === `${titleKey}cli`
+    )
+  ) {
     return false;
   }
   return true;
@@ -119,7 +128,7 @@ export function buildLocalUsageMetrics(
   if (quota.creditsBalance) {
     metrics.push({
       key: "credits",
-      label: "积分",
+      label: tr("积分", "Credits"),
       value: quota.creditsBalance,
       emphasis: true,
     });
@@ -128,8 +137,8 @@ export function buildLocalUsageMetrics(
   if (local && local.monthRuns > 0) {
     metrics.push({
       key: "monthRuns",
-      label: "本月",
-      value: `${local.monthRuns} 次`,
+      label: tr("本月", "Month"),
+      value: tr("{count} 次", local.monthRuns === 1 ? "{count} run" : "{count} runs", { count: local.monthRuns }),
     });
     const monthTokens = (local.monthInputTokens ?? 0) + (local.monthOutputTokens ?? 0);
     if (monthTokens > 0) {
@@ -143,15 +152,15 @@ export function buildLocalUsageMetrics(
     if (costText) {
       metrics.push({
         key: "monthCost",
-        label: "估算",
+        label: tr("估算", "Est."),
         value: costText,
       });
     }
     if (local.todayRuns > 0) {
       metrics.push({
         key: "todayRuns",
-        label: "今日",
-        value: `${local.todayRuns} 次`,
+        label: tr("今日", "Today"),
+        value: tr("{count} 次", local.todayRuns === 1 ? "{count} run" : "{count} runs", { count: local.todayRuns }),
       });
     }
   }

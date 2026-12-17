@@ -10,6 +10,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { formatApprovalDecisionOutcome } from "../../packages/agent/execution-trace.ts";
 import { formatApprovalDisplayTitle } from "./approval-presentation.ts";
+import { tr } from "./i18n.ts";
 
 export type SystemNoticeTone = "muted" | "accent" | "ready" | "warn" | "error" | "purple";
 
@@ -336,7 +337,9 @@ function classifyBossInstruction(
       kind: "system_notice",
       icon: "shield",
       tone: status === "rejected" ? "error" : "ready",
-      label: chosenLabel ? `已拍板：${chosenLabel}` : (ev.title || "已确认决策"),
+      label: chosenLabel
+        ? tr("已拍板：{choice}", "Decided: {choice}", { choice: chosenLabel })
+        : (ev.title || tr("已确认决策", "Decision confirmed")),
       ...(decisionNote ? { note: decisionNote } : {}),
       ...(body ? { detail: body } : {}),
       displayAt,
@@ -354,7 +357,7 @@ function classifyBossInstruction(
       kind: "system_notice",
       icon: "shield",
       tone: "ready",
-      label: `已拍板：${chosenLabel} · ${title}`,
+      label: tr("已拍板：{choice} · {title}", "Decided: {choice} · {title}", { choice: chosenLabel, title }),
       detail: body,
       displayAt,
     };
@@ -371,7 +374,7 @@ function classifyBossInstruction(
       kind: "system_notice",
       icon: "resume",
       tone: "accent",
-      label: "已从中断处继续运行",
+      label: tr("已从中断处继续运行", "Resumed from interruption"),
       ...(body ? { detail: body } : {}),
       displayAt,
     };
@@ -385,15 +388,15 @@ function classifyBossInstruction(
   ) {
     const actionLabel = asTrimmedString(meta?.actionLabel);
     const fallbackLabel = AUTO_QA_REVIEW_LEGACY_RE.test(body)
-      ? "已发起审校复核"
+      ? tr("已发起审校复核", "Requested independent review")
       : CONTINUE_AFTER_DEP_LEGACY_RE.test(body)
-        ? "前置任务完成后已继续推进"
-        : "已触发下一步推进";
+        ? tr("前置任务完成后已继续推进", "Resumed after prerequisite task completed")
+        : tr("已触发下一步推进", "Triggered next step");
     return {
       kind: "system_notice",
       icon: "action",
       tone: "accent",
-      label: actionLabel ? `已触发「${actionLabel}」` : fallbackLabel,
+      label: actionLabel ? tr("已触发「{action}」", "Triggered \"{action}\"", { action: actionLabel }) : fallbackLabel,
       ...(body ? { detail: body } : {}),
       displayAt,
     };
@@ -408,7 +411,11 @@ function classifyBossInstruction(
       kind: "system_notice",
       icon: isWarn ? "alert" : "clock",
       tone: isWarn ? "warn" : "accent",
-      label: triggerLabel || (isWarn ? "异步监听异常或超时，已自动唤醒处理" : "异步监听命中，已自动唤醒续跑"),
+      label: triggerLabel || (
+        isWarn
+          ? tr("异步监听异常或超时，已自动唤醒处理", "Async watch failed or timed out; auto-resumed to handle")
+          : tr("异步监听命中，已自动唤醒续跑", "Async watch triggered; auto-resumed")
+      ),
       ...(body ? { detail: body } : {}),
       displayAt,
     };
@@ -422,7 +429,11 @@ function classifyBossInstruction(
       kind: "system_notice",
       icon: isAbnormal ? "alert" : "clock",
       tone: isAbnormal ? "warn" : "accent",
-      label: triggerLabel || (isAbnormal ? "后台命令执行异常，已自动唤醒处理" : "后台命令已完成，已自动续跑"),
+      label: triggerLabel || (
+        isAbnormal
+          ? tr("后台命令执行异常，已自动唤醒处理", "Background command failed; auto-resumed to handle")
+          : tr("后台命令已完成，已自动续跑", "Background command completed; auto-resumed")
+      ),
       ...(body ? { detail: body } : {}),
       displayAt,
     };
@@ -435,13 +446,17 @@ function classifyBossInstruction(
     || AUTO_RESUME_SCHEDULE_LEGACY_RE.test(body)
   ) {
     const triggerLabel = asTrimmedString(meta?.triggerLabel);
-    let fallbackLabel = "已自动续跑任务";
+    let fallbackLabel = tr("已自动续跑任务", "Auto-resumed task");
     if (triggerKind === "auto_resume_dependency" || AUTO_RESUME_DEP_LEGACY_RE.test(body)) {
       const m = body.match(/^前置等待的任务(「[^」]+」(?:、「[^」]+」)*)已完成/);
-      fallbackLabel = m ? `前置任务${m[1]}已完成，已自动续跑` : "前置任务已完成，已自动续跑";
+      fallbackLabel = m
+        ? tr("前置任务{tasks}已完成，已自动续跑", "Prerequisite task {tasks} completed; auto-resumed", { tasks: m[1] })
+        : tr("前置任务已完成，已自动续跑", "Prerequisite task completed; auto-resumed");
     } else {
       const m = body.match(AUTO_RESUME_SCHEDULE_LEGACY_RE);
-      fallbackLabel = m?.[1]?.trim() ? `提醒到期（${m[1].trim()}），已自动续跑` : "提醒到期，已自动续跑";
+      fallbackLabel = m?.[1]?.trim()
+        ? tr("提醒到期（{note}），已自动续跑", "Reminder due ({note}); auto-resumed", { note: m[1].trim() })
+        : tr("提醒到期，已自动续跑", "Reminder due; auto-resumed");
     }
     return {
       kind: "system_notice",
@@ -460,11 +475,14 @@ function classifyBossInstruction(
     const rev = asNumber(meta?.documentRevision);
     const note = asTrimmedString(meta?.note);
     const suffix = docTitle ? `「${docTitle}」${rev ? `(v${rev})` : ""}` : "";
+    const enSuffix = docTitle ? ` "${docTitle}"${rev ? ` (v${rev})` : ""}` : "";
     return {
       kind: "system_notice",
       icon: "doc",
       tone: approved ? "ready" : "warn",
-      label: approved ? `已批准计划${suffix}` : `已退回修改计划${suffix}`,
+      label: approved
+        ? tr("已批准计划{suffix}", "Approved plan{enSuffix}", { suffix, enSuffix })
+        : tr("已退回修改计划{suffix}", "Requested changes to plan{enSuffix}", { suffix, enSuffix }),
       ...(note ? { note } : {}),
       ...(body ? { detail: body } : {}),
       displayAt,
@@ -480,7 +498,9 @@ function classifyBossInstruction(
       kind: "system_notice",
       icon: "doc",
       tone: approved ? "ready" : "warn",
-      label: approved ? `已批准计划「${docTitle}」(v${rev})` : `已退回修改计划「${docTitle}」(v${rev})`,
+      label: approved
+        ? tr("已批准计划「{title}」(v{rev})", "Approved plan \"{title}\" (v{rev})", { title: docTitle, rev })
+        : tr("已退回修改计划「{title}」(v{rev})", "Requested changes to plan \"{title}\" (v{rev})", { title: docTitle, rev }),
       ...(note ? { note } : {}),
       detail: body,
       displayAt,
@@ -495,13 +515,13 @@ function classifyBossInstruction(
     || RETRY_RUNTIME_LEGACY_RE.test(body)
   ) {
     const legacyRetry = body.match(RETRY_RUNTIME_LEGACY_RE);
-    const providerName = asTrimmedString(meta?.retryRuntimeName) || legacyRetry?.[1] || "备选引擎";
+    const providerName = asTrimmedString(meta?.retryRuntimeName) || legacyRetry?.[1] || tr("备选引擎", "fallback runtime");
     const customInstruction = asTrimmedString(meta?.customInstruction) || legacyRetry?.[2]?.trim();
     return {
       kind: "system_notice",
       icon: "switch",
       tone: "accent",
-      label: `已切换至「${providerName}」重新推进`,
+      label: tr("已切换至「{provider}」重新推进", "Switched to \"{provider}\" and resumed", { provider: providerName }),
       ...(customInstruction ? { note: customInstruction } : {}),
       ...(body && customInstruction ? { detail: body } : {}),
       displayAt,
@@ -554,7 +574,7 @@ export function classifyMatterTimelineItem(
       );
       const bodyText = (ev.body || record?.summary || "").trim();
       if (actionKind === "secret_input" && !hasGuidanceMail && bodyText) {
-        return { kind: "agent_message", badge: { label: "配置指引", tone: "warn" } };
+        return { kind: "agent_message", badge: { label: tr("配置指引", "Setup Guide"), tone: "warn" } };
       }
       return { kind: "hidden" };
     }
@@ -579,8 +599,8 @@ export function classifyMatterTimelineItem(
       : (Array.isArray(ev.metadata?.attempted) ? ev.metadata.attempted.filter((x): x is string => typeof x === "string") : []);
     const detailParts = [
       summary || (ev.body && ev.body !== ev.title ? ev.body : ""),
-      attempted.length > 0 ? `已尝试：\n${attempted.map((a) => `- ${a}`).join("\n")}` : "",
-      decisionNote && !ev.body.includes(decisionNote) ? `批注：${decisionNote}` : "",
+      attempted.length > 0 ? tr("已尝试：\n{items}", "Attempted:\n{items}", { items: attempted.map((a) => `- ${a}`).join("\n") }) : "",
+      decisionNote && !ev.body.includes(decisionNote) ? tr("批注：{note}", "Note: {note}", { note: decisionNote }) : "",
     ].filter(Boolean);
 
     const displayTitle = formatApprovalDisplayTitle(
@@ -628,15 +648,15 @@ export function classifyMatterTimelineItem(
       return { kind: "hidden" };
     }
     if (ev.subKind === "approved") {
-      return { kind: "agent_message", badge: { label: "审校通过", tone: "ready" }, turnKind: "review" };
+      return { kind: "agent_message", badge: { label: tr("审校通过", "Review Approved"), tone: "ready" }, turnKind: "review" };
     }
     if (ev.subKind === "changes_requested") {
-      return { kind: "agent_message", badge: { label: "打回修改", tone: "warn" }, turnKind: "review" };
+      return { kind: "agent_message", badge: { label: tr("打回修改", "Changes Requested"), tone: "warn" }, turnKind: "review" };
     }
     if (ev.subKind === "escalated") {
-      return { kind: "agent_message", badge: { label: "审校升级", tone: "warn" }, turnKind: "review" };
+      return { kind: "agent_message", badge: { label: tr("审校升级", "Review Escalated"), tone: "warn" }, turnKind: "review" };
     }
-    return { kind: "agent_message", badge: { label: "审校中", tone: "purple" }, turnKind: "review" };
+    return { kind: "agent_message", badge: { label: tr("审校中", "In Review"), tone: "purple" }, turnKind: "review" };
   }
 
   if (ev.kind === "subtask_event") {
@@ -657,13 +677,13 @@ export function classifyMatterTimelineItem(
 
     let badge: { label: string; tone: SystemNoticeTone } | undefined;
     if (taskStatus === "queued") {
-      badge = { label: "排队中", tone: "muted" };
+      badge = { label: tr("排队中", "Queued"), tone: "muted" };
     } else if (taskStatus === "failed") {
-      badge = { label: "执行受阻", tone: "error" };
+      badge = { label: tr("执行受阻", "Blocked"), tone: "error" };
     } else if (taskStatus === "interrupted") {
-      badge = { label: "已中断", tone: "warn" };
+      badge = { label: tr("已中断", "Interrupted"), tone: "warn" };
     } else if (taskStatus === "stopped") {
-      badge = { label: "已停止", tone: "muted" };
+      badge = { label: tr("已停止", "Stopped"), tone: "muted" };
     }
 
     return {
@@ -689,7 +709,7 @@ export function classifyMatterTimelineItem(
       kind: "system_notice",
       icon: "alert",
       tone: "warn",
-      label: ev.title || "已呈报待确认",
+      label: ev.title || tr("已呈报待确认", "Escalated for confirmation"),
       ...(ev.body && ev.body !== ev.title ? { detail: ev.body } : {}),
       displayAt: ev.at,
     };
@@ -700,12 +720,12 @@ export function classifyMatterTimelineItem(
     if (guidanceApprovalId) {
       const paired = decisionById.get(guidanceApprovalId);
       if (paired?.status === "approved") {
-        return { kind: "agent_message", badge: { label: "配置指引 · 已配置", tone: "ready" } };
+        return { kind: "agent_message", badge: { label: tr("配置指引 · 已配置", "Setup Guide · Configured"), tone: "ready" } };
       }
       if (paired?.status === "rejected" || paired?.status === "expired") {
-        return { kind: "agent_message", badge: { label: "配置指引 · 暂未配置", tone: "muted" } };
+        return { kind: "agent_message", badge: { label: tr("配置指引 · 暂未配置", "Setup Guide · Not Configured"), tone: "muted" } };
       }
-      return { kind: "agent_message", badge: { label: "配置指引", tone: "warn" } };
+      return { kind: "agent_message", badge: { label: tr("配置指引", "Setup Guide"), tone: "warn" } };
     }
 
     const isCapRefresh = ev.metadata?.capabilityGrantRefresh === true || ev.title.startsWith("权限已开通：");
@@ -729,7 +749,9 @@ export function classifyMatterTimelineItem(
         kind: "system_notice",
         icon: "switch",
         tone: "warn",
-        label: toName ? `引擎已自动切换至「${toName}」` : ev.title,
+        label: toName
+          ? tr("引擎已自动切换至「{provider}」", "Runtime auto-switched to \"{provider}\"", { provider: toName })
+          : ev.title,
         ...(ev.body ? { detail: ev.body } : {}),
         displayAt: ev.at,
       };
@@ -740,8 +762,8 @@ export function classifyMatterTimelineItem(
       || ev.metadata?.systemNotice === "abnormal_exit_resumed"
     ) {
       const fallbackLabel = ev.metadata?.systemNotice === "planned_restart_resumed"
-        ? "已更新至新版本，已自动续跑"
-        : "已从异常中断恢复，已继续运行";
+        ? tr("已更新至新版本，已自动续跑", "Updated to new version; auto-resumed")
+        : tr("已从异常中断恢复，已继续运行", "Recovered from unexpected interruption; resumed");
       const label = ev.title?.trim() || fallbackLabel;
       const detail = ev.body?.trim();
       return {
@@ -759,7 +781,7 @@ export function classifyMatterTimelineItem(
         kind: "system_notice",
         icon: "spark",
         tone: "accent",
-        label: "全部子步骤已完成，进入最终汇总",
+        label: tr("全部子步骤已完成，进入最终汇总", "All substeps completed; starting final summary"),
         ...(ev.body ? { detail: ev.body } : {}),
         displayAt: ev.at,
       };
@@ -784,7 +806,7 @@ export function classifyMatterTimelineItem(
     }
 
     const actor = agentName(ev.fromAgentId);
-    const label = ev.title?.trim() || ev.body?.trim() || "进度同步";
+    const label = ev.title?.trim() || ev.body?.trim() || tr("进度同步", "Progress update");
     return {
       kind: "system_notice",
       icon: "info",
@@ -802,13 +824,13 @@ export function classifyMatterTimelineItem(
       if (!ev.fromAgentId || ev.fromAgentId === ev.toAgentId) {
         return { kind: "hidden" };
       }
-      const from = agentName(ev.fromAgentId) ?? "伙伴";
-      const to = agentName(ev.toAgentId) ?? "负责人";
+      const from = agentName(ev.fromAgentId) ?? tr("伙伴", "Partner");
+      const to = agentName(ev.toAgentId) ?? tr("负责人", "Owner");
       return {
         kind: "system_notice",
         icon: "branch",
         tone: "accent",
-        label: `${from} 已将此任务指派给 ${to}`,
+        label: tr("{from} 已将此任务指派给 {to}", "{from} assigned this task to {to}", { from, to }),
         displayAt: ev.at,
       };
     }
@@ -818,7 +840,9 @@ export function classifyMatterTimelineItem(
       kind: "system_notice",
       icon: "branch",
       tone: "accent",
-      label: to ? `指派子步骤「${stepName}」→ ${to}` : `指派子步骤「${stepName}」`,
+      label: to
+        ? tr("指派子步骤「{step}」→ {to}", "Assigned substep \"{step}\" → {to}", { step: stepName, to })
+        : tr("指派子步骤「{step}」", "Assigned substep \"{step}\"", { step: stepName }),
       ...(ev.body?.trim() ? { detail: ev.body.trim() } : {}),
       displayAt: ev.at,
     };
@@ -848,10 +872,12 @@ export function classifyMatterTimelineItem(
         || relayIntent === "report_back"
         || relayIntent === "revision";
       const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? (isReturn ? `${from} 将结果交回 ${to} 处理` : `${from} 邀请 ${to} 处理`)
+        ? (isReturn
+          ? tr("{from} 将结果交回 {to} 处理", "{from} returned results to {to}", { from, to })
+          : tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to }))
         : to
-          ? `已邀请 ${to} 处理`
-          : (ev.title || "已转交处理");
+          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
+          : (ev.title || tr("已转交处理", "Handed off"));
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
@@ -865,14 +891,14 @@ export function classifyMatterTimelineItem(
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
       };
     }
-    return { kind: "agent_message", badge: { label: "任务交接", tone: "accent" } };
+    return { kind: "agent_message", badge: { label: tr("任务交接", "Handoff"), tone: "accent" } };
   }
 
   if (ev.subKind === "failure_report") {
-    const rawLabel = ev.title?.trim() || "子步骤执行受阻";
+    const rawLabel = ev.title?.trim() || tr("子步骤执行受阻", "Substep blocked");
     const label = rawLabel.replace(
       /^子步骤受阻（第\s*(\d+\/\d+)\s*次自救）：/,
-      "子步骤执行受阻，正在排查恢复（第 $1 次）：",
+      tr("子步骤执行受阻，正在排查恢复（第 $1 次）：", "Substep blocked; investigating recovery (attempt $1): "),
     );
     return {
       kind: "system_notice",
@@ -885,10 +911,10 @@ export function classifyMatterTimelineItem(
   }
 
   if (ev.subKind === "recovery_action") {
-    const rawLabel = ev.title?.trim() || "已自动调整后续步骤";
+    const rawLabel = ev.title?.trim() || tr("已自动调整后续步骤", "Automatically adjusted next steps");
     const label = rawLabel
-      .replace(/^负责人自救（更换执行人）：/, "已改派执行人并重试：")
-      .replace(/^负责人自救（补充思路重试）：/, "已补充思路并重试：");
+      .replace(/^负责人自救（更换执行人）：/, tr("已改派执行人并重试：", "Reassigned and retried: "))
+      .replace(/^负责人自救（补充思路重试）：/, tr("已补充思路并重试：", "Retried with updated approach: "));
     return {
       kind: "system_notice",
       icon: "retry",
@@ -908,10 +934,10 @@ export function classifyMatterTimelineItem(
       const from = agentName(ev.fromAgentId);
       const to = agentName(ev.toAgentId);
       const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? `${from} 邀请 ${to} 处理`
+        ? tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to })
         : to
-          ? `已邀请 ${to} 处理`
-          : (ev.title || "已邀请伙伴处理");
+          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
+          : (ev.title || tr("已邀请伙伴处理", "Invited a Partner to handle"));
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
@@ -938,15 +964,15 @@ export function classifyMatterTimelineItem(
     if (hasMatchingReview) {
       return { kind: "hidden" };
     }
-    return { kind: "agent_message", badge: { label: "审校结论", tone: "purple" } };
+    return { kind: "agent_message", badge: { label: tr("审校结论", "Review Verdict"), tone: "purple" } };
   }
 
   if (ev.subKind === "question") {
-    return { kind: "agent_message", badge: { label: "内部求助", tone: "purple" } };
+    return { kind: "agent_message", badge: { label: tr("内部求助", "Internal Question"), tone: "purple" } };
   }
 
   if (ev.subKind === "answer") {
-    return { kind: "agent_message", badge: { label: "内部答复", tone: "purple" } };
+    return { kind: "agent_message", badge: { label: tr("内部答复", "Internal Reply"), tone: "purple" } };
   }
 
   return {
@@ -1074,7 +1100,9 @@ export function resolveRootInterimBody(params: {
     if (params.hasRootRun) return null;
     return {
       kind: "status_note",
-      text: params.taskStatus === "queued" ? "排队等待开始处理…" : "正在处理中…",
+      text: params.taskStatus === "queued"
+        ? tr("排队等待开始处理…", "Queued and waiting to start…")
+        : tr("正在处理中…", "Processing…"),
     };
   }
   const summary = params.bossSummary?.trim();

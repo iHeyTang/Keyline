@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type { MatterSummary, MatterWaitingMeta } from "../../packages/agent/protocol.ts";
+import { useI18n, type tr } from "../shared/i18n";
 import { resolveMatterInteractionState } from "../shared/matter-disposition";
 
 type WaitPreset = "none" | "1h" | "evening" | "tomorrow" | "custom";
@@ -30,15 +31,20 @@ function computePresetWakeAt(preset: WaitPreset, customDateTime: string): number
   return undefined;
 }
 
-function formatDepStateLabel(matter: MatterSummary): string {
+function formatDepStateLabel(matter: MatterSummary, t: typeof tr): string {
   const state = resolveMatterInteractionState(matter);
-  if (state === "in_progress") return "推进中";
-  if (state === "waiting") return "已搁置";
-  if (state === "awaiting_approval") return "待拍板";
-  return "待处理";
+  if (state === "in_progress") return t("推进中", "In Progress");
+  if (state === "waiting") return t("已搁置", "Shelved");
+  if (state === "awaiting_approval") return t("待拍板", "Needs Decision");
+  return t("待处理", "Pending");
 }
 
-const QUICK_REASONS = ["等外部回复", "稍后再细看", "晚上自己验证", "先放一放"];
+const QUICK_REASONS: readonly { zh: string; en: string }[] = [
+  { zh: "等外部回复", en: "Waiting for external reply" },
+  { zh: "稍后再细看", en: "Review closely later" },
+  { zh: "晚上自己验证", en: "Verify myself tonight" },
+  { zh: "先放一放", en: "Set aside for now" },
+];
 
 export function WaitMatterModal({
   open,
@@ -57,6 +63,7 @@ export function WaitMatterModal({
   onCancel: () => void;
   onConfirm: (waitingMeta: MatterWaitingMeta) => Promise<void> | void;
 }) {
+  const { tr: t } = useI18n();
   const [selectedDepIds, setSelectedDepIds] = useState<string[]>([]);
   const [depMenuOpen, setDepMenuOpen] = useState(false);
   const [depQuery, setDepQuery] = useState("");
@@ -167,28 +174,30 @@ export function WaitMatterModal({
   };
 
   const depTriggerLabel = selectedDeps.length === 0
-    ? "不依赖其他任务"
+    ? t("不依赖其他任务", "No prerequisite task")
     : selectedDeps.length === 1
       ? selectedDeps[0]!.task.title
-      : `已选 ${selectedDeps.length} 个前置任务`;
+      : t("已选 {count} 个前置任务", "{count} prerequisite tasks selected", { count: selectedDeps.length });
 
   return (
     <Modal
       open={open}
-      title={isEditingExisting ? `搁置条件 · ${matter.task.title}` : `设置搁置条件 · ${matter.task.title}`}
-      description="可选配置前置任务、定时提醒或备注；条件达成或到点后会自动回到「待我处理」。"
+      title={isEditingExisting
+        ? t("搁置条件 · {title}", "Shelve Conditions · {title}", { title: matter.task.title })
+        : t("设置搁置条件 · {title}", "Set Shelve Conditions · {title}", { title: matter.task.title })}
+      description={t("可选配置前置任务、定时提醒或备注；条件达成或到点后会自动回到「待我处理」。", 'Optionally set prerequisite tasks, a reminder time, or a note. The task will automatically return to "Needs Action" when met.')}
       className="pp-wait-matter-modal"
       onCancel={onCancel}
       actions={(
         <>
-          <Button variant="text" disabled={busy} onClick={onCancel}>取消</Button>
+          <Button variant="text" disabled={busy} onClick={onCancel}>{t("取消", "Cancel")}</Button>
           <Button
             variant="filled"
             className="agent-modal-primary"
             disabled={busy}
             onClick={() => { void handleSubmit(); }}
           >
-            {busy ? "保存中…" : (isEditingExisting ? "保存条件" : "确认搁置")}
+            {busy ? t("保存中…", "Saving…") : (isEditingExisting ? t("保存条件", "Save Conditions") : t("确认搁置", "Shelve Task"))}
           </Button>
         </>
       )}
@@ -196,7 +205,7 @@ export function WaitMatterModal({
       <div className="pp-wait-modal-body">
         {candidateDeps.length > 0 && (
           <div className="pp-wait-section">
-            <div className="pp-wait-section-title">等另一个任务完成（可选）</div>
+            <div className="pp-wait-section-title">{t("等另一个任务完成（可选）", "Wait for another task to finish (optional)")}</div>
             <div className="pp-wait-dep-dropdown" ref={depDropdownRef}>
               <button
                 type="button"
@@ -235,7 +244,7 @@ export function WaitMatterModal({
                 <button
                   type="button"
                   className="pp-wait-dep-clear"
-                  aria-label="清空前置任务"
+                  aria-label={t("清空前置任务", "Clear prerequisite tasks")}
                   onClick={() => {
                     setSelectedDepIds([]);
                     setDepMenuOpen(false);
@@ -248,7 +257,7 @@ export function WaitMatterModal({
               )}
 
               {depMenuOpen && (
-                <div className="pp-wait-dep-menu" role="listbox" aria-label="选择前置任务" aria-multiselectable="true">
+                <div className="pp-wait-dep-menu" role="listbox" aria-label={t("选择前置任务", "Select prerequisite tasks")} aria-multiselectable="true">
                   {candidateDeps.length > 5 && (
                     <div className="pp-wait-dep-search-wrap">
                       <input
@@ -256,7 +265,7 @@ export function WaitMatterModal({
                         type="text"
                         className="pp-wait-dep-search"
                         value={depQuery}
-                        placeholder="搜索任务名称…"
+                        placeholder={t("搜索任务名称…", "Search task title…")}
                         onChange={(e) => setDepQuery(e.target.value)}
                       />
                     </div>
@@ -277,11 +286,11 @@ export function WaitMatterModal({
                         <span className="pp-wait-dep-check" aria-hidden="true">
                           {selectedDepIds.length === 0 ? "✓" : ""}
                         </span>
-                        <span className="pp-wait-dep-title pp-wait-dep-none">不依赖其他任务</span>
+                        <span className="pp-wait-dep-title pp-wait-dep-none">{t("不依赖其他任务", "No prerequisite task")}</span>
                       </button>
                     )}
                     {filteredDeps.length === 0 ? (
-                      <div className="pp-wait-dep-empty">没有匹配的任务</div>
+                      <div className="pp-wait-dep-empty">{t("没有匹配的任务", "No matching tasks")}</div>
                     ) : (
                       filteredDeps.map((dep) => {
                         const checked = selectedDepIds.includes(dep.task.id);
@@ -297,7 +306,7 @@ export function WaitMatterModal({
                           >
                             <span className="pp-wait-dep-check" aria-hidden="true">{checked ? "✓" : ""}</span>
                             <span className="pp-wait-dep-title">{dep.task.title}</span>
-                            <span className="pp-wait-dep-state">{formatDepStateLabel(dep)}</span>
+                            <span className="pp-wait-dep-state">{formatDepStateLabel(dep, t)}</span>
                           </button>
                         );
                       })
@@ -315,7 +324,7 @@ export function WaitMatterModal({
                     <button
                       type="button"
                       className="pp-wait-dep-tag-remove"
-                      aria-label={`移除前置任务 ${dep.task.title}`}
+                      aria-label={t("移除前置任务 {title}", "Remove prerequisite task {title}", { title: dep.task.title })}
                       onClick={() => setSelectedDepIds((prev) => prev.filter((id) => id !== dep.task.id))}
                     >
                       ×
@@ -328,14 +337,14 @@ export function WaitMatterModal({
         )}
 
         <div className="pp-wait-section">
-          <div className="pp-wait-section-title">到点再提醒我（可选）</div>
+          <div className="pp-wait-section-title">{t("到点再提醒我（可选）", "Remind me later (optional)")}</div>
           <div className="pp-wait-preset-row">
             {([
-              ["none", "不设定时"],
-              ["1h", "1 小时后"],
-              ["evening", "今天 18:00"],
-              ["tomorrow", "明早 09:00"],
-              ["custom", "自定义"],
+              ["none", t("不设定时", "No timer")],
+              ["1h", t("1 小时后", "In 1 hour")],
+              ["evening", t("今天 18:00", "Today 18:00")],
+              ["tomorrow", t("明早 09:00", "Tomorrow 09:00")],
+              ["custom", t("自定义", "Custom")],
             ] as const).map(([key, label]) => (
               <button
                 key={key}
@@ -368,8 +377,8 @@ export function WaitMatterModal({
                 onChange={(e) => setAutoResume(e.target.checked)}
               />
               <span className="pp-wait-checkbox-copy">
-                <strong>条件达成后自动续跑下一步</strong>
-                <small>不勾选时默认回到「待我处理」等你确认</small>
+                <strong>{t("条件达成后自动续跑下一步", "Auto-resume next step when conditions are met")}</strong>
+                <small>{t("不勾选时默认回到「待我处理」等你确认", 'When unchecked, returns to "Needs Action" for your review')}</small>
               </span>
             </label>
             {autoResume && (
@@ -377,7 +386,7 @@ export function WaitMatterModal({
                 type="text"
                 className="pp-wait-note-input"
                 value={autoResumePrompt}
-                placeholder="可选：写明自动续跑时给伙伴的下一步指令…"
+                placeholder={t("可选：写明自动续跑时给伙伴的下一步指令…", "Optional: next instruction for the Partner upon auto-resume…")}
                 onChange={(e) => setAutoResumePrompt(e.target.value)}
               />
             )}
@@ -385,25 +394,28 @@ export function WaitMatterModal({
         )}
 
         <div className="pp-wait-section">
-          <div className="pp-wait-section-title">搁置备注（可选）</div>
+          <div className="pp-wait-section-title">{t("搁置备注（可选）", "Shelve note (optional)")}</div>
           <div className="pp-wait-quick-reasons">
-            {QUICK_REASONS.map((presetReason) => (
-              <button
-                key={presetReason}
-                type="button"
-                className="pp-wait-reason-chip"
-                data-active={reason === presetReason || undefined}
-                onClick={() => setReason((curr) => (curr === presetReason ? "" : presetReason))}
-              >
-                {presetReason}
-              </button>
-            ))}
+            {QUICK_REASONS.map((item) => {
+              const presetReason = t(item.zh, item.en);
+              return (
+                <button
+                  key={item.zh}
+                  type="button"
+                  className="pp-wait-reason-chip"
+                  data-active={reason === presetReason || undefined}
+                  onClick={() => setReason((curr) => (curr === presetReason ? "" : presetReason))}
+                >
+                  {presetReason}
+                </button>
+              );
+            })}
           </div>
           <input
             type="text"
             className="pp-wait-note-input"
             value={reason}
-            placeholder="例如：等飞书上产品确认文案、晚上真机测一下…"
+            placeholder={t("例如：等飞书上产品确认文案、晚上真机测一下…", "e.g. Waiting for copy approval on Feishu, test on device tonight…")}
             onChange={(e) => setReason(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {

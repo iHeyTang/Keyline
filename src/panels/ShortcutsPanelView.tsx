@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Button, Menu, type MenuGroup } from "../../packages/ui/index.js";
 import type { AgentProfile, QuickAction, TaskProject } from "../../packages/agent/protocol.ts";
 import { partitionPlaybooksByScope } from "../shared/capability-scope";
+import { useI18n } from "../shared/i18n";
 import {
   classifyShortcutCategory,
   formatShortcutExtensionsChip,
@@ -58,12 +59,12 @@ function ShortcutRowGlyph({ pb }: { pb: QuickAction }) {
   );
 }
 
-const CATEGORY_TABS: readonly { id: ShortcutCategoryFilter; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "text", label: "文本" },
-  { id: "image", label: "图片" },
-  { id: "file", label: "文件" },
-  { id: "folder", label: "文件夹" },
+const CATEGORY_TABS: readonly { id: ShortcutCategoryFilter; zh: string; en: string }[] = [
+  { id: "all", zh: "全部", en: "All" },
+  { id: "text", zh: "文本", en: "Text" },
+  { id: "image", zh: "图片", en: "Image" },
+  { id: "file", zh: "文件", en: "File" },
+  { id: "folder", zh: "文件夹", en: "Folder" },
 ];
 
 export interface ShortcutsPanelViewProps {
@@ -98,6 +99,7 @@ export function ShortcutsPanelView({
   onOpenProjectTools,
   onSharePlaybook,
 }: ShortcutsPanelViewProps) {
+  const { tr, isEn } = useI18n();
   const [categoryFilter, setCategoryFilter] = useState<ShortcutCategoryFilter>("all");
   const [projectGroupExpanded, setProjectGroupExpanded] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -176,19 +178,19 @@ export function ShortcutsPanelView({
     const primaryActions = [
       ...(directRunnable && onEditPlaybook
         ? [{
-            title: "编辑",
+            title: tr("编辑", "Edit"),
             onSelect: () => onEditPlaybook(pb),
           }]
         : []),
       ...(directRunnable && onPlaybookToSchedule
         ? [{
-            title: "设为定时运行",
+            title: tr("设为定时运行", "Schedule Recurring Run"),
             onSelect: () => onPlaybookToSchedule(pb),
           }]
         : []),
       ...(!pb.isBuiltin && onSharePlaybook
         ? [{
-            title: "一键分享到广场 / 打包",
+            title: tr("一键分享到广场 / 打包", "Share to Marketplace / Package"),
             onSelect: () => onSharePlaybook(pb),
           }]
         : []),
@@ -198,14 +200,14 @@ export function ShortcutsPanelView({
       ? [
           ...(pb.projectId
             ? [{
-                title: "设为日常通用",
+                title: tr("设为日常通用", "Move to General"),
                 onSelect: () => { void onMovePlaybookProject(pb.id, null); },
               }]
             : []),
           ...activeProjects
             .filter((p) => p.id !== pb.projectId)
             .map((p) => ({
-              title: `移入项目「${p.name}」`,
+              title: tr("移入项目「{name}」", 'Move to Project "{name}"', { name: p.name }),
               onSelect: () => { void onMovePlaybookProject(pb.id, p.id); },
             })),
         ]
@@ -218,7 +220,7 @@ export function ShortcutsPanelView({
         ? [{
             actions: [
               {
-                title: "删除",
+                title: tr("删除", "Delete"),
                 destructive: true,
                 onSelect: () => setConfirmDeleteId(pb.id),
               },
@@ -239,7 +241,9 @@ export function ShortcutsPanelView({
                   <button
                     type="button"
                     className="pp-shortcut-project-chip"
-                    title={`归属项目：${pbProject.name}${onOpenProjectTools ? "（点击前往项目工具箱）" : ""}`}
+                    title={onOpenProjectTools
+                      ? tr("归属项目：{name}（点击前往项目工具箱）", "Project: {name} (click to open project toolbox)", { name: pbProject.name })
+                      : tr("归属项目：{name}", "Project: {name}", { name: pbProject.name })}
                     onClick={() => {
                       if (onOpenProjectTools) onOpenProjectTools(pbProject.id);
                     }}
@@ -252,12 +256,18 @@ export function ShortcutsPanelView({
                   <span className="pp-auto-status-chip">{extChip}</span>
                 )}
                 {pb.matchApps && pb.matchApps.length > 0 && (
-                  <span className="pp-auto-status-chip" title={`仅在以下应用中自动出现：${pb.matchApps.join("、")}`}>
-                    限 {pb.matchApps.slice(0, 2).join("、")}{pb.matchApps.length > 2 ? ` +${pb.matchApps.length - 2}` : ""}
+                  <span
+                    className="pp-auto-status-chip"
+                    title={tr("仅在以下应用中自动出现：{apps}", "Auto-appears only in: {apps}", { apps: pb.matchApps.join(isEn ? ", " : "、") })}
+                  >
+                    {tr("限 {apps}", "Only {apps}", { apps: pb.matchApps.slice(0, 2).join(isEn ? ", " : "、") })}{pb.matchApps.length > 2 ? ` +${pb.matchApps.length - 2}` : ""}
                   </span>
                 )}
                 {pb.matchUrlPatterns && pb.matchUrlPatterns.length > 0 && (
-                  <span className="pp-auto-status-chip" title={`仅在匹配以下网址时自动出现：${pb.matchUrlPatterns.join("、")}`}>
+                  <span
+                    className="pp-auto-status-chip"
+                    title={tr("仅在匹配以下网址时自动出现：{patterns}", "Auto-appears only when matching URLs: {patterns}", { patterns: pb.matchUrlPatterns.join(isEn ? ", " : "、") })}
+                  >
                     {pb.matchUrlPatterns[0]}{pb.matchUrlPatterns.length > 1 ? ` +${pb.matchUrlPatterns.length - 1}` : ""}
                   </span>
                 )}
@@ -265,7 +275,7 @@ export function ShortcutsPanelView({
                   <span className="pp-auto-badge">{pbAgent.name}</span>
                 )}
                 {!pb.showInContext && (
-                  <span className="pp-auto-status-chip">仅对话</span>
+                  <span className="pp-auto-status-chip">{tr("仅对话", "Chat Only")}</span>
                 )}
               </span>
               <span className="pp-row-sub">{summary}</span>
@@ -281,7 +291,7 @@ export function ShortcutsPanelView({
                   disabled={isDeleting}
                   onClick={() => setConfirmDeleteId(null)}
                 >
-                  取消
+                  {tr("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -298,7 +308,7 @@ export function ShortcutsPanelView({
                       });
                   }}
                 >
-                  {isDeleting ? "删除中…" : "确认删除"}
+                  {isDeleting ? tr("删除中…", "Deleting…") : tr("确认删除", "Confirm Delete")}
                 </button>
               </span>
             ) : (
@@ -309,7 +319,7 @@ export function ShortcutsPanelView({
                     size="small"
                     onClick={() => onRunPlaybook(pb)}
                   >
-                    运行
+                    {tr("运行", "Run")}
                   </Button>
                 ) : onEditPlaybook ? (
                   <Button
@@ -317,14 +327,14 @@ export function ShortcutsPanelView({
                     size="small"
                     onClick={() => onEditPlaybook(pb)}
                   >
-                    编辑
+                    {tr("编辑", "Edit")}
                   </Button>
                 ) : null}
                 {menuGroups.length > 0 && (
                   <Menu
                     open={openMenuId === pb.id}
                     onOpenChange={(next) => setOpenMenuId(next ? pb.id : null)}
-                    label={`${pb.title} 更多操作`}
+                    label={tr("{title} 更多操作", "More actions for {title}", { title: pb.title })}
                     placement={isLast ? "up" : "down"}
                     align="end"
                     contentClassName="pp-auto-row-menu"
@@ -333,7 +343,7 @@ export function ShortcutsPanelView({
                       <button
                         {...props}
                         className="pp-auto-more-btn"
-                        aria-label={`${pb.title} 更多操作`}
+                        aria-label={tr("{title} 更多操作", "More actions for {title}", { title: pb.title })}
                       >
                         <MoreDotsGlyph />
                       </button>
@@ -354,16 +364,16 @@ export function ShortcutsPanelView({
         <div className="pp-auto-section-bar">
           <span className="pp-auto-section-label">
             {scopeProject
-              ? `仅「${scopeProject.name}」使用的快捷指令 · 在项目内输入 / 或命中本项目窗口时优先展示`
-              : "日常通用的快捷指令 · 在对话 `/` 和闪派中一键调用"}
+              ? tr("仅「{name}」使用的快捷指令 · 在项目内输入 / 或命中本项目窗口时优先展示", 'Quick Actions for "{name}" only · Prioritized when typing / in this project or matching its window', { name: scopeProject.name })
+              : tr("日常通用的快捷指令 · 在对话 `/` 和闪派中一键调用", "General Quick Actions · Trigger with one click via `/` in chat or Quick Dispatch")}
           </span>
           {primaryPlaybooks.length > 0 && (
-            <span className="pp-auto-section-meta">{filteredPlaybooks.length} 条</span>
+            <span className="pp-auto-section-meta">{tr("{count} 条", filteredPlaybooks.length === 1 ? "{count} item" : "{count} items", { count: filteredPlaybooks.length })}</span>
           )}
         </div>
 
         {primaryPlaybooks.length > 0 && (
-          <div className="pp-shortcuts-filters" role="tablist" aria-label="快捷指令分类">
+          <div className="pp-shortcuts-filters" role="tablist" aria-label={tr("快捷指令分类", "Quick Action categories")}>
             {CATEGORY_TABS.map((tab) => {
               const count = categoryCounts[tab.id];
               const active = categoryFilter === tab.id;
@@ -377,7 +387,7 @@ export function ShortcutsPanelView({
                   data-active={active || undefined}
                   onClick={() => setCategoryFilter(tab.id)}
                 >
-                  <span>{tab.label}</span>
+                  <span>{tr(tab.zh, tab.en)}</span>
                   {count > 0 && <span className="pp-shortcuts-filter-count">{count}</span>}
                 </button>
               );
@@ -389,16 +399,18 @@ export function ShortcutsPanelView({
           <div className="pp-shortcuts-empty">
             <p className="pp-shortcuts-empty-copy">
               {query.trim()
-                ? `没有找到包含「${query.trim()}」的${scopeProject ? "项目" : "通用"}快捷指令。`
+                ? (scopeProject
+                  ? tr("没有找到包含「{query}」的项目快捷指令。", 'No project Quick Actions matching "{query}".', { query: query.trim() })
+                  : tr("没有找到包含「{query}」的通用快捷指令。", 'No general Quick Actions matching "{query}".', { query: query.trim() }))
                 : categoryFilter !== "all"
-                  ? "该分类下暂无快捷指令。"
+                  ? tr("该分类下暂无快捷指令。", "No Quick Actions in this category yet.")
                   : scopeProject
-                    ? `为「${scopeProject.name}」沉淀专属高频 AI 指令（如按项目规范梳理需求、生成发版清单），在项目内输入 / 优先展示。`
-                    : "把常用的提问、翻译、识图或固定步骤保存为快捷指令，在对话 / 与闪派中一键调用。"}
+                    ? tr("为「{name}」沉淀专属高频 AI 指令（如按项目规范梳理需求、生成发版清单），在项目内输入 / 优先展示。", 'Save dedicated AI Quick Actions for "{name}" (such as organizing specs by project conventions or generating release checklists). Prioritized when typing / inside this project.', { name: scopeProject.name })
+                    : tr("把常用的提问、翻译、识图或固定步骤保存为快捷指令，在对话 / 与闪派中一键调用。", "Save frequent prompts, translations, image analyses, or repeatable workflows as Quick Actions to trigger with one click via / in chat or Quick Dispatch.")}
             </p>
             {!query.trim() && categoryFilter === "all" && onCreatePlaybook && (
               <Button variant="glass" size="small" onClick={onCreatePlaybook}>
-                {scopeProject ? "+ 新建项目快捷指令" : "+ 新建快捷指令"}
+                {scopeProject ? tr("+ 新建项目快捷指令", "+ New Project Quick Action") : tr("+ 新建快捷指令", "+ New Quick Action")}
               </Button>
             )}
           </div>
@@ -431,9 +443,9 @@ export function ShortcutsPanelView({
               >
                 <path d="M4.3 2.5 7.8 6 4.3 9.5" />
               </svg>
-              <span>项目专属指令</span>
+              <span>{tr("项目专属指令", "Project-Specific Quick Actions")}</span>
               <span className="pp-project-rail-count" data-muted="true">{matchedProjectPlaybooks.length}</span>
-              <span className="pp-shortcuts-project-hint">仅在对应项目内优先展示，可随时移回日常通用</span>
+              <span className="pp-shortcuts-project-hint">{tr("仅在对应项目内优先展示，可随时移回日常通用", "Prioritized only inside their project; can be moved back to General anytime")}</span>
             </button>
 
             {projectSectionOpen && (

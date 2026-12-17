@@ -1,3 +1,5 @@
+import { tr } from "../shared/i18n.ts";
+
 export type MarkdownDisclosureSegment =
   | {
       kind: "markdown";
@@ -26,7 +28,7 @@ function cleanSummaryText(raw: string): string {
     .replace(/&quot;/gi, "\"")
     .replace(/\s+/g, " ")
     .trim();
-  return plain || "查看详情";
+  return plain || tr("查看详情", "View details");
 }
 
 function parseDetailsAttributes(attrText: string | undefined): { defaultOpen: boolean } {
@@ -38,7 +40,7 @@ function extractDisclosureContent(rawInner: string): { summary: string; body: st
   const summaryMatch = rawInner.match(SUMMARY_TAG_RE);
   if (!summaryMatch) {
     return {
-      summary: "查看详情",
+      summary: tr("查看详情", "View details"),
       body: rawInner.trim(),
     };
   }

@@ -37,6 +37,7 @@ import {
   isRejectApprovalOption,
 } from "../shared/approval-presentation";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
+import { tr as i18nTr, useI18n } from "../shared/i18n";
 import {
   DESKTOP_PET_DEFAULT_SIZE,
   buildApprovalNotificationPayload,
@@ -139,14 +140,14 @@ function isActiveMatter(matter: MatterSummary): boolean {
 function deriveQuickTaskTitle(text: string): string {
   const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? text.trim();
   const cleaned = firstLine.replace(/^[#>*\-\d.\s]+/, "").trim();
-  if (!cleaned) return "桌面快速任务";
+  if (!cleaned) return i18nTr("桌面快速任务", "Quick Desktop Task");
   return cleaned.length > 36 ? `${cleaned.slice(0, 36)}…` : cleaned;
 }
 
 function cleanPlainExcerpt(text: string | undefined, maxChars = 44): string {
   if (!text) return "";
   const flat = text
-    .replace(/```[\s\S]*?```/g, " [代码] ")
+    .replace(/```[\s\S]*?```/g, i18nTr(" [代码] ", " [Code] "))
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
@@ -158,20 +159,42 @@ function cleanPlainExcerpt(text: string | undefined, maxChars = 44): string {
 }
 
 function phaseLabel(phase: RunPhase): string {
-  if (phase === "tool") return "处理中";
-  if (phase === "answer") return "回复中";
-  return "思考中";
+  if (phase === "tool") return i18nTr("处理中", "Working");
+  if (phase === "answer") return i18nTr("回复中", "Replying");
+  return i18nTr("思考中", "Thinking");
+}
+
+function localizeMatterPhaseLabel(phase: MatterSummary["matterPhase"]): string {
+  switch (phase) {
+    case "triaged": return i18nTr("已立项", "Triaged");
+    case "planning": return i18nTr("规划中", "Planning");
+    case "running": return i18nTr("推进中", "In Progress");
+    case "recovering": return i18nTr("排查中", "Recovering");
+    case "needs_boss": return i18nTr("待确认", "Needs Decision");
+    case "finalizing": return i18nTr("汇总中", "Finalizing");
+    case "completed": return i18nTr("已完成", "Completed");
+    case "stopped": return i18nTr("已停止", "Stopped");
+    case "interrupted": return i18nTr("已中断", "Interrupted");
+    case "cancelled": return i18nTr("已终止", "Cancelled");
+    default: {
+      const meta = MATTER_PHASE_META[phase as keyof typeof MATTER_PHASE_META];
+      return i18nTr(meta?.label ?? "推进中", "In Progress");
+    }
+  }
 }
 
 function formatElapsedCompact(startedAt: number, nowMs: number): string {
   const secs = Math.max(1, Math.floor((nowMs - startedAt) / 1000));
-  if (secs < 60) return `${secs} 秒`;
+  if (secs < 60) return i18nTr("{secs} 秒", "{secs}s", { secs });
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
-  return rem > 0 ? `${mins} 分 ${rem} 秒` : `${mins} 分钟`;
+  return rem > 0
+    ? i18nTr("{mins} 分 {rem} 秒", "{mins}m {rem}s", { mins, rem })
+    : i18nTr("{mins} 分钟", "{mins}m", { mins });
 }
 
 export function DesktopPetWindow() {
+  const { tr } = useI18n();
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
     showOnStartup: true,
@@ -496,7 +519,7 @@ export function DesktopPetWindow() {
       }
 
       const partner = run.agentId ? agentsByIdRef.current.get(run.agentId) : undefined;
-      const partnerName = partner?.name ?? "Keyline 伙伴";
+      const partnerName = partner?.name ?? i18nTr("Keyline 伙伴", "Keyline Partner");
       const targetChannelId = run.channelId || channelId;
       const taskId = run.backgroundTaskId || run.taskId;
       const isRootMatter = Boolean(taskId && mattersByIdRef.current.has(taskId));
@@ -512,8 +535,12 @@ export function DesktopPetWindow() {
                 channelId: targetChannelId,
                 ...(run.agentId ? { agentId: run.agentId } : {}),
               };
-          const title = taskId ? `${partnerName} 已完成子任务` : `${partnerName} 已回复`;
-          const detail = excerpt || (taskId ? "点击查看任务进度 →" : "点击查看回复 →");
+          const title = taskId
+            ? i18nTr("{name} 已完成子任务", "{name} completed a subtask", { name: partnerName })
+            : i18nTr("{name} 已回复", "{name} replied", { name: partnerName });
+          const detail = excerpt || (taskId
+            ? i18nTr("点击查看任务进度 →", "Click to view task progress →")
+            : i18nTr("点击查看回复 →", "Click to view reply →"));
           pushRecentCompletion({
             id: `run:${run.id}`,
             kind: taskId ? "task" : "chat",
@@ -526,7 +553,7 @@ export function DesktopPetWindow() {
             void invoke("desktop_notify", {
               id: `chat-reply:${run.id}`,
               title,
-              body: excerpt || "点击查看伙伴回复",
+              body: excerpt || i18nTr("点击查看伙伴回复", "Click to view Partner reply"),
               target,
             }).catch(() => {});
           }
@@ -755,7 +782,7 @@ export function DesktopPetWindow() {
           pushRecentCompletion({
             id: `matter:${nowMatter.task.id}`,
             kind: "task",
-            title: "任务已完成",
+            title: i18nTr("任务已完成", "Task Completed"),
             detail: nowMatter.task.title,
             target: { taskId: nowMatter.task.id },
             at: Date.now(),
@@ -848,7 +875,7 @@ export function DesktopPetWindow() {
             })
             .catch((err: unknown) => {
               if (!active) return;
-              setDispatchError(typeof err === "string" ? err : "无法读取拖入的文件。");
+              setDispatchError(typeof err === "string" ? err : i18nTr("无法读取拖入的文件。", "Unable to read the dropped file."));
               setExpanded(true);
             });
         }
@@ -886,15 +913,15 @@ export function DesktopPetWindow() {
         triggerCelebration(3000);
         showTransientNotice(
           chosenOptionId === "approve_and_auto_send"
-            ? "已发送并开启自动发送"
-            : `已批准：${displayTitle.slice(0, 20)}`,
+            ? i18nTr("已发送并开启自动发送", "Sent and enabled auto-send")
+            : i18nTr("已批准：{title}", "Approved: {title}", { title: displayTitle.slice(0, 20) }),
         );
       } else {
-        showTransientNotice(`已拒绝：${displayTitle.slice(0, 20)}`);
+        showTransientNotice(i18nTr("已拒绝：{title}", "Rejected: {title}", { title: displayTitle.slice(0, 20) }));
       }
       return true;
     } catch (failure) {
-      setDispatchError(typeof failure === "string" ? failure : "处理审批失败，请前往「任务」操作。");
+      setDispatchError(typeof failure === "string" ? failure : i18nTr("处理审批失败，请前往「任务」操作。", "Failed to process approval. Please handle it in Tasks."));
       triggerFailureAlert(3800);
       return false;
     } finally {
@@ -921,10 +948,10 @@ export function DesktopPetWindow() {
       }));
       await loadBundle();
       triggerCelebration(2800);
-      showTransientNotice(`已完成：${matter.task.title.slice(0, 18)}`);
+      showTransientNotice(i18nTr("已完成：{title}", "Completed: {title}", { title: matter.task.title.slice(0, 18) }));
       return true;
     } catch (failure) {
-      setDispatchError(typeof failure === "string" ? failure : "标记完成失败，请前往「任务」操作。");
+      setDispatchError(typeof failure === "string" ? failure : i18nTr("标记完成失败，请前往「任务」操作。", "Failed to mark complete. Please handle it in Tasks."));
       triggerFailureAlert(3600);
       return false;
     } finally {
@@ -946,10 +973,10 @@ export function DesktopPetWindow() {
         ...(bubbleId ? { ids: [bubbleId] } : {}),
       }));
       await loadBundle();
-      showTransientNotice("已重新开始执行");
+      showTransientNotice(i18nTr("已重新开始执行", "Restarted execution"));
       return true;
     } catch (failure) {
-      setDispatchError(typeof failure === "string" ? failure : "重试失败，请前往「任务」查看。");
+      setDispatchError(typeof failure === "string" ? failure : i18nTr("重试失败，请前往「任务」查看。", "Retry failed. Please check in Tasks."));
       triggerFailureAlert(3600);
       return false;
     } finally {
@@ -988,15 +1015,24 @@ export function DesktopPetWindow() {
       const prefix = customInstruction?.trim()
         ? customInstruction.trim()
         : kind === "summarize"
-          ? "请提炼以下内容的核心要点、关键信息与可行动结论："
+          ? i18nTr(
+              "请提炼以下内容的核心要点、关键信息与可行动结论：",
+              "Please extract the core points, key information, and actionable conclusions from the following content:",
+            )
           : kind === "translate"
-            ? "请自动识别以下内容的语种，默认将其翻译为自然、准确、流畅的简体中文（除非明确指定其他目标语言）："
-            : "请分析处理以下内容并交付清晰结论：";
+            ? i18nTr(
+                "请自动识别以下内容的语种，默认将其翻译为自然、准确、流畅的简体中文（除非明确指定其他目标语言）：",
+                "Please detect the language of the following content and translate it into natural, accurate, fluent English (unless another target language is explicitly specified):",
+              )
+            : i18nTr(
+                "请分析处理以下内容并交付清晰结论：",
+                "Please analyze and handle the following content and deliver clear conclusions:",
+              );
       const body = droppedFeed.text ? `${prefix}\n\n${droppedFeed.text}` : prefix;
       const titleSource = customInstruction?.trim()
         || droppedFeed.text
-        || droppedFeed.files.map((f) => f.name).slice(0, 2).join("、")
-        || "桌宠投喂任务";
+        || droppedFeed.files.map((f) => f.name).slice(0, 2).join(i18nTr("、", ", "))
+        || i18nTr("桌宠投喂任务", "Desktop Pet Drop Task");
 
       await workspaceRpc<MatterSummary>("matter_create", {
         ...(bundle?.activeOrgId ? { orgId: bundle.activeOrgId } : {}),
@@ -1010,9 +1046,9 @@ export function DesktopPetWindow() {
       setTaskInput("");
       await loadBundle();
       triggerCelebration(3200);
-      showTransientNotice("已自动指派伙伴在后台处理");
+      showTransientNotice(i18nTr("已自动指派伙伴在后台处理", "Assigned to a Partner in the background"));
     } catch (failure) {
-      setDispatchError(typeof failure === "string" ? failure : "处理投喂内容失败，请重试。");
+      setDispatchError(typeof failure === "string" ? failure : i18nTr("处理投喂内容失败，请重试。", "Failed to process dropped content. Please try again."));
       triggerFailureAlert(3800);
     } finally {
       setSubmitting(false);
@@ -1071,7 +1107,7 @@ export function DesktopPetWindow() {
       triggerCelebration(3200);
     } catch (failure) {
       setTaskInput(text);
-      setDispatchError(typeof failure === "string" ? failure : "请确认 Keyline 中至少有一位就绪伙伴");
+      setDispatchError(typeof failure === "string" ? failure : i18nTr("请确认 Keyline 中至少有一位就绪伙伴", "Please make sure at least one Partner is ready in Keyline."));
       triggerFailureAlert(4000);
     } finally {
       setSubmitting(false);
@@ -1140,14 +1176,14 @@ export function DesktopPetWindow() {
 
   // Global status pill in expanded header
   const hubStatusText = pendingApprovals.length > 0 || urgentInboxItems.length > 0
-    ? `${Math.max(pendingApprovals.length, urgentInboxItems.length)} 项待拍板`
+    ? tr("{count} 项待拍板", "{count} Needs Decision", { count: Math.max(pendingApprovals.length, urgentInboxItems.length) })
     : totalLiveProgress > 0
-      ? `${totalLiveProgress} 项进展中`
+      ? tr("{count} 项进展中", "{count} In Progress", { count: totalLiveProgress })
       : tasksNavBadge.total > 0
-        ? `${tasksNavBadge.total} 项待处理`
+        ? tr("{count} 项待处理", "{count} Pending", { count: tasksNavBadge.total })
         : celebrating
-          ? "刚刚完成"
-          : "待命中";
+          ? tr("刚刚完成", "Just Completed")
+          : tr("待命中", "Ready");
 
   // Notify newly arrived approvals even when main Command Center is closed (deduped in Rust),
   // and authoritatively reconcile queued bubbles against live approvals & viewed/closed/resumed matters.
@@ -1495,13 +1531,13 @@ export function DesktopPetWindow() {
         id: key,
         kind: "task",
         title: m.task.title,
-        detail: "已完成 · 点击查看交付 →",
+        detail: tr("已完成 · 点击查看交付 →", "Completed · Click to view deliverables →"),
         target: { taskId: m.task.id },
         at: m.task.updatedAt || m.task.createdAt,
       });
     }
     return list.slice(0, 4);
-  }, [recentCompletedMatters, recentCompletions]);
+  }, [recentCompletedMatters, recentCompletions, tr]);
 
   const hasHubItems =
     Boolean(droppedFeed)
@@ -1591,7 +1627,7 @@ export function DesktopPetWindow() {
                     className="dp-bubble-card dp-bubble-card-behind"
                     data-tone={bubble.tone}
                     data-stack-index={stackIndex}
-                    aria-label={`展开其余 ${queuedExtra} 条提醒`}
+                    aria-label={tr("展开其余 {count} 条提醒", "Expand {count} more notifications", { count: queuedExtra })}
                     onClick={() => setBubbleStackFanned(true)}
                   >
                     <div className="dp-bubble-behind-ghost" aria-hidden="true">
@@ -1619,8 +1655,8 @@ export function DesktopPetWindow() {
                       <button
                         type="button"
                         className="dp-bubble-queue-pill"
-                        title={`点击展开全部 ${bubbleQueue.length} 条提醒`}
-                        aria-label={`展开全部 ${bubbleQueue.length} 条提醒`}
+                        title={tr("点击展开全部 {count} 条提醒", "Click to expand all {count} notifications", { count: bubbleQueue.length })}
+                        aria-label={tr("展开全部 {count} 条提醒", "Expand all {count} notifications", { count: bubbleQueue.length })}
                         onClick={() => setBubbleStackFanned(true)}
                       >
                         +{queuedExtra}
@@ -1629,7 +1665,7 @@ export function DesktopPetWindow() {
                     <button
                       type="button"
                       className="dp-bubble-close"
-                      aria-label="关闭提醒"
+                      aria-label={tr("关闭提醒", "Dismiss notification")}
                       onClick={() => setBubbleQueue((prev) => dismissPetBubble(prev, bubble.id))}
                     >
                       <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -1668,7 +1704,7 @@ export function DesktopPetWindow() {
                             disabled={busyAp}
                             onClick={openBubbleTarget}
                           >
-                            前往安全录入 →
+                            {tr("前往安全录入 →", "Enter Securely →")}
                           </button>
                           <button
                             type="button"
@@ -1676,7 +1712,7 @@ export function DesktopPetWindow() {
                             disabled={busyAp}
                             onClick={() => { void handleResolveApprovalInline(ap, "rejected", "cancel"); }}
                           >
-                            {busyAp ? "处理中…" : "暂不配置"}
+                            {busyAp ? tr("处理中…", "Working…") : tr("暂不配置", "Not Now")}
                           </button>
                         </>
                       ) : ap.actionKind === "browser_takeover" ? (
@@ -1687,7 +1723,7 @@ export function DesktopPetWindow() {
                             disabled={busyAp}
                             onClick={openBubbleTarget}
                           >
-                            接管网页 →
+                            {tr("接管网页 →", "Take Over Page →")}
                           </button>
                           <button
                             type="button"
@@ -1695,7 +1731,7 @@ export function DesktopPetWindow() {
                             disabled={busyAp}
                             onClick={() => { void handleResolveApprovalInline(ap, "approved", "resume"); }}
                           >
-                            {busyAp ? "处理中…" : "已完成继续"}
+                            {busyAp ? tr("处理中…", "Working…") : tr("已完成继续", "Done, Continue")}
                           </button>
                           <button
                             type="button"
@@ -1703,7 +1739,7 @@ export function DesktopPetWindow() {
                             disabled={busyAp}
                             onClick={() => { void handleResolveApprovalInline(ap, "rejected", "cancel"); }}
                           >
-                            停止
+                            {tr("停止", "Stop")}
                           </button>
                         </>
                       ) : approvalOpts.length > 0 ? (
@@ -1724,7 +1760,7 @@ export function DesktopPetWindow() {
                                   );
                                 }}
                               >
-                                {busyAp ? "处理中…" : opt.label}
+                                {busyAp ? tr("处理中…", "Working…") : opt.label}
                               </button>
                             );
                           })}
@@ -1733,7 +1769,7 @@ export function DesktopPetWindow() {
                             className="dp-inline-link"
                             onClick={openBubbleTarget}
                           >
-                            详情 →
+                            {tr("详情 →", "Details →")}
                           </button>
                         </>
                       ) : (
@@ -1744,7 +1780,7 @@ export function DesktopPetWindow() {
                             disabled={busyAp}
                             onClick={() => { void handleResolveApprovalInline(ap, "approved"); }}
                           >
-                            {busyAp ? "处理中…" : "批准"}
+                            {busyAp ? tr("处理中…", "Working…") : tr("批准", "Approve")}
                           </button>
                           <button
                             type="button"
@@ -1752,14 +1788,14 @@ export function DesktopPetWindow() {
                             disabled={busyAp}
                             onClick={() => { void handleResolveApprovalInline(ap, "rejected"); }}
                           >
-                            拒绝
+                            {tr("拒绝", "Reject")}
                           </button>
                           <button
                             type="button"
                             className="dp-inline-link"
                             onClick={openBubbleTarget}
                           >
-                            详情 →
+                            {tr("详情 →", "Details →")}
                           </button>
                         </>
                       )}
@@ -1772,7 +1808,7 @@ export function DesktopPetWindow() {
                         disabled={busyTask}
                         onClick={openBubbleTarget}
                       >
-                        立即处理 →
+                        {tr("立即处理 →", "Handle Now →")}
                       </button>
                       {canRetryMatter && bubbleTaskId && (
                         <button
@@ -1781,7 +1817,7 @@ export function DesktopPetWindow() {
                           disabled={busyTask}
                           onClick={() => { void handleRetryMatterInline(bubbleTaskId, bubble.id); }}
                         >
-                          {busyTask ? "处理中…" : "重试"}
+                          {busyTask ? tr("处理中…", "Working…") : tr("重试", "Retry")}
                         </button>
                       )}
                       {canCompleteMatter && bubbleMatter && (
@@ -1791,7 +1827,7 @@ export function DesktopPetWindow() {
                           disabled={busyTask}
                           onClick={() => { void handleCompleteMatterInline(bubbleMatter, bubble.id); }}
                         >
-                          {busyTask ? "处理中…" : "标记完成"}
+                          {busyTask ? tr("处理中…", "Working…") : tr("标记完成", "Mark Complete")}
                         </button>
                       )}
                       <button
@@ -1799,7 +1835,7 @@ export function DesktopPetWindow() {
                         className="dp-inline-link"
                         onClick={() => setBubbleQueue((prev) => dismissPetBubble(prev, bubble.id))}
                       >
-                        知道了
+                        {tr("知道了", "Got It")}
                       </button>
                     </div>
                   ) : bubble.kind === "task_failed" && bubbleTaskId ? (
@@ -1810,7 +1846,7 @@ export function DesktopPetWindow() {
                         disabled={busyTask}
                         onClick={() => { void handleRetryMatterInline(bubbleTaskId, bubble.id); }}
                       >
-                        {busyTask ? "重试中…" : "重试"}
+                        {busyTask ? tr("重试中…", "Retrying…") : tr("重试", "Retry")}
                       </button>
                       <button
                         type="button"
@@ -1818,14 +1854,14 @@ export function DesktopPetWindow() {
                         disabled={busyTask}
                         onClick={openBubbleTarget}
                       >
-                        查看原因 →
+                        {tr("查看原因 →", "View Reason →")}
                       </button>
                       <button
                         type="button"
                         className="dp-inline-link"
                         onClick={() => setExpanded(true)}
                       >
-                        展开面板
+                        {tr("展开面板", "Expand")}
                       </button>
                     </div>
                   ) : (
@@ -1842,7 +1878,7 @@ export function DesktopPetWindow() {
                         className="dp-bubble-foot-muted"
                         onClick={() => setExpanded(true)}
                       >
-                        展开面板
+                        {tr("展开面板", "Expand")}
                       </button>
                     </div>
                   )}
@@ -1874,14 +1910,16 @@ export function DesktopPetWindow() {
               >
                 {isFanned && (
                   <div className="dp-bubble-stack-bar">
-                    <span className="dp-bubble-stack-count">{bubbleQueue.length} 条提醒</span>
+                    <span className="dp-bubble-stack-count">
+                      {tr("{count} 条提醒", "{count} notifications", { count: bubbleQueue.length })}
+                    </span>
                     <div className="dp-bubble-stack-bar-actions">
                       <button
                         type="button"
                         className="dp-bubble-stack-btn"
                         onClick={() => setBubbleStackFanned(false)}
                       >
-                        收起堆叠
+                        {tr("收起堆叠", "Collapse Stack")}
                       </button>
                       <button
                         type="button"
@@ -1891,7 +1929,7 @@ export function DesktopPetWindow() {
                           setBubbleQueue([]);
                         }}
                       >
-                        全部清除
+                        {tr("全部清除", "Clear All")}
                       </button>
                     </div>
                   </div>
@@ -1905,7 +1943,7 @@ export function DesktopPetWindow() {
 
           {/* Expanded App-Level Keyline Mini Hub (Global Live Progress + Quick Dispatch) */}
           {expanded && (
-        <section className="dp-mini-card" aria-label="Keyline 桌面动态与快捷任务">
+        <section className="dp-mini-card" aria-label={tr("Keyline 桌面动态与快捷任务", "Keyline Desktop Activity & Quick Tasks")}>
           <header className="dp-mini-head" data-tauri-drag-region="">
             <div className="dp-mini-brand">
               <span className="dp-mini-partner-name">{petName}</span>
@@ -1915,7 +1953,7 @@ export function DesktopPetWindow() {
                   <span
                     className="dp-mini-status-pill"
                     data-tone="neutral"
-                    title={`当前生效组织：${activeOrg.name}`}
+                    title={tr("当前生效组织：{name}", "Active workspace organization: {name}", { name: activeOrg.name })}
                   >
                     {activeOrg.name}
                   </span>
@@ -1938,12 +1976,12 @@ export function DesktopPetWindow() {
             </div>
 
             <div className="dp-mini-head-actions">
-              <Tooltip content="桌宠形象与设置" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("桌宠形象与设置", "Desktop Pet Appearance & Settings")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="dp-mini-icon-btn"
-                  aria-label="桌宠设置"
+                  aria-label={tr("桌宠设置", "Desktop Pet Settings")}
                   onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
                 >
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1952,12 +1990,12 @@ export function DesktopPetWindow() {
                   </svg>
                 </button>
               )} />
-              <Tooltip content="打开 Keyline 指挥台" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("打开 Keyline 指挥台", "Open Keyline Workspace")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="dp-mini-icon-btn"
-                  aria-label="打开 Keyline 指挥台"
+                  aria-label={tr("打开 Keyline 指挥台", "Open Keyline Workspace")}
                   onClick={() => openWorkspace()}
                 >
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1966,12 +2004,12 @@ export function DesktopPetWindow() {
                   </svg>
                 </button>
               )} />
-              <Tooltip content="收起面板 (Esc)" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("收起面板 (Esc)", "Collapse panel (Esc)")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="dp-mini-icon-btn"
-                  aria-label="收起面板"
+                  aria-label={tr("收起面板", "Collapse panel")}
                   onClick={() => setExpanded(false)}
                 >
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -1988,19 +2026,21 @@ export function DesktopPetWindow() {
             )}
 
             {droppedFeed && (
-              <div className="dp-drop-card" aria-label="桌宠快捷投喂">
+              <div className="dp-drop-card" aria-label={tr("桌宠快捷投喂", "Desktop Pet Quick Drop")}>
                 <div className="dp-drop-card-head">
                   <span className="dp-drop-card-title">
                     {droppedFeed.files.length > 0
-                      ? `已接收 ${droppedFeed.files.length} 个文件`
-                      : "已接收拖入内容"}
+                      ? (droppedFeed.files.length === 1
+                        ? tr("已接收 {count} 个文件", "Received {count} file", { count: droppedFeed.files.length })
+                        : tr("已接收 {count} 个文件", "Received {count} files", { count: droppedFeed.files.length }))
+                      : tr("已接收拖入内容", "Received dropped content")}
                   </span>
-                  <Tooltip content="清除投喂内容" placement="down" renderAnchor={(props) => (
+                  <Tooltip content={tr("清除投喂内容", "Clear dropped content")} placement="down" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="dp-drop-clear-btn"
-                      aria-label="清除投喂内容"
+                      aria-label={tr("清除投喂内容", "Clear dropped content")}
                       onClick={() => setDroppedFeed(null)}
                     >
                       ×
@@ -2021,7 +2061,7 @@ export function DesktopPetWindow() {
                               className="dp-drop-file-pill"
                               data-active={isPreviewing || undefined}
                               aria-pressed={isPreviewing}
-                              title={`点击预览 ${f.name}`}
+                              title={tr("点击预览 {name}", "Click to preview {name}", { name: f.name })}
                               onClick={() => {
                                 setPreviewDropFileKey((curr) => (curr === fileKey ? null : fileKey));
                               }}
@@ -2074,7 +2114,7 @@ export function DesktopPetWindow() {
                     disabled={submitting}
                     onClick={() => { void handleDroppedFeedAction("smart", taskInput); }}
                   >
-                    智能派单
+                    {tr("智能派单", "Smart Dispatch")}
                   </button>
                   <button
                     type="button"
@@ -2082,7 +2122,7 @@ export function DesktopPetWindow() {
                     disabled={submitting}
                     onClick={() => { void handleDroppedFeedAction("summarize"); }}
                   >
-                    {droppedFeed.files.some((f) => f.isImage) ? "解析图片" : "提炼要点"}
+                    {droppedFeed.files.some((f) => f.isImage) ? tr("解析图片", "Analyze Image") : tr("提炼要点", "Summarize")}
                   </button>
                   <button
                     type="button"
@@ -2090,7 +2130,7 @@ export function DesktopPetWindow() {
                     disabled={submitting}
                     onClick={() => { void handleDroppedFeedAction("translate"); }}
                   >
-                    翻译
+                    {tr("翻译", "Translate")}
                   </button>
                 </div>
               </div>
@@ -2098,14 +2138,17 @@ export function DesktopPetWindow() {
 
             {!hasHubItems ? (
               <div className="dp-mini-empty">
-                当前没有进行中的对话或任务。直接在下方输入，或把文件/图片/文字拖给我就地处理。
+                {tr(
+                  "当前没有进行中的对话或任务。直接在下方输入，或把文件/图片/文字拖给我就地处理。",
+                  "No active chats or tasks right now. Type below or drop files, images, or text here to handle immediately.",
+                )}
               </div>
             ) : (
               <>
                 {pendingApprovals.length > 0 && (
                   <div className="dp-hub-group">
                     <div className="dp-hub-group-label">
-                      待你拍板 ({pendingApprovals.length})
+                      {tr("待你拍板 ({count})", "Needs Decision ({count})", { count: pendingApprovals.length })}
                     </div>
                     {pendingApprovals.slice(0, 2).map((ap) => {
                       const requester = ap.agentId ? agentsById.get(ap.agentId) : undefined;
@@ -2124,7 +2167,7 @@ export function DesktopPetWindow() {
                                 {[
                                   requester?.name,
                                   matterTitle,
-                                  cleanPlainExcerpt(ap.summary, 68) || "等待你的确认",
+                                  cleanPlainExcerpt(ap.summary, 68) || tr("等待你的确认", "Waiting for your confirmation"),
                                 ].filter(Boolean).join(" · ")}
                               </span>
                             </div>
@@ -2138,7 +2181,7 @@ export function DesktopPetWindow() {
                                   disabled={busyAp}
                                   onClick={() => openWorkspace(apTarget)}
                                 >
-                                  前往安全录入 →
+                                  {tr("前往安全录入 →", "Enter Securely →")}
                                 </button>
                                 <button
                                   type="button"
@@ -2146,7 +2189,7 @@ export function DesktopPetWindow() {
                                   disabled={busyAp}
                                   onClick={() => { void handleResolveApprovalInline(ap, "rejected", "cancel"); }}
                                 >
-                                  {busyAp ? "处理中…" : "暂不配置"}
+                                  {busyAp ? tr("处理中…", "Working…") : tr("暂不配置", "Not Now")}
                                 </button>
                               </>
                             ) : ap.actionKind === "browser_takeover" ? (
@@ -2157,7 +2200,7 @@ export function DesktopPetWindow() {
                                   disabled={busyAp}
                                   onClick={() => openWorkspace(apTarget)}
                                 >
-                                  接管网页 →
+                                  {tr("接管网页 →", "Take Over Page →")}
                                 </button>
                                 <button
                                   type="button"
@@ -2165,7 +2208,7 @@ export function DesktopPetWindow() {
                                   disabled={busyAp}
                                   onClick={() => { void handleResolveApprovalInline(ap, "approved", "resume"); }}
                                 >
-                                  {busyAp ? "处理中…" : "已完成继续"}
+                                  {busyAp ? tr("处理中…", "Working…") : tr("已完成继续", "Done, Continue")}
                                 </button>
                                 <button
                                   type="button"
@@ -2173,7 +2216,7 @@ export function DesktopPetWindow() {
                                   disabled={busyAp}
                                   onClick={() => { void handleResolveApprovalInline(ap, "rejected", "cancel"); }}
                                 >
-                                  停止
+                                  {tr("停止", "Stop")}
                                 </button>
                               </>
                             ) : opts.length > 0 ? (
@@ -2194,7 +2237,7 @@ export function DesktopPetWindow() {
                                         );
                                       }}
                                     >
-                                      {busyAp ? "处理中…" : opt.label}
+                                      {busyAp ? tr("处理中…", "Working…") : opt.label}
                                     </button>
                                   );
                                 })}
@@ -2203,7 +2246,7 @@ export function DesktopPetWindow() {
                                   className="dp-inline-link"
                                   onClick={() => openWorkspace(apTarget)}
                                 >
-                                  详情 →
+                                  {tr("详情 →", "Details →")}
                                 </button>
                               </>
                             ) : (
@@ -2214,7 +2257,7 @@ export function DesktopPetWindow() {
                                   disabled={busyAp}
                                   onClick={() => { void handleResolveApprovalInline(ap, "approved"); }}
                                 >
-                                  {busyAp ? "处理中…" : "批准"}
+                                  {busyAp ? tr("处理中…", "Working…") : tr("批准", "Approve")}
                                 </button>
                                 <button
                                   type="button"
@@ -2222,14 +2265,14 @@ export function DesktopPetWindow() {
                                   disabled={busyAp}
                                   onClick={() => { void handleResolveApprovalInline(ap, "rejected"); }}
                                 >
-                                  拒绝
+                                  {tr("拒绝", "Reject")}
                                 </button>
                                 <button
                                   type="button"
                                   className="dp-inline-link"
                                   onClick={() => openWorkspace(apTarget)}
                                 >
-                                  详情 →
+                                  {tr("详情 →", "Details →")}
                                 </button>
                               </>
                             )}
@@ -2246,8 +2289,12 @@ export function DesktopPetWindow() {
                       >
                         <span className="dp-status-dot" data-tone="warn" />
                         <div className="dp-hub-item-copy">
-                          <strong>还有 {pendingApprovals.length - 2} 项待拍板审批</strong>
-                          <span>点击打开「任务 · 待我处理」集中处理 →</span>
+                          <strong>
+                            {pendingApprovals.length - 2 === 1
+                              ? tr("还有 {count} 项待拍板审批", "{count} more approval needs decision", { count: pendingApprovals.length - 2 })
+                              : tr("还有 {count} 项待拍板审批", "{count} more approvals need decision", { count: pendingApprovals.length - 2 })}
+                          </strong>
+                          <span>{tr("点击打开「任务 · 待我处理」集中处理 →", "Open Tasks · My Turn to handle all →")}</span>
                         </div>
                       </button>
                     )}
@@ -2263,7 +2310,7 @@ export function DesktopPetWindow() {
                       : { section: "inbox" };
                   return (
                     <div className="dp-hub-group">
-                      <div className="dp-hub-group-label">待你审阅</div>
+                      <div className="dp-hub-group-label">{tr("待你审阅", "Pending Review")}</div>
                       <button
                         type="button"
                         className="dp-hub-item"
@@ -2272,8 +2319,12 @@ export function DesktopPetWindow() {
                       >
                         <span className="dp-status-dot" data-tone="warn" />
                         <div className="dp-hub-item-copy">
-                          <strong>{firstUrgent?.title || `有 ${urgentInboxItems.length} 份方案待审阅`}</strong>
-                          <span>点击前往处理 →</span>
+                          <strong>
+                            {firstUrgent?.title || (urgentInboxItems.length === 1
+                              ? tr("有 {count} 份方案待审阅", "{count} plan pending review", { count: urgentInboxItems.length })
+                              : tr("有 {count} 份方案待审阅", "{count} plans pending review", { count: urgentInboxItems.length }))}
+                          </strong>
+                          <span>{tr("点击前往处理 →", "Click to handle →")}</span>
                         </div>
                       </button>
                     </div>
@@ -2282,7 +2333,9 @@ export function DesktopPetWindow() {
 
                 {liveChatRuns.length > 0 && (
                   <div className="dp-hub-group">
-                    <div className="dp-hub-group-label">对话进行中 ({liveChatRuns.length})</div>
+                    <div className="dp-hub-group-label">
+                      {tr("对话进行中 ({count})", "Active Chats ({count})", { count: liveChatRuns.length })}
+                    </div>
                     {liveChatRuns.map((run) => {
                       const partner = run.agentId ? agentsById.get(run.agentId) : undefined;
                       return (
@@ -2299,10 +2352,12 @@ export function DesktopPetWindow() {
                         >
                           <span className="dp-status-dot dp-status-dot-pulse" data-tone="busy" />
                           <div className="dp-hub-item-copy">
-                            <strong>{partner?.name ?? "伙伴"} · {phaseLabel(run.phase)}</strong>
+                            <strong>{partner?.name ?? tr("伙伴", "Partner")} · {phaseLabel(run.phase)}</strong>
                             <span>
                               {run.activeToolLabel ? `${run.activeToolLabel} · ` : ""}
-                              已进行 {formatElapsedCompact(run.startedAt, nowMs)} · 点击查看 →
+                              {tr("已进行 {elapsed} · 点击查看 →", "Elapsed {elapsed} · Click to view →", {
+                                elapsed: formatElapsedCompact(run.startedAt, nowMs),
+                              })}
                             </span>
                           </div>
                         </button>
@@ -2313,7 +2368,9 @@ export function DesktopPetWindow() {
 
                 {activeMatters.length > 0 && (
                   <div className="dp-hub-group">
-                    <div className="dp-hub-group-label">任务推进中 ({activeMatters.length})</div>
+                    <div className="dp-hub-group-label">
+                      {tr("任务推进中 ({count})", "Tasks In Progress ({count})", { count: activeMatters.length })}
+                    </div>
                     {activeMatters.slice(0, 4).map((matter) => {
                       const owner = agentsById.get(matter.ownerAgentId);
                       const waitingOnAsync = Boolean(matter.activeAsyncCommands?.some((c) => c.wakeOnComplete))
@@ -2324,10 +2381,10 @@ export function DesktopPetWindow() {
                         && matter.task.status !== "running"
                         && !(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
                       const phase = waitingOnAsync
-                        ? "后台执行中"
+                        ? tr("后台执行中", "Running in Background")
                         : waitingOnWatch
-                          ? "等待唤醒中"
-                          : (MATTER_PHASE_META[matter.matterPhase]?.label ?? "推进中");
+                          ? tr("等待唤醒中", "Waiting to Resume")
+                          : localizeMatterPhaseLabel(matter.matterPhase);
                       const linkedLive = liveRuns.find((r) => r.backgroundTaskId === matter.task.id);
                       return (
                         <button
@@ -2354,7 +2411,7 @@ export function DesktopPetWindow() {
 
                 {(tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount) > 0 && (
                   <div className="dp-hub-group">
-                    <div className="dp-hub-group-label">待我处理</div>
+                    <div className="dp-hub-group-label">{tr("待我处理", "My Turn")}</div>
                     <button
                       type="button"
                       className="dp-hub-item"
@@ -2363,11 +2420,21 @@ export function DesktopPetWindow() {
                     >
                       <span className="dp-status-dot" data-tone="ready" />
                       <div className="dp-hub-item-copy">
-                        <strong>{tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount} 项任务待你确认或完成</strong>
+                        <strong>
+                          {(tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount) === 1
+                            ? tr("{count} 项任务待你确认或完成", "{count} task awaits your review or completion", {
+                                count: tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount,
+                              })
+                            : tr("{count} 项任务待你确认或完成", "{count} tasks await your review or completion", {
+                                count: tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount,
+                              })}
+                        </strong>
                         <span>
                           {tasksNavBadge.viewedPendingCount > 0
-                            ? `含 ${tasksNavBadge.viewedPendingCount} 项已看未处理 · 打开「任务」处理 →`
-                            : "打开「任务 · 待我处理」→"}
+                            ? tr("含 {count} 项已看未处理 · 打开「任务」处理 →", "Includes {count} viewed & pending · Open Tasks →", {
+                                count: tasksNavBadge.viewedPendingCount,
+                              })
+                            : tr("打开「任务 · 待我处理」→", "Open Tasks · My Turn →")}
                         </span>
                       </div>
                     </button>
@@ -2376,7 +2443,7 @@ export function DesktopPetWindow() {
 
                 {mergedRecentCompletions.length > 0 && (
                   <div className="dp-hub-group">
-                    <div className="dp-hub-group-label">最近完成</div>
+                    <div className="dp-hub-group-label">{tr("最近完成", "Recently Completed")}</div>
                     {mergedRecentCompletions.map((item) => (
                       <button
                         key={item.id}
@@ -2419,7 +2486,7 @@ export function DesktopPetWindow() {
             if (pttState.active) {
               return (
                 <div className="dp-mini-notice" role="status">
-                  🎙 正在聆听… {pttState.autoSend ? "松开按键自动派发任务" : "松开按键结束录音"}
+                  🎙 {tr("正在聆听…", "Listening…")} {pttState.autoSend ? tr("松开按键自动派发任务", "Release key to dispatch task") : tr("松开按键结束录音", "Release key to stop recording")}
                 </div>
               );
             }
@@ -2432,7 +2499,9 @@ export function DesktopPetWindow() {
               className="dp-mini-input"
               value={taskInput}
               disabled={submitting}
-              placeholder={droppedFeed ? "针对投喂内容补充说明，回车派发…" : "快速交代一件新任务，回车派发…"}
+              placeholder={droppedFeed
+                ? tr("针对投喂内容补充说明，回车派发…", "Add instructions for dropped content, press Enter to dispatch…")
+                : tr("快速交代一件新任务，回车派发…", "Quickly assign a new task, press Enter to dispatch…")}
               onChange={(e) => {
                 setTaskInput(e.target.value);
                 if (dispatchError) setDispatchError("");
@@ -2444,13 +2513,13 @@ export function DesktopPetWindow() {
                 petIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] });
               }}
             />
-            <Tooltip content={petVoice.listening ? "点击停止语音输入" : "语音输入"} placement="up" renderAnchor={(props) => (
+            <Tooltip content={petVoice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="dp-mini-mic-btn"
                 data-listening={petVoice.listening || undefined}
-                aria-label={petVoice.listening ? "停止语音输入" : "语音输入"}
+                aria-label={petVoice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")}
                 disabled={submitting}
                 onClick={() => petVoice.toggle()}
               >
@@ -2460,13 +2529,13 @@ export function DesktopPetWindow() {
                 </svg>
               </button>
             )} />
-            <Tooltip content="派发后台任务 (Enter)" placement="up" renderAnchor={(props) => (
+            <Tooltip content={tr("派发后台任务 (Enter)", "Dispatch background task (Enter)")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
                 type="submit"
                 className="dp-mini-send-btn"
                 disabled={submitting || (!taskInput.trim() && !droppedFeed)}
-                aria-label="派发任务"
+                aria-label={tr("派发任务", "Dispatch task")}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M8 12.5V3.5M4.2 7.3 8 3.5l3.8 3.8" />
@@ -2482,7 +2551,7 @@ export function DesktopPetWindow() {
       {/* Independent Keyline Mofli Pet (Pure Native States & Cues) + Hover Dock */}
       <div className="dp-pet-anchor">
         {dragOver && (
-          <div className="dp-drag-badge" aria-hidden="true">松手交给我</div>
+          <div className="dp-drag-badge" aria-hidden="true">{tr("松手交给我", "Drop it here")}</div>
         )}
         <div
           className="dp-pet-stage"
@@ -2500,18 +2569,21 @@ export function DesktopPetWindow() {
             onPetTap={handlePetTap}
             onPetDoubleClick={() => setExpanded((v) => !v)}
             onWindowDragStart={handleStartDragging}
-            title={`${petName} · ${hubStatusText} · 单击展开 · 拖拽移动`}
+            title={tr("{name} · {status} · 单击展开 · 拖拽移动", "{name} · {status} · Click to expand · Drag to move", {
+              name: petName,
+              status: hubStatusText,
+            })}
           />
         </div>
 
-        <div className="dp-hover-dock" role="toolbar" aria-label="Keyline 桌宠操作">
-          <Tooltip content={expanded ? "收起动态" : "任务动态"} placement="up" renderAnchor={(props) => (
+        <div className="dp-hover-dock" role="toolbar" aria-label={tr("Keyline 桌宠操作", "Keyline Desktop Pet Actions")}>
+          <Tooltip content={expanded ? tr("收起动态", "Collapse Activity") : tr("任务动态", "Task Activity")} placement="up" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="dp-dock-btn"
               data-active={expanded || undefined}
-              aria-label={expanded ? "收起任务动态" : "任务动态与快捷交代"}
+              aria-label={expanded ? tr("收起任务动态", "Collapse task activity") : tr("任务动态与快捷交代", "Task activity & quick dispatch")}
               onClick={() => setExpanded((v) => !v)}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2519,12 +2591,12 @@ export function DesktopPetWindow() {
               </svg>
             </button>
           )} />
-          <Tooltip content="打开指挥台" placement="up" renderAnchor={(props) => (
+          <Tooltip content={tr("打开指挥台", "Open Workspace")} placement="up" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="dp-dock-btn"
-              aria-label="打开 Keyline 指挥台"
+              aria-label={tr("打开 Keyline 指挥台", "Open Keyline Workspace")}
               onClick={() => openWorkspace()}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2533,12 +2605,12 @@ export function DesktopPetWindow() {
               </svg>
             </button>
           )} />
-          <Tooltip content="桌宠设置" placement="up" renderAnchor={(props) => (
+          <Tooltip content={tr("桌宠设置", "Desktop Pet Settings")} placement="up" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="dp-dock-btn"
-              aria-label="桌宠设置"
+              aria-label={tr("桌宠设置", "Desktop Pet Settings")}
               onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2547,12 +2619,12 @@ export function DesktopPetWindow() {
               </svg>
             </button>
           )} />
-          <Tooltip content="隐藏桌宠" placement="up" renderAnchor={(props) => (
+          <Tooltip content={tr("隐藏桌宠", "Hide Desktop Pet")} placement="up" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="dp-dock-btn"
-              aria-label="隐藏桌宠"
+              aria-label={tr("隐藏桌宠", "Hide Desktop Pet")}
               onClick={() => { void invoke("desktop_pet_hide").catch(() => {}); }}
             >
               <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" aria-hidden="true">

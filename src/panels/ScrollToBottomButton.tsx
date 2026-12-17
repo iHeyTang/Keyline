@@ -1,4 +1,5 @@
 import { Button, Tooltip } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
 
 export interface ScrollToBottomButtonProps {
   onClick: () => void;
@@ -7,12 +8,14 @@ export interface ScrollToBottomButtonProps {
 
 export function ScrollToBottomButton({
   onClick,
-  label = "回到底部",
+  label,
 }: ScrollToBottomButtonProps) {
+  const { tr } = useI18n();
+  const resolvedLabel = label ?? tr("回到底部", "Scroll to bottom");
   return (
     <Tooltip
       className="agent-latest-anchor"
-      content={label}
+      content={resolvedLabel}
       placement="up"
       renderAnchor={(props) => (
         <Button
@@ -21,7 +24,7 @@ export function ScrollToBottomButton({
           size="large"
           iconOnly
           className="agent-latest"
-          aria-label={label}
+          aria-label={resolvedLabel}
           onClick={onClick}
         >
           <svg

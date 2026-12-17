@@ -594,13 +594,17 @@ pub fn crop_screenshot_png(
         if !ptr.is_null() {
             unsafe { keyline_screenshot_free_bytes(ptr) };
         }
-        return Err("裁切截屏区域失败。".into());
+        return Err(
+            crate::i18n::tr("裁切截屏区域失败。", "Failed to crop screenshot region.").into(),
+        );
     }
     if !need_bytes {
         return Ok(Vec::new());
     }
     if ptr.is_null() || len == 0 {
-        return Err("裁切后的图片为空。".into());
+        return Err(
+            crate::i18n::tr("裁切后的图片为空。", "Cropped screenshot image is empty.").into(),
+        );
     }
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
     unsafe { keyline_screenshot_free_bytes(ptr) };
@@ -860,10 +864,19 @@ pub fn list_apps() -> Result<Vec<AppEntry>, String> {
     autoreleasepool(|_| {
         let mut roots = Vec::new();
         if let Some(home) = std::env::var_os("HOME") {
-            roots.push((PathBuf::from(home).join("Applications"), "用户应用"));
+            roots.push((
+                PathBuf::from(home).join("Applications"),
+                crate::i18n::tr("用户应用", "User Applications"),
+            ));
         }
-        roots.push((PathBuf::from("/Applications"), "应用程序"));
-        roots.push((PathBuf::from("/System/Applications"), "系统应用"));
+        roots.push((
+            PathBuf::from("/Applications"),
+            crate::i18n::tr("应用程序", "Applications"),
+        ));
+        roots.push((
+            PathBuf::from("/System/Applications"),
+            crate::i18n::tr("系统应用", "System Applications"),
+        ));
         let finder = PathBuf::from("/System/Library/CoreServices/Finder.app");
         let running_identifier = NSBundle::mainBundle()
             .bundleIdentifier()
@@ -884,7 +897,7 @@ pub fn list_apps() -> Result<Vec<AppEntry>, String> {
         }
         add_app(
             finder,
-            "系统应用",
+            crate::i18n::tr("系统应用", "System Applications"),
             running_identifier.as_deref(),
             &mut seen,
             &mut apps,
@@ -933,13 +946,19 @@ fn add_app(
 }
 
 pub fn open_app(path: &Path) -> Result<(), String> {
-    let path = path.to_str().ok_or("应用路径无法读取。")?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| crate::i18n::tr("应用路径无法读取。", "Unable to read application path."))?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
     let opened = NSWorkspace::sharedWorkspace().openURL(&url);
     if opened {
         Ok(())
     } else {
-        Err("macOS 无法打开这个应用。".into())
+        Err(crate::i18n::tr(
+            "macOS 无法打开这个应用。",
+            "macOS could not open this application.",
+        )
+        .into())
     }
 }
 
@@ -1061,11 +1080,21 @@ pub fn reveal_path(target: &Path) -> Result<(), String> {
         .arg("-R")
         .arg(target)
         .status()
-        .map_err(|error| format!("无法在访达中定位路径：{error}"))?;
+        .map_err(|error| {
+            if crate::i18n::is_en() {
+                format!("Unable to reveal path in Finder: {error}")
+            } else {
+                format!("无法在访达中定位路径：{error}")
+            }
+        })?;
     if status.success() {
         Ok(())
     } else {
-        Err("无法在访达中定位该路径。".into())
+        Err(crate::i18n::tr(
+            "无法在访达中定位该路径。",
+            "Unable to reveal this path in Finder.",
+        )
+        .into())
     }
 }
 
@@ -1078,29 +1107,51 @@ pub fn run_system_action(action_id: &str) -> Result<(), String> {
                     "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode",
                 ])
                 .output()
-                .map_err(|error| format!("无法执行外观切换：{error}"))?;
+                .map_err(|error| {
+                    if crate::i18n::is_en() {
+                        format!("Unable to toggle appearance: {error}")
+                    } else {
+                        format!("无法执行外观切换：{error}")
+                    }
+                })?;
             if output.status.success() {
                 Ok(())
             } else {
-                Err("无法切换深浅色模式，请在「系统设置 → 隐私与安全性 → 自动化」中允许 Keyline 控制「系统事件」。".into())
+                Err(crate::i18n::tr(
+                    "无法切换深浅色模式，请在「系统设置 → 隐私与安全性 → 自动化」中允许 Keyline 控制「系统事件」。",
+                    "Unable to toggle Light/Dark mode. Please allow Keyline to control \"System Events\" in System Settings → Privacy & Security → Automation.",
+                )
+                .into())
             }
         }
         "lock_screen" => {
             let status = std::process::Command::new("/usr/bin/pmset")
                 .arg("displaysleepnow")
                 .status()
-                .map_err(|error| format!("无法锁定屏幕：{error}"))?;
+                .map_err(|error| {
+                    if crate::i18n::is_en() {
+                        format!("Unable to lock screen: {error}")
+                    } else {
+                        format!("无法锁定屏幕：{error}")
+                    }
+                })?;
             if status.success() {
                 Ok(())
             } else {
-                Err("无法锁定屏幕。".into())
+                Err(crate::i18n::tr("无法锁定屏幕。", "Unable to lock screen.").into())
             }
         }
         "open_system_settings" => {
             let status = std::process::Command::new("/usr/bin/open")
                 .arg("x-apple.systempreferences:")
                 .status()
-                .map_err(|error| format!("无法打开系统设置：{error}"))?;
+                .map_err(|error| {
+                    if crate::i18n::is_en() {
+                        format!("Unable to open System Settings: {error}")
+                    } else {
+                        format!("无法打开系统设置：{error}")
+                    }
+                })?;
             if status.success() {
                 Ok(())
             } else {
@@ -1108,19 +1159,31 @@ pub fn run_system_action(action_id: &str) -> Result<(), String> {
             }
         }
         "open_trash" => {
-            let home = std::env::var_os("HOME").ok_or("无法定位用户目录。")?;
+            let home = std::env::var_os("HOME").ok_or_else(|| {
+                crate::i18n::tr("无法定位用户目录。", "Unable to locate user home directory.")
+            })?;
             let trash = PathBuf::from(home).join(".Trash");
             let status = std::process::Command::new("/usr/bin/open")
                 .arg(&trash)
                 .status()
-                .map_err(|error| format!("无法打开废纸篓：{error}"))?;
+                .map_err(|error| {
+                    if crate::i18n::is_en() {
+                        format!("Unable to open Trash: {error}")
+                    } else {
+                        format!("无法打开废纸篓：{error}")
+                    }
+                })?;
             if status.success() {
                 Ok(())
             } else {
-                Err("无法打开废纸篓。".into())
+                Err(crate::i18n::tr("无法打开废纸篓。", "Unable to open Trash.").into())
             }
         }
-        _ => Err(format!("不支持的系统动作：{action_id}")),
+        _ => Err(if crate::i18n::is_en() {
+            format!("Unsupported system action: {action_id}")
+        } else {
+            format!("不支持的系统动作：{action_id}")
+        }),
     }
 }
 

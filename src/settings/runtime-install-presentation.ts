@@ -1,4 +1,5 @@
 import type { RuntimeInstallJob, RuntimePackageManager } from "../../packages/agent/protocol.ts";
+import { tr } from "../shared/i18n.ts";
 
 export function shortenHomePath(raw?: string): string {
   if (!raw) return "";
@@ -14,12 +15,14 @@ export function formatShortVersion(raw?: string): string | undefined {
 
 export function formatInstallDuration(ms: number): string {
   const safeMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
-  if (safeMs < 1000) return "< 1 秒";
+  if (safeMs < 1000) return tr("< 1 秒", "< 1s");
   const totalSec = Math.round(safeMs / 1000);
-  if (totalSec < 60) return `${totalSec} 秒`;
+  if (totalSec < 60) return tr("{sec} 秒", "{sec}s", { sec: totalSec });
   const min = Math.floor(totalSec / 60);
   const sec = totalSec % 60;
-  return sec === 0 ? `${min} 分钟` : `${min} 分 ${String(sec).padStart(2, "0")} 秒`;
+  return sec === 0
+    ? tr("{min} 分钟", "{min} min", { min })
+    : tr("{min} 分 {sec} 秒", "{min}m {sec}s", { min, sec: String(sec).padStart(2, "0") });
 }
 
 export function formatElapsedClock(ms: number): string {
@@ -39,9 +42,9 @@ export function channelShortLabel(manager: RuntimePackageManager): string {
     case "homebrew":
       return "Homebrew";
     case "script":
-      return "官方脚本";
+      return tr("官方脚本", "Official Script");
     default:
-      return "安装包";
+      return tr("安装包", "Package");
   }
 }
 
@@ -65,21 +68,27 @@ export function deriveInstallStageLabel(
 
   if (outputLines.length === 0) {
     if (job.manager === "script") {
-      return isUpgrade ? "正在连接官方源并拉取更新脚本…" : "正在连接官方源并拉取安装脚本…";
+      return isUpgrade
+        ? tr("正在连接官方源并拉取更新脚本…", "Connecting to official source to fetch update script…")
+        : tr("正在连接官方源并拉取安装脚本…", "Connecting to official source to fetch install script…");
     }
     const ch = channelShortLabel(job.manager);
-    return isUpgrade ? `正在通过 ${ch} 拉取最新版本…` : `正在通过 ${ch} 下载安装包…`;
+    return isUpgrade
+      ? tr("正在通过 {ch} 拉取最新版本…", "Fetching latest version via {ch}…", { ch })
+      : tr("正在通过 {ch} 下载安装包…", "Downloading package via {ch}…", { ch });
   }
 
   const latest = outputLines[outputLines.length - 1]!.toLowerCase();
   if (/(added \d+ package|changed \d+ package|successfully installed|🍺|installed .+ in )/.test(latest)) {
-    return "安装命令已完成，正在校验可执行文件与版本…";
+    return tr("安装命令已完成，正在校验可执行文件与版本…", "Install command finished. Verifying executable and version…");
   }
   if (/(download|fetch|pouring|bottle|receiving|http|curl|resolving)/.test(latest)) {
-    return "正在下载软件包资源…";
+    return tr("正在下载软件包资源…", "Downloading package assets…");
   }
   if (/(extract|unpack|reify|link|building|compiling|installing)/.test(latest)) {
-    return "正在解压并写入可执行文件…";
+    return tr("正在解压并写入可执行文件…", "Extracting and writing executables…");
   }
-  return isUpgrade ? "正在更新并配置运行环境…" : "正在安装并配置运行环境…";
+  return isUpgrade
+    ? tr("正在更新并配置运行环境…", "Updating and configuring runtime environment…")
+    : tr("正在安装并配置运行环境…", "Installing and configuring runtime environment…");
 }

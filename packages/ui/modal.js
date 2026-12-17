@@ -61,9 +61,14 @@ function createAction(label, variant) {
 }
 
 export function createConfirmModal({
-  title, description, content, confirmLabel, cancelLabel = "取消", onConfirm, onCancel,
+  title, description, content, confirmLabel, cancelLabel, onConfirm, onCancel,
 }) {
-  const cancelButton = createAction(cancelLabel, "text");
+  const resolvedCancelLabel = cancelLabel ?? (
+    typeof document !== "undefined" && document.documentElement?.lang?.toLowerCase().startsWith("en")
+      ? "Cancel"
+      : "取消"
+  );
+  const cancelButton = createAction(resolvedCancelLabel, "text");
   const confirmButton = createAction(confirmLabel, "filled");
   cancelButton.autofocus = true;
 

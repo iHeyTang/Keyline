@@ -14,22 +14,31 @@ mod native {
     pub fn decode_bytes(bytes: &[u8]) -> Result<Vec<String>, String> {
         let ptr = unsafe { keyline_decode_qr_image(bytes.as_ptr(), bytes.len()) };
         if ptr.is_null() {
-            return Err("无法解析该图片文件，请确认图片格式正确。".into());
+            return Err(crate::i18n::tr(
+                "无法解析该图片文件，请确认图片格式正确。",
+                "Unable to decode this image file. Please verify the image format.",
+            )
+            .into());
         }
         let json_str = unsafe {
             let text = CStr::from_ptr(ptr).to_string_lossy().into_owned();
             free(ptr.cast());
             text
         };
-        serde_json::from_str::<Vec<String>>(&json_str)
-            .map_err(|_| "解析二维码结果失败。".into())
+        serde_json::from_str::<Vec<String>>(&json_str).map_err(|_| {
+            crate::i18n::tr("解析二维码结果失败。", "Failed to parse QR code results.").into()
+        })
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod native {
     pub fn decode_bytes(_bytes: &[u8]) -> Result<Vec<String>, String> {
-        Err("当前系统暂不支持本地图片二维码解码。".into())
+        Err(crate::i18n::tr(
+            "当前系统暂不支持本地图片二维码解码。",
+            "Local image QR code decoding is not supported on this platform yet.",
+        )
+        .into())
     }
 }
 
@@ -40,11 +49,19 @@ pub async fn decode_qr_image(base64: String) -> Result<Vec<String>, String> {
         .split_once(",")
         .map(|(_, data)| data)
         .unwrap_or(base64.trim());
-    let bytes = STANDARD
-        .decode(clean)
-        .map_err(|_| "图片数据无效，无法解码。".to_owned())?;
+    let bytes = STANDARD.decode(clean).map_err(|_| {
+        crate::i18n::tr(
+            "图片数据无效，无法解码。",
+            "Invalid image data; unable to decode.",
+        )
+        .to_owned()
+    })?;
     if bytes.is_empty() || bytes.len() > MAX_QR_IMAGE_BYTES {
-        return Err("图片大小超出限制（最大 16 MiB）。".into());
+        return Err(crate::i18n::tr(
+            "图片大小超出限制（最大 16 MiB）。",
+            "Image size exceeds the 16 MiB limit.",
+        )
+        .into());
     }
     tauri::async_runtime::spawn_blocking(move || native::decode_bytes(&bytes))
         .await

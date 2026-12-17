@@ -4,6 +4,7 @@ import type {
   QuickAction,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export type PartnerCapabilityTierId = "readonly_advisor" | "daily_partner" | "full_engineering";
 
@@ -27,10 +28,25 @@ export interface PartnerCapabilityTier {
 export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
   {
     id: "readonly_advisor",
-    title: "只读顾问",
-    badge: "只读",
-    summary: "适合咨询、审阅与外部群客服，不改本地文件",
-    highlights: ["只读审查", "隔离目录", "独立响应"],
+    get title() {
+      return tr("只读顾问", "Read-Only Advisor");
+    },
+    get badge() {
+      return tr("只读", "Read-Only");
+    },
+    get summary() {
+      return tr(
+        "适合咨询、审阅与外部群客服，不改本地文件",
+        "Ideal for consultation, review, and external group support without modifying local files",
+      );
+    },
+    get highlights(): readonly string[] {
+      return [
+        tr("只读审查", "Read-only review"),
+        tr("隔离目录", "Isolated directory"),
+        tr("独立响应", "Standalone replies"),
+      ];
+    },
     patch: {
       executionSafetyMode: "readonly",
       workspacePolicy: "isolated_dir",
@@ -41,10 +57,25 @@ export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
   },
   {
     id: "daily_partner",
-    title: "日常主力",
-    badge: "推荐",
-    summary: "适合大多数办公与创作，安全隔离写入并可团队协作",
-    highlights: ["工作区写入", "安全隔离", "团队协作"],
+    get title() {
+      return tr("日常主力", "Daily Partner");
+    },
+    get badge() {
+      return tr("推荐", "Recommended");
+    },
+    get summary() {
+      return tr(
+        "适合大多数办公与创作，安全隔离写入并可团队协作",
+        "Ideal for everyday office and creative work with isolated write access and team collaboration",
+      );
+    },
+    get highlights(): readonly string[] {
+      return [
+        tr("工作区写入", "Workspace write"),
+        tr("安全隔离", "Safe isolation"),
+        tr("团队协作", "Team collaboration"),
+      ];
+    },
     patch: {
       executionSafetyMode: "workspace_write",
       workspacePolicy: "isolated_dir",
@@ -55,10 +86,25 @@ export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
   },
   {
     id: "full_engineering",
-    title: "全权工程",
-    badge: "深度协作",
-    summary: "适合研发、统筹与深度协作，共享全局记忆并可管理伙伴",
-    highlights: ["工作区写入", "共享全局记忆", "伙伴管理"],
+    get title() {
+      return tr("全权工程", "Full Engineering");
+    },
+    get badge() {
+      return tr("深度协作", "Deep Collaboration");
+    },
+    get summary() {
+      return tr(
+        "适合研发、统筹与深度协作，共享全局记忆并可管理伙伴",
+        "Ideal for engineering, coordination, and deep collaboration with shared global memory and Partner management",
+      );
+    },
+    get highlights(): readonly string[] {
+      return [
+        tr("工作区写入", "Workspace write"),
+        tr("共享全局记忆", "Shared global memory"),
+        tr("伙伴管理", "Partner management"),
+      ];
+    },
     patch: {
       executionSafetyMode: "workspace_write",
       workspacePolicy: "git_worktree",
@@ -67,7 +113,7 @@ export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
       mcpPartnerAdmin: true,
     },
   },
-] as const;
+];
 
 const PARTNER_CAPABILITY_TIERS_BY_ID: Record<PartnerCapabilityTierId, PartnerCapabilityTier> = {
   readonly_advisor: PARTNER_CAPABILITY_TIERS[0]!,

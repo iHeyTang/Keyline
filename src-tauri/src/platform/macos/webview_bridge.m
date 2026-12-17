@@ -4,6 +4,10 @@
 #import <WebKit/WebKit.h>
 #import <stddef.h>
 #import <stdint.h>
+#include <stdbool.h>
+
+extern bool keyline_is_english(void);
+#define KL_TR(zh, en) (keyline_is_english() ? (en) : (zh))
 
 typedef void (*KeylineBrowserEventCallback)(const char *event_json_utf8);
 
@@ -370,9 +374,9 @@ completionHandler:(void (^)(void))completionHandler {
         return;
     }
     NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = webView.URL.host ?: @"网页提示";
+    alert.messageText = webView.URL.host ?: KL_TR(@"网页提示", @"Webpage Alert");
     alert.informativeText = message ?: @"";
-    [alert addButtonWithTitle:@"好"];
+    [alert addButtonWithTitle:KL_TR(@"好", @"OK")];
     [alert beginSheetModalForWindow:_host.hostWindow completionHandler:^(NSModalResponse __unused resp) {
         completionHandler();
     }];
@@ -387,10 +391,10 @@ completionHandler:(void (^)(BOOL))completionHandler {
         return;
     }
     NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = webView.URL.host ?: @"网页确认";
+    alert.messageText = webView.URL.host ?: KL_TR(@"网页确认", @"Webpage Confirmation");
     alert.informativeText = message ?: @"";
-    [alert addButtonWithTitle:@"确定"];
-    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:KL_TR(@"确定", @"OK")];
+    [alert addButtonWithTitle:KL_TR(@"取消", @"Cancel")];
     [alert beginSheetModalForWindow:_host.hostWindow completionHandler:^(NSModalResponse resp) {
         completionHandler(resp == NSAlertFirstButtonReturn);
     }];
@@ -406,10 +410,10 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
         return;
     }
     NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = webView.URL.host ?: @"网页输入";
+    alert.messageText = webView.URL.host ?: KL_TR(@"网页输入", @"Webpage Prompt");
     alert.informativeText = prompt ?: @"";
-    [alert addButtonWithTitle:@"确定"];
-    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:KL_TR(@"确定", @"OK")];
+    [alert addButtonWithTitle:KL_TR(@"取消", @"Cancel")];
     NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
     input.stringValue = defaultText ?: @"";
     alert.accessoryView = input;
@@ -1121,7 +1125,7 @@ typedef void (*KeylineBookmarkMenuCallback)(
 static NSString *keyline_truncate_menu_title(NSString *raw, NSUInteger maxChars) {
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length == 0) {
-        return @"未命名";
+        return KL_TR(@"未命名", @"Untitled");
     }
     if (trimmed.length <= maxChars) {
         return trimmed;
@@ -1224,7 +1228,7 @@ static NSMenu *keyline_build_bookmark_menu(
                 continue;
             }
             NSDictionary *subDict = (NSDictionary *)obj;
-            NSString *name = [subDict[@"name"] isKindOfClass:[NSString class]] ? subDict[@"name"] : @"文件夹";
+            NSString *name = [subDict[@"name"] isKindOfClass:[NSString class]] ? subDict[@"name"] : KL_TR(@"文件夹", @"Folder");
             NSMenuItem *subItem = [[NSMenuItem alloc] initWithTitle:keyline_truncate_menu_title(name, 42)
                                                              action:nil
                                                       keyEquivalent:@""];
@@ -1272,7 +1276,7 @@ static NSMenu *keyline_build_bookmark_menu(
     }
 
     if (addedFolders == 0 && addedBookmarks == 0) {
-        NSMenuItem *emptyItem = [[NSMenuItem alloc] initWithTitle:@"空文件夹" action:nil keyEquivalent:@""];
+        NSMenuItem *emptyItem = [[NSMenuItem alloc] initWithTitle:KL_TR(@"空文件夹", @"Empty Folder") action:nil keyEquivalent:@""];
         emptyItem.enabled = NO;
         [menu addItem:emptyItem];
     }

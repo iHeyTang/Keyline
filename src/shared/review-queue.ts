@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export type ReviewAnnotationKind = "code_diff" | "document" | "wiki" | "web_element";
 
 export type ReviewAnnotationLocator =
@@ -65,10 +67,10 @@ export interface ParsedDiffDisplayLine {
 }
 
 export const REVIEW_KIND_LABELS: Record<ReviewAnnotationKind, string> = {
-  code_diff: "改动",
-  document: "文档",
-  wiki: "项目 Wiki",
-  web_element: "网页元素",
+  get code_diff() { return tr("改动", "Diff"); },
+  get document() { return tr("文档", "Document"); },
+  get wiki() { return tr("项目 Wiki", "Project Wiki"); },
+  get web_element() { return tr("网页元素", "Web Element"); },
 };
 
 function clampText(text: string, maxLen: number): string {
@@ -193,13 +195,17 @@ export function deriveAnnotationMetadata(locator: ReviewAnnotationLocator): {
         : "";
       return {
         title: `${locator.filePath}${lineTag}`,
-        subtitle: locator.side === "old" ? "删除前内容" : locator.side === "new" ? "新增/修改行" : undefined,
+        subtitle: locator.side === "old"
+          ? tr("删除前内容", "Before deletion")
+          : locator.side === "new"
+            ? tr("新增/修改行", "Added/modified line")
+            : undefined,
         excerpt: clampText(locator.codeSnippet || locator.filePath, 120),
       };
     }
     case "document": {
       return {
-        title: locator.docTitle || "计划与文档",
+        title: locator.docTitle || tr("计划与文档", "Plans & Docs"),
         subtitle: [
           locator.revision ? `v${locator.revision}` : "",
           locator.sectionHint ? locator.sectionHint : "",
@@ -245,8 +251,15 @@ export function formatReviewAnnotationsPrompt(
   }
   lines.push(
     cleanItems.length === 1
-      ? "请按以下定点批注进行修改（保持其余未提及部分不变）："
-      : `请按以下 ${cleanItems.length} 条定点批注逐项修改（保持其余未提及部分不变，完成后简要列出每条的处理结果）：`,
+      ? tr(
+        "请按以下定点批注进行修改（保持其余未提及部分不变）：",
+        "Please revise according to the following targeted annotation (leave all unmentioned parts unchanged):",
+      )
+      : tr(
+        "请按以下 {count} 条定点批注逐项修改（保持其余未提及部分不变，完成后简要列出每条的处理结果）：",
+        "Please revise item by item according to the following {count} targeted annotations (leave all unmentioned parts unchanged, and briefly summarize how each item was handled when done):",
+        { count: cleanItems.length },
+      ),
   );
 
   cleanItems.forEach((item, idx) => {
@@ -256,43 +269,91 @@ export function formatReviewAnnotationsPrompt(
     if (loc.kind === "code_diff") {
       const linePart = loc.startLine
         ? loc.endLine && loc.endLine !== loc.startLine
-          ? `第 ${loc.startLine}-${loc.endLine} 行`
-          : `第 ${loc.startLine} 行`
-        : "相关位置";
-      const sidePart = loc.side === "old" ? "（原内容）" : "";
-      lines.push(`${num}. **[文件改动] \`${loc.filePath}\` ${linePart}${sidePart}**`);
+          ? tr("第 {start}-{end} 行", "lines {start}-{end}", { start: loc.startLine, end: loc.endLine })
+          : tr("第 {line} 行", "line {line}", { line: loc.startLine })
+        : tr("相关位置", "relevant section");
+      const sidePart = loc.side === "old" ? tr("（原内容）", " (original)") : "";
+      lines.push(tr(
+        "{num}. **[文件改动] `{filePath}` {linePart}{sidePart}**",
+        "{num}. **[File Diff] `{filePath}` {linePart}{sidePart}**",
+        { num, filePath: loc.filePath, linePart, sidePart },
+      ));
       if (loc.codeSnippet.trim()) {
-        lines.push(`   - 目标片段：\`${clampText(loc.codeSnippet, 180)}\``);
+        lines.push(tr(
+          "   - 目标片段：`{snippet}`",
+          "   - Target snippet: `{snippet}`",
+          { snippet: clampText(loc.codeSnippet, 180) },
+        ));
       }
-      lines.push(`   - 修改要求：${item.comment.trim()}`);
+      lines.push(tr(
+        "   - 修改要求：{comment}",
+        "   - Requested change: {comment}",
+        { comment: item.comment.trim() },
+      ));
       return;
     }
 
     if (loc.kind === "document") {
-      const revPart = loc.revision ? `（v${loc.revision}）` : "";
-      lines.push(`${num}. **[文档] 《${loc.docTitle}》${revPart}**`);
+      const revPart = loc.revision ? tr("（v{rev}）", " (v{rev})", { rev: loc.revision }) : "";
+      lines.push(tr(
+        "{num}. **[文档] 《{title}》{revPart}**",
+        "{num}. **[Document] \"{title}\"{revPart}**",
+        { num, title: loc.docTitle, revPart },
+      ));
       if (loc.selectedText.trim()) {
-        lines.push(`   - 划选原文：「${clampText(loc.selectedText, 240)}」`);
+        lines.push(tr(
+          "   - 划选原文：「{text}」",
+          "   - Selected text: \"{text}\"",
+          { text: clampText(loc.selectedText, 240) },
+        ));
       }
-      lines.push(`   - 修改要求：${item.comment.trim()}`);
+      lines.push(tr(
+        "   - 修改要求：{comment}",
+        "   - Requested change: {comment}",
+        { comment: item.comment.trim() },
+      ));
       return;
     }
 
     if (loc.kind === "wiki") {
-      lines.push(`${num}. **[项目 Wiki] ${loc.wikiTitle}（\`${loc.wikiPath}\`）**`);
+      lines.push(tr(
+        "{num}. **[项目 Wiki] {title}（`{path}`）**",
+        "{num}. **[Project Wiki] {title} (`{path}`)**",
+        { num, title: loc.wikiTitle, path: loc.wikiPath },
+      ));
       if (loc.selectedText.trim()) {
-        lines.push(`   - 划选原文：「${clampText(loc.selectedText, 240)}」`);
+        lines.push(tr(
+          "   - 划选原文：「{text}」",
+          "   - Selected text: \"{text}\"",
+          { text: clampText(loc.selectedText, 240) },
+        ));
       }
-      lines.push(`   - 修改要求：${item.comment.trim()}`);
+      lines.push(tr(
+        "   - 修改要求：{comment}",
+        "   - Requested change: {comment}",
+        { comment: item.comment.trim() },
+      ));
       return;
     }
 
     const rectText = loc.rect && loc.rect.width > 0
-      ? `，尺寸 ${Math.round(loc.rect.width)}×${Math.round(loc.rect.height)}px`
+      ? tr("，尺寸 {w}×{h}px", ", size {w}×{h}px", {
+        w: Math.round(loc.rect.width),
+        h: Math.round(loc.rect.height),
+      })
       : "";
-    lines.push(`${num}. **[网页元素] \`${loc.cssSelector}\`**（页面：${loc.pageTitle ? `${loc.pageTitle} - ` : ""}${loc.url}${rectText}）`);
+    const pageInfo = `${loc.pageTitle ? `${loc.pageTitle} - ` : ""}${loc.url}`;
+    lines.push(tr(
+      "{num}. **[网页元素] `{selector}`**（页面：{pageInfo}{rectText}）",
+      "{num}. **[Web Element] `{selector}`** (Page: {pageInfo}{rectText})",
+      { num, selector: loc.cssSelector, pageInfo, rectText },
+    ));
     if (loc.textPreview?.trim()) {
-      lines.push(`   - 元素文本：「${clampText(loc.textPreview, 160)}」`);
+      lines.push(tr(
+        "   - 元素文本：「{text}」",
+        "   - Element text: \"{text}\"",
+        { text: clampText(loc.textPreview, 160) },
+      ));
     }
     if (loc.computedStyles && Object.keys(loc.computedStyles).length > 0) {
       const stylePairs = Object.entries(loc.computedStyles)
@@ -301,13 +362,25 @@ export function formatReviewAnnotationsPrompt(
         .map(([k, v]) => `${k}: ${v}`)
         .join("; ");
       if (stylePairs) {
-        lines.push(`   - 当前样式：\`${stylePairs}\``);
+        lines.push(tr(
+          "   - 当前样式：`{styles}`",
+          "   - Current styles: `{styles}`",
+          { styles: stylePairs },
+        ));
       }
     }
     if (loc.outerHtmlSnippet?.trim()) {
-      lines.push(`   - HTML 片段：\`${clampText(loc.outerHtmlSnippet, 220)}\``);
+      lines.push(tr(
+        "   - HTML 片段：`{snippet}`",
+        "   - HTML snippet: `{snippet}`",
+        { snippet: clampText(loc.outerHtmlSnippet, 220) },
+      ));
     }
-    lines.push(`   - 修改要求：${item.comment.trim()}`);
+    lines.push(tr(
+      "   - 修改要求：{comment}",
+      "   - Requested change: {comment}",
+      { comment: item.comment.trim() },
+    ));
   });
 
   return lines.join("\n");
@@ -337,7 +410,7 @@ export class ReviewQueueStore {
   add(input: AddReviewAnnotationInput): ReviewAnnotationItem {
     const comment = input.comment.trim();
     if (!comment) {
-      throw new Error("请填写修改意见。");
+      throw new Error(tr("请填写修改意见。", "Please enter a review comment."));
     }
     const meta = deriveAnnotationMetadata(input.locator);
     const item: ReviewAnnotationItem = {

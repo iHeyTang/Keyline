@@ -10,7 +10,9 @@ use tauri::WebviewWindow;
 
 use super::PanelAppearance;
 
-const OPEN_ERROR: &str = "无法打开系统对话框。";
+fn open_error() -> &'static str {
+    crate::i18n::tr("无法打开系统对话框。", "Unable to open system dialog.")
+}
 
 // A sheet dims the full NSWindow, including the transparent area used for its
 // shadow. Present the native dialog app-modally and dim only the visible panel.
@@ -18,11 +20,11 @@ fn show_panel_modal<T>(
     window: &WebviewWindow,
     present: impl FnOnce(MainThreadMarker) -> T,
 ) -> Result<T, String> {
-    let marker = MainThreadMarker::new().ok_or(OPEN_ERROR)?;
-    let pointer = window.ns_window().map_err(|_| OPEN_ERROR)?;
+    let marker = MainThreadMarker::new().ok_or_else(open_error)?;
+    let pointer = window.ns_window().map_err(|_| open_error())?;
     // The caller owns this window and is running on the AppKit thread.
     let native = unsafe { &*pointer.cast::<NSWindow>() };
-    let shell = native.contentView().ok_or(OPEN_ERROR)?;
+    let shell = native.contentView().ok_or_else(open_error)?;
     let appearance = PanelAppearance::new(window.label());
     let dimmer = NSView::initWithFrame(
         NSView::alloc(marker),
@@ -61,8 +63,8 @@ pub(crate) fn run_panel_modal<T: Send + 'static>(
         .run_on_main_thread(move || {
             let _ = sender.send(show_panel_modal(&owner, |_| present()));
         })
-        .map_err(|_| OPEN_ERROR)?;
-    result.recv().map_err(|_| OPEN_ERROR)?
+        .map_err(|_| open_error())?;
+    result.recv().map_err(|_| open_error())?
 }
 
 #[allow(dead_code)]
@@ -81,10 +83,11 @@ pub(crate) fn panel_confirm(
                 alert.setMessageText(&NSString::from_str(&title));
                 alert.setInformativeText(&NSString::from_str(&message));
                 alert.addButtonWithTitle(&NSString::from_str(&button));
-                let cancel = alert.addButtonWithTitle(&NSString::from_str("取消"));
+                let cancel =
+                    alert.addButtonWithTitle(&NSString::from_str(crate::i18n::tr("取消", "Cancel")));
                 cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
                 alert.runModal() == NSAlertFirstButtonReturn
             }))
         })
-        .map_err(|_| OPEN_ERROR.into())
+        .map_err(|_| open_error().into())
 }
