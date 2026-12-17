@@ -89,6 +89,7 @@ import { useConversationFilesExtension, type SharedArtifactItem } from "./Conver
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
+import { StagedActionsPanel } from "./StagedActionsPanel";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -3431,6 +3432,17 @@ export const MatterXrayView = memo(function MatterXrayView({
 
       {/* Pinned Thread Composer */}
       <div className="pp-task-thread-composer">
+        <StagedActionsPanel
+          matterId={matter.task.id}
+          signalOrigin={matter.signalOrigin}
+          compact={embedded}
+          refreshSeq={workspaceRefreshSeq}
+          onOpenLink={onOpenLink}
+          onChanged={() => {
+            setWorkspaceRefreshSeq((n) => n + 1);
+            onRefresh(matter.task.id);
+          }}
+        />
         <WorkspaceDiffPanel
           className="pp-matter-diff-panel"
           taskId={matter.task.id}

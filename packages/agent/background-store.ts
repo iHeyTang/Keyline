@@ -215,6 +215,10 @@ export function deriveAutomationTaskSource(
   if (ghMatch?.[1]) {
     return { kind: "github_watcher", ruleId: ghMatch[1] };
   }
+  const sflowMatch = req.match(/^sflow:(flow:[^:]+|[^:]+):/);
+  if (sflowMatch?.[1]) {
+    return { kind: "signal_flow", ruleId: sflowMatch[1] };
+  }
   return undefined;
 }
 
@@ -2066,8 +2070,12 @@ export class BackgroundStore {
       const prefix = filter.ruleId ? `ghwatch:${filter.ruleId}:` : "ghwatch:";
       conditions.push("substr(request_id, 1, ?) = ?");
       params.push(prefix.length, prefix);
+    } else if (filter.ruleKind === "signal_flow") {
+      const prefix = filter.ruleId ? `sflow:${filter.ruleId}:` : "sflow:";
+      conditions.push("substr(request_id, 1, ?) = ?");
+      params.push(prefix.length, prefix);
     } else {
-      conditions.push("(schedule_id IS NOT NULL OR substr(request_id, 1, 8) = 'watcher:' OR substr(request_id, 1, 8) = 'ghwatch:')");
+      conditions.push("(schedule_id IS NOT NULL OR substr(request_id, 1, 8) = 'watcher:' OR substr(request_id, 1, 8) = 'ghwatch:' OR substr(request_id, 1, 6) = 'sflow:')");
     }
     const cap = Math.max(1, Math.min(120, Math.round(filter.limit ?? 60)));
     params.push(cap);

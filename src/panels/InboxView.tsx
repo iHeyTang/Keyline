@@ -30,6 +30,7 @@ import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { DecisionCard } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
+import { StagedActionsPanel } from "./StagedActionsPanel";
 import { CopyActionIcon } from "./RunExecutionTrace";
 
 function InboxSourceIcon({ kind }: { kind: InboxSourceKind }) {
@@ -71,6 +72,11 @@ const KIND_META: Record<
     resolvedLabel: "已拍板",
     tone: "warn",
   },
+  staged_action: {
+    pendingLabel: "待执行动作",
+    resolvedLabel: "已处理动作",
+    tone: "warn",
+  },
   plan_review: {
     pendingLabel: "待审方案",
     resolvedLabel: "已审阅",
@@ -99,15 +105,18 @@ function formatClockStamp(timestamp: number): string {
 
 function summarizePendingKinds(items: InboxItem[]): string {
   let decisions = 0;
+  let stagedActions = 0;
   let plans = 0;
   let deliveries = 0;
   for (const item of items) {
     if (item.kind === "decision") decisions += 1;
+    else if (item.kind === "staged_action") stagedActions += 1;
     else if (item.kind === "plan_review") plans += 1;
     else deliveries += 1;
   }
   const parts: string[] = [];
   if (decisions > 0) parts.push(`${decisions} 项待拍板`);
+  if (stagedActions > 0) parts.push(`${stagedActions} 项待执行动作`);
   if (plans > 0) parts.push(`${plans} 份待审方案`);
   if (deliveries > 0) parts.push(`${deliveries} 项待验收`);
   return parts.join(" · ");
@@ -876,7 +885,14 @@ export function InboxView({
                                 ))}
                               </div>
                             )}
-                            <WorkspaceDiffPanel taskId={matter.task.id} compact collapsible defaultCollapsed />
+                            <StagedActionsPanel
+                      matterId={matter.task.id}
+                      signalOrigin={matter.signalOrigin}
+                      compact
+                      onOpenLink={onOpenLink}
+                      onChanged={() => { void onRefresh(); }}
+                    />
+                    <WorkspaceDiffPanel taskId={matter.task.id} compact collapsible defaultCollapsed />
                             <div className="pp-inbox-action-btns" style={{ justifyContent: "flex-end" }}>
                               <Button
                                 variant="glass"
@@ -899,6 +915,36 @@ export function InboxView({
                       })}
                     </div>
                   )}
+                </div>
+              </div>
+            );
+          })() : selected.kind === "staged_action" && selected.stagedAction ? (() => {
+            const act = selected.stagedAction;
+            return (
+              <div className="pp-inbox-scroll">
+                <div className="pp-inbox-article">
+                  <header className="pp-inbox-doc-header">
+                    <div className="pp-inbox-doc-eyebrow">
+                      <span className="pp-inbox-kind-pill" data-tone={selected.status === "pending" ? "warn" : "ready"}>
+                        {selected.status === "pending" ? "待执行动作" : "已处理动作"}
+                      </span>
+                      {act.originUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLink ? onOpenLink(act.originUrl!) : window.open(act.originUrl, "_blank")}
+                          style={{ background: "none", border: "none", color: "var(--accent)", cursor: "pointer", fontSize: 12 }}
+                        >
+                          查看原记录 ↗
+                        </button>
+                      )}
+                    </div>
+                    <h2 className="pp-inbox-doc-title">{act.title}</h2>
+                  </header>
+                  <StagedActionsPanel
+                    standaloneAction={act}
+                    onOpenLink={onOpenLink}
+                    onChanged={() => { void onRefresh(); }}
+                  />
                 </div>
               </div>
             );
@@ -1221,6 +1267,13 @@ export function InboxView({
                       </section>
                     )}
 
+                    <StagedActionsPanel
+                      matterId={matter.task.id}
+                      signalOrigin={matter.signalOrigin}
+                      compact
+                      onOpenLink={onOpenLink}
+                      onChanged={() => { void onRefresh(); }}
+                    />
                     <WorkspaceDiffPanel taskId={matter.task.id} compact collapsible defaultCollapsed />
                   </article>
                 </div>

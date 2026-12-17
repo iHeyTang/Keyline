@@ -13,7 +13,7 @@ export type RemoteMatterHandoffResolutionKind =
 
 export interface RemoteHandoffOption {
   index: number;
-  kind: "close" | "wait";
+  kind: "approve_staged" | "close" | "wait";
   label: string;
   description?: string;
 }
@@ -25,6 +25,7 @@ export interface FeishuMatterHandoffCardParams {
   matterPhase?: MatterSummary["matterPhase"];
   bossSummary?: string;
   agentName?: string;
+  stagedActionsPreview?: string[];
   options?: RemoteHandoffOption[];
   totalPendingCount?: number;
   state: "pending" | "resolved";
@@ -46,7 +47,7 @@ export interface ParsedOwnerHandoffReply {
   shortCode: string;
   rootTaskId: string;
   taskTitle: string;
-  kind: "close" | "wait" | "followup";
+  kind: "approve_staged" | "close" | "wait" | "followup";
   label?: string;
   note?: string;
 }
@@ -112,19 +113,26 @@ function normalizeFullWidth(input: string): string {
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
 }
 
-export function buildRemoteHandoffOptions(): RemoteHandoffOption[] {
-  return [
-    {
+export function buildRemoteHandoffOptions(stagedActionCount = 0): RemoteHandoffOption[] {
+  const out: RemoteHandoffOption[] = [];
+  if (stagedActionCount > 0) {
+    out.push({
       index: 1,
-      kind: "close",
-      label: "标记完成",
-    },
-    {
-      index: 2,
-      kind: "wait",
-      label: "搁置等待",
-    },
-  ];
+      kind: "approve_staged",
+      label: `批准并执行 ${stagedActionCount} 项收尾动作`,
+    });
+  }
+  out.push({
+    index: out.length + 1,
+    kind: "close",
+    label: stagedActionCount > 0 ? "仅标记完成（跳过动作）" : "标记完成",
+  });
+  out.push({
+    index: out.length + 1,
+    kind: "wait",
+    label: "搁置等待",
+  });
+  return out;
 }
 
 export function formatRemoteMatterHandoffPrompt(params: {
@@ -245,9 +253,22 @@ export function buildFeishuMatterHandoffCard(params: FeishuMatterHandoffCardPara
       elements.push(buildCollapsibleDetailPanel("查看完整现况", truncate(rawSummary, 1_200)));
     }
 
+    if (Array.isArray(params.stagedActionsPreview) && params.stagedActionsPreview.length > 0) {
+      const stagedMd = params.stagedActionsPreview
+        .slice(0, 6)
+        .map((line, i) => `${i + 1}. ${truncateLine(line, 110)}`)
+        .join("\n");
+      elements.push({
+        tag: "markdown",
+        content: `**待确认收尾动作（${params.stagedActionsPreview.length} 项）**\n${stagedMd}`,
+      });
+    }
+
     for (const opt of options) {
-      const icon = opt.kind === "close" ? "✓ " : "⏸ ";
-      const btnType = opt.kind === "close" ? "primary" : "default";
+      const icon = opt.kind === "approve_staged" ? "⚡ " : opt.kind === "close" ? "✓ " : "⏸ ";
+      const btnType = opt.kind === "approve_staged" || (opt.kind === "close" && !options.some((o) => o.kind === "approve_staged"))
+        ? "primary"
+        : "default";
       elements.push({
         tag: "button",
         size: "small",

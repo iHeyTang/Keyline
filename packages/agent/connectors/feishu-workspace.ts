@@ -252,6 +252,132 @@ export type FeishuDriveListResponse =
     }
   | FeishuActionFailureResult;
 
+export interface FeishuBitableFieldMeta {
+  fieldId: string;
+  fieldName: string;
+  type: number;
+  uiType?: string;
+  isPrimary?: boolean;
+  options?: string[];
+}
+
+export interface FeishuBitableStructuredRecord {
+  recordId: string;
+  fields: Record<string, unknown>;
+  createdTime?: number;
+  lastModifiedTime?: number;
+  recordUrl?: string;
+}
+
+export interface FeishuBitableInspectOptions {
+  urlOrToken: string;
+  tableId?: string;
+  viewId?: string;
+  authMode?: FeishuAuthMode;
+  sampleCount?: number;
+}
+
+export type FeishuBitableInspectResponse =
+  | {
+      ok: true;
+      endpointId: string;
+      appId: string;
+      identityUsed: "user" | "bot";
+      appToken: string;
+      title?: string;
+      url?: string;
+      activeTableId: string;
+      activeTableName?: string;
+      activeViewId?: string;
+      activeViewName?: string;
+      tables: Array<{ tableId: string; name: string; revision?: number }>;
+      views: Array<{ viewId: string; viewName: string; viewType?: string }>;
+      fields: FeishuBitableFieldMeta[];
+      sampleRecords: FeishuBitableStructuredRecord[];
+    }
+  | FeishuActionFailureResult;
+
+export interface FeishuBitableListRecordsOptions {
+  urlOrToken: string;
+  tableId?: string;
+  viewId?: string;
+  authMode?: FeishuAuthMode;
+  pageSize?: number;
+  maxRecords?: number;
+  pageToken?: string;
+  fieldNames?: string[];
+  filter?: Record<string, unknown>;
+  sort?: Array<{ field_name: string; desc?: boolean }>;
+}
+
+export type FeishuBitableListRecordsResponse =
+  | {
+      ok: true;
+      endpointId: string;
+      appId: string;
+      identityUsed: "user" | "bot";
+      appToken: string;
+      tableId: string;
+      tableName?: string;
+      title?: string;
+      url?: string;
+      viewId?: string;
+      total?: number;
+      hasMore: boolean;
+      nextPageToken?: string;
+      records: FeishuBitableStructuredRecord[];
+    }
+  | FeishuActionFailureResult;
+
+export interface FeishuBitableUpdateRecordOptions {
+  urlOrToken: string;
+  tableId?: string;
+  recordId: string;
+  fields: Record<string, unknown>;
+  authMode?: FeishuAuthMode;
+}
+
+export type FeishuBitableWriteRecordResponse =
+  | {
+      ok: true;
+      endpointId: string;
+      appId: string;
+      identityUsed: "user" | "bot";
+      appToken: string;
+      tableId: string;
+      recordId: string;
+      fields: Record<string, unknown>;
+      recordUrl?: string;
+    }
+  | FeishuActionFailureResult;
+
+export interface FeishuBitableCreateRecordOptions {
+  urlOrToken: string;
+  tableId?: string;
+  fields: Record<string, unknown>;
+  authMode?: FeishuAuthMode;
+}
+
+export interface FeishuDocCommentOptions {
+  urlOrToken: string;
+  fileType?: "doc" | "docx" | "sheet" | "file" | "slides";
+  content: string;
+  authMode?: FeishuAuthMode;
+}
+
+export type FeishuDocCommentResponse =
+  | {
+      ok: true;
+      endpointId: string;
+      appId: string;
+      identityUsed: "user" | "bot";
+      token: string;
+      fileType: string;
+      commentId?: string;
+      replyId?: string;
+    }
+  | FeishuActionFailureResult;
+
 export interface LarkCliStatus {
   installed: boolean;
   path?: string;
@@ -891,7 +1017,7 @@ async function resolveFeishuCallToken(
 async function callFeishuOpenApi(
   ctx: FeishuWorkspaceContext,
   options: {
-    method?: "GET" | "POST";
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     path: string;
     body?: Record<string, unknown>;
     authMode: FeishuAuthMode;
@@ -1782,6 +1908,612 @@ export async function listFeishuDrive(
     ...(input.folderToken?.trim() ? { folderToken: input.folderToken.trim() } : {}),
     hasMore: Boolean(body.has_more),
     items,
+  };
+}
+
+function buildFeishuBitableRecordUrl(baseUrl: string | undefined, tableId: string, recordId: string): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const u = new URL(baseUrl);
+    if (tableId) u.searchParams.set("table", tableId);
+    if (recordId) u.searchParams.set("record", recordId);
+    return u.toString();
+  } catch {
+    return baseUrl;
+  }
+}
+
+async function resolveFeishuBitableRef(
+  ctx: FeishuWorkspaceContext,
+  input: {
+    urlOrToken: string;
+    tableId?: string;
+    viewId?: string;
+    authMode?: FeishuAuthMode;
+    requiredScopes?: readonly string[];
+  },
+): Promise<
+  | {
+      ok: true;
+      appToken: string;
+      tableId: string;
+      tableName?: string;
+      viewId?: string;
+      title?: string;
+      url?: string;
+      tables: Array<{ tableId: string; name: string; revision?: number }>;
+      identityUsed: "user" | "bot";
+    }
+  | FeishuActionFailureResult
+> {
+  const { appId } = getFeishuAppCredentials(ctx);
+  const parsed = parseFeishuResourceRef(input.urlOrToken, "auto");
+  if (!parsed) {
+    return {
+      ok: false,
+      guidance: {
+        reason: "not_found",
+        endpointId: ctx.endpoint.id,
+        appId,
+        missingScopes: [],
+        recommendedScopes: ["bitable:app:readonly", "wiki:wiki:readonly"],
+        canStartUserOAuth: false,
+        message: `无法解析飞书多维表格链接或 token：「${input.urlOrToken}」。`,
+        nextSteps: ["请提供完整的飞书多维表格 URL（如 https://xxx.feishu.cn/base/... 或 /wiki/...）或 app_token。"],
+      },
+    };
+  }
+
+  const authMode: FeishuAuthMode = input.authMode ?? "auto";
+  let targetKind = parsed.kind;
+  let appToken = parsed.token;
+  let resolvedTitle: string | undefined;
+  let identityUsed: "user" | "bot" = "bot";
+
+  if (targetKind === "wiki") {
+    const nodeRes = await callFeishuOpenApi(ctx, {
+      path: `/open-apis/wiki/v2/spaces/get_node?token=${encodeURIComponent(appToken)}`,
+      authMode,
+      requiredScopes: ["wiki:wiki:readonly"],
+      actionLabel: "解析飞书知识库多维表格节点",
+    });
+    if (!nodeRes.ok) return nodeRes;
+    identityUsed = nodeRes.identity;
+    const node = (nodeRes.data.data as { node?: Record<string, unknown> } | undefined)?.node ?? {};
+    const objTypeRaw = typeof node.obj_type === "string" ? node.obj_type.trim().toLowerCase() : "";
+    const objToken = typeof node.obj_token === "string" ? node.obj_token.trim() : "";
+    if (typeof node.title === "string" && node.title.trim()) resolvedTitle = node.title.trim();
+    if (objTypeRaw !== "bitable" || !objToken) {
+      return {
+        ok: false,
+        guidance: {
+          reason: "unsupported_type",
+          endpointId: ctx.endpoint.id,
+          appId,
+          identityUsed,
+          missingScopes: [],
+          recommendedScopes: ["bitable:app:readonly"],
+          canStartUserOAuth: false,
+          message: `该知识库节点类型为「${objTypeRaw || "未知"}」，不是多维表格（bitable）。`,
+          nextSteps: ["请确认链接指向的是飞书多维表格或知识库中嵌入的多维表格页面。"],
+        },
+      };
+    }
+    targetKind = "bitable";
+    appToken = objToken;
+  } else if (targetKind !== "bitable" && targetKind !== "unknown") {
+    return {
+      ok: false,
+      guidance: {
+        reason: "unsupported_type",
+        endpointId: ctx.endpoint.id,
+        appId,
+        missingScopes: [],
+        recommendedScopes: ["bitable:app:readonly"],
+        canStartUserOAuth: false,
+        message: `链接资源类型为「${targetKind}」，不是多维表格（bitable）。`,
+        nextSteps: ["请提供飞书多维表格链接（/base/...）或包含多维表格的知识库链接（/wiki/...）。"],
+      },
+    };
+  }
+
+  const readScopes = input.requiredScopes ?? ["bitable:app:readonly"];
+  const appRes = await callFeishuOpenApi(ctx, {
+    path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}`,
+    authMode,
+    requiredScopes: readScopes,
+    actionLabel: "获取多维表格元信息",
+  });
+  if (!appRes.ok) return appRes;
+  identityUsed = appRes.identity;
+  const appObj = (appRes.data.data as { app?: Record<string, unknown> } | undefined)?.app ?? {};
+  const title = (typeof appObj.name === "string" && appObj.name.trim()) ? appObj.name.trim() : resolvedTitle;
+
+  const tables: Array<{ tableId: string; name: string; revision?: number }> = [];
+  let cursor = "";
+  for (let page = 0; page < 5; page += 1) {
+    const qs = new URLSearchParams({ page_size: "100" });
+    if (cursor) qs.set("page_token", cursor);
+    const tablesRes = await callFeishuOpenApi(ctx, {
+      path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables?${qs.toString()}`,
+      authMode: identityUsed,
+      requiredScopes: readScopes,
+      actionLabel: "列出多维表格数据表",
+    });
+    if (!tablesRes.ok) {
+      if (tables.length === 0 && !input.tableId && !parsed.tableId) return tablesRes;
+      break;
+    }
+    const body = (tablesRes.data.data ?? {}) as {
+      items?: Array<Record<string, unknown>>;
+      has_more?: boolean;
+      page_token?: string;
+    };
+    if (Array.isArray(body.items)) {
+      for (const t of body.items) {
+        const tid = typeof t.table_id === "string" ? t.table_id.trim() : "";
+        if (!tid) continue;
+        tables.push({
+          tableId: tid,
+          name: typeof t.name === "string" && t.name.trim() ? t.name.trim() : tid,
+          ...(typeof t.revision === "number" ? { revision: t.revision } : {}),
+        });
+      }
+    }
+    if (!body.has_more || typeof body.page_token !== "string" || !body.page_token.trim()) break;
+    cursor = body.page_token.trim();
+  }
+
+  const requestedTableId = input.tableId?.trim() || parsed.tableId;
+  const requestedViewId = input.viewId?.trim() || parsed.viewId;
+  const matchedTable = requestedTableId
+    ? tables.find((t) => t.tableId === requestedTableId) ?? { tableId: requestedTableId, name: requestedTableId }
+    : tables[0];
+
+  if (!matchedTable?.tableId) {
+    return {
+      ok: false,
+      guidance: {
+        reason: "not_found",
+        endpointId: ctx.endpoint.id,
+        appId,
+        identityUsed,
+        missingScopes: [],
+        recommendedScopes: [...readScopes],
+        canStartUserOAuth: false,
+        message: "该多维表格下未找到可用数据表，请显式传入 tableId。",
+        nextSteps: ["在飞书多维表格中确认存在数据表，或在 URL 中携带 ?table=tbl...。"],
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    appToken,
+    tableId: matchedTable.tableId,
+    tableName: matchedTable.name,
+    ...(requestedViewId ? { viewId: requestedViewId } : {}),
+    ...(title ? { title } : {}),
+    ...(parsed.url ? { url: parsed.url } : {}),
+    tables,
+    identityUsed,
+  };
+}
+
+export async function listFeishuBitableRecords(
+  ctx: FeishuWorkspaceContext,
+  input: FeishuBitableListRecordsOptions,
+): Promise<FeishuBitableListRecordsResponse> {
+  const { appId } = getFeishuAppCredentials(ctx);
+  const resolved = await resolveFeishuBitableRef(ctx, input);
+  if (!resolved.ok) return resolved;
+
+  const { appToken, tableId, tableName, viewId, title, url, identityUsed } = resolved;
+  const perPageMax = Math.max(1, Math.min(500, Math.floor(input.pageSize ?? 200)));
+  const recordBudget = Math.max(1, Math.min(2_000, Math.floor(input.maxRecords ?? 200)));
+  const hasSearchOnlyParams = Boolean(input.filter || input.sort?.length || input.fieldNames?.length);
+
+  const collected: FeishuBitableStructuredRecord[] = [];
+  let cursor = input.pageToken?.trim() || "";
+  let total: number | undefined;
+  let hasMore = false;
+  let nextPageToken: string | undefined;
+  let useLegacyGet = false;
+
+  for (let page = 0; page < 20 && collected.length < recordBudget; page += 1) {
+    const remaining = recordBudget - collected.length;
+    const thisPageSize = Math.max(1, Math.min(perPageMax, remaining));
+    let recRes:
+      | { ok: true; data: Record<string, unknown>; identity: "user" | "bot" }
+      | { ok: false; guidance: FeishuPermissionGuidance };
+
+    if (!useLegacyGet) {
+      const searchQs = new URLSearchParams({ page_size: String(thisPageSize) });
+      if (cursor) searchQs.set("page_token", cursor);
+      const searchBody: Record<string, unknown> = {
+        automatic_fields: true,
+        ...(viewId ? { view_id: viewId } : {}),
+        ...(input.fieldNames?.length ? { field_names: input.fieldNames } : {}),
+        ...(input.filter ? { filter: input.filter } : {}),
+        ...(input.sort?.length ? { sort: input.sort } : {}),
+      };
+      recRes = await callFeishuOpenApi(ctx, {
+        method: "POST",
+        path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/records/search?${searchQs.toString()}`,
+        body: searchBody,
+        authMode: identityUsed,
+        requiredScopes: ["bitable:app:readonly"],
+        actionLabel: "查询多维表格结构化记录",
+      });
+      if (!recRes.ok && !hasSearchOnlyParams && recRes.guidance.reason === "not_found") {
+        useLegacyGet = true;
+      }
+    } else {
+      recRes = { ok: false, guidance: { reason: "not_found", missingScopes: [], recommendedScopes: [], canStartUserOAuth: false, message: "", nextSteps: [] } };
+    }
+
+    if (useLegacyGet) {
+      const getQs = new URLSearchParams({ page_size: String(thisPageSize), automatic_fields: "true" });
+      if (viewId) getQs.set("view_id", viewId);
+      if (cursor) getQs.set("page_token", cursor);
+      recRes = await callFeishuOpenApi(ctx, {
+        path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/records?${getQs.toString()}`,
+        authMode: identityUsed,
+        requiredScopes: ["bitable:app:readonly"],
+        actionLabel: "读取多维表格结构化记录",
+      });
+    }
+
+    if (!recRes.ok) {
+      if (collected.length > 0) break;
+      return recRes;
+    }
+
+    const data = (recRes.data.data ?? {}) as {
+      items?: Array<{
+        record_id?: string;
+        fields?: Record<string, unknown>;
+        created_time?: number;
+        last_modified_time?: number;
+      }>;
+      total?: number;
+      has_more?: boolean;
+      page_token?: string;
+    };
+    if (typeof data.total === "number") total = data.total;
+    const pageItems = Array.isArray(data.items) ? data.items : [];
+    for (const item of pageItems) {
+      if (collected.length >= recordBudget) break;
+      const recordId = typeof item.record_id === "string" ? item.record_id.trim() : "";
+      if (!recordId) continue;
+      collected.push({
+        recordId,
+        fields: simplifyBitableFields(item.fields),
+        ...(typeof item.created_time === "number" ? { createdTime: item.created_time } : {}),
+        ...(typeof item.last_modified_time === "number" ? { lastModifiedTime: item.last_modified_time } : {}),
+        ...(url ? { recordUrl: buildFeishuBitableRecordUrl(url, tableId, recordId) } : {}),
+      });
+    }
+    hasMore = Boolean(data.has_more);
+    nextPageToken = typeof data.page_token === "string" && data.page_token.trim()
+      ? data.page_token.trim()
+      : undefined;
+    if (!hasMore || !nextPageToken || pageItems.length === 0) break;
+    cursor = nextPageToken;
+  }
+
+  return {
+    ok: true,
+    endpointId: ctx.endpoint.id,
+    appId,
+    identityUsed,
+    appToken,
+    tableId,
+    ...(tableName ? { tableName } : {}),
+    ...(title ? { title } : {}),
+    ...(url ? { url } : {}),
+    ...(viewId ? { viewId } : {}),
+    ...(total !== undefined ? { total } : {}),
+    hasMore,
+    ...(hasMore && nextPageToken ? { nextPageToken } : {}),
+    records: collected,
+  };
+}
+
+export async function inspectFeishuBitableSchema(
+  ctx: FeishuWorkspaceContext,
+  input: FeishuBitableInspectOptions,
+): Promise<FeishuBitableInspectResponse> {
+  const { appId } = getFeishuAppCredentials(ctx);
+  const resolved = await resolveFeishuBitableRef(ctx, input);
+  if (!resolved.ok) return resolved;
+
+  const { appToken, tableId, tableName, viewId, title, url, tables, identityUsed } = resolved;
+
+  const [viewsRes, fieldsRes, sampleRes] = await Promise.all([
+    callFeishuOpenApi(ctx, {
+      path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/views?page_size=50`,
+      authMode: identityUsed,
+      requiredScopes: ["bitable:app:readonly"],
+      actionLabel: "列出多维表格视图",
+    }),
+    callFeishuOpenApi(ctx, {
+      path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/fields?page_size=100`,
+      authMode: identityUsed,
+      requiredScopes: ["bitable:app:readonly"],
+      actionLabel: "读取多维表格字段定义",
+    }),
+    listFeishuBitableRecords(ctx, {
+      urlOrToken: input.urlOrToken,
+      tableId,
+      ...(viewId ? { viewId } : {}),
+      authMode: identityUsed,
+      maxRecords: Math.max(0, Math.min(10, Math.floor(input.sampleCount ?? 5))),
+    }),
+  ]);
+
+  const views = viewsRes.ok
+    ? (((viewsRes.data.data as { items?: Array<Record<string, unknown>> } | undefined)?.items) ?? [])
+        .map((v) => ({
+          viewId: typeof v.view_id === "string" ? v.view_id : "",
+          viewName: typeof v.view_name === "string" ? v.view_name : "",
+          ...(typeof v.view_type === "string" ? { viewType: v.view_type } : {}),
+        }))
+        .filter((v) => Boolean(v.viewId))
+    : [];
+
+  const fields: FeishuBitableFieldMeta[] = fieldsRes.ok
+    ? (((fieldsRes.data.data as { items?: Array<Record<string, unknown>> } | undefined)?.items) ?? [])
+        .map((f) => {
+          const prop = f.property && typeof f.property === "object" ? (f.property as Record<string, unknown>) : undefined;
+          const rawOptions = Array.isArray(prop?.options) ? (prop!.options as Array<Record<string, unknown>>) : undefined;
+          const options = rawOptions
+            ?.map((opt) => (typeof opt.name === "string" ? opt.name.trim() : ""))
+            .filter(Boolean);
+          return {
+            fieldId: typeof f.field_id === "string" ? f.field_id : "",
+            fieldName: typeof f.field_name === "string" ? f.field_name : "",
+            type: typeof f.type === "number" ? f.type : 1,
+            ...(typeof f.ui_type === "string" ? { uiType: f.ui_type } : {}),
+            ...(f.is_primary === true ? { isPrimary: true } : {}),
+            ...(options && options.length > 0 ? { options } : {}),
+          };
+        })
+        .filter((f) => Boolean(f.fieldName))
+    : [];
+
+  const activeViewName = viewId ? views.find((v) => v.viewId === viewId)?.viewName : undefined;
+
+  return {
+    ok: true,
+    endpointId: ctx.endpoint.id,
+    appId,
+    identityUsed,
+    appToken,
+    ...(title ? { title } : {}),
+    ...(url ? { url } : {}),
+    activeTableId: tableId,
+    ...(tableName ? { activeTableName: tableName } : {}),
+    ...(viewId ? { activeViewId: viewId } : {}),
+    ...(activeViewName ? { activeViewName } : {}),
+    tables,
+    views,
+    fields,
+    sampleRecords: sampleRes.ok ? sampleRes.records : [],
+  };
+}
+
+export async function updateFeishuBitableRecord(
+  ctx: FeishuWorkspaceContext,
+  input: FeishuBitableUpdateRecordOptions,
+): Promise<FeishuBitableWriteRecordResponse> {
+  const { appId } = getFeishuAppCredentials(ctx);
+  const recordId = input.recordId.trim();
+  if (!recordId) {
+    return {
+      ok: false,
+      guidance: {
+        reason: "api_error",
+        endpointId: ctx.endpoint.id,
+        appId,
+        missingScopes: [],
+        recommendedScopes: ["bitable:app"],
+        canStartUserOAuth: false,
+        message: "更新飞书多维表格记录时缺少 recordId。",
+        nextSteps: ["请提供目标记录的 recordId。"],
+      },
+    };
+  }
+  const resolved = await resolveFeishuBitableRef(ctx, {
+    urlOrToken: input.urlOrToken,
+    tableId: input.tableId,
+    authMode: input.authMode,
+    requiredScopes: ["bitable:app"],
+  });
+  if (!resolved.ok) return resolved;
+
+  const { appToken, tableId, url, identityUsed } = resolved;
+  const res = await callFeishuOpenApi(ctx, {
+    method: "PUT",
+    path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
+    body: { fields: input.fields },
+    authMode: input.authMode ?? identityUsed,
+    requiredScopes: ["bitable:app"],
+    actionLabel: "更新飞书多维表格记录",
+  });
+  if (!res.ok) return res;
+
+  const record = (res.data.data as { record?: { record_id?: string; fields?: Record<string, unknown> } } | undefined)?.record;
+  return {
+    ok: true,
+    endpointId: ctx.endpoint.id,
+    appId,
+    identityUsed: res.identity,
+    appToken,
+    tableId,
+    recordId: record?.record_id?.trim() || recordId,
+    fields: simplifyBitableFields(record?.fields ?? input.fields),
+    ...(url ? { recordUrl: buildFeishuBitableRecordUrl(url, tableId, recordId) } : {}),
+  };
+}
+
+export async function createFeishuBitableRecord(
+  ctx: FeishuWorkspaceContext,
+  input: FeishuBitableCreateRecordOptions,
+): Promise<FeishuBitableWriteRecordResponse> {
+  const { appId } = getFeishuAppCredentials(ctx);
+  const resolved = await resolveFeishuBitableRef(ctx, {
+    urlOrToken: input.urlOrToken,
+    tableId: input.tableId,
+    authMode: input.authMode,
+    requiredScopes: ["bitable:app"],
+  });
+  if (!resolved.ok) return resolved;
+
+  const { appToken, tableId, url, identityUsed } = resolved;
+  const res = await callFeishuOpenApi(ctx, {
+    method: "POST",
+    path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/records`,
+    body: { fields: input.fields },
+    authMode: input.authMode ?? identityUsed,
+    requiredScopes: ["bitable:app"],
+    actionLabel: "新增飞书多维表格记录",
+  });
+  if (!res.ok) return res;
+
+  const record = (res.data.data as { record?: { record_id?: string; fields?: Record<string, unknown> } } | undefined)?.record;
+  const createdId = record?.record_id?.trim() || "";
+  return {
+    ok: true,
+    endpointId: ctx.endpoint.id,
+    appId,
+    identityUsed: res.identity,
+    appToken,
+    tableId,
+    recordId: createdId,
+    fields: simplifyBitableFields(record?.fields ?? input.fields),
+    ...(url && createdId ? { recordUrl: buildFeishuBitableRecordUrl(url, tableId, createdId) } : {}),
+  };
+}
+
+export async function createFeishuDocComment(
+  ctx: FeishuWorkspaceContext,
+  input: FeishuDocCommentOptions,
+): Promise<FeishuDocCommentResponse> {
+  const { appId } = getFeishuAppCredentials(ctx);
+  const content = input.content.trim();
+  if (!content) {
+    return {
+      ok: false,
+      guidance: {
+        reason: "api_error",
+        endpointId: ctx.endpoint.id,
+        appId,
+        missingScopes: [],
+        recommendedScopes: ["drive:drive"],
+        canStartUserOAuth: false,
+        message: "评论内容不能为空。",
+        nextSteps: ["请填写要发表的飞书文档评论内容。"],
+      },
+    };
+  }
+  const parsed = parseFeishuResourceRef(input.urlOrToken, "auto");
+  if (!parsed) {
+    return {
+      ok: false,
+      guidance: {
+        reason: "not_found",
+        endpointId: ctx.endpoint.id,
+        appId,
+        missingScopes: [],
+        recommendedScopes: ["drive:drive"],
+        canStartUserOAuth: false,
+        message: `无法解析飞书文档链接或 token：「${input.urlOrToken}」。`,
+        nextSteps: ["请提供完整的飞书云文档或知识库 URL。"],
+      },
+    };
+  }
+
+  const authMode: FeishuAuthMode = input.authMode ?? "auto";
+  let token = parsed.token;
+  let fileType: string = input.fileType ?? (parsed.kind === "unknown" ? "docx" : parsed.kind);
+
+  if (parsed.kind === "wiki") {
+    const nodeRes = await callFeishuOpenApi(ctx, {
+      path: `/open-apis/wiki/v2/spaces/get_node?token=${encodeURIComponent(token)}`,
+      authMode,
+      requiredScopes: ["wiki:wiki:readonly"],
+      actionLabel: "解析知识库文档节点",
+    });
+    if (!nodeRes.ok) return nodeRes;
+    const node = (nodeRes.data.data as { node?: Record<string, unknown> } | undefined)?.node ?? {};
+    const objToken = typeof node.obj_token === "string" ? node.obj_token.trim() : "";
+    const objType = typeof node.obj_type === "string" ? node.obj_type.trim().toLowerCase() : "";
+    if (!objToken) {
+      return {
+        ok: false,
+        guidance: {
+          reason: "not_found",
+          endpointId: ctx.endpoint.id,
+          appId,
+          missingScopes: [],
+          recommendedScopes: ["drive:drive"],
+          canStartUserOAuth: false,
+          message: `知识库节点 ${token} 未关联文档对象。`,
+          nextSteps: ["请检查知识库链接是否有效。"],
+        },
+      };
+    }
+    token = objToken;
+    if (!input.fileType && (objType === "doc" || objType === "docx" || objType === "sheet" || objType === "file" || objType === "slides")) {
+      fileType = objType;
+    }
+  }
+
+  if (!["doc", "docx", "sheet", "file", "slides"].includes(fileType)) {
+    fileType = "docx";
+  }
+
+  const res = await callFeishuOpenApi(ctx, {
+    method: "POST",
+    path: `/open-apis/drive/v1/files/${encodeURIComponent(token)}/comments?file_type=${encodeURIComponent(fileType)}`,
+    body: {
+      reply_list: {
+        replies: [
+          {
+            content: {
+              elements: [
+                {
+                  type: "text_run",
+                  text_run: { text: content },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    authMode,
+    requiredScopes: ["drive:drive"],
+    actionLabel: "在飞书云文档发表全文评论",
+  });
+  if (!res.ok) return res;
+
+  const data = (res.data.data ?? {}) as {
+    comment_id?: string;
+    reply_list?: { replies?: Array<{ reply_id?: string }> };
+  };
+  return {
+    ok: true,
+    endpointId: ctx.endpoint.id,
+    appId,
+    identityUsed: res.identity,
+    token,
+    fileType,
+    ...(typeof data.comment_id === "string" ? { commentId: data.comment_id } : {}),
+    ...(typeof data.reply_list?.replies?.[0]?.reply_id === "string"
+      ? { replyId: data.reply_list.replies[0].reply_id }
+      : {}),
   };
 }
 

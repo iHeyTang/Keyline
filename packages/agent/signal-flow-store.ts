@@ -1,0 +1,760 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type {
+  SignalEffectPolicy,
+  SignalEntityState,
+  SignalEntityStatus,
+  SignalFilterConfig,
+  SignalFlowRule,
+  SignalFlowRuleInput,
+  SignalFlowRunRecord,
+  SignalGovernorConfig,
+  SignalSourceConfig,
+  SignalSourceKind,
+  SignalTargetConfig,
+} from "./protocol.ts";
+
+export interface SignalFlowGlobalSettings {
+  maxConcurrentFlowMatters: number;
+  defaultDailyDispatchLimit: number;
+}
+
+export const DEFAULT_SIGNAL_FLOW_GLOBAL_SETTINGS: SignalFlowGlobalSettings = {
+  maxConcurrentFlowMatters: 3,
+  defaultDailyDispatchLimit: 40,
+};
+
+export interface PendingBatchSignalRow {
+  id: string;
+  flowId: string;
+  entityKey: string;
+  signalJson: string;
+  createdAt: number;
+  flushAfter: number;
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string" || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function normalizeGovernor(raw?: SignalGovernorConfig): SignalFlowRule["governor"] {
+  const dedupMode = raw?.dedupMode === "once_per_entity"
+    || raw?.dedupMode === "on_change_update_linked"
+    || raw?.dedupMode === "on_change_new"
+    || raw?.dedupMode === "always"
+    ? raw.dedupMode
+    : "on_change_update_linked";
+  const clampInt = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = typeof val === "number" && Number.isFinite(val) ? Math.floor(val) : fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+  return {
+    dedupMode,
+    maxConcurrentActive: clampInt(raw?.maxConcurrentActive, 2, 1, 20),
+    maxDispatchPerRun: clampInt(raw?.maxDispatchPerRun, 5, 1, 50),
+    dailyDispatchLimit: clampInt(raw?.dailyDispatchLimit, 30, 1, 500),
+    cooldownSec: clampInt(raw?.cooldownSec, 0, 0, 86_400),
+    batchWindowSec: clampInt(raw?.batchWindowSec, 0, 0, 86_400),
+  };
+}
+
+export function normalizeEffectPolicy(raw?: SignalEffectPolicy): SignalEffectPolicy {
+  const defaultWriteMode = raw?.defaultWriteMode === "auto"
+    || raw?.defaultWriteMode === "block_for_approval"
+    || raw?.defaultWriteMode === "stage_for_review"
+    ? raw.defaultWriteMode
+    : "stage_for_review";
+  return {
+    defaultWriteMode,
+    ...(Array.isArray(raw?.autoApproveActions) && raw.autoApproveActions.length > 0
+      ? { autoApproveActions: [...new Set(raw.autoApproveActions)] }
+      : {}),
+    ...(Array.isArray(raw?.stagedActionTemplates) && raw.stagedActionTemplates.length > 0
+      ? { stagedActionTemplates: raw.stagedActionTemplates }
+      : {}),
+    ...(typeof raw?.autoNotifyOnStage === "boolean" ? { autoNotifyOnStage: raw.autoNotifyOnStage } : {}),
+  };
+}
+
+type FlowRow = {
+  id: string;
+  org_id: string | null;
+  project_id: string | null;
+  title: string;
+  description: string | null;
+  enabled: number;
+  source_json: string;
+  filter_json: string;
+  governor_json: string;
+  target_json: string;
+  effect_policy_json: string;
+  cursor: string | null;
+  seeded: number;
+  trigger_count: number;
+  consecutive_errors: number;
+  last_polled_at: number | null;
+  last_triggered_at: number | null;
+  last_event_title: string | null;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+type EntityRow = {
+  source_id: string;
+  entity_key: string;
+  flow_id: string | null;
+  source_kind: string | null;
+  title: string | null;
+  source_url: string | null;
+  last_fingerprint: string;
+  last_self_write_fingerprint: string | null;
+  last_self_write_at: number | null;
+  status: string;
+  linked_target_kind: string | null;
+  linked_target_id: string | null;
+  trigger_count: number;
+  first_seen_at: number;
+  last_seen_at: number;
+  last_triggered_at: number | null;
+  origin_ref_json: string | null;
+  metadata_json: string | null;
+};
+
+type RunRow = {
+  id: string;
+  flow_id: string;
+  signal_entity_key: string | null;
+  signal_title: string | null;
+  outcome: string;
+  target_kind: string | null;
+  target_id: string | null;
+  summary: string;
+  created_at: number;
+};
+
+export class SignalFlowStore {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  initialize(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS signal_flow_rules (
+        id TEXT PRIMARY KEY,
+        org_id TEXT,
+        project_id TEXT,
+        title TEXT NOT NULL,
+        description TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        source_json TEXT NOT NULL,
+        filter_json TEXT NOT NULL DEFAULT '{}',
+        governor_json TEXT NOT NULL DEFAULT '{}',
+        target_json TEXT NOT NULL,
+        effect_policy_json TEXT NOT NULL DEFAULT '{}',
+        cursor TEXT,
+        seeded INTEGER NOT NULL DEFAULT 0,
+        trigger_count INTEGER NOT NULL DEFAULT 0,
+        consecutive_errors INTEGER NOT NULL DEFAULT 0,
+        last_polled_at INTEGER,
+        last_triggered_at INTEGER,
+        last_event_title TEXT,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_signal_flow_rules_org
+        ON signal_flow_rules(org_id, enabled, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS signal_entity_states (
+        source_id TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        flow_id TEXT,
+        source_kind TEXT,
+        title TEXT,
+        source_url TEXT,
+        last_fingerprint TEXT NOT NULL,
+        last_self_write_fingerprint TEXT,
+        last_self_write_at INTEGER,
+        status TEXT NOT NULL DEFAULT 'active',
+        linked_target_kind TEXT,
+        linked_target_id TEXT,
+        trigger_count INTEGER NOT NULL DEFAULT 0,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        last_triggered_at INTEGER,
+        origin_ref_json TEXT,
+        metadata_json TEXT,
+        PRIMARY KEY (source_id, entity_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_signal_entity_states_flow
+        ON signal_entity_states(flow_id, last_seen_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_signal_entity_states_linked
+        ON signal_entity_states(linked_target_kind, linked_target_id);
+
+      CREATE TABLE IF NOT EXISTS signal_flow_runs (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL,
+        signal_entity_key TEXT,
+        signal_title TEXT,
+        outcome TEXT NOT NULL,
+        target_kind TEXT,
+        target_id TEXT,
+        summary TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_signal_flow_runs_flow_time
+        ON signal_flow_runs(flow_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS signal_flow_pending_batches (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        signal_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        flush_after INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_signal_flow_batches_flush
+        ON signal_flow_pending_batches(flow_id, flush_after ASC);
+
+      CREATE TABLE IF NOT EXISTS signal_flow_settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+  }
+
+  private mapFlow(row: FlowRow): SignalFlowRule {
+    return {
+      id: row.id,
+      ...(row.org_id ? { orgId: row.org_id } : {}),
+      ...(row.project_id ? { projectId: row.project_id } : {}),
+      title: row.title,
+      ...(row.description ? { description: row.description } : {}),
+      enabled: Boolean(row.enabled),
+      source: parseJsonSafe<SignalSourceConfig>(row.source_json, { kind: "webhook" }),
+      filter: parseJsonSafe<SignalFilterConfig>(row.filter_json, {}),
+      governor: normalizeGovernor(parseJsonSafe<SignalGovernorConfig>(row.governor_json, {})),
+      target: parseJsonSafe<SignalTargetConfig>(row.target_json, { kind: "create_matter" }),
+      effectPolicy: normalizeEffectPolicy(parseJsonSafe<SignalEffectPolicy>(row.effect_policy_json, { defaultWriteMode: "stage_for_review" })),
+      ...(row.cursor ? { cursor: row.cursor } : {}),
+      seeded: Boolean(row.seeded),
+      triggerCount: Number(row.trigger_count) || 0,
+      consecutiveErrors: Number(row.consecutive_errors) || 0,
+      ...(row.last_polled_at != null ? { lastPolledAt: Number(row.last_polled_at) } : {}),
+      ...(row.last_triggered_at != null ? { lastTriggeredAt: Number(row.last_triggered_at) } : {}),
+      ...(row.last_event_title ? { lastEventTitle: row.last_event_title } : {}),
+      ...(row.last_error ? { lastError: row.last_error } : {}),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  private mapEntity(row: EntityRow): SignalEntityState {
+    const status = (["active", "queued", "completed", "ignored", "suppressed"] as const).includes(row.status as SignalEntityStatus)
+      ? (row.status as SignalEntityStatus)
+      : "active";
+    return {
+      sourceId: row.source_id,
+      entityKey: row.entity_key,
+      ...(row.flow_id ? { flowId: row.flow_id } : {}),
+      ...(row.source_kind ? { sourceKind: row.source_kind as SignalSourceKind } : {}),
+      ...(row.title ? { title: row.title } : {}),
+      ...(row.source_url ? { sourceUrl: row.source_url } : {}),
+      lastFingerprint: row.last_fingerprint,
+      ...(row.last_self_write_fingerprint ? { lastSelfWriteFingerprint: row.last_self_write_fingerprint } : {}),
+      ...(row.last_self_write_at != null ? { lastSelfWriteAt: Number(row.last_self_write_at) } : {}),
+      status,
+      ...(row.linked_target_kind ? { linkedTargetKind: row.linked_target_kind as SignalEntityState["linkedTargetKind"] } : {}),
+      ...(row.linked_target_id ? { linkedTargetId: row.linked_target_id } : {}),
+      triggerCount: Number(row.trigger_count) || 0,
+      firstSeenAt: Number(row.first_seen_at),
+      lastSeenAt: Number(row.last_seen_at),
+      ...(row.last_triggered_at != null ? { lastTriggeredAt: Number(row.last_triggered_at) } : {}),
+      ...(row.origin_ref_json ? { originRef: parseJsonSafe<Record<string, unknown>>(row.origin_ref_json, {}) } : {}),
+      ...(row.metadata_json ? { metadata: parseJsonSafe<Record<string, unknown>>(row.metadata_json, {}) } : {}),
+    };
+  }
+
+  listFlows(filter: { orgId?: string; enabledOnly?: boolean } = {}): SignalFlowRule[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filter.orgId) {
+      clauses.push("(org_id = ? OR org_id IS NULL)");
+      params.push(filter.orgId);
+    }
+    if (filter.enabledOnly) {
+      clauses.push("enabled = 1");
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db.prepare(
+      `SELECT * FROM signal_flow_rules ${where} ORDER BY enabled DESC, updated_at DESC`,
+    ).all(...(params as [])) as FlowRow[];
+    return rows.map((r) => this.mapFlow(r));
+  }
+
+  getFlow(id: string): SignalFlowRule | undefined {
+    const row = this.db.prepare(`SELECT * FROM signal_flow_rules WHERE id = ?`).get(id) as FlowRow | undefined;
+    return row ? this.mapFlow(row) : undefined;
+  }
+
+  findWebhookFlow(idOrSlug: string): SignalFlowRule | undefined {
+    const clean = idOrSlug.trim();
+    if (!clean) return undefined;
+    const direct = this.getFlow(clean);
+    if (direct && direct.source.kind === "webhook") return direct;
+    const all = this.listFlows({ enabledOnly: true });
+    return all.find((f) => f.source.kind === "webhook" && f.source.pathSlug?.trim() === clean);
+  }
+
+  upsertFlow(input: SignalFlowRuleInput, now = Date.now()): SignalFlowRule {
+    const existing = input.id ? this.getFlow(input.id) : undefined;
+    const id = existing?.id ?? input.id?.trim() ?? `flow:${randomUUID()}`;
+    const title = input.title.trim() || "未命名连线流";
+    const description = input.description?.trim() || null;
+    const orgId = input.orgId !== undefined ? (input.orgId?.trim() || null) : (existing?.orgId ?? null);
+    const projectId = input.projectId !== undefined ? (input.projectId?.trim() || null) : (existing?.projectId ?? null);
+    const enabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : (existing ? (existing.enabled ? 1 : 0) : 1);
+    const filter = input.filter ?? existing?.filter ?? {};
+    const governor = normalizeGovernor(input.governor ?? existing?.governor);
+    const effectPolicy = normalizeEffectPolicy(input.effectPolicy ?? existing?.effectPolicy);
+    const sourceChanged = existing && JSON.stringify(existing.source) !== JSON.stringify(input.source);
+    const seeded = existing && !sourceChanged ? (existing.seeded ? 1 : 0) : 0;
+    const cursor = existing && !sourceChanged ? (existing.cursor ?? null) : null;
+
+    if (existing) {
+      this.db.prepare(`
+        UPDATE signal_flow_rules
+        SET org_id = ?, project_id = ?, title = ?, description = ?, enabled = ?,
+            source_json = ?, filter_json = ?, governor_json = ?, target_json = ?, effect_policy_json = ?,
+            cursor = ?, seeded = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        orgId,
+        projectId,
+        title,
+        description,
+        enabled,
+        JSON.stringify(input.source),
+        JSON.stringify(filter),
+        JSON.stringify(governor),
+        JSON.stringify(input.target),
+        JSON.stringify(effectPolicy),
+        cursor,
+        seeded,
+        now,
+        id,
+      );
+    } else {
+      this.db.prepare(`
+        INSERT INTO signal_flow_rules (
+          id, org_id, project_id, title, description, enabled,
+          source_json, filter_json, governor_json, target_json, effect_policy_json,
+          cursor, seeded, trigger_count, consecutive_errors, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?)
+      `).run(
+        id,
+        orgId,
+        projectId,
+        title,
+        description,
+        enabled,
+        JSON.stringify(input.source),
+        JSON.stringify(filter),
+        JSON.stringify(governor),
+        JSON.stringify(input.target),
+        JSON.stringify(effectPolicy),
+        now,
+        now,
+      );
+    }
+    return this.getFlow(id)!;
+  }
+
+  setFlowEnabled(id: string, enabled: boolean, now = Date.now()): SignalFlowRule {
+    const existing = this.getFlow(id);
+    if (!existing) throw new Error(`未找到连线流规则：${id}`);
+    this.db.prepare(`
+      UPDATE signal_flow_rules
+      SET enabled = ?, consecutive_errors = CASE WHEN ? = 1 THEN 0 ELSE consecutive_errors END, updated_at = ?
+      WHERE id = ?
+    `).run(enabled ? 1 : 0, enabled ? 1 : 0, now, id);
+    return this.getFlow(id)!;
+  }
+
+  deleteFlow(id: string): { id: string } {
+    this.db.prepare(`DELETE FROM signal_flow_pending_batches WHERE flow_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM signal_flow_runs WHERE flow_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM signal_entity_states WHERE flow_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM signal_flow_rules WHERE id = ?`).run(id);
+    return { id };
+  }
+
+  recordPollState(
+    flowId: string,
+    patch: {
+      polledAt: number;
+      cursor?: string | null;
+      seeded?: boolean;
+      error?: string | null;
+      incrementTrigger?: number;
+      lastTriggeredAt?: number;
+      lastEventTitle?: string;
+    },
+  ): void {
+    const existing = this.getFlow(flowId);
+    if (!existing) return;
+    const nextConsecutiveErrors = patch.error
+      ? existing.consecutiveErrors + 1
+      : 0;
+    const nextTriggerCount = existing.triggerCount + (patch.incrementTrigger ?? 0);
+    const nextCursor = patch.cursor === undefined ? (existing.cursor ?? null) : patch.cursor;
+    const nextSeeded = patch.seeded !== undefined ? (patch.seeded ? 1 : 0) : (existing.seeded ? 1 : 0);
+    this.db.prepare(`
+      UPDATE signal_flow_rules
+      SET last_polled_at = ?,
+          cursor = ?,
+          seeded = ?,
+          last_error = ?,
+          consecutive_errors = ?,
+          trigger_count = ?,
+          last_triggered_at = COALESCE(?, last_triggered_at),
+          last_event_title = COALESCE(?, last_event_title),
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      patch.polledAt,
+      nextCursor,
+      nextSeeded,
+      patch.error ?? null,
+      nextConsecutiveErrors,
+      nextTriggerCount,
+      patch.lastTriggeredAt ?? null,
+      patch.lastEventTitle ?? null,
+      patch.polledAt,
+      flowId,
+    );
+  }
+
+  getEntityState(sourceId: string, entityKey: string): SignalEntityState | undefined {
+    const row = this.db.prepare(
+      `SELECT * FROM signal_entity_states WHERE source_id = ? AND entity_key = ?`,
+    ).get(sourceId, entityKey) as EntityRow | undefined;
+    return row ? this.mapEntity(row) : undefined;
+  }
+
+  findEntityByLinkedTarget(
+    linkedTargetKind: NonNullable<SignalEntityState["linkedTargetKind"]>,
+    linkedTargetId: string,
+  ): SignalEntityState | undefined {
+    const row = this.db.prepare(
+      `SELECT * FROM signal_entity_states WHERE linked_target_kind = ? AND linked_target_id = ? ORDER BY last_seen_at DESC LIMIT 1`,
+    ).get(linkedTargetKind, linkedTargetId) as EntityRow | undefined;
+    return row ? this.mapEntity(row) : undefined;
+  }
+
+  listEntityStates(filter: {
+    flowId?: string;
+    sourceId?: string;
+    status?: SignalEntityStatus;
+    limit?: number;
+  } = {}): SignalEntityState[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filter.flowId) {
+      clauses.push("flow_id = ?");
+      params.push(filter.flowId);
+    }
+    if (filter.sourceId) {
+      clauses.push("source_id = ?");
+      params.push(filter.sourceId);
+    }
+    if (filter.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 100)));
+    const rows = this.db.prepare(
+      `SELECT * FROM signal_entity_states ${where} ORDER BY last_seen_at DESC LIMIT ?`,
+    ).all(...(params as []), limit) as EntityRow[];
+    return rows.map((r) => this.mapEntity(r));
+  }
+
+  upsertEntityState(input: {
+    sourceId: string;
+    entityKey: string;
+    flowId?: string;
+    sourceKind?: SignalSourceKind;
+    title?: string;
+    sourceUrl?: string;
+    fingerprint: string;
+    status?: SignalEntityStatus;
+    linkedTargetKind?: SignalEntityState["linkedTargetKind"];
+    linkedTargetId?: string;
+    incrementTrigger?: boolean;
+    originRef?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+    at?: number;
+  }): SignalEntityState {
+    const now = input.at ?? Date.now();
+    const existing = this.getEntityState(input.sourceId, input.entityKey);
+    if (existing) {
+      const nextStatus = input.status ?? existing.status;
+      const nextLinkedKind = input.linkedTargetKind ?? existing.linkedTargetKind ?? null;
+      const nextLinkedId = input.linkedTargetId ?? existing.linkedTargetId ?? null;
+      const nextTriggerCount = existing.triggerCount + (input.incrementTrigger ? 1 : 0);
+      const nextLastTriggered = input.incrementTrigger ? now : (existing.lastTriggeredAt ?? null);
+      this.db.prepare(`
+        UPDATE signal_entity_states
+        SET flow_id = COALESCE(?, flow_id),
+            source_kind = COALESCE(?, source_kind),
+            title = COALESCE(?, title),
+            source_url = COALESCE(?, source_url),
+            last_fingerprint = ?,
+            status = ?,
+            linked_target_kind = ?,
+            linked_target_id = ?,
+            trigger_count = ?,
+            last_seen_at = ?,
+            last_triggered_at = ?,
+            origin_ref_json = COALESCE(?, origin_ref_json),
+            metadata_json = COALESCE(?, metadata_json)
+        WHERE source_id = ? AND entity_key = ?
+      `).run(
+        input.flowId ?? null,
+        input.sourceKind ?? null,
+        input.title ?? null,
+        input.sourceUrl ?? null,
+        input.fingerprint,
+        nextStatus,
+        nextLinkedKind,
+        nextLinkedId,
+        nextTriggerCount,
+        now,
+        nextLastTriggered,
+        input.originRef ? JSON.stringify(input.originRef) : null,
+        input.metadata ? JSON.stringify(input.metadata) : null,
+        input.sourceId,
+        input.entityKey,
+      );
+    } else {
+      this.db.prepare(`
+        INSERT INTO signal_entity_states (
+          source_id, entity_key, flow_id, source_kind, title, source_url,
+          last_fingerprint, status, linked_target_kind, linked_target_id,
+          trigger_count, first_seen_at, last_seen_at, last_triggered_at,
+          origin_ref_json, metadata_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        input.sourceId,
+        input.entityKey,
+        input.flowId ?? null,
+        input.sourceKind ?? null,
+        input.title ?? null,
+        input.sourceUrl ?? null,
+        input.fingerprint,
+        input.status ?? "active",
+        input.linkedTargetKind ?? null,
+        input.linkedTargetId ?? null,
+        input.incrementTrigger ? 1 : 0,
+        now,
+        now,
+        input.incrementTrigger ? now : null,
+        input.originRef ? JSON.stringify(input.originRef) : null,
+        input.metadata ? JSON.stringify(input.metadata) : null,
+      );
+    }
+    return this.getEntityState(input.sourceId, input.entityKey)!;
+  }
+
+  setEntityStatus(
+    sourceId: string,
+    entityKey: string,
+    status: SignalEntityStatus,
+    at = Date.now(),
+  ): SignalEntityState | undefined {
+    const existing = this.getEntityState(sourceId, entityKey);
+    if (!existing) return undefined;
+    this.db.prepare(`
+      UPDATE signal_entity_states
+      SET status = ?, last_seen_at = ?
+      WHERE source_id = ? AND entity_key = ?
+    `).run(status, at, sourceId, entityKey);
+    return this.getEntityState(sourceId, entityKey);
+  }
+
+  resetEntityState(sourceId: string, entityKey: string): boolean {
+    const res = this.db.prepare(
+      `DELETE FROM signal_entity_states WHERE source_id = ? AND entity_key = ?`,
+    ).run(sourceId, entityKey);
+    return Number(res.changes) > 0;
+  }
+
+  recordSelfWrite(
+    sourceId: string,
+    entityKey: string,
+    fingerprint: string,
+    at = Date.now(),
+  ): void {
+    const existing = this.getEntityState(sourceId, entityKey);
+    if (existing) {
+      this.db.prepare(`
+        UPDATE signal_entity_states
+        SET last_self_write_fingerprint = ?, last_self_write_at = ?, last_seen_at = ?
+        WHERE source_id = ? AND entity_key = ?
+      `).run(fingerprint, at, at, sourceId, entityKey);
+    } else {
+      this.db.prepare(`
+        INSERT INTO signal_entity_states (
+          source_id, entity_key, last_fingerprint, last_self_write_fingerprint, last_self_write_at,
+          status, trigger_count, first_seen_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?, 'completed', 0, ?, ?)
+      `).run(sourceId, entityKey, fingerprint, fingerprint, at, at, at);
+    }
+  }
+
+  recordFlowRun(input: Omit<SignalFlowRunRecord, "id" | "createdAt"> & { createdAt?: number }): SignalFlowRunRecord {
+    const id = `flr:${randomUUID()}`;
+    const createdAt = input.createdAt ?? Date.now();
+    this.db.prepare(`
+      INSERT INTO signal_flow_runs (
+        id, flow_id, signal_entity_key, signal_title, outcome, target_kind, target_id, summary, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      input.flowId,
+      input.signalEntityKey ?? null,
+      input.signalTitle ?? null,
+      input.outcome,
+      input.targetKind ?? null,
+      input.targetId ?? null,
+      input.summary,
+      createdAt,
+    );
+    // Prune older run logs per flow to keep DB lean (retain latest 300)
+    this.db.prepare(`
+      DELETE FROM signal_flow_runs
+      WHERE flow_id = ? AND id NOT IN (
+        SELECT id FROM signal_flow_runs WHERE flow_id = ? ORDER BY created_at DESC LIMIT 300
+      )
+    `).run(input.flowId, input.flowId);
+    return {
+      id,
+      flowId: input.flowId,
+      ...(input.signalEntityKey ? { signalEntityKey: input.signalEntityKey } : {}),
+      ...(input.signalTitle ? { signalTitle: input.signalTitle } : {}),
+      outcome: input.outcome,
+      ...(input.targetKind ? { targetKind: input.targetKind } : {}),
+      ...(input.targetId ? { targetId: input.targetId } : {}),
+      summary: input.summary,
+      createdAt,
+    };
+  }
+
+  listFlowRuns(flowId: string, limit = 40): SignalFlowRunRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = this.db.prepare(
+      `SELECT * FROM signal_flow_runs WHERE flow_id = ? ORDER BY created_at DESC LIMIT ?`,
+    ).all(flowId, safeLimit) as RunRow[];
+    return rows.map((r) => ({
+      id: r.id,
+      flowId: r.flow_id,
+      ...(r.signal_entity_key ? { signalEntityKey: r.signal_entity_key } : {}),
+      ...(r.signal_title ? { signalTitle: r.signal_title } : {}),
+      outcome: r.outcome as SignalFlowRunRecord["outcome"],
+      ...(r.target_kind ? { targetKind: r.target_kind as SignalTargetConfig["kind"] } : {}),
+      ...(r.target_id ? { targetId: r.target_id } : {}),
+      summary: r.summary,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  countDispatchedSince(flowId: string, sinceMs: number): number {
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS cnt FROM signal_flow_runs
+      WHERE flow_id = ? AND outcome IN ('dispatched', 'updated_linked') AND created_at >= ?
+    `).get(flowId, sinceMs) as { cnt?: number } | undefined;
+    return Number(row?.cnt) || 0;
+  }
+
+  enqueueBatchSignal(flowId: string, entityKey: string, signal: unknown, windowSec: number, now = Date.now()): void {
+    const existingEarliest = this.db.prepare(
+      `SELECT MIN(flush_after) AS earliest FROM signal_flow_pending_batches WHERE flow_id = ?`,
+    ).get(flowId) as { earliest?: number | null } | undefined;
+    const flushAfter = typeof existingEarliest?.earliest === "number" && existingEarliest.earliest > now
+      ? existingEarliest.earliest
+      : now + Math.max(5, windowSec) * 1000;
+    this.db.prepare(`
+      INSERT INTO signal_flow_pending_batches (id, flow_id, entity_key, signal_json, created_at, flush_after)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(`bat:${randomUUID()}`, flowId, entityKey, JSON.stringify(signal), now, flushAfter);
+  }
+
+  listDueBatchFlowIds(now = Date.now()): string[] {
+    const rows = this.db.prepare(`
+      SELECT DISTINCT flow_id FROM signal_flow_pending_batches WHERE flush_after <= ?
+    `).all(now) as Array<{ flow_id: string }>;
+    return rows.map((r) => r.flow_id);
+  }
+
+  drainBatchForFlow(flowId: string): PendingBatchSignalRow[] {
+    const rows = this.db.prepare(`
+      SELECT id, flow_id, entity_key, signal_json, created_at, flush_after
+      FROM signal_flow_pending_batches
+      WHERE flow_id = ?
+      ORDER BY created_at ASC
+    `).all(flowId) as Array<{
+      id: string;
+      flow_id: string;
+      entity_key: string;
+      signal_json: string;
+      created_at: number;
+      flush_after: number;
+    }>;
+    if (rows.length > 0) {
+      this.db.prepare(`DELETE FROM signal_flow_pending_batches WHERE flow_id = ?`).run(flowId);
+    }
+    return rows.map((r) => ({
+      id: r.id,
+      flowId: r.flow_id,
+      entityKey: r.entity_key,
+      signalJson: r.signal_json,
+      createdAt: Number(r.created_at),
+      flushAfter: Number(r.flush_after),
+    }));
+  }
+
+  getGlobalSettings(): SignalFlowGlobalSettings {
+    const row = this.db.prepare(
+      `SELECT value_json FROM signal_flow_settings WHERE key = 'global'`,
+    ).get() as { value_json?: string } | undefined;
+    const parsed = parseJsonSafe<Partial<SignalFlowGlobalSettings>>(row?.value_json, {});
+    return {
+      maxConcurrentFlowMatters: Math.max(1, Math.min(20, Math.floor(parsed.maxConcurrentFlowMatters ?? DEFAULT_SIGNAL_FLOW_GLOBAL_SETTINGS.maxConcurrentFlowMatters))),
+      defaultDailyDispatchLimit: Math.max(1, Math.min(500, Math.floor(parsed.defaultDailyDispatchLimit ?? DEFAULT_SIGNAL_FLOW_GLOBAL_SETTINGS.defaultDailyDispatchLimit))),
+    };
+  }
+
+  updateGlobalSettings(patch: Partial<SignalFlowGlobalSettings>, now = Date.now()): SignalFlowGlobalSettings {
+    const current = this.getGlobalSettings();
+    const next: SignalFlowGlobalSettings = {
+      maxConcurrentFlowMatters: Math.max(1, Math.min(20, Math.floor(patch.maxConcurrentFlowMatters ?? current.maxConcurrentFlowMatters))),
+      defaultDailyDispatchLimit: Math.max(1, Math.min(500, Math.floor(patch.defaultDailyDispatchLimit ?? current.defaultDailyDispatchLimit))),
+    };
+    this.db.prepare(`
+      INSERT INTO signal_flow_settings (key, value_json, updated_at)
+      VALUES ('global', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+    `).run(JSON.stringify(next), now);
+    return next;
+  }
+}

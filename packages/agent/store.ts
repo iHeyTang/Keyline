@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { SecurityAuditStore } from "./audit-store.ts";
 import { AsyncWakeupStore } from "./async-wakeup-manager.ts";
+import { SignalFlowStore } from "./signal-flow-store.ts";
+import { StagedActionStore } from "./staged-action-store.ts";
 import { WebWatcherStore } from "./web-watcher.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
@@ -362,6 +364,8 @@ export class AgentStore {
   readonly audit: SecurityAuditStore;
   readonly webWatchers: WebWatcherStore;
   readonly asyncWakeups: AsyncWakeupStore;
+  readonly signalFlows: SignalFlowStore;
+  readonly stagedActions: StagedActionStore;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
   private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
@@ -400,6 +404,8 @@ export class AgentStore {
     this.audit = new SecurityAuditStore(this.db);
     this.webWatchers = new WebWatcherStore(this.db);
     this.asyncWakeups = new AsyncWakeupStore(this.db);
+    this.signalFlows = new SignalFlowStore(this.db);
+    this.stagedActions = new StagedActionStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -497,6 +503,8 @@ export class AgentStore {
       this.audit.initialize();
       this.webWatchers.initialize();
       this.asyncWakeups.initialize();
+      this.signalFlows.initialize();
+      this.stagedActions.initialize();
       const runsV2Columns: [string, string][] = [
         ["channel_id", "TEXT REFERENCES channels(id)"],
         ["agent_id", "TEXT REFERENCES agents(id)"],
@@ -2146,6 +2154,14 @@ export class AgentStore {
       ? "needs_action"
       : interactionState;
 
+    const pendingStagedActions = this.stagedActions.list({
+      matterId: task.id,
+      status: ["staged", "failed"],
+      limit: 50,
+    });
+    const linkedSignalEntity = this.signalFlows.findEntityByLinkedTarget("matter", task.id);
+    const linkedFlow = linkedSignalEntity?.flowId ? this.signalFlows.getFlow(linkedSignalEntity.flowId) : undefined;
+
     return {
       task: enriched,
       ownerAgentId,
@@ -2167,6 +2183,19 @@ export class AgentStore {
       ...(subtasksPreview.length ? { subtasksPreview } : {}),
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
+      ...(pendingStagedActions.length > 0 ? { pendingStagedActionCount: pendingStagedActions.length } : {}),
+      ...(linkedSignalEntity ? {
+        signalOrigin: {
+          ...(linkedSignalEntity.flowId ? { flowId: linkedSignalEntity.flowId } : {}),
+          ...(linkedFlow?.title ? { flowTitle: linkedFlow.title } : {}),
+          sourceId: linkedSignalEntity.sourceId,
+          ...(linkedSignalEntity.sourceKind ? { sourceKind: linkedSignalEntity.sourceKind } : {}),
+          entityKey: linkedSignalEntity.entityKey,
+          ...(linkedSignalEntity.sourceUrl ? { sourceUrl: linkedSignalEntity.sourceUrl } : {}),
+          ...(linkedSignalEntity.title ? { title: linkedSignalEntity.title } : {}),
+          ...(linkedSignalEntity.originRef ? { originRef: linkedSignalEntity.originRef } : {}),
+        },
+      } : {}),
     };
   }
 
@@ -3135,9 +3164,34 @@ export class AgentStore {
       });
     }
 
+    // 4. Standalone staged side-effect actions awaiting human sign-off (not attached to a Matter)
+    const standaloneStaged = this.stagedActions.list({
+      ...(orgId ? { orgId } : {}),
+      standaloneOnly: true,
+      ...(includeResolved ? {} : { status: ["staged", "failed"] }),
+      limit: 60,
+    });
+    for (const act of standaloneStaged) {
+      const id = `inbox:staged:${act.id}`;
+      const isPending = act.status === "staged" || act.status === "failed";
+      if (!includeResolved && (!isPending || dismissed.has(id))) continue;
+      if (includeResolved && !isPending && act.status !== "executed" && act.status !== "cancelled") continue;
+      items.push({
+        id,
+        kind: "staged_action",
+        title: act.title,
+        summary: act.summary || (act.error ? `执行失败：${act.error}` : "已暂存外部/本地写操作，待你确认执行"),
+        status: isPending ? "pending" : "resolved",
+        ...(act.agentId ? { agentId: act.agentId } : {}),
+        stagedAction: act,
+        createdAt: act.createdAt,
+        updatedAt: act.executedAt ?? act.updatedAt,
+      });
+    }
+
     items.sort((a, b) => {
       if (a.status !== b.status) return a.status === "pending" ? -1 : 1;
-      const rank = { decision: 0, plan_review: 1, matter_completed: 2 } as const;
+      const rank = { decision: 0, staged_action: 1, plan_review: 2, matter_completed: 3 } as const;
       if (a.status === "pending" && rank[a.kind] !== rank[b.kind]) return rank[a.kind] - rank[b.kind];
       return b.updatedAt - a.updatedAt;
     });

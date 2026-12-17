@@ -100,6 +100,9 @@ export interface ConnectorEventObservation {
   platform: string;
   endpointId: string;
   externalChatId: string;
+  externalMessageId?: string;
+  sourceKind?: string;
+  mentionsBotSelf?: boolean;
   chatTitle?: string;
   senderName?: string;
   senderOpenId?: string;
@@ -107,6 +110,7 @@ export interface ConnectorEventObservation {
   isLocalManagedBot?: boolean;
   text: string;
   sourceUrl?: string;
+  replyContext?: Record<string, unknown>;
   timestamp: number;
 }
 

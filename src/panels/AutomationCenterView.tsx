@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { Button, Menu, Switch, type MenuGroup } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
@@ -7,6 +8,8 @@ import type {
   MatterSummary,
   PlatformEndpoint,
   ScheduleRunHistoryItem,
+  SignalEntityState,
+  SignalFlowRule,
   TaskProject,
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
@@ -33,6 +36,8 @@ import {
   formatAutomationTriggerTime,
   formatGitHubReplyModeLabel,
   formatGitHubWatchEventsLabel,
+  formatSignalSourceKindLabel,
+  formatSignalTargetKindLabel,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
   getMatterAutomationRuleKey,
@@ -98,7 +103,19 @@ function EmptyTasksGlyph() {
   );
 }
 
+function SignalFlowGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="3.3" cy="8" r="1.7" />
+      <circle cx="12.7" cy="4.2" r="1.7" />
+      <circle cx="12.7" cy="11.8" r="1.7" />
+      <path d="M5 7.4 11 4.8M5 8.6l6 2.6" />
+    </svg>
+  );
+}
+
 function getRuleTitle(rule: UnifiedAutomationRule): string {
+  if (rule.kind === "signal_flow") return rule.flow.title;
   if (rule.kind === "schedule") return rule.schedule.title;
   if (rule.kind === "watcher") return rule.watcher.title;
   return rule.githubWatcher.title;
@@ -115,6 +132,7 @@ export interface AutomationCenterViewProps {
   schedules: readonly TaskSchedule[];
   watchers: readonly FolderWatcher[];
   githubWatchers?: readonly GitHubWatcher[];
+  signalFlows?: readonly SignalFlowRule[];
   agentsById: ReadonlyMap<string, AgentProfile>;
   projectsById: ReadonlyMap<string, TaskProject>;
   mattersById: Map<string, MatterSummary>;
@@ -140,8 +158,12 @@ export interface AutomationCenterViewProps {
   onDeleteGitHubWatcher?: (watcherId: string) => void;
   onEditGitHubWatcher?: (watcher: GitHubWatcher) => void;
   onPollGitHubWatcherNow?: (watcherId: string) => Promise<void> | void;
+  onToggleSignalFlow?: (flowId: string, enabled: boolean) => void;
+  onDeleteSignalFlow?: (flowId: string) => void;
+  onEditSignalFlow?: (flow: SignalFlowRule) => void;
+  onPollSignalFlowNow?: (flowId: string) => Promise<void> | void;
   onOpenAutomationMatter: (matterId: string) => void;
-  onAutomationApplied?: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
+  onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
   hideRuleFilterBar?: boolean;
 }
@@ -157,6 +179,7 @@ export function AutomationCenterView({
   schedules,
   watchers,
   githubWatchers = [],
+  signalFlows = [],
   agentsById,
   projectsById,
   mattersById,
@@ -182,6 +205,10 @@ export function AutomationCenterView({
   onDeleteGitHubWatcher,
   onEditGitHubWatcher,
   onPollGitHubWatcherNow,
+  onToggleSignalFlow,
+  onDeleteSignalFlow,
+  onEditSignalFlow,
+  onPollSignalFlowNow,
   onOpenAutomationMatter,
   onAutomationApplied,
   onFineTuneAutomationDraft,
@@ -191,6 +218,9 @@ export function AutomationCenterView({
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
   const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
   const [pollingGhId, setPollingGhId] = useState<string | null>(null);
+  const [pollingFlowId, setPollingFlowId] = useState<string | null>(null);
+  const [flowEntities, setFlowEntities] = useState<SignalEntityState[]>([]);
+  const [showFlowEntities, setShowFlowEntities] = useState(false);
   const [starterRequest, setStarterRequest] = useState<{ id: number; prompt: string } | null>(null);
   const [insightsExpanded, setInsightsExpanded] = useState(false);
   const requestSeqRef = useRef(0);
@@ -203,14 +233,34 @@ export function AutomationCenterView({
   };
 
   const unifiedRules = useMemo(
-    () => sortUnifiedAutomationRules(schedules, watchers, githubWatchers),
-    [schedules, watchers, githubWatchers],
+    () => sortUnifiedAutomationRules(schedules, watchers, githubWatchers, signalFlows),
+    [schedules, watchers, githubWatchers, signalFlows],
   );
   const rulesByKey = useMemo(
     () => new Map(unifiedRules.map((rule) => [rule.id, rule])),
     [unifiedRules],
   );
   const focusedRule = selectedRuleKey ? rulesByKey.get(selectedRuleKey) ?? null : null;
+
+  useEffect(() => {
+    if (!focusedRule || focusedRule.kind !== "signal_flow") {
+      setFlowEntities([]);
+      setShowFlowEntities(false);
+      return;
+    }
+    let cancelled = false;
+    void invoke<SignalEntityState[]>("agent_workspace_rpc", {
+      method: "signal_flow_entities_list",
+      args: { flowId: focusedRule.flow.id, limit: 50 },
+    })
+      .then((items) => {
+        if (!cancelled) setFlowEntities(Array.isArray(items) ? items : []);
+      })
+      .catch(() => {
+        if (!cancelled) setFlowEntities([]);
+      });
+    return () => { cancelled = true; };
+  }, [focusedRule, pollingFlowId]);
   const enabledCount = useMemo(
     () => unifiedRules.filter((rule) => rule.enabled).length,
     [unifiedRules],
@@ -279,6 +329,51 @@ export function AutomationCenterView({
     onToggle?: (enabled: boolean) => void;
     onDelete?: () => void;
   } => {
+    if (rule.kind === "signal_flow") {
+      const f = rule.flow;
+      const isPolling = pollingFlowId === f.id;
+      const modeLabel = f.effectPolicy.defaultWriteMode === "stage_for_review"
+        ? "写操作先存草稿"
+        : f.effectPolicy.defaultWriteMode === "block_for_approval"
+          ? "写操作弹窗审批"
+          : "自动执行写操作";
+      const subParts = [
+        `${formatSignalSourceKindLabel(f.source.kind)} → ${formatSignalTargetKindLabel(f.target.kind)}`,
+        modeLabel,
+        `并发≤${f.governor.maxConcurrentActive}`,
+        f.lastError
+          ? `异常：${f.lastError.slice(0, 48)}`
+          : f.triggerCount > 0
+            ? `已触发 ${f.triggerCount} 次`
+            : f.enabled ? "运行中" : "已暂停",
+      ];
+      return {
+        icon: <SignalFlowGlyph />,
+        iconKind: "watcher",
+        subText: subParts.join(" · "),
+        subTitle: f.lastError || f.description || f.title,
+        linkedProject: f.projectId ? projectsById.get(f.projectId) : undefined,
+        ...(onPollSignalFlowNow && f.source.kind !== "connector_event" && f.source.kind !== "webhook"
+          ? {
+              runAction: {
+                label: "立即检测",
+                busyLabel: "检测中…",
+                busy: isPolling,
+                disabled: isPolling || !f.enabled,
+                run: () => {
+                  setPollingFlowId(f.id);
+                  void Promise.resolve(onPollSignalFlowNow(f.id))
+                    .finally(() => setPollingFlowId((curr) => (curr === f.id ? null : curr)));
+                },
+              },
+            }
+          : {}),
+        ...(onEditSignalFlow ? { onEdit: () => onEditSignalFlow(f) } : {}),
+        ...(onToggleSignalFlow ? { onToggle: (enabled) => onToggleSignalFlow(f.id, enabled) } : {}),
+        ...(onDeleteSignalFlow ? { onDelete: () => onDeleteSignalFlow(f.id) } : {}),
+      };
+    }
+
     if (rule.kind === "schedule") {
       const s = rule.schedule;
       const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
@@ -631,6 +726,101 @@ export function AutomationCenterView({
                   />
                 )}
               </div>
+            </section>
+          )}
+
+          {focusedRule && focusedRule.kind === "signal_flow" && (
+            <section
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 11,
+                background: "var(--surface)",
+                padding: "9px 12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+              aria-label="连线流实体账本"
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                <span style={{ color: "var(--muted)" }}>
+                  实体去重账本：已追踪 <strong>{flowEntities.length}</strong> 条外部记录（
+                  {flowEntities.filter((e) => e.status === "ignored").length} 条已忽略）
+                </span>
+                <Button variant="text" size="small" onClick={() => setShowFlowEntities((v) => !v)}>
+                  {showFlowEntities ? "收起账本" : "查看账本"}
+                </Button>
+              </div>
+              {showFlowEntities && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 240, overflowY: "auto" }}>
+                  {flowEntities.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>暂无已追踪的外部实体记录。</div>
+                  ) : flowEntities.map((ent) => (
+                    <div
+                      key={`${ent.sourceId}:${ent.entityKey}`}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "6px 8px",
+                        borderRadius: 7,
+                        background: "var(--bg)",
+                        border: "1px solid var(--border)",
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {ent.title || ent.entityKey}
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                          状态：{ent.status} · 触发 {ent.triggerCount} 次
+                          {ent.linkedTargetKind === "matter" && ent.linkedTargetId ? ` · 关联任务 ${ent.linkedTargetId.slice(0, 8)}` : ""}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        {ent.linkedTargetKind === "matter" && ent.linkedTargetId && (
+                          <Button variant="glass" size="small" onClick={() => onOpenAutomationMatter(ent.linkedTargetId!)}>
+                            打开任务
+                          </Button>
+                        )}
+                        {ent.status !== "ignored" ? (
+                          <Button
+                            variant="glass"
+                            size="small"
+                            onClick={() => {
+                              void invoke("agent_workspace_rpc", {
+                                method: "signal_flow_entity_set_status",
+                                args: { sourceId: ent.sourceId, entityKey: ent.entityKey, status: "ignored" },
+                              }).then(() => {
+                                setFlowEntities((prev) => prev.map((x) => (x.entityKey === ent.entityKey ? { ...x, status: "ignored" } : x)));
+                              });
+                            }}
+                          >
+                            忽略
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="glass"
+                            size="small"
+                            onClick={() => {
+                              void invoke("agent_workspace_rpc", {
+                                method: "signal_flow_entity_reset",
+                                args: { sourceId: ent.sourceId, entityKey: ent.entityKey },
+                              }).then(() => {
+                                setFlowEntities((prev) => prev.filter((x) => x.entityKey !== ent.entityKey));
+                              });
+                            }}
+                          >
+                            重置
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 

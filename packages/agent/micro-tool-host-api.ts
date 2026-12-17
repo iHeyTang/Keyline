@@ -497,6 +497,69 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     description: "复用 Keyline 飞书授权列出云盘目录内容",
   },
   {
+    method: "keyline.feishu.bitableInspect",
+    permission: "keyline:connectors:read",
+    kind: "read",
+    description: "探测飞书多维表格的数据表、视图、字段结构与样本记录",
+  },
+  {
+    method: "keyline.feishu.bitableRecords",
+    permission: "keyline:connectors:read",
+    kind: "read",
+    description: "读取飞书多维表格的结构化记录（用于 0-Token 增量轮询与数据处理）",
+  },
+  {
+    method: "keyline.flows.list",
+    permission: "keyline:automations:read",
+    kind: "read",
+    description: "列出可组合连线流规则",
+  },
+  {
+    method: "keyline.flows.pollNow",
+    permission: "keyline:automations:write",
+    kind: "write",
+    description: "立即轮询指定连线流数据源",
+  },
+  {
+    method: "keyline.flows.dryRun",
+    permission: "keyline:automations:read",
+    kind: "read",
+    description: "试跑预览连线流命中情况（不建任务不写状态）",
+  },
+  {
+    method: "keyline.stagedActions.list",
+    permission: "keyline:tasks:read",
+    kind: "read",
+    description: "列出待确认的暂存写操作清单",
+  },
+  {
+    method: "keyline.stagedActions.stage",
+    permission: "keyline:tasks:write",
+    kind: "write",
+    description: "将一个外部/本地写操作暂存到待确认动作清单等待人类拍板",
+  },
+  {
+    method: "keyline.feishu.bitableUpdate",
+    permission: "keyline:connectors:write",
+    kind: "write",
+    auditCategory: "external_send",
+    description: "更新飞书多维表格指定记录的字段",
+  },
+  {
+    method: "keyline.feishu.bitableCreate",
+    permission: "keyline:connectors:write",
+    kind: "write",
+    auditCategory: "external_send",
+    description: "在飞书多维表格中新增记录",
+  },
+  {
+    method: "keyline.feishu.docComment",
+    permission: "keyline:connectors:write",
+    kind: "write",
+    auditCategory: "external_send",
+    description: "在飞书云文档或知识库页面发表全文评论",
+  },
+  {
     method: "keyline.github.status",
     permission: "keyline:connectors:read",
     kind: "read",
@@ -1623,6 +1686,69 @@ async function dispatchHostMethod(
       const text = trimmedString(params.text, 20_000);
       if (!channelId || !text) throw new Error("请提供 channelId 和发送内容 text。");
       return await deps.callEngine("connector_send_to_channel", { channelId, text });
+    }
+
+    case "keyline.feishu.bitableInspect": {
+      const urlOrToken = trimmedString(params.urlOrToken, 2_048);
+      if (!urlOrToken) throw new Error("请提供 urlOrToken。");
+      return await deps.callEngine("feishu_bitable_inspect", { ...params, urlOrToken });
+    }
+
+    case "keyline.feishu.bitableRecords": {
+      const urlOrToken = trimmedString(params.urlOrToken, 2_048);
+      if (!urlOrToken) throw new Error("请提供 urlOrToken。");
+      return await deps.callEngine("feishu_bitable_records", { ...params, urlOrToken });
+    }
+
+    case "keyline.feishu.bitableUpdate": {
+      const urlOrToken = trimmedString(params.urlOrToken, 2_048);
+      const recordId = trimmedString(params.recordId, 128);
+      if (!urlOrToken || !recordId || !isPlainObject(params.fields)) {
+        throw new Error("请提供 urlOrToken、recordId 和 fields 对象。");
+      }
+      return await deps.callEngine("feishu_bitable_update_record", { ...params, urlOrToken, recordId });
+    }
+
+    case "keyline.feishu.bitableCreate": {
+      const urlOrToken = trimmedString(params.urlOrToken, 2_048);
+      if (!urlOrToken || !isPlainObject(params.fields)) {
+        throw new Error("请提供 urlOrToken 和 fields 对象。");
+      }
+      return await deps.callEngine("feishu_bitable_create_record", { ...params, urlOrToken });
+    }
+
+    case "keyline.feishu.docComment": {
+      const urlOrToken = trimmedString(params.urlOrToken, 2_048);
+      const content = trimmedString(params.content, 10_000);
+      if (!urlOrToken || !content) throw new Error("请提供 urlOrToken 和 content。");
+      return await deps.callEngine("feishu_doc_comment", { ...params, urlOrToken, content });
+    }
+
+    case "keyline.flows.list": {
+      return await deps.callEngine("signal_flows_list", {
+        ...(params.enabledOnly === true ? { enabledOnly: true } : {}),
+      });
+    }
+
+    case "keyline.flows.pollNow": {
+      const flowId = trimmedString(params.flowId ?? params.id, 120);
+      if (!flowId) throw new Error("请提供 flowId。");
+      return await deps.callEngine("signal_flow_poll_now", { flowId });
+    }
+
+    case "keyline.flows.dryRun": {
+      return await deps.callEngine("signal_flow_dry_run", params);
+    }
+
+    case "keyline.stagedActions.list": {
+      return await deps.callEngine("staged_actions_list", params);
+    }
+
+    case "keyline.stagedActions.stage": {
+      const actionType = trimmedString(params.actionType, 64);
+      const title = trimmedString(params.title, 160);
+      if (!actionType || !title) throw new Error("请提供 actionType 和 title。");
+      return await deps.callEngine("staged_action_create", { ...params, actionType, title });
     }
 
     case "keyline.github.issueCreate": {

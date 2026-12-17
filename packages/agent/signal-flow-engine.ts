@@ -1,0 +1,1910 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { extname, join, relative, resolve } from "node:path";
+import type { ConnectorEventObservation } from "./async-wakeup-manager.ts";
+import type { FeishuBitableListRecordsResponse } from "./connectors/feishu-workspace.ts";
+import type { GitHubCommentSummary, GitHubIssueSummary } from "./connectors/github-workspace.ts";
+import {
+  boundText,
+  errorMessage,
+  type ExternalSignal,
+  type SignalEntityState,
+  type SignalFieldPredicate,
+  type SignalFilterConfig,
+  type SignalFlowDryRunResult,
+  type SignalFlowDryRunSample,
+  type SignalFlowRule,
+  type SignalFlowRuleInput,
+  type SignalProjectRouteRule,
+  type StagedActionInput,
+  type StagedActionRecord,
+  type StagedActionType,
+} from "./protocol.ts";
+import {
+  normalizeEffectPolicy,
+  normalizeGovernor,
+  type SignalFlowStore,
+} from "./signal-flow-store.ts";
+import { extractWebWatcherContent } from "./web-watcher.ts";
+
+const TICK_INTERVAL_MS = 15_000;
+const MIN_POLL_INTERVAL_SEC = 30;
+const SELF_WRITE_ECHO_WINDOW_MS = 15 * 60_000;
+const CIRCUIT_BREAKER_THRESHOLD = 8;
+
+function stableJson(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((v) => stableJson(v)).join(",")}]`;
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(rec[k])}`).join(",")}}`;
+}
+
+export function computeSignalFingerprint(payload: unknown): string {
+  return createHash("sha1").update(stableJson(payload)).digest("hex");
+}
+
+export function getNestedValue(root: Record<string, unknown>, path: string): unknown {
+  const clean = path.trim();
+  if (!clean) return undefined;
+  if (clean in root) return root[clean];
+  // Convenience: if payload has `.fields` (e.g. Feishu Bitable), allow direct field name lookup
+  const fieldsObj = root.fields && typeof root.fields === "object" && !Array.isArray(root.fields)
+    ? (root.fields as Record<string, unknown>)
+    : undefined;
+  if (fieldsObj && clean in fieldsObj) return fieldsObj[clean];
+
+  const parts = clean.split(".");
+  let cur: unknown = root;
+  for (const part of parts) {
+    if (cur && typeof cur === "object" && !Array.isArray(cur) && part in (cur as Record<string, unknown>)) {
+      cur = (cur as Record<string, unknown>)[part];
+    } else if (fieldsObj && parts[0] === "fields" && parts.length > 1) {
+      cur = fieldsObj[parts.slice(1).join(".")];
+      break;
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+function stringifyScalar(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string") return val;
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  if (Array.isArray(val)) return val.map(stringifyScalar).filter(Boolean).join(", ");
+  return stableJson(val);
+}
+
+export function evaluateFieldPredicate(
+  context: Record<string, unknown>,
+  predicate: SignalFieldPredicate,
+): boolean {
+  const actual = getNestedValue(context, predicate.field);
+  const actualStr = stringifyScalar(actual).trim();
+  const actualLower = actualStr.toLowerCase();
+  const expected = predicate.value;
+  const expectedStr = stringifyScalar(expected).trim();
+  const expectedLower = expectedStr.toLowerCase();
+
+  switch (predicate.op) {
+    case "empty":
+      return actual === undefined || actual === null || actualStr.length === 0 || (Array.isArray(actual) && actual.length === 0);
+    case "not_empty":
+      return !(actual === undefined || actual === null || actualStr.length === 0 || (Array.isArray(actual) && actual.length === 0));
+    case "eq":
+      if (Array.isArray(actual)) {
+        return actual.some((item) => stringifyScalar(item).trim().toLowerCase() === expectedLower);
+      }
+      return actualLower === expectedLower;
+    case "neq":
+      if (Array.isArray(actual)) {
+        return !actual.some((item) => stringifyScalar(item).trim().toLowerCase() === expectedLower);
+      }
+      return actualLower !== expectedLower;
+    case "contains":
+      return expectedLower.length > 0 && actualLower.includes(expectedLower);
+    case "not_contains":
+      return !expectedLower || !actualLower.includes(expectedLower);
+    case "in": {
+      const list = Array.isArray(expected)
+        ? expected.map((v) => stringifyScalar(v).trim().toLowerCase()).filter(Boolean)
+        : expectedStr.split(/[,，|]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+      if (list.length === 0) return false;
+      if (Array.isArray(actual)) {
+        return actual.some((item) => list.includes(stringifyScalar(item).trim().toLowerCase()));
+      }
+      return list.includes(actualLower);
+    }
+    case "not_in": {
+      const list = Array.isArray(expected)
+        ? expected.map((v) => stringifyScalar(v).trim().toLowerCase()).filter(Boolean)
+        : expectedStr.split(/[,，|]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+      if (list.length === 0) return true;
+      if (Array.isArray(actual)) {
+        return !actual.some((item) => list.includes(stringifyScalar(item).trim().toLowerCase()));
+      }
+      return !list.includes(actualLower);
+    }
+    case "regex": {
+      if (!expectedStr) return true;
+      try {
+        return new RegExp(expectedStr, "i").test(actualStr);
+      } catch {
+        return actualLower.includes(expectedLower);
+      }
+    }
+    case "gt": {
+      const a = Number(actual);
+      const b = Number(expected);
+      return Number.isFinite(a) && Number.isFinite(b) && a > b;
+    }
+    case "lt": {
+      const a = Number(actual);
+      const b = Number(expected);
+      return Number.isFinite(a) && Number.isFinite(b) && a < b;
+    }
+  }
+}
+
+export function buildSignalTemplateContext(
+  signal: ExternalSignal,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const fields = signal.payload.fields && typeof signal.payload.fields === "object" && !Array.isArray(signal.payload.fields)
+    ? (signal.payload.fields as Record<string, unknown>)
+    : signal.payload;
+  return {
+    id: signal.id,
+    sourceKind: signal.sourceKind,
+    sourceId: signal.sourceId,
+    entityKey: signal.entityKey,
+    fingerprint: signal.fingerprint,
+    eventType: signal.eventType,
+    title: signal.title ?? "",
+    summary: signal.summary ?? "",
+    url: signal.url ?? "",
+    payload: signal.payload,
+    fields,
+    originRef: signal.originRef ?? {},
+    payloadJson: JSON.stringify(signal.payload, null, 2),
+    ...extra,
+  };
+}
+
+export function evaluateSignalFilter(
+  signal: ExternalSignal,
+  filter: SignalFilterConfig,
+): { matched: boolean; reason?: string } {
+  const ctx = buildSignalTemplateContext(signal);
+
+  if (Array.isArray(filter.fieldPredicates) && filter.fieldPredicates.length > 0) {
+    for (const pred of filter.fieldPredicates) {
+      if (!pred?.field?.trim()) continue;
+      if (!evaluateFieldPredicate(ctx, pred)) {
+        return {
+          matched: false,
+          reason: `未满足字段条件：${pred.field} ${pred.op} ${stringifyScalar(pred.value)}`.trim(),
+        };
+      }
+    }
+  }
+
+  const searchable = [signal.title ?? "", signal.summary ?? "", stableJson(signal.payload)].join("\n");
+  if (filter.textPattern?.trim()) {
+    const pattern = filter.textPattern.trim();
+    let hit = false;
+    try {
+      hit = new RegExp(pattern, "i").test(searchable);
+    } catch {
+      hit = searchable.toLowerCase().includes(pattern.toLowerCase());
+    }
+    if (!hit) {
+      return { matched: false, reason: `未命中包含规则「${pattern}」` };
+    }
+  }
+
+  if (filter.excludePattern?.trim()) {
+    const pattern = filter.excludePattern.trim();
+    let hit = false;
+    try {
+      hit = new RegExp(pattern, "i").test(searchable);
+    } catch {
+      hit = searchable.toLowerCase().includes(pattern.toLowerCase());
+    }
+    if (hit) {
+      return { matched: false, reason: `命中排除规则「${pattern}」` };
+    }
+  }
+
+  return { matched: true };
+}
+
+export function interpolateSignalTemplate(
+  template: string,
+  context: Record<string, unknown>,
+): string {
+  return template.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, exprRaw: string) => {
+    const expr = exprRaw.trim();
+    if (!expr) return match;
+    const val = getNestedValue(context, expr);
+    if (val === undefined || val === null) {
+      // Preserve runtime-deferred placeholders like {{prUrl}}, {{summary}}, {{branchName}} for StagedAction execution
+      if (["prUrl", "branchName", "summary", "deliverableSummary"].includes(expr)) {
+        return match;
+      }
+      return "";
+    }
+    return stringifyScalar(val);
+  });
+}
+
+export function interpolateSignalParams(
+  template: Record<string, unknown>,
+  context: Record<string, unknown>,
+): Record<string, unknown> {
+  const walk = (val: unknown): unknown => {
+    if (typeof val === "string") {
+      return interpolateSignalTemplate(val, context);
+    }
+    if (Array.isArray(val)) {
+      return val.map(walk);
+    }
+    if (val && typeof val === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        out[k] = walk(v);
+      }
+      return out;
+    }
+    return val;
+  };
+  return walk(template) as Record<string, unknown>;
+}
+
+export function resolveProjectRoute(
+  signal: ExternalSignal,
+  rules: readonly SignalProjectRouteRule[] | undefined,
+  fallbackProjectId?: string,
+  fallbackAgentId?: string,
+): { projectId?: string; agentId?: string } {
+  const ctx = buildSignalTemplateContext(signal);
+  if (Array.isArray(rules)) {
+    for (const rule of rules) {
+      if (!rule.field?.trim()) continue;
+      const val = stringifyScalar(getNestedValue(ctx, rule.field)).trim().toLowerCase();
+      if (!val) continue;
+      const eqOk = rule.equals ? val === rule.equals.trim().toLowerCase() : true;
+      const containsOk = rule.contains ? val.includes(rule.contains.trim().toLowerCase()) : true;
+      if ((rule.equals || rule.contains) && eqOk && containsOk) {
+        return {
+          projectId: rule.projectId ?? fallbackProjectId,
+          agentId: rule.agentId ?? fallbackAgentId,
+        };
+      }
+    }
+  }
+  return {
+    ...(fallbackProjectId ? { projectId: fallbackProjectId } : {}),
+    ...(fallbackAgentId ? { agentId: fallbackAgentId } : {}),
+  };
+}
+
+export type SignalDedupDecision =
+  | { action: "new" }
+  | { action: "update_linked"; linkedTargetId: string; linkedTargetKind: NonNullable<SignalEntityState["linkedTargetKind"]> }
+  | { action: "skip_unchanged" | "skip_ignored" | "skip_duplicate" | "skip_self_echo"; reason: string };
+
+export function classifySignalDedup(params: {
+  signal: ExternalSignal;
+  existing?: SignalEntityState;
+  dedupMode: SignalFlowRule["governor"]["dedupMode"];
+  cooldownSec: number;
+  now?: number;
+}): SignalDedupDecision {
+  const { signal, existing, dedupMode, cooldownSec } = params;
+  const now = params.now ?? Date.now();
+
+  if (!existing) {
+    return { action: "new" };
+  }
+
+  // Self-echo guard: ignore changes caused by Keyline's own recent write-back
+  if (
+    existing.lastSelfWriteFingerprint
+    && existing.lastSelfWriteFingerprint === signal.fingerprint
+    && (!existing.lastSelfWriteAt || now - existing.lastSelfWriteAt < SELF_WRITE_ECHO_WINDOW_MS)
+  ) {
+    return { action: "skip_self_echo", reason: "命中 Keyline 自回写指纹，跳过防环" };
+  }
+  if (
+    existing.lastSelfWriteAt
+    && now - existing.lastSelfWriteAt < 10_000
+    && existing.lastFingerprint === signal.fingerprint
+  ) {
+    return { action: "skip_self_echo", reason: "刚由 Keyline 执行回写，跳过自回声" };
+  }
+
+  // Explicitly ignored/suppressed entities are never re-dispatched unless manually reset
+  if (existing.status === "ignored" || existing.status === "suppressed") {
+    return { action: "skip_ignored", reason: "该来源实体已标记忽略，跳过" };
+  }
+
+  // Queued entities waiting for concurrency slot should be eligible to dispatch!
+  if (existing.status === "queued") {
+    return { action: "new" };
+  }
+
+  if (dedupMode === "always") {
+    if (cooldownSec > 0 && existing.lastTriggeredAt && now - existing.lastTriggeredAt < cooldownSec * 1000) {
+      return { action: "skip_duplicate", reason: `处于冷却窗口内（${cooldownSec}s）` };
+    }
+    return { action: "new" };
+  }
+
+  if (dedupMode === "once_per_entity") {
+    return { action: "skip_duplicate", reason: "该实体已处理过（每实体仅触发一次）" };
+  }
+
+  // on_change_update_linked / on_change_new
+  if (existing.lastFingerprint === signal.fingerprint && (existing.triggerCount > 0 || existing.status === "completed")) {
+    return { action: "skip_unchanged", reason: "内容指纹与上次一致，无变更" };
+  }
+
+  if (cooldownSec > 0 && existing.lastTriggeredAt && now - existing.lastTriggeredAt < cooldownSec * 1000) {
+    return { action: "skip_duplicate", reason: `处于冷却窗口内（${cooldownSec}s）` };
+  }
+
+  if (
+    dedupMode === "on_change_update_linked"
+    && existing.linkedTargetKind
+    && existing.linkedTargetKind !== "none"
+    && existing.linkedTargetId
+  ) {
+    return {
+      action: "update_linked",
+      linkedTargetKind: existing.linkedTargetKind,
+      linkedTargetId: existing.linkedTargetId,
+    };
+  }
+
+  return { action: "new" };
+}
+
+function globToRegExp(glob: string): RegExp {
+  const escaped = glob
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+function pickRecordTitle(fields: Record<string, unknown>, titleField?: string): string {
+  if (titleField && titleField in fields) {
+    const val = stringifyScalar(fields[titleField]).trim();
+    if (val) return boundText(val, 100);
+  }
+  const preferredKeys = ["标题", "问题", "名称", "需求", "摘要", "任务", "Title", "Name", "Subject", "Summary"];
+  for (const key of preferredKeys) {
+    if (key in fields) {
+      const val = stringifyScalar(fields[key]).trim();
+      if (val) return boundText(val, 100);
+    }
+  }
+  for (const val of Object.values(fields)) {
+    const s = stringifyScalar(val).trim();
+    if (s && s.length >= 2) return boundText(s, 100);
+  }
+  return "未命名记录";
+}
+
+function pickRecordSummary(fields: Record<string, unknown>, summaryField?: string): string {
+  if (summaryField && summaryField in fields) {
+    const val = stringifyScalar(fields[summaryField]).trim();
+    if (val) return boundText(val, 400);
+  }
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(fields)) {
+    const s = stringifyScalar(v).trim();
+    if (!s) continue;
+    parts.push(`${k}: ${boundText(s, 120)}`);
+    if (parts.length >= 6) break;
+  }
+  return boundText(parts.join(" | "), 500);
+}
+
+function buildAutonomyDirective(
+  level: "L1_readonly" | "L2_isolated_work" | "L3_draft_delivery" | undefined,
+  flow: SignalFlowRule,
+  signal: ExternalSignal,
+): string {
+  const lines: string[] = [];
+  if (level === "L1_readonly") {
+    lines.push("【自主等级 L1 · 只读排查】本次仅做事实排查、根因定位与方案建议，不要修改代码库文件或提交对外更改。");
+  } else if (level === "L3_draft_delivery") {
+    lines.push("【自主等级 L3 · 草稿交付】可在隔离工作区完成修改并验证，准备好交付物与外部回写草稿；对外写操作请优先通过 `action_stage` 暂存待主人确认。");
+  } else {
+    lines.push("【自主等级 L2 · 隔离区完成开发与验证】请在隔离工作区直接完成排查、修改与验证（跑通测试/构建），不要直接推送主分支或直接改写外部平台状态。");
+  }
+
+  if (flow.effectPolicy.defaultWriteMode === "stage_for_review") {
+    lines.push("【动作草稿箱门控】本连线流启用了「写操作先存草稿（stage_for_review）」。完成后如需提 PR、更新飞书多维表格、发表评论或回复原群，请调用 `action_stage` 工具将拟执行的写操作打包暂存，无需停下来等待，直接汇报交付结论由主人集中拍板执行。");
+  }
+
+  const templates = flow.effectPolicy.stagedActionTemplates;
+  if (Array.isArray(templates) && templates.length > 0) {
+    const ctx = buildSignalTemplateContext(signal);
+    const renderedList = templates.map((t, idx) => {
+      const renderedParams = interpolateSignalParams(t.paramsTemplate, ctx);
+      return `${idx + 1}. \`${t.actionType}\`「${t.title}」参考参数：\`${JSON.stringify(renderedParams)}\``;
+    });
+    lines.push("【预设收尾动作模板】完成排查/修复后，请结合最终结果补全占位符（如 `{{summary}}`、`{{prUrl}}`）并调用 `action_stage` 暂存以下动作：\n" + renderedList.join("\n"));
+  }
+
+  return lines.join("\n\n");
+}
+
+export interface SignalFlowEngineDeps {
+  store: SignalFlowStore;
+  listFeishuBitableRecords: (params: {
+    endpointId?: string;
+    urlOrToken: string;
+    tableId?: string;
+    viewId?: string;
+    fieldNames?: string[];
+    filter?: Record<string, unknown>;
+    sort?: Array<{ field_name: string; desc?: boolean }>;
+    maxRecords?: number;
+  }) => Promise<FeishuBitableListRecordsResponse>;
+  runMicroTool: (params: {
+    toolId: string;
+    input: Record<string, unknown>;
+    projectId?: string;
+  }) => Promise<{ output: unknown; outputText: string }>;
+  listGitHubIssues?: (params: {
+    endpointId: string;
+    repo: string;
+    etag?: string;
+  }) => Promise<{ notModified: boolean; etag?: string; items: GitHubIssueSummary[] }>;
+  listGitHubComments?: (params: {
+    endpointId: string;
+    repo: string;
+    etag?: string;
+  }) => Promise<{ notModified: boolean; etag?: string; items: GitHubCommentSummary[] }>;
+  getGitHubEndpointLogin?: (endpointId: string) => string | undefined;
+  fetcher?: typeof fetch;
+  countActiveFlowMatters: (flowId?: string) => number;
+  isMatterActiveOrWaiting: (matterId: string) => boolean;
+  createMatter: (params: {
+    orgId?: string;
+    projectId?: string;
+    ownerAgentId?: string;
+    title: string;
+    text: string;
+    safetyMode?: string;
+    flowId: string;
+    flowTitle: string;
+    signal: ExternalSignal;
+    effectPolicy: SignalFlowRule["effectPolicy"];
+  }) => Promise<{ taskId: string; title: string }>;
+  wakeMatter: (params: {
+    matterId: string;
+    instruction: string;
+    signal: ExternalSignal;
+  }) => Promise<void>;
+  writeKnowledge: (params: {
+    orgId?: string;
+    destination: "memory" | "project_wiki";
+    projectId?: string;
+    wikiPath?: string;
+    agentId?: string;
+    prompt: string;
+    stageForReview: boolean;
+    flow: SignalFlowRule;
+    signal: ExternalSignal;
+  }) => Promise<{ targetId?: string; summary: string }>;
+  stageAction: (input: StagedActionInput) => StagedActionRecord;
+  executeActionImmediately: (input: StagedActionInput) => Promise<{ ok: boolean; actionId: string; error?: string }>;
+  aiTriageSignal?: (params: {
+    flow: SignalFlowRule;
+    signal: ExternalSignal;
+    instruction: string;
+  }) => Promise<{ pass: boolean; reason?: string; suggestedProjectId?: string; suggestedAgentId?: string }>;
+  onStateChanged?: () => void;
+}
+
+export class SignalFlowEngine {
+  private readonly deps: SignalFlowEngineDeps;
+  private readonly nextDueAt = new Map<string, number>();
+  private readonly inFlight = new Set<string>();
+  private readonly etags = new Map<string, string>();
+  private timer: NodeJS.Timeout | null = null;
+  private closed = false;
+
+  constructor(deps: SignalFlowEngineDeps) {
+    this.deps = deps;
+  }
+
+  start(): void {
+    if (this.closed) return;
+    this.sync();
+    if (!this.timer) {
+      this.timer = setInterval(() => {
+        if (!this.closed) void this.tickDue();
+      }, TICK_INTERVAL_MS);
+      this.timer.unref?.();
+    }
+    const boot = setTimeout(() => {
+      if (!this.closed) void this.tickDue();
+    }, 3_500);
+    boot.unref?.();
+  }
+
+  stop(): void {
+    this.closed = true;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  sync(): void {
+    if (this.closed) return;
+    const enabled = this.deps.store.listFlows({ enabledOnly: true });
+    const activeIds = new Set(enabled.map((f) => f.id));
+    for (const id of [...this.nextDueAt.keys()]) {
+      if (!activeIds.has(id)) this.nextDueAt.delete(id);
+    }
+    const now = Date.now();
+    for (const flow of enabled) {
+      const intervalSec = this.getPollIntervalSec(flow);
+      if (intervalSec === null) continue;
+      if (!this.nextDueAt.has(flow.id)) {
+        const due = !flow.seeded
+          ? now
+          : (flow.lastPolledAt ? flow.lastPolledAt + intervalSec * 1000 : now);
+        this.nextDueAt.set(flow.id, due);
+      }
+    }
+  }
+
+  private getPollIntervalSec(flow: SignalFlowRule): number | null {
+    switch (flow.source.kind) {
+      case "feishu_bitable":
+        return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 180);
+      case "micro_tool":
+        return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 180);
+      case "github_repo":
+        return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 120);
+      case "web_url":
+        return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 600);
+      case "folder":
+        return Math.max(MIN_POLL_INTERVAL_SEC, 45);
+      case "connector_event":
+      case "webhook":
+        return null;
+    }
+  }
+
+  private async tickDue(): Promise<void> {
+    if (this.closed) return;
+    this.sync();
+    const now = Date.now();
+
+    // 1. Flush any ready batch-aggregation buffers
+    const dueBatchFlowIds = this.deps.store.listDueBatchFlowIds(now);
+    for (const flowId of dueBatchFlowIds) {
+      if (this.closed) break;
+      await this.flushBatchForFlow(flowId);
+    }
+
+    // 2. Poll due pull-based flows
+    const enabled = this.deps.store.listFlows({ enabledOnly: true });
+    for (const flow of enabled) {
+      if (this.closed) break;
+      const intervalSec = this.getPollIntervalSec(flow);
+      if (intervalSec === null) continue;
+      if (flow.consecutiveErrors >= CIRCUIT_BREAKER_THRESHOLD) {
+        // Exponential backoff after repeated errors (retry every 30 min)
+        const retryAt = (flow.lastPolledAt ?? 0) + 30 * 60_000;
+        if (now < retryAt) continue;
+      }
+      const due = this.nextDueAt.get(flow.id) ?? 0;
+      if (now < due) continue;
+      await this.pollFlowInternal(flow, false);
+    }
+  }
+
+  async pollFlowNow(flowId: string): Promise<{
+    ok: boolean;
+    fetched: number;
+    dispatched: number;
+    updatedLinked: number;
+    queued: number;
+    skipped: number;
+    seeded: boolean;
+    error?: string;
+  }> {
+    const flow = this.deps.store.getFlow(flowId);
+    if (!flow) {
+      return { ok: false, fetched: 0, dispatched: 0, updatedLinked: 0, queued: 0, skipped: 0, seeded: false, error: "连线流规则不存在。" };
+    }
+    return this.pollFlowInternal(flow, true);
+  }
+
+  async ingestConnectorEvent(obs: ConnectorEventObservation): Promise<number> {
+    if (this.closed) return 0;
+    const flows = this.deps.store
+      .listFlows({ enabledOnly: true })
+      .filter((f) => f.source.kind === "connector_event");
+    if (flows.length === 0) return 0;
+
+    let dispatchedTotal = 0;
+    for (const flow of flows) {
+      if (flow.source.kind !== "connector_event") continue;
+      const src = flow.source;
+      if (src.platform && src.platform !== obs.platform) continue;
+      if (src.endpointId && src.endpointId !== obs.endpointId) continue;
+      if (src.externalChatId && src.externalChatId !== obs.externalChatId) continue;
+      if (src.ignoreLocalBots !== false && obs.isLocalManagedBot) continue;
+      if (src.sourceKinds && src.sourceKinds.length > 0 && obs.sourceKind && !src.sourceKinds.includes(obs.sourceKind as never)) {
+        continue;
+      }
+      if (src.includeNonMention === false && !obs.mentionsBotSelf) continue;
+
+      const entityKey = `${obs.platform}:${obs.externalChatId}:${obs.externalMessageId || obs.externalEventId}`;
+      const payload: Record<string, unknown> = {
+        platform: obs.platform,
+        endpointId: obs.endpointId,
+        externalChatId: obs.externalChatId,
+        externalMessageId: obs.externalMessageId ?? obs.externalEventId,
+        chatTitle: obs.chatTitle ?? "",
+        senderName: obs.senderName ?? "",
+        senderOpenId: obs.senderOpenId ?? "",
+        sourceKind: obs.sourceKind ?? "group",
+        mentionsBotSelf: Boolean(obs.mentionsBotSelf),
+        text: obs.text,
+        timestamp: obs.timestamp,
+      };
+      const signal: ExternalSignal = {
+        id: `sig:${randomUUID()}`,
+        sourceKind: "connector_event",
+        sourceId: flow.id,
+        entityKey,
+        fingerprint: computeSignalFingerprint({ text: obs.text, sender: obs.senderOpenId, chat: obs.externalChatId }),
+        eventType: "created",
+        title: boundText(`${obs.chatTitle ? `[${obs.chatTitle}] ` : ""}${obs.senderName ? `${obs.senderName}: ` : ""}${obs.text}`, 96),
+        summary: boundText(obs.text, 500),
+        ...(obs.sourceUrl ? { url: obs.sourceUrl } : {}),
+        payload,
+        originRef: {
+          platform: obs.platform,
+          endpointId: obs.endpointId,
+          externalChatId: obs.externalChatId,
+          ...(obs.externalMessageId ? { externalMessageId: obs.externalMessageId } : {}),
+          ...(obs.replyContext ? { replyContext: obs.replyContext } : {}),
+          ...(obs.sourceUrl ? { url: obs.sourceUrl } : {}),
+        },
+        occurredAt: obs.timestamp || Date.now(),
+      };
+
+      const res = await this.processSignals(flow, [signal], { seedOnly: false });
+      dispatchedTotal += res.dispatched + res.updatedLinked;
+    }
+    return dispatchedTotal;
+  }
+
+  async ingestWebhook(
+    flowIdOrSlug: string,
+    payload: Record<string, unknown>,
+    secretToken?: string,
+  ): Promise<{ ok: boolean; flowId?: string; dispatched: number; queued: number; skipped: number; error?: string }> {
+    const flow = this.deps.store.findWebhookFlow(flowIdOrSlug);
+    if (!flow || flow.source.kind !== "webhook") {
+      return { ok: false, dispatched: 0, queued: 0, skipped: 0, error: "未找到匹配的 Webhook 连线流。" };
+    }
+    if (!flow.enabled) {
+      return { ok: false, flowId: flow.id, dispatched: 0, queued: 0, skipped: 0, error: "该 Webhook 连线流当前已停用。" };
+    }
+    if (flow.source.secretToken && flow.source.secretToken !== secretToken) {
+      return { ok: false, flowId: flow.id, dispatched: 0, queued: 0, skipped: 0, error: "Webhook 密钥校验失败。" };
+    }
+
+    const rawItems = Array.isArray(payload.items) ? payload.items : [payload];
+    const signals: ExternalSignal[] = rawItems
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+      .map((item, idx) => {
+        const entityKey = stringifyScalar(item.entityKey ?? item.id ?? item.key ?? "").trim()
+          || `webhook:${flow.id}:${computeSignalFingerprint(item).slice(0, 16)}:${idx}`;
+        return {
+          id: `sig:${randomUUID()}`,
+          sourceKind: "webhook",
+          sourceId: flow.id,
+          entityKey,
+          fingerprint: computeSignalFingerprint(item),
+          eventType: "triggered",
+          title: boundText(stringifyScalar(item.title ?? item.subject ?? item.name ?? "") || `Webhook 事件 (${entityKey})`, 100),
+          summary: boundText(stringifyScalar(item.summary ?? item.text ?? item.message ?? "") || stableJson(item), 500),
+          ...(typeof item.url === "string" && item.url.trim() ? { url: item.url.trim() } : {}),
+          payload: item,
+          originRef: item.originRef && typeof item.originRef === "object" ? (item.originRef as Record<string, unknown>) : undefined,
+          occurredAt: Date.now(),
+        };
+      });
+
+    const res = await this.processSignals(flow, signals, { seedOnly: false });
+    return {
+      ok: true,
+      flowId: flow.id,
+      dispatched: res.dispatched + res.updatedLinked,
+      queued: res.queued,
+      skipped: res.skipped,
+    };
+  }
+
+  async dryRunFlow(
+    flowInputOrId: string | SignalFlowRuleInput | SignalFlowRule,
+    sampleLimit = 6,
+  ): Promise<SignalFlowDryRunResult> {
+    const flowInput = typeof flowInputOrId === "string"
+      ? this.deps.store.getFlow(flowInputOrId)
+      : flowInputOrId;
+    if (!flowInput) {
+      return {
+        ok: false,
+        error: `未找到连线流规则：${String(flowInputOrId)}`,
+        totalFetched: 0,
+        matchedCount: 0,
+        wouldDispatchCount: 0,
+        skippedCount: 0,
+        samples: [],
+      };
+    }
+    const existing = flowInput.id ? this.deps.store.getFlow(flowInput.id) : undefined;
+    const pseudoFlow: SignalFlowRule = {
+      id: existing?.id ?? flowInput.id ?? `dryrun:${randomUUID()}`,
+      ...(flowInput.orgId ? { orgId: flowInput.orgId } : existing?.orgId ? { orgId: existing.orgId } : {}),
+      ...(flowInput.projectId ? { projectId: flowInput.projectId } : existing?.projectId ? { projectId: existing.projectId } : {}),
+      title: flowInput.title || "试跑预览",
+      ...(flowInput.description ? { description: flowInput.description } : {}),
+      enabled: true,
+      source: flowInput.source,
+      filter: flowInput.filter ?? {},
+      governor: normalizeGovernor(flowInput.governor),
+      target: flowInput.target,
+      effectPolicy: normalizeEffectPolicy(flowInput.effectPolicy),
+      seeded: existing?.seeded ?? false,
+      triggerCount: existing?.triggerCount ?? 0,
+      consecutiveErrors: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    try {
+      const fetched = await this.fetchSignalsFromSource(pseudoFlow, true);
+      if (fetched.error) {
+        return {
+          ok: false,
+          error: fetched.error,
+          totalFetched: 0,
+          matchedCount: 0,
+          wouldDispatchCount: 0,
+          skippedCount: 0,
+          samples: [],
+        };
+      }
+
+      const samples: SignalFlowDryRunSample[] = [];
+      let matchedCount = 0;
+      let wouldDispatchCount = 0;
+      let skippedCount = 0;
+
+      for (const signal of fetched.signals) {
+        const filterRes = evaluateSignalFilter(signal, pseudoFlow.filter);
+        const existingState = existing
+          ? this.deps.store.getEntityState(existing.id, signal.entityKey)
+          : undefined;
+        const dedup = classifySignalDedup({
+          signal,
+          existing: existingState,
+          dedupMode: pseudoFlow.governor.dedupMode,
+          cooldownSec: pseudoFlow.governor.cooldownSec,
+        });
+
+        const matched = filterRes.matched;
+        const wouldDispatch = matched && (dedup.action === "new" || dedup.action === "update_linked");
+        if (matched) matchedCount += 1;
+        if (wouldDispatch) wouldDispatchCount += 1;
+        else skippedCount += 1;
+
+        if (samples.length < sampleLimit) {
+          const ctx = buildSignalTemplateContext(signal);
+          let resolvedTargetPreview = "";
+          let resolvedProjectId: string | undefined;
+          let resolvedAgentId: string | undefined;
+          if (pseudoFlow.target.kind === "create_matter" || pseudoFlow.target.kind === "wake_or_create_matter") {
+            const route = resolveProjectRoute(
+              signal,
+              pseudoFlow.target.projectRouteRules,
+              pseudoFlow.target.projectId ?? pseudoFlow.projectId,
+              pseudoFlow.target.ownerAgentId,
+            );
+            resolvedProjectId = route.projectId;
+            resolvedAgentId = route.agentId;
+            resolvedTargetPreview = dedup.action === "update_linked"
+              ? `续接原任务 ${dedup.linkedTargetId}`
+              : `新建任务（${pseudoFlow.target.autonomyLevel ?? "L2_isolated_work"}）`;
+          } else if (pseudoFlow.target.kind === "run_micro_tool") {
+            resolvedTargetPreview = `运行 0-Token 微工具：${pseudoFlow.target.toolId}`;
+          } else if (pseudoFlow.target.kind === "write_knowledge") {
+            resolvedTargetPreview = pseudoFlow.target.destination === "project_wiki"
+              ? `写入项目 Wiki${pseudoFlow.target.stageForReview ? "（存草稿待确认）" : ""}`
+              : "写入统一记忆";
+          } else if (pseudoFlow.target.kind === "execute_action") {
+            resolvedTargetPreview = `${pseudoFlow.target.stageForReview !== false ? "暂存动作" : "直接执行"}：${pseudoFlow.target.actionType}`;
+          }
+
+          const plannedStagedActions = (pseudoFlow.effectPolicy.stagedActionTemplates ?? []).map((t) => ({
+            actionType: t.actionType,
+            title: interpolateSignalTemplate(t.title, ctx),
+            params: interpolateSignalParams(t.paramsTemplate, ctx),
+          }));
+
+          samples.push({
+            signal,
+            matched,
+            dedupAction: dedup.action,
+            ...(!matched && filterRes.reason ? { skipReason: filterRes.reason } : {}),
+            ...(matched && "reason" in dedup ? { skipReason: dedup.reason } : {}),
+            resolvedTargetPreview,
+            ...(resolvedProjectId ? { resolvedProjectId } : {}),
+            ...(resolvedAgentId ? { resolvedAgentId } : {}),
+            ...(plannedStagedActions.length > 0 ? { plannedStagedActions } : {}),
+          });
+        }
+      }
+
+      return {
+        ok: true,
+        totalFetched: fetched.signals.length,
+        matchedCount,
+        wouldDispatchCount,
+        skippedCount,
+        samples,
+        ...(fetched.schemaHints ? { schemaHints: fetched.schemaHints } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: errorMessage(err),
+        totalFetched: 0,
+        matchedCount: 0,
+        wouldDispatchCount: 0,
+        skippedCount: 0,
+        samples: [],
+      };
+    }
+  }
+
+  private async pollFlowInternal(
+    flow: SignalFlowRule,
+    forceFresh: boolean,
+  ): Promise<{
+    ok: boolean;
+    fetched: number;
+    dispatched: number;
+    updatedLinked: number;
+    queued: number;
+    skipped: number;
+    seeded: boolean;
+    error?: string;
+  }> {
+    if (this.inFlight.has(flow.id)) {
+      return { ok: true, fetched: 0, dispatched: 0, updatedLinked: 0, queued: 0, skipped: 0, seeded: false };
+    }
+    const intervalSec = this.getPollIntervalSec(flow);
+    if (intervalSec !== null) {
+      this.nextDueAt.set(flow.id, Date.now() + intervalSec * 1000);
+    }
+    this.inFlight.add(flow.id);
+
+    try {
+      const fetched = await this.fetchSignalsFromSource(flow, forceFresh);
+      const now = Date.now();
+      if (fetched.error) {
+        this.deps.store.recordPollState(flow.id, { polledAt: now, error: fetched.error });
+        this.deps.store.recordFlowRun({
+          flowId: flow.id,
+          outcome: "error",
+          summary: `数据源拉取失败：${fetched.error}`,
+        });
+        this.deps.onStateChanged?.();
+        return {
+          ok: false,
+          fetched: 0,
+          dispatched: 0,
+          updatedLinked: 0,
+          queued: 0,
+          skipped: 0,
+          seeded: false,
+          error: fetched.error,
+        };
+      }
+
+      const wantsSeed = !flow.seeded && Boolean(
+        ("seedExisting" in flow.source && flow.source.seedExisting === true)
+        || (flow.source.kind === "github_repo" && flow.source.seedExisting !== false),
+      );
+      const processed = await this.processSignals(flow, fetched.signals, { seedOnly: wantsSeed });
+
+      this.deps.store.recordPollState(flow.id, {
+        polledAt: now,
+        ...(fetched.nextCursor !== undefined ? { cursor: fetched.nextCursor } : {}),
+        seeded: true,
+        error: null,
+        incrementTrigger: processed.dispatched + processed.updatedLinked,
+        ...(processed.lastTriggeredAt ? { lastTriggeredAt: processed.lastTriggeredAt } : {}),
+        ...(processed.lastEventTitle ? { lastEventTitle: processed.lastEventTitle } : {}),
+      });
+      this.deps.onStateChanged?.();
+
+      return {
+        ok: true,
+        fetched: fetched.signals.length,
+        dispatched: processed.dispatched,
+        updatedLinked: processed.updatedLinked,
+        queued: processed.queued,
+        skipped: processed.skipped,
+        seeded: wantsSeed,
+      };
+    } catch (err) {
+      const msg = errorMessage(err);
+      this.deps.store.recordPollState(flow.id, { polledAt: Date.now(), error: msg });
+      this.deps.store.recordFlowRun({
+        flowId: flow.id,
+        outcome: "error",
+        summary: `执行异常：${msg}`,
+      });
+      this.deps.onStateChanged?.();
+      return {
+        ok: false,
+        fetched: 0,
+        dispatched: 0,
+        updatedLinked: 0,
+        queued: 0,
+        skipped: 0,
+        seeded: false,
+        error: msg,
+      };
+    } finally {
+      this.inFlight.delete(flow.id);
+    }
+  }
+
+  private async fetchSignalsFromSource(
+    flow: SignalFlowRule,
+    forceFresh: boolean,
+  ): Promise<{
+    signals: ExternalSignal[];
+    nextCursor?: string | null;
+    error?: string;
+    schemaHints?: { fields?: string[]; title?: string; tableId?: string };
+  }> {
+    const src = flow.source;
+    const now = Date.now();
+
+    if (src.kind === "feishu_bitable") {
+      const res = await this.deps.listFeishuBitableRecords({
+        ...(src.endpointId ? { endpointId: src.endpointId } : {}),
+        urlOrToken: src.urlOrToken,
+        ...(src.tableId ? { tableId: src.tableId } : {}),
+        ...(src.viewId ? { viewId: src.viewId } : {}),
+        ...(src.fieldNames?.length ? { fieldNames: src.fieldNames } : {}),
+        ...(src.filter ? { filter: src.filter } : {}),
+        ...(src.sort?.length ? { sort: src.sort } : {}),
+        maxRecords: src.maxRecords ?? 200,
+      });
+      if (!res.ok) {
+        return { signals: [], error: res.guidance.message || "读取飞书多维表格失败" };
+      }
+      const fieldSet = new Set<string>();
+      const signals: ExternalSignal[] = res.records.map((rec) => {
+        for (const k of Object.keys(rec.fields)) fieldSet.add(k);
+        const entityKey = `feishu:bitable:${res.appToken}:${res.tableId}:${rec.recordId}`;
+        const title = pickRecordTitle(rec.fields, src.titleField);
+        const summary = pickRecordSummary(rec.fields, src.summaryField);
+        return {
+          id: `sig:${randomUUID()}`,
+          sourceKind: "feishu_bitable",
+          sourceId: flow.id,
+          entityKey,
+          fingerprint: computeSignalFingerprint(rec.fields),
+          eventType: "triggered",
+          title,
+          summary,
+          ...(rec.recordUrl || res.url ? { url: rec.recordUrl ?? res.url } : {}),
+          payload: {
+            recordId: rec.recordId,
+            appToken: res.appToken,
+            tableId: res.tableId,
+            tableName: res.tableName ?? "",
+            bitableTitle: res.title ?? "",
+            fields: rec.fields,
+            ...(rec.createdTime ? { createdTime: rec.createdTime } : {}),
+            ...(rec.lastModifiedTime ? { lastModifiedTime: rec.lastModifiedTime } : {}),
+          },
+          originRef: {
+            platform: "feishu",
+            endpointId: res.endpointId,
+            urlOrToken: src.urlOrToken,
+            appToken: res.appToken,
+            tableId: res.tableId,
+            recordId: rec.recordId,
+            ...(rec.recordUrl || res.url ? { url: rec.recordUrl ?? res.url } : {}),
+          },
+          occurredAt: rec.lastModifiedTime ?? rec.createdTime ?? now,
+        };
+      });
+      return {
+        signals,
+        schemaHints: {
+          fields: [...fieldSet],
+          ...(res.title ? { title: res.title } : {}),
+          tableId: res.tableId,
+        },
+      };
+    }
+
+    if (src.kind === "micro_tool") {
+      const ran = await this.deps.runMicroTool({
+        toolId: src.toolId,
+        input: {
+          ...(src.toolInput ?? {}),
+          cursor: flow.cursor ?? null,
+          flowId: flow.id,
+        },
+        ...(flow.projectId ? { projectId: flow.projectId } : {}),
+      });
+      const out = ran.output;
+      if (out === null || out === undefined || out === false) {
+        return { signals: [] };
+      }
+      let rawItems: unknown[] = [];
+      let nextCursor: string | null | undefined;
+      if (Array.isArray(out)) {
+        rawItems = out;
+      } else if (typeof out === "object") {
+        const rec = out as Record<string, unknown>;
+        if (rec.skip === true || rec.skipped === true || rec.changed === false) {
+          return { signals: [], ...(typeof rec.cursor === "string" ? { nextCursor: rec.cursor } : {}) };
+        }
+        if (typeof rec.cursor === "string") nextCursor = rec.cursor;
+        if (Array.isArray(rec.items)) rawItems = rec.items;
+        else if (Array.isArray(rec.signals)) rawItems = rec.signals;
+        else if (Array.isArray(rec.records)) rawItems = rec.records;
+        else rawItems = [rec];
+      } else if (typeof out === "string" && out.trim()) {
+        rawItems = [{ text: out.trim() }];
+      }
+
+      const signals: ExternalSignal[] = rawItems.map((item, idx) => {
+        const obj = (item && typeof item === "object" && !Array.isArray(item))
+          ? (item as Record<string, unknown>)
+          : { value: item };
+        const entityKey = stringifyScalar(obj.entityKey ?? obj.id ?? obj.key ?? "").trim()
+          || `tool:${src.toolId}:${computeSignalFingerprint(obj).slice(0, 16)}:${idx}`;
+        const payload = (obj.payload && typeof obj.payload === "object" && !Array.isArray(obj.payload))
+          ? (obj.payload as Record<string, unknown>)
+          : obj;
+        const fp = typeof obj.fingerprint === "string" && obj.fingerprint.trim()
+          ? obj.fingerprint.trim()
+          : computeSignalFingerprint(payload);
+        return {
+          id: `sig:${randomUUID()}`,
+          sourceKind: "micro_tool",
+          sourceId: flow.id,
+          entityKey,
+          fingerprint: fp,
+          eventType: "triggered",
+          title: boundText(stringifyScalar(obj.title ?? obj.name ?? "") || pickRecordTitle(payload), 100),
+          summary: boundText(stringifyScalar(obj.summary ?? obj.text ?? "") || pickRecordSummary(payload), 500),
+          ...(typeof obj.url === "string" && obj.url.trim() ? { url: obj.url.trim() } : {}),
+          payload,
+          ...(obj.originRef && typeof obj.originRef === "object" ? { originRef: obj.originRef as Record<string, unknown> } : {}),
+          occurredAt: typeof obj.occurredAt === "number" ? obj.occurredAt : now,
+        };
+      });
+      return { signals, nextCursor };
+    }
+
+    if (src.kind === "github_repo") {
+      if (!this.deps.listGitHubIssues) {
+        return { signals: [], error: "GitHub 数据源适配器未启用。" };
+      }
+      const events = src.events?.length ? src.events : ["issues_opened", "issue_comments"];
+      const wantIssues = events.includes("issues_opened") || events.includes("pr_opened");
+      const wantComments = events.includes("issue_comments") || events.includes("pr_comments");
+      const selfLogin = (this.deps.getGitHubEndpointLogin?.(src.endpointId) ?? "").trim().toLowerCase();
+      const signals: ExternalSignal[] = [];
+
+      if (wantIssues) {
+        const etagKey = `${flow.id}:gh_issues`;
+        const res = await this.deps.listGitHubIssues({
+          endpointId: src.endpointId,
+          repo: src.repo,
+          etag: forceFresh ? undefined : this.etags.get(etagKey),
+        });
+        if (res.etag) this.etags.set(etagKey, res.etag);
+        if (!res.notModified) {
+          for (const issue of [...res.items].reverse()) {
+            const evType = issue.isPullRequest ? "pr_opened" : "issues_opened";
+            if (!events.includes(evType)) continue;
+            if (src.ignoreSelf !== false && selfLogin && issue.authorLogin.toLowerCase() === selfLogin) continue;
+            if (src.labelFilter?.length) {
+              const have = new Set(issue.labels.map((l) => l.toLowerCase()));
+              if (!src.labelFilter.some((f) => have.has(f.toLowerCase()))) continue;
+            }
+            signals.push({
+              id: `sig:${randomUUID()}`,
+              sourceKind: "github_repo",
+              sourceId: flow.id,
+              entityKey: `github:${src.repo}:${issue.isPullRequest ? "pr" : "issue"}:${issue.id}`,
+              fingerprint: computeSignalFingerprint({ title: issue.title, body: issue.body, labels: issue.labels, state: issue.state }),
+              eventType: "triggered",
+              title: `#${issue.number} ${issue.title}`,
+              summary: boundText(issue.body || issue.title, 500),
+              url: issue.htmlUrl,
+              payload: {
+                eventType: evType,
+                repo: src.repo,
+                issueNumber: issue.number,
+                title: issue.title,
+                body: issue.body,
+                authorLogin: issue.authorLogin,
+                labels: issue.labels,
+                isPullRequest: issue.isPullRequest,
+                state: issue.state,
+              },
+              originRef: {
+                platform: "github",
+                endpointId: src.endpointId,
+                repo: src.repo,
+                issueNumber: issue.number,
+                url: issue.htmlUrl,
+              },
+              occurredAt: Date.parse(issue.createdAt) || now,
+            });
+          }
+        }
+      }
+
+      if (wantComments && this.deps.listGitHubComments) {
+        const etagKey = `${flow.id}:gh_comments`;
+        const res = await this.deps.listGitHubComments({
+          endpointId: src.endpointId,
+          repo: src.repo,
+          etag: forceFresh ? undefined : this.etags.get(etagKey),
+        });
+        if (res.etag) this.etags.set(etagKey, res.etag);
+        if (!res.notModified) {
+          for (const comment of [...res.items].reverse()) {
+            if (src.ignoreSelf !== false && selfLogin && comment.authorLogin.toLowerCase() === selfLogin) continue;
+            signals.push({
+              id: `sig:${randomUUID()}`,
+              sourceKind: "github_repo",
+              sourceId: flow.id,
+              entityKey: `github:${src.repo}:comment:${comment.id}`,
+              fingerprint: computeSignalFingerprint({ body: comment.body }),
+              eventType: "triggered",
+              title: `#${comment.issueNumber} 新评论 (@${comment.authorLogin})`,
+              summary: boundText(comment.body, 500),
+              url: comment.htmlUrl,
+              payload: {
+                eventType: "issue_comments",
+                repo: src.repo,
+                issueNumber: comment.issueNumber,
+                commentId: comment.id,
+                authorLogin: comment.authorLogin,
+                body: comment.body,
+              },
+              originRef: {
+                platform: "github",
+                endpointId: src.endpointId,
+                repo: src.repo,
+                issueNumber: comment.issueNumber,
+                commentId: comment.id,
+                url: comment.htmlUrl,
+              },
+              occurredAt: Date.parse(comment.createdAt) || now,
+            });
+          }
+        }
+      }
+
+      return { signals };
+    }
+
+    if (src.kind === "web_url") {
+      const fetchFn = this.deps.fetcher ?? fetch;
+      const resp = await fetchFn(src.url, {
+        headers: { "user-agent": "Keyline-SignalFlow/1.0" },
+      });
+      if (!resp.ok) {
+        return { signals: [], error: `HTTP ${resp.status} ${resp.statusText}` };
+      }
+      const rawText = await resp.text();
+      const { extracted, hash } = extractWebWatcherContent(rawText, {
+        extractMode: src.extractMode ?? "text",
+        ...(src.selector ? { selector: src.selector } : {}),
+      });
+      return {
+        signals: [
+          {
+            id: `sig:${randomUUID()}`,
+            sourceKind: "web_url",
+            sourceId: flow.id,
+            entityKey: `web:${src.url}`,
+            fingerprint: hash || computeSignalFingerprint(extracted),
+            eventType: "updated",
+            title: `网页变更：${src.url}`,
+            summary: boundText(extracted, 600),
+            url: src.url,
+            payload: { url: src.url, content: boundText(extracted, 12_000), selector: src.selector ?? "" },
+            originRef: { url: src.url },
+            occurredAt: now,
+          },
+        ],
+      };
+    }
+
+    if (src.kind === "folder") {
+      const rootDir = resolve(src.folderPath);
+      if (!existsSync(rootDir)) {
+        return { signals: [], error: `目录不存在：${src.folderPath}` };
+      }
+      const exts = (src.extensions ?? []).map((e) => (e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`));
+      const globRe = src.globPattern?.trim() ? globToRegExp(src.globPattern.trim()) : null;
+      const signals: ExternalSignal[] = [];
+
+      const scan = (dir: string, depth: number) => {
+        if (depth > 4 || signals.length >= 200) return;
+        let entries: ReturnType<typeof readdirSync>;
+        try {
+          entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (entry.name.startsWith(".")) continue;
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (src.recursive) scan(full, depth + 1);
+            continue;
+          }
+          if (!entry.isFile()) continue;
+          if (exts.length > 0 && !exts.includes(extname(entry.name).toLowerCase())) continue;
+          const rel = relative(rootDir, full);
+          if (globRe && !globRe.test(entry.name) && !globRe.test(rel)) continue;
+          try {
+            const st = statSync(full);
+            signals.push({
+              id: `sig:${randomUUID()}`,
+              sourceKind: "folder",
+              sourceId: flow.id,
+              entityKey: `fs:${full}`,
+              fingerprint: computeSignalFingerprint({ size: st.size, mtimeMs: Math.floor(st.mtimeMs) }),
+              eventType: "triggered",
+              title: entry.name,
+              summary: `${rel} (${st.size} bytes)`,
+              payload: {
+                filePath: full,
+                fileName: entry.name,
+                relativePath: rel,
+                folderPath: rootDir,
+                size: st.size,
+                mtimeMs: Math.floor(st.mtimeMs),
+              },
+              originRef: { filePath: full, folderPath: rootDir },
+              occurredAt: Math.floor(st.mtimeMs),
+            });
+          } catch {
+            // Skip unreadable file
+          }
+        }
+      };
+      scan(rootDir, 0);
+      return { signals };
+    }
+
+    return { signals: [] };
+  }
+
+  private async processSignals(
+    flow: SignalFlowRule,
+    signals: ExternalSignal[],
+    opts: { seedOnly: boolean },
+  ): Promise<{
+    dispatched: number;
+    updatedLinked: number;
+    queued: number;
+    skipped: number;
+    lastTriggeredAt?: number;
+    lastEventTitle?: string;
+  }> {
+    const now = Date.now();
+    const globalSettings = this.deps.store.getGlobalSettings();
+    const startOfDay = new Date(now);
+    startOfDay.setHours(0, 0, 0, 0);
+    let dispatchedToday = this.deps.store.countDispatchedSince(flow.id, startOfDay.getTime());
+    let dispatchedThisRun = 0;
+    let updatedLinked = 0;
+    let queued = 0;
+    let skipped = 0;
+    let lastTriggeredAt: number | undefined;
+    let lastEventTitle: string | undefined;
+
+    for (const signal of signals) {
+      if (this.closed) break;
+
+      const filterRes = evaluateSignalFilter(signal, flow.filter);
+      if (!filterRes.matched) {
+        skipped += 1;
+        continue;
+      }
+
+      // Optional 0-Token micro-tool predicate filter
+      if (flow.filter.filterToolId) {
+        try {
+          const predOut = await this.deps.runMicroTool({
+            toolId: flow.filter.filterToolId,
+            input: { signal, payload: signal.payload },
+            ...(flow.projectId ? { projectId: flow.projectId } : {}),
+          });
+          const raw = predOut.output;
+          const passed = raw === true || (raw && typeof raw === "object" && (raw as Record<string, unknown>).matched !== false && (raw as Record<string, unknown>).skip !== true);
+          if (!passed) {
+            skipped += 1;
+            continue;
+          }
+        } catch {
+          skipped += 1;
+          continue;
+        }
+      }
+
+      const existing = this.deps.store.getEntityState(flow.id, signal.entityKey);
+
+      if (opts.seedOnly) {
+        this.deps.store.upsertEntityState({
+          sourceId: flow.id,
+          entityKey: signal.entityKey,
+          flowId: flow.id,
+          sourceKind: signal.sourceKind,
+          title: signal.title,
+          sourceUrl: signal.url,
+          fingerprint: signal.fingerprint,
+          status: existing?.status ?? "completed",
+          originRef: signal.originRef,
+          at: now,
+        });
+        skipped += 1;
+        continue;
+      }
+
+      const dedup = classifySignalDedup({
+        signal,
+        existing,
+        dedupMode: flow.governor.dedupMode,
+        cooldownSec: flow.governor.cooldownSec,
+        now,
+      });
+
+      if (dedup.action !== "new" && dedup.action !== "update_linked") {
+        skipped += 1;
+        continue;
+      }
+
+      // Batch aggregation window: collect multiple signals into a single aggregated dispatch
+      if (flow.governor.batchWindowSec > 0 && dedup.action === "new") {
+        this.deps.store.upsertEntityState({
+          sourceId: flow.id,
+          entityKey: signal.entityKey,
+          flowId: flow.id,
+          sourceKind: signal.sourceKind,
+          title: signal.title,
+          sourceUrl: signal.url,
+          fingerprint: signal.fingerprint,
+          status: "queued",
+          originRef: signal.originRef,
+          at: now,
+        });
+        this.deps.store.enqueueBatchSignal(flow.id, signal.entityKey, signal, flow.governor.batchWindowSec, now);
+        this.deps.store.recordFlowRun({
+          flowId: flow.id,
+          signalEntityKey: signal.entityKey,
+          signalTitle: signal.title,
+          outcome: "batched",
+          summary: `已进入 ${flow.governor.batchWindowSec}s 聚合窗口等待合并处理`,
+        });
+        queued += 1;
+        continue;
+      }
+
+      // Optional AI Triage (only after 0-Token rules and dedup pass!)
+      let aiProjectOverride: string | undefined;
+      let aiAgentOverride: string | undefined;
+      if (flow.filter.aiTriageEnabled && this.deps.aiTriageSignal) {
+        try {
+          const triage = await this.deps.aiTriageSignal({
+            flow,
+            signal,
+            instruction: flow.filter.aiTriageInstruction?.trim() || "判断该信号是否值得触发处理，如属于噪音或无关内容则返回 pass=false。",
+          });
+          if (!triage.pass) {
+            this.deps.store.upsertEntityState({
+              sourceId: flow.id,
+              entityKey: signal.entityKey,
+              flowId: flow.id,
+              sourceKind: signal.sourceKind,
+              title: signal.title,
+              sourceUrl: signal.url,
+              fingerprint: signal.fingerprint,
+              status: "completed",
+              originRef: signal.originRef,
+              at: now,
+            });
+            this.deps.store.recordFlowRun({
+              flowId: flow.id,
+              signalEntityKey: signal.entityKey,
+              signalTitle: signal.title,
+              outcome: "skipped",
+              summary: `AI 轻分诊跳过：${triage.reason || "无需处理"}`,
+            });
+            skipped += 1;
+            continue;
+          }
+          aiProjectOverride = triage.suggestedProjectId;
+          aiAgentOverride = triage.suggestedAgentId;
+        } catch {
+          // Non-fatal: continue with deterministic routing
+        }
+      }
+
+      // Governor checks for new dispatches (updating an already-linked active Matter bypasses new-matter cap)
+      const needsMatterSlot = (flow.target.kind === "create_matter" || flow.target.kind === "wake_or_create_matter")
+        && dedup.action === "new";
+      if (dispatchedThisRun >= flow.governor.maxDispatchPerRun || dispatchedToday >= flow.governor.dailyDispatchLimit) {
+        this.deps.store.upsertEntityState({
+          sourceId: flow.id,
+          entityKey: signal.entityKey,
+          flowId: flow.id,
+          sourceKind: signal.sourceKind,
+          title: signal.title,
+          sourceUrl: signal.url,
+          fingerprint: signal.fingerprint,
+          status: "queued",
+          originRef: signal.originRef,
+          at: now,
+        });
+        this.deps.store.recordFlowRun({
+          flowId: flow.id,
+          signalEntityKey: signal.entityKey,
+          signalTitle: signal.title,
+          outcome: "queued",
+          summary: dispatchedToday >= flow.governor.dailyDispatchLimit
+            ? `已达当日触发上限（${flow.governor.dailyDispatchLimit}），暂存排队`
+            : `已达单次扇出上限（${flow.governor.maxDispatchPerRun}），下轮继续`,
+        });
+        queued += 1;
+        continue;
+      }
+
+      if (needsMatterSlot) {
+        const flowActive = this.deps.countActiveFlowMatters(flow.id);
+        const globalActive = this.deps.countActiveFlowMatters();
+        if (flowActive >= flow.governor.maxConcurrentActive || globalActive >= globalSettings.maxConcurrentFlowMatters) {
+          this.deps.store.upsertEntityState({
+            sourceId: flow.id,
+            entityKey: signal.entityKey,
+            flowId: flow.id,
+            sourceKind: signal.sourceKind,
+            title: signal.title,
+            sourceUrl: signal.url,
+            fingerprint: signal.fingerprint,
+            status: "queued",
+            originRef: signal.originRef,
+            at: now,
+          });
+          this.deps.store.recordFlowRun({
+            flowId: flow.id,
+            signalEntityKey: signal.entityKey,
+            signalTitle: signal.title,
+            outcome: "queued",
+            summary: `并发闸门限流（本规则活跃 ${flowActive}/${flow.governor.maxConcurrentActive}，全局 ${globalActive}/${globalSettings.maxConcurrentFlowMatters}），自动排队等待`,
+          });
+          queued += 1;
+          continue;
+        }
+      }
+
+      const dispatchOutcome = await this.dispatchSingleSignal(flow, signal, dedup, {
+        projectOverride: aiProjectOverride,
+        agentOverride: aiAgentOverride,
+      });
+
+      if (dispatchOutcome.kind === "updated_linked") {
+        updatedLinked += 1;
+      } else {
+        dispatchedThisRun += 1;
+        dispatchedToday += 1;
+      }
+      lastTriggeredAt = now;
+      lastEventTitle = signal.title || signal.entityKey;
+    }
+
+    return {
+      dispatched: dispatchedThisRun,
+      updatedLinked,
+      queued,
+      skipped,
+      lastTriggeredAt,
+      lastEventTitle,
+    };
+  }
+
+  private async flushBatchForFlow(flowId: string): Promise<void> {
+    const flow = this.deps.store.getFlow(flowId);
+    const rows = this.deps.store.drainBatchForFlow(flowId);
+    if (!flow || !flow.enabled || rows.length === 0) return;
+
+    const signals: ExternalSignal[] = [];
+    for (const row of rows) {
+      try {
+        signals.push(JSON.parse(row.signalJson) as ExternalSignal);
+      } catch {
+        // Ignore malformed
+      }
+    }
+    if (signals.length === 0) return;
+
+    const batchKey = `batch:${flow.id}:${Date.now()}`;
+    const combinedSummary = signals
+      .map((s, idx) => `${idx + 1}. ${s.title || s.entityKey}\n   ${boundText(s.summary || "", 200)}`)
+      .join("\n");
+    const aggregated: ExternalSignal = {
+      id: `sig:${randomUUID()}`,
+      sourceKind: signals[0]!.sourceKind,
+      sourceId: flow.id,
+      entityKey: batchKey,
+      fingerprint: computeSignalFingerprint(signals.map((s) => s.fingerprint)),
+      eventType: "triggered",
+      title: `${flow.title} · 聚合 ${signals.length} 条信号`,
+      summary: boundText(combinedSummary, 2_400),
+      payload: {
+        batchCount: signals.length,
+        items: signals.map((s) => ({
+          entityKey: s.entityKey,
+          title: s.title,
+          summary: s.summary,
+          url: s.url,
+          payload: s.payload,
+        })),
+      },
+      occurredAt: Date.now(),
+    };
+
+    const outcome = await this.dispatchSingleSignal(flow, aggregated, { action: "new" });
+    for (const sig of signals) {
+      this.deps.store.upsertEntityState({
+        sourceId: flow.id,
+        entityKey: sig.entityKey,
+        flowId: flow.id,
+        sourceKind: sig.sourceKind,
+        title: sig.title,
+        sourceUrl: sig.url,
+        fingerprint: sig.fingerprint,
+        status: "completed",
+        ...(outcome.targetKind ? { linkedTargetKind: outcome.targetKind } : {}),
+        ...(outcome.targetId ? { linkedTargetId: outcome.targetId } : {}),
+        incrementTrigger: true,
+        originRef: sig.originRef,
+      });
+    }
+    this.deps.store.recordPollState(flow.id, {
+      polledAt: Date.now(),
+      incrementTrigger: 1,
+      lastTriggeredAt: Date.now(),
+      lastEventTitle: aggregated.title,
+    });
+    this.deps.onStateChanged?.();
+  }
+
+  private async dispatchSingleSignal(
+    flow: SignalFlowRule,
+    signal: ExternalSignal,
+    dedup: Extract<SignalDedupDecision, { action: "new" | "update_linked" }>,
+    overrides: { projectOverride?: string; agentOverride?: string } = {},
+  ): Promise<{
+    kind: "dispatched" | "updated_linked";
+    targetKind?: SignalEntityState["linkedTargetKind"];
+    targetId?: string;
+  }> {
+    const now = Date.now();
+    const ctx = buildSignalTemplateContext(signal);
+    const target = flow.target;
+
+    // 1. Update already-linked active/waiting Matter instead of creating duplicate
+    if (
+      dedup.action === "update_linked"
+      && dedup.linkedTargetKind === "matter"
+      && (target.kind === "create_matter" || target.kind === "wake_or_create_matter")
+      && this.deps.isMatterActiveOrWaiting(dedup.linkedTargetId)
+    ) {
+      const wakeText = target.kind === "wake_or_create_matter" && target.wakeInstructionTemplate?.trim()
+        ? interpolateSignalTemplate(target.wakeInstructionTemplate, ctx)
+        : [
+            `【关联外部信号更新 · ${flow.title}】`,
+            `标题：${signal.title || signal.entityKey}`,
+            ...(signal.url ? [`原链接：${signal.url}`] : []),
+            "",
+            "最新内容快照：",
+            boundText(signal.summary || JSON.stringify(signal.payload, null, 2), 3_000),
+            "",
+            "请结合以上最新变更更新当前任务进展。",
+          ].join("\n");
+
+      await this.deps.wakeMatter({
+        matterId: dedup.linkedTargetId,
+        instruction: wakeText,
+        signal,
+      });
+      this.deps.store.upsertEntityState({
+        sourceId: flow.id,
+        entityKey: signal.entityKey,
+        flowId: flow.id,
+        sourceKind: signal.sourceKind,
+        title: signal.title,
+        sourceUrl: signal.url,
+        fingerprint: signal.fingerprint,
+        status: "active",
+        linkedTargetKind: "matter",
+        linkedTargetId: dedup.linkedTargetId,
+        incrementTrigger: true,
+        originRef: signal.originRef,
+        at: now,
+      });
+      this.deps.store.recordFlowRun({
+        flowId: flow.id,
+        signalEntityKey: signal.entityKey,
+        signalTitle: signal.title,
+        outcome: "updated_linked",
+        targetKind: target.kind,
+        targetId: dedup.linkedTargetId,
+        summary: `外部内容变更，已自动续接到原任务 ${dedup.linkedTargetId}`,
+      });
+      return { kind: "updated_linked", targetKind: "matter", targetId: dedup.linkedTargetId };
+    }
+
+    // 2. Pure 0-Token Micro-Tool Target
+    if (target.kind === "run_micro_tool") {
+      const input = target.inputTemplate
+        ? interpolateSignalParams(target.inputTemplate, ctx)
+        : { signal, payload: signal.payload, title: signal.title, summary: signal.summary, url: signal.url };
+      const ran = await this.deps.runMicroTool({
+        toolId: target.toolId,
+        input,
+        ...(flow.projectId ? { projectId: flow.projectId } : {}),
+      });
+      this.deps.store.upsertEntityState({
+        sourceId: flow.id,
+        entityKey: signal.entityKey,
+        flowId: flow.id,
+        sourceKind: signal.sourceKind,
+        title: signal.title,
+        sourceUrl: signal.url,
+        fingerprint: signal.fingerprint,
+        status: "completed",
+        linkedTargetKind: "tool",
+        linkedTargetId: target.toolId,
+        incrementTrigger: true,
+        originRef: signal.originRef,
+        at: now,
+      });
+      this.deps.store.recordFlowRun({
+        flowId: flow.id,
+        signalEntityKey: signal.entityKey,
+        signalTitle: signal.title,
+        outcome: "dispatched",
+        targetKind: "run_micro_tool",
+        targetId: target.toolId,
+        summary: `0-Token 微工具已执行：${boundText(ran.outputText || "完成", 160)}`,
+      });
+      return { kind: "dispatched", targetKind: "tool", targetId: target.toolId };
+    }
+
+    // 3. Direct or Staged Action Target (no Matter needed!)
+    if (target.kind === "execute_action") {
+      const params = interpolateSignalParams(target.paramsTemplate, ctx);
+      const title = target.titleTemplate
+        ? interpolateSignalTemplate(target.titleTemplate, ctx)
+        : `${flow.title} · ${signal.title || signal.entityKey}`;
+      const summary = target.summaryTemplate
+        ? interpolateSignalTemplate(target.summaryTemplate, ctx)
+        : signal.summary;
+      const shouldStage = target.stageForReview ?? (flow.effectPolicy.defaultWriteMode === "stage_for_review");
+      const actionInput: StagedActionInput = {
+        ...(flow.orgId ? { orgId: flow.orgId } : {}),
+        flowId: flow.id,
+        signalSourceId: flow.id,
+        signalEntityKey: signal.entityKey,
+        actionType: target.actionType,
+        title: boundText(title, 120),
+        ...(summary ? { summary: boundText(summary, 320) } : {}),
+        params,
+        ...(signal.url ? { originUrl: signal.url } : {}),
+      };
+      let targetId: string;
+      let runSummary: string;
+      if (shouldStage) {
+        const staged = this.deps.stageAction(actionInput);
+        targetId = staged.id;
+        runSummary = `已暂存动作草稿「${staged.title}」，等待人类拍板执行`;
+      } else {
+        const res = await this.deps.executeActionImmediately(actionInput);
+        targetId = res.actionId;
+        runSummary = res.ok ? `已直接执行动作「${title}」` : `执行动作失败：${res.error || "未知错误"}`;
+      }
+      this.deps.store.upsertEntityState({
+        sourceId: flow.id,
+        entityKey: signal.entityKey,
+        flowId: flow.id,
+        sourceKind: signal.sourceKind,
+        title: signal.title,
+        sourceUrl: signal.url,
+        fingerprint: signal.fingerprint,
+        status: "completed",
+        linkedTargetKind: "action",
+        linkedTargetId: targetId,
+        incrementTrigger: true,
+        originRef: signal.originRef,
+        at: now,
+      });
+      this.deps.store.recordFlowRun({
+        flowId: flow.id,
+        signalEntityKey: signal.entityKey,
+        signalTitle: signal.title,
+        outcome: "dispatched",
+        targetKind: "execute_action",
+        targetId,
+        summary: runSummary,
+      });
+      return { kind: "dispatched", targetKind: "action", targetId };
+    }
+
+    // 4. Write Knowledge (Memory / Project Wiki)
+    if (target.kind === "write_knowledge") {
+      const prompt = target.promptTemplate?.trim()
+        ? interpolateSignalTemplate(target.promptTemplate, ctx)
+        : [
+            `请将以下来自「${flow.title}」的信号提炼整理后写入${target.destination === "project_wiki" ? "项目 Wiki" : "长期记忆"}：`,
+            `标题：${signal.title || signal.entityKey}`,
+            ...(signal.url ? [`来源：${signal.url}`] : []),
+            "",
+            boundText(signal.summary || JSON.stringify(signal.payload, null, 2), 4_000),
+          ].join("\n");
+      const stageForReview = target.stageForReview ?? (flow.effectPolicy.defaultWriteMode === "stage_for_review");
+      const res = await this.deps.writeKnowledge({
+        orgId: flow.orgId,
+        destination: target.destination,
+        projectId: target.projectId ?? flow.projectId,
+        wikiPath: target.wikiPath,
+        agentId: target.agentId,
+        prompt,
+        stageForReview,
+        flow,
+        signal,
+      });
+      this.deps.store.upsertEntityState({
+        sourceId: flow.id,
+        entityKey: signal.entityKey,
+        flowId: flow.id,
+        sourceKind: signal.sourceKind,
+        title: signal.title,
+        sourceUrl: signal.url,
+        fingerprint: signal.fingerprint,
+        status: "completed",
+        linkedTargetKind: target.destination === "project_wiki" ? "wiki" : "memory",
+        ...(res.targetId ? { linkedTargetId: res.targetId } : {}),
+        incrementTrigger: true,
+        originRef: signal.originRef,
+        at: now,
+      });
+      this.deps.store.recordFlowRun({
+        flowId: flow.id,
+        signalEntityKey: signal.entityKey,
+        signalTitle: signal.title,
+        outcome: "dispatched",
+        targetKind: "write_knowledge",
+        ...(res.targetId ? { targetId: res.targetId } : {}),
+        summary: res.summary,
+      });
+      return {
+        kind: "dispatched",
+        targetKind: target.destination === "project_wiki" ? "wiki" : "memory",
+        targetId: res.targetId,
+      };
+    }
+
+    // 5. Create Matter (or fallback from wake_or_create_matter)
+    const route = resolveProjectRoute(
+      signal,
+      target.projectRouteRules,
+      overrides.projectOverride ?? target.projectId ?? flow.projectId,
+      overrides.agentOverride ?? target.ownerAgentId,
+    );
+    const title = target.titleTemplate?.trim()
+      ? boundText(interpolateSignalTemplate(target.titleTemplate, ctx), 120)
+      : boundText(signal.title || `${flow.title} · ${signal.entityKey}`, 120);
+
+    const bodyCore = target.promptTemplate?.trim()
+      ? interpolateSignalTemplate(target.promptTemplate, ctx)
+      : [
+          `【连线流触发 · ${flow.title}】`,
+          `标题：${signal.title || signal.entityKey}`,
+          ...(signal.url ? [`原链接：${signal.url}`] : []),
+          `外部实体键：\`${signal.entityKey}\``,
+          "",
+          "数据内容：",
+          "```json",
+          boundText(JSON.stringify(signal.payload, null, 2), 6_000),
+          "```",
+          ...(signal.originRef
+            ? ["", `回写定位信息（originRef）：\`${JSON.stringify(signal.originRef)}\``]
+            : []),
+        ].join("\n");
+
+    const autonomyGuide = buildAutonomyDirective(target.autonomyLevel, flow, signal);
+    const fullPrompt = `${bodyCore}\n\n${autonomyGuide}`.trim();
+
+    const created = await this.deps.createMatter({
+      orgId: flow.orgId,
+      projectId: route.projectId,
+      ownerAgentId: route.agentId,
+      title,
+      text: fullPrompt,
+      safetyMode: target.safetyMode,
+      flowId: flow.id,
+      flowTitle: flow.title,
+      signal,
+      effectPolicy: flow.effectPolicy,
+    });
+
+    this.deps.store.upsertEntityState({
+      sourceId: flow.id,
+      entityKey: signal.entityKey,
+      flowId: flow.id,
+      sourceKind: signal.sourceKind,
+      title: signal.title,
+      sourceUrl: signal.url,
+      fingerprint: signal.fingerprint,
+      status: "active",
+      linkedTargetKind: "matter",
+      linkedTargetId: created.taskId,
+      incrementTrigger: true,
+      originRef: signal.originRef,
+      at: now,
+    });
+    this.deps.store.recordFlowRun({
+      flowId: flow.id,
+      signalEntityKey: signal.entityKey,
+      signalTitle: signal.title,
+      outcome: "dispatched",
+      targetKind: target.kind,
+      targetId: created.taskId,
+      summary: `已自动立项「${created.title}」`,
+    });
+    return { kind: "dispatched", targetKind: "matter", targetId: created.taskId };
+  }
+}

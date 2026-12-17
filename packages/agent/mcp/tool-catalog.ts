@@ -697,6 +697,71 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       },
       { expose: true },
     );
+
+    register(
+      {
+        name: "action_stage",
+        description: "Stage an external or local write side-effect action (PR creation, Feishu Bitable record update/create, Feishu doc comment, connector reply, GitHub comment, project Wiki write, workspace apply, or micro-tool run) into the human review queue WITHOUT blocking your turn. The owner can review, edit, and approve-execute all staged actions in one click.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            actionType: {
+              type: "string",
+              enum: [
+                "workspace_apply",
+                "git_create_pr",
+                "feishu_bitable_update",
+                "feishu_bitable_create",
+                "feishu_doc_comment",
+                "connector_reply",
+                "github_issue_comment",
+                "project_wiki_write",
+                "micro_tool_run",
+              ],
+            },
+            title: { type: "string", description: "Concise human-readable title of the staged action." },
+            summary: { type: "string", description: "Short preview explaining what this action will do when approved." },
+            params: { type: "object", description: "Structured execution parameters for this actionType (supports {{prUrl}}, {{branchName}}, {{summary}} chained variables)." },
+            originUrl: { type: "string", description: "Optional link back to the external source record/message." },
+            selected: { type: "boolean", description: "Default true; whether pre-checked in the human review queue." },
+          },
+          required: ["actionType", "title", "params"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "action_stage_list",
+        description: "List staged side-effect actions attached to the current Matter (or recent standalone staged actions).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            includeCompleted: { type: "boolean" },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "action_stage_cancel",
+        description: "Cancel a previously staged action by `actionId`.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            actionId: { type: "string" },
+          },
+          required: ["actionId"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
   }
 
   // 7. Basic Team Collab & Verification
@@ -1471,6 +1536,93 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
 
     register(
       {
+        name: "feishu_bitable_inspect",
+        description: "Inspect a Feishu Bitable (or Wiki-embedded Bitable) URL/token to retrieve its tables, views, field names/types/options, and sample records.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            urlOrToken: { type: "string" },
+            tableId: { type: "string" },
+            viewId: { type: "string" },
+            sampleCount: { type: "integer" },
+            endpointId: { type: "string" },
+            authMode: { type: "string", enum: ["auto", "user", "bot"] },
+          },
+          required: ["urlOrToken"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeFeishuHot, toolset: "feishu" },
+    );
+
+    register(
+      {
+        name: "feishu_bitable_update_record",
+        description: "Update fields of a Feishu Bitable record. Pass `stageForReview: true` (recommended for autonomous tasks) to stage the update in the owner's review queue instead of mutating Feishu immediately.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            urlOrToken: { type: "string" },
+            tableId: { type: "string" },
+            recordId: { type: "string" },
+            fields: { type: "object" },
+            endpointId: { type: "string" },
+            authMode: { type: "string", enum: ["auto", "user", "bot"] },
+            stageForReview: { type: "boolean" },
+            stageTitle: { type: "string" },
+          },
+          required: ["urlOrToken", "recordId", "fields"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeFeishuAll, toolset: "feishu" },
+    );
+
+    register(
+      {
+        name: "feishu_bitable_create_record",
+        description: "Create a new record in a Feishu Bitable. Pass `stageForReview: true` to stage it for owner sign-off instead of writing immediately.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            urlOrToken: { type: "string" },
+            tableId: { type: "string" },
+            fields: { type: "object" },
+            endpointId: { type: "string" },
+            authMode: { type: "string", enum: ["auto", "user", "bot"] },
+            stageForReview: { type: "boolean" },
+            stageTitle: { type: "string" },
+          },
+          required: ["urlOrToken", "fields"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeFeishuAll, toolset: "feishu" },
+    );
+
+    register(
+      {
+        name: "feishu_doc_comment",
+        description: "Post a whole-document comment on a Feishu cloud doc or Wiki page. Pass `stageForReview: true` to stage for human approval.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            urlOrToken: { type: "string" },
+            content: { type: "string" },
+            fileType: { type: "string", enum: ["doc", "docx", "sheet", "file", "slides"] },
+            endpointId: { type: "string" },
+            authMode: { type: "string", enum: ["auto", "user", "bot"] },
+            stageForReview: { type: "boolean" },
+          },
+          required: ["urlOrToken", "content"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeFeishuAll, toolset: "feishu" },
+    );
+
+    register(
+      {
         name: "feishu_workspace_status",
         description: "Inspect existing Feishu connector(s), User OAuth status/scopes, and `lark-cli` / `lark-mcp` linkage (`cli.configuredForThisApp`, `cli.profileName`). Skip `feishu_bridge_sync` when already configured.",
         inputSchema: {
@@ -2035,6 +2187,97 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             action: { type: "string", enum: ["enable", "disable", "delete"] },
           },
           required: ["id", "action"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeAutomation, toolset: "automation" },
+    );
+
+    register(
+      {
+        name: "signal_flow_list",
+        description: "List composable Signal Flow rules (connecting external sources like Feishu Bitable, connector events, 0-Token micro-tools, GitHub, Web, Folder, Webhook to any target: micro-tool, Wiki/Memory, wake/create Matter, or staged action).",
+        inputSchema: {
+          type: "object",
+          properties: { enabledOnly: { type: "boolean" } },
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeAutomation, toolset: "automation" },
+    );
+
+    register(
+      {
+        name: "signal_flow_upsert",
+        description: "Create or update a composable Signal Flow rule (`source` + `filter` + `governor` + `target` + `effectPolicy`). Prefer running `signal_flow_dry_run` first to verify matched real records.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            title: { type: "string" },
+            description: { type: "string" },
+            projectId: { type: "string" },
+            enabled: { type: "boolean" },
+            source: { type: "object" },
+            filter: { type: "object" },
+            governor: { type: "object" },
+            target: { type: "object" },
+            effectPolicy: { type: "object" },
+          },
+          required: ["title", "source", "target"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeAutomation, toolset: "automation" },
+    );
+
+    register(
+      {
+        name: "signal_flow_manage",
+        description: "Enable, disable, delete, or immediately poll (`poll_now`) a Signal Flow rule by `id`.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            action: { type: "string", enum: ["enable", "disable", "delete", "poll_now"] },
+          },
+          required: ["id", "action"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeAutomation, toolset: "automation" },
+    );
+
+    register(
+      {
+        name: "signal_flow_dry_run",
+        description: "Test a Signal Flow rule (by `flowId` or ad-hoc `flow` object) against live external data WITHOUT creating tasks or mutating state, returning matched/skipped samples.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            flowId: { type: "string" },
+            flow: { type: "object" },
+            limit: { type: "integer" },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeAutomation, toolset: "automation" },
+    );
+
+    register(
+      {
+        name: "signal_flow_entities",
+        description: "Inspect or update external entity dedup states (`list`, `ignore`, `reset`) tracked by Signal Flows.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["list", "ignore", "reset"] },
+            flowId: { type: "string" },
+            sourceId: { type: "string" },
+            entityKey: { type: "string" },
+            limit: { type: "integer" },
+          },
           additionalProperties: false,
         },
       },

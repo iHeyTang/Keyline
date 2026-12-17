@@ -8,11 +8,14 @@ import type {
   ExternalChannelLink,
   PartnerConnectorRecord,
   ScheduleWorkflowMode,
+  SignalFieldPredicate,
+  SignalFlowRuleInput,
+  StagedActionTemplate,
   TaskScheduleCadence,
 } from "./protocol.ts";
 
 export interface AutomationDraft {
-  kind: "schedule" | "watcher";
+  kind: "schedule" | "watcher" | "signal_flow";
   title: string;
   summary: string;          // Concise 1-sentence human summary of the automation
   triggerLabel: string;     // e.g. "每个工作日 09:00" or "监听 ~/Downloads（*.pdf）"
@@ -50,6 +53,9 @@ export interface AutomationDraft {
     globPattern?: string;
     promptTemplate: string;
   };
+  // Composable Signal Flow fields (when kind === "signal_flow"):
+  signalFlow?: SignalFlowRuleInput;
+  schemaFields?: string[];
 }
 
 export interface AutomationDraftAgentCandidate {
@@ -81,6 +87,15 @@ export interface AutomationDraftPlaybookCandidate {
   kind?: string;
 }
 
+export interface AutomationDraftFeishuSchemaHint {
+  urlOrToken: string;
+  endpointId?: string;
+  title?: string;
+  tableId?: string;
+  viewId?: string;
+  fields: Array<{ fieldName: string; options?: string[] }>;
+}
+
 export interface AutomationDraftContext {
   agents: readonly AutomationDraftAgentCandidate[];
   projects: readonly AutomationDraftProjectCandidate[];
@@ -90,6 +105,7 @@ export interface AutomationDraftContext {
   activeProjectId?: string | null;
   timeZone?: string;
   nowMs?: number;
+  feishuBitableSchema?: AutomationDraftFeishuSchemaHint;
 }
 
 export interface DraftAutomationOptions {
@@ -1571,7 +1587,9 @@ export function mergeAutomationAiOutput(
   const nowMs = ctx.nowMs ?? Date.now();
 
   const kind: "schedule" | "watcher" =
-    parsed.kind === "schedule" || parsed.kind === "watcher" ? parsed.kind : fallback.kind;
+    parsed.kind === "schedule" || parsed.kind === "watcher"
+      ? parsed.kind
+      : (fallback.kind === "watcher" ? "watcher" : "schedule");
 
   // Real entity lookup maps (strictly reject hallucinated IDs)
   const activeAgents = ctx.agents.filter((a) => !a.archived);
@@ -1810,10 +1828,214 @@ export function mergeAutomationAiOutput(
   return merged;
 }
 
+const FEISHU_URL_RE = /https?:\/\/[^\s)）\]>]+?(?:feishu\.cn|larksuite\.com)\/(?:base|wiki)\/[^\s)）\]>]+/i;
+const SIGNAL_FLOW_STRONG_RE = /(?:多维表格|飞书表格|bitable|webhook|连线流|信号流|回写状态|写回飞书|沉淀到\s*wiki|写入\s*wiki)/i;
+const SIGNAL_FLOW_EVENT_RE = /(?:盯住|实时监听|监听.*(?:飞书群|群消息|群聊)|收到.*(?:飞书|群消息|反馈).*(?:自动|立项|建任务|排查|回写))/i;
+const EXPLICIT_SCHEDULE_TIME_RE = /(?:每个?(?:工作日|周[一二三四五六日天]|天|晚|早)|每天|每小时|\d{1,2}\s*[:：点]\s*\d{0,2})/;
+
+export function extractFeishuBitableUrlFromText(prompt: string): string | undefined {
+  const m = prompt.match(FEISHU_URL_RE);
+  return m?.[0]?.replace(/[。，,;；]+$/, "");
+}
+
+export function tryDraftSignalFlowLocally(
+  prompt: string,
+  ctx: AutomationDraftContext,
+): AutomationDraft | null {
+  const trimmed = prompt.trim();
+  const feishuUrl = extractFeishuBitableUrlFromText(trimmed) ?? ctx.feishuBitableSchema?.urlOrToken;
+  const hasStrongSignalIntent = Boolean(feishuUrl) || SIGNAL_FLOW_STRONG_RE.test(trimmed);
+  const hasEventSignalIntent = SIGNAL_FLOW_EVENT_RE.test(trimmed) && !EXPLICIT_SCHEDULE_TIME_RE.test(trimmed);
+  if (!hasStrongSignalIntent && !hasEventSignalIntent) {
+    return null;
+  }
+
+  const warnings: string[] = [];
+  const activeProject = ctx.activeProjectId
+    ? ctx.projects.find((p) => p.id === ctx.activeProjectId)
+    : undefined;
+  const matchedProject = activeProject ?? ctx.projects.find((p) => !p.archived && p.name && trimmed.includes(p.name));
+  const feishuConnector = ctx.connectors.find((c) => c.endpoint.platform === "feishu" && c.endpoint.enabled);
+
+  // 1. Source
+  let source: SignalFlowRuleInput["source"];
+  let triggerLabel: string;
+  const schema = ctx.feishuBitableSchema;
+  const schemaFieldNames = schema?.fields.map((f) => f.fieldName) ?? [];
+
+  if (feishuUrl || /多维表格|飞书表格|bitable/i.test(trimmed)) {
+    if (!feishuUrl) {
+      warnings.push("请在编辑弹窗中填入具体的飞书多维表格链接，并点击「探测表头」。");
+    }
+    if (!feishuConnector) {
+      warnings.push("尚未检测到已启用的飞书连接器，启用前请先在「外部连接」中绑定飞书。");
+    }
+    source = {
+      kind: "feishu_bitable",
+      ...(schema?.endpointId || feishuConnector?.endpoint.id ? { endpointId: schema?.endpointId ?? feishuConnector?.endpoint.id } : {}),
+      urlOrToken: feishuUrl || "",
+      ...(schema?.tableId ? { tableId: schema.tableId } : {}),
+      ...(schema?.viewId ? { viewId: schema.viewId } : {}),
+      pollIntervalSec: 180,
+      seedExisting: true,
+    };
+    triggerLabel = schema?.title ? `飞书多维表格「${schema.title}」（每 3 分钟增量）` : "飞书多维表格（每 3 分钟增量）";
+  } else if (/webhook/i.test(trimmed)) {
+    source = {
+      kind: "webhook",
+      pathSlug: `hook-${Date.now().toString(36).slice(-5)}`,
+    };
+    triggerLabel = "Webhook 外部回调接入";
+  } else {
+    const isFeishu = /飞书/i.test(trimmed);
+    const isWecom = /企微|企业微信/i.test(trimmed);
+    const isDing = /钉钉/i.test(trimmed);
+    const platform = isFeishu ? "feishu" : isWecom ? "wecom" : isDing ? "dingtalk" : undefined;
+    source = {
+      kind: "connector_event",
+      ...(platform ? { platform } : {}),
+      sourceKinds: ["group", "peer_dm"],
+      includeNonMention: true,
+      ignoreLocalBots: true,
+    };
+    triggerLabel = `${platform === "feishu" ? "飞书" : platform === "wecom" ? "企业微信" : platform === "dingtalk" ? "钉钉" : "外部渠道"}实时消息事件`;
+  }
+
+  // 2. Filter predicates
+  const fieldPredicates: SignalFieldPredicate[] = [];
+  const statusMatch = trimmed.match(/(?:状态|进度|status)\s*(?:为|是|=|==|等于)\s*[「"']?([^\s，,。；;」"']+)[」"']?/i);
+  if (statusMatch?.[1]) {
+    const matchedField = schemaFieldNames.find((f) => /状态|status|进度/i.test(f)) ?? "状态";
+    const cleanedVal = statusMatch[1].trim().replace(/(?:的?(?:记录|问题|条目|数据|工单|缺陷|任务|消息))+$/g, "").trim();
+    if (cleanedVal) {
+      fieldPredicates.push({ field: matchedField, op: "eq", value: cleanedVal });
+    }
+  }
+  const batchWindowSec = /按天|每天|汇总|聚合/i.test(trimmed) ? 3600 : /合并|聚合/i.test(trimmed) ? 300 : 0;
+
+  // 3. Target
+  const wantsWiki = /wiki|知识库|文档沉淀|沉淀知识/i.test(trimmed);
+  const wantsMemory = /写入记忆|长期记忆/i.test(trimmed);
+  const wantsReadonly = /只排查|只分析|仅分析|出方案|不改代码/i.test(trimmed);
+  const target: SignalFlowRuleInput["target"] = wantsWiki
+    ? {
+        kind: "write_knowledge",
+        destination: "project_wiki",
+        ...(matchedProject ? { projectId: matchedProject.id } : {}),
+        stageForReview: true,
+      }
+    : wantsMemory
+      ? {
+          kind: "write_knowledge",
+          destination: "memory",
+          stageForReview: false,
+        }
+      : {
+          kind: "wake_or_create_matter",
+          ...(matchedProject ? { projectId: matchedProject.id } : {}),
+          autonomyLevel: wantsReadonly ? "L1_readonly" : "L2_isolated_work",
+        };
+
+  // 4. Staged write-back templates
+  const stagedActionTemplates: StagedActionTemplate[] = [];
+  if (/pr|pull\s*request|提\s*pr/i.test(trimmed)) {
+    stagedActionTemplates.push({
+      actionType: "git_create_pr",
+      title: "推送修复分支并创建 Pull Request",
+      paramsTemplate: {
+        title: "fix: {{title}}",
+        body: "关联外部记录：{{url}}\n\n{{summary}}",
+      },
+      defaultSelected: true,
+    });
+  }
+  if (source.kind === "feishu_bitable" && /回写|写回|更新状态|改成|改为/i.test(trimmed)) {
+    const targetStatusMatch = trimmed.match(/(?:改成|改为|更新为|更新成|变为)\s*[「"']?([^\s，,。；;」"']+)[」"']?/i);
+    const statusField = schemaFieldNames.find((f) => /状态|status|进度/i.test(f)) ?? "状态";
+    const noteField = schemaFieldNames.find((f) => /说明|结论|备注|回复|处理/i.test(f)) ?? "处理说明";
+    stagedActionTemplates.push({
+      actionType: "feishu_bitable_update",
+      title: `回写飞书表格（${statusField} → ${targetStatusMatch?.[1] || "待验证"}）`,
+      paramsTemplate: {
+        urlOrToken: "{{originRef.urlOrToken}}",
+        tableId: "{{originRef.tableId}}",
+        recordId: "{{originRef.recordId}}",
+        fields: {
+          [statusField]: targetStatusMatch?.[1] || "待验证",
+          [noteField]: "{{summary}}",
+        },
+      },
+      defaultSelected: true,
+    });
+  }
+  if (/回复群|通知提报人|回原群|群里回复/i.test(trimmed)) {
+    stagedActionTemplates.push({
+      actionType: "connector_reply",
+      title: "回复原渠道通知处理结果",
+      paramsTemplate: {
+        endpointId: "{{originRef.endpointId}}",
+        externalChatId: "{{originRef.externalChatId}}",
+        replyToMessageId: "{{originRef.externalMessageId}}",
+        text: "已完成处理：{{summary}}",
+      },
+      defaultSelected: true,
+    });
+  }
+
+  const title = schema?.title
+    ? `${schema.title} · 自动连线流`
+    : trimmed.replace(FEISHU_URL_RE, "").replace(/\s+/g, " ").trim().slice(0, 32) || "跨渠道连线流";
+
+  const flowInput: SignalFlowRuleInput = {
+    title,
+    description: trimmed.slice(0, 200),
+    ...(matchedProject ? { projectId: matchedProject.id } : {}),
+    enabled: true,
+    source,
+    filter: {
+      ...(fieldPredicates.length > 0 ? { fieldPredicates } : {}),
+    },
+    governor: {
+      dedupMode: "on_change_update_linked",
+      maxConcurrentActive: 2,
+      maxDispatchPerRun: 5,
+      dailyDispatchLimit: 30,
+      cooldownSec: 0,
+      batchWindowSec,
+    },
+    target,
+    effectPolicy: {
+      defaultWriteMode: "stage_for_review",
+      ...(stagedActionTemplates.length > 0 ? { stagedActionTemplates } : {}),
+    },
+  };
+
+  const targetSummary = target.kind === "write_knowledge"
+    ? (target.destination === "project_wiki" ? "整理并存草稿写入项目 Wiki" : "提炼写入长期记忆")
+    : "自动去重限流并立项/续接任务，写操作先存草稿等你收尾";
+
+  return {
+    kind: "signal_flow",
+    title,
+    summary: `监听${triggerLabel} → ${targetSummary}`,
+    triggerLabel,
+    usedAi: false,
+    confidence: feishuUrl || fieldPredicates.length > 0 ? "high" : "medium",
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(matchedProject ? { projectId: matchedProject.id, projectName: matchedProject.name } : {}),
+    signalFlow: flowInput,
+    ...(schemaFieldNames.length > 0 ? { schemaFields: schemaFieldNames } : {}),
+  };
+}
+
 export async function draftAutomationFromNaturalLanguage(
   options: DraftAutomationOptions,
 ): Promise<AutomationDraft> {
   const prompt = options.prompt.trim();
+  const signalFlowDraft = tryDraftSignalFlowLocally(prompt, options.ctx);
+  if (signalFlowDraft) {
+    return signalFlowDraft;
+  }
   const fallback = draftAutomationLocally(prompt, options.ctx);
   if (!prompt || !options.completeText) {
     return fallback;
