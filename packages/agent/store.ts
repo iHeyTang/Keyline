@@ -4816,7 +4816,7 @@ export class AgentStore {
     return { messages, runs };
   }
 
-  listPartnerChannelThreads(agentId: string, platform?: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "github" | "reddit" | "webhook") {
+  listPartnerChannelThreads(agentId: string, platform?: "desktop" | ConnectorPlatform) {
     const externalLinks = this.connectors.listChannelLinksForAgent(
       agentId,
       platform && platform !== "desktop" ? platform : undefined,

@@ -1,23 +1,36 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ConnectorPlatform,
+  ConnectorPlatformMeta,
+  ConnectorPlugin,
+  ConnectorSecretPayload,
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
   PlatformEndpoint,
+  PlatformEndpointConfig,
   PlatformEndpointUpsertInput,
-} from "../protocol.ts";
+} from "./types.ts";
+import { platformDisplayName } from "./outbound-renderer.ts";
 import { DEFAULT_WECHAT_ILINK_BASE } from "./plugins/wechat-plugin.ts";
 
-export type QrOnboardingPlatform = "feishu" | "dingtalk" | "wechat";
+export type QrOnboardingPlatform = ConnectorPlatform;
+
+export type QrOnboardingPluginResolver = (
+  platform: ConnectorPlatform,
+) => { plugin: ConnectorPlugin; meta?: ConnectorPlatformMeta } | undefined;
 
 export interface QrOnboardingBeginInput {
   platform: QrOnboardingPlatform;
   feishuRegion?: "feishu" | "lark";
+  config?: PlatformEndpointConfig;
+  secrets?: ConnectorSecretPayload;
 }
 
 export interface QrOnboardingBeginResult {
   sessionId: string;
   platform: QrOnboardingPlatform;
   verificationUri: string;
+  qrImageDataUrl?: string;
   userCode?: string;
   expiresInSeconds: number;
   intervalSeconds: number;
@@ -46,6 +59,9 @@ interface QrOnboardingSession {
   switchedToLark: boolean;
   intervalSeconds: number;
   expiresAt: number;
+  externalSessionId?: string;
+  initialConfig?: PlatformEndpointConfig;
+  initialSecrets?: ConnectorSecretPayload;
 }
 
 interface CompletedQrSession {
@@ -100,9 +116,15 @@ export class QrOnboardingService {
   private readonly sessions = new Map<string, QrOnboardingSession>();
   private readonly completedSessions = new Map<string, CompletedQrSession>();
   private readonly fetchImpl: FetchLike;
+  private pluginResolver?: QrOnboardingPluginResolver;
 
-  constructor(fetchImpl: FetchLike = fetch) {
+  constructor(fetchImpl: FetchLike = fetch, pluginResolver?: QrOnboardingPluginResolver) {
     this.fetchImpl = fetchImpl;
+    this.pluginResolver = pluginResolver;
+  }
+
+  setPluginResolver(resolver?: QrOnboardingPluginResolver) {
+    this.pluginResolver = resolver;
   }
 
   private pruneExpired() {
@@ -143,7 +165,58 @@ export class QrOnboardingService {
     if (input.platform === "wechat") {
       return this.beginWechat();
     }
+    const resolved = this.pluginResolver?.(input.platform);
+    if (resolved?.plugin.beginQrOnboarding && resolved.plugin.pollQrOnboarding) {
+      return this.beginExternalPlugin(input, resolved.plugin);
+    }
     throw new Error("当前平台不支持扫码快速接入。");
+  }
+
+  private async beginExternalPlugin(
+    input: QrOnboardingBeginInput,
+    plugin: ConnectorPlugin,
+  ): Promise<QrOnboardingBeginResult> {
+    const res = await plugin.beginQrOnboarding!({
+      ...(input.config ? { config: input.config } : {}),
+      ...(input.secrets ? { secrets: input.secrets } : {}),
+    });
+    const externalSessionId = typeof res.sessionId === "string" ? res.sessionId.trim() : "";
+    const verificationUri = typeof res.verificationUri === "string" ? res.verificationUri.trim() : "";
+    const qrImageDataUrl = typeof res.qrImageDataUrl === "string" && res.qrImageDataUrl.trim().startsWith("data:image/")
+      ? res.qrImageDataUrl.trim()
+      : undefined;
+    if (!externalSessionId || (!verificationUri && !qrImageDataUrl)) {
+      throw new Error("扩展未返回有效的扫码会话或二维码数据。");
+    }
+    const expiresInSeconds = Number.isFinite(res.expiresInSeconds) && res.expiresInSeconds > 0
+      ? Math.min(Math.floor(res.expiresInSeconds), 3600)
+      : 300;
+    const intervalSeconds = Number.isFinite(res.intervalSeconds) && res.intervalSeconds >= 1
+      ? Math.min(Math.floor(res.intervalSeconds), 30)
+      : 2;
+    const sessionId = randomUUID();
+    this.sessions.set(sessionId, {
+      sessionId,
+      platform: input.platform,
+      deviceCode: externalSessionId,
+      externalSessionId,
+      baseUrl: "",
+      isLark: false,
+      switchedToLark: false,
+      intervalSeconds,
+      expiresAt: Date.now() + expiresInSeconds * 1000,
+      ...(input.config ? { initialConfig: { ...input.config } } : {}),
+      ...(input.secrets ? { initialSecrets: { ...input.secrets } } : {}),
+    });
+    return {
+      sessionId,
+      platform: input.platform,
+      verificationUri,
+      ...(qrImageDataUrl ? { qrImageDataUrl } : {}),
+      ...(res.userCode ? { userCode: res.userCode } : {}),
+      expiresInSeconds,
+      intervalSeconds,
+    };
   }
 
   private async beginFeishu(isLark: boolean): Promise<QrOnboardingBeginResult> {
@@ -357,7 +430,129 @@ export class QrOnboardingService {
     if (session.platform === "wechat") {
       return this.pollWechat(session, input, upsertConnector, upsertEndpoint);
     }
-    return this.pollDingtalk(session, input, upsertConnector, upsertEndpoint);
+    if (session.platform === "dingtalk") {
+      return this.pollDingtalk(session, input, upsertConnector, upsertEndpoint);
+    }
+    return this.pollExternalPlugin(session, input, upsertConnector, upsertEndpoint);
+  }
+
+  private async pollExternalPlugin(
+    session: QrOnboardingSession,
+    input: QrOnboardingPollInput,
+    upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+    upsertEndpoint?: (payload: PlatformEndpointUpsertInput) => Promise<PlatformEndpoint>,
+  ): Promise<QrOnboardingPollResult> {
+    const resolved = this.pluginResolver?.(session.platform);
+    if (!resolved?.plugin.pollQrOnboarding || !session.externalSessionId) {
+      this.sessions.delete(session.sessionId);
+      return { status: "failed", error: "对应的连接器扩展已卸载或不再支持扫码接入。" };
+    }
+    let res;
+    try {
+      res = await resolved.plugin.pollQrOnboarding(session.externalSessionId);
+    } catch (err) {
+      return {
+        status: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    if (res.status === "pending") {
+      const nextInterval = typeof res.intervalSeconds === "number" && res.intervalSeconds >= 1
+        ? Math.min(Math.floor(res.intervalSeconds), 30)
+        : session.intervalSeconds;
+      session.intervalSeconds = nextInterval;
+      return {
+        status: "pending",
+        intervalSeconds: nextInterval,
+        ...(res.scanned ? { scanned: true } : {}),
+      };
+    }
+
+    this.sessions.delete(session.sessionId);
+    if (res.status === "denied") {
+      return { status: "denied", error: res.error || "已在手机端取消授权。" };
+    }
+    if (res.status === "expired") {
+      return { status: "expired", error: res.error || "二维码已过期，请刷新重新扫码。" };
+    }
+    if (res.status !== "success") {
+      return { status: "failed", error: res.error || "扫码接入失败，请重试。" };
+    }
+
+    const creds = res.credentials ?? {};
+    const ownerIds = [
+      ...(creds.ownerCanonicalIds ?? []),
+      ...(creds.ownerOpenId ? [creds.ownerOpenId] : []),
+    ].map((s) => s.trim()).filter(Boolean);
+    const ownerCanonicalIds = [...new Set(ownerIds)];
+    const platName = resolved.meta?.shortName || platformDisplayName(session.platform);
+    const defaultLabel = input.agentId
+      ? `${input.agentName?.trim() || "伙伴"} · ${platName}`
+      : (creds.label?.trim() || resolved.meta?.name || platName);
+    const mergedConfig: PlatformEndpointConfig = {
+      ...(session.initialConfig ?? {}),
+      ...(creds.configPatch ?? {}),
+      ...(ownerCanonicalIds.length ? { ownerCanonicalIds, ownerOpenIds: ownerCanonicalIds } : {}),
+    };
+    const mergedSecrets: ConnectorSecretPayload = {
+      ...(session.initialSecrets ?? {}),
+      ...(creds.secretsPatch ?? {}),
+    };
+    const hasSecrets = Object.values(mergedSecrets).some((v) => typeof v === "string" && v.trim().length > 0);
+    const endpointPayload: PlatformEndpointUpsertInput = {
+      platform: session.platform,
+      identityKind: creds.identityKind ?? "bot",
+      label: input.label?.trim() || defaultLabel,
+      enabled: true,
+      ...(creds.externalAppId ? { externalAppId: creds.externalAppId } : {}),
+      config: mergedConfig,
+      ...(hasSecrets ? { secrets: mergedSecrets } : {}),
+    };
+
+    const defaults = resolved.meta?.defaultPolicies;
+    let record: PartnerConnectorRecord | undefined;
+    let endpoint: PlatformEndpoint;
+    if (input.agentId?.trim()) {
+      record = await upsertConnector({
+        ...endpointPayload,
+        agentId: input.agentId.trim(),
+        modes: defaults?.modes ?? ["interactive", "observe_and_digest"],
+        scope: {
+          allowDm: defaults?.allowDm ?? true,
+          dmPolicy: defaults?.dmPolicy ?? (ownerCanonicalIds.length ? "owner_only" : "owner_only"),
+          ownerCanonicalIds,
+          groupPolicy: defaults?.groupPolicy ?? "disabled",
+          ...(defaults?.groupReplyMode ? { groupReplyMode: defaults.groupReplyMode } : {}),
+          allowChatIds: [],
+        },
+        outboundPolicy: defaults?.outboundPolicy ?? "require_approval",
+        relayPolicy: {
+          allowInternalCollab: false,
+          allowInGroupRelay: false,
+          maxGroupRelayHops: 1,
+        },
+        triagePolicy: {
+          enabled: true,
+          notifyOnUrgency: "P1",
+          urgentKeywords: [],
+        },
+      });
+      endpoint = record.endpoint;
+    } else {
+      if (!upsertEndpoint) throw new Error("未提供软件级连接保存回调。");
+      endpoint = await upsertEndpoint(endpointPayload);
+    }
+
+    const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = {
+      status: "success",
+      ...(record ? { record } : {}),
+      endpoint,
+      ...(creds.ownerOpenId ? { ownerOpenId: creds.ownerOpenId } : {}),
+      ...(typeof mergedConfig.baseUrl === "string" ? { domain: mergedConfig.baseUrl } : {}),
+    };
+    this.recordCompleted(session.sessionId, successResult);
+    return successResult;
   }
 
   private async pollFeishu(

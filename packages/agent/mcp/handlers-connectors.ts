@@ -82,12 +82,14 @@ import {
   searchAppleMail,
 } from "../connectors/apple-ecosystem.ts";
 import { platformDisplayName } from "../connectors/outbound-renderer.ts";
-import type {
-  ConnectorPlatform,
-  ConnectorSecretPayload,
-  ConnectorVerifyResult,
-  PartnerConnectorRecord,
-  PartnerConnectorUpsertInput,
+import {
+  isExternalConnectorPlatform,
+  isValidConnectorPlatformId,
+  type ConnectorPlatform,
+  type ConnectorSecretPayload,
+  type ConnectorVerifyResult,
+  type PartnerConnectorRecord,
+  type PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
@@ -239,11 +241,11 @@ export async function handleConnectorsMcpTool(
         const agentId = String(args.agentId ?? "").trim();
         if (!agentId) throw new Error("请提供目标伙伴的 agentId。");
         const targetAgent = ctx.store.workspace.getAgent(agentId);
-        const validPlatforms: ConnectorPlatform[] = ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"];
-        const platform = typeof args.platform === "string" && validPlatforms.includes(args.platform as ConnectorPlatform)
-          ? (args.platform as ConnectorPlatform)
+        const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
+        const platform = rawPlatform && isValidConnectorPlatformId(rawPlatform)
+          ? (rawPlatform as ConnectorPlatform)
           : null;
-        if (!platform) throw new Error("platform 仅支持 feishu、dingtalk、wechat、wecom、reddit 或 webhook。");
+        if (!platform) throw new Error("platform 参数无效（需为内置平台标识或 ext:<扩展名>）。");
 
         const existingBinding = typeof args.bindingId === "string" && args.bindingId.trim()
           ? ctx.store.connectors.getBinding(args.bindingId.trim())
@@ -260,16 +262,26 @@ export async function handleConnectorsMcpTool(
           : undefined;
         const cleanSecrets: ConnectorSecretPayload = {};
         if (rawSecrets) {
-          const allowedSecretKeys: Array<keyof ConnectorSecretPayload> = [
-            "appId", "appSecret", "clientId", "clientSecret", "robotCode",
-            "botToken", "botId", "botSecret",
-            "webhookUrl", "webhookSecret",
-            "redditClientId", "redditClientSecret", "redditRefreshToken",
-          ];
-          for (const key of allowedSecretKeys) {
-            const val = rawSecrets[key];
-            if (typeof val === "string" && val.trim()) {
-              cleanSecrets[key] = val.trim();
+          if (isExternalConnectorPlatform(platform)) {
+            for (const [key, val] of Object.entries(rawSecrets)) {
+              if (/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(key) && typeof val === "string" && val.trim()) {
+                cleanSecrets[key] = val.trim();
+              }
+            }
+          } else {
+            const allowedSecretKeys: Array<keyof ConnectorSecretPayload> = [
+              "appId", "appSecret", "clientId", "clientSecret", "robotCode",
+              "botToken", "botId", "botSecret",
+              "webhookUrl", "webhookSecret",
+              "redditClientId", "redditClientSecret", "redditRefreshToken",
+              "slackBotToken", "slackAppToken", "telegramBotToken",
+              "emailPassword", "caldavPassword", "notionToken", "linearApiKey", "apiToken",
+            ];
+            for (const key of allowedSecretKeys) {
+              const val = rawSecrets[key];
+              if (typeof val === "string" && val.trim()) {
+                cleanSecrets[key] = val.trim();
+              }
             }
           }
         }
@@ -282,8 +294,12 @@ export async function handleConnectorsMcpTool(
           || existingEndpoint?.externalAppId
           || undefined;
 
+        const extraConfig = args.config && typeof args.config === "object" && !Array.isArray(args.config)
+          ? (args.config as Record<string, unknown>)
+          : {};
         const nextConfig: NonNullable<PartnerConnectorUpsertInput["config"]> = {
           ...(existingEndpoint?.config ?? {}),
+          ...(isExternalConnectorPlatform(platform) ? extraConfig : {}),
           ...(typeof args.domain === "string" && args.domain.trim() ? { domain: args.domain.trim() } : {}),
           ...(typeof args.robotCode === "string" && args.robotCode.trim() ? { robotCode: args.robotCode.trim() } : {}),
           ...(cleanSecrets.robotCode ? { robotCode: cleanSecrets.robotCode } : {}),
@@ -374,9 +390,9 @@ export async function handleConnectorsMcpTool(
         if (!ctx.callbacks.onConnectorTest) {
           throw new Error("当前运行时未启用连接测试回调。");
         }
-        const validPlatforms: ConnectorPlatform[] = ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"];
-        const platform = typeof args.platform === "string" && validPlatforms.includes(args.platform as ConnectorPlatform)
-          ? (args.platform as ConnectorPlatform)
+        const rawTestPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
+        const platform = rawTestPlatform && isValidConnectorPlatformId(rawTestPlatform)
+          ? (rawTestPlatform as ConnectorPlatform)
           : undefined;
         const bindingId = typeof args.bindingId === "string" && args.bindingId.trim() ? args.bindingId.trim() : undefined;
         const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
@@ -386,11 +402,21 @@ export async function handleConnectorsMcpTool(
         const secrets = args.secrets && typeof args.secrets === "object"
           ? (args.secrets as ConnectorSecretPayload)
           : undefined;
+        const rawConfig = args.config && typeof args.config === "object" && !Array.isArray(args.config)
+          ? (args.config as Record<string, unknown>)
+          : undefined;
         return ctx.callbacks.onConnectorTest({
           ...(bindingId ? { bindingId } : {}),
           ...(endpointId ? { endpointId } : {}),
           ...(platform ? { platform } : {}),
-          ...(typeof args.domain === "string" && args.domain.trim() ? { config: { domain: args.domain.trim() } } : {}),
+          ...(rawConfig || (typeof args.domain === "string" && args.domain.trim())
+            ? {
+              config: {
+                ...(rawConfig ?? {}),
+                ...(typeof args.domain === "string" && args.domain.trim() ? { domain: args.domain.trim() } : {}),
+              },
+            }
+            : {}),
           ...(typeof args.externalAppId === "string" && args.externalAppId.trim() ? { externalAppId: args.externalAppId.trim() } : {}),
           ...(secrets ? { secrets } : {}),
         });

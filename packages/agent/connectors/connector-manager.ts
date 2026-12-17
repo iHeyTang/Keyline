@@ -32,6 +32,7 @@ import {
 } from "./feishu-workspace.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
+import { BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "./platform-catalog.ts";
 import { caldavPlugin } from "./plugins/caldav-plugin.ts";
 import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
 import { emailImapPlugin } from "./plugins/email-imap-plugin.ts";
@@ -91,17 +92,22 @@ import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts
 import {
   DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS,
   MAX_HARD_GROUP_RELAY_HOPS,
+  isExternalConnectorPlatform,
   isExternalMessageInThread,
   normalizeRemoteApprovalDeliverySettings,
+  registerDynamicPlatformMetadata,
   resolveGroupReplyMode,
+  unregisterDynamicPlatformMetadata,
   type ConnectorCardActionEvent,
   type ConnectorCardActionResult,
   type ConnectorEndpointStatus,
   type ConnectorPlatform,
+  type ConnectorPlatformMeta,
   type ConnectorPlugin,
   type ConnectorPluginContext,
   type ConnectorReplyMode,
   type ConnectorSecretPayload,
+  type ConnectorSidecarStatus,
   type ConnectorSourceKind,
   type ConnectorTrustScope,
   type ConnectorVerifyResult,
@@ -362,6 +368,7 @@ export class ConnectorManager {
   readonly store: ConnectorStore;
   private readonly deps: ConnectorManagerDeps;
   private readonly plugins = new Map<ConnectorPlatform, ConnectorPlugin>();
+  private readonly platformMeta = new Map<ConnectorPlatform, ConnectorPlatformMeta>();
   private readonly running = new Map<string, RunningEndpoint>();
   private readonly memorySecrets = new Map<string, ConnectorSecretPayload>();
   private readonly lastRelayAtByChat = new Map<string, number>();
@@ -382,9 +389,94 @@ export class ConnectorManager {
     this.deps = deps;
     this.feishuOAuth = new FeishuUserOAuthService(deps.fetchImpl);
     const defaults: ConnectorPlugin[] = deps.plugins ?? [...DEFAULT_CONNECTOR_PLUGINS];
+    for (const builtinMeta of BUILTIN_CONNECTOR_PLATFORM_CATALOG) {
+      this.platformMeta.set(builtinMeta.platform, builtinMeta);
+    }
     for (const plugin of defaults) {
       this.plugins.set(plugin.platform, plugin);
     }
+  }
+
+  registerPlugin(plugin: ConnectorPlugin, meta?: ConnectorPlatformMeta): void {
+    this.plugins.set(plugin.platform, plugin);
+    if (meta) {
+      this.platformMeta.set(plugin.platform, meta);
+      if (isExternalConnectorPlatform(plugin.platform)) {
+        registerDynamicPlatformMetadata({
+          platform: plugin.platform,
+          name: meta.name,
+          shortName: meta.shortName,
+          role: meta.role,
+          supportsRemoteApproval: Boolean(meta.supportsRemoteApproval),
+          supportsQrOnboarding: Boolean(meta.supportsQrOnboarding),
+          supportsGroups: Boolean(meta.supportsGroups),
+        });
+      }
+    }
+  }
+
+  async unregisterPlugin(platform: ConnectorPlatform): Promise<void> {
+    const endpoints = this.store.listEndpoints(platform);
+    for (const ep of endpoints) {
+      this.stopEndpoint(ep.id);
+      if (ep.enabled) {
+        this.setEndpointStatus(ep.id, "error", `连接器扩展 ${platform} 已停用或卸载。`);
+      }
+    }
+    const existing = this.plugins.get(platform);
+    this.plugins.delete(platform);
+    this.platformMeta.delete(platform);
+    if (isExternalConnectorPlatform(platform)) {
+      unregisterDynamicPlatformMetadata(platform);
+    }
+    if (existing?.dispose) {
+      try {
+        await existing.dispose();
+      } catch {
+        // Ignore plugin disposal errors
+      }
+    }
+  }
+
+  hasPlatform(platform: string): platform is ConnectorPlatform {
+    return this.plugins.has(platform as ConnectorPlatform);
+  }
+
+  tryGetPlugin(platform: ConnectorPlatform): ConnectorPlugin | undefined {
+    return this.plugins.get(platform);
+  }
+
+  getPlatformMeta(platform: ConnectorPlatform): ConnectorPlatformMeta | undefined {
+    return this.platformMeta.get(platform);
+  }
+
+  listPlatformCatalog(): ConnectorPlatformMeta[] {
+    const builtinOrder = BUILTIN_CONNECTOR_PLATFORM_CATALOG.map((item) => item.platform);
+    const ordered: ConnectorPlatformMeta[] = [];
+    for (const platform of builtinOrder) {
+      const meta = this.platformMeta.get(platform);
+      if (meta && this.plugins.has(platform)) ordered.push(meta);
+    }
+    const externals = [...this.platformMeta.values()]
+      .filter((item) => !item.isBuiltin && this.plugins.has(item.platform))
+      .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+    return [...ordered, ...externals];
+  }
+
+  supportsRemoteApproval(platform: ConnectorPlatform): boolean {
+    if (REMOTE_APPROVAL_PLATFORMS.has(platform)) return true;
+    const meta = this.platformMeta.get(platform);
+    if (meta?.supportsRemoteApproval !== undefined) return meta.supportsRemoteApproval;
+    const plugin = this.plugins.get(platform);
+    if (!plugin) return false;
+    if (plugin.capabilities.supportsRemoteApproval !== undefined) {
+      return plugin.capabilities.supportsRemoteApproval;
+    }
+    return plugin.capabilities.role === "im_chat" && plugin.capabilities.outbound.canReply;
+  }
+
+  getPlatformSidecarStatus(platform: ConnectorPlatform, endpointId?: string): ConnectorSidecarStatus | undefined {
+    return this.plugins.get(platform)?.getSidecarStatus?.(endpointId);
   }
 
   getPlugin(platform: ConnectorPlatform): ConnectorPlugin {
@@ -929,10 +1021,16 @@ export class ConnectorManager {
 
   stopEndpoint(endpointId: string) {
     const running = this.running.get(endpointId);
-    if (!running) return;
-    this.running.delete(endpointId);
-    if (running.timer) clearTimeout(running.timer);
-    running.abort.abort();
+    if (running) {
+      this.running.delete(endpointId);
+      if (running.timer) clearTimeout(running.timer);
+      running.abort.abort();
+    }
+    const endpoint = this.store.getEndpoint(endpointId);
+    const plugin = endpoint ? this.plugins.get(endpoint.platform) : undefined;
+    if (plugin?.stopEndpointRuntime) {
+      void Promise.resolve(plugin.stopEndpointRuntime(endpointId)).catch(() => {});
+    }
   }
 
   close() {
@@ -947,6 +1045,11 @@ export class ConnectorManager {
     this.pendingHandoffTimers.clear();
     for (const id of [...this.running.keys()]) {
       this.stopEndpoint(id);
+    }
+    for (const plugin of this.plugins.values()) {
+      if (plugin.dispose) {
+        void Promise.resolve(plugin.dispose()).catch(() => {});
+      }
     }
   }
 
@@ -964,7 +1067,17 @@ export class ConnectorManager {
       return;
     }
 
-    const plugin = this.getPlugin(endpoint.platform);
+    const plugin = this.plugins.get(endpoint.platform);
+    if (!plugin) {
+      this.setEndpointStatus(
+        endpointId,
+        "error",
+        isExternalConnectorPlatform(endpoint.platform)
+          ? `未安装或已停用连接器扩展（${endpoint.platform}），请在「外部连接」中重新启用或导入。`
+          : `不支持的连接平台：${endpoint.platform}`,
+      );
+      return;
+    }
     const abort = new AbortController();
     const state: RunningEndpoint = { endpointId, abort };
     this.running.set(endpointId, state);
@@ -2298,7 +2411,7 @@ export class ConnectorManager {
     }> = [];
 
     for (const endpoint of endpoints) {
-      if (!REMOTE_APPROVAL_PLATFORMS.has(endpoint.platform)) continue;
+      if (!this.supportsRemoteApproval(endpoint.platform)) continue;
       const epBindings = this.store.listBindingsForEndpoint(endpoint.id);
       const primaryBinding = epBindings.find((b) => b.enabled) ?? epBindings[0];
       const endpointLinks = this.store.listChannelLinksForEndpoint(endpoint.id);

@@ -1,4 +1,4 @@
-import type { ConnectorPlatform, OutboundMessage } from "./types.ts";
+import { getDynamicPlatformMetadata, isExternalConnectorPlatform, type ConnectorPlatform, type OutboundMessage } from "./types.ts";
 import { renderInlineBlocksForExternalText } from "../text-sanitize.ts";
 
 export function chunkText(text: string, maxChars: number): string[] {
@@ -208,5 +208,10 @@ export function platformDisplayName(platform: ConnectorPlatform): string {
     case "github": return "GitHub";
     case "reddit": return "Reddit";
     case "webhook": return "Webhook";
+    default: {
+      const dynamic = getDynamicPlatformMetadata(platform);
+      if (dynamic) return dynamic.shortName || dynamic.name;
+      return isExternalConnectorPlatform(platform) ? platform.slice(4) : String(platform);
+    }
   }
 }

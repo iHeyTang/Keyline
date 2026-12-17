@@ -1,14 +1,28 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   ConnectorEndpointStatus,
+  ConnectorExtensionImportPreview,
+  ConnectorExtensionRecord,
   ConnectorPlatform,
+  ConnectorPlatformMeta,
   ConnectorVerifyResult,
   PlatformEndpoint,
   PlatformEndpointSummary,
   PlatformEndpointUpsertInput,
 } from "../../packages/agent/protocol.ts";
+import {
+  buildDefaultExternalConfig,
+  CONNECTOR_EXTENSION_PERMISSION_LABELS,
+  DynamicConnectorFields,
+  isExternalPlatformId,
+  resolvePlatformDisplayLabel,
+  resolvePlatformLogoSrc,
+  resolvePlatformShortLabel,
+  serializeExternalConfigPayload,
+  serializeExternalSecretsPayload,
+} from "../shared/connector-extension-ui";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import dingtalkLogoUrl from "../panels/assets/connectors/dingtalk.png";
 import feishuLogoUrl from "../panels/assets/connectors/feishu.svg";
@@ -28,8 +42,9 @@ interface GhCliStatus {
 
 interface QrBeginResponse {
   sessionId: string;
-  platform: "feishu" | "dingtalk" | "wechat";
+  platform: ConnectorPlatform;
   verificationUri: string;
+  qrImageDataUrl?: string;
   userCode?: string;
   expiresInSeconds: number;
   intervalSeconds: number;
@@ -107,6 +122,9 @@ interface EndpointFormState {
   linearApiKey: string;
   // Owner IDs
   ownerCanonicalIds: string;
+  // External connector extension dynamic fields
+  extConfig: Record<string, unknown>;
+  extSecrets: Record<string, string>;
 }
 
 const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
@@ -288,37 +306,43 @@ function splitCsv(raw: string): string[] {
   return [...new Set(raw.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))];
 }
 
-function isQrPlatform(platform: ConnectorPlatform): platform is "feishu" | "dingtalk" | "wechat" {
+function isBuiltinQrPlatform(platform: ConnectorPlatform): platform is "feishu" | "dingtalk" | "wechat" {
   return platform === "feishu" || platform === "dingtalk" || platform === "wechat";
 }
 
-function createEmptyForm(platform: ConnectorPlatform, existingCount: number): EndpointFormState {
+function createEmptyForm(
+  platform: ConnectorPlatform,
+  existingCount: number,
+  meta?: ConnectorPlatformMeta,
+): EndpointFormState {
   const suffix = existingCount > 0 ? ` ${existingCount + 1}` : "";
-  const defaultLabel = platform === "github"
-    ? `GitHub 账号${suffix}`
-    : platform === "feishu"
-      ? `飞书机器人${suffix}`
-      : platform === "wechat"
-        ? `微信（个人号）${suffix}`
-        : platform === "wecom"
-          ? `企业微信机器人${suffix}`
-          : platform === "dingtalk"
-            ? `钉钉机器人${suffix}`
-            : platform === "slack"
-              ? `Slack 机器人${suffix}`
-              : platform === "telegram"
-                ? `Telegram 机器人${suffix}`
-                : platform === "email"
-                  ? `通用邮箱${suffix}`
-                  : platform === "caldav"
-                    ? `CalDAV 日历${suffix}`
-                    : platform === "notion"
-                      ? `Notion 工作区${suffix}`
-                      : platform === "linear"
-                        ? `Linear 团队${suffix}`
-                        : platform === "webhook"
-                          ? `Webhook 推送${suffix}`
-                          : `Reddit 监听${suffix}`;
+  const defaultLabel = isExternalPlatformId(platform)
+    ? `${meta?.name || platform.slice(4)}${suffix}`
+    : platform === "github"
+      ? `GitHub 账号${suffix}`
+      : platform === "feishu"
+        ? `飞书机器人${suffix}`
+        : platform === "wechat"
+          ? `微信（个人号）${suffix}`
+          : platform === "wecom"
+            ? `企业微信机器人${suffix}`
+            : platform === "dingtalk"
+              ? `钉钉机器人${suffix}`
+              : platform === "slack"
+                ? `Slack 机器人${suffix}`
+                : platform === "telegram"
+                  ? `Telegram 机器人${suffix}`
+                  : platform === "email"
+                    ? `通用邮箱${suffix}`
+                    : platform === "caldav"
+                      ? `CalDAV 日历${suffix}`
+                      : platform === "notion"
+                        ? `Notion 工作区${suffix}`
+                        : platform === "linear"
+                          ? `Linear 团队${suffix}`
+                          : platform === "webhook"
+                            ? `Webhook 推送${suffix}`
+                            : `Reddit 监听${suffix}`;
   return {
     platform,
     label: defaultLabel,
@@ -366,10 +390,13 @@ function createEmptyForm(platform: ConnectorPlatform, existingCount: number): En
     notionToken: "",
     linearApiKey: "",
     ownerCanonicalIds: "",
+    extConfig: buildDefaultExternalConfig(meta?.configFields),
+    extSecrets: {},
   };
 }
 
-function formFromEndpoint(ep: PlatformEndpoint): EndpointFormState {
+function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): EndpointFormState {
+  const extDefaults = isExternalPlatformId(ep.platform) ? buildDefaultExternalConfig(meta?.configFields) : {};
   return {
     endpointId: ep.id,
     platform: ep.platform,
@@ -418,6 +445,8 @@ function formFromEndpoint(ep: PlatformEndpoint): EndpointFormState {
     notionToken: "",
     linearApiKey: "",
     ownerCanonicalIds: (ep.config.ownerCanonicalIds ?? []).join(", "),
+    extConfig: isExternalPlatformId(ep.platform) ? { ...extDefaults, ...(ep.config ?? {}) } : {},
+    extSecrets: {},
   };
 }
 
@@ -427,10 +456,19 @@ export function ConnectionsSettings({
   onOpenNotifications?: () => void;
 }) {
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
+  const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
+  const [extensions, setExtensions] = useState<ConnectorExtensionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+
+  const [importPreview, setImportPreview] = useState<ConnectorExtensionImportPreview | null>(null);
+  const [pendingImportSource, setPendingImportSource] = useState<{ archiveBase64?: string; directoryPath?: string } | null>(null);
+  const [importingExt, setImportingExt] = useState(false);
+  const [confirmUninstallExt, setConfirmUninstallExt] = useState<ConnectorExtensionRecord | null>(null);
+  const [uninstallPurgeData, setUninstallPurgeData] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<EndpointFormState>(() => createEmptyForm("github", 0));
@@ -447,11 +485,58 @@ export function ConnectionsSettings({
   const [importingGhCli, setImportingGhCli] = useState(false);
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<PlatformEndpointSummary | null>(null);
 
+  const catalogByPlatform = useMemo(() => {
+    const map = new Map<string, ConnectorPlatformMeta>();
+    for (const item of platformCatalog) {
+      map.set(item.platform, item);
+    }
+    return map;
+  }, [platformCatalog]);
+
+  const combinedCatalog = useMemo(() => {
+    const builtins: Array<PlatformCatalogItem & { isExtension?: boolean; riskLevel?: "standard" | "elevated"; version?: string }> =
+      PLATFORM_CATALOG.map((item) => ({ ...item }));
+    const externalMetas = platformCatalog.filter((m) => !m.isBuiltin);
+    for (const ext of externalMetas) {
+      builtins.push({
+        platform: ext.platform,
+        name: ext.name,
+        category: ext.category || "连接器扩展",
+        tagline: ext.tagline,
+        capabilities: ext.capabilities,
+        isExtension: true,
+        riskLevel: ext.riskLevel,
+        version: ext.extensionVersion,
+      });
+    }
+    return builtins;
+  }, [platformCatalog]);
+
+  const supportsQrPlatform = useCallback((platform: ConnectorPlatform) => {
+    if (isBuiltinQrPlatform(platform)) return true;
+    return Boolean(catalogByPlatform.get(platform)?.supportsQrOnboarding);
+  }, [catalogByPlatform]);
+
+  const getLogo = useCallback((platform: ConnectorPlatform) =>
+    resolvePlatformLogoSrc(platform, catalogByPlatform, PLATFORM_LOGOS), [catalogByPlatform]);
+
+  const getLabel = useCallback((platform: ConnectorPlatform) =>
+    resolvePlatformDisplayLabel(platform, catalogByPlatform, PLATFORM_LABELS), [catalogByPlatform]);
+
+  const getShort = useCallback((platform: ConnectorPlatform) =>
+    resolvePlatformShortLabel(platform, catalogByPlatform, PLATFORM_SHORT), [catalogByPlatform]);
+
   const loadSummaries = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await workspaceRpc<PlatformEndpointSummary[]>("endpoints_list");
+      const [list, catalog, extList] = await Promise.all([
+        workspaceRpc<PlatformEndpointSummary[]>("endpoints_list"),
+        workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
+        workspaceRpc<ConnectorExtensionRecord[]>("connector_extensions_list").catch(() => []),
+      ]);
       setSummaries(Array.isArray(list) ? list : []);
+      setPlatformCatalog(Array.isArray(catalog) ? catalog : []);
+      setExtensions(Array.isArray(extList) ? extList : []);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -490,7 +575,7 @@ export function ConnectionsSettings({
   // Software-level QR onboarding (creates standalone endpoint with 0 forced partner bindings!)
   const isQrFlowActive = modalOpen
     && !form.endpointId
-    && isQrPlatform(form.platform)
+    && supportsQrPlatform(form.platform)
     && setupMode === "qr";
 
   useEffect(() => {
@@ -500,7 +585,9 @@ export function ConnectionsSettings({
     }
     let cancelled = false;
     let timerId: number | null = null;
-    const platform = form.platform as "feishu" | "dingtalk" | "wechat";
+    const platform = form.platform;
+    const extMeta = catalogByPlatform.get(platform);
+    const isExt = isExternalPlatformId(platform);
 
     const run = async () => {
       setQrState({ phase: "loading" });
@@ -508,13 +595,17 @@ export function ConnectionsSettings({
         const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
           platform,
           ...(platform === "feishu" ? { feishuRegion } : {}),
+          ...(isExt ? {
+            config: serializeExternalConfigPayload(form.extConfig, extMeta?.configFields),
+            secrets: serializeExternalSecretsPayload(form.extSecrets),
+          } : {}),
         });
         if (cancelled) return;
-        const qrDataUrl = encodeQrDataUrl(begun.verificationUri);
+        const qrDataUrl = begun.qrImageDataUrl || encodeQrDataUrl(begun.verificationUri);
         setQrState({
           phase: "waiting",
           sessionId: begun.sessionId,
-          verificationUri: begun.verificationUri,
+          verificationUri: begun.verificationUri || "",
           qrDataUrl,
           userCode: begun.userCode,
           scanned: false,
@@ -542,7 +633,7 @@ export function ConnectionsSettings({
               if (polled.status === "success") {
                 setQrState({ phase: "success" });
                 await loadSummaries();
-                showToast(`已接入 ${PLATFORM_LABELS[platform]}`);
+                showToast(`已接入 ${getLabel(platform)}`);
                 if (!cancelled) {
                   timerId = window.setTimeout(() => {
                     if (!cancelled) setModalOpen(false);
@@ -567,7 +658,7 @@ export function ConnectionsSettings({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [feishuRegion, form.label, form.platform, isQrFlowActive, loadSummaries, qrNonce, showToast]);
+  }, [catalogByPlatform, feishuRegion, form.extConfig, form.extSecrets, form.label, form.platform, getLabel, isQrFlowActive, loadSummaries, qrNonce, showToast]);
 
   const countByPlatform = useMemo(() => {
     const map = new Map<ConnectorPlatform, number>();
@@ -578,8 +669,9 @@ export function ConnectionsSettings({
   }, [summaries]);
 
   const openCreateModal = (platform: ConnectorPlatform) => {
-    setForm(createEmptyForm(platform, countByPlatform.get(platform) ?? 0));
-    setSetupMode(isQrPlatform(platform) ? "qr" : "manual");
+    const meta = catalogByPlatform.get(platform);
+    setForm(createEmptyForm(platform, countByPlatform.get(platform) ?? 0, meta));
+    setSetupMode(supportsQrPlatform(platform) ? "qr" : "manual");
     setFeishuRegion("feishu");
     setQrNonce((n) => n + 1);
     setTestResult(null);
@@ -588,15 +680,127 @@ export function ConnectionsSettings({
   };
 
   const openEditModal = (ep: PlatformEndpoint) => {
-    setForm(formFromEndpoint(ep));
+    const meta = catalogByPlatform.get(ep.platform);
+    setForm(formFromEndpoint(ep, meta));
     setSetupMode("manual");
     setTestResult(null);
     setModalError(null);
     setModalOpen(true);
   };
 
+  const handlePickExtensionArchive = async (file: File | null) => {
+    if (!file) return;
+    setError("");
+    try {
+      const archiveBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const idx = result.indexOf(",");
+          resolve(idx >= 0 ? result.slice(idx + 1) : result);
+        };
+        reader.onerror = () => reject(new Error("读取 .klconn 扩展文件失败。"));
+        reader.readAsDataURL(file);
+      });
+      const preview = await workspaceRpc<ConnectorExtensionImportPreview>("connector_extension_inspect", {
+        archiveBase64,
+      });
+      setPendingImportSource({ archiveBase64 });
+      setImportPreview(preview);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  const handlePickExtensionFolder = async () => {
+    setError("");
+    try {
+      const dirPath = await invoke<string | null>("agent_sync_pick_folder", {
+        title: "选择连接器扩展目录（含 manifest.json）",
+      });
+      if (!dirPath) return;
+      const preview = await workspaceRpc<ConnectorExtensionImportPreview>("connector_extension_inspect", {
+        directoryPath: dirPath,
+      });
+      setPendingImportSource({ directoryPath: dirPath });
+      setImportPreview(preview);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  const handleConfirmImportExtension = async () => {
+    if (!pendingImportSource) return;
+    setImportingExt(true);
+    setError("");
+    try {
+      const installed = await workspaceRpc<ConnectorExtensionRecord>("connector_extension_import", {
+        ...pendingImportSource,
+        enable: true,
+      });
+      setImportPreview(null);
+      setPendingImportSource(null);
+      await loadSummaries();
+      showToast(`已导入连接器扩展「${installed.name}」v${installed.version}`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setImportingExt(false);
+    }
+  };
+
+  const handleToggleExtension = async (slug: string, enabled: boolean) => {
+    setBusyId(`ext:${slug}`);
+    setError("");
+    try {
+      await workspaceRpc("connector_extension_toggle", { slug, enabled });
+      await loadSummaries();
+      showToast(enabled ? "已启用连接器扩展" : "已停用连接器扩展");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmUninstallExtension = async () => {
+    if (!confirmUninstallExt) return;
+    const slug = confirmUninstallExt.slug;
+    const purgeData = uninstallPurgeData;
+    setConfirmUninstallExt(null);
+    setUninstallPurgeData(false);
+    setBusyId(`ext:${slug}`);
+    setError("");
+    try {
+      await workspaceRpc("connector_extension_uninstall", { slug, purgeData });
+      await loadSummaries();
+      showToast(`已卸载扩展「${confirmUninstallExt.name}」`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const buildPayload = (): PlatformEndpointUpsertInput => {
     const ownerIds = splitCsv(form.ownerCanonicalIds);
+    if (isExternalPlatformId(form.platform)) {
+      const meta = catalogByPlatform.get(form.platform);
+      const extConfig = serializeExternalConfigPayload(form.extConfig, meta?.configFields);
+      const extSecrets = serializeExternalSecretsPayload(form.extSecrets);
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: form.platform,
+        identityKind: "bot",
+        label: form.label.trim() || meta?.name || form.platform.slice(4),
+        enabled: form.enabled,
+        config: {
+          ...extConfig,
+          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
+        },
+        ...(Object.keys(extSecrets).length > 0 ? { secrets: extSecrets } : {}),
+      };
+    }
     if (form.platform === "github") {
       return {
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
@@ -972,7 +1176,7 @@ export function ConnectionsSettings({
                 const st = STATUS_META[endpoint.status] ?? STATUS_META.idle;
                 const liveState = endpoint.enabled ? st.state : "offline";
                 const busy = busyId === endpoint.id;
-                const platformShort = PLATFORM_SHORT[endpoint.platform];
+                const platformShort = getShort(endpoint.platform);
                 const actorHandle = endpoint.config.githubLogin || endpoint.externalActorName;
                 const activeBindings = bindings.filter((b) => b.enabled);
                 return (
@@ -980,7 +1184,7 @@ export function ConnectionsSettings({
                     <div className="pp-conn-live-top">
                       <div className="pp-conn-live-lead">
                         <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={endpoint.platform}>
-                          <img className="pp-conn-brand-img" src={PLATFORM_LOGOS[endpoint.platform]} alt="" draggable={false} />
+                          <img className="pp-conn-brand-img" src={getLogo(endpoint.platform)} alt="" draggable={false} />
                           <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
                         </span>
                         <div className="pp-conn-live-identity">
@@ -1071,6 +1275,125 @@ export function ConnectionsSettings({
           )}
         </div>
 
+        {/* Installed connector extensions (.klconn) */}
+        <div className="pp-set-section">
+          <div className="pp-set-section-head pp-set-section-head-bar">
+            <div className="pp-set-section-title-group">
+              <h3>连接器扩展（.klconn）</h3>
+              <span className="pp-set-count-tag">{extensions.length}</span>
+              <span className="pp-set-hint">免改源码接入第三方通道（支持独立协议与托管 Sidecar）</span>
+            </div>
+            <div className="pp-set-inline-actions" style={{ display: "flex", gap: 8 }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".klconn,.zip"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  e.target.value = "";
+                  void handlePickExtensionArchive(file);
+                }}
+              />
+              <button
+                type="button"
+                className="pp-set-inline-btn"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                + 导入 .klconn 包
+              </button>
+              <button
+                type="button"
+                className="pp-set-inline-btn"
+                onClick={() => { void handlePickExtensionFolder(); }}
+              >
+                从目录导入
+              </button>
+            </div>
+          </div>
+
+          {extensions.length === 0 ? (
+            <div className="pp-set-card">
+              <div className="pp-set-row">
+                <div className="pp-set-copy">
+                  <span className="pp-set-label">暂未安装第三方连接器扩展</span>
+                  <span className="pp-set-desc">
+                    支持热导入 `.klconn` 扩展包或本地开发目录（例如 `agent-wechat` 扩展），导入后会自动出现在下方平台列表中，无需重启或修改 Keyline 源码。
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="pp-set-card pp-conn-live-card">
+              {extensions.map((ext) => {
+                const busy = busyId === `ext:${ext.slug}`;
+                const logoSrc = ext.iconDataUrl || getLogo(ext.platform);
+                return (
+                  <div key={ext.slug} className="pp-conn-live-item">
+                    <div className="pp-conn-live-top">
+                      <div className="pp-conn-live-lead">
+                        <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={ext.platform}>
+                          <img className="pp-conn-brand-img" src={logoSrc} alt="" draggable={false} />
+                          <span className="pp-conn-status-dot" data-state={ext.enabled ? "ready" : "offline"} aria-hidden="true" />
+                        </span>
+                        <div className="pp-conn-live-identity">
+                          <div className="pp-conn-live-head">
+                            <span className="pp-set-label">{ext.name}</span>
+                            <span className="pp-skill-source">v{ext.version}</span>
+                            {ext.riskLevel === "elevated" && (
+                              <span className="pp-skill-source" style={{ color: "var(--keyline-status-warn, #d97706)" }}>
+                                需留意风险
+                              </span>
+                            )}
+                          </div>
+                          <div className="pp-conn-live-sub" style={{ flexWrap: "wrap", gap: 6 }}>
+                            <span className="pp-conn-live-stat">{ext.platform}</span>
+                            <span className="pp-conn-live-stat">· {ext.checksumVerified ? "SHA-256 已校验" : "本地开发包"}</span>
+                            <span className="pp-conn-live-stat">· {ext.endpointCount ?? 0} 个连接</span>
+                            {ext.sidecarStatus?.configured && (
+                              <span className="pp-conn-live-stat">
+                                · Sidecar：{ext.sidecarStatus.running ? `运行中${ext.sidecarStatus.pid ? ` (PID ${ext.sidecarStatus.pid})` : ""}` : "待机"}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="pp-conn-live-trail">
+                        <div className="pp-conn-live-actions">
+                          {ext.enabled && (
+                            <button
+                              type="button"
+                              className="pp-conn-act-btn pp-conn-act-btn-primary"
+                              disabled={busy}
+                              onClick={() => openCreateModal(ext.platform)}
+                            >
+                              接入
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
+                            disabled={busy}
+                            onClick={() => { setUninstallPurgeData(false); setConfirmUninstallExt(ext); }}
+                          >
+                            卸载
+                          </button>
+                        </div>
+                        <span className="pp-conn-trail-sep" aria-hidden="true" />
+                        <Switch
+                          checked={ext.enabled}
+                          disabled={busy}
+                          onChange={(e) => { void handleToggleExtension(ext.slug, e.target.checked); }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Add new software-level platform connection */}
         <div className="pp-set-section">
           <div className="pp-set-section-head">
@@ -1081,7 +1404,7 @@ export function ConnectionsSettings({
           </div>
 
           <div className="pp-conn-grid">
-            {PLATFORM_CATALOG.map((item) => {
+            {combinedCatalog.map((item) => {
               const count = countByPlatform.get(item.platform) ?? 0;
               return (
                 <button
@@ -1094,11 +1417,14 @@ export function ConnectionsSettings({
                   <div className="pp-conn-tile-top">
                     <div className="pp-conn-tile-brand">
                       <span className="pp-conn-brand-icon" data-platform={item.platform}>
-                        <img className="pp-conn-brand-img" src={PLATFORM_LOGOS[item.platform]} alt="" draggable={false} />
+                        <img className="pp-conn-brand-img" src={getLogo(item.platform)} alt="" draggable={false} />
                       </span>
                       <div className="pp-conn-tile-titles">
                         <span className="pp-conn-tile-name">{item.name}</span>
-                        <span className="pp-conn-tile-cat">{item.category}</span>
+                        <span className="pp-conn-tile-cat">
+                          {item.category}
+                          {item.isExtension ? ` · 扩展 v${item.version ?? ""}` : ""}
+                        </span>
                       </div>
                     </div>
                     <span className="pp-conn-tile-cta">
@@ -1121,28 +1447,28 @@ export function ConnectionsSettings({
       {/* Create / Edit Endpoint Modal */}
       <Modal
         open={modalOpen}
-        title={form.endpointId ? `配置 ${PLATFORM_LABELS[form.platform]}` : `接入 ${PLATFORM_LABELS[form.platform]}`}
+        title={form.endpointId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
         onCancel={() => setModalOpen(false)}
       >
         <div className="pp-conn-modal-body">
           <div className="pp-conn-modal-top">
             <div className="pp-conn-modal-brand">
               <span className="pp-conn-brand-icon" data-platform={form.platform}>
-                <img className="pp-conn-brand-img" src={PLATFORM_LOGOS[form.platform]} alt="" draggable={false} />
+                <img className="pp-conn-brand-img" src={getLogo(form.platform)} alt="" draggable={false} />
               </span>
               <div className="pp-conn-tile-titles">
-                <span className="pp-conn-tile-name">{form.label.trim() || PLATFORM_LABELS[form.platform]}</span>
+                <span className="pp-conn-tile-name">{form.label.trim() || getLabel(form.platform)}</span>
                 <span className="pp-conn-tile-cat">
                   {form.platform === "github"
                     ? "绑定到软件连接池，支持 Personal Access Token 或从本机 gh CLI 一键导入"
-                    : isQrPlatform(form.platform) && !form.endpointId
+                    : supportsQrPlatform(form.platform) && !form.endpointId
                       ? "扫码直接接入软件连接池，接入后可用于通知或绑定任意伙伴"
                       : "凭证加密保存在本机系统钥匙串"}
                 </span>
               </div>
             </div>
 
-            {!form.endpointId && isQrPlatform(form.platform) && (
+            {!form.endpointId && supportsQrPlatform(form.platform) && (
               <div className="pp-set-pills" role="tablist" aria-label="接入方式">
                 <button
                   type="button"
@@ -1212,19 +1538,21 @@ export function ConnectionsSettings({
                   <span className="pp-set-desc">
                     {qrState.scanned
                       ? "已扫码，请在手机端点击确认…"
-                      : `请使用手机${PLATFORM_SHORT[form.platform]}扫描二维码完成接入`}
+                      : `请使用手机${getShort(form.platform)}扫描二维码完成接入`}
                   </span>
                   <div style={{ display: "flex", gap: 8 }}>
                     <Button variant="capsule" size="small" onClick={() => setQrNonce((n) => n + 1)}>
                       刷新二维码
                     </Button>
-                    <Button
-                      variant="text"
-                      size="small"
-                      onClick={() => { void invoke("agent_open_link", { url: qrState.verificationUri }).catch(() => {}); }}
-                    >
-                      在浏览器打开
-                    </Button>
+                    {qrState.verificationUri && (
+                      <Button
+                        variant="text"
+                        size="small"
+                        onClick={() => { void invoke("agent_open_link", { url: qrState.verificationUri }).catch(() => {}); }}
+                      >
+                        在浏览器打开
+                      </Button>
+                    )}
                   </div>
                 </div>
               )}
@@ -1653,6 +1981,34 @@ export function ConnectionsSettings({
                 </>
               )}
 
+              {isExternalPlatformId(form.platform) && (
+                <>
+                  <DynamicConnectorFields
+                    meta={catalogByPlatform.get(form.platform)}
+                    config={form.extConfig}
+                    secrets={form.extSecrets}
+                    hasExistingSecret={form.hasExistingSecret}
+                    onChangeConfig={(key, value) =>
+                      setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [key]: value } }))}
+                    onChangeSecret={(key, value) =>
+                      setForm((p) => ({ ...p, extSecrets: { ...p.extSecrets, [key]: value } }))}
+                  />
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      本人账号标识（Owner IDs）
+                      <span className="pp-onboard-optional">选填，逗号分隔</span>
+                    </label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.ownerCanonicalIds}
+                      onChange={(e) => setForm((p) => ({ ...p, ownerCanonicalIds: e.target.value }))}
+                      placeholder="用于识别你的私聊与远程审批权限"
+                    />
+                  </div>
+                </>
+              )}
+
               {form.platform === "webhook" && (
                 <>
                   <div className="pp-onboard-field">
@@ -1716,6 +2072,127 @@ export function ConnectionsSettings({
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* Import .klconn Extension Preview Modal */}
+      <Modal
+        open={Boolean(importPreview)}
+        title={importPreview?.isUpgrade ? "升级连接器扩展" : "导入连接器扩展"}
+        onCancel={() => { if (!importingExt) { setImportPreview(null); setPendingImportSource(null); } }}
+      >
+        {importPreview && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <span className="pp-conn-brand-icon" data-platform={importPreview.platform}>
+                <img
+                  className="pp-conn-brand-img"
+                  src={importPreview.iconDataUrl || getLogo(importPreview.platform)}
+                  alt=""
+                  draggable={false}
+                />
+              </span>
+              <div className="pp-conn-tile-titles">
+                <span className="pp-conn-tile-name">
+                  {importPreview.name}
+                  {" "}
+                  <span className="pp-skill-source">
+                    {importPreview.isUpgrade
+                      ? `v${importPreview.existingVersion} → v${importPreview.version}`
+                      : `v${importPreview.version}`}
+                  </span>
+                </span>
+                <span className="pp-conn-tile-cat">
+                  {importPreview.platform}
+                  {importPreview.author ? ` · 作者：${importPreview.author}` : ""}
+                  {` · ${importPreview.fileCount} 个文件 (${Math.max(1, Math.round(importPreview.totalBytes / 1024))} KB)`}
+                  {importPreview.checksumVerified ? " · SHA-256 已校验" : " · 本地开发包"}
+                </span>
+              </div>
+            </div>
+
+            <p className="pp-set-desc" style={{ margin: 0, lineHeight: 1.6 }}>{importPreview.tagline}</p>
+
+            {importPreview.riskNotice && (
+              <div className="pp-conn-warn-banner">
+                ⚠ 风险提示：{importPreview.riskNotice}
+              </div>
+            )}
+
+            <div className="pp-set-card" style={{ padding: "10px 12px" }}>
+              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>扩展声明权限</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {importPreview.permissions.map((perm) => {
+                  const meta = CONNECTOR_EXTENSION_PERMISSION_LABELS[perm];
+                  return (
+                    <span
+                      key={perm}
+                      className="pp-conn-tile-tag"
+                      style={meta?.elevated ? { borderColor: "var(--keyline-status-warn, #d97706)", color: "var(--keyline-status-warn, #d97706)" } : undefined}
+                    >
+                      {meta?.label ?? perm}
+                    </span>
+                  );
+                })}
+                {importPreview.supportsSidecar && importPreview.sidecarCommand && (
+                  <span className="pp-conn-tile-tag">
+                    托管命令：{importPreview.sidecarCommand}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="pp-org-modal-footer">
+              <Button
+                variant="text"
+                size="small"
+                disabled={importingExt}
+                onClick={() => { setImportPreview(null); setPendingImportSource(null); }}
+              >
+                取消
+              </Button>
+              <Button
+                variant="filled"
+                size="small"
+                disabled={importingExt}
+                onClick={() => { void handleConfirmImportExtension(); }}
+              >
+                {importingExt ? "正在安装…" : importPreview.isUpgrade ? "确认升级并启用" : "确认导入并启用"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Uninstall Extension Confirmation Modal */}
+      <Modal
+        open={Boolean(confirmUninstallExt)}
+        title="卸载连接器扩展"
+        onCancel={() => setConfirmUninstallExt(null)}
+      >
+        {confirmUninstallExt && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <p className="pp-set-desc" style={{ margin: 0, lineHeight: 1.6 }}>
+              确定卸载扩展「<strong>{confirmUninstallExt.name}</strong>」（<code>{confirmUninstallExt.platform}</code>）吗？
+              卸载后会停止正在运行的扩展进程与托管 Sidecar。
+            </p>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={uninstallPurgeData}
+                onChange={(e) => setUninstallPurgeData(e.target.checked)}
+              />
+              同时删除该扩展私有数据目录中的本地缓存
+            </label>
+            <div className="pp-org-modal-footer">
+              <Button variant="text" size="small" onClick={() => setConfirmUninstallExt(null)}>
+                取消
+              </Button>
+              <Button variant="filled" size="small" onClick={() => { void handleConfirmUninstallExtension(); }}>
+                确认卸载
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Delete confirmation modal */}

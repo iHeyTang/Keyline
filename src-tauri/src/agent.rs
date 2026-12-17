@@ -648,6 +648,10 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_send_to_channel"
         | "connector_digest_now"
         | "connector_channel_history_search"
+        | "connector_extension_inspect"
+        | "connector_extension_import"
+        | "connector_extension_toggle"
+        | "connector_extension_uninstall"
         | "github_status"
         | "github_repos_list"
         | "github_gh_cli_inspect"
@@ -1918,6 +1922,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "endpoint_toggle",
     "endpoint_delete",
     "endpoint_sync_now",
+    "connector_platforms_list",
+    "connector_extensions_list",
+    "connector_extension_inspect",
+    "connector_extension_import",
+    "connector_extension_toggle",
+    "connector_extension_uninstall",
     "github_status",
     "github_repos_list",
     "github_gh_cli_inspect",

@@ -1,4 +1,4 @@
-export type ConnectorPlatform =
+export type BuiltinConnectorPlatform =
   | "feishu"
   | "dingtalk"
   | "wechat"
@@ -12,23 +12,92 @@ export type ConnectorPlatform =
   | "github"
   | "reddit"
   | "webhook";
+
+export type ExternalConnectorPlatform = `ext:${string}`;
+export type ConnectorPlatform = BuiltinConnectorPlatform | ExternalConnectorPlatform;
+export type ConnectorPlatformRole = "im_chat" | "account_bridge" | "feed";
 export type ConnectorIdentityKind = "bot" | "user_oauth" | "feed_public";
 
+export const BUILTIN_CONNECTOR_PLATFORMS: readonly BuiltinConnectorPlatform[] = [
+  "feishu",
+  "dingtalk",
+  "wechat",
+  "wecom",
+  "slack",
+  "telegram",
+  "email",
+  "caldav",
+  "notion",
+  "linear",
+  "github",
+  "reddit",
+  "webhook",
+] as const;
+
+const BUILTIN_PLATFORM_SET = new Set<string>(BUILTIN_CONNECTOR_PLATFORMS);
+export const EXTERNAL_CONNECTOR_PLATFORM_RE = /^ext:[a-z0-9][a-z0-9._-]{1,47}$/;
+
+export function isBuiltinConnectorPlatform(value: string): value is BuiltinConnectorPlatform {
+  return BUILTIN_PLATFORM_SET.has(value);
+}
+
+export function isExternalConnectorPlatform(value: string): value is ExternalConnectorPlatform {
+  return EXTERNAL_CONNECTOR_PLATFORM_RE.test(value);
+}
+
+export function isValidConnectorPlatformId(value: string): value is ConnectorPlatform {
+  return isBuiltinConnectorPlatform(value) || isExternalConnectorPlatform(value);
+}
+
+export interface DynamicConnectorPlatformRegistryEntry {
+  platform: ExternalConnectorPlatform;
+  name: string;
+  shortName: string;
+  role: ConnectorPlatformRole;
+  supportsRemoteApproval: boolean;
+  supportsQrOnboarding: boolean;
+  supportsGroups: boolean;
+}
+
+const dynamicPlatformRegistry = new Map<string, DynamicConnectorPlatformRegistryEntry>();
+
+export function registerDynamicPlatformMetadata(entry: DynamicConnectorPlatformRegistryEntry): void {
+  dynamicPlatformRegistry.set(entry.platform, entry);
+}
+
+export function unregisterDynamicPlatformMetadata(platform: string): void {
+  dynamicPlatformRegistry.delete(platform);
+}
+
+export function getDynamicPlatformMetadata(platform: string): DynamicConnectorPlatformRegistryEntry | undefined {
+  return dynamicPlatformRegistry.get(platform);
+}
+
 export function isImChatPlatform(platform: ConnectorPlatform): boolean {
-  return platform === "feishu"
+  if (
+    platform === "feishu"
     || platform === "dingtalk"
     || platform === "wechat"
     || platform === "wecom"
     || platform === "slack"
-    || platform === "telegram";
+    || platform === "telegram"
+  ) {
+    return true;
+  }
+  return dynamicPlatformRegistry.get(platform)?.role === "im_chat";
 }
 
 export function isAccountBridgePlatform(platform: ConnectorPlatform): boolean {
-  return platform === "github"
+  if (
+    platform === "github"
     || platform === "email"
     || platform === "caldav"
     || platform === "notion"
-    || platform === "linear";
+    || platform === "linear"
+  ) {
+    return true;
+  }
+  return dynamicPlatformRegistry.get(platform)?.role === "account_bridge";
 }
 export type ConnectorMode =
   | "interactive"
@@ -216,6 +285,8 @@ export interface ConnectorSecretPayload {
   notionToken?: string;
   linearApiKey?: string;
   apiToken?: string;
+  // External connector extension secrets
+  [key: string]: string | undefined;
 }
 
 export interface PlatformEndpointConfig {
@@ -266,6 +337,8 @@ export interface PlatformEndpointConfig {
   // Notion / Linear
   notionApiBase?: string;
   linearApiUrl?: string;
+  // External connector extension config fields
+  [key: string]: unknown;
 }
 
 export interface PlatformEndpoint {
@@ -612,6 +685,226 @@ export interface ConnectorCapabilities {
     supportsInteractiveCard: boolean;
     maxTextChars: number;
   };
+  role?: ConnectorPlatformRole;
+  supportsGroups?: boolean;
+  supportsRemoteApproval?: boolean;
+  supportsQrOnboarding?: boolean;
+  supportsChatDiscovery?: boolean;
+  supportsMediaDownload?: boolean;
+  supportsTypingIndicator?: boolean;
+}
+
+export type ConnectorFieldType = "text" | "url" | "number" | "boolean" | "select" | "textarea";
+
+export interface ConnectorFieldOption {
+  value: string;
+  label: string;
+}
+
+export interface ConnectorFieldSpec {
+  key: string;
+  label: string;
+  type: ConnectorFieldType;
+  required?: boolean;
+  defaultValue?: string | number | boolean;
+  placeholder?: string;
+  help?: string;
+  options?: ConnectorFieldOption[];
+}
+
+export interface ConnectorSecretFieldSpec {
+  key: string;
+  label: string;
+  required?: boolean;
+  placeholder?: string;
+  help?: string;
+}
+
+export type ConnectorExtensionPermission =
+  | "net:localhost"
+  | "net:all"
+  | "fs:data"
+  | "process:sidecar";
+
+export interface ConnectorExtensionSidecarSpec {
+  /** Executable command on PATH (e.g. "wx") or relative path inside the extension package (e.g. "bin/wx"). */
+  command: string;
+  args?: string[];
+  /** Optional environment overrides; supports ${KEYLINE_EXT_DATA_DIR} and ${config.<key>} template tokens. */
+  env?: Record<string, string>;
+  /** Optional HTTP healthcheck URL (supports ${config.<key>} template tokens). */
+  healthcheckUrl?: string;
+  /** Startup healthcheck timeout in ms (1_000..30_000, default 10_000). */
+  startupTimeoutMs?: number;
+  /** Whether managed sidecar starts automatically when an endpoint starts (default true). */
+  autoStart?: boolean;
+  /** Optional boolean config key on the endpoint that toggles managed sidecar startup (e.g. "manageSidecar"). */
+  toggleConfigKey?: string;
+  /** Crash restart policy for the managed sidecar process. */
+  restartPolicy?: "on-failure" | "never";
+}
+
+export interface ConnectorExtensionRuntimeSpec {
+  transport: "stdio";
+  entry: string;
+  permissions: ConnectorExtensionPermission[];
+  sidecar?: ConnectorExtensionSidecarSpec;
+}
+
+export interface ConnectorExtensionDefaultPolicies {
+  allowDm?: boolean;
+  dmPolicy?: "owner_only" | "allowlist" | "open";
+  groupPolicy?: ConnectorGroupPolicy;
+  groupReplyMode?: ConnectorGroupReplyMode;
+  outboundPolicy?: ConnectorOutboundPolicy;
+  modes?: ConnectorMode[];
+}
+
+export interface ConnectorExtensionManifest {
+  schemaVersion: 1;
+  kind: "connector";
+  slug: string;
+  name: string;
+  shortName?: string;
+  version: string;
+  author?: string;
+  category: string;
+  tagline: string;
+  icon?: string;
+  os?: ("macos" | "windows" | "linux")[];
+  engines?: { keyline?: string };
+  riskLevel?: "standard" | "elevated";
+  riskNotice?: string;
+  connector: {
+    role: ConnectorPlatformRole;
+    capabilities: ConnectorCapabilities;
+    defaultPolicies?: ConnectorExtensionDefaultPolicies;
+    configFields?: ConnectorFieldSpec[];
+    secretFields?: ConnectorSecretFieldSpec[];
+  };
+  runtime: ConnectorExtensionRuntimeSpec;
+}
+
+export interface ConnectorSidecarStatus {
+  configured: boolean;
+  running: boolean;
+  pid?: number;
+  command?: string;
+  startedAt?: number;
+  restartCount: number;
+  lastError?: string;
+}
+
+export interface ConnectorPlatformMeta {
+  platform: ConnectorPlatform;
+  name: string;
+  shortName: string;
+  category: string;
+  tagline: string;
+  capabilities: readonly string[];
+  role: ConnectorPlatformRole;
+  isBuiltin: boolean;
+  iconDataUrl?: string;
+  supportsQrOnboarding?: boolean;
+  supportsRemoteApproval?: boolean;
+  supportsGroups?: boolean;
+  supportsSidecar?: boolean;
+  riskLevel?: "standard" | "elevated";
+  riskNotice?: string;
+  extensionSlug?: string;
+  extensionVersion?: string;
+  extensionAuthor?: string;
+  configFields?: ConnectorFieldSpec[];
+  secretFields?: ConnectorSecretFieldSpec[];
+  defaultPolicies?: ConnectorExtensionDefaultPolicies;
+}
+
+export interface ConnectorExtensionRecord {
+  slug: string;
+  platform: ExternalConnectorPlatform;
+  name: string;
+  shortName: string;
+  version: string;
+  author?: string;
+  category: string;
+  tagline: string;
+  enabled: boolean;
+  riskLevel: "standard" | "elevated";
+  riskNotice?: string;
+  permissions: ConnectorExtensionPermission[];
+  role: ConnectorPlatformRole;
+  supportsQrOnboarding: boolean;
+  supportsSidecar: boolean;
+  iconDataUrl?: string;
+  installedAt: number;
+  updatedAt: number;
+  packageDir: string;
+  dataDir: string;
+  fileCount: number;
+  totalBytes: number;
+  checksumVerified: boolean;
+  sidecarStatus?: ConnectorSidecarStatus;
+  endpointCount?: number;
+  manifest: ConnectorExtensionManifest;
+}
+
+export interface ConnectorExtensionImportPreview {
+  format: "klconn-zip-v1" | "directory";
+  slug: string;
+  platform: ExternalConnectorPlatform;
+  name: string;
+  shortName: string;
+  version: string;
+  author?: string;
+  category: string;
+  tagline: string;
+  role: ConnectorPlatformRole;
+  permissions: ConnectorExtensionPermission[];
+  os?: ("macos" | "windows" | "linux")[];
+  riskLevel: "standard" | "elevated";
+  riskNotice?: string;
+  supportsQrOnboarding: boolean;
+  supportsSidecar: boolean;
+  sidecarCommand?: string;
+  fileCount: number;
+  totalBytes: number;
+  hasChecksums: boolean;
+  checksumVerified: boolean;
+  iconDataUrl?: string;
+  isUpgrade: boolean;
+  existingVersion?: string;
+}
+
+export interface ConnectorPluginQrBeginInput {
+  config?: PlatformEndpointConfig;
+  secrets?: ConnectorSecretPayload;
+}
+
+export interface ConnectorPluginQrBeginResult {
+  sessionId: string;
+  verificationUri?: string;
+  qrImageDataUrl?: string;
+  userCode?: string;
+  expiresInSeconds: number;
+  intervalSeconds: number;
+}
+
+export interface ConnectorPluginQrPollResult {
+  status: "pending" | "success" | "denied" | "expired" | "failed";
+  scanned?: boolean;
+  intervalSeconds?: number;
+  error?: string;
+  credentials?: {
+    label?: string;
+    identityKind?: ConnectorIdentityKind;
+    externalAppId?: string;
+    externalActorId?: string;
+    externalActorName?: string;
+    ownerOpenId?: string;
+    ownerCanonicalIds?: string[];
+    configPatch?: PlatformEndpointConfig;
+    secretsPatch?: ConnectorSecretPayload;
+  };
 }
 
 export interface DiscoveredExternalChat {
@@ -688,6 +981,11 @@ export interface ConnectorPlugin {
     ctx: ConnectorPluginContext,
     target: { externalChatId: string; externalMessageId: string; handle: string; replyContext?: Record<string, unknown> },
   ): Promise<void>;
+  beginQrOnboarding?(input: ConnectorPluginQrBeginInput): Promise<ConnectorPluginQrBeginResult>;
+  pollQrOnboarding?(sessionId: string): Promise<ConnectorPluginQrPollResult>;
+  stopEndpointRuntime?(endpointId: string): Promise<void> | void;
+  getSidecarStatus?(endpointId?: string): ConnectorSidecarStatus | undefined;
+  dispose?(): Promise<void> | void;
 }
 
 export const DEFAULT_SCOPE_POLICY: ConnectorScopePolicy = {

@@ -8,6 +8,7 @@ import type {
   ConnectorMode,
   ConnectorOutboundPolicy,
   ConnectorPlatform,
+  ConnectorPlatformMeta,
   ConnectorScopePolicy,
   ConnectorSourceKind,
   ConnectorTrustScope,
@@ -17,6 +18,16 @@ import type {
   PlatformEndpointSummary,
 } from "../../packages/agent/protocol.ts";
 import { isImChatPlatform } from "../../packages/agent/connectors/types.ts";
+import {
+  buildDefaultExternalConfig,
+  DynamicConnectorFields,
+  isExternalPlatformId,
+  resolvePlatformDisplayLabel,
+  resolvePlatformLogoSrc,
+  resolvePlatformShortLabel,
+  serializeExternalConfigPayload,
+  serializeExternalSecretsPayload,
+} from "../shared/connector-extension-ui";
 import { formatExternalChannelBadge } from "../shared/external-message-origin";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -98,6 +109,8 @@ interface ConnectorFormState {
   urgentKeywords: string;
   syncApprovalsToOwnerDm: boolean;
   hasExistingSecret: boolean;
+  extConfig: Record<string, unknown>;
+  extSecrets: Record<string, string>;
 }
 
 interface ConnectorPlatformCatalogItem {
@@ -177,8 +190,9 @@ const REDDIT_QUICK_SUBS = ["LocalLLaMA", "MachineLearning", "ClaudeAI", "program
 
 interface QrBeginResponse {
   sessionId: string;
-  platform: "feishu" | "dingtalk" | "wechat";
+  platform: ConnectorPlatform;
   verificationUri: string;
+  qrImageDataUrl?: string;
   userCode?: string;
   expiresInSeconds: number;
   intervalSeconds: number;
@@ -195,17 +209,6 @@ type QrUiState =
   | { phase: "waiting"; sessionId: string; verificationUri: string; qrDataUrl: string; userCode?: string; scanned?: boolean }
   | { phase: "success" }
   | { phase: "error"; message: string };
-
-function renderPlatformIcon(platform: ConnectorPlatform) {
-  return (
-    <img
-      className="pp-conn-brand-img"
-      src={PLATFORM_LOGOS[platform]}
-      alt=""
-      draggable={false}
-    />
-  );
-}
 
 const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
   feishu: "飞书 / Lark",
@@ -317,18 +320,26 @@ function splitCsv(raw: string): string[] {
   return [...new Set(raw.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))];
 }
 
-function createEmptyForm(platform: ConnectorPlatform, agentName: string): ConnectorFormState {
-  const defaultLabel = platform === "feishu"
-    ? `${agentName} · 飞书机器人`
-    : platform === "dingtalk"
-      ? `${agentName} · 钉钉机器人`
-      : platform === "wechat"
-        ? `${agentName} · 微信机器人`
-        : platform === "wecom"
-          ? `${agentName} · 企业微信机器人`
-          : platform === "webhook"
-            ? `${agentName} · Webhook 推送`
-            : `${agentName} · Reddit 监听`;
+function createEmptyForm(
+  platform: ConnectorPlatform,
+  agentName: string,
+  meta?: ConnectorPlatformMeta,
+): ConnectorFormState {
+  const isExt = isExternalPlatformId(platform);
+  const extDefaults = meta?.defaultPolicies;
+  const defaultLabel = isExt
+    ? `${agentName} · ${meta?.name || platform.slice(4)}`
+    : platform === "feishu"
+      ? `${agentName} · 飞书机器人`
+      : platform === "dingtalk"
+        ? `${agentName} · 钉钉机器人`
+        : platform === "wechat"
+          ? `${agentName} · 微信机器人`
+          : platform === "wecom"
+            ? `${agentName} · 企业微信机器人`
+            : platform === "webhook"
+              ? `${agentName} · Webhook 推送`
+              : `${agentName} · Reddit 监听`;
   return {
     platform,
     label: defaultLabel,
@@ -357,27 +368,37 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     webhookFormat: "generic",
     webhookPollUrl: "",
     ownerCanonicalIds: "",
-    modes: platform === "reddit" || platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"],
-    allowDm: true,
-    dmPolicy: platform === "wechat" ? "owner_only" : "open",
-    groupReplyChoice: platform === "wechat" ? "disabled" : "mention_only",
-    groupScope: "all",
+    modes: isExt
+      ? (extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]))
+      : (platform === "reddit" || platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]),
+    allowDm: isExt ? (extDefaults?.allowDm ?? true) : true,
+    dmPolicy: isExt ? (extDefaults?.dmPolicy ?? "owner_only") : (platform === "wechat" ? "owner_only" : "open"),
+    groupReplyChoice: isExt
+      ? (extDefaults?.groupPolicy === "disabled" ? "disabled" : (extDefaults?.groupReplyMode ?? (meta?.supportsGroups ? "mention_only" : "disabled")))
+      : (platform === "wechat" ? "disabled" : "mention_only"),
+    groupScope: isExt && extDefaults?.groupPolicy === "allowlist" ? "allowlist" : "all",
     typingReaction: true,
     allowChatIds: "",
-    outboundPolicy: platform === "webhook" ? "auto_in_allowlist" : "require_approval",
+    outboundPolicy: isExt
+      ? (extDefaults?.outboundPolicy ?? "require_approval")
+      : (platform === "webhook" ? "auto_in_allowlist" : "require_approval"),
     allowInternalCollab: true,
-    allowInGroupRelay: platform !== "wechat",
+    allowInGroupRelay: isExt ? Boolean(meta?.supportsGroups) : platform !== "wechat",
     maxGroupRelayHops: 2,
     triageEnabled: true,
     notifyOnUrgency: "P0",
     urgentKeywords: "",
     syncApprovalsToOwnerDm: true,
     hasExistingSecret: false,
+    extConfig: isExt ? buildDefaultExternalConfig(meta?.configFields) : {},
+    extSecrets: {},
   };
 }
 
-function formFromRecord(record: PartnerConnectorRecord): ConnectorFormState {
+function formFromRecord(record: PartnerConnectorRecord, meta?: ConnectorPlatformMeta): ConnectorFormState {
   const { binding, endpoint } = record;
+  const isExt = isExternalPlatformId(endpoint.platform);
+  const extDefaults = isExt ? buildDefaultExternalConfig(meta?.configFields) : {};
   return {
     bindingId: binding.id,
     endpointId: endpoint.id,
@@ -426,6 +447,8 @@ function formFromRecord(record: PartnerConnectorRecord): ConnectorFormState {
     urgentKeywords: (binding.triagePolicy.urgentKeywords ?? []).join(", "),
     syncApprovalsToOwnerDm: binding.triagePolicy.syncApprovalsToOwnerDm ?? true,
     hasExistingSecret: Boolean(endpoint.hasSecret),
+    extConfig: isExt ? { ...extDefaults, ...(endpoint.config ?? {}) } : {},
+    extSecrets: {},
   };
 }
 
@@ -446,6 +469,7 @@ export function PartnerConnectorsSection({
 }) {
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
   const [allEndpoints, setAllEndpoints] = useState<PlatformEndpointSummary[]>([]);
+  const [platformCatalogMeta, setPlatformCatalogMeta] = useState<ConnectorPlatformMeta[]>([]);
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -464,26 +488,73 @@ export function PartnerConnectorsSection({
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
   const [qrNonce, setQrNonce] = useState(0);
 
+  const catalogByPlatform = useMemo(() => {
+    const map = new Map<string, ConnectorPlatformMeta>();
+    for (const item of platformCatalogMeta) {
+      map.set(item.platform, item);
+    }
+    return map;
+  }, [platformCatalogMeta]);
+
+  const effectiveCatalog = useMemo<readonly ConnectorPlatformCatalogItem[]>(() => {
+    const extItems: ConnectorPlatformCatalogItem[] = platformCatalogMeta
+      .filter((m) => !m.isBuiltin && (m.role === "im_chat" || m.role === "feed"))
+      .map((m) => ({
+        platform: m.platform,
+        name: m.name,
+        category: m.category || "连接器扩展",
+        tagline: m.tagline,
+        capabilities: m.capabilities,
+      }));
+    return [...PLATFORM_CATALOG, ...extItems];
+  }, [platformCatalogMeta]);
+
+  const getLogo = useCallback((platform: ConnectorPlatform) =>
+    resolvePlatformLogoSrc(platform, catalogByPlatform, PLATFORM_LOGOS), [catalogByPlatform]);
+
+  const getLabel = useCallback((platform: ConnectorPlatform) =>
+    resolvePlatformDisplayLabel(platform, catalogByPlatform, PLATFORM_LABELS), [catalogByPlatform]);
+
+  const getShort = useCallback((platform: "desktop" | ConnectorPlatform) => {
+    if (platform === "desktop") return "本机";
+    return resolvePlatformShortLabel(platform, catalogByPlatform, PLATFORM_SHORT);
+  }, [catalogByPlatform]);
+
+  const renderDynamicPlatformIcon = useCallback((platform: ConnectorPlatform) => (
+    <img
+      className="pp-conn-brand-img"
+      src={getLogo(platform)}
+      alt=""
+      draggable={false}
+    />
+  ), [getLogo]);
+
   const loadData = useCallback(async () => {
     if (!agentId) {
       setRecords([]);
       setThreads([]);
-      const eps = await workspaceRpc<PlatformEndpointSummary[]>("endpoints_list").catch(() => []);
+      const [eps, catalog] = await Promise.all([
+        workspaceRpc<PlatformEndpointSummary[]>("endpoints_list").catch(() => []),
+        workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
+      ]);
       setAllEndpoints(Array.isArray(eps) ? eps : []);
+      setPlatformCatalogMeta(Array.isArray(catalog) ? catalog : []);
       return;
     }
     setLoading(true);
     try {
-      const [list, chanList, eps] = await Promise.all([
+      const [list, chanList, eps, catalog] = await Promise.all([
         workspaceRpc<PartnerConnectorRecord[]>("connectors_list", { agentId }).catch(() => []),
         workspaceRpc<PartnerChannelThreadItem[]>("connector_channels_list", { agentId }).catch(() => []),
         workspaceRpc<PlatformEndpointSummary[]>("endpoints_list").catch(() => []),
+        workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
       ]);
       const nextRecords = Array.isArray(list) ? list : [];
       setRecords(nextRecords);
       onCountChange?.(nextRecords.length);
       setThreads(Array.isArray(chanList) ? chanList.filter((c) => c.platform !== "desktop") : []);
       setAllEndpoints(Array.isArray(eps) ? eps : []);
+      setPlatformCatalogMeta(Array.isArray(catalog) ? catalog : []);
     } finally {
       setLoading(false);
     }
@@ -493,9 +564,10 @@ export function PartnerConnectorsSection({
     void loadData();
   }, [loadData]);
 
-  // Automatic QR device-authorization flow for WeChat, Feishu & DingTalk onboarding
-  const isQrPlatform = (platform: ConnectorPlatform) =>
-    platform === "feishu" || platform === "dingtalk" || platform === "wechat";
+  // Automatic QR device-authorization flow for built-in & extension QR platforms
+  const isQrPlatform = useCallback((platform: ConnectorPlatform) =>
+    platform === "feishu" || platform === "dingtalk" || platform === "wechat"
+    || Boolean(catalogByPlatform.get(platform)?.supportsQrOnboarding), [catalogByPlatform]);
 
   const isQrFlowActive = modalOpen
     && !form.bindingId
@@ -510,7 +582,9 @@ export function PartnerConnectorsSection({
     }
     let cancelled = false;
     let timerId: number | null = null;
-    const platform = form.platform as "feishu" | "dingtalk" | "wechat";
+    const platform = form.platform;
+    const extMeta = catalogByPlatform.get(platform);
+    const isExt = isExternalPlatformId(platform);
 
     const run = async () => {
       setQrState({ phase: "loading" });
@@ -518,13 +592,17 @@ export function PartnerConnectorsSection({
         const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
           platform,
           ...(platform === "feishu" ? { feishuRegion } : {}),
+          ...(isExt ? {
+            config: serializeExternalConfigPayload(form.extConfig, extMeta?.configFields),
+            secrets: serializeExternalSecretsPayload(form.extSecrets),
+          } : {}),
         });
         if (cancelled) return;
-        const qrDataUrl = encodeQrDataUrl(begun.verificationUri);
+        const qrDataUrl = begun.qrImageDataUrl || encodeQrDataUrl(begun.verificationUri);
         setQrState({
           phase: "waiting",
           sessionId: begun.sessionId,
-          verificationUri: begun.verificationUri,
+          verificationUri: begun.verificationUri || "",
           qrDataUrl,
           userCode: begun.userCode,
           scanned: false,
@@ -580,10 +658,11 @@ export function PartnerConnectorsSection({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [agentId, feishuRegion, form.platform, isQrFlowActive, loadData, qrNonce]);
+  }, [agentId, catalogByPlatform, feishuRegion, form.extConfig, form.extSecrets, form.platform, isQrFlowActive, loadData, qrNonce]);
 
   const openCreateModal = (platform: ConnectorPlatform) => {
-    setForm(createEmptyForm(platform, agentName || "伙伴"));
+    const meta = catalogByPlatform.get(platform);
+    setForm(createEmptyForm(platform, agentName || "伙伴", meta));
     const boundEndpointIds = new Set(records.map((r) => r.endpoint.id));
     const reusable = allEndpoints.filter(
       (item) => item.endpoint.platform === platform && !boundEndpointIds.has(item.endpoint.id),
@@ -604,6 +683,9 @@ export function PartnerConnectorsSection({
     setModalError(null);
     try {
       const ep = item.endpoint;
+      const meta = catalogByPlatform.get(ep.platform);
+      const extDefaults = meta?.defaultPolicies;
+      const isExt = isExternalPlatformId(ep.platform);
       await workspaceRpc("connector_upsert", {
         agentId,
         endpointId: ep.id,
@@ -611,17 +693,21 @@ export function PartnerConnectorsSection({
         label: ep.label,
         enabled: true,
         ...(transferFromOtherAgent ? { transferFromOtherAgent: true } : {}),
-        modes: ep.platform === "reddit" || ep.platform === "webhook"
-          ? ["observe_and_digest"]
-          : ["interactive", "observe_and_digest"],
+        modes: isExt
+          ? (extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]))
+          : (ep.platform === "reddit" || ep.platform === "webhook"
+            ? ["observe_and_digest"]
+            : ["interactive", "observe_and_digest"]),
         scope: {
-          allowDm: true,
-          dmPolicy: ep.platform === "wechat" ? "owner_only" : "open",
-          groupPolicy: ep.platform === "wechat" ? "disabled" : "mention_only",
+          allowDm: isExt ? (extDefaults?.allowDm ?? true) : true,
+          dmPolicy: isExt ? (extDefaults?.dmPolicy ?? "owner_only") : (ep.platform === "wechat" ? "owner_only" : "open"),
+          groupPolicy: isExt ? (extDefaults?.groupPolicy ?? "disabled") : (ep.platform === "wechat" ? "disabled" : "mention_only"),
         },
-        outboundPolicy: ep.platform === "webhook" || ep.platform === "feishu" || ep.platform === "wechat"
-          ? "auto_in_allowlist"
-          : "require_approval",
+        outboundPolicy: isExt
+          ? (extDefaults?.outboundPolicy ?? "require_approval")
+          : (ep.platform === "webhook" || ep.platform === "feishu" || ep.platform === "wechat"
+            ? "auto_in_allowlist"
+            : "require_approval"),
       });
       setModalOpen(false);
       await loadData();
@@ -633,7 +719,8 @@ export function PartnerConnectorsSection({
   };
 
   const openEditModal = (record: PartnerConnectorRecord, initialTab: "settings" | "sessions" = "settings") => {
-    setForm(formFromRecord(record));
+    const meta = catalogByPlatform.get(record.endpoint.platform);
+    setForm(formFromRecord(record, meta));
     setSetupMode("manual");
     setEditTab(initialTab);
     setAdvancedOpen(false);
@@ -692,7 +779,14 @@ export function PartnerConnectorsSection({
     } else if (form.platform === "webhook") {
       if (form.webhookUrl.trim()) secrets.webhookUrl = form.webhookUrl.trim();
       if (form.webhookSecret.trim()) secrets.webhookSecret = form.webhookSecret.trim();
+    } else if (isExternalPlatformId(form.platform)) {
+      Object.assign(secrets, serializeExternalSecretsPayload(form.extSecrets));
     }
+
+    const extMeta = isExternalPlatformId(form.platform) ? catalogByPlatform.get(form.platform) : undefined;
+    const extConfigPayload = isExternalPlatformId(form.platform)
+      ? serializeExternalConfigPayload(form.extConfig, extMeta?.configFields)
+      : {};
 
     const externalAppId = form.platform === "feishu"
       ? form.appId.trim()
@@ -714,10 +808,11 @@ export function PartnerConnectorsSection({
       identityKind: form.platform === "reddit"
         ? (form.redditMode === "oauth" ? "user_oauth" : "feed_public")
         : "bot",
-      label: form.label.trim() || `${agentName} · ${PLATFORM_LABELS[form.platform]}`,
+      label: form.label.trim() || `${agentName} · ${getLabel(form.platform)}`,
       enabled: form.enabled,
       ...(externalAppId ? { externalAppId } : {}),
       config: {
+        ...extConfigPayload,
         ...(form.platform === "feishu" && form.feishuDomain.trim() ? { domain: form.feishuDomain.trim() } : {}),
         ...(form.platform === "dingtalk" && form.robotCode.trim() ? { robotCode: form.robotCode.trim() } : {}),
         ...(form.platform === "wechat" && form.wechatDomain.trim() ? { domain: form.wechatDomain.trim() } : {}),
@@ -873,12 +968,12 @@ export function PartnerConnectorsSection({
     return counts;
   }, [records]);
   const connectedPlatforms = useMemo(
-    () => PLATFORM_CATALOG.filter((item) => (connectedCountByPlatform.get(item.platform) ?? 0) > 0),
-    [connectedCountByPlatform],
+    () => effectiveCatalog.filter((item) => (connectedCountByPlatform.get(item.platform) ?? 0) > 0),
+    [connectedCountByPlatform, effectiveCatalog],
   );
   const unconnectedPlatforms = useMemo(
-    () => PLATFORM_CATALOG.filter((item) => (connectedCountByPlatform.get(item.platform) ?? 0) === 0),
-    [connectedCountByPlatform],
+    () => effectiveCatalog.filter((item) => (connectedCountByPlatform.get(item.platform) ?? 0) === 0),
+    [connectedCountByPlatform, effectiveCatalog],
   );
   const getThreadsForConnection = useCallback((endpointId: string | undefined, platform: ConnectorPlatform) => (
     threads.filter((th) => (th.endpointId && endpointId ? th.endpointId === endpointId : th.platform === platform))
@@ -924,7 +1019,7 @@ export function PartnerConnectorsSection({
         <div className="pp-conn-tile-top">
           <div className="pp-conn-tile-brand">
             <span className="pp-conn-brand-icon" data-platform={item.platform}>
-              {renderPlatformIcon(item.platform)}
+              {renderDynamicPlatformIcon(item.platform)}
             </span>
             <div className="pp-conn-tile-titles">
               <span className="pp-conn-tile-name">{item.name}</span>
@@ -954,7 +1049,7 @@ export function PartnerConnectorsSection({
             <span className="pp-set-label">软件级公共桥接</span>
             <span className="pp-set-desc">
               {softwareSharedBridges.length > 0
-                ? `已通过软件连接池自动共享：${softwareSharedBridges.map((s) => `${PLATFORM_SHORT[s.endpoint.platform]}（${s.endpoint.label}）`).join("、")}。GitHub 读写与飞书文档可直接按需使用，无需重复绑定。`
+                ? `已通过软件连接池自动共享：${softwareSharedBridges.map((s) => `${getShort(s.endpoint.platform)}（${s.endpoint.label}）`).join("、")}。GitHub 读写与飞书文档可直接按需使用，无需重复绑定。`
                 : "所有外部账号与机器人均托管在软件层（支持同平台多实例）；在此绑定或解绑仅调整当前伙伴的聊天归属，不会删除底层连接与密钥。"}
             </span>
           </div>
@@ -1012,7 +1107,7 @@ export function PartnerConnectorsSection({
                   className="pp-set-inline-btn"
                   onClick={() => openCreateModal(item.platform)}
                 >
-                  + 添加{PLATFORM_SHORT[item.platform]}
+                  + 添加{getShort(item.platform)}
                 </button>
               ))}
             </div>
@@ -1023,7 +1118,7 @@ export function PartnerConnectorsSection({
               const st = STATUS_META[record.endpoint.status] ?? STATUS_META.idle;
               const busy = busyBindingId === record.binding.id;
               const liveState = record.binding.enabled ? st.state : "offline";
-              const platformShort = PLATFORM_SHORT[record.endpoint.platform];
+              const platformShort = getShort(record.endpoint.platform);
               const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
               const isChatPlatform = record.endpoint.platform !== "reddit" && record.endpoint.platform !== "webhook";
               const connThreads = getThreadsForConnection(record.endpoint.id, record.endpoint.platform);
@@ -1032,7 +1127,7 @@ export function PartnerConnectorsSection({
                   <div className="pp-conn-live-top">
                     <div className="pp-conn-live-lead">
                       <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={record.endpoint.platform}>
-                        {renderPlatformIcon(record.endpoint.platform)}
+                        {renderDynamicPlatformIcon(record.endpoint.platform)}
                         <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
                       </span>
                       <div className="pp-conn-live-identity">
@@ -1141,7 +1236,7 @@ export function PartnerConnectorsSection({
               </h3>
               <span className="pp-set-hint">
                 {!agentId || records.length === 0
-                  ? `${PLATFORM_CATALOG.length} 个平台`
+                  ? `${effectiveCatalog.length} 个平台`
                   : unconnectedPlatforms.length > 0
                     ? `${unconnectedPlatforms.length} 个平台`
                     : "支持同一伙伴挂载多个同平台机器人或账号"}
@@ -1154,10 +1249,10 @@ export function PartnerConnectorsSection({
 
           <div className="pp-conn-grid">
             {(!agentId || records.length === 0
-              ? PLATFORM_CATALOG
+              ? effectiveCatalog
               : unconnectedPlatforms.length > 0
                 ? unconnectedPlatforms
-                : PLATFORM_CATALOG
+                : effectiveCatalog
             ).map((item) => renderPlatformTile(
               item,
               unconnectedPlatforms.length === 0 ? (connectedCountByPlatform.get(item.platform) ?? 0) : 0,
@@ -1169,7 +1264,7 @@ export function PartnerConnectorsSection({
       {/* Add / Edit Connector Modal */}
       <Modal
         open={modalOpen}
-        title={form.bindingId ? `配置 ${PLATFORM_LABELS[form.platform]}` : `接入 ${PLATFORM_LABELS[form.platform]}`}
+        title={form.bindingId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
         onCancel={() => setModalOpen(false)}
       >
         <div className="pp-conn-modal-body">
@@ -1177,24 +1272,26 @@ export function PartnerConnectorsSection({
           <div className="pp-conn-modal-top">
             <div className="pp-conn-modal-brand">
               <span className="pp-conn-brand-icon" data-platform={form.platform}>
-                {renderPlatformIcon(form.platform)}
+                {renderDynamicPlatformIcon(form.platform)}
               </span>
               <div className="pp-conn-tile-titles">
                 <span className="pp-conn-tile-name">
-                  {form.bindingId ? (form.label.trim() || PLATFORM_LABELS[form.platform]) : PLATFORM_LABELS[form.platform]}
+                  {form.bindingId ? (form.label.trim() || getLabel(form.platform)) : getLabel(form.platform)}
                 </span>
                 <span className="pp-conn-tile-cat">
                   {form.bindingId
                     ? (editTab === "sessions" ? "该连接下已接入的群聊与私聊" : "调整该连接的策略与凭证")
-                    : form.platform === "reddit"
-                      ? "输入子版块即可免登录订阅动态"
-                      : form.platform === "webhook"
-                        ? "粘贴目标 Webhook URL 即可接收定时汇报与自动推送"
-                        : form.platform === "wecom"
-                          ? "填写企业微信智能机器人 Bot ID 与 Secret，WebSocket 长连接免公网直连"
-                          : form.platform === "wechat"
-                            ? "手机微信扫码确认即可自动获取凭证并启动 1 对 1 私聊长轮询"
-                            : "手机扫码即可自动创建机器人并连接"}
+                    : isExternalPlatformId(form.platform)
+                      ? (catalogByPlatform.get(form.platform)?.tagline || "通过连接器扩展接入")
+                      : form.platform === "reddit"
+                        ? "输入子版块即可免登录订阅动态"
+                        : form.platform === "webhook"
+                          ? "粘贴目标 Webhook URL 即可接收定时汇报与自动推送"
+                          : form.platform === "wecom"
+                            ? "填写企业微信智能机器人 Bot ID 与 Secret，WebSocket 长连接免公网直连"
+                            : form.platform === "wechat"
+                              ? "手机微信扫码确认即可自动获取凭证并启动 1 对 1 私聊长轮询"
+                              : "手机扫码即可自动创建机器人并连接"}
                 </span>
               </div>
             </div>
@@ -1310,7 +1407,7 @@ export function PartnerConnectorsSection({
                     <span className="pp-set-desc">
                       {form.platform === "feishu"
                         ? "把机器人拉入飞书群或开始私聊后会自动同步到这里；若刚拉群尚未显示，可点击下方「刷新群聊」。"
-                        : `在${PLATFORM_SHORT[form.platform]}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。`}
+                        : `在${getShort(form.platform)}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。`}
                     </span>
                   </div>
                 </div>
@@ -1342,7 +1439,7 @@ export function PartnerConnectorsSection({
                               }
                             : undefined,
                         );
-                        const logoUrl = th.platform !== "desktop" ? PLATFORM_LOGOS[th.platform] : undefined;
+                        const logoUrl = th.platform !== "desktop" ? getLogo(th.platform) : undefined;
                         return (
                           <button
                             key={th.channelId}
@@ -1399,7 +1496,7 @@ export function PartnerConnectorsSection({
           ) : !form.bindingId && setupMode === "existing" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <p className="pp-set-desc" style={{ margin: 0 }}>
-                直接复用软件连接池中已接入的 {PLATFORM_LABELS[form.platform]}，无需重复扫码或填密钥。
+                直接复用软件连接池中已接入的 {getLabel(form.platform)}，无需重复扫码或填密钥。
                 {isImChatPlatform(form.platform) && "（每个 IM 机器人同时仅归属 1 个聊天伙伴，已被占用时可一键转绑）"}
               </p>
               <div className="pp-set-card pp-conn-live-card">
@@ -1414,7 +1511,7 @@ export function PartnerConnectorsSection({
                       <div className="pp-conn-live-top">
                         <div className="pp-conn-live-lead">
                           <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={ep.platform}>
-                            {renderPlatformIcon(ep.platform)}
+                            {renderDynamicPlatformIcon(ep.platform)}
                             <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
                           </span>
                           <div className="pp-conn-live-identity">
@@ -1474,7 +1571,7 @@ export function PartnerConnectorsSection({
                   <img
                     className="pp-conn-qr-img"
                     src={qrState.qrDataUrl}
-                    alt={`请使用${PLATFORM_SHORT[form.platform]}扫描二维码`}
+                    alt={`请使用${getShort(form.platform)}扫描二维码`}
                     draggable={false}
                   />
                 ) : qrState.phase === "success" ? (
@@ -1499,10 +1596,10 @@ export function PartnerConnectorsSection({
               <div className="pp-conn-qr-copy">
                 <p className="pp-conn-qr-lead">
                   {qrState.phase === "success"
-                    ? `正在为「${agentName || "伙伴"}」启动${PLATFORM_SHORT[form.platform]}连接…`
+                    ? `正在为「${agentName || "伙伴"}」启动${getShort(form.platform)}连接…`
                     : form.platform === "wechat"
                       ? "打开手机微信扫一扫并点击确认，授权后自动绑定 1 对 1 私聊"
-                      : `打开手机${PLATFORM_SHORT[form.platform]}扫一扫，确认后自动创建机器人并完成绑定`}
+                      : `打开手机${getShort(form.platform)}扫一扫，确认后自动创建并完成绑定`}
                 </p>
 
                 {qrState.phase === "waiting" && (
@@ -1510,7 +1607,7 @@ export function PartnerConnectorsSection({
                     <span className="pp-conn-qr-pulse" aria-hidden="true" />
                     <span>
                       {qrState.scanned
-                        ? `已扫码，请在手机${PLATFORM_SHORT[form.platform]}上点击确认…`
+                        ? `已扫码，请在手机${getShort(form.platform)}上点击确认…`
                         : "等待手机端扫码确认…"}
                     </span>
                     {qrState.userCode && (
@@ -1555,7 +1652,7 @@ export function PartnerConnectorsSection({
                 )}
 
                 <div className="pp-set-inline-actions">
-                  {qrState.phase === "waiting" && form.platform !== "wechat" && (
+                  {qrState.phase === "waiting" && form.platform !== "wechat" && Boolean(qrState.verificationUri) && (
                     <button
                       type="button"
                       className="pp-set-inline-btn"
@@ -1589,6 +1686,20 @@ export function PartnerConnectorsSection({
                       onChange={(e) => setForm((prev) => ({ ...prev, label: e.target.value }))}
                     />
                   </div>
+                )}
+
+                {isExternalPlatformId(form.platform) && (
+                  <DynamicConnectorFields
+                    meta={catalogByPlatform.get(form.platform)}
+                    config={form.extConfig}
+                    secrets={form.extSecrets}
+                    hasExistingSecret={form.hasExistingSecret}
+                    layout="settings-row"
+                    onChangeConfig={(key, value) =>
+                      setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
+                    onChangeSecret={(key, value) =>
+                      setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
+                  />
                 )}
 
                 {form.platform === "feishu" && (
@@ -2021,7 +2132,21 @@ export function PartnerConnectorsSection({
                       </div>
                     )}
 
-                    {form.platform === "feishu" && (
+                    {isExternalPlatformId(form.platform) && (
+                  <DynamicConnectorFields
+                    meta={catalogByPlatform.get(form.platform)}
+                    config={form.extConfig}
+                    secrets={form.extSecrets}
+                    hasExistingSecret={form.hasExistingSecret}
+                    layout="settings-row"
+                    onChangeConfig={(key, value) =>
+                      setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
+                    onChangeSecret={(key, value) =>
+                      setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
+                  />
+                )}
+
+                {form.platform === "feishu" && (
                       <>
                         <div className="pp-set-row">
                           <label className="pp-set-label" htmlFor="conn-fs-domain">服务域名</label>
