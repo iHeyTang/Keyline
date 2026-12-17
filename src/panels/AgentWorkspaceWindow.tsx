@@ -2831,36 +2831,69 @@ export function AgentWorkspaceWindow({
     return () => window.clearInterval(timer);
   }, [viewedLiveMatterId, viewedMatterHasActiveWork, loadMatterXray]);
 
+  const viewedLiveMatterChannelId = viewedLiveMatter?.task.channelId ?? "";
   useEffect(() => {
     if (!viewedLiveMatterId) return;
     let mounted = true;
     let refreshTimer: number | null = null;
-    const unlistenPromise = listen<{ changedTypes?: string[]; matterIds?: string[] }>(
-      "cloud-workspace-updated",
-      (event) => {
+    let lastScheduledAt = 0;
+    const scheduleMatterRefresh = (delayMs = 200) => {
+      if (!mounted || document.hidden) return;
+      const now = Date.now();
+      if (refreshTimer !== null || now - lastScheduledAt < 250) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        lastScheduledAt = Date.now();
+        if (mounted && !document.hidden) {
+          void loadMatterXray(viewedLiveMatterId);
+        }
+      }, delayMs);
+    };
+    const onFocusOrVisible = () => {
+      if (!document.hidden) scheduleMatterRefresh(120);
+    };
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    window.addEventListener("focus", onFocusOrVisible);
+
+    const matterChannelId = viewedLiveMatterChannelId || `matter:${viewedLiveMatterId}`;
+    const unlistenPromises = Promise.all([
+      listen<{ changedTypes?: string[]; matterIds?: string[] }>(
+        "cloud-workspace-updated",
+        (event) => {
+          if (!mounted || document.hidden) return;
+          const payload = event.payload ?? {};
+          const matterIds = Array.isArray(payload.matterIds) ? payload.matterIds : [];
+          const changedTypes = Array.isArray(payload.changedTypes) ? payload.changedTypes : [];
+          const relevant = matterIds.includes(viewedLiveMatterId)
+            || changedTypes.includes("live_state")
+            || changedTypes.includes("matter_xray")
+            || changedTypes.includes("matter")
+            || changedTypes.includes("reconnect")
+            || changedTypes.includes("workstation_online");
+          if (relevant) scheduleMatterRefresh(200);
+        },
+      ),
+      listen<Snapshot>("agent-event", (event) => {
         if (!mounted || document.hidden) return;
-        const payload = event.payload ?? {};
-        const matterIds = Array.isArray(payload.matterIds) ? payload.matterIds : [];
-        const changedTypes = Array.isArray(payload.changedTypes) ? payload.changedTypes : [];
-        const relevant = matterIds.includes(viewedLiveMatterId)
-          || changedTypes.includes("live_state")
-          || changedTypes.includes("matter_xray");
-        if (!relevant) return;
-        if (refreshTimer !== null) return;
-        refreshTimer = window.setTimeout(() => {
-          refreshTimer = null;
-          if (mounted && !document.hidden) {
-            void loadMatterXray(viewedLiveMatterId);
-          }
-        }, 200);
-      },
-    );
+        const incoming = event.payload;
+        if (!incoming) return;
+        const channelMatch = Boolean(incoming.channelId && incoming.channelId === matterChannelId);
+        const runMatch = Array.isArray(incoming.runs) && incoming.runs.some(
+          (r) => r.status === "running" && (r.backgroundTaskId === viewedLiveMatterId || r.taskId === viewedLiveMatterId),
+        );
+        if (channelMatch || runMatch) {
+          scheduleMatterRefresh(300);
+        }
+      }),
+    ]);
     return () => {
       mounted = false;
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.removeEventListener("focus", onFocusOrVisible);
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-      void unlistenPromise.then((fn) => fn());
+      void unlistenPromises.then((fns) => fns.forEach((fn) => fn()));
     };
-  }, [viewedLiveMatterId, loadMatterXray]);
+  }, [viewedLiveMatterId, viewedLiveMatterChannelId, loadMatterXray]);
 
   const handleOpenAgentById = useCallback((agentId: string) => {
     const target = agentsByIdRef.current.get(agentId);

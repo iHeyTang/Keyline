@@ -708,15 +708,33 @@ class CloudWebBridge {
         this.pendingApprovals = msg.pendingApprovals as Array<Record<string, unknown>>;
       }
       this.emitState();
+      this.emitEvent("cloud-workspace-updated", {
+        changedTypes: ["reconnect"],
+        matterIds: [],
+        channelIds: [],
+      });
       return;
     }
 
     if (type === "presence:update" && Array.isArray(msg.devices)) {
+      const prevOnlineWorkstations = new Set(
+        this.devices.filter((d) => d.online && isDesktopWorkstationDevice(d)).map((d) => d.deviceId),
+      );
       this.devices = (msg.devices as CloudDevice[]).map((d) => ({
         ...d,
         isCurrentDevice: d.deviceId === currentId,
       }));
       this.emitState();
+      const newlyOnlineDesktop = this.devices.some(
+        (d) => d.online && isDesktopWorkstationDevice(d) && !prevOnlineWorkstations.has(d.deviceId),
+      );
+      if (newlyOnlineDesktop) {
+        this.emitEvent("cloud-workspace-updated", {
+          changedTypes: ["workstation_online"],
+          matterIds: [],
+          channelIds: [],
+        });
+      }
       return;
     }
 

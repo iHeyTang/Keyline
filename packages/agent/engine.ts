@@ -576,6 +576,7 @@ export class AgentEngine {
   private cloudProjectionTimer?: ReturnType<typeof setTimeout>;
   private cloudProjectionFirstPendingAt = 0;
   private cloudProjectionNeedsResync = false;
+  private cloudProjectionRetryCount = 0;
   private cloudProjectionInFlight = false;
   private cloudJobsDrainInFlight = false;
   private readonly cloudProjectionEntityHashes = new Map<string, string>();
@@ -2006,6 +2007,7 @@ export class AgentEngine {
           this.cloudProjectionMsgHashes.clear();
           this.cloudProjectionXrayHashes.clear();
           this.cloudProjectionLiveStateHash = "";
+          this.cloudProjectionRetryCount = 0;
           this.scheduleCloudWorkspaceProjectionSync(250, 500);
           void this.drainCloudExecutionJobs();
         },
@@ -10425,9 +10427,51 @@ export class AgentEngine {
     }
     this.cloudProjectionTimer = setTimeout(() => {
       this.cloudProjectionTimer = undefined;
-      void this.pushCloudWorkspaceProjectionNow().catch(() => {});
+      void this.pushCloudWorkspaceProjectionNow().catch((err) => {
+        process.stderr.write(`Cloud projection sync error: ${errorMessage(err)}\n`);
+      });
     }, effectiveDelay);
     this.cloudProjectionTimer.unref?.();
+  }
+
+  private compactMatterXrayForProjection(xray: MatterXray): Record<string, unknown> {
+    const raw = xray as unknown as Record<string, unknown>;
+    const rawJson = JSON.stringify(raw);
+    if (rawJson.length <= 450_000) return raw;
+    const trimStr = (s: unknown, max: number) => (typeof s === "string" && s.length > max ? `${s.slice(0, max)}…` : s);
+    const compactTimeline = Array.isArray(xray.timeline)
+      ? xray.timeline.slice(-120).map((item) => ({
+          ...item,
+          ...(typeof item.body === "string" && item.body.length > 16_000 ? { body: `${item.body.slice(0, 16_000)}…` } : {}),
+        }))
+      : [];
+    const compactRunsByTask: Record<string, unknown> = {};
+    for (const [tid, run] of Object.entries(xray.runsByTask ?? {})) {
+      const isRunning = run.status === "running";
+      const tools = Array.isArray(run.tools)
+        ? (isRunning ? run.tools.slice(-40) : run.tools.slice(-24)).map((t) => ({
+            ...t,
+            ...(t.input ? { input: trimStr(t.input, isRunning ? 800 : 300) } : {}),
+            ...(t.output ? { output: trimStr(t.output, isRunning ? 1_000 : 350) } : {}),
+          }))
+        : [];
+      const thinking = Array.isArray(run.thinking)
+        ? (isRunning ? run.thinking.slice(-24) : run.thinking.slice(-12)).map((th) => ({
+            ...th,
+            ...(th.detail ? { detail: trimStr(th.detail, isRunning ? 2_000 : 800) } : {}),
+          }))
+        : undefined;
+      compactRunsByTask[tid] = {
+        ...run,
+        tools,
+        ...(thinking ? { thinking } : {}),
+      };
+    }
+    return {
+      ...raw,
+      timeline: compactTimeline,
+      runsByTask: compactRunsByTask,
+    };
   }
 
   private async pushCloudWorkspaceProjectionNow(): Promise<void> {
@@ -10435,42 +10479,60 @@ export class AgentEngine {
     this.cloudProjectionFirstPendingAt = 0;
     this.cloudProjectionNeedsResync = false;
     this.cloudProjectionInFlight = true;
+    let pushFailed = false;
     try {
       const organizations = this.store.workspace.listOrganizations(false);
       const activeOrgId = this.store.workspace.getActiveOrganizationId();
       const secretary = this.store.workspace.findSecretaryAgent(activeOrgId ?? undefined);
       const entities: Array<{
-        entityType: string;
-        entityId: string;
-        orgId?: string | null;
-        parentId?: string | null;
-        title?: string;
-        status?: string | null;
-        payload: Record<string, unknown>;
-        updatedAt?: number;
+        key: string;
+        hash: string;
+        item: {
+          entityType: string;
+          entityId: string;
+          orgId?: string | null;
+          parentId?: string | null;
+          title?: string;
+          status?: string | null;
+          payload: Record<string, unknown>;
+          updatedAt?: number;
+        };
       }> = [];
       const messages: Array<{
         messageId: string;
-        channelId: string;
-        orgId?: string | null;
-        taskId?: string | null;
-        runId?: string | null;
-        role: string;
-        authorAgentId?: string | null;
-        authorName?: string | null;
-        text?: string;
-        payload: Record<string, unknown>;
-        createdAt?: number;
-        updatedAt?: number;
+        hash: string;
+        item: {
+          messageId: string;
+          channelId: string;
+          orgId?: string | null;
+          taskId?: string | null;
+          runId?: string | null;
+          role: string;
+          authorAgentId?: string | null;
+          authorName?: string | null;
+          text?: string;
+          payload: Record<string, unknown>;
+          createdAt?: number;
+          updatedAt?: number;
+        };
       }> = [];
       const matterXrays: Array<{
         taskId: string;
-        orgId?: string | null;
-        payload: Record<string, unknown>;
-        updatedAt?: number;
+        hash: string;
+        isActive: boolean;
+        item: {
+          taskId: string;
+          orgId?: string | null;
+          payload: Record<string, unknown>;
+          updatedAt?: number;
+        };
       }> = [];
 
       const hashStr = (input: string) => createHash("sha256").update(input, "utf8").digest("hex");
+      const clampStr = (val: string | null | undefined, max: number): string | undefined => {
+        if (typeof val !== "string") return undefined;
+        return val.length <= max ? val : val.slice(0, max);
+      };
       const labelOf = (obj: unknown): string => {
         if (!obj || typeof obj !== "object") return "";
         const rec = obj as Record<string, unknown>;
@@ -10486,16 +10548,19 @@ export class AgentEngine {
         const key = `${entityType}:${entityId}`;
         const hash = hashStr(JSON.stringify(payload));
         if (this.cloudProjectionEntityHashes.get(key) === hash) return;
-        this.cloudProjectionEntityHashes.set(key, hash);
         entities.push({
-          entityType,
-          entityId,
-          orgId: meta.orgId ?? null,
-          parentId: meta.parentId ?? null,
-          title: meta.title ?? "",
-          status: meta.status ?? null,
-          payload,
-          updatedAt: meta.updatedAt ?? Date.now(),
+          key,
+          hash,
+          item: {
+            entityType: entityType.slice(0, 64),
+            entityId: entityId.slice(0, 200),
+            orgId: meta.orgId ? meta.orgId.slice(0, 128) : null,
+            parentId: meta.parentId ? meta.parentId.slice(0, 200) : null,
+            title: clampStr(meta.title ?? "", 480) ?? "",
+            status: meta.status ? meta.status.slice(0, 64) : null,
+            payload,
+            updatedAt: meta.updatedAt ?? Date.now(),
+          },
         });
       };
 
@@ -10539,20 +10604,31 @@ export class AgentEngine {
           const snap = this.snapshot(undefined, ch.id);
           for (const msg of snap.messages.slice(-30)) {
             const msgRec = msg as unknown as Record<string, unknown>;
-            const msgHash = hashStr(JSON.stringify({ t: msg.text, r: msg.role }));
+            const rawText = msg.text ?? "";
+            const boundedText = rawText.length <= 190_000 ? rawText : rawText.slice(0, 190_000);
+            const msgHash = hashStr(JSON.stringify({ t: boundedText, r: msg.role }));
             if (this.cloudProjectionMsgHashes.get(msg.id) === msgHash) continue;
-            this.cloudProjectionMsgHashes.set(msg.id, msgHash);
+            const authorAgentId = typeof msgRec.agentId === "string"
+              ? msgRec.agentId
+              : (typeof msgRec.authorAgentId === "string" ? msgRec.authorAgentId : null);
+            const authorName = typeof msgRec.agentName === "string"
+              ? msgRec.agentName
+              : (typeof msgRec.authorName === "string" ? msgRec.authorName : null);
             messages.push({
               messageId: msg.id,
-              channelId: ch.id,
-              orgId: ch.orgId ?? orgScope ?? null,
-              role: msg.role,
-              authorAgentId: typeof msgRec.agentId === "string" ? msgRec.agentId : (typeof msgRec.authorAgentId === "string" ? msgRec.authorAgentId : null),
-              authorName: typeof msgRec.agentName === "string" ? msgRec.agentName : (typeof msgRec.authorName === "string" ? msgRec.authorName : null),
-              text: msg.text ?? "",
-              payload: msgRec,
-              createdAt: msg.createdAt,
-              updatedAt: msg.createdAt,
+              hash: msgHash,
+              item: {
+                messageId: msg.id.slice(0, 200),
+                channelId: ch.id.slice(0, 200),
+                orgId: (ch.orgId ?? orgScope) ? String(ch.orgId ?? orgScope).slice(0, 128) : null,
+                role: String(msg.role || "assistant").slice(0, 32),
+                authorAgentId: authorAgentId ? authorAgentId.slice(0, 128) : null,
+                authorName: authorName ? authorName.slice(0, 160) : null,
+                text: boundedText,
+                payload: msgRec,
+                createdAt: msg.createdAt,
+                updatedAt: msg.createdAt,
+              },
             });
           }
         }
@@ -10582,17 +10658,21 @@ export class AgentEngine {
           if (xrayCandidateIds.has(m.task.id)) {
             try {
               const xray = this.getMatterXrayWithLiveState(m.task.id);
-              const xrayJson = JSON.stringify(xray);
-              // Skip extremely huge xrays (> 600KB) in background push; on-demand live RPC serves them
-              if (xrayJson.length <= 600_000) {
+              const compactPayload = this.compactMatterXrayForProjection(xray);
+              const xrayJson = JSON.stringify(compactPayload);
+              if (xrayJson.length <= 900_000) {
                 const xrayHash = hashStr(xrayJson);
                 if (this.cloudProjectionXrayHashes.get(m.task.id) !== xrayHash) {
-                  this.cloudProjectionXrayHashes.set(m.task.id, xrayHash);
                   matterXrays.push({
                     taskId: m.task.id,
-                    orgId: m.task.orgId ?? orgScope ?? null,
-                    payload: xray as unknown as Record<string, unknown>,
-                    updatedAt: m.task.updatedAt,
+                    hash: xrayHash,
+                    isActive: isActiveMatterForProjection(m),
+                    item: {
+                      taskId: m.task.id.slice(0, 200),
+                      orgId: (m.task.orgId ?? orgScope) ? String(m.task.orgId ?? orgScope).slice(0, 128) : null,
+                      payload: compactPayload,
+                      updatedAt: m.task.updatedAt,
+                    },
                   });
                 }
               }
@@ -10667,27 +10747,114 @@ export class AgentEngine {
       const liveStateChanged = liveStateHash !== this.cloudProjectionLiveStateHash;
 
       if (entities.length === 0 && messages.length === 0 && matterXrays.length === 0 && !liveStateChanged) {
+        this.cloudProjectionRetryCount = 0;
         return;
       }
 
-      const res = await this.cloudService.pushWorkspaceProjection({
+      // Push in size-bounded batches (<= 450KB each) so initial reconnects never hit proxy/Fastify body limits,
+      // and ONLY commit local content hashes AFTER the server acknowledges each batch.
+      const MAX_BATCH_BYTES = 450_000;
+      const providers = (this.listExternalProviders() as unknown as Array<Record<string, unknown>>).slice(0, 100);
+      const baseMeta = {
         activeOrgId,
         ...(secretary ? { secretaryAgentId: secretary.id } : {}),
-        providers: this.listExternalProviders() as unknown as Array<Record<string, unknown>>,
-        ...(entities.length > 0 ? { entities: entities.slice(0, 500) } : {}),
-        ...(messages.length > 0 ? { messages: messages.slice(0, 400) } : {}),
-        ...(matterXrays.length > 0 ? { matterXrays: matterXrays.slice(0, 50) } : {}),
-        ...(liveStateChanged ? { liveState } : {}),
-      });
-      this.cloudProjectionLiveStateHash = liveStateHash;
-      if (res.pendingJobCount > 0) {
+        providers,
+      };
+      let totalPendingJobs = 0;
+      let sentMetaAndLive = false;
+
+      // Sort active matter xrays first so running matters sync to Postgres before historical ones
+      matterXrays.sort((a, b) => Number(b.isActive) - Number(a.isActive));
+
+      const sendBatch = async (
+        batchEntities: typeof entities,
+        batchMessages: typeof messages,
+        batchXrays: typeof matterXrays,
+        includeMeta: boolean,
+        includeLive: boolean,
+      ) => {
+        const body: Record<string, unknown> = {
+          ...(includeMeta ? baseMeta : {}),
+          ...(batchEntities.length > 0 ? { entities: batchEntities.map((e) => e.item) } : {}),
+          ...(batchMessages.length > 0 ? { messages: batchMessages.map((m) => m.item) } : {}),
+          ...(batchXrays.length > 0 ? { matterXrays: batchXrays.map((x) => x.item) } : {}),
+          ...(includeLive ? { liveState } : {}),
+        };
+        const res = await this.cloudService.pushWorkspaceProjection(body);
+        for (const e of batchEntities) this.cloudProjectionEntityHashes.set(e.key, e.hash);
+        for (const m of batchMessages) this.cloudProjectionMsgHashes.set(m.messageId, m.hash);
+        for (const x of batchXrays) this.cloudProjectionXrayHashes.set(x.taskId, x.hash);
+        if (includeLive) this.cloudProjectionLiveStateHash = liveStateHash;
+        if (res.pendingJobCount > 0) totalPendingJobs = Math.max(totalPendingJobs, res.pendingJobCount);
+      };
+
+      const chunkByBytes = <T extends { item: unknown }>(list: T[], maxCount: number): T[][] => {
+        const batches: T[][] = [];
+        let current: T[] = [];
+        let currentBytes = 0;
+        for (const entry of list) {
+          const itemBytes = Buffer.byteLength(JSON.stringify(entry.item), "utf8");
+          if (current.length > 0 && (currentBytes + itemBytes > MAX_BATCH_BYTES || current.length >= maxCount)) {
+            batches.push(current);
+            current = [];
+            currentBytes = 0;
+          }
+          current.push(entry);
+          currentBytes += itemBytes;
+        }
+        if (current.length > 0) batches.push(current);
+        return batches;
+      };
+
+      const entityBatches = chunkByBytes(entities.slice(0, 500), 150);
+      const messageBatches = chunkByBytes(messages.slice(0, 400), 120);
+      const xrayBatches = chunkByBytes(matterXrays.slice(0, 50), 6);
+
+      if (entityBatches.length > 0) {
+        for (let i = 0; i < entityBatches.length; i += 1) {
+          if (this.closed) break;
+          await sendBatch(entityBatches[i]!, [], [], i === 0, i === 0 && liveStateChanged);
+          if (i === 0) sentMetaAndLive = true;
+        }
+      }
+
+      // Push active matter xrays right after entities so live/running matters land immediately
+      for (const batch of xrayBatches) {
+        if (this.closed) break;
+        const first = !sentMetaAndLive;
+        await sendBatch([], [], batch, first, first && liveStateChanged);
+        if (first) sentMetaAndLive = true;
+      }
+
+      for (const batch of messageBatches) {
+        if (this.closed) break;
+        const first = !sentMetaAndLive;
+        await sendBatch([], batch, [], first, first && liveStateChanged);
+        if (first) sentMetaAndLive = true;
+      }
+
+      if (!sentMetaAndLive && liveStateChanged && !this.closed) {
+        await sendBatch([], [], [], true, true);
+      }
+
+      this.cloudProjectionRetryCount = 0;
+      if (totalPendingJobs > 0) {
         void this.drainCloudExecutionJobs();
       }
+    } catch (err) {
+      pushFailed = true;
+      this.cloudProjectionRetryCount = Math.min(this.cloudProjectionRetryCount + 1, 5);
+      process.stderr.write(`Cloud workspace projection push failed (attempt ${this.cloudProjectionRetryCount}): ${errorMessage(err)}\n`);
     } finally {
       this.cloudProjectionInFlight = false;
-      if (this.cloudProjectionNeedsResync && !this.closed) {
-        this.cloudProjectionNeedsResync = false;
-        this.scheduleCloudWorkspaceProjectionSync(400, 1500);
+      if (!this.closed) {
+        if (pushFailed) {
+          const retryDelayMs = Math.min(30_000, 2_000 * Math.pow(2, this.cloudProjectionRetryCount - 1));
+          this.scheduleCloudWorkspaceProjectionSync(retryDelayMs, retryDelayMs);
+        } else if (this.cloudProjectionNeedsResync) {
+          this.cloudProjectionNeedsResync = false;
+          this.scheduleCloudWorkspaceProjectionSync(400, 1500);
+        }
       }
     }
   }
