@@ -1,21 +1,31 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+  type DragEvent,
+} from "react";
 import type {
   ExternalConnectorPlatform,
   KeylinePluginImportPreview,
   KeylinePluginRecord,
   KeylinePluginSidecarStatus,
 } from "../../packages/agent/protocol.ts";
-import { Button, Modal, Switch } from "../../packages/ui/index.js";
+import { Button, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { arrayBufferToBase64 } from "../panels/MicroToolModals";
 import {
   CalloutAlertIcon,
   formatExtensionBytes,
   KEYLINE_PLUGIN_PERMISSION_LABELS,
   makeExtensionMonogramSvg,
+  ModalTitleWithClose,
   normalizeDisplayPermissions,
   sidecarTargetFromPluginRecord,
 } from "../shared/connector-extension-ui";
+import { SettingsHeading } from "./controls";
 import {
   isSidecarQueued,
   isSidecarRunning,
@@ -70,48 +80,174 @@ function formatSidecarStatusLabel(
   queued: boolean,
 ): { label: string; tone: "ok" | "warn" | undefined } {
   if (installing) {
-    return { label: `Sidecar: 正在安装 ${sidecar.command ?? "CLI"}…`, tone: undefined };
+    return { label: `正在安装 ${sidecar.command ?? "CLI"}…`, tone: undefined };
   }
   if (queued) {
-    return { label: `Sidecar: 等待安装 ${sidecar.command ?? "CLI"}…`, tone: undefined };
+    return { label: `排队安装 ${sidecar.command ?? "CLI"}…`, tone: undefined };
   }
   if (!sidecar.installed) {
-    return { label: `Sidecar: 未安装 ${sidecar.command ?? "CLI"}`, tone: "warn" };
+    return { label: `未安装 ${sidecar.command ?? "CLI"}`, tone: "warn" };
   }
   if (sidecar.detached) {
-    return { label: "Sidecar: 独立保活就绪", tone: "ok" };
+    return { label: "后台守护就绪", tone: "ok" };
   }
   if (sidecar.running) {
-    return { label: `Sidecar: 运行中${sidecar.pid ? ` (PID ${sidecar.pid})` : ""}`, tone: "ok" };
+    return { label: `后台运行中${sidecar.pid ? ` · PID ${sidecar.pid}` : ""}`, tone: "ok" };
   }
   if (sidecar.source === "managed") {
-    return { label: "Sidecar: 已就绪（内置安装）", tone: "ok" };
+    return { label: "依赖已就绪（内置）", tone: "ok" };
   }
   if (sidecar.source === "host") {
-    return { label: "Sidecar: 已就绪（本机安装）", tone: "ok" };
+    return { label: "依赖已就绪（本机）", tone: "ok" };
   }
   if (sidecar.source === "bundled") {
-    return { label: "Sidecar: 已就绪（插件内置）", tone: "ok" };
+    return { label: "依赖已就绪（随包）", tone: "ok" };
   }
-  return { label: "Sidecar: 已就绪", tone: "ok" };
+  return { label: "后台依赖就绪", tone: "ok" };
+}
+
+type CapabilityKind = "terminal" | "worktree" | "remote" | "connector";
+
+const CAPABILITY_OVERVIEW: ReadonlyArray<{
+  kind: CapabilityKind;
+  title: string;
+  badge: string;
+  description: string;
+}> = [
+  {
+    kind: "terminal",
+    title: "原生交互终端",
+    badge: "工作区面板",
+    description: "在工作区底部嵌入分屏 PTY 终端，绑定当前 Worktree 与端口，一键接管后台任务与冲突现场。",
+  },
+  {
+    kind: "worktree",
+    title: "Worktree 环境与端口",
+    badge: "环境钩子",
+    description: "新建隔离工作树时自动同步 .env、零拷贝复用依赖，并分配互不冲突的本地服务端口。",
+  },
+  {
+    kind: "remote",
+    title: "容器与远程 SSH",
+    badge: "执行后端",
+    description: "按需接入 Docker、Apple Container 沙箱或远程 Linux / GPU 主机执行环境与端口预览。",
+  },
+  {
+    kind: "connector",
+    title: "外部连接器扩展",
+    badge: "外部连接器",
+    description: "扩展更多第三方 IM 与协作通道，支持受控托管后台服务，凭据仅加密写入系统钥匙串。",
+  },
+];
+
+function CapabilityIcon({ kind }: { kind: CapabilityKind }) {
+  switch (kind) {
+    case "terminal":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2" y="2.8" width="12" height="10.4" rx="2.2" />
+          <path d="m4.8 6.4 2 1.7-2 1.7" />
+          <path d="M8.4 9.8h2.8" />
+        </svg>
+      );
+    case "worktree":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="4.5" cy="4" r="1.5" />
+          <circle cx="4.5" cy="12" r="1.5" />
+          <circle cx="11.5" cy="6.5" r="1.5" />
+          <path d="M4.5 5.5v5" />
+          <path d="M4.5 9.8c0-2.1 2.2-3.3 5.5-3.3" />
+        </svg>
+      );
+    case "remote":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 13.2 5v6L8 13.8 2.8 11V5L8 2.2Z" />
+          <path d="M2.8 5 8 7.8 13.2 5" />
+          <path d="M8 7.8v6" />
+        </svg>
+      );
+    case "connector":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.3 9.7 9.7 6.3" />
+          <path d="M7.1 4.7 8.5 3.3a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4" />
+          <path d="M8.9 11.3 7.5 12.7a2.6 2.6 0 1 1-3.7-3.7l1.4-1.4" />
+        </svg>
+      );
+  }
+}
+
+function PlugGlyph({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7.5 3.2v3.1M12.5 3.2v3.1" />
+      <path d="M4.8 6.3h10.4v3.8a5.2 5.2 0 0 1-10.4 0V6.3Z" />
+      <path d="M10 15.3v2.3" />
+    </svg>
+  );
+}
+
+function PlusGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+      <path d="M8 3.2v9.6M3.2 8h9.6" />
+    </svg>
+  );
+}
+
+function FolderGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.8l1.3 1.5h4.9a1.3 1.3 0 0 1 1.3 1.3v5.9a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" />
+    </svg>
+  );
+}
+
+function RefreshGlyph({ spinning }: { spinning?: boolean }) {
+  return (
+    <svg
+      className={spinning ? "kplugin-spin" : undefined}
+      width="13.5"
+      height="13.5"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.55"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4" />
+      <path d="M13.2 3.1v2.6h-2.6" />
+    </svg>
+  );
 }
 
 export function PluginsSettings({
   onConnectPlatform,
+  onOpenMarketplace,
 }: {
   onConnectPlatform?: (platform: ExternalConnectorPlatform) => void;
+  onOpenMarketplace?: () => void;
 }) {
   const [plugins, setPlugins] = useState<KeylinePluginRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>("");
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [draggingArchive, setDraggingArchive] = useState(false);
   const [pendingSource, setPendingSource] = useState<{ archiveBase64?: string; directoryPath?: string } | null>(null);
   const [importPreview, setImportPreview] = useState<KeylinePluginImportPreview | null>(null);
   const [installing, setInstalling] = useState(false);
   const [confirmUninstallPlugin, setConfirmUninstallPlugin] = useState<KeylinePluginRecord | null>(null);
   const [uninstallPurgeData, setUninstallPurgeData] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const modalBackdropDownRef = useRef(false);
+  const uninstallBackdropDownRef = useRef(false);
 
   const installSnapshot = useSyncExternalStore(
     runtimeInstallManager.subscribe,
@@ -124,11 +260,15 @@ export function PluginsSettings({
     setNotice(msg);
     window.setTimeout(() => {
       setNotice((curr) => (curr === msg ? "" : curr));
-    }, 2400);
+    }, 2600);
   }, []);
 
-  const loadPlugins = useCallback(async () => {
-    setLoading(true);
+  const loadPlugins = useCallback(async (opts?: { silent?: boolean }) => {
+    if (opts?.silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const list = await workspaceRpc<KeylinePluginRecord[]>("plugins_list");
@@ -137,6 +277,7 @@ export function PluginsSettings({
       setError(errorText(err));
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -148,7 +289,7 @@ export function PluginsSettings({
     if (installSnapshot.completionSeq === installCompletionSeqRef.current) return;
     installCompletionSeqRef.current = installSnapshot.completionSeq;
     if (installSnapshot.lastCompletedJob?.providerId?.startsWith("plugin-sidecar:")) {
-      void loadPlugins();
+      void loadPlugins({ silent: true });
     }
   }, [installSnapshot.completionSeq, installSnapshot.lastCompletedJob?.providerId, loadPlugins]);
 
@@ -163,10 +304,12 @@ export function PluginsSettings({
     }
   }, []);
 
-  const handleFileChange = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const inspectArchiveFile = useCallback(async (file: File) => {
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith(".kplugin") && !lower.endsWith(".zip")) {
+      setError(`不支持的文件格式「${file.name}」，请选择 .kplugin 或 .zip 插件包。`);
+      return;
+    }
     try {
       const buf = await file.arrayBuffer();
       const archiveBase64 = arrayBufferToBase64(buf);
@@ -175,6 +318,45 @@ export function PluginsSettings({
       setError(errorText(err));
     }
   }, [inspectSource]);
+
+  const handleFileChange = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await inspectArchiveFile(file);
+  }, [inspectArchiveFile]);
+
+  const handleDragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDraggingArchive(true);
+  }, []);
+
+  const handleDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }, []);
+
+  const handleDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDraggingArchive(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback((e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setDraggingArchive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void inspectArchiveFile(file);
+    }
+  }, [inspectArchiveFile]);
 
   const handlePickPluginFolder = useCallback(async () => {
     setError(null);
@@ -197,7 +379,7 @@ export function PluginsSettings({
       const installed = await workspaceRpc<KeylinePluginRecord>("plugin_import", { ...pendingSource, enable: true });
       setImportPreview(null);
       setPendingSource(null);
-      await loadPlugins();
+      await loadPlugins({ silent: true });
       showToast(`已安装能力插件「${installed.manifest.name}」v${installed.manifest.version}`);
     } catch (err) {
       setError(errorText(err));
@@ -211,7 +393,7 @@ export function PluginsSettings({
     setError(null);
     try {
       await workspaceRpc("plugin_toggle", { slug, enabled });
-      await loadPlugins();
+      await loadPlugins({ silent: true });
       showToast(enabled ? "已启用能力插件" : "已停用能力插件");
     } catch (err) {
       setError(errorText(err));
@@ -230,7 +412,7 @@ export function PluginsSettings({
     setError(null);
     try {
       await workspaceRpc("plugin_uninstall", { slug: target.slug, purgeData });
-      await loadPlugins();
+      await loadPlugins({ silent: true });
       showToast(`已卸载能力插件「${target.manifest.name}」`);
     } catch (err) {
       setError(errorText(err));
@@ -239,169 +421,343 @@ export function PluginsSettings({
     }
   }, [confirmUninstallPlugin, loadPlugins, showToast, uninstallPurgeData]);
 
+  const handleCloseImportModal = useCallback(() => {
+    if (installing) return;
+    setImportPreview(null);
+    setPendingSource(null);
+  }, [installing]);
+
+  const triggerPickArchive = useCallback(() => {
+    fileRef.current?.click();
+  }, []);
+
+  const enabledCount = plugins.filter((p) => p.enabled).length;
+
   return (
-    <section className="settings-page">
-      <div className="kl-plugins-head">
-        <div>
-          <h2>能力插件（Keyline Plugin）</h2>
-          <p className="settings-note">
-            通过统一 <code>.kplugin</code> 能力贡献模型按需扩展终端、Worktree 环境与端口隔离、容器 / SSH 执行后端及外部连接器；未安装时本体保持零冗余。
-          </p>
-        </div>
-        <div className="kl-plugins-actions">
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".kplugin,.zip"
-            style={{ display: "none" }}
-            onChange={(e) => { void handleFileChange(e); }}
-          />
-          <Button variant="filled" size="small" onClick={() => fileRef.current?.click()}>
-            + 导入 .kplugin 包
-          </Button>
-          <Button variant="glass" size="small" onClick={() => { void handlePickPluginFolder(); }}>
-            从目录导入
-          </Button>
-          <Button variant="text" size="small" onClick={() => { void loadPlugins(); }}>
-            刷新
-          </Button>
-        </div>
-      </div>
+    <section className="settings-page kplugin-settings-page" aria-labelledby="plugins-settings-heading">
+      <SettingsHeading
+        id="plugins-settings-heading"
+        title="能力插件"
+        description="按需安装 .kplugin 能力插件，扩展终端、Worktree 环境隔离、容器 / SSH 执行后端与外部连接器；未安装时本体保持零冗余。"
+      />
+
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".kplugin,.zip"
+        style={{ display: "none" }}
+        onChange={(e) => { void handleFileChange(e); }}
+      />
+
+      <p className="kplugin-page-lead">
+        通过 <code>.kplugin</code> 按需扩展交互终端、Worktree 环境、容器 / SSH 后端与外部连接器，未安装时本体零冗余。
+      </p>
 
       {notice && (
-        <p className="settings-note" role="status" style={{ color: "#16a34a", marginBottom: 10 }}>
-          {notice}
-        </p>
+        <div className="kplugin-status-banner" data-tone="ok" role="status">
+          <CalloutAlertIcon tone="ok" />
+          <span>{notice}</span>
+        </div>
       )}
 
       {error && (
-        <p className="settings-note" role="alert" style={{ color: "#dc2626", marginBottom: 10 }}>
-          {error}
-        </p>
+        <div className="kplugin-status-banner" data-tone="error" role="alert">
+          <CalloutAlertIcon tone="error" />
+          <span className="kplugin-status-banner-copy">{error}</span>
+          <button
+            type="button"
+            className="kplugin-status-banner-dismiss"
+            aria-label="关闭错误提示"
+            onClick={() => setError(null)}
+          >
+            关闭
+          </button>
+        </div>
       )}
 
-      {loading ? (
-        <p className="settings-note" role="status">正在读取已安装的能力插件…</p>
-      ) : plugins.length === 0 ? (
-        <div className="kl-plugin-card">
-          <strong>暂未安装能力插件</strong>
-          <p className="settings-note" style={{ margin: 0 }}>
-            可点击右上角导入 <code>keyline-worktree-env.kplugin</code>、<code>keyline-terminal.kplugin</code>、<code>keyline-remote-workspace.kplugin</code> 或 <code>agent-wechat.kplugin</code>，或从模板广场安装官方能力插件。
-          </p>
+      {/* Installed Plugins Section */}
+      <div className="pp-set-section">
+        <div className="pp-set-section-head pp-set-section-head-bar kplugin-section-bar">
+          <div className="pp-set-section-title-group">
+            <h3>已安装插件</h3>
+            <span className="pp-set-count-tag">{plugins.length}</span>
+            {plugins.length > 0 && (
+              <span className="kplugin-section-sub">已启用 {enabledCount}</span>
+            )}
+          </div>
+          <div className="kplugin-toolbar-actions">
+            <Tooltip content="刷新列表" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="kplugin-tool-icon-btn"
+                aria-label="刷新插件列表"
+                disabled={loading || refreshing}
+                onClick={() => { void loadPlugins({ silent: plugins.length > 0 }); }}
+              >
+                <RefreshGlyph spinning={refreshing} />
+              </button>
+            )} />
+            {plugins.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="kplugin-tool-btn"
+                  onClick={() => { void handlePickPluginFolder(); }}
+                >
+                  <FolderGlyph />
+                  <span>从目录导入</span>
+                </button>
+                <button
+                  type="button"
+                  className="kplugin-tool-btn is-primary"
+                  onClick={triggerPickArchive}
+                >
+                  <PlusGlyph />
+                  <span>导入插件</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
-      ) : (
-        <div className="kl-plugin-card-list">
-          {plugins.map((plugin) => {
-            const tags = summarizeContributions(plugin.manifest);
-            const busy = busySlug === plugin.slug;
-            const sidecarTarget = sidecarTargetFromPluginRecord(plugin);
-            const sidecarInstalling = isSidecarRunning(installSnapshot, plugin.slug);
-            const sidecarQueued = isSidecarQueued(installSnapshot, plugin.slug);
-            const sidecarBadge = plugin.sidecar?.configured
-              ? formatSidecarStatusLabel(plugin.sidecar, sidecarInstalling, sidecarQueued)
-              : null;
-            const primaryConnectorPlatform = plugin.connectorPlatforms?.[0];
-            const iconSrc = plugin.iconDataUrl || makeExtensionMonogramSvg(plugin.manifest.shortName || plugin.manifest.name);
-            return (
-              <div key={plugin.slug} className="kl-plugin-card">
-                <div className="kl-plugin-card-top">
-                  <div className="kl-plugin-card-ident">
-                    <img src={iconSrc} alt="" className="kl-plugin-card-icon" draggable={false} />
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <strong>{plugin.manifest.name}</strong>
-                        <span className="kl-plugin-tag">v{plugin.manifest.version}</span>
-                        {plugin.checksumVerified ? (
-                          <span className="kl-plugin-tag" data-tone="ok">SHA-256 已校验</span>
-                        ) : (
-                          <span className="kl-plugin-tag">本地开发包</span>
-                        )}
-                        {plugin.manifest.riskLevel === "elevated" && (
-                          <span className="kl-plugin-tag" data-tone="warn">高权限能力</span>
-                        )}
-                      </div>
-                      <p className="settings-note" style={{ margin: "2px 0 0" }}>
-                        {plugin.manifest.tagline}
-                      </p>
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                    {sidecarInstalling || sidecarQueued ? (
-                      <Button
-                        size="small"
-                        variant="glass"
-                        disabled={busy}
-                        onClick={() => runtimeInstallManager.openModal()}
-                      >
-                        {sidecarInstalling ? "查看安装进度" : "排队安装中"}
-                      </Button>
-                    ) : sidecarTarget && !plugin.sidecar?.installed ? (
-                      <Button
-                        size="small"
-                        variant="glass"
-                        disabled={busy}
-                        onClick={() => {
-                          void runtimeInstallManager.startSidecarInstall(sidecarTarget, { openModal: true });
-                        }}
-                      >
-                        一键安装 {sidecarTarget.command}
-                      </Button>
-                    ) : null}
-                    {plugin.enabled && primaryConnectorPlatform && onConnectPlatform && (
-                      <Button
-                        size="small"
-                        variant="glass"
-                        disabled={busy}
-                        onClick={() => onConnectPlatform(primaryConnectorPlatform)}
-                      >
-                        接入
-                      </Button>
-                    )}
-                    <Button
-                      variant="text"
-                      size="small"
-                      disabled={busy}
-                      onClick={() => {
-                        setUninstallPurgeData(false);
-                        setConfirmUninstallPlugin(plugin);
-                      }}
-                    >
-                      卸载
-                    </Button>
-                    <Switch
-                      checked={plugin.enabled}
-                      disabled={busy}
-                      onChange={(e) => { void handleToggle(plugin.slug, e.target.checked); }}
-                      aria-label={`切换插件 ${plugin.manifest.name}`}
-                    />
-                  </div>
-                </div>
 
-                <div className="kl-plugin-tags">
-                  <span className="kl-plugin-tag">{plugin.slug}</span>
-                  {tags.map((t) => (
-                    <span key={t} className="kl-plugin-tag">{t}</span>
-                  ))}
-                  {plugin.connectorPlatforms?.length ? (
-                    <span className="kl-plugin-tag">
-                      {plugin.connectorPlatforms.join(" / ")} · {plugin.connectorEndpointCount ?? 0} 个连接
-                    </span>
-                  ) : null}
-                  {sidecarBadge && (
-                    <span className="kl-plugin-tag" data-tone={sidecarBadge.tone}>
-                      {sidecarBadge.label}
-                    </span>
-                  )}
-                </div>
-
-                {(plugin.lastError || plugin.sidecar?.lastError) && (
-                  <p className="settings-note" style={{ color: "#ea580c", margin: 0 }}>
-                    最近错误：{plugin.lastError || plugin.sidecar?.lastError}
-                  </p>
-                )}
+        <div
+          className="kplugin-drop-surface"
+          data-dragging={draggingArchive ? "true" : undefined}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          {loading ? (
+            <div className="pp-set-card">
+              <div className="pp-set-row">
+                <span className="pp-set-desc" role="status">正在读取已安装的能力插件…</span>
               </div>
-            );
-          })}
+            </div>
+          ) : plugins.length === 0 ? (
+            <div className="pp-set-card kplugin-empty-card">
+              <div className="kplugin-empty-icon" aria-hidden="true">
+                <PlugGlyph size={20} />
+              </div>
+              <div className="kplugin-empty-copy">
+                <div className="kplugin-empty-title">暂未安装能力插件</div>
+                <p className="kplugin-empty-desc">
+                  导入本机 <code>.kplugin</code> 插件包或本地开发目录即可按需启用，也可直接拖放到此处。
+                </p>
+              </div>
+              <div className="kplugin-empty-actions">
+                <button
+                  type="button"
+                  className="kplugin-empty-btn is-primary"
+                  onClick={triggerPickArchive}
+                >
+                  <PlusGlyph />
+                  <span>导入 .kplugin 包</span>
+                </button>
+                <button
+                  type="button"
+                  className="kplugin-empty-btn"
+                  onClick={() => { void handlePickPluginFolder(); }}
+                >
+                  <FolderGlyph />
+                  <span>从目录导入</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="pp-set-card kplugin-list-card">
+              {plugins.map((plugin) => {
+                const tags = summarizeContributions(plugin.manifest);
+                const busy = busySlug === plugin.slug;
+                const sidecarTarget = sidecarTargetFromPluginRecord(plugin);
+                const sidecarInstalling = isSidecarRunning(installSnapshot, plugin.slug);
+                const sidecarQueued = isSidecarQueued(installSnapshot, plugin.slug);
+                const sidecarBadge = plugin.sidecar?.configured
+                  ? formatSidecarStatusLabel(plugin.sidecar, sidecarInstalling, sidecarQueued)
+                  : null;
+                const primaryConnectorPlatform = plugin.connectorPlatforms?.[0];
+                const iconSrc = plugin.iconDataUrl || makeExtensionMonogramSvg(plugin.manifest.shortName || plugin.manifest.name);
+                const hasError = Boolean(plugin.lastError || plugin.sidecar?.lastError);
+                const liveState = !plugin.enabled
+                  ? "offline"
+                  : (hasError || (plugin.sidecar?.configured && !plugin.sidecar.installed))
+                    ? "warn"
+                    : "ready";
+
+                return (
+                  <div
+                    key={plugin.slug}
+                    className="kplugin-item"
+                    data-disabled={!plugin.enabled ? "true" : undefined}
+                  >
+                    <div className="kplugin-item-top">
+                      <div className="kplugin-item-lead">
+                        <span className="kplugin-item-icon-wrap">
+                          <img src={iconSrc} alt="" className="kplugin-item-icon" draggable={false} />
+                          <span className="kplugin-status-dot" data-state={liveState} aria-hidden="true" />
+                        </span>
+                        <div className="kplugin-item-ident">
+                          <div className="kplugin-item-head">
+                            <span className="kplugin-item-name">{plugin.manifest.name}</span>
+                            <span className="kplugin-item-ver">v{plugin.manifest.version}</span>
+                            {plugin.checksumVerified ? (
+                              <span className="kplugin-pill" data-tone="ok">已校验</span>
+                            ) : (
+                              <span className="kplugin-pill">本地开发</span>
+                            )}
+                            {plugin.manifest.riskLevel === "elevated" && (
+                              <span className="kplugin-pill" data-tone="warn">高权限</span>
+                            )}
+                          </div>
+                          {plugin.manifest.tagline && (
+                            <p className="kplugin-item-tagline" title={plugin.manifest.tagline}>
+                              {plugin.manifest.tagline}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="kplugin-item-trail">
+                        <div className="kplugin-item-actions">
+                          {sidecarInstalling || sidecarQueued ? (
+                            <button
+                              type="button"
+                              className="kplugin-act-btn is-primary"
+                              disabled={busy}
+                              onClick={() => runtimeInstallManager.openModal()}
+                            >
+                              {sidecarInstalling ? "安装进度" : "排队中"}
+                            </button>
+                          ) : sidecarTarget && !plugin.sidecar?.installed ? (
+                            <button
+                              type="button"
+                              className="kplugin-act-btn is-primary"
+                              disabled={busy}
+                              onClick={() => {
+                                void runtimeInstallManager.startSidecarInstall(sidecarTarget, { openModal: true });
+                              }}
+                            >
+                              安装 {sidecarTarget.command}
+                            </button>
+                          ) : null}
+                          {plugin.enabled && primaryConnectorPlatform && onConnectPlatform && (
+                            <button
+                              type="button"
+                              className="kplugin-act-btn is-primary"
+                              disabled={busy}
+                              onClick={() => onConnectPlatform(primaryConnectorPlatform)}
+                            >
+                              接入
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="kplugin-act-btn is-danger"
+                            disabled={busy}
+                            onClick={() => {
+                              setUninstallPurgeData(false);
+                              setConfirmUninstallPlugin(plugin);
+                            }}
+                          >
+                            卸载
+                          </button>
+                        </div>
+                        <span className="kplugin-trail-sep" aria-hidden="true" />
+                        <Switch
+                          checked={plugin.enabled}
+                          disabled={busy}
+                          onChange={(e) => { void handleToggle(plugin.slug, e.target.checked); }}
+                          aria-label={`切换插件 ${plugin.manifest.name}`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="kplugin-item-meta">
+                      <span className="kplugin-chip is-mono">{plugin.slug}</span>
+                      {tags.map((t) => (
+                        <span key={t} className="kplugin-chip">{t}</span>
+                      ))}
+                      {plugin.connectorPlatforms?.length ? (
+                        <span className="kplugin-chip">
+                          {plugin.connectorEndpointCount ? `已接入 ${plugin.connectorEndpointCount} 个连接` : "尚未接入连接"}
+                        </span>
+                      ) : null}
+                      {sidecarBadge && (
+                        <span className="kplugin-chip" data-tone={sidecarBadge.tone}>
+                          {sidecarBadge.label}
+                        </span>
+                      )}
+                    </div>
+
+                    {hasError && (
+                      <div className="kplugin-item-error">
+                        最近异常：{plugin.lastError || plugin.sidecar?.lastError}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {draggingArchive && (
+            <div className="kplugin-drop-overlay" aria-hidden="true">
+              <span>松开以审查并导入 .kplugin 插件包</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Capability overview when no plugins installed yet */}
+      {!loading && plugins.length === 0 && (
+        <div className="pp-set-section">
+          <div className="pp-set-section-head pp-set-section-head-bar kplugin-section-bar">
+            <div className="pp-set-section-title-group">
+              <h3>可扩展能力</h3>
+            </div>
+            {onOpenMarketplace && (
+              <div className="pp-set-inline-actions">
+                <button
+                  type="button"
+                  className="pp-set-inline-btn"
+                  onClick={onOpenMarketplace}
+                >
+                  前往模板广场浏览 →
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="kplugin-cap-grid">
+            {CAPABILITY_OVERVIEW.map((item) => (
+              <div key={item.kind} className="kplugin-cap-tile">
+                <div className="kplugin-cap-tile-head">
+                  <span className="kplugin-cap-icon" aria-hidden="true">
+                    <CapabilityIcon kind={item.kind} />
+                  </span>
+                  <div className="kplugin-cap-titles">
+                    <span className="kplugin-cap-title">{item.title}</span>
+                    <span className="kplugin-cap-badge">{item.badge}</span>
+                  </div>
+                </div>
+                <p className="kplugin-cap-desc">{item.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Subtle marketplace link footer when plugins are already installed */}
+      {!loading && plugins.length > 0 && onOpenMarketplace && (
+        <div className="kplugin-footer-row">
+          <span>支持将 <code>.kplugin</code> 拖拽到上方卡片升级，或前往广场发现更多官方与社区插件。</span>
+          <button
+            type="button"
+            className="pp-set-inline-btn"
+            onClick={onOpenMarketplace}
+          >
+            前往模板广场 →
+          </button>
         </div>
       )}
 
@@ -409,19 +765,28 @@ export function PluginsSettings({
       <Modal
         open={Boolean(importPreview)}
         className="agent-form-modal kplugin-install-modal"
-        onCancel={() => {
-          if (!installing) {
-            setImportPreview(null);
-            setPendingSource(null);
-          }
+        onPointerDown={(event) => {
+          modalBackdropDownRef.current = event.target === event.currentTarget;
         }}
-        title={importPreview?.isUpgrade ? `升级能力插件：${importPreview.name}` : `安装能力插件：${importPreview?.name ?? ""}`}
+        onClick={(event) => {
+          if (modalBackdropDownRef.current && event.target === event.currentTarget) {
+            handleCloseImportModal();
+          }
+          modalBackdropDownRef.current = false;
+        }}
+        onCancel={handleCloseImportModal}
+        title={importPreview ? (
+          <ModalTitleWithClose
+            title={importPreview.isUpgrade ? `升级能力插件：${importPreview.name}` : `安装能力插件：${importPreview.name}`}
+            onClose={handleCloseImportModal}
+          />
+        ) : ""}
         actions={importPreview ? (
-          <div className="kplugin-modal-actions">
+          <>
             <Button
               variant="text"
               disabled={installing}
-              onClick={() => { setImportPreview(null); setPendingSource(null); }}
+              onClick={handleCloseImportModal}
             >
               取消
             </Button>
@@ -432,7 +797,7 @@ export function PluginsSettings({
             >
               {installing ? "正在安装…" : (importPreview.isUpgrade ? "确认升级并启用" : "授权并安装")}
             </Button>
-          </div>
+          </>
         ) : undefined}
       >
         {importPreview && (() => {
@@ -557,10 +922,24 @@ export function PluginsSettings({
       <Modal
         open={Boolean(confirmUninstallPlugin)}
         className="agent-form-modal kplugin-uninstall-modal"
-        title={confirmUninstallPlugin ? `卸载「${confirmUninstallPlugin.manifest.name}」` : "卸载能力插件"}
+        title={confirmUninstallPlugin ? (
+          <ModalTitleWithClose
+            title={`卸载「${confirmUninstallPlugin.manifest.name}」`}
+            onClose={() => setConfirmUninstallPlugin(null)}
+          />
+        ) : "卸载能力插件"}
+        onPointerDown={(event) => {
+          uninstallBackdropDownRef.current = event.target === event.currentTarget;
+        }}
+        onClick={(event) => {
+          if (uninstallBackdropDownRef.current && event.target === event.currentTarget) {
+            setConfirmUninstallPlugin(null);
+          }
+          uninstallBackdropDownRef.current = false;
+        }}
         onCancel={() => setConfirmUninstallPlugin(null)}
         actions={confirmUninstallPlugin ? (
-          <div className="kplugin-modal-actions">
+          <>
             <Button variant="text" onClick={() => setConfirmUninstallPlugin(null)}>
               取消
             </Button>
@@ -571,7 +950,7 @@ export function PluginsSettings({
             >
               确认卸载
             </Button>
-          </div>
+          </>
         ) : undefined}
       >
         {confirmUninstallPlugin && (

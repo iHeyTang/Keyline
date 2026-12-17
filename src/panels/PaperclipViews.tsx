@@ -3450,6 +3450,7 @@ export function SettingsView({
   pendingConnectorConnectRequest,
   onConsumePendingConnectorConnect,
   onRequestConnectorConnect,
+  onOpenMarketplace,
 }: {
   page: SettingsPageId;
   onChangePage: (next: SettingsPageId) => void;
@@ -3462,6 +3463,7 @@ export function SettingsView({
   pendingConnectorConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
   onConsumePendingConnectorConnect?: () => void;
   onRequestConnectorConnect?: (platform: ConnectorPlatform) => void;
+  onOpenMarketplace?: (kind?: string) => void;
 }) {
   const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
   const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
@@ -3531,6 +3533,7 @@ export function SettingsView({
                 <Suspense fallback={<p className="settings-note" role="status">正在读取能力插件…</p>}>
                   <PluginsSettings
                     onConnectPlatform={onRequestConnectorConnect}
+                    onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
                   />
                 </Suspense>
               )}
