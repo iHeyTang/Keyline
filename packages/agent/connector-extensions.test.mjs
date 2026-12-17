@@ -622,6 +622,10 @@ test("AgentEngine RPCs expose connector_platforms_list and hot import/toggle/uni
   assert.equal(exts.length, 1);
   assert.equal(exts[0].slug, "agent-wechat");
 
+  // Cancelling a non-existent or active QR session via connector_qr_cancel settles cleanly
+  const cancelRes = await engine.handle("connector_qr_cancel", { sessionId: "non-existent-session" });
+  assert.deepEqual(cancelRes, { ok: true });
+
   await engine.handle("connector_extension_toggle", { slug: "agent-wechat", enabled: false });
   const platformsAfterDisable = await engine.handle("connector_platforms_list", {});
   assert.equal(platformsAfterDisable.some((p) => p.platform === "ext:agent-wechat"), false);

@@ -25,6 +25,7 @@ import {
   formatSidecarDetectionBadge,
   isExternalPlatformId,
   loadExternalConnectorDraft,
+  ModalTitleWithClose,
   resolvePlatformDisplayLabel,
   resolvePlatformLogoSrc,
   resolvePlatformShortLabel,
@@ -612,6 +613,7 @@ export function PartnerConnectorsSection({
     && isSidecarToggleEnabled,
   );
 
+  const modalBackdropDownRef = useRef(false);
   const handleCloseConnectorModal = useCallback(() => {
     if (activeSidecarTarget && isSidecarRunning(installSnapshot, activeSidecarTarget.slug)) {
       runtimeInstallManager.minimizeToBackground();
@@ -648,6 +650,7 @@ export function PartnerConnectorsSection({
     }
     let cancelled = false;
     let timerId: number | null = null;
+    let activeSessionId: string | null = null;
     const platform = form.platform;
     const extMeta = catalogByPlatform.get(platform);
     const isExt = isExternalPlatformId(platform);
@@ -664,7 +667,11 @@ export function PartnerConnectorsSection({
             secrets: serializeExternalSecretsPayload(snapshot.extSecrets),
           } : {}),
         });
-        if (cancelled) return;
+        if (cancelled) {
+          void workspaceRpc("connector_qr_cancel", { sessionId: begun.sessionId }).catch(() => {});
+          return;
+        }
+        activeSessionId = begun.sessionId;
         const qrDataUrl = begun.qrImageDataUrl || encodeQrDataUrl(begun.verificationUri);
         setQrState({
           phase: "waiting",
@@ -694,6 +701,7 @@ export function PartnerConnectorsSection({
                 schedulePoll(nextMs);
                 return;
               }
+              activeSessionId = null;
               if (polled.status === "success") {
                 setQrState({ phase: "success" });
                 await loadData();
@@ -706,6 +714,7 @@ export function PartnerConnectorsSection({
               }
               setQrState({ phase: "error", message: polled.error });
             } catch (err) {
+              activeSessionId = null;
               if (!cancelled) {
                 setQrState({ phase: "error", message: errorText(err) });
               }
@@ -724,6 +733,11 @@ export function PartnerConnectorsSection({
     return () => {
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
+      if (activeSessionId) {
+        const sid = activeSessionId;
+        activeSessionId = null;
+        void workspaceRpc("connector_qr_cancel", { sessionId: sid }).catch(() => {});
+      }
     };
   }, [agentId, catalogByPlatform, feishuRegion, form.platform, loadData, qrNonce, shouldAutoFetchQr]);
 
@@ -1332,8 +1346,29 @@ export function PartnerConnectorsSection({
       {/* Add / Edit Connector Modal */}
       <Modal
         open={modalOpen}
-        title={form.bindingId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
+        title={(
+          <ModalTitleWithClose
+            title={form.bindingId ? `配置 ${getLabel(form.platform)}` : `接入 ${getLabel(form.platform)}`}
+            onClose={handleCloseConnectorModal}
+          />
+        )}
+        onPointerDown={(event) => {
+          modalBackdropDownRef.current = event.target === event.currentTarget;
+        }}
+        onClick={(event) => {
+          if (modalBackdropDownRef.current && event.target === event.currentTarget) {
+            handleCloseConnectorModal();
+          }
+          modalBackdropDownRef.current = false;
+        }}
         onCancel={handleCloseConnectorModal}
+        actions={isQrFlowActive ? (
+          <div className="klconn-modal-actions">
+            <Button variant="text" size="small" onClick={handleCloseConnectorModal}>
+              关闭
+            </Button>
+          </div>
+        ) : undefined}
       >
         <div className="pp-conn-modal-body">
           {/* Header summary strip with official logo & view tabs */}

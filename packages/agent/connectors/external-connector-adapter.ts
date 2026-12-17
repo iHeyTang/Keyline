@@ -979,6 +979,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     if (this.capabilities.supportsQrOnboarding) {
       this.beginQrOnboarding = this.beginQrOnboardingImpl.bind(this);
       this.pollQrOnboarding = this.pollQrOnboardingImpl.bind(this);
+      this.cancelQrOnboarding = this.cancelQrOnboardingImpl.bind(this);
     }
   }
 
@@ -996,6 +997,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   endTypingIndicator?: ConnectorPlugin["endTypingIndicator"];
   beginQrOnboarding?: ConnectorPlugin["beginQrOnboarding"];
   pollQrOnboarding?: ConnectorPlugin["pollQrOnboarding"];
+  cancelQrOnboarding?: ConnectorPlugin["cancelQrOnboarding"];
 
   private getOrCreateSidecar(endpointKey: string): ManagedSidecarSupervisor | undefined {
     const spec = this.manifest.runtime.sidecar;
@@ -1491,6 +1493,19 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
         status: "failed",
         error: err instanceof Error ? err.message : String(err),
       };
+    }
+  }
+
+  private async cancelQrOnboardingImpl(sessionId: string): Promise<void> {
+    const entry = this.qrSessions.get(sessionId);
+    if (!entry) return;
+    this.qrSessions.delete(sessionId);
+    try {
+      await entry.worker.call("qr.cancel", { sessionId }, 3_500);
+    } catch {
+      // Extensions that don't implement qr.cancel simply close on worker termination
+    } finally {
+      await entry.worker.terminate();
     }
   }
 

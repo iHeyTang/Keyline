@@ -643,6 +643,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_test"
         | "connector_qr_begin"
         | "connector_qr_poll"
+        | "connector_qr_cancel"
         | "connector_sync_now"
         | "connector_sync_chats"
         | "connector_send_to_channel"
@@ -1944,6 +1945,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "connector_test",
     "connector_qr_begin",
     "connector_qr_poll",
+    "connector_qr_cancel",
     "connector_sync_now",
     "connector_sync_chats",
     "connector_send_to_channel",
