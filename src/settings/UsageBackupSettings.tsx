@@ -917,7 +917,7 @@ export function BackupAndDeeplinkPreferences() {
         </SettingsRow>
         {exportOptionsOpen && (
           <>
-            <SettingsRow label="一并备份微工具本地数据" description="附带不超过 10 MB 的微工具持久化数据。">
+            <SettingsRow label="一并备份小工具本地数据" description="附带不超过 10 MB 的小工具持久化数据。">
               <SettingsSwitch checked={includeToolData} onChange={(e) => setIncludeToolData(e.target.checked)} />
             </SettingsRow>
             <SettingsRow label="一并备份浏览器书签" description="包含内置浏览器的书签与常用站点。">

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import type {
   AgentProfile,
-  KltoolImportPreview,
+  KtoolImportPreview,
   QuickAction,
   TaskProject,
   ToolDataInfo,
@@ -27,9 +27,9 @@ import {
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import {
   arrayBufferToBase64,
-  downloadKltoolArchive,
+  downloadKtoolArchive,
   formatBytesCompact,
-  KltoolInstallReviewModal,
+  KtoolInstallReviewModal,
   ToolDeleteConfirmModal,
 } from "./MicroToolModals";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
@@ -269,8 +269,8 @@ export function ToolsWorkspaceView({
   const [toolDataInfo, setToolDataInfo] = useState<ToolDataInfo | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ToolRegistryRecord | null>(null);
   const [pendingImport, setPendingImport] = useState<
-    | { kind: "archive"; archiveBase64: string; preview: KltoolImportPreview }
-    | { kind: "directory"; sourceDir: string; preview: KltoolImportPreview }
+    | { kind: "archive"; archiveBase64: string; preview: KtoolImportPreview }
+    | { kind: "directory"; sourceDir: string; preview: KtoolImportPreview }
     | null
   >(null);
   const [importBusy, setImportBusy] = useState(false);
@@ -300,7 +300,7 @@ export function ToolsWorkspaceView({
       });
       if (Array.isArray(list)) setLocalTools(list);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "无法读取微工具列表。");
+      setError(typeof failure === "string" ? failure : "无法读取小工具列表。");
     } finally {
       setLoading(false);
     }
@@ -586,7 +586,7 @@ export function ToolsWorkspaceView({
     }
   };
 
-  const handleExportKltool = async (tool: ToolRegistryRecord) => {
+  const handleExportKtool = async (tool: ToolRegistryRecord) => {
     setBusyMeta(true);
     setError("");
     try {
@@ -594,11 +594,11 @@ export function ToolsWorkspaceView({
         method: "tool_export_package",
         args: { toolId: tool.id },
       });
-      downloadKltoolArchive(res);
+      downloadKtoolArchive(res);
       setMenuOpen(false);
       showNotice(`已导出 ${res.filename}（${formatBytesCompact(res.sizeBytes)}）`);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出 .kltool 插件包失败。");
+      setError(typeof failure === "string" ? failure : "导出 .ktool 插件包失败。");
     } finally {
       setBusyMeta(false);
     }
@@ -684,13 +684,13 @@ export function ToolsWorkspaceView({
       onToolsChanged?.();
       showNotice(purgeData ? `已删除「${target.title}」并清空本地数据` : `已删除「${target.title}」`);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "删除微工具失败。");
+      setError(typeof failure === "string" ? failure : "删除小工具失败。");
     } finally {
       setBusyMeta(false);
     }
   };
 
-  const handleImportKltool = async (event: ChangeEvent<HTMLInputElement>) => {
+  const handleImportKtool = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
@@ -699,13 +699,13 @@ export function ToolsWorkspaceView({
     try {
       const buf = await file.arrayBuffer();
       const archiveBase64 = arrayBufferToBase64(buf);
-      const preview = await invoke<KltoolImportPreview>("agent_workspace_rpc", {
+      const preview = await invoke<KtoolImportPreview>("agent_workspace_rpc", {
         method: "tool_inspect_import",
         args: { archiveBase64 },
       });
       setPendingImport({ kind: "archive", archiveBase64, preview });
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "解析 .kltool 插件包失败。");
+      setError(typeof failure === "string" ? failure : "解析 .ktool 插件包失败。");
     }
   };
 
@@ -715,16 +715,16 @@ export function ToolsWorkspaceView({
     setImportError("");
     try {
       const sourceDir = await invoke<string | null>("agent_pick_directory", {
-        title: "选择微工具插件文件夹",
+        title: "选择小工具插件文件夹",
       });
       if (!sourceDir) return;
-      const preview = await invoke<KltoolImportPreview>("agent_workspace_rpc", {
+      const preview = await invoke<KtoolImportPreview>("agent_workspace_rpc", {
         method: "tool_inspect_import",
         args: { sourceDir },
       });
       setPendingImport({ kind: "directory", sourceDir, preview });
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "解析微工具文件夹失败。");
+      setError(typeof failure === "string" ? failure : "解析小工具文件夹失败。");
     }
   };
 
@@ -735,7 +735,7 @@ export function ToolsWorkspaceView({
     try {
       const saved = pendingImport.kind === "archive"
         ? await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
-            method: "tool_import_kltool",
+            method: "tool_import_ktool",
             args: { archiveBase64: pendingImport.archiveBase64 },
           })
         : await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
@@ -799,7 +799,7 @@ export function ToolsWorkspaceView({
       void loadTools();
       onToolsChanged?.();
     } catch (failure) {
-      setSchemaError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "运行微工具失败。");
+      setSchemaError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "运行小工具失败。");
     } finally {
       setSchemaRunning(false);
     }
@@ -827,9 +827,9 @@ export function ToolsWorkspaceView({
       <input
         ref={importRef}
         type="file"
-        accept=".kltool,.kltool.json,.json,.zip"
+        accept=".ktool,.ktool.json,.json,.zip"
         className="tools-ws-hidden-file"
-        onChange={(e) => { void handleImportKltool(e); }}
+        onChange={(e) => { void handleImportKtool(e); }}
       />
 
       <DeskHeader
@@ -854,7 +854,7 @@ export function ToolsWorkspaceView({
           <div className="pp-header-action-group">
             <CapabilityBoundaryButton current="micro_tool" />
             <Button variant="glass" size="small" onClick={onCreateMicroTool}>
-              + 新建微工具
+              + 新建小工具
             </Button>
             <div className="pp-header-more" ref={menuWrapRef}>
               <Tooltip content="更多操作" placement="down" renderAnchor={(props) => (
@@ -947,7 +947,7 @@ export function ToolsWorkspaceView({
                       importRef.current?.click();
                     }}
                   >
-                    <span>导入 .kltool…</span>
+                    <span>导入 .ktool…</span>
                   </button>
                   <button
                     type="button"
@@ -983,7 +983,7 @@ export function ToolsWorkspaceView({
           onResizeWidth={rail.setWidth}
           onResetWidth={rail.resetWidth}
           onResizingChange={rail.setResizing}
-          ariaLabel="微工具列表"
+          ariaLabel="小工具列表"
           header={(
             <div className="pp-task-rail-header">
               <div className="pp-task-rail-search-row">
@@ -995,7 +995,7 @@ export function ToolsWorkspaceView({
                   <input
                     type="text"
                     value={query}
-                    aria-label="搜索微工具"
+                    aria-label="搜索小工具"
                     placeholder="搜索工具…"
                     onChange={(e) => setQuery(e.target.value)}
                   />
@@ -1014,12 +1014,12 @@ export function ToolsWorkspaceView({
                   )}
                 </label>
 
-                <Tooltip content="新建微工具" placement="down" renderAnchor={(props) => (
+                <Tooltip content="新建小工具" placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
-                    aria-label="新建微工具"
+                    aria-label="新建小工具"
                     onClick={onCreateMicroTool}
                   >
                     <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
@@ -1398,16 +1398,16 @@ export function ToolsWorkspaceView({
             </>
           ) : (
             <div className="tools-ws-empty-stage">
-              <div className="tools-ws-empty-title">暂无微工具</div>
+              <div className="tools-ws-empty-title">暂无小工具</div>
               <Button variant="filled" size="small" onClick={onCreateMicroTool}>
-                + 新建微工具
+                + 新建小工具
               </Button>
             </div>
           )}
         </section>
       </div>
 
-      <KltoolInstallReviewModal
+      <KtoolInstallReviewModal
         preview={pendingImport?.preview ?? null}
         busy={importBusy}
         error={importError}
@@ -1454,7 +1454,7 @@ export function ToolsWorkspaceView({
           if (selectedTool) return handleClearToolData(selectedTool);
         }}
         onExport={() => {
-          if (selectedTool) return handleExportKltool(selectedTool);
+          if (selectedTool) return handleExportKtool(selectedTool);
         }}
         onRequestDelete={selectedTool && selectedTool.sourceKind !== "builtin"
           ? () => { void handleOpenDeleteModal(selectedTool); }

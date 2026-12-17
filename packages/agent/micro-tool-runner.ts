@@ -24,16 +24,16 @@ import {
   createZipArchive,
   extractZipArchive,
   isZipBuffer,
-  KLTOOL_CHECKSUMS_FILE,
+  KTOOL_CHECKSUMS_FILE,
   verifyArchiveChecksums,
-  type KltoolChecksumsV1,
+  type KtoolChecksumsV1,
   type ZipReadEntry,
   type ZipWriteEntry,
-} from "./kltool-zip.ts";
+} from "./ktool-zip.ts";
 import {
   boundText,
   MAX_UPLOAD_BYTES,
-  type KltoolImportPreview,
+  type KtoolImportPreview,
   type MicroToolExecPolicy,
   type MicroToolProjectContext,
   type ToolDataInfo,
@@ -168,7 +168,7 @@ async function handleToolSecretHostRpc(params: {
   loadedSecrets: Set<string>;
 }): Promise<unknown> {
   if (!params.declaredPermissions.has("secrets")) {
-    throw new Error("此微工具未声明 secrets 权限，禁止访问密钥库。");
+    throw new Error("此小工具未声明 secrets 权限，禁止访问密钥库。");
   }
   if (!params.secretStore) {
     throw new Error("当前运行环境未挂载系统密钥库。");
@@ -299,7 +299,7 @@ function currentPlatformTag(): "macos" | "windows" | "linux" {
 function validateExecPolicy(raw: unknown): MicroToolExecPolicy | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (!isPlainObject(raw)) {
-    throw new Error("微工具 manifest.exec 必须是 JSON 对象。");
+    throw new Error("小工具 manifest.exec 必须是 JSON 对象。");
   }
   const scripts: string[] = [];
   if (raw.scripts !== undefined) {
@@ -350,15 +350,15 @@ function validateExecPolicy(raw: unknown): MicroToolExecPolicy | undefined {
 
 export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
   if (!isPlainObject(raw)) {
-    throw new Error("微工具 manifest.json 必须是 JSON 对象。");
+    throw new Error("小工具 manifest.json 必须是 JSON 对象。");
   }
   const slug = String(raw.slug ?? "").trim().toLowerCase();
   if (!SLUG_RE.test(slug)) {
-    throw new Error("微工具 slug 仅支持小写字母、数字、点、下划线和连字符（1~64 字符）。");
+    throw new Error("小工具 slug 仅支持小写字母、数字、点、下划线和连字符（1~64 字符）。");
   }
   const title = String(raw.title ?? "").trim();
   if (!title || title.length > 120) {
-    throw new Error("微工具 title 不能为空且不能超过 120 字符。");
+    throw new Error("小工具 title 不能为空且不能超过 120 字符。");
   }
   const description = typeof raw.description === "string" ? boundText(raw.description.trim(), 500) : "";
   const version = typeof raw.version === "string" && raw.version.trim()
@@ -381,7 +381,7 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
   if (typeof raw.icon === "string" && raw.icon.trim()) {
     const candidate = raw.icon.trim();
     if (!safeRelativePath(candidate) || !/\.(?:png|svg|webp|jpg|jpeg)$/i.test(candidate)) {
-      throw new Error("微工具 icon 必须是包内相对 .png/.svg/.webp/.jpg 路径。");
+      throw new Error("小工具 icon 必须是包内相对 .png/.svg/.webp/.jpg 路径。");
     }
     icon = candidate;
   }
@@ -403,7 +403,7 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
       if (typeof item !== "string") continue;
       const tag = item.trim().toLowerCase();
       if (!ALLOWED_OS_VALUES.has(tag)) {
-        throw new Error(`微工具 manifest.os 包含不支持的平台：${item}`);
+        throw new Error(`小工具 manifest.os 包含不支持的平台：${item}`);
       }
       const typed = tag as "macos" | "windows" | "linux";
       if (!list.includes(typed)) list.push(typed);
@@ -418,12 +418,12 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
 
   const entry = typeof raw.entry === "string" && raw.entry.trim() ? raw.entry.trim() : "command.mjs";
   if (!safeRelativePath(entry) || !/\.(?:mjs|js|cjs)$/i.test(entry)) {
-    throw new Error("微工具 entry 必须是包内相对 .mjs/.js 路径。");
+    throw new Error("小工具 entry 必须是包内相对 .mjs/.js 路径。");
   }
   const ui = raw.ui === "a2ui" || raw.ui === "schema" ? raw.ui : undefined;
   const view = typeof raw.view === "string" && raw.view.trim() ? raw.view.trim() : undefined;
   if (view && (!safeRelativePath(view) || !/\.html$/i.test(view))) {
-    throw new Error("微工具 view 必须是包内相对 .html 路径。");
+    throw new Error("小工具 view 必须是包内相对 .html 路径。");
   }
   const inputSchema = isPlainObject(raw.inputSchema)
     ? raw.inputSchema
@@ -436,7 +436,7 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
     const perm = item.trim();
     if (!perm) continue;
     if (!MICRO_TOOL_ALLOWED_PERMISSIONS.has(perm)) {
-      throw new Error(`微工具声明了不支持的权限：${perm}`);
+      throw new Error(`小工具声明了不支持的权限：${perm}`);
     }
     if (!permissions.includes(perm)) permissions.push(perm);
   }
@@ -493,7 +493,7 @@ function inspectPackageDirectory(dir: string) {
   const stats = { files: 0, bytes: 0 };
   const walk = (current: string, depth: number) => {
     if (depth > MAX_PACKAGE_DEPTH) {
-      throw new Error(`微工具包目录层级过深（最多 ${MAX_PACKAGE_DEPTH} 层）。`);
+      throw new Error(`小工具包目录层级过深（最多 ${MAX_PACKAGE_DEPTH} 层）。`);
     }
     const entries = readdirSync(current, { withFileTypes: true });
     for (const entry of entries) {
@@ -502,27 +502,27 @@ function inspectPackageDirectory(dir: string) {
       const fullPath = join(current, name);
       const stat = lstatSync(fullPath);
       if (stat.isSymbolicLink()) {
-        throw new Error(`安全校验失败：微工具包不允许包含符号链接（${name}）。`);
+        throw new Error(`安全校验失败：小工具包不允许包含符号链接（${name}）。`);
       }
       if (stat.isDirectory()) {
         if (name === "node_modules") {
-          throw new Error("微工具包不允许包含 node_modules 目录（仅允许零外部依赖）。");
+          throw new Error("小工具包不允许包含 node_modules 目录（仅允许零外部依赖）。");
         }
         walk(fullPath, depth + 1);
       } else if (stat.isFile()) {
         if (stat.size > MAX_SINGLE_FILE_BYTES) {
-          throw new Error(`微工具包单文件 ${name} 超出 16 MiB 上限。`);
+          throw new Error(`小工具包单文件 ${name} 超出 16 MiB 上限。`);
         }
         stats.files += 1;
         stats.bytes += stat.size;
         if (stats.files > MAX_PACKAGE_FILES) {
-          throw new Error(`微工具包文件数量超出上限（最多 ${MAX_PACKAGE_FILES} 个）。`);
+          throw new Error(`小工具包文件数量超出上限（最多 ${MAX_PACKAGE_FILES} 个）。`);
         }
         if (stats.bytes > MAX_PACKAGE_BYTES) {
-          throw new Error("微工具包总大小超出 32 MiB 上限。");
+          throw new Error("小工具包总大小超出 32 MiB 上限。");
         }
       } else {
-        throw new Error(`微工具包包含不支持的文件类型：${name}`);
+        throw new Error(`小工具包包含不支持的文件类型：${name}`);
       }
     }
   };
@@ -533,7 +533,7 @@ function inspectPackageDirectory(dir: string) {
 export function readMicroToolManifest(packageDir: string): MicroToolManifest {
   const manifestPath = join(packageDir, MICRO_TOOL_MANIFEST_FILE);
   if (!existsSync(manifestPath)) {
-    throw new Error(`微工具目录缺少 ${MICRO_TOOL_MANIFEST_FILE}。`);
+    throw new Error(`小工具目录缺少 ${MICRO_TOOL_MANIFEST_FILE}。`);
   }
   const stat = lstatSync(manifestPath);
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_MANIFEST_BYTES) {
@@ -548,12 +548,12 @@ export function readMicroToolManifest(packageDir: string): MicroToolManifest {
   const manifest = validateMicroToolManifest(parsed);
   const entryPath = join(packageDir, manifest.entry);
   if (!existsSync(entryPath) || lstatSync(entryPath).isSymbolicLink() || !lstatSync(entryPath).isFile()) {
-    throw new Error(`微工具缺少入口脚本：${manifest.entry}`);
+    throw new Error(`小工具缺少入口脚本：${manifest.entry}`);
   }
   for (const relScript of manifest.exec?.scripts ?? []) {
     const scriptPath = join(packageDir, relScript);
     if (!existsSync(scriptPath) || lstatSync(scriptPath).isSymbolicLink() || !lstatSync(scriptPath).isFile()) {
-      throw new Error(`微工具声明的可执行脚本不存在：${relScript}`);
+      throw new Error(`小工具声明的可执行脚本不存在：${relScript}`);
     }
   }
   return manifest;
@@ -744,7 +744,7 @@ export function removeToolPackageDir(rootToolsDir: string, slug: string): boolea
 }
 
 /* ============================================================================
- * Package Import / Export / Pre-install Inspection (.kltool ZIP v2 + JSON v1)
+ * Package Import / Export / Pre-install Inspection (.ktool ZIP v2 + JSON v1)
  * ============================================================================ */
 
 const ASYNC_A2UI_INIT_RE = /^\s*export\s+async\s+function\s+(?:init|onInit|render)\b|^\s*export\s+const\s+(?:init|onInit|render)\s*=\s*async\b/m;
@@ -755,7 +755,7 @@ function assertSyncA2UIEntrySource(packageDir: string, manifest: MicroToolManife
   if (!existsSync(entryPath)) return;
   const code = readFileSync(entryPath, "utf8");
   if (ASYNC_A2UI_INIT_RE.test(code)) {
-    throw new Error("A2UI 微工具的 init / render 必须是同步函数（禁止使用 async）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
+    throw new Error("A2UI 小工具的 init / render 必须是同步函数（禁止使用 async）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
   }
 }
 
@@ -768,7 +768,7 @@ export function importMicroToolPackage(
 ): ToolRegistryInput {
   const trimmed = sourceDir.trim();
   if (!trimmed || !existsSync(trimmed)) {
-    throw new Error("所选微工具文件夹不存在。");
+    throw new Error("所选小工具文件夹不存在。");
   }
   const rootStat = lstatSync(trimmed);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
@@ -787,7 +787,7 @@ export function importMicroToolPackage(
   const resolvedRoot = realpathSync(rootToolsDir);
   const destDir = resolve(resolvedRoot, manifest.slug);
   if (!destDir.startsWith(resolvedRoot + sep)) {
-    throw new Error("微工具目标路径校验失败。");
+    throw new Error("小工具目标路径校验失败。");
   }
 
   // Atomically replace code slot ONLY — host-managed micro-tools-data/<slug> stays untouched across upgrades.
@@ -850,7 +850,7 @@ function stageZipEntriesToDir(rawBuffer: Buffer): {
   checksumVerified: boolean;
 } {
   if (rawBuffer.length === 0 || rawBuffer.length > MAX_PACKAGE_BYTES) {
-    throw new Error("导入的 .kltool 文件为空或超出 32 MiB 大小限制。");
+    throw new Error("导入的 .ktool 文件为空或超出 32 MiB 大小限制。");
   }
   const rawEntries = extractZipArchive(rawBuffer, {
     maxFiles: MAX_PACKAGE_FILES,
@@ -859,26 +859,26 @@ function stageZipEntriesToDir(rawBuffer: Buffer): {
   });
   const entries = unwrapSingleRootFolder(rawEntries);
   if (entries.length === 0) {
-    throw new Error(".kltool 压缩包为空。");
+    throw new Error(".ktool 压缩包为空。");
   }
 
   for (const entry of entries) {
     if (!safeRelativePath(entry.name)) {
-      throw new Error(`安全校验失败：.kltool 包内包含非法文件路径 ${entry.name}`);
+      throw new Error(`安全校验失败：.ktool 包内包含非法文件路径 ${entry.name}`);
     }
     const segs = entry.name.split("/");
     if (segs.includes("node_modules") || segs.includes(".git")) {
-      throw new Error(`微工具包不允许包含 ${segs.includes("node_modules") ? "node_modules" : ".git"} 目录。`);
+      throw new Error(`小工具包不允许包含 ${segs.includes("node_modules") ? "node_modules" : ".git"} 目录。`);
     }
   }
 
   const checksumResult = verifyArchiveChecksums(entries);
 
-  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-kltool-zip-"));
+  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-ktool-zip-"));
   let totalBytes = 0;
   try {
     for (const entry of entries) {
-      if (entry.name === KLTOOL_CHECKSUMS_FILE) continue;
+      if (entry.name === KTOOL_CHECKSUMS_FILE) continue;
       const targetPath = resolve(stagingDir, entry.name);
       if (!targetPath.startsWith(resolve(stagingDir) + sep)) {
         throw new Error(`安全校验失败：路径越界 ${entry.name}`);
@@ -891,7 +891,7 @@ function stageZipEntriesToDir(rawBuffer: Buffer): {
       totalBytes += entry.data.length;
     }
     const manifest = readMicroToolManifest(stagingDir);
-    const fileCount = entries.filter((e) => e.name !== KLTOOL_CHECKSUMS_FILE).length;
+    const fileCount = entries.filter((e) => e.name !== KTOOL_CHECKSUMS_FILE).length;
     return {
       stagingDir,
       manifest,
@@ -913,28 +913,28 @@ function stageLegacyJsonBundleToDir(rawJson: string): {
   totalBytes: number;
 } {
   if (!rawJson || Buffer.byteLength(rawJson, "utf8") > MAX_PACKAGE_BYTES) {
-    throw new Error("导入的 .kltool 文件为空或超出大小限制。");
+    throw new Error("导入的 .ktool 文件为空或超出大小限制。");
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    throw new Error("导入内容既不是有效的 .kltool (ZIP) 压缩包，也不是合法的 JSON 格式。");
+    throw new Error("导入内容既不是有效的 .ktool (ZIP) 压缩包，也不是合法的 JSON 格式。");
   }
   if (!isPlainObject(parsed) || !isPlainObject(parsed.manifest) || !isPlainObject(parsed.files)) {
-    throw new Error(".kltool 包格式无效：缺少 manifest 或 files 字段。");
+    throw new Error(".ktool 包格式无效：缺少 manifest 或 files 字段。");
   }
   const manifest = validateMicroToolManifest(parsed.manifest);
   const rawFiles = parsed.files as Record<string, unknown>;
   const fileEntries = Object.entries(rawFiles);
   if (fileEntries.length === 0 || fileEntries.length > MAX_PACKAGE_FILES) {
-    throw new Error(".kltool 包文件数量无效。");
+    throw new Error(".ktool 包文件数量无效。");
   }
   if (typeof rawFiles[manifest.entry] !== "string") {
-    throw new Error(`.kltool 包缺少入口脚本：${manifest.entry}`);
+    throw new Error(`.ktool 包缺少入口脚本：${manifest.entry}`);
   }
 
-  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-kltool-json-"));
+  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-ktool-json-"));
   try {
     const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2), "utf8");
     writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), manifestBytes);
@@ -946,7 +946,7 @@ function stageLegacyJsonBundleToDir(rawJson: string): {
       const buf = Buffer.from(content, "utf8");
       totalBytes += buf.length;
       if (totalBytes > MAX_PACKAGE_BYTES) {
-        throw new Error(".kltool 包内容超出 32 MiB 上限。");
+        throw new Error(".ktool 包内容超出 32 MiB 上限。");
       }
       const targetPath = resolve(stagingDir, relPath);
       if (!targetPath.startsWith(resolve(stagingDir) + sep)) {
@@ -968,33 +968,33 @@ function stageLegacyJsonBundleToDir(rawJson: string): {
   }
 }
 
-export interface KltoolBundleV1 {
-  format: "keyline.kltool.v1";
+export interface KtoolBundleV1 {
+  format: "keyline.ktool.v1";
   exportedAt: string;
   manifest: MicroToolManifest;
   files: Record<string, string>;
 }
 
-export interface ExportedKltoolPackage {
-  format: "keyline.kltool.v2";
+export interface ExportedKtoolPackage {
+  format: "keyline.ktool.v2";
   filename: string;
   archiveBuffer: Buffer;
   archiveBase64: string;
   manifest: MicroToolManifest;
-  checksums: KltoolChecksumsV1;
+  checksums: KtoolChecksumsV1;
   fileCount: number;
   sizeBytes: number;
 }
 
 /**
- * Export a micro-tool's code package directory into a standard `.kltool` ZIP archive
+ * Export a micro-tool's code package directory into a standard `.ktool` ZIP archive
  * containing `manifest.json`, all package files (including binary icons/assets and
  * executable script modes), and a generated SHA-256 `checksums.json`.
  * Never includes host-managed persistent data (`micro-tools-data/<slug>`).
  */
-export function exportMicroToolPackage(tool: ToolRegistryRecord): ExportedKltoolPackage {
+export function exportMicroToolPackage(tool: ToolRegistryRecord): ExportedKtoolPackage {
   if (!tool.packageDir || !existsSync(tool.packageDir)) {
-    throw new Error(`微工具「${tool.title}」没有可导出的本地包目录。`);
+    throw new Error(`小工具「${tool.title}」没有可导出的本地包目录。`);
   }
   const resolvedDir = realpathSync(tool.packageDir);
   inspectPackageDirectory(resolvedDir);
@@ -1005,7 +1005,7 @@ export function exportMicroToolPackage(tool: ToolRegistryRecord): ExportedKltool
     if (depth > MAX_PACKAGE_DEPTH) return;
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (LOCAL_IGNORED_PACKAGE_ENTRIES.has(entry.name) || entry.name === KLTOOL_CHECKSUMS_FILE) continue;
+      if (LOCAL_IGNORED_PACKAGE_ENTRIES.has(entry.name) || entry.name === KTOOL_CHECKSUMS_FILE) continue;
       const full = join(dir, entry.name);
       const st = lstatSync(full);
       if (st.isSymbolicLink()) continue;
@@ -1027,15 +1027,15 @@ export function exportMicroToolPackage(tool: ToolRegistryRecord): ExportedKltool
 
   const checksums = buildChecksumsDocument(zipEntries);
   zipEntries.push({
-    name: KLTOOL_CHECKSUMS_FILE,
+    name: KTOOL_CHECKSUMS_FILE,
     data: Buffer.from(`${JSON.stringify(checksums, null, 2)}\n`, "utf8"),
     mode: 0o644,
   });
 
   const archiveBuffer = createZipArchive(zipEntries);
   return {
-    format: "keyline.kltool.v2",
-    filename: `${manifest.slug}.kltool`,
+    format: "keyline.ktool.v2",
+    filename: `${manifest.slug}.ktool`,
     archiveBuffer,
     archiveBase64: archiveBuffer.toString("base64"),
     manifest,
@@ -1079,7 +1079,7 @@ export function importMicroToolArchive(
 }
 
 function buildImportPreview(params: {
-  format: "kltool-zip-v2" | "kltool-json-v1" | "directory";
+  format: "ktool-zip-v2" | "ktool-json-v1" | "directory";
   manifest: MicroToolManifest;
   packageDir: string;
   fileCount: number;
@@ -1087,7 +1087,7 @@ function buildImportPreview(params: {
   hasChecksums: boolean;
   checksumVerified: boolean;
   existingTools?: ToolRegistryRecord[];
-}): KltoolImportPreview {
+}): KtoolImportPreview {
   const { manifest, existingTools = [] } = params;
   assertSyncA2UIEntrySource(params.packageDir, manifest);
   if (manifest.os && manifest.os.length > 0 && !manifest.os.includes(currentPlatformTag())) {
@@ -1132,11 +1132,11 @@ function buildImportPreview(params: {
 export function inspectMicroToolImport(
   source: { kind: "archive"; data: Buffer } | { kind: "directory"; sourceDir: string },
   existingTools: ToolRegistryRecord[] = [],
-): KltoolImportPreview {
+): KtoolImportPreview {
   if (source.kind === "directory") {
     const trimmed = source.sourceDir.trim();
     if (!trimmed || !existsSync(trimmed)) {
-      throw new Error("所选微工具文件夹不存在。");
+      throw new Error("所选小工具文件夹不存在。");
     }
     const rootStat = lstatSync(trimmed);
     if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
@@ -1162,7 +1162,7 @@ export function inspectMicroToolImport(
     const staged = stageZipEntriesToDir(buffer);
     try {
       return buildImportPreview({
-        format: "kltool-zip-v2",
+        format: "ktool-zip-v2",
         manifest: staged.manifest,
         packageDir: staged.stagingDir,
         fileCount: staged.fileCount,
@@ -1179,7 +1179,7 @@ export function inspectMicroToolImport(
   const staged = stageLegacyJsonBundleToDir(buffer.toString("utf8"));
   try {
     return buildImportPreview({
-      format: "kltool-json-v1",
+      format: "ktool-json-v1",
       manifest: staged.manifest,
       packageDir: staged.stagingDir,
       fileCount: staged.fileCount,
@@ -1227,8 +1227,8 @@ function supportsNodePermission(nodePath: string): Promise<boolean> {
 
 function validateArtifacts(raw: unknown): MicroToolArtifactOutput[] {
   if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw)) throw new Error("微工具返回的 artifacts 必须是数组。");
-  if (raw.length > 4) throw new Error("微工具单次最多返回 4 个产物。");
+  if (!Array.isArray(raw)) throw new Error("小工具返回的 artifacts 必须是数组。");
+  if (raw.length > 4) throw new Error("小工具单次最多返回 4 个产物。");
   let totalBytes = 0;
   const out: MicroToolArtifactOutput[] = [];
   for (const item of raw) {
@@ -1249,7 +1249,7 @@ function validateArtifacts(raw: unknown): MicroToolArtifactOutput[] {
       throw new Error(`产物 ${name} 必须提供 text 或 base64 之一。`);
     }
     if (totalBytes > Math.min(8 * 1024 * 1024, MAX_UPLOAD_BYTES)) {
-      throw new Error("微工具返回的产物总大小超过 8 MiB 上限。");
+      throw new Error("小工具返回的产物总大小超过 8 MiB 上限。");
     }
   }
   return out;
@@ -1469,7 +1469,7 @@ async function executeWhitelistedToolCommand(params: {
     } else if (requestedCwd === "project") {
       const rawProjectCwd = projectContext?.defaultCwd?.trim();
       if (!rawProjectCwd) {
-        throw new Error("当前微工具未绑定带有本地工作目录的项目，无法使用 cwd: \"project\"。");
+        throw new Error("当前小工具未绑定带有本地工作目录的项目，无法使用 cwd: \"project\"。");
       }
       const resolvedProj = resolve(rawProjectCwd);
       if (isSensitiveHostPath(resolvedProj) || !existsSync(resolvedProj)) {
@@ -1608,7 +1608,7 @@ console.debug = __stderrLog;
 function __installNetGuard(perms) {
   if (!perms.has("net:read") && !perms.has("net:write")) {
     const blocked = async () => {
-      throw new Error("此微工具未声明 net:read 权限（或 net:write），禁止发起网络请求。");
+      throw new Error("此小工具未声明 net:read 权限（或 net:write），禁止发起网络请求。");
     };
     try {
       Object.defineProperty(globalThis, "fetch", { value: blocked, configurable: false, writable: false });
@@ -1723,7 +1723,7 @@ function __createHostExec(perms) {
 function __createHostSecrets(perms) {
   const ensurePerm = () => {
     if (!perms.has("secrets")) {
-      throw new Error("此微工具未声明 secrets 权限，禁止访问安全密钥库。");
+      throw new Error("此小工具未声明 secrets 权限，禁止访问安全密钥库。");
     }
   };
   return Object.freeze({
@@ -1981,7 +1981,7 @@ rl.on("line", (line) => {
           clipboard: {
             writeText: async (text) => {
               if (!perms.has("clipboard:write")) {
-                throw new Error("此微工具未声明 clipboard:write 权限，禁止写入剪贴板。");
+                throw new Error("此小工具未声明 clipboard:write 权限，禁止写入剪贴板。");
               }
               clipboardText = String(text ?? "").slice(0, 262_144);
             },
@@ -2043,7 +2043,7 @@ export async function runMicroToolSandbox(
   } = {},
 ): Promise<MicroToolExecutionOutput> {
   if (!tool.packageDir) {
-    throw new Error(`工具「${tool.title}」没有关联的可执行微工具包目录。`);
+    throw new Error(`工具「${tool.title}」没有关联的可执行小工具包目录。`);
   }
   if (!existsSync(tool.packageDir)) {
     throw new Error(`工具「${tool.title}」的包目录已不存在，请重新导入。`);
@@ -2052,7 +2052,7 @@ export async function runMicroToolSandbox(
   const manifest = readMicroToolManifest(resolvedDir);
   const entryPath = realpathSync(join(resolvedDir, manifest.entry));
   if (!entryPath.startsWith(resolvedDir + sep)) {
-    throw new Error("微工具入口脚本越界。");
+    throw new Error("小工具入口脚本越界。");
   }
 
   const declaredPermissions = new Set<string>(manifest.permissions.filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)));
@@ -2060,7 +2060,7 @@ export async function runMicroToolSandbox(
   const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 60_000));
   const usePermission = await supportsNodePermission(nodePath);
   if (!usePermission) {
-    throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝非隔离执行微工具。");
+    throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝非隔离执行小工具。");
   }
 
   // Host-controlled persistent data container:
@@ -2154,7 +2154,7 @@ export async function runMicroToolSandbox(
 
     const timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch { /* ignore */ }
-      finish(new Error(`微工具「${tool.title}」执行超时（>${Math.round(timeoutMs / 1000)}s）。`));
+      finish(new Error(`小工具「${tool.title}」执行超时（>${Math.round(timeoutMs / 1000)}s）。`));
     }, timeoutMs);
 
     const rl = createInterface({ input: child.stdout });
@@ -2162,7 +2162,7 @@ export async function runMicroToolSandbox(
       if (settled) return;
       if (line.length > MAX_STDOUT_BYTES) {
         try { child.kill("SIGKILL"); } catch { /* ignore */ }
-        finish(new Error("微工具输出超过 4 MiB 上限。"));
+        finish(new Error("小工具输出超过 4 MiB 上限。"));
         return;
       }
       let msg: Record<string, unknown>;
@@ -2238,7 +2238,7 @@ export async function runMicroToolSandbox(
             typeof msg.error === "string" && msg.error.trim() ? msg.error.trim() : "未知错误",
             loadedSecrets,
           );
-          const formatted = rawErr.startsWith("微工具执行失败") ? rawErr : `微工具执行失败：${rawErr}`;
+          const formatted = rawErr.startsWith("小工具执行失败") ? rawErr : `小工具执行失败：${rawErr}`;
           finish(new Error(formatted));
           return;
         }
@@ -2257,7 +2257,7 @@ export async function runMicroToolSandbox(
             durationMs,
           });
         } catch (err) {
-          finish(new Error(`微工具返回结果解析失败：${redactSecretText(err instanceof Error ? err.message : String(err), loadedSecrets)}`));
+          finish(new Error(`小工具返回结果解析失败：${redactSecretText(err instanceof Error ? err.message : String(err), loadedSecrets)}`));
         }
       }
     });
@@ -2270,7 +2270,7 @@ export async function runMicroToolSandbox(
     });
 
     child.on("error", (error) => {
-      finish(new Error(`无法启动微工具沙盒：${error.message}`));
+      finish(new Error(`无法启动小工具沙盒：${error.message}`));
     });
 
     child.on("close", (code) => {
@@ -2279,7 +2279,7 @@ export async function runMicroToolSandbox(
       const stderrText = redactSecretText(Buffer.concat(stderrChunks).toString("utf8").trim(), loadedSecrets);
       if (code !== 0) {
         const detail = stderrText ? boundText(stderrText, 600) : `进程退出码 ${code ?? "unknown"}`;
-        finish(new Error(`微工具执行失败：${detail}`));
+        finish(new Error(`小工具执行失败：${detail}`));
         return;
       }
       finish(null, { output: null, artifacts: [], durationMs });
@@ -2438,7 +2438,7 @@ export async function testMicroToolPackageDir(options: {
 }> {
   const trimmed = options.sourceDir.trim();
   if (!trimmed || !existsSync(trimmed)) {
-    throw new Error("所选微工具文件夹不存在。");
+    throw new Error("所选小工具文件夹不存在。");
   }
   const rootStat = lstatSync(trimmed);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
@@ -2678,10 +2678,10 @@ rl.on("line", (line) => {
               : (typeof mod.default === "function" ? mod.default : null)));
         actionFn = typeof mod.onAction === "function" ? mod.onAction : null;
         if (!renderFn) {
-          throw new Error("A2UI 微工具必须导出同步的 init / render 函数。");
+          throw new Error("A2UI 小工具必须导出同步的 init / render 函数。");
         }
         if (renderFn.constructor && renderFn.constructor.name === "AsyncFunction") {
-          throw new Error("A2UI 微工具的 init / render 必须是同步函数（禁止使用 async function）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
+          throw new Error("A2UI 小工具的 init / render 必须是同步函数（禁止使用 async function）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
         }
         ctx = Object.freeze({
           toolId: req.toolId,
@@ -2718,7 +2718,7 @@ rl.on("line", (line) => {
       if (req.type === "init") {
         raw = renderFn(req.input ?? {}, ctx);
         if (__isThenable(raw)) {
-          throw new Error("A2UI 微工具的 init / render 必须同步返回界面描述（禁止返回 Promise）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
+          throw new Error("A2UI 小工具的 init / render 必须同步返回界面描述（禁止返回 Promise）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
         }
       } else if (req.type === "action") {
         const action = req.action ?? {};
@@ -2728,7 +2728,7 @@ rl.on("line", (line) => {
         } else {
           raw = renderFn(sessionState, ctx);
           if (__isThenable(raw)) {
-            throw new Error("A2UI 微工具的 init / render 必须同步返回界面描述（禁止返回 Promise）。");
+            throw new Error("A2UI 小工具的 init / render 必须同步返回界面描述（禁止返回 Promise）。");
           }
         }
       } else if (req.type === "close") {
@@ -2819,14 +2819,14 @@ export class MicroToolA2UISessionManager {
 
   private sendRequest(session: LiveA2UISession, payload: Record<string, unknown>, timeoutMs = A2UI_ACTION_TIMEOUT_MS): Promise<unknown> {
     if (session.closed) {
-      return Promise.reject(new Error("微工具交互会话已关闭，请重新打开。"));
+      return Promise.reject(new Error("小工具交互会话已关闭，请重新打开。"));
     }
     const id = `r-${++this.reqCounter}`;
     session.lastUsedAt = Date.now();
     return new Promise((resolveReq, rejectReq) => {
       const timer = setTimeout(() => {
         session.pending.delete(id);
-        rejectReq(new Error("微工具交互响应超时。"));
+        rejectReq(new Error("小工具交互响应超时。"));
       }, timeoutMs);
       session.pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
       try {
@@ -2855,17 +2855,17 @@ export class MicroToolA2UISessionManager {
   ): Promise<A2UIResponse> {
     this.pruneIdle();
     if (!tool.packageDir || !existsSync(tool.packageDir)) {
-      throw new Error(`微工具「${tool.title}」缺少有效的本地包目录。`);
+      throw new Error(`小工具「${tool.title}」缺少有效的本地包目录。`);
     }
     const resolvedDir = realpathSync(tool.packageDir);
     const manifest = readMicroToolManifest(resolvedDir);
     const entryPath = realpathSync(join(resolvedDir, manifest.entry));
     if (!entryPath.startsWith(resolvedDir + sep)) {
-      throw new Error("微工具入口脚本越界。");
+      throw new Error("小工具入口脚本越界。");
     }
     const usePermission = await supportsNodePermission(this.nodePath);
     if (!usePermission) {
-      throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝启动微工具会话。");
+      throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝启动小工具会话。");
     }
     const declaredPermissions = new Set<string>(manifest.permissions.filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)));
 
@@ -2949,7 +2949,7 @@ export class MicroToolA2UISessionManager {
 
     const bootPromise = new Promise<void>((resolveBoot, rejectBoot) => {
       const timer = setTimeout(() => {
-        failAll("微工具交互沙盒启动超时。");
+        failAll("小工具交互沙盒启动超时。");
         try { child.kill("SIGKILL"); } catch { /* ignore */ }
       }, 8_000);
       session.pending.set("__boot__", {
@@ -3057,11 +3057,11 @@ export class MicroToolA2UISessionManager {
       session.pending.delete(msg.id);
       clearTimeout(waiter.timer);
       if (msg.ok) waiter.resolve(redactSecretValues(msg.response, session.loadedSecrets));
-      else waiter.reject(new Error(redactSecretText(typeof msg.error === "string" ? msg.error : "微工具执行失败。", session.loadedSecrets)));
+      else waiter.reject(new Error(redactSecretText(typeof msg.error === "string" ? msg.error : "小工具执行失败。", session.loadedSecrets)));
     });
 
-    child.on("error", (err) => failAll(`无法启动微工具沙盒：${err.message}`));
-    child.on("exit", (code) => failAll(`微工具交互沙盒已退出（code=${code ?? "null"}）。`));
+    child.on("error", (err) => failAll(`无法启动小工具沙盒：${err.message}`));
+    child.on("exit", (code) => failAll(`小工具交互沙盒已退出（code=${code ?? "null"}）。`));
 
     this.sessions.set(sessionId, session);
     child.stdin.write(`${JSON.stringify({
@@ -3080,7 +3080,7 @@ export class MicroToolA2UISessionManager {
     const normalized = normalizeA2UIResponse(raw, tool.slug);
     if (!normalized) {
       this.closeSession(sessionId);
-      throw new Error(`微工具「${tool.title}」未返回有效的 A2UI 界面描述。`);
+      throw new Error(`小工具「${tool.title}」未返回有效的 A2UI 界面描述。`);
     }
     return {
       ...normalized,
@@ -3092,13 +3092,13 @@ export class MicroToolA2UISessionManager {
   async dispatchAction(sessionId: string, action: A2UIUserAction): Promise<A2UIResponse> {
     const session = this.sessions.get(sessionId);
     if (!session || session.closed) {
-      throw new Error("微工具交互会话已过期，请重新打开。");
+      throw new Error("小工具交互会话已过期，请重新打开。");
     }
     const startedAt = Date.now();
     const raw = await this.sendRequest(session, { type: "action", action });
     const normalized = normalizeA2UIResponse(raw, action.surfaceId || session.slug || "main", { allowPatchOnly: true });
     if (!normalized) {
-      throw new Error("微工具未返回有效的 A2UI 更新消息。");
+      throw new Error("小工具未返回有效的 A2UI 更新消息。");
     }
     return {
       ...normalized,
@@ -3114,7 +3114,7 @@ export class MicroToolA2UISessionManager {
     this.sessions.delete(sessionId);
     for (const entry of session.pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error("微工具交互会话已关闭。"));
+      entry.reject(new Error("小工具交互会话已关闭。"));
     }
     session.pending.clear();
     try {

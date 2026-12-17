@@ -1,4 +1,4 @@
-# `.kltool` v2 清单与运行时 API 参考
+# `.ktool` v2 清单与运行时 API 参考
 
 ## 1. `manifest.json` 规范（schemaVersion 2）
 
@@ -45,7 +45,7 @@
     - `keyline:automations:write`（高风险）：创建、更新、启停或立即触发定时任务与监听器
     - `keyline:connectors:read`（标准）：复用 Keyline 已授权连接器读取飞书文档/知识库/云盘、GitHub 仓库/Issue/PR、Apple 日历/提醒/邮件
     - `keyline:connectors:write`（高风险）：写入 GitHub Issue/评论、创建 Apple 日历/提醒、向外部绑定渠道发消息
-    - `keyline:tools:call`（高风险）：无头调用其他已启用 Keyline 微工具（最大递归深度 3）
+    - `keyline:tools:call`（高风险）：无头调用其他已启用 Keyline 小工具（最大递归深度 3）
 - **exec 白名单规则**（仅当声明 `process:exec` 时生效）：
   - `exec.scripts`：包内相对路径（支持 `.mjs`/`.js`/`.cjs`、`.py`、`.sh` 或具可执行权限脚本），禁止 `..` 与符号链接。
   - `exec.commands`：纯命令名（如 `git`、`rg`、`glab`、`ffmpeg`），**严禁** `sh`/`bash`/`zsh`/`dash`/`fish`/`cmd`/`powershell`/`pwsh`/`sudo`/`su`/`doas`/`osascript`/`eval`/`exec`。
@@ -123,7 +123,7 @@ export function onAction(action, state, ctx) {
 - `ctx.toolId` / `ctx.slug` / `ctx.actor`（`"human" | "agent"`）/ `ctx.permissions`
 - `ctx.packageDir`：只读包目录（读取包内模板或静态资源）
 - `ctx.dataDir`：Keyline 托管的专属持久化数据目录（普通工具为 `{{micro_tool_data_dir}}/<slug>`；`project_bound` 多项目复用工具在具体项目下运行时自动隔离到 `{{micro_tool_data_dir}}/<slug>/projects/<projectKey>`），可自由读写文件 / SQLite
-- `ctx.project`：当微工具归属某个项目，或 `project_bound` 工具在某个项目下运行时存在（无项目上下文时为 `null`），包含 `{ id, name, slug?, defaultCwd?, wikiDir?, referencePaths? }`；声明 `fs:read` / `fs:write` 时沙箱自动放行项目目录读写
+- `ctx.project`：当小工具归属某个项目，或 `project_bound` 工具在某个项目下运行时存在（无项目上下文时为 `null`），包含 `{ id, name, slug?, defaultCwd?, wikiDir?, referencePaths? }`；声明 `fs:read` / `fs:write` 时沙箱自动放行项目目录读写
 - `ctx.storage`：**同步** KV 读写（亦兼容在 `async` 函数中 `await` 调用）：`ctx.storage.get(key, fallback)` / `set(key, val)` / `delete(key)` / `keys()` / `getAll()` / `clear()`（基于 `ctx.dataDir/_kv.json`，上限 8 MiB；可在同步 `init()` 中直接读取缓存）
 - `ctx.update(payload)`（仅 A2UI 会话可用）：从后台异步任务随时向已打开的面板推送增量或全量更新，支持 `{ rootId, components, dataModel?, effects? }`、`{ messages, effects? }`、或局部 `{ dataModel, effects? }` / `{ effects }`。宿主会自动按顺序在首帧之后派发，并自动对已加载的 `ctx.secrets` 明文脱敏。
 - `ctx.secrets`（需声明 `secrets` 权限；按工具 `slug` 严格隔离，`project_bound` 工具额外按当前项目隔离，由 Keyline 宿主代理读写本机系统钥匙串）：
@@ -140,7 +140,7 @@ export function onAction(action, state, ctx) {
 
 ## 4. Keyline 本体 Host SDK（`ctx.keyline`）
 
-微工具（含 A2UI 交互面板与无头 `run()`）均可通过 `await ctx.keyline.*` 或通用 `await ctx.keyline.call(method, params)` 访问 Keyline 本体能力；按 `manifest.json` 的 `permissions` 严格鉴权。`keyline_test_micro_tool` 沙盒试跑默认挂载**只读** Host Bridge（所有 `read` 接口实时可用，写操作会在试跑中安全拦截提示，待安装启用后生效）。
+小工具（含 A2UI 交互面板与无头 `run()`）均可通过 `await ctx.keyline.*` 或通用 `await ctx.keyline.call(method, params)` 访问 Keyline 本体能力；按 `manifest.json` 的 `permissions` 严格鉴权。`keyline_test_micro_tool` 沙盒试跑默认挂载**只读** Host Bridge（所有 `read` 接口实时可用，写操作会在试跑中安全拦截提示，待安装启用后生效）。
 
 - **自省（免额外权限）**：
   - `await ctx.keyline.capabilities()` -> `{ permissions, readOnlyMode, project, methods }`

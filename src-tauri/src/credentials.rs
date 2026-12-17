@@ -158,10 +158,10 @@ fn validate_connector_key(key: &str) -> Result<&str, String> {
 fn validate_tool_slug(slug: &str) -> Result<&str, String> {
     let slug = slug.trim();
     let Some(first) = slug.chars().next() else {
-        return Err("微工具标识不能为空。".into());
+        return Err("小工具标识不能为空。".into());
     };
     if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err("微工具标识格式无效。".into());
+        return Err("小工具标识格式无效。".into());
     }
     if slug.len() > 64
         || slug.contains("..")
@@ -169,7 +169,7 @@ fn validate_tool_slug(slug: &str) -> Result<&str, String> {
             .chars()
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-'))
     {
-        return Err("微工具标识格式无效。".into());
+        return Err("小工具标识格式无效。".into());
     }
     Ok(slug)
 }
@@ -481,13 +481,13 @@ pub(crate) fn tool_secret_set(
     let index_account = tool_secret_index_account(slug, scope);
     let mut keys = parse_key_index(store::get(&service, &index_account)?);
     if !keys.contains(key) && keys.len() >= MAX_TOOL_SECRET_KEYS {
-        return Err(format!("单个微工具最多保存 {MAX_TOOL_SECRET_KEYS} 项密钥。"));
+        return Err(format!("单个小工具最多保存 {MAX_TOOL_SECRET_KEYS} 项密钥。"));
     }
     let account = tool_secret_account(slug, scope, key);
     store::set(&service, &account, Some(value))?;
     keys.insert(key.to_owned());
     let serialized = serde_json::to_string(&keys.into_iter().collect::<Vec<_>>())
-        .map_err(|_| "无法更新微工具密钥索引。".to_owned())?;
+        .map_err(|_| "无法更新小工具密钥索引。".to_owned())?;
     store::set(&service, &index_account, Some(&serialized))
 }
 

@@ -378,7 +378,7 @@ export class StagedActionExecutor {
 
       case "micro_tool_run": {
         const toolId = asString(params.toolId);
-        if (!toolId) throw new Error("微工具动作缺少 toolId。");
+        if (!toolId) throw new Error("小工具动作缺少 toolId。");
         const input = asRecord(params.input);
         const ran = await this.deps.runMicroTool({
           toolId,

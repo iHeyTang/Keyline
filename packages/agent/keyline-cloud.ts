@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:c
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
-import { sha256Hex } from "./kltool-zip.ts";
+import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";

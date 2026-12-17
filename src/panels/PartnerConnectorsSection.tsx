@@ -1363,7 +1363,7 @@ export function PartnerConnectorsSection({
         }}
         onCancel={handleCloseConnectorModal}
         actions={isQrFlowActive ? (
-          <div className="klplugin-modal-actions">
+          <div className="kplugin-modal-actions">
             <Button variant="text" size="small" onClick={handleCloseConnectorModal}>
               关闭
             </Button>
@@ -1674,7 +1674,7 @@ export function PartnerConnectorsSection({
                 const sidecarBadge = formatSidecarDetectionBadge(activeExtMeta);
                 if (!urlField && !sidecarField) return null;
                 return (
-                  <div className="klplugin-qr-form">
+                  <div className="kplugin-qr-form">
                     {urlField && (
                       <div className="pp-onboard-field">
                         <label className="pp-onboard-label">{urlField.label}</label>
@@ -1696,17 +1696,17 @@ export function PartnerConnectorsSection({
                       </div>
                     )}
                     {sidecarField && (
-                      <div className="klplugin-qr-toggle-row">
-                        <div className="klplugin-qr-toggle-copy">
-                          <span className="klplugin-qr-toggle-label-row">
-                            <span className="klplugin-qr-toggle-label">{sidecarField.label}</span>
+                      <div className="kplugin-qr-toggle-row">
+                        <div className="kplugin-qr-toggle-copy">
+                          <span className="kplugin-qr-toggle-label-row">
+                            <span className="kplugin-qr-toggle-label">{sidecarField.label}</span>
                             {sidecarBadge && (
-                              <span className="klplugin-qr-toggle-badge" data-tone={sidecarBadge.tone}>
+                              <span className="kplugin-qr-toggle-badge" data-tone={sidecarBadge.tone}>
                                 {sidecarBadge.label}
                               </span>
                             )}
                           </span>
-                          {sidecarField.help && <span className="klplugin-qr-toggle-desc">{sidecarField.help}</span>}
+                          {sidecarField.help && <span className="kplugin-qr-toggle-desc">{sidecarField.help}</span>}
                         </div>
                         <Switch
                           checked={Boolean(form.extConfig[sidecarField.key])}
@@ -1746,12 +1746,12 @@ export function PartnerConnectorsSection({
                       onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
                     />
                   )}
-                  <div className="klplugin-callout" data-tone="error">
-                    <div className="klplugin-callout-head">
+                  <div className="kplugin-callout" data-tone="error">
+                    <div className="kplugin-callout-head">
                       <CalloutAlertIcon tone="error" />
                       <span>获取登录二维码失败</span>
                     </div>
-                    <div className="klplugin-callout-copy">{qrState.message}</div>
+                    <div className="kplugin-callout-copy">{qrState.message}</div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
                     <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>

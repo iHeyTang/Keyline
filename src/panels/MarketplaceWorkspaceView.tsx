@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import { Button } from "../../packages/ui/index.js";
 import type {
   InstalledTemplateRecord,
-  KlpackCategory,
-  KlpackCounts,
+  KpackCategory,
+  KpackCounts,
 } from "../../packages/agent/template-pack.ts";
 import type {
   MarketplaceCatalogItem,
@@ -30,7 +30,7 @@ const KIND_FILTERS: readonly { id: string; label: string }[] = [
   { id: "plugin", label: "能力插件" },
   { id: "partner", label: "AI 伙伴" },
   { id: "playbook", label: "快捷指令" },
-  { id: "tool", label: "微工具" },
+  { id: "tool", label: "小工具" },
   { id: "skill", label: "技能" },
 ];
 
@@ -39,11 +39,11 @@ const KIND_LABELS: Record<string, string> = {
   plugin: "能力插件",
   partner: "AI 伙伴",
   playbook: "快捷指令",
-  tool: "微工具",
+  tool: "小工具",
   skill: "技能",
 };
 
-const CATEGORY_FILTERS: readonly { value: "all" | KlpackCategory; label: string }[] = [
+const CATEGORY_FILTERS: readonly { value: "all" | KpackCategory; label: string }[] = [
   { value: "all", label: "全部分类" },
   { value: "engineering", label: "研发与工程" },
   { value: "product", label: "产品与协作" },
@@ -55,11 +55,11 @@ const CATEGORY_FILTERS: readonly { value: "all" | KlpackCategory; label: string 
   { value: "other", label: "其他" },
 ];
 
-function summarizeCountsChips(counts: KlpackCounts): string[] {
+function summarizeCountsChips(counts: KpackCounts): string[] {
   const chips: string[] = [];
   if (counts.partners > 0) chips.push(`${counts.partners} 伙伴`);
   if (counts.playbooks > 0) chips.push(`${counts.playbooks} 指令`);
-  if (counts.tools > 0) chips.push(`${counts.tools} 微工具`);
+  if (counts.tools > 0) chips.push(`${counts.tools} 小工具`);
   if ((counts.plugins ?? 0) > 0) chips.push(`${counts.plugins} 能力插件`);
   if (counts.skills > 0) chips.push(`${counts.skills} 技能`);
   if (counts.automations > 0) chips.push(`${counts.automations} 自动化草稿`);
@@ -84,7 +84,7 @@ export function MarketplaceWorkspaceView({
   const [tab, setTab] = useState<MarketplaceTab>("discover");
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState("all");
-  const [categoryFilter, setCategoryFilter] = useState<"all" | KlpackCategory>("all");
+  const [categoryFilter, setCategoryFilter] = useState<"all" | KpackCategory>("all");
   const [sortMode, setSortMode] = useState<MarketplaceSortMode>("popular");
 
   const [loading, setLoading] = useState(false);
@@ -146,7 +146,7 @@ export function MarketplaceWorkspaceView({
       const archiveBase64 = arrayBufferToBase64(buf);
       onOpenInspect({ archiveBase64, filename: file.name });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "读取 .klpack 文件失败。");
+      setActionError(err instanceof Error ? err.message : "读取 .kpack 文件失败。");
     }
   };
 
@@ -207,18 +207,18 @@ export function MarketplaceWorkspaceView({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".klpack,.zip"
+        accept=".kpack,.zip"
         style={{ display: "none" }}
         onChange={(e) => void handleImportFileChange(e)}
       />
 
       <DeskHeader
         title="模板广场"
-        subtitle="发现、安装并一键 Remix 伙伴、快捷指令、.kltool 微工具、技能与场景套件"
+        subtitle="发现、安装并一键 Remix 伙伴、快捷指令、.ktool 小工具、技能与场景套件"
         actions={(
           <div className="kl-market-header-actions">
             <Button size="small" variant="glass" onClick={() => fileInputRef.current?.click()}>
-              导入 .klpack
+              导入 .kpack
             </Button>
             <Button size="small" variant="filled" onClick={() => onOpenShare()}>
               + 打包分享 / 发布
@@ -268,7 +268,7 @@ export function MarketplaceWorkspaceView({
             <select
               className="kl-market-select"
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value as "all" | KlpackCategory)}
+              onChange={(e) => setCategoryFilter(e.target.value as "all" | KpackCategory)}
               aria-label="按分类筛选"
             >
               {CATEGORY_FILTERS.map((c) => (
@@ -295,7 +295,7 @@ export function MarketplaceWorkspaceView({
             type="search"
             className="kl-market-search"
             value={query}
-            placeholder="搜索伙伴、指令、微工具、标签或作者…"
+            placeholder="搜索伙伴、指令、小工具、标签或作者…"
             onChange={(e) => setQuery(e.target.value)}
           />
           <div className="kl-market-pills">
@@ -324,7 +324,7 @@ export function MarketplaceWorkspaceView({
 
         {(tab === "discover" || tab === "official") && !cloudReachable && cloudNotice && (
           <div className="kl-market-banner" data-tone="warn">
-            <span>云端广场暂未连通（{cloudNotice}），离线 .klpack 导入与打包导出仍可正常使用。</span>
+            <span>云端广场暂未连通（{cloudNotice}），离线 .kpack 导入与打包导出仍可正常使用。</span>
             <Button size="small" variant="text" onClick={() => void loadData()}>重试</Button>
           </div>
         )}
@@ -343,9 +343,9 @@ export function MarketplaceWorkspaceView({
               </div>
               <div>
                 {!cloudReachable
-                  ? "请检查网络或云端服务连接，也可以直接点击右上角导入本地 .klpack 文件。"
+                  ? "请检查网络或云端服务连接，也可以直接点击右上角导入本地 .kpack 文件。"
                   : tab === "official"
-                    ? "云端官方精选模板上架后会展示在这里，你也可以切到「发现广场」或导入本地 .klpack。"
+                    ? "云端官方精选模板上架后会展示在这里，你也可以切到「发现广场」或导入本地 .kpack。"
                     : "试试切换筛选条件，或点击右上角把自己的伙伴与工具打包成第一个模板。"}
               </div>
             </div>
@@ -440,7 +440,7 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-empty">
               <div className="kl-market-empty-title">登录后管理你发布的模板与分享链接</div>
               <p style={{ margin: "6px 0 14px" }}>
-                不登录也可以随时使用右上角「导入 .klpack」或「打包分享 → 导出离线 .klpack」。
+                不登录也可以随时使用右上角「导入 .kpack」或「打包分享 → 导出离线 .kpack」。
               </p>
               {onOpenCloudSignIn && (
                 <Button variant="filled" onClick={onOpenCloudSignIn}>
@@ -454,7 +454,7 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-empty">
               <div className="kl-market-empty-title">你还没有发布过云端模板</div>
               <p style={{ margin: "6px 0 14px" }}>
-                将你调教好的伙伴、快捷指令或 A2UI 微工具打包分享，一键生成网页链接发给朋友或上架广场。
+                将你调教好的伙伴、快捷指令或 A2UI 小工具打包分享，一键生成网页链接发给朋友或上架广场。
               </p>
               <Button variant="filled" onClick={() => onOpenShare()}>
                 立即打包发布第一个模板
@@ -545,7 +545,7 @@ export function MarketplaceWorkspaceView({
                       <span className="kl-market-chip">{rec.entityIds.playbooks.length} 指令</span>
                     )}
                     {rec.entityIds.tools.length > 0 && (
-                      <span className="kl-market-chip">{rec.entityIds.tools.length} 微工具</span>
+                      <span className="kl-market-chip">{rec.entityIds.tools.length} 小工具</span>
                     )}
                     {rec.entityIds.skills.length > 0 && (
                       <span className="kl-market-chip">{rec.entityIds.skills.length} 技能</span>

@@ -491,7 +491,7 @@ function printHelp() {
     "用法：npm run migrate:dev-to-release -- [选项]",
     "",
     "将当前 Keyline Dev（dev.keyline.launcher.dev）的数据安全迁移到正式版（dev.keyline.launcher）：",
-    "  1. 完整复制数据目录（对话、伙伴、记忆、技能、微工具、快记、剪贴板历史、快捷键/手势配置）",
+    "  1. 完整复制数据目录（对话、伙伴、记忆、技能、小工具、快记、剪贴板历史、快捷键/手势配置）",
     "  2. 自动将正式版 agent.sqlite 中的内部路径从 dev 目录重映射到正式版目录（不改动外部项目目录）",
     "  3. 复制 macOS 钥匙串中的连接器密钥（dev.keyline.launcher.dev.connector → dev.keyline.launcher.connector）",
     "  4. 保留 Keyline Dev 全部历史数据，但默认暂停 Dev 中的外部连接器、定时任务与目录监听，避免与正式版双发",

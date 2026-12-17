@@ -55,7 +55,7 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
   // Builtin tools cannot be moved to a project
   assert.throws(
     () => engine.handle("tool_set_project", { id: "keyline.qr-code", projectId: projA.id }),
-    /内置微工具始终为日常通用/,
+    /内置小工具始终为日常通用/,
   );
 
   // Move tool between projects and back to global

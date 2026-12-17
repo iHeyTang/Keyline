@@ -65,7 +65,7 @@ export const CAPABILITY_GUIDE_ITEMS: readonly CapabilityGuideItem[] = [
   {
     id: "micro_tool",
     group: "manual",
-    title: "微工具",
+    title: "小工具",
     tagline: "纯本地运行 · 零 AI 额度",
     summary: "离线秒开的本地小工具，不消耗 AI 额度；支持日常通用、单项目专属和多项目复用。",
     examples: [
@@ -79,7 +79,7 @@ export const CAPABILITY_GUIDE_ITEMS: readonly CapabilityGuideItem[] = [
       [{ text: "浮窗自动命中" }],
       [{ text: "置顶小窗" }],
     ],
-    actionLabel: "打开微工具",
+    actionLabel: "打开小工具",
     shortActionLabel: "打开",
   },
   {
@@ -87,7 +87,7 @@ export const CAPABILITY_GUIDE_ITEMS: readonly CapabilityGuideItem[] = [
     group: "automatic",
     title: "自动化",
     tagline: "定时 / 监听触发 · 后台自动跑",
-    summary: "到点巡检、监控网页或监听目录新文件自动触发；支持先用微工具预筛，有变化再交给伙伴。",
+    summary: "到点巡检、监控网页或监听目录新文件自动触发；支持先用小工具预筛，有变化再交给伙伴。",
     examples: [
       { scope: "定时巡检", label: "工作日 9:00 汇总昨日动态" },
       { scope: "文件监听", label: "下载目录新 PDF 发票自动归档提取" },

@@ -4095,7 +4095,7 @@ export function AgentWorkspaceWindow({
     projectId?: string;
   }) => {
     if (activeAgents.length === 0) {
-      showDotWhisper("请先添加一位伙伴，才能帮你制作微工具");
+      showDotWhisper("请先添加一位伙伴，才能帮你制作小工具");
       return;
     }
     if (taskModalCloseTimerRef.current !== null) {
@@ -4530,15 +4530,15 @@ export function AgentWorkspaceWindow({
       ? activeProjects.find((p) => p.id === taskProjectId)
       : undefined;
     const finalTitle = isMicroToolTask
-      ? `制作微工具：${deriveTaskTitleFromText(titleSource)}`
+      ? `制作小工具：${deriveTaskTitleFromText(titleSource)}`
       : deriveTaskTitleFromText(titleSource);
     const finalText = isMicroToolTask
       ? [
           isProjectBoundMicroTool
-            ? "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个「所有项目复用」的 Keyline 本地微工具（传参 `scopeMode: \"project_bound\"`，不绑定单个 `projectId`）：运行时通过 `ctx.project?.defaultCwd`、`ctx.project?.name` 和 `ctx.exec(..., { cwd: \"project\" })` 自动适配当前项目目录，持久化数据由 Keyline 按项目自动隔离。"
+            ? "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个「所有项目复用」的 Keyline 本地小工具（传参 `scopeMode: \"project_bound\"`，不绑定单个 `projectId`）：运行时通过 `ctx.project?.defaultCwd`、`ctx.project?.name` 和 `ctx.exec(..., { cwd: \"project\" })` 自动适配当前项目目录，持久化数据由 Keyline 按项目自动隔离。"
             : resolvedMicroToolProject
-              ? `请严格遵循内置技能 \`keyline-micro-tools\`（含其 \`references/\` 规范），帮我为项目「${resolvedMicroToolProject.name}」制作一个项目专属的 Keyline 本地微工具，并通过传参 \`scopeMode: "project"\` 与 \`projectId: "${resolvedMicroToolProject.id}"\` 直接上架到该项目的「工具箱」（不要写死项目本地路径，优先使用 \`ctx.project?.defaultCwd\` 与 \`ctx.exec(..., { cwd: "project" })\`）。`
-              : "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地微工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。",
+              ? `请严格遵循内置技能 \`keyline-micro-tools\`（含其 \`references/\` 规范），帮我为项目「${resolvedMicroToolProject.name}」制作一个项目专属的 Keyline 本地小工具，并通过传参 \`scopeMode: "project"\` 与 \`projectId: "${resolvedMicroToolProject.id}"\` 直接上架到该项目的「工具箱」（不要写死项目本地路径，优先使用 \`ctx.project?.defaultCwd\` 与 \`ctx.exec(..., { cwd: "project" })\`）。`
+              : "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地小工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。",
           "",
           `【工具需求】\n${composedText}`,
           ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []),
@@ -8018,7 +8018,7 @@ export function AgentWorkspaceWindow({
           open
           className="pp-quick-task-modal"
           data-state={taskModalClosing ? "closing" : "open"}
-          title={taskModalIntent === "micro_tool" ? "新建微工具" : "新建任务"}
+          title={taskModalIntent === "micro_tool" ? "新建小工具" : "新建任务"}
           onCancel={closeNewTaskModal}
           onPointerDown={(event) => {
             taskModalBackdropDownRef.current = event.target === event.currentTarget;
@@ -8045,7 +8045,7 @@ export function AgentWorkspaceWindow({
             showCommandButtons
             popoverPlacement="down"
             submitLabel={submittingTask ? "派发中…" : (taskModalIntent === "micro_tool" ? "交给伙伴制作" : "派发任务")}
-            label={taskModalIntent === "micro_tool" ? "微工具需求" : "任务内容"}
+            label={taskModalIntent === "micro_tool" ? "小工具需求" : "任务内容"}
             placeholder={taskModalIntent === "micro_tool"
               ? (taskProjectId === "__project_bound__"
                 ? "描述你想做的小工具（可附样例文件或截图），伙伴完成后会自动出现在每个项目的「工具箱」，且各项目数据独立…"

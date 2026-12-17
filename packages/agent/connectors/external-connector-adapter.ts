@@ -922,7 +922,7 @@ export interface ExternalConnectorAdapterOptions {
 
 /**
  * Generic out-of-process ConnectorPlugin adapter.
- * Bridges any `.klplugin` connector contribution speaking NDJSON JSON-RPC 2.0 over stdio
+ * Bridges any `.kplugin` connector contribution speaking NDJSON JSON-RPC 2.0 over stdio
  * (and optional managed sidecar) into Keyline's ConnectorManager.
  */
 export class ExternalConnectorPluginAdapter implements ConnectorPlugin {

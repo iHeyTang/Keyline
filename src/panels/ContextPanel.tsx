@@ -1015,7 +1015,7 @@ export function ContextPanel() {
     setInlineRun({
       action: syntheticAction,
       streamId,
-      agentName: "本地微工具",
+      agentName: "本地小工具",
       status: "running",
       output: "",
       history: [],
@@ -1048,7 +1048,7 @@ export function ContextPanel() {
       setInlineRun({
         action: syntheticAction,
         streamId,
-        agentName: "0 Token · 本地微工具",
+        agentName: "0 Token · 本地小工具",
         status: "error",
         output: errorMessage(failure),
         history: [],

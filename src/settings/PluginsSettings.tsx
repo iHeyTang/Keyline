@@ -46,7 +46,7 @@ function summarizeContributions(manifest: KeylinePluginRecord["manifest"]): stri
   if (c.projectSettings?.length) tags.push(`项目设置 ×${c.projectSettings.length}`);
   if (c.statusBadges?.length) tags.push(`顶栏徽章 ×${c.statusBadges.length}`);
   if (c.agentTools?.length) tags.push(`伙伴工具 ×${c.agentTools.length}`);
-  if (c.microTools?.length) tags.push(`微工具 ×${c.microTools.length}`);
+  if (c.microTools?.length) tags.push(`小工具 ×${c.microTools.length}`);
   return tags;
 }
 
@@ -60,7 +60,7 @@ function summarizePreviewContributions(summary: KeylinePluginImportPreview["cont
   if (summary.projectSettings > 0) tags.push(`项目设置 ×${summary.projectSettings}`);
   if (summary.statusBadges > 0) tags.push(`顶栏徽章 ×${summary.statusBadges}`);
   if (summary.agentTools > 0) tags.push(`伙伴工具 ×${summary.agentTools}`);
-  if (summary.microTools > 0) tags.push(`微工具 ×${summary.microTools}`);
+  if (summary.microTools > 0) tags.push(`小工具 ×${summary.microTools}`);
   return tags;
 }
 
@@ -245,19 +245,19 @@ export function PluginsSettings({
         <div>
           <h2>能力插件（Keyline Plugin）</h2>
           <p className="settings-note">
-            通过统一 <code>.klplugin</code> 能力贡献模型按需扩展终端、Worktree 环境与端口隔离、容器 / SSH 执行后端及外部连接器；未安装时本体保持零冗余。
+            通过统一 <code>.kplugin</code> 能力贡献模型按需扩展终端、Worktree 环境与端口隔离、容器 / SSH 执行后端及外部连接器；未安装时本体保持零冗余。
           </p>
         </div>
         <div className="kl-plugins-actions">
           <input
             ref={fileRef}
             type="file"
-            accept=".klplugin,.zip"
+            accept=".kplugin,.zip"
             style={{ display: "none" }}
             onChange={(e) => { void handleFileChange(e); }}
           />
           <Button variant="filled" size="small" onClick={() => fileRef.current?.click()}>
-            + 导入 .klplugin 包
+            + 导入 .kplugin 包
           </Button>
           <Button variant="glass" size="small" onClick={() => { void handlePickPluginFolder(); }}>
             从目录导入
@@ -286,7 +286,7 @@ export function PluginsSettings({
         <div className="kl-plugin-card">
           <strong>暂未安装能力插件</strong>
           <p className="settings-note" style={{ margin: 0 }}>
-            可点击右上角导入 <code>keyline-worktree-env.klplugin</code>、<code>keyline-terminal.klplugin</code>、<code>keyline-remote-workspace.klplugin</code> 或 <code>agent-wechat.klplugin</code>，或从模板广场安装官方能力插件。
+            可点击右上角导入 <code>keyline-worktree-env.kplugin</code>、<code>keyline-terminal.kplugin</code>、<code>keyline-remote-workspace.kplugin</code> 或 <code>agent-wechat.kplugin</code>，或从模板广场安装官方能力插件。
           </p>
         </div>
       ) : (
@@ -405,10 +405,10 @@ export function PluginsSettings({
         </div>
       )}
 
-      {/* Import / Upgrade .klplugin Review Modal */}
+      {/* Import / Upgrade .kplugin Review Modal */}
       <Modal
         open={Boolean(importPreview)}
-        className="agent-form-modal klplugin-install-modal"
+        className="agent-form-modal kplugin-install-modal"
         onCancel={() => {
           if (!installing) {
             setImportPreview(null);
@@ -417,7 +417,7 @@ export function PluginsSettings({
         }}
         title={importPreview?.isUpgrade ? `升级能力插件：${importPreview.name}` : `安装能力插件：${importPreview?.name ?? ""}`}
         actions={importPreview ? (
-          <div className="klplugin-modal-actions">
+          <div className="kplugin-modal-actions">
             <Button
               variant="text"
               disabled={installing}
@@ -437,81 +437,81 @@ export function PluginsSettings({
       >
         {importPreview && (() => {
           const displayPerms = normalizeDisplayPermissions(importPreview.permissions);
-          const formatLabel = importPreview.format === "klplugin-zip-v1" ? "插件包 (.klplugin)" : "本地开发目录";
+          const formatLabel = importPreview.format === "kplugin-zip-v1" ? "插件包 (.kplugin)" : "本地开发目录";
           const contribTags = summarizePreviewContributions(importPreview.contributionSummary);
           const iconSrc = importPreview.iconDataUrl || makeExtensionMonogramSvg(importPreview.shortName || importPreview.name);
           return (
-            <div className="klplugin-review-body">
-              <div className="klplugin-review-hero">
+            <div className="kplugin-review-body">
+              <div className="kplugin-review-hero">
                 <img
-                  className="klplugin-review-icon"
+                  className="kplugin-review-icon"
                   src={iconSrc}
                   alt=""
                   draggable={false}
                 />
-                <div className="klplugin-review-head">
-                  <div className="klplugin-review-title-row">
-                    <span className="klplugin-review-title">{importPreview.name}</span>
-                    <span className="klplugin-review-ver">
+                <div className="kplugin-review-head">
+                  <div className="kplugin-review-title-row">
+                    <span className="kplugin-review-title">{importPreview.name}</span>
+                    <span className="kplugin-review-ver">
                       {importPreview.isUpgrade
                         ? `v${importPreview.existingVersion} → v${importPreview.version}`
                         : `v${importPreview.version}`}
                     </span>
                   </div>
-                  <div className="klplugin-review-meta">
+                  <div className="kplugin-review-meta">
                     <span>{importPreview.slug}</span>
                     {importPreview.author && <span>· {importPreview.author}</span>}
                     <span>· {importPreview.fileCount} 个文件（{formatExtensionBytes(importPreview.totalBytes)}）</span>
                   </div>
-                  <div className="klplugin-review-tags">
-                    <span className="klplugin-review-tag">{formatLabel}</span>
-                    <span className="klplugin-review-tag">{importPreview.category}</span>
+                  <div className="kplugin-review-tags">
+                    <span className="kplugin-review-tag">{formatLabel}</span>
+                    <span className="kplugin-review-tag">{importPreview.category}</span>
                     {importPreview.checksumVerified && (
-                      <span className="klplugin-review-tag" data-tone="ok">SHA-256 校验通过</span>
+                      <span className="kplugin-review-tag" data-tone="ok">SHA-256 校验通过</span>
                     )}
                     {importPreview.riskLevel === "elevated" && (
-                      <span className="klplugin-review-tag" data-tone="warn">高权限能力</span>
+                      <span className="kplugin-review-tag" data-tone="warn">高权限能力</span>
                     )}
                     {contribTags.map((tag) => (
-                      <span key={tag} className="klplugin-review-tag">{tag}</span>
+                      <span key={tag} className="kplugin-review-tag">{tag}</span>
                     ))}
                   </div>
                 </div>
               </div>
 
-              <p className="klplugin-review-desc">{importPreview.tagline}</p>
+              <p className="kplugin-review-desc">{importPreview.tagline}</p>
 
               {importPreview.isUpgrade && (
-                <div className="klplugin-callout" data-tone="info">
-                  <div className="klplugin-callout-head">
+                <div className="kplugin-callout" data-tone="info">
+                  <div className="kplugin-callout-head">
                     <CalloutAlertIcon tone="info" />
                     <span>原地升级</span>
                   </div>
-                  <div className="klplugin-callout-copy">
+                  <div className="kplugin-callout-copy">
                     将从 v{importPreview.existingVersion} 升级到 v{importPreview.version}。仅更新插件代码包，既有配置、钥匙串凭据与隔离数据目录将完整保留。
                   </div>
                 </div>
               )}
 
               {importPreview.riskNotice && (
-                <div className="klplugin-callout" data-tone="warn">
-                  <div className="klplugin-callout-head">
+                <div className="kplugin-callout" data-tone="warn">
+                  <div className="kplugin-callout-head">
                     <CalloutAlertIcon tone="warn" />
                     <span>安全与风控提示</span>
                   </div>
-                  <div className="klplugin-callout-copy">{importPreview.riskNotice}</div>
+                  <div className="kplugin-callout-copy">{importPreview.riskNotice}</div>
                 </div>
               )}
 
-              <div className="klplugin-review-section">
-                <div className="klplugin-review-section-title">申请权限</div>
-                <div className="klplugin-review-perms">
+              <div className="kplugin-review-section">
+                <div className="kplugin-review-section-title">申请权限</div>
+                <div className="kplugin-review-perms">
                   {displayPerms.map((perm) => {
                     const meta = KEYLINE_PLUGIN_PERMISSION_LABELS[perm];
                     return (
                       <span
                         key={perm}
-                        className="klplugin-review-perm"
+                        className="kplugin-review-perm"
                         data-elevated={meta?.elevated || importPreview.elevatedPermissions.includes(perm) || undefined}
                       >
                         {meta?.label ?? perm}
@@ -522,21 +522,21 @@ export function PluginsSettings({
               </div>
 
               {importPreview.supportsSidecar && importPreview.sidecarCommand && (
-                <div className="klplugin-callout" data-tone="info">
-                  <div className="klplugin-callout-head">
+                <div className="kplugin-callout" data-tone="info">
+                  <div className="kplugin-callout-head">
                     <CalloutAlertIcon tone="info" />
                     <span>托管后台服务（Sidecar）</span>
                   </div>
-                  <div className="klplugin-callout-copy">
+                  <div className="kplugin-callout-copy">
                     该插件声明了受控 Sidecar 后台服务{importPreview.sidecarDetached ? "（支持独立保活）" : ""}，按能力生命周期自动托管，不会开放任意 Shell。
                   </div>
-                  <div className="klplugin-callout-code-row">
-                    <span className="klplugin-review-section-title">声明命令：</span>
-                    <code className="klplugin-code">{importPreview.sidecarCommand}</code>
+                  <div className="kplugin-callout-code-row">
+                    <span className="kplugin-review-section-title">声明命令：</span>
+                    <code className="kplugin-code">{importPreview.sidecarCommand}</code>
                     {importPreview.sidecarInstallPackage && importPreview.sidecarInstallManager && (
                       <>
-                        <span className="klplugin-review-section-title">· 支持一键安装：</span>
-                        <code className="klplugin-code">
+                        <span className="kplugin-review-section-title">· 支持一键安装：</span>
+                        <code className="kplugin-code">
                           {importPreview.sidecarInstallManager} · {importPreview.sidecarInstallPackage}
                         </code>
                       </>
@@ -545,7 +545,7 @@ export function PluginsSettings({
                 </div>
               )}
 
-              <div className="klplugin-review-footnote">
+              <div className="kplugin-review-footnote">
                 插件运行于独立子进程宿主，持久化数据隔离托管在 <code>plugins-data/{importPreview.slug}</code>，外部连接凭据仅加密写入系统钥匙串。
               </div>
             </div>
@@ -556,11 +556,11 @@ export function PluginsSettings({
       {/* Uninstall Confirmation Modal */}
       <Modal
         open={Boolean(confirmUninstallPlugin)}
-        className="agent-form-modal klplugin-uninstall-modal"
+        className="agent-form-modal kplugin-uninstall-modal"
         title={confirmUninstallPlugin ? `卸载「${confirmUninstallPlugin.manifest.name}」` : "卸载能力插件"}
         onCancel={() => setConfirmUninstallPlugin(null)}
         actions={confirmUninstallPlugin ? (
-          <div className="klplugin-modal-actions">
+          <div className="kplugin-modal-actions">
             <Button variant="text" onClick={() => setConfirmUninstallPlugin(null)}>
               取消
             </Button>
@@ -575,11 +575,11 @@ export function PluginsSettings({
         ) : undefined}
       >
         {confirmUninstallPlugin && (
-          <div className="klplugin-review-body">
-            <p className="klplugin-review-desc">
+          <div className="kplugin-review-body">
+            <p className="kplugin-review-desc">
               卸载后会立即停止「{confirmUninstallPlugin.manifest.name}」（<code>{confirmUninstallPlugin.slug}</code>）正在运行的插件进程与托管 Sidecar。
             </p>
-            <label className="klplugin-delete-checkbox">
+            <label className="kplugin-delete-checkbox">
               <input
                 type="checkbox"
                 checked={uninstallPurgeData}

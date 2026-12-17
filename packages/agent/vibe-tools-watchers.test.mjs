@@ -264,8 +264,8 @@ test("folder watcher supports recursive subdirectories, glob patterns, and ignor
   }
 });
 
-test("kltool bundle export/import round-trip and pure 0-token schedule execution work without any AI provider", async () => {
-  const root = mkdtempSync(join(tmpdir(), "keyline-kltool-zero-token-"));
+test("ktool bundle export/import round-trip and pure 0-token schedule execution work without any AI provider", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-ktool-zero-token-"));
   const store = new AgentStore(join(root, "data"));
   const engine = new AgentEngine(store, async () => null, () => {});
   try {
@@ -281,14 +281,14 @@ test("kltool bundle export/import round-trip and pure 0-token schedule execution
       showInLauncher: true,
     });
 
-    // Export & import via .kltool ZIP v2 archive
+    // Export & import via .ktool ZIP v2 archive
     const exported = exportMicroToolPackage(published);
-    assert.equal(exported.filename, "daily-counter.kltool");
-    assert.equal(exported.format, "keyline.kltool.v2");
+    assert.equal(exported.filename, "daily-counter.ktool");
+    assert.equal(exported.format, "keyline.ktool.v2");
     assert.ok(exported.archiveBuffer.length > 0);
     // Backward-compatible legacy v1 JSON import still works
     const legacyV1Json = JSON.stringify({
-      format: "keyline.kltool.v1",
+      format: "keyline.ktool.v1",
       exportedAt: new Date().toISOString(),
       manifest: { ...exported.manifest, slug: "daily-counter-copy", id: "tool:daily-counter-copy" },
       files: {

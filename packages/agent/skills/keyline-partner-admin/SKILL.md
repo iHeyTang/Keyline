@@ -18,7 +18,7 @@ metadata:
 - `runtime_list_providers`：查看本机已安装/可用的底层执行引擎（如 `rt:codex`、`rt:claude`、`rt:gemini`、`rt:agy` 等）、健康/额度状态、当前默认模型以及各引擎实时可用的模型 ID 列表（`models[].id` 与 `displayName`）。
 - `skill_read({ includeLocal: true })`（省略 `id` 即列出共享技能库及本机 `~/.agents/skills` 等可复用技能）。
 - `mcp_server_list`：查看已注册的外部 MCP 服务。
-- `keyline_list_tools`：查看已注册的 Keyline 微工具与内置工具。
+- `keyline_list_tools`：查看已注册的 Keyline 小工具与内置工具。
 
 ## 2. 按需沉淀缺失的共享技能与外部 MCP
 

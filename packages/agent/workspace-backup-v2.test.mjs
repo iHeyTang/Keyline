@@ -144,7 +144,7 @@ test("full v2 ZIP backup preserves memories, wiki, multi-file micro-tools + data
       targetAgentId: agent.id,
     }, Date.now());
 
-    // Multi-file .kltool v2 package + persisted tool data
+    // Multi-file .ktool v2 package + persisted tool data
     writeFileSync(join(toolSrcDir, "manifest.json"), JSON.stringify({
       schemaVersion: 2,
       slug: "multi-file-tool",

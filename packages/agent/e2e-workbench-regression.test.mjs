@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
-import { extractZipArchive } from "./kltool-zip.ts";
+import { extractZipArchive } from "./ktool-zip.ts";
 import {
   KEYLINE_APP_VERSION,
   checkForAppUpdate,

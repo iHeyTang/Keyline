@@ -259,9 +259,9 @@ export function CommandPaletteModal({
         ? [{
             id: "cmd:new-micro-tool",
             group: "快捷操作",
-            title: "新建微工具（纯本地 · 0 Token）",
+            title: "新建小工具（纯本地 · 0 Token）",
             subtitle: "把固定规则加工做成离线小工具，零消耗秒出结果，人和伙伴都能用",
-            keywords: ["micro", "tool", "vibe", "小工具", "微工具", "工具", "脚本"],
+            keywords: ["micro", "tool", "vibe", "小工具", "工具", "脚本"],
             onSelect: onNewMicroTool,
           }]
         : []),
@@ -269,7 +269,7 @@ export function CommandPaletteModal({
         id: "cmd:new-schedule",
         group: "快捷操作",
         title: "新建自动化（定时 / 监听自动跑）",
-        subtitle: "无人值守按周期执行或监听新文件，支持先过微工具预筛省流",
+        subtitle: "无人值守按周期执行或监听新文件，支持先过小工具预筛省流",
         keywords: ["schedule", "cron", "dingshi", "定时", "周期", "自动化"],
         onSelect: onNewSchedule,
       },
@@ -303,9 +303,9 @@ export function CommandPaletteModal({
         id: "cmd:tools",
         group: "快捷操作",
         title: "打开工具工作台",
-        subtitle: "直接使用 0-Token A2UI 微工具、导入 .kltool 或管理自建工具",
+        subtitle: "直接使用 0-Token A2UI 小工具、导入 .ktool 或管理自建工具",
         shortcut: `${modKey}3`,
-        keywords: ["tool", "micro", "a2ui", "微工具", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
+        keywords: ["tool", "micro", "a2ui", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
         onSelect: () => onNavigate("tools"),
       },
       {
@@ -321,9 +321,9 @@ export function CommandPaletteModal({
         id: "cmd:marketplace",
         group: "快捷操作",
         title: "打开模板广场与 Remix",
-        subtitle: "浏览官方与社区模板、导入 .klpack 或一键打包分享伙伴与工具",
+        subtitle: "浏览官方与社区模板、导入 .kpack 或一键打包分享伙伴与工具",
         shortcut: `${modKey}5`,
-        keywords: ["marketplace", "market", "template", "remix", "klpack", "share", "广场", "模板", "分享"],
+        keywords: ["marketplace", "market", "template", "remix", "kpack", "share", "广场", "模板", "分享"],
         onSelect: () => onNavigate("marketplace"),
       },
       ...(onOpenOrgSwitcher
@@ -563,7 +563,7 @@ export function CommandPaletteModal({
     for (const tool of matchedTools) {
       out.push({
         id: `tool:${tool.id}`,
-        group: "0-Token 微工具",
+        group: "0-Token 小工具",
         title: tool.title,
         subtitle: tool.description || tool.slug,
         badge: tool.sourceKind === "builtin"
@@ -572,7 +572,7 @@ export function CommandPaletteModal({
             ? "A2UI"
             : tool.sourceKind === "agent_authored"
               ? "伙伴自产"
-              : "微工具",
+              : "小工具",
         onSelect: () => { onRunTool?.(tool); },
       });
     }

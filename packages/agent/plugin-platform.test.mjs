@@ -57,7 +57,7 @@ test("evaluateWhenClause evaluates organic visibility expressions safely without
   assert.equal(evaluateWhenClause("project.hasWorkspace ; true", codeCtx), false);
 });
 
-test("validateKeylinePluginManifest validates unified .klplugin connector manifests and rejects legacy kind: connector", () => {
+test("validateKeylinePluginManifest validates unified .kplugin connector manifests and rejects legacy kind: connector", () => {
   const wechatDir = resolveSiblingPluginDir("Keyline-Agent-WeChat");
   assert.ok(wechatDir, "Keyline-Agent-WeChat sibling repo must exist");
   const raw = JSON.parse(readFileSync(join(wechatDir, "manifest.json"), "utf8"));

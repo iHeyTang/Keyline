@@ -398,7 +398,7 @@ const SETTING_NAV_GROUPS: ReadonlyArray<{
       { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、记忆读写策略与默认工作目录" },
       { id: "prompt", label: "专属提示词", subtitle: "定义伙伴的思考方式、沟通风格、专业视角与输出边界" },
       { id: "permissions", label: "协作与权限", subtitle: "控制该伙伴参与团队协作、拆解任务与管理其他伙伴的能力边界" },
-      { id: "tools", label: "微工具与 MCP", subtitle: "配置 Keyline 0-Token 微工具授权，以及为伙伴挂载共享的外部 MCP 服务" },
+      { id: "tools", label: "小工具与 MCP", subtitle: "配置 Keyline 0-Token 小工具授权，以及为伙伴挂载共享的外部 MCP 服务" },
       { id: "context", label: "快捷呼出", subtitle: "配置在系统任意位置右键选中文本、代码或文件时快捷唤起此伙伴" },
     ],
   },

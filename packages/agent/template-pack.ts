@@ -7,11 +7,11 @@ import {
   createZipArchive,
   extractZipArchive,
   isZipBuffer,
-  KLTOOL_CHECKSUMS_FILE,
+  KTOOL_CHECKSUMS_FILE,
   sha256Hex,
-  type KltoolChecksumsV1,
+  type KtoolChecksumsV1,
   type ZipWriteEntry,
-} from "./kltool-zip.ts";
+} from "./ktool-zip.ts";
 import {
   exportMicroToolPackage,
   importMicroToolArchive,
@@ -22,7 +22,7 @@ import type {
   AgentAvatar,
   AgentProfile,
   ExecutionSafetyMode,
-  KltoolImportPreview,
+  KtoolImportPreview,
   QuickAction,
   TaskSchedule,
   TaskScheduleCadence,
@@ -32,12 +32,12 @@ import type {
 import type { AgentSkill } from "./skills.ts";
 import type { AgentStore } from "./store.ts";
 
-export const KLPACK_FORMAT_V1 = "keyline-pack-v1" as const;
-export const KLPACK_MANIFEST_FILE = "manifest.json";
+export const KPACK_FORMAT_V1 = "keyline-pack-v1" as const;
+export const KPACK_MANIFEST_FILE = "manifest.json";
 export const TEMPLATE_REMIX_LEDGER_SETTING_KEY = "template_remix_ledger_v1";
 
-export type KlpackTemplateKind = "bundle" | "partner" | "playbook" | "tool" | "skill" | "plugin";
-export type KlpackCategory =
+export type KpackTemplateKind = "bundle" | "partner" | "playbook" | "tool" | "skill" | "plugin";
+export type KpackCategory =
   | "engineering"
   | "product"
   | "writing"
@@ -46,16 +46,16 @@ export type KlpackCategory =
   | "design"
   | "personal"
   | "other";
-export type KlpackConflictMode = "rename_copy" | "overwrite" | "skip";
+export type KpackConflictMode = "rename_copy" | "overwrite" | "skip";
 
-export interface KlpackRemixedFromRef {
+export interface KpackRemixedFromRef {
   slug: string;
   title: string;
   authorName?: string;
   version?: string;
 }
 
-export interface KlpackCounts {
+export interface KpackCounts {
   partners: number;
   playbooks: number;
   tools: number;
@@ -64,7 +64,7 @@ export interface KlpackCounts {
   plugins?: number;
 }
 
-export interface KlpackSecuritySummary {
+export interface KpackSecuritySummary {
   hasMicroToolScripts: boolean;
   hasSkillScripts: boolean;
   hasPluginDaemon?: boolean;
@@ -76,7 +76,7 @@ export interface KlpackSecuritySummary {
   redactedCount: number;
 }
 
-export interface KlpackPluginRefEntry {
+export interface KpackPluginRefEntry {
   slug: string;
   name: string;
   tagline: string;
@@ -87,7 +87,7 @@ export interface KlpackPluginRefEntry {
   contributesSummary?: string[];
 }
 
-export interface KlpackPartnerEntry {
+export interface KpackPartnerEntry {
   localKey: string;
   name: string;
   roleTitle?: string;
@@ -102,7 +102,7 @@ export interface KlpackPartnerEntry {
   playbookKeys: string[];
 }
 
-export interface KlpackPlaybookEntry {
+export interface KpackPlaybookEntry {
   localKey: string;
   title: string;
   description: string;
@@ -120,7 +120,7 @@ export interface KlpackPlaybookEntry {
   preferredPartnerKey?: string;
 }
 
-export interface KlpackToolRefEntry {
+export interface KpackToolRefEntry {
   slug: string;
   title: string;
   description: string;
@@ -131,7 +131,7 @@ export interface KlpackToolRefEntry {
   scopeMode?: ToolRegistryRecord["scopeMode"];
 }
 
-export interface KlpackSkillRefEntry {
+export interface KpackSkillRefEntry {
   id: string;
   name: string;
   description: string;
@@ -140,7 +140,7 @@ export interface KlpackSkillRefEntry {
   hasScripts: boolean;
 }
 
-export interface KlpackAutomationDraftEntry {
+export interface KpackAutomationDraftEntry {
   localKey: string;
   kind: "schedule";
   title: string;
@@ -151,15 +151,15 @@ export interface KlpackAutomationDraftEntry {
   preferredPartnerKey?: string;
 }
 
-export interface KlpackManifestV1 {
-  format: typeof KLPACK_FORMAT_V1;
+export interface KpackManifestV1 {
+  format: typeof KPACK_FORMAT_V1;
   id: string;
   slug: string;
-  kind: KlpackTemplateKind;
+  kind: KpackTemplateKind;
   title: string;
   summary: string;
   description?: string;
-  category: KlpackCategory;
+  category: KpackCategory;
   tags: string[];
   icon?: string;
   version: string;
@@ -167,18 +167,18 @@ export interface KlpackManifestV1 {
     name: string;
     userId?: string;
   };
-  remixedFrom?: KlpackRemixedFromRef;
+  remixedFrom?: KpackRemixedFromRef;
   createdAt: number;
   appVersion: string;
-  counts: KlpackCounts;
-  securitySummary: KlpackSecuritySummary;
+  counts: KpackCounts;
+  securitySummary: KpackSecuritySummary;
   contents: {
-    partners: KlpackPartnerEntry[];
-    playbooks: KlpackPlaybookEntry[];
-    tools: KlpackToolRefEntry[];
-    skills: KlpackSkillRefEntry[];
-    automations: KlpackAutomationDraftEntry[];
-    plugins?: KlpackPluginRefEntry[];
+    partners: KpackPartnerEntry[];
+    playbooks: KpackPlaybookEntry[];
+    tools: KpackToolRefEntry[];
+    skills: KpackSkillRefEntry[];
+    automations: KpackAutomationDraftEntry[];
+    plugins?: KpackPluginRefEntry[];
   };
 }
 
@@ -189,14 +189,14 @@ export interface SanitizationFinding {
   count: number;
 }
 
-export interface KlpackSanitizationReport {
+export interface KpackSanitizationReport {
   clean: boolean;
   redactedCount: number;
   findings: SanitizationFinding[];
   guaranteedExcluded: string[];
 }
 
-export interface KlpackPackSelectionInput {
+export interface KpackPackSelectionInput {
   agentIds?: string[];
   playbookIds?: string[];
   toolIds?: string[];
@@ -205,13 +205,13 @@ export interface KlpackPackSelectionInput {
   includeLinkedDependencies?: boolean;
 }
 
-export interface KlpackPreflightResult {
-  suggestedKind: KlpackTemplateKind;
+export interface KpackPreflightResult {
+  suggestedKind: KpackTemplateKind;
   suggestedTitle: string;
   suggestedSlug: string;
   suggestedSummary: string;
-  suggestedCategory: KlpackCategory;
-  detectedRemixedFrom?: KlpackRemixedFromRef;
+  suggestedCategory: KpackCategory;
+  detectedRemixedFrom?: KpackRemixedFromRef;
   resolvedSelection: {
     agentIds: string[];
     playbookIds: string[];
@@ -225,43 +225,43 @@ export interface KlpackPreflightResult {
     skillIds: string[];
     scheduleIds: string[];
   };
-  counts: KlpackCounts;
-  securitySummary: KlpackSecuritySummary;
-  sanitization: KlpackSanitizationReport;
+  counts: KpackCounts;
+  securitySummary: KpackSecuritySummary;
+  sanitization: KpackSanitizationReport;
   warnings: string[];
 }
 
-export interface ExportKlpackOptions extends KlpackPackSelectionInput {
+export interface ExportKpackOptions extends KpackPackSelectionInput {
   slug?: string;
-  kind?: KlpackTemplateKind;
+  kind?: KpackTemplateKind;
   title: string;
   summary?: string;
   description?: string;
-  category?: KlpackCategory;
+  category?: KpackCategory;
   tags?: string[];
   icon?: string;
   version?: string;
   authorName?: string;
   authorUserId?: string;
-  remixedFrom?: KlpackRemixedFromRef;
+  remixedFrom?: KpackRemixedFromRef;
 }
 
-export interface ExportKlpackResult {
+export interface ExportKpackResult {
   filename: string;
   slug: string;
-  manifest: KlpackManifestV1;
+  manifest: KpackManifestV1;
   archiveBase64: string;
   sha256: string;
   sizeBytes: number;
-  sanitization: KlpackSanitizationReport;
+  sanitization: KpackSanitizationReport;
 }
 
-export interface KlpackInstallPreview {
-  manifest: KlpackManifestV1;
+export interface KpackInstallPreview {
+  manifest: KpackManifestV1;
   sha256: string;
   sizeBytes: number;
   checksumVerified: boolean;
-  toolPreviews: Record<string, KltoolImportPreview>;
+  toolPreviews: Record<string, KtoolImportPreview>;
   conflicts: {
     partners: string[];
     playbooks: string[];
@@ -272,28 +272,28 @@ export interface KlpackInstallPreview {
   warnings: string[];
 }
 
-export interface KlpackPartnerOverride {
+export interface KpackPartnerOverride {
   name?: string;
   roleTitle?: string;
   systemPrompt?: string;
   avatarColor?: string;
 }
 
-export interface InstallKlpackOptions {
+export interface InstallKpackOptions {
   orgId?: string;
-  conflictMode?: KlpackConflictMode;
+  conflictMode?: KpackConflictMode;
   selectedPartnerKeys?: string[];
   selectedPlaybookKeys?: string[];
   selectedToolSlugs?: string[];
   selectedSkillIds?: string[];
   selectedAutomationKeys?: string[];
-  partnerOverrides?: Record<string, KlpackPartnerOverride>;
+  partnerOverrides?: Record<string, KpackPartnerOverride>;
   source?: "cloud" | "file";
   sourceSlug?: string;
   sourceAuthorName?: string;
 }
 
-export interface InstallKlpackResult {
+export interface InstallKpackResult {
   installedRecordId: string;
   templateSlug: string;
   templateTitle: string;
@@ -313,10 +313,10 @@ export interface InstalledTemplateRecord {
   source: "cloud" | "file";
   templateSlug: string;
   templateTitle: string;
-  templateKind: KlpackTemplateKind;
+  templateKind: KpackTemplateKind;
   version: string;
   authorName?: string;
-  remixedFrom?: KlpackRemixedFromRef;
+  remixedFrom?: KpackRemixedFromRef;
   installedAt: number;
   entityIds: {
     partners: string[];
@@ -480,7 +480,7 @@ export function findRemixSourceForEntities(
     toolIds?: string[];
     skillIds?: string[];
   },
-): KlpackRemixedFromRef | undefined {
+): KpackRemixedFromRef | undefined {
   const records = listInstalledTemplates(store);
   const agentSet = new Set(selection.agentIds ?? []);
   const pbSet = new Set(selection.playbookIds ?? []);
@@ -575,13 +575,13 @@ function inferProviderPreset(store: AgentStore, runtimeProviderId?: string): str
   }
 }
 
-function inferTemplateKind(counts: KlpackCounts): KlpackTemplateKind {
+function inferTemplateKind(counts: KpackCounts): KpackTemplateKind {
   const nonZeroTypes = [
     counts.partners > 0 ? "partner" : null,
     counts.playbooks > 0 ? "playbook" : null,
     counts.tools > 0 ? "tool" : null,
     counts.skills > 0 ? "skill" : null,
-  ].filter(Boolean) as KlpackTemplateKind[];
+  ].filter(Boolean) as KpackTemplateKind[];
 
   if (nonZeroTypes.length === 1 && counts.automations === 0) {
     const only = nonZeroTypes[0]!;
@@ -597,7 +597,7 @@ function inferTemplateKind(counts: KlpackCounts): KlpackTemplateKind {
   return "bundle";
 }
 
-function resolveAssetsForPack(store: AgentStore, input: KlpackPackSelectionInput) {
+function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput) {
   const allAgents = store.workspace.listAgents(false);
   const allPlaybooks = store.workspace.listQuickActions();
   const allTools = store.workspace.listTools();
@@ -666,7 +666,7 @@ function resolveAssetsForPack(store: AgentStore, input: KlpackPackSelectionInput
         return false;
       }
       if (!t.packageDir || !existsSync(t.packageDir)) {
-        warnings.push(`微工具「${t.title}」缺少本地包目录，已跳过。`);
+        warnings.push(`小工具「${t.title}」缺少本地包目录，已跳过。`);
         return false;
       }
       return true;
@@ -702,8 +702,8 @@ function resolveAssetsForPack(store: AgentStore, input: KlpackPackSelectionInput
 
 export function buildPackDraftPreflight(
   store: AgentStore,
-  input: KlpackPackSelectionInput,
-): KlpackPreflightResult {
+  input: KpackPackSelectionInput,
+): KpackPreflightResult {
   const resolved = resolveAssetsForPack(store, input);
   const findings: SanitizationFinding[] = [];
   let totalRedacted = 0;
@@ -740,7 +740,7 @@ export function buildPackDraftPreflight(
       }
       for (const cmd of preview.exec?.commands ?? []) toolExecCommands.add(cmd);
     } catch {
-      resolved.warnings.push(`微工具「${tool.title}」导出预检异常，请检查其包结构。`);
+      resolved.warnings.push(`小工具「${tool.title}」导出预检异常，请检查其包结构。`);
     }
   }
 
@@ -750,7 +750,7 @@ export function buildPackDraftPreflight(
     if (collected.hasScripts) hasSkillScripts = true;
   }
 
-  const counts: KlpackCounts = {
+  const counts: KpackCounts = {
     partners: resolved.partners.length,
     playbooks: resolved.playbooks.length,
     tools: resolved.tools.length,
@@ -775,7 +775,7 @@ export function buildPackDraftPreflight(
     || resolved.playbooks[0]?.description
     || resolved.tools[0]?.description
     || resolved.skills[0]?.description
-    || `包含 ${counts.partners} 个伙伴、${counts.playbooks} 条指令、${counts.tools} 个微工具、${counts.skills} 项技能`;
+    || `包含 ${counts.partners} 个伙伴、${counts.playbooks} 条指令、${counts.tools} 个小工具、${counts.skills} 项技能`;
 
   const detectedRemixedFrom = findRemixSourceForEntities(store, {
     agentIds: resolved.partners.map((p) => p.id),
@@ -815,7 +815,7 @@ export function buildPackDraftPreflight(
       redactedCount: totalRedacted,
       findings,
       guaranteedExcluded: [
-        "系统钥匙串与微工具密钥（ctx.secrets）",
+        "系统钥匙串与小工具密钥（ctx.secrets）",
         "个人长期记忆、聊天记录与项目私有文件",
         "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
         "本机绝对路径中的用户名目录已自动替换为 ~",
@@ -825,10 +825,10 @@ export function buildPackDraftPreflight(
   };
 }
 
-export function exportKlpackArchive(
+export function exportKpackArchive(
   store: AgentStore,
-  options: ExportKlpackOptions,
-): ExportKlpackResult {
+  options: ExportKpackOptions,
+): ExportKpackResult {
   const resolved = resolveAssetsForPack(store, options);
   const totalSelected =
     resolved.partners.length
@@ -837,7 +837,7 @@ export function exportKlpackArchive(
     + resolved.skills.length
     + resolved.schedules.length;
   if (totalSelected === 0) {
-    throw new Error("请至少选择 1 个伙伴、快捷指令、微工具、技能或自动化规则再打包分享。");
+    throw new Error("请至少选择 1 个伙伴、快捷指令、小工具、技能或自动化规则再打包分享。");
   }
 
   const findings: SanitizationFinding[] = [];
@@ -857,7 +857,7 @@ export function exportKlpackArchive(
     partnerKeyById.set(p.id, key);
   }
 
-  const playbookEntries: KlpackPlaybookEntry[] = resolved.playbooks.map((pb, idx) => {
+  const playbookEntries: KpackPlaybookEntry[] = resolved.playbooks.map((pb, idx) => {
     const localKey = slugifyTemplateId(pb.slashSlug || pb.title || `playbook-${idx + 1}`);
     const cleanDesc = sanitizeTextForShare(pb.description || "", `快捷指令 ${pb.title} 简介`, findings);
     const cleanPrompt = sanitizeTextForShare(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings);
@@ -897,7 +897,7 @@ export function exportKlpackArchive(
   const elevatedPerms = new Set<string>();
   const toolExecCommands = new Set<string>();
 
-  const toolEntries: KlpackToolRefEntry[] = [];
+  const toolEntries: KpackToolRefEntry[] = [];
   for (const tool of resolved.tools) {
     const exported = exportMicroToolPackage(tool);
     const buf = Buffer.from(exported.archiveBase64, "base64");
@@ -909,13 +909,13 @@ export function exportKlpackArchive(
     for (const perm of tool.permissions ?? []) {
       if (ELEVATED_SET.has(perm)) elevatedPerms.add(perm);
     }
-    const archivePath = `tools/${tool.slug}.kltool`;
+    const archivePath = `tools/${tool.slug}.ktool`;
     zipEntries.push({
       name: archivePath,
       data: buf,
       mode: 0o644,
     });
-    const cleanDesc = sanitizeTextForShare(tool.description || "", `微工具 ${tool.title} 简介`, findings);
+    const cleanDesc = sanitizeTextForShare(tool.description || "", `小工具 ${tool.title} 简介`, findings);
     totalRedacted += cleanDesc.redactedCount;
     toolEntries.push({
       slug: tool.slug,
@@ -929,7 +929,7 @@ export function exportKlpackArchive(
     });
   }
 
-  const skillEntries: KlpackSkillRefEntry[] = [];
+  const skillEntries: KpackSkillRefEntry[] = [];
   for (const sk of resolved.skills) {
     const collected = collectSkillFilesForPack(sk, findings);
     totalRedacted += collected.redactedCount;
@@ -947,7 +947,7 @@ export function exportKlpackArchive(
     });
   }
 
-  const partnerEntries: KlpackPartnerEntry[] = resolved.partners.map((p) => {
+  const partnerEntries: KpackPartnerEntry[] = resolved.partners.map((p) => {
     const cleanDesc = sanitizeTextForShare(p.description || "", `伙伴 ${p.name} 简介`, findings);
     const cleanPrompt = sanitizeTextForShare(p.systemPrompt || "", `伙伴 ${p.name} 提示词`, findings);
     totalRedacted += cleanDesc.redactedCount + cleanPrompt.redactedCount;
@@ -970,7 +970,7 @@ export function exportKlpackArchive(
     };
   });
 
-  const automationEntries: KlpackAutomationDraftEntry[] = resolved.schedules.map((sch, idx) => {
+  const automationEntries: KpackAutomationDraftEntry[] = resolved.schedules.map((sch, idx) => {
     const cleanText = sanitizeTextForShare(sch.text || "", `自动化 ${sch.title} 指令`, findings);
     totalRedacted += cleanText.redactedCount;
     return {
@@ -989,7 +989,7 @@ export function exportKlpackArchive(
     };
   });
 
-  const counts: KlpackCounts = {
+  const counts: KpackCounts = {
     partners: partnerEntries.length,
     playbooks: playbookEntries.length,
     tools: toolEntries.length,
@@ -1011,8 +1011,8 @@ export function exportKlpackArchive(
     skillIds: resolved.skills.map((s) => s.id),
   });
 
-  const manifest: KlpackManifestV1 = {
-    format: KLPACK_FORMAT_V1,
+  const manifest: KpackManifestV1 = {
+    format: KPACK_FORMAT_V1,
     id: randomUUID(),
     slug,
     kind,
@@ -1056,23 +1056,23 @@ export function exportKlpackArchive(
 
   const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2), "utf8");
   const allDataEntries: ZipWriteEntry[] = [
-    { name: KLPACK_MANIFEST_FILE, data: manifestBuf, mode: 0o644 },
+    { name: KPACK_MANIFEST_FILE, data: manifestBuf, mode: 0o644 },
     ...zipEntries,
   ];
   const checksumFiles: Record<string, string> = {};
   for (const entry of allDataEntries) {
     checksumFiles[entry.name] = sha256Hex(entry.data);
   }
-  const checksums: KltoolChecksumsV1 = { algorithm: "sha256", files: checksumFiles };
+  const checksums: KtoolChecksumsV1 = { algorithm: "sha256", files: checksumFiles };
   allDataEntries.push({
-    name: KLTOOL_CHECKSUMS_FILE,
+    name: KTOOL_CHECKSUMS_FILE,
     data: Buffer.from(JSON.stringify(checksums, null, 2), "utf8"),
     mode: 0o644,
   });
 
   const archiveBuf = createZipArchive(allDataEntries);
   return {
-    filename: `${slug}.klpack`,
+    filename: `${slug}.kpack`,
     slug,
     manifest,
     archiveBase64: archiveBuf.toString("base64"),
@@ -1083,7 +1083,7 @@ export function exportKlpackArchive(
       redactedCount: totalRedacted,
       findings,
       guaranteedExcluded: [
-        "系统钥匙串与微工具密钥（ctx.secrets）",
+        "系统钥匙串与小工具密钥（ctx.secrets）",
         "个人长期记忆、聊天记录与项目私有文件",
         "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
         "本机绝对路径中的用户名目录已自动替换为 ~",
@@ -1092,13 +1092,13 @@ export function exportKlpackArchive(
   };
 }
 
-function parseKlpackZip(archiveBuf: Buffer): {
-  manifest: KlpackManifestV1;
+function parseKpackZip(archiveBuf: Buffer): {
+  manifest: KpackManifestV1;
   entryMap: Map<string, Buffer>;
   checksumVerified: boolean;
 } {
   if (!isZipBuffer(archiveBuf)) {
-    throw new Error("无效的 .klpack 文件：不是合法的 ZIP 归档格式。");
+    throw new Error("无效的 .kpack 文件：不是合法的 ZIP 归档格式。");
   }
   const entries = extractZipArchive(archiveBuf, {
     maxFiles: 500,
@@ -1109,25 +1109,25 @@ function parseKlpackZip(archiveBuf: Buffer): {
   for (const e of entries) {
     entryMap.set(e.name, e.data);
   }
-  const manifestRaw = entryMap.get(KLPACK_MANIFEST_FILE);
+  const manifestRaw = entryMap.get(KPACK_MANIFEST_FILE);
   if (!manifestRaw) {
-    throw new Error("无效的 .klpack 文件：缺少 manifest.json。");
+    throw new Error("无效的 .kpack 文件：缺少 manifest.json。");
   }
-  let manifest: KlpackManifestV1;
+  let manifest: KpackManifestV1;
   try {
-    manifest = JSON.parse(manifestRaw.toString("utf8")) as KlpackManifestV1;
+    manifest = JSON.parse(manifestRaw.toString("utf8")) as KpackManifestV1;
   } catch {
-    throw new Error("无效的 .klpack 文件：manifest.json 无法解析。");
+    throw new Error("无效的 .kpack 文件：manifest.json 无法解析。");
   }
-  if (manifest.format !== KLPACK_FORMAT_V1 || !manifest.contents) {
+  if (manifest.format !== KPACK_FORMAT_V1 || !manifest.contents) {
     throw new Error(`不支持的模板包格式：${String((manifest as { format?: unknown }).format ?? "unknown")}。`);
   }
 
   let checksumVerified = false;
-  const checksumRaw = entryMap.get(KLTOOL_CHECKSUMS_FILE);
+  const checksumRaw = entryMap.get(KTOOL_CHECKSUMS_FILE);
   if (checksumRaw) {
     try {
-      const parsed = JSON.parse(checksumRaw.toString("utf8")) as KltoolChecksumsV1;
+      const parsed = JSON.parse(checksumRaw.toString("utf8")) as KtoolChecksumsV1;
       if (parsed.algorithm === "sha256" && parsed.files && typeof parsed.files === "object") {
         for (const [fileName, expectedHash] of Object.entries(parsed.files)) {
           const data = entryMap.get(fileName);
@@ -1145,15 +1145,15 @@ function parseKlpackZip(archiveBuf: Buffer): {
   return { manifest, entryMap, checksumVerified };
 }
 
-export function inspectKlpackArchive(
+export function inspectKpackArchive(
   store: AgentStore,
   archiveInput: Buffer | string,
-): KlpackInstallPreview {
+): KpackInstallPreview {
   const archiveBuf = typeof archiveInput === "string" ? Buffer.from(archiveInput, "base64") : archiveInput;
-  const { manifest, entryMap, checksumVerified } = parseKlpackZip(archiveBuf);
+  const { manifest, entryMap, checksumVerified } = parseKpackZip(archiveBuf);
   const warnings: string[] = [];
   if (!checksumVerified) {
-    warnings.push("该 .klpack 文件未包含完整性校验清单，安装前请确认来源可信。");
+    warnings.push("该 .kpack 文件未包含完整性校验清单，安装前请确认来源可信。");
   }
 
   const existingAgents = store.workspace.listAgents(false);
@@ -1169,17 +1169,17 @@ export function inspectKlpackArchive(
   const skillIdSet = new Set(existingSkills.map((s) => s.id.toLowerCase()));
   const scheduleTitleSet = new Set(existingSchedules.map((s) => s.title.trim().toLowerCase()));
 
-  const toolPreviews: Record<string, KltoolImportPreview> = {};
+  const toolPreviews: Record<string, KtoolImportPreview> = {};
   for (const toolRef of manifest.contents.tools ?? []) {
     const toolBuf = entryMap.get(toolRef.archivePath);
     if (!toolBuf) {
-      warnings.push(`微工具「${toolRef.title}」的归档文件缺失（${toolRef.archivePath}）。`);
+      warnings.push(`小工具「${toolRef.title}」的归档文件缺失（${toolRef.archivePath}）。`);
       continue;
     }
     try {
       toolPreviews[toolRef.slug] = inspectMicroToolImport({ kind: "archive", data: toolBuf }, existingTools);
     } catch (err) {
-      warnings.push(`微工具「${toolRef.title}」预检失败：${err instanceof Error ? err.message : String(err)}`);
+      warnings.push(`小工具「${toolRef.title}」预检失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1254,14 +1254,14 @@ function uniqueSlug(base: string, existingSet: Set<string>): string {
   return fallback;
 }
 
-export function installKlpackArchive(
+export function installKpackArchive(
   store: AgentStore,
   archiveInput: Buffer | string,
-  options: InstallKlpackOptions = {},
-): InstallKlpackResult {
+  options: InstallKpackOptions = {},
+): InstallKpackResult {
   const archiveBuf = typeof archiveInput === "string" ? Buffer.from(archiveInput, "base64") : archiveInput;
-  const { manifest, entryMap } = parseKlpackZip(archiveBuf);
-  const conflictMode: KlpackConflictMode = options.conflictMode ?? "rename_copy";
+  const { manifest, entryMap } = parseKpackZip(archiveBuf);
+  const conflictMode: KpackConflictMode = options.conflictMode ?? "rename_copy";
 
   const orgId = options.orgId || store.workspace.getActiveOrganizationId() || store.workspace.listOrganizations()[0]?.id;
   const selectedPartners = options.selectedPartnerKeys ? new Set(options.selectedPartnerKeys) : null;
@@ -1270,7 +1270,7 @@ export function installKlpackArchive(
   const selectedSkills = options.selectedSkillIds ? new Set(options.selectedSkillIds) : null;
   const selectedAutomations = options.selectedAutomationKeys ? new Set(options.selectedAutomationKeys) : null;
 
-  const created: InstallKlpackResult["created"] = {
+  const created: InstallKpackResult["created"] = {
     partners: [],
     playbooks: [],
     tools: [],
@@ -1303,7 +1303,7 @@ export function installKlpackArchive(
       continue;
     }
 
-    const stagingParent = mkdtempSync(join(tmpdir(), "klpack-skill-"));
+    const stagingParent = mkdtempSync(join(tmpdir(), "kpack-skill-"));
     try {
       let targetSkillId = skRef.id;
       if (exists && conflictMode === "rename_copy") {
@@ -1342,20 +1342,20 @@ export function installKlpackArchive(
     }
   }
 
-  // 2. Install .kltool Micro-Tools next so Partners can bind them
+  // 2. Install .ktool Micro-Tools next so Partners can bind them
   const existingTools = new Map(store.workspace.listTools().map((t) => [t.slug.toLowerCase(), t]));
   const rootToolsDir = join(store.dataDir, "micro-tools");
   for (const toolRef of manifest.contents.tools ?? []) {
     if (selectedTools && !selectedTools.has(toolRef.slug)) continue;
     const toolBuf = entryMap.get(toolRef.archivePath);
     if (!toolBuf) {
-      warnings.push(`微工具「${toolRef.title}」归档缺失，已跳过。`);
+      warnings.push(`小工具「${toolRef.title}」归档缺失，已跳过。`);
       continue;
     }
     const existing = existingTools.get(toolRef.slug.toLowerCase());
     if (existing && conflictMode === "skip") {
       installedToolIdMap.set(toolRef.slug, existing.id);
-      skipped.push(`微工具「${toolRef.title}」已存在，已跳过`);
+      skipped.push(`小工具「${toolRef.title}」已存在，已跳过`);
       continue;
     }
     try {
@@ -1371,7 +1371,7 @@ export function installKlpackArchive(
       existingTools.set(saved.slug.toLowerCase(), saved);
       created.tools.push({ id: saved.id, slug: saved.slug, title: saved.title });
     } catch (err) {
-      warnings.push(`安装微工具「${toolRef.title}」失败：${err instanceof Error ? err.message : String(err)}`);
+      warnings.push(`安装小工具「${toolRef.title}」失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1497,7 +1497,7 @@ export function installKlpackArchive(
     const boundAgentId = auto.preferredPartnerKey ? installedPartnerIdMap.get(auto.preferredPartnerKey) : undefined;
     try {
       const createdSchedule = store.createSchedule({
-        requestId: `klpack:${manifest.slug}:${auto.localKey}:${randomUUID().slice(0, 8)}`,
+        requestId: `kpack:${manifest.slug}:${auto.localKey}:${randomUUID().slice(0, 8)}`,
         ...(orgId ? { orgId } : {}),
         title: finalTitle,
         text: auto.text,

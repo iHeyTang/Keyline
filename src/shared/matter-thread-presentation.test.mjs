@@ -232,7 +232,7 @@ test("folds resolved in-run runtime permissions into RunExecutionTrace with accu
   const capApproval = makeApproval({
     id: "ap-cap",
     actionKind: "capability_grant",
-    title: "开通微工具管理权限",
+    title: "开通小工具管理权限",
     status: "approved",
     createdAt: 1_800,
     resolvedAt: 1_900,
@@ -308,7 +308,7 @@ test("folds resolved in-run runtime permissions into RunExecutionTrace with accu
       kind: "mail",
       at: 1_910,
       subKind: "status",
-      title: "权限已开通：「微工具」",
+      title: "权限已开通：「小工具」",
       body: "主人已一键开通权限",
       metadata: { capabilityGrantRefresh: true },
     }, ctx).kind,

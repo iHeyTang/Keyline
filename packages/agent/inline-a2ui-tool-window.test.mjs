@@ -57,7 +57,7 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
     const fullAgent = store.workspace.upsertAgent({
       orgId: org?.id,
       name: "研发伙伴",
-      description: "已开启全部微工具权限",
+      description: "已开启全部小工具权限",
       systemPrompt: "测试",
       extensionIds: ["*"],
       mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: false },

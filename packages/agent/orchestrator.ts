@@ -813,7 +813,7 @@ export class TeamOrchestrator {
         ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
         : []),
       isInterveningPartner
-        ? `你是被用户叫来在本任务群聊中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，专注高质量完成用户交代给你的这一步，并在当前任务对话流中直接输出清晰的执行结果与回执；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
+        ? `你是被用户叫来在本任务群聊中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，专注高质量完成用户交代给你的这一步，并在当前任务对话流中直接输出清晰的执行结果与回执；若因缺少 Keyline 宿主权限（如小工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
         : `请你作为任务负责人响应用户的最新消息：动手前先快速对照「原始任务要求」与「当前任务概览」，若新消息明显偏离当前任务目标且需要多步执行、改代码或独立跟踪（而非同目标延伸、关联根因排查或简短顺口插问），先停手不动当前工作区，简短说明差异并给出含 \`splitMatter\` 主按钮与「就在本任务继续」次按钮的 \`\`\`a2ui 分流建议卡；若属于当前任务目标范围（或用户已明确要求在当前任务继续），则高效推进：遇到需要其他伙伴专长或外部通道的环节，积极调用 \`team_plan_subtasks\` / \`team_handoff(autoWake: true)\` / \`independent_verify\` 邀请对应伙伴直接进群执行并发言；纯属你自身主责的事项直接完成并输出完整回复；缺宿主权限第一时间调 \`boss_request_capability\`，需机密凭据直接调 \`boss_request_secret\`；失效子任务可用 \`team_skip_subtask\` 关闭；重要计划或报告写入 \`matter_doc_write\`。`,
     ];
 
@@ -1608,7 +1608,7 @@ export class TeamOrchestrator {
       `可用处理手段：`,
       `1. 调用 team_retry_subtask（可补充更清晰的要求，或通过 reassignToAgentId 换一位更合适的伙伴重做）；`,
       `2. 调用 team_plan_subtasks 调整拆解方案，或对已无需执行/已被取代的子步骤调用 team_skip_subtask 跳过关闭；`,
-      `3. 仅当确实需要老板提供业务决策或授权时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报；若缺少 Keyline 宿主权限（如微工具 extensions、伙伴管理 partner_admin），调用 boss_request_capability 弹卡请老板一键开通（不要私自做降级替代品）；若是需要老板录入 API Key、令牌、密码等机密凭据，必须调用 boss_request_secret 弹出本机机密盲填卡（一次性/临时密码用 ephemeral_secret，持久密钥存对应目标；绝不让老板贴进聊天框或手动开钥匙串访问）。`,
+      `3. 仅当确实需要老板提供业务决策或授权时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报；若缺少 Keyline 宿主权限（如小工具 extensions、伙伴管理 partner_admin），调用 boss_request_capability 弹卡请老板一键开通（不要私自做降级替代品）；若是需要老板录入 API Key、令牌、密码等机密凭据，必须调用 boss_request_secret 弹出本机机密盲填卡（一次性/临时密码用 ephemeral_secret，持久密钥存对应目标；绝不让老板贴进聊天框或手动开钥匙串访问）。`,
     ].join("\n");
 
     this.store.createBackgroundTask({

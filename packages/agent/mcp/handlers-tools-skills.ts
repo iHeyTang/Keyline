@@ -70,7 +70,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type KtoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
@@ -101,7 +101,7 @@ import {
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
 } from "../workspace-isolation.ts";
 import {
-  MAX_KLTOOL_ARCHIVE_BYTES,
+  MAX_KTOOL_ARCHIVE_BYTES,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
@@ -238,7 +238,7 @@ export async function handleToolsAndSkillsMcpTool(
         const tool = ws.findTool(canonicalId) ?? ws.findTool(rawToolId);
         if (!tool) {
           throw new Error(
-            `找不到工具「${rawToolId}」。可用内置 A2UI 工具：keyline.json-viewer、keyline.diff、keyline.qr-code、keyline.color-picker、keyline.calc-converter；或先调用 keyline_list_tools 查看已安装微工具。`,
+            `找不到工具「${rawToolId}」。可用内置 A2UI 工具：keyline.json-viewer、keyline.diff、keyline.qr-code、keyline.color-picker、keyline.calc-converter；或先调用 keyline_list_tools 查看已安装小工具。`,
           );
         }
         if (!tool.enabled) {
@@ -249,7 +249,7 @@ export async function handleToolsAndSkillsMcpTool(
         if (!isBuiltin) {
           const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
           if (latestAgent.mcpPolicy.extensions === false) {
-            throw new Error(`当前伙伴未开通「Keyline 微工具与扩展」权限，无法渲染自定义工具「${tool.title}」（内置工具不受限）。`);
+            throw new Error(`当前伙伴未开通「Keyline 小工具与扩展」权限，无法渲染自定义工具「${tool.title}」（内置工具不受限）。`);
           }
           const allowAll = latestAgent.extensionIds.includes("*");
           if (!allowAll && !latestAgent.extensionIds.includes(tool.id) && !latestAgent.extensionIds.includes(tool.slug)) {
@@ -633,7 +633,7 @@ export async function handleToolsAndSkillsMcpTool(
         const ui = args.ui === "a2ui" || args.ui === "schema" ? args.ui : undefined;
         const code = String(args.code ?? "").trim();
         if (!slug || !title || !code) {
-          throw new Error("保存微工具需要提供 slug、title 和 code。");
+          throw new Error("保存小工具需要提供 slug、title 和 code。");
         }
         const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
           ? args.inputSchema as Record<string, unknown>
@@ -668,7 +668,7 @@ export async function handleToolsAndSkillsMcpTool(
               saved: false,
               approved: false,
               permissions,
-              message: "用户未批准保存包含高风险权限的微工具，已取消上架。",
+              message: "用户未批准保存包含高风险权限的小工具，已取消上架。",
             };
           }
         }

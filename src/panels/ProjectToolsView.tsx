@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import type {
   AgentProfile,
-  KltoolImportPreview,
+  KtoolImportPreview,
   QuickAction,
   TaskProject,
   ToolDataInfo,
@@ -24,9 +24,9 @@ import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-laun
 import { DeskHeader } from "./DeskHeader";
 import {
   arrayBufferToBase64,
-  downloadKltoolArchive,
+  downloadKtoolArchive,
   formatBytesCompact,
-  KltoolInstallReviewModal,
+  KtoolInstallReviewModal,
   ToolDeleteConfirmModal,
 } from "./MicroToolModals";
 import { ShortcutsPanelView } from "./ShortcutsPanelView";
@@ -128,8 +128,8 @@ export function ProjectToolsView({
   const [toolDataInfo, setToolDataInfo] = useState<ToolDataInfo | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ToolRegistryRecord | null>(null);
   const [pendingImport, setPendingImport] = useState<
-    | { kind: "archive"; archiveBase64: string; preview: KltoolImportPreview }
-    | { kind: "directory"; sourceDir: string; preview: KltoolImportPreview }
+    | { kind: "archive"; archiveBase64: string; preview: KtoolImportPreview }
+    | { kind: "directory"; sourceDir: string; preview: KtoolImportPreview }
     | null
   >(null);
   const [importBusy, setImportBusy] = useState(false);
@@ -319,7 +319,7 @@ export function ProjectToolsView({
     }
   };
 
-  const handleExportKltool = async (tool: ToolRegistryRecord) => {
+  const handleExportKtool = async (tool: ToolRegistryRecord) => {
     setBusyMeta(true);
     setError("");
     try {
@@ -327,11 +327,11 @@ export function ProjectToolsView({
         method: "tool_export_package",
         args: { toolId: tool.id },
       });
-      downloadKltoolArchive(res);
+      downloadKtoolArchive(res);
       setMenuOpen(false);
       showNotice(`已导出 ${res.filename}（${formatBytesCompact(res.sizeBytes)}）`);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出 .kltool 插件包失败。");
+      setError(typeof failure === "string" ? failure : "导出 .ktool 插件包失败。");
     } finally {
       setBusyMeta(false);
     }
@@ -408,13 +408,13 @@ export function ProjectToolsView({
       onToolsChanged?.();
       showNotice(purgeData ? `已删除「${target.title}」并清空本地数据` : `已删除「${target.title}」`);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "删除微工具失败。");
+      setError(typeof failure === "string" ? failure : "删除小工具失败。");
     } finally {
       setBusyMeta(false);
     }
   };
 
-  const handleImportKltool = async (event: ChangeEvent<HTMLInputElement>) => {
+  const handleImportKtool = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
@@ -423,13 +423,13 @@ export function ProjectToolsView({
     try {
       const buf = await file.arrayBuffer();
       const archiveBase64 = arrayBufferToBase64(buf);
-      const preview = await invoke<KltoolImportPreview>("agent_workspace_rpc", {
+      const preview = await invoke<KtoolImportPreview>("agent_workspace_rpc", {
         method: "tool_inspect_import",
         args: { archiveBase64 },
       });
       setPendingImport({ kind: "archive", archiveBase64, preview });
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "解析 .kltool 插件包失败。");
+      setError(typeof failure === "string" ? failure : "解析 .ktool 插件包失败。");
     }
   };
 
@@ -439,16 +439,16 @@ export function ProjectToolsView({
     setImportError("");
     try {
       const sourceDir = await invoke<string | null>("agent_pick_directory", {
-        title: `选择导入到「${project.name}」的微工具文件夹`,
+        title: `选择导入到「${project.name}」的小工具文件夹`,
       });
       if (!sourceDir) return;
-      const preview = await invoke<KltoolImportPreview>("agent_workspace_rpc", {
+      const preview = await invoke<KtoolImportPreview>("agent_workspace_rpc", {
         method: "tool_inspect_import",
         args: { sourceDir },
       });
       setPendingImport({ kind: "directory", sourceDir, preview });
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "解析微工具文件夹失败。");
+      setError(typeof failure === "string" ? failure : "解析小工具文件夹失败。");
     }
   };
 
@@ -459,7 +459,7 @@ export function ProjectToolsView({
     try {
       const saved = pendingImport.kind === "archive"
         ? await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
-            method: "tool_import_kltool",
+            method: "tool_import_ktool",
             args: { archiveBase64: pendingImport.archiveBase64, projectId: project.id },
           })
         : await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
@@ -517,7 +517,7 @@ export function ProjectToolsView({
       });
       onToolsChanged?.();
     } catch (failure) {
-      setSchemaError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "运行微工具失败。");
+      setSchemaError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "运行小工具失败。");
     } finally {
       setSchemaRunning(false);
     }
@@ -553,9 +553,9 @@ export function ProjectToolsView({
       <input
         ref={importRef}
         type="file"
-        accept=".kltool,.kltool.json,.json,.zip"
+        accept=".ktool,.ktool.json,.json,.zip"
         className="tools-ws-hidden-file"
-        onChange={(e) => { void handleImportKltool(e); }}
+        onChange={(e) => { void handleImportKtool(e); }}
       />
 
       <DeskHeader
@@ -583,7 +583,7 @@ export function ProjectToolsView({
               </Button>
             ) : (
               <Button variant="glass" size="small" onClick={() => onCreateMicroTool(project.id)}>
-                + 新建微工具
+                + 新建小工具
               </Button>
             )}
             <div className="pp-header-more" ref={menuWrapRef}>
@@ -680,7 +680,7 @@ export function ProjectToolsView({
                         onCreateMicroTool(project.id);
                       }}
                     >
-                      <span>新建项目微工具</span>
+                      <span>新建项目小工具</span>
                     </button>
                   )}
                   <button
@@ -692,7 +692,7 @@ export function ProjectToolsView({
                       importRef.current?.click();
                     }}
                   >
-                    <span>导入 .kltool…</span>
+                    <span>导入 .ktool…</span>
                   </button>
                   <button
                     type="button"
@@ -754,7 +754,7 @@ export function ProjectToolsView({
             </p>
             <div className="proj-tools-empty-actions">
               <Button variant="filled" size="small" onClick={() => onCreateMicroTool(project.id)}>
-                + 让伙伴制作项目微工具
+                + 让伙伴制作项目小工具
               </Button>
               {onCreatePlaybook && (
                 <Button variant="glass" size="small" onClick={() => onCreatePlaybook(project.id)}>
@@ -861,7 +861,7 @@ export function ProjectToolsView({
         <div className="proj-tools-move-list">
           {globalCustomTools.length > 0 && (
             <div className="proj-tools-move-group">
-              <div className="proj-tools-move-group-title">全局自定义微工具</div>
+              <div className="proj-tools-move-group-title">全局自定义小工具</div>
               {globalCustomTools.map((tool) => (
                 <div key={tool.id} className="proj-tools-move-row">
                   <div className="proj-tools-move-copy">
@@ -915,12 +915,12 @@ export function ProjectToolsView({
           )}
 
           {!hasMovableGlobalItems && (
-            <div className="proj-tools-move-empty">当前没有可从全局移入的自定义微工具或快捷指令。</div>
+            <div className="proj-tools-move-empty">当前没有可从全局移入的自定义小工具或快捷指令。</div>
           )}
         </div>
       </Modal>
 
-      <KltoolInstallReviewModal
+      <KtoolInstallReviewModal
         preview={pendingImport?.preview ?? null}
         busy={importBusy}
         error={importError}
@@ -963,7 +963,7 @@ export function ProjectToolsView({
           if (selectedTool) return handleClearToolData(selectedTool);
         }}
         onExport={() => {
-          if (selectedTool) return handleExportKltool(selectedTool);
+          if (selectedTool) return handleExportKtool(selectedTool);
         }}
         onRequestDelete={selectedTool
           ? () => {

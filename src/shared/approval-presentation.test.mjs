@@ -358,7 +358,7 @@ test("extractApprovalDetailSummary parses capability_grant metadata and suppress
   const capApproval = makeApproval({
     id: "ap-cap",
     actionKind: "capability_grant",
-    title: "允许「superun 飞书事务助理」开启「Keyline 微工具与扩展」权限？",
+    title: "允许「superun 飞书事务助理」开启「Keyline 小工具与扩展」权限？",
     summary: "为你开发并原生安装「我的待办台账」Keyline 小工具。",
     options: [
       { id: "grant_capability", label: "一键开通并继续", tone: "primary", recommended: true },
@@ -366,7 +366,7 @@ test("extractApprovalDetailSummary parses capability_grant metadata and suppress
     ],
     detail: {
       capability: "extensions",
-      capabilityLabel: "Keyline 微工具与扩展",
+      capabilityLabel: "Keyline 小工具与扩展",
       capabilityDescription: "开发、沙箱自测、安装、运行和管理 Keyline 本地小工具",
       nextStep: "开发并原生安装「我的待办台账」Keyline 小工具",
       reversibility: "two_way",
@@ -377,11 +377,11 @@ test("extractApprovalDetailSummary parses capability_grant metadata and suppress
   assert.equal(meta.shouldRenderChoiceList, false);
   assert.ok(meta.capabilityGrant);
   assert.equal(meta.capabilityGrant.capability, "extensions");
-  assert.equal(meta.capabilityGrant.capabilityLabel, "Keyline 微工具与扩展");
+  assert.equal(meta.capabilityGrant.capabilityLabel, "Keyline 小工具与扩展");
   assert.equal(meta.capabilityGrant.nextStep, "开发并原生安装「我的待办台账」Keyline 小工具");
   const tab = formatApprovalTabLabel(capApproval);
   assert.equal(tab.shortKind, "授权");
-  assert.match(tab.tabLabel, /Keyline 微工具与扩展/);
+  assert.match(tab.tabLabel, /Keyline 小工具与扩展/);
 });
 
 test("extractApprovalDetailSummary extracts explicit actionUrl and falls back to bare URLs inside secret_input summary", () => {
@@ -522,13 +522,13 @@ test("formatApprovalDisplayTitle and formatApprovalTabLabel omit redundant matte
   const nonTaskBrackets = makeApproval({
     id: "ap-cap-keep",
     actionKind: "capability_grant",
-    title: "允许「superun 飞书事务助理」开启「Keyline 微工具与扩展」权限？",
+    title: "允许「superun 飞书事务助理」开启「Keyline 小工具与扩展」权限？",
     summary: "需要开启权限",
     detail: {},
   });
   assert.equal(
     formatApprovalDisplayTitle(nonTaskBrackets, { contextTitle: "苹果审核被拒绝了，看下是什么情况" }),
-    "允许「superun 飞书事务助理」开启「Keyline 微工具与扩展」权限？",
+    "允许「superun 飞书事务助理」开启「Keyline 小工具与扩展」权限？",
   );
 
   const exactContextOnly = makeApproval({

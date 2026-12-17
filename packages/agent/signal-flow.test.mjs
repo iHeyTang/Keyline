@@ -184,7 +184,7 @@ test("SignalFlowEngine: Anti-storm concurrency governor queues excess items and 
   });
 
   const flow = flowStore.upsertFlow({
-    title: "微工具轮询限流测试",
+    title: "小工具轮询限流测试",
     source: { kind: "micro_tool", toolId: "tool_poller", seedExisting: false },
     governor: { maxConcurrentActive: 2, maxDispatchPerRun: 5 },
     target: { kind: "create_matter" },

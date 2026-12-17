@@ -316,7 +316,7 @@ export function ToolSchemaForm({
             <SandboxedHtmlFrame
               mode="interactive"
               html={result.viewHtml}
-              title="微工具视图预览"
+              title="小工具视图预览"
               style={{
                 width: "100%",
                 minHeight: 220,

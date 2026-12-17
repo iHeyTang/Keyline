@@ -405,7 +405,7 @@ export function ContextPreferences({
             aria-selected={contentTab === "tools"}
             onClick={() => setContentTab("tools")}
           >
-            <span>微工具</span>
+            <span>小工具</span>
             <span className="context-routing-tab-count">
               {visibleToolCount}/{enabledTools.length}
             </span>
@@ -444,13 +444,13 @@ export function ContextPreferences({
           )
         ) : (
           enabledTools.length === 0 ? (
-            <div className="flash-content-empty">暂无已启用的微工具。</div>
+            <div className="flash-content-empty">暂无已启用的小工具。</div>
           ) : (
             enabledTools.map((tool) => (
               <SettingsRow
                 key={tool.id}
                 label={tool.title}
-                description={tool.description?.trim() || (tool.sourceKind === "builtin" ? "内置微工具" : "自定义微工具")}
+                description={tool.description?.trim() || (tool.sourceKind === "builtin" ? "内置小工具" : "自定义小工具")}
               >
                 <SettingsSwitch
                   checked={tool.showInLauncher}
@@ -468,7 +468,7 @@ export function ContextPreferences({
       <SettingsGroup title="三种闪派形态">
         <SettingsRow
           label="浮窗闪派"
-          description="全局快捷键呼出闪派浮窗，随时快问快答或调用指令与微工具。"
+          description="全局快捷键呼出闪派浮窗，随时快问快答或调用指令与小工具。"
         >
           <div className="settings-inline-controls flash-mode-keys">
             {launcherShortcut && (

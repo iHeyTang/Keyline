@@ -66,7 +66,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KltoolImportPreview, type MatterDocument, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
+  type KtoolImportPreview, type MatterDocument, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
   type RuntimeProviderRecord, type ScheduleWorkflowMode,
@@ -639,7 +639,7 @@ export function annotateKeylineMcpTool(tool: McpToolDescriptor): McpToolDescript
 }
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const MAX_KLTOOL_ARCHIVE_BYTES = 32 * 1024 * 1024;
+export const MAX_KTOOL_ARCHIVE_BYTES = 32 * 1024 * 1024;
 
 export function isPathInside(root: string, candidate: string): boolean {
   try {
@@ -669,36 +669,36 @@ export function resolveToolPackageSource(
   if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
     const resolvedDir = resolveGrantPath(grant, args.sourceDir);
     if (!existsSync(resolvedDir)) {
-      throw new Error(`找不到指定的微工具文件夹：${resolvedDir}`);
+      throw new Error(`找不到指定的小工具文件夹：${resolvedDir}`);
     }
     return { kind: "directory", sourceDir: resolvedDir, displayPath: resolvedDir };
   }
   if (typeof args.archivePath === "string" && args.archivePath.trim()) {
     const resolvedFile = resolveGrantPath(grant, args.archivePath);
     if (!existsSync(resolvedFile)) {
-      throw new Error(`找不到指定的 .kltool 插件包文件：${resolvedFile}`);
+      throw new Error(`找不到指定的 .ktool 插件包文件：${resolvedFile}`);
     }
     const stat = statSync(resolvedFile);
     if (!stat.isFile()) {
       throw new Error(`指定路径不是有效的插件包文件：${resolvedFile}`);
     }
-    if (stat.size <= 0 || stat.size > MAX_KLTOOL_ARCHIVE_BYTES) {
-      throw new Error(".kltool 文件为空或超出 32 MiB 大小限制。");
+    if (stat.size <= 0 || stat.size > MAX_KTOOL_ARCHIVE_BYTES) {
+      throw new Error(".ktool 文件为空或超出 32 MiB 大小限制。");
     }
     return { kind: "archive", data: readFileSync(resolvedFile), displayPath: resolvedFile };
   }
   if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
     const data = Buffer.from(args.archiveBase64.trim(), "base64");
-    if (data.length === 0 || data.length > MAX_KLTOOL_ARCHIVE_BYTES) {
-      throw new Error(".kltool 包内容为空或超出 32 MiB 大小限制。");
+    if (data.length === 0 || data.length > MAX_KTOOL_ARCHIVE_BYTES) {
+      throw new Error(".ktool 包内容为空或超出 32 MiB 大小限制。");
     }
     return { kind: "archive", data };
   }
-  throw new Error("请提供 sourceDir（本地插件目录）、archivePath（.kltool 文件路径）或 archiveBase64。");
+  throw new Error("请提供 sourceDir（本地插件目录）、archivePath（.ktool 文件路径）或 archiveBase64。");
 }
 
 export function requiresToolImportApproval(
-  preview: KltoolImportPreview,
+  preview: KtoolImportPreview,
   existing: ToolRegistryRecord | undefined,
   agentId: string,
 ): boolean {
@@ -708,7 +708,7 @@ export function requiresToolImportApproval(
   return false;
 }
 
-export function formatToolImportApprovalReason(preview: KltoolImportPreview): string {
+export function formatToolImportApprovalReason(preview: KtoolImportPreview): string {
   const parts: string[] = [];
   parts.push(
     preview.isUpgrade

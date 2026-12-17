@@ -45,7 +45,7 @@ export function formatStagedActionTypeLabel(type: StagedActionType): string {
     case "connector_reply": return "发送外部消息";
     case "github_issue_comment": return "GitHub 评论";
     case "project_wiki_write": return "写入项目 Wiki";
-    case "micro_tool_run": return "运行微工具动作";
+    case "micro_tool_run": return "运行小工具动作";
   }
 }
 

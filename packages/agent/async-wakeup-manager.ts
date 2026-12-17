@@ -178,7 +178,7 @@ export function formatWakeupWatchKindLabel(kind: WakeupWatchKind): string {
   switch (kind) {
     case "command_poll": return "命令轮询";
     case "http_poll": return "接口轮询";
-    case "tool_poll": return "微工具预筛";
+    case "tool_poll": return "小工具预筛";
     case "connector_event": return "外部消息订阅";
     case "file_event": return "文件监听";
     case "webhook_signal": return "回调信号";
@@ -373,7 +373,7 @@ export function buildWakeupConfigSummary(
     }
     case "tool_poll": {
       const mode = config.matchMode ?? "on_non_empty";
-      return `${everyText ? `${everyText} · ` : ""}微工具 ${config.toolId ?? ""}（${mode}）`;
+      return `${everyText ? `${everyText} · ` : ""}小工具 ${config.toolId ?? ""}（${mode}）`;
     }
     case "connector_event": {
       const parts: string[] = [];
@@ -1165,7 +1165,7 @@ export class AsyncWakeupManager {
 
       case "tool_poll": {
         const toolId = rawConfig.toolId?.trim() ?? "";
-        if (!toolId) throw new Error("tool_poll 必须提供要调用的 Keyline 微工具标识（toolId）。");
+        if (!toolId) throw new Error("tool_poll 必须提供要调用的 Keyline 小工具标识（toolId）。");
         rawConfig.toolId = toolId;
         rawConfig.matchMode = rawConfig.matchMode === "on_change" ? "on_change" : "on_non_empty";
         intervalSec = clampInterval(input.intervalSec, DEFAULT_POLL_INTERVAL_SEC);
@@ -1173,7 +1173,7 @@ export class AsyncWakeupManager {
         if (input.baselineText !== undefined) {
           baselineHash = sha1Normalized(input.baselineText);
         }
-        initialSummary = `每 ${intervalSec >= 60 ? `${Math.round(intervalSec / 60)} 分钟` : `${intervalSec} 秒`}运行微工具 ${toolId} 预筛`;
+        initialSummary = `每 ${intervalSec >= 60 ? `${Math.round(intervalSec / 60)} 分钟` : `${intervalSec} 秒`}运行小工具 ${toolId} 预筛`;
         break;
       }
 
@@ -2119,7 +2119,7 @@ export class AsyncWakeupManager {
   private async evaluateToolPoll(watch: WakeupWatchRecord, now: number): Promise<WakeupCheckNowResult> {
     const nextCheckAt = now + (watch.intervalSec ?? DEFAULT_POLL_INTERVAL_SEC) * 1_000;
     if (!this.deps.runMicroTool) {
-      return this.handleProbeError(watch, "当前运行时未挂载微工具预筛执行器", undefined, now, nextCheckAt);
+      return this.handleProbeError(watch, "当前运行时未挂载小工具预筛执行器", undefined, now, nextCheckAt);
     }
     const toolId = watch.config.toolId ?? "";
     const gateMode = watch.config.matchMode === "on_change" ? "on_change" : "on_non_empty";
@@ -2140,7 +2140,7 @@ export class AsyncWakeupManager {
 
       if (gateMode === "on_change" && !watch.baselineHash && gate.shouldWakeAgent) {
         // Seed first non-empty output as baseline if no baseline was supplied
-        const summary = "已采集微工具初始基线，等待变更";
+        const summary = "已采集小工具初始基线，等待变更";
         const updated = this.store.recordCheck(watch.id, {
           checkedAt: now,
           nextCheckAt,
@@ -2155,7 +2155,7 @@ export class AsyncWakeupManager {
       }
 
       if (gate.shouldWakeAgent) {
-        const summary = `微工具 ${toolId} 预筛命中唤醒条件`;
+        const summary = `小工具 ${toolId} 预筛命中唤醒条件`;
         const fired = this.fireWakeup(watch, {
           reason: "matched",
           summary,
@@ -2169,7 +2169,7 @@ export class AsyncWakeupManager {
         return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
       }
 
-      const summary = gate.skipReason ?? "微工具预筛未命中条件，继续等待";
+      const summary = gate.skipReason ?? "小工具预筛未命中条件，继续等待";
       const updated = this.store.recordCheck(watch.id, {
         checkedAt: now,
         nextCheckAt,

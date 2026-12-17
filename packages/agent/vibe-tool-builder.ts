@@ -24,7 +24,7 @@ function sanitizeSlug(raw: string): string {
 
 function defaultLocalMicroToolDraft(brief: string, titleHint?: string): VibeMicroToolDraft {
   const lower = brief.toLowerCase();
-  const baseTitle = (titleHint?.trim() || brief.split(/\r?\n/)[0]?.trim() || "快捷微工具")
+  const baseTitle = (titleHint?.trim() || brief.split(/\r?\n/)[0]?.trim() || "快捷小工具")
     .replace(/^[#>*\-\d.\s]+/, "")
     .slice(0, 28);
 
@@ -148,7 +148,7 @@ export default async function run(input) {
   return {
     slug: sanitizeSlug("quick-text-tool"),
     title: baseTitle || "快捷文本处理工具",
-    description: brief.trim().slice(0, 140) || "零 Token 本机可复用微工具。",
+    description: brief.trim().slice(0, 140) || "零 Token 本机可复用小工具。",
     permissions: [],
     inputSchema: {
       type: "object",
@@ -208,8 +208,8 @@ export async function draftVibeMicroTool(options: {
 
   try {
     const systemPrompt = [
-      "你是 Keyline 微工具构建器（Vibe Micro-Tools）。",
-      "把用户的可复用任务需求封装成一个零外部依赖的 Node.js ESM 微工具。",
+      "你是 Keyline 小工具构建器（Vibe Micro-Tools）。",
+      "把用户的可复用任务需求封装成一个零外部依赖的 Node.js ESM 小工具。",
       "严格只输出一个合法 JSON 对象，字段如下：",
       '{"slug":"lowercase-slug","title":"简短中文名(<=18字)","description":"一句话说明","permissions":[],"inputSchema":{"type":"object","properties":{},"required":[]},"code":"export default async function run(input) { ... return { output }; }"}',
       "规则：",
@@ -302,20 +302,20 @@ export function publishVibeMicroTool(options: {
   if (!title) throw new Error("请填写小工具名称。");
   const code = options.code.trim();
   if (!code || code.length > 120_000) {
-    throw new Error("微工具脚本不能为空或超过 120 KB。");
+    throw new Error("小工具脚本不能为空或超过 120 KB。");
   }
   const ui = detectMicroToolUiMode(code, options.ui);
   if (ui === "a2ui") {
     const hasAsyncInit = /\bexport\s+async\s+function\s+(?:init|onInit|render)\b|\bexport\s+const\s+(?:init|onInit|render)\s*=\s*async\b/.test(code);
     if (hasAsyncInit) {
-      throw new Error("A2UI 微工具的 init / render 必须是同步函数（禁止使用 async）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
+      throw new Error("A2UI 小工具的 init / render 必须是同步函数（禁止使用 async）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
     }
     const hasEntry = /\bexport\s+function\s+(?:init|onInit|render)\b|\bexport\s+const\s+(?:init|onInit|render)\b|\bexport\s+default\b/.test(code);
     if (!hasEntry) {
-      throw new Error("A2UI 交互微工具脚本需要导出同步的 `init(input, ctx)` / `render(input, ctx)` 或 `export default`。");
+      throw new Error("A2UI 交互小工具脚本需要导出同步的 `init(input, ctx)` / `render(input, ctx)` 或 `export default`。");
     }
   } else if (!code.includes("export default")) {
-    throw new Error("微工具脚本需要包含 `export default async function run(input)`。");
+    throw new Error("小工具脚本需要包含 `export default async function run(input)`。");
   }
 
   const manifest = validateMicroToolManifest({

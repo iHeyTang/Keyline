@@ -109,7 +109,7 @@ export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
   switch (kind) {
     case "feishu_bitable": return "飞书多维表格";
     case "connector_event": return "外部渠道消息";
-    case "micro_tool": return "微工具轮询";
+    case "micro_tool": return "小工具轮询";
     case "github_repo": return "GitHub 仓库";
     case "web_url": return "网页变更";
     case "folder": return "本地目录";
@@ -119,7 +119,7 @@ export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
 
 export function formatSignalTargetKindLabel(kind: SignalTargetConfig["kind"]): string {
   switch (kind) {
-    case "run_micro_tool": return "0-Token 微工具";
+    case "run_micro_tool": return "0-Token 小工具";
     case "create_matter": return "新建任务";
     case "wake_or_create_matter": return "续接/新建任务";
     case "write_knowledge": return "写入知识库/记忆";

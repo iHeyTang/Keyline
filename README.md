@@ -2,7 +2,7 @@
 
 Keyline 是一个本地优先（Local-First）、多引擎驱动的桌面 AI 伙伴工作台与原生启动器，基于 Tauri 2、Rust、React 19、TypeScript 与 Node 22 构建。
 
-它将**原生桌面唤起体验**（双击 Command 浮窗、右键长按随境面板、截图标注贴图、系统剪贴板、语音听写与 Mofli 桌宠）与**多伙伴自主协同工作台**（多引擎调度、人机接管内置浏览器、A2UI 0-Token 微工具、项目 Wiki 与统一记忆、全渠道外部连接器、无人值守自动化）融合为统一桌面环境。
+它将**原生桌面唤起体验**（双击 Command 浮窗、右键长按随境面板、截图标注贴图、系统剪贴板、语音听写与 Mofli 桌宠）与**多伙伴自主协同工作台**（多引擎调度、人机接管内置浏览器、A2UI 0-Token 小工具、项目 Wiki 与统一记忆、全渠道外部连接器、无人值守自动化）融合为统一桌面环境。
 
 ---
 
@@ -10,7 +10,7 @@ Keyline 是一个本地优先（Local-First）、多引擎驱动的桌面 AI 伙
 
 ### 1. 原生桌面入口与随境交互
 - **快速启动浮窗（Launcher）**：macOS 默认双击 `Command`、Windows 默认 `Ctrl + Shift + Space` 唤出（可在「设置 → 快捷键」自定义）；支持应用与本机文件检索、0-Token 本地速算/换算/编码转换、快捷指令（Playbook）与直达伙伴对话。macOS 26+ 使用原生 `NSGlassEffectView` Liquid Glass 材质。
-- **随境面板（Context Panel）**：右键长按（默认 200ms）读取前台应用、选中文本、链接或文件上下文，按场景匹配对应快捷指令、微工具与伙伴操作。
+- **随境面板（Context Panel）**：右键长按（默认 200ms）读取前台应用、选中文本、链接或文件上下文，按场景匹配对应快捷指令、小工具与伙伴操作。
 - **截图标注与贴图**：内置轻量化截图标注、隐私马赛克与屏幕置顶贴图。
 - **桌面伙伴（Mofli Desktop Pet）**：常驻桌面的轻量伙伴形象，支持通知气泡、任务进度提醒、拖放文件派活与快捷审批。
 
@@ -21,13 +21,13 @@ Keyline 是一个本地优先（Local-First）、多引擎驱动的桌面 AI 伙
   - 5 级执行安全模式（`readonly` / `approve_high_risk` / `workspace_write` / `auto_approve` / `full_auto`）。
   - 结构化决策卡（`boss_ask_decision`），支持“记住此偏好”自动沉淀为长期记忆。
   - **零上下文机密盲填（`boss_request_secret`）**：敏感 Token / 密码由原生桌面宿主直写系统钥匙串，明文永不进入对话历史。
-  - **按需动态授权（`boss_request_capability`）**：伙伴缺少微工具/管理权限时发起一键开通卡，确认后自动续跑。
+  - **按需动态授权（`boss_request_capability`）**：伙伴缺少小工具/管理权限时发起一键开通卡，确认后自动续跑。
 
 ### 3. 四大能力体系（清晰的边界分工）
 | 能力形态 | 定位 | 典型触发方式 |
 | --- | --- | --- |
 | **快捷指令（Shortcut / Playbook）** | 可复用的 AI 提问与参数化流程模板（全局或项目专属） | 对话 `/`、随境面板、浮窗闪派、`keyline://run` |
-| **微工具（A2UI Micro-Tool）** | 纯本地 0-Token 秒开交互面板与 `.kltool` v2 多文件插件包（支持 `global` / `project` / `project_bound` 作用域与独立 `ctx.secrets`） | 工具台、项目工具箱、对话伴随侧栏、独立置顶小窗 |
+| **小工具（A2UI Micro-Tool）** | 纯本地 0-Token 秒开交互面板与 `.ktool` v2 多文件插件包（支持 `global` / `project` / `project_bound` 作用域与独立 `ctx.secrets`） | 工具台、项目工具箱、对话伴随侧栏、独立置顶小窗 |
 | **自动化（Automation）** | 定时日程（Cron）、文件夹监听（Folder Watcher）、GitHub 仓库监听与两段式 0-Token 预筛门控 | 无人值守后台自动运行，命中条件才唤醒大模型 |
 | **技能（SKILL）** | 面向伙伴的长期方法论、规范文档与配套脚本（支持 SkillHub 与 Git 上游同步） | 按需自动加载或对话中 `$技能名` 显式点名 |
 
@@ -51,10 +51,10 @@ Keyline 是一个本地优先（Local-First）、多引擎驱动的桌面 AI 伙
 | --- | --- |
 | `src/app/` | WebView 入口、错误边界与窗口外壳 |
 | `src/panels/` | 主工作台、启动浮窗、随境面板、事项 X-Ray、内置浏览器、桌宠、截图标注与项目 Wiki 界面 |
-| `src/a2ui/` | Keyline A2UI 声明式原生微工具渲染器、内置控制器与独立置顶工具窗 |
+| `src/a2ui/` | Keyline A2UI 声明式原生小工具渲染器、内置控制器与独立置顶工具窗 |
 | `src/settings/` | 引擎运行时、外部连接、技能管理、快捷键、系统权限、用量统计与备份设置 |
 | `src/shared/` | 共享模型、安全模式、快速转换器、输入法防误触与平台能力探测 |
-| `packages/agent/` | 本地 Agent 引擎、SQLite 存储、MCP Bridge、多引擎适配器、编排器、微工具沙箱运行时与连接器 |
+| `packages/agent/` | 本地 Agent 引擎、SQLite 存储、MCP Bridge、多引擎适配器、编排器、小工具沙箱运行时与连接器 |
 | `packages/ui/` | Keyline 共享原生风格 React 组件库与设计 Token |
 | `packages/sdk/` | Keyline 扩展 SDK 类型定义 |
 | `src-tauri/src/` | Rust 原生宿主（窗口管理、全局快捷键、辅助功能上下文、系统钥匙串、原生浏览器、截图与语音听写） |

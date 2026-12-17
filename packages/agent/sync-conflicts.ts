@@ -1,4 +1,4 @@
-import { sha256Hex } from "./kltool-zip.ts";
+import { sha256Hex } from "./ktool-zip.ts";
 
 export type SyncConflictEntityType =
   | "agent"

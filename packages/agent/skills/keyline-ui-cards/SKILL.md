@@ -175,9 +175,9 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 
 ## 1.5 对话内联 A2UI 工具小窗（`keyline_render_tool`）
 
-Keyline 内置工具与自定义微工具均基于同一套 A2UI 协议，可以直接以**可交互工具小窗**形式嵌入对话流对应位置（0 Token 渲染，支持在消息内直接切美化/树形/压缩/编辑、并排对比、复制或在右侧边栏打开）。
+Keyline 内置工具与自定义小工具均基于同一套 A2UI 协议，可以直接以**可交互工具小窗**形式嵌入对话流对应位置（0 Token 渲染，支持在消息内直接切美化/树形/压缩/编辑、并排对比、复制或在右侧边栏打开）。
 
-- **何时使用**：回复中需要向用户展示**结构化 JSON 配置/接口载荷**（`keyline.json-viewer`）、**两段文本/配置差异**（`keyline.diff`）、**可扫二维码**（`keyline.qr-code`）、**色值与对比度**（`keyline.color-picker`）、**单位换算/计算结果**（`keyline.calc-converter`），或任何已安装的 **A2UI 自定义微工具**时，**不要直接把整段单行 JSON 或原始 diff 甩在普通代码块里**。
+- **何时使用**：回复中需要向用户展示**结构化 JSON 配置/接口载荷**（`keyline.json-viewer`）、**两段文本/配置差异**（`keyline.diff`）、**可扫二维码**（`keyline.qr-code`）、**色值与对比度**（`keyline.color-picker`）、**单位换算/计算结果**（`keyline.calc-converter`），或任何已安装的 **A2UI 自定义小工具**时，**不要直接把整段单行 JSON 或原始 diff 甩在普通代码块里**。
 - **调用方式**：调用 `keyline_render_tool({ toolId, input, title?, inputFilePath?, projectId?, height? })`，然后把返回的 1 行 `embedSnippet`（标准 ```` ```a2ui ```` 块）**原样贴在正文对应位置**即可（无需手工转义或重复输出原始 JSON，也支持通过 `inputFilePath` 直接读取本地文件零冗余 Token）。
 - **外部渠道兼容**：同一段 `embedSnippet` 在 Keyline 桌面端渲染为实时可交互的 A2UI 工具小窗；发送到飞书/微信/钉钉等外部渠道时，宿主会自动降级为美观的格式化 JSON/diff/摘要文本，不会泄露原始协议 JSON。
 
@@ -210,7 +210,7 @@ Keyline 内置工具与自定义微工具均基于同一套 A2UI 协议，可以
 - 提及/唤起伙伴：`[伙伴名](keyline://agent/<agentId>?prefill=具体要该伙伴完成的事项)`（请使用伙伴列表中的完整 `id`，如 `agent:xxxx`；若当前语境明确建议由该伙伴完成某件具体事项，请务必在 `?prefill=` 中附上清晰完整的行动指令，用户在任务中点击即可直接带入 `@伙伴 行动指令` 并在当前任务唤起其介入；仅在单纯提及伙伴且无明确待办动作时省略 `?prefill=`）
 - 跳转伙伴配置：`[配置](keyline://agent/<agentId>/config)`
 - 跳转任务详情：`[任务名](keyline://task/<taskId>)`
-- 跳转指定微工具：`[工具名](keyline://tool/<toolId>)`
+- 跳转指定小工具：`[工具名](keyline://tool/<toolId>)`
 - 跳转工具工作台：`[工具台](keyline://tools)`
 - 引用交付产物：`[文件名](keyline://artifact/<artifactId>)`（仅在正文句子里顺手引用某个文件、或回指历史轮次产物时使用；本轮通过 `artifact_publish` 或 `outputs/` 发布的产物均走磁盘流式存储、无 16/64 MB 上限，且会自动在回复下方渲染为原生卡片，**不要再把它们逐条罗列成一排胶囊链接**；也不要把本地绝对路径或 `file://` 写成 Markdown 链接，会被过滤成纯文本，提及本地目录请用反引号行内代码）
 - 跳转收件箱：`[收件箱](keyline://inbox)`

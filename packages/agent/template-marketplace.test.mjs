@@ -9,10 +9,10 @@ import { AgentStore } from "./store.ts";
 import { TemplateMarketplaceClient } from "./template-marketplace-client.ts";
 import {
   buildPackDraftPreflight,
-  exportKlpackArchive,
+  exportKpackArchive,
   findRemixSourceForEntities,
-  inspectKlpackArchive,
-  installKlpackArchive,
+  inspectKpackArchive,
+  installKpackArchive,
   listInstalledTemplates,
 } from "./template-pack.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
@@ -32,9 +32,9 @@ function createSampleCustomMicroTool(store, rootTmp) {
       {
         schemaVersion: 2,
         slug: "hello-calc",
-        title: "示例微工具",
+        title: "示例小工具",
         version: "1.0.0",
-        description: "纯本地示例 A2UI 微工具",
+        description: "纯本地示例 A2UI 小工具",
         entry: "command.mjs",
         ui: "a2ui",
         permissions: ["storage", "fs:write"],
@@ -112,9 +112,9 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.ok(preflight.sanitization.redactedCount >= 2);
 
   // 2. Export full bundle including linked dependencies
-  const exported = exportKlpackArchive(store, {
+  const exported = exportKpackArchive(store, {
     title: "发布守护全套方案",
-    summary: "包含伙伴、指令、微工具、技能与定时草稿",
+    summary: "包含伙伴、指令、小工具、技能与定时草稿",
     category: "ops",
     tags: ["release", "ops"],
     agentIds: [partner.id],
@@ -143,12 +143,12 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   t.after(() => storeB.close());
   seedTestTeam(storeB.workspace);
 
-  const preview = inspectKlpackArchive(storeB, exported.archiveBase64);
+  const preview = inspectKpackArchive(storeB, exported.archiveBase64);
   assert.equal(preview.checksumVerified, true);
   assert.ok(preview.toolPreviews["hello-calc"]);
   assert.ok(preview.toolPreviews["hello-calc"].permissions.includes("fs:write"));
 
-  const installed = installKlpackArchive(storeB, exported.archiveBase64, {
+  const installed = installKpackArchive(storeB, exported.archiveBase64, {
     source: "cloud",
     sourceSlug: "release-guard-suite",
     sourceAuthorName: "alice",
@@ -197,7 +197,7 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.equal(remixRef?.authorName, "alice");
 });
 
-test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RPC installs offline .klpack archives cleanly", async (t) => {
+test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RPC installs offline .kpack archives cleanly", async (t) => {
   const dir = makeTempDir(t, "kl-market-clean-");
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
@@ -252,11 +252,11 @@ test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RP
     /未找到模板/,
   );
 
-  // 3. Offline .klpack export -> inspect -> install still works end-to-end via AgentEngine RPC
+  // 3. Offline .kpack export -> inspect -> install still works end-to-end via AgentEngine RPC
   const tool = createSampleCustomMicroTool(store, dir);
-  const exported = await engine.handle("marketplace_export_klpack", {
-    title: "本地微工具包",
-    summary: "离线导出的示例微工具",
+  const exported = await engine.handle("marketplace_export_kpack", {
+    title: "本地小工具包",
+    summary: "离线导出的示例小工具",
     category: "engineering",
     tags: ["local"],
     toolIds: [tool.id],

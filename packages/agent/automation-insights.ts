@@ -51,9 +51,9 @@ export function analyzeAutomationOptimizationInsights(params: {
           targetTitle: sched.title,
           severity: sched.cadence === "hourly" ? "high" : "medium",
           kind: "add_zero_token_gate",
-          title: `为「${sched.title}」挂载 0-Token 预筛微工具`,
+          title: `为「${sched.title}」挂载 0-Token 预筛小工具`,
           description: repeatCount >= 2
-            ? `最近 ${history.length} 次运行中有 ${repeatCount} 次结论高度重复，挂载本地预筛微工具（仅变化时唤醒大模型）可大幅节省 Token。`
+            ? `最近 ${history.length} 次运行中有 ${repeatCount} 次结论高度重复，挂载本地预筛小工具（仅变化时唤醒大模型）可大幅节省 Token。`
             : `高频定时任务每次都会直接唤醒大模型，建议先用 0-Token 预筛脚本做本地数据拉取与变化检测。`,
           estimatedSavingsLabel: sched.cadence === "hourly" ? "预计省流 70%~90%" : "预计省流 40%~70%",
         });
@@ -70,7 +70,7 @@ export function analyzeAutomationOptimizationInsights(params: {
         severity: "medium",
         kind: "switch_on_change_gate",
         title: `将「${sched.title}」的两段式门控切换为“仅变化时唤醒”`,
-        description: "该日程已绑定预筛微工具，但门控模式仍为“每次都唤醒大模型”，切换为 on_change 可在结果无变化时 0 Token 跳过。",
+        description: "该日程已绑定预筛小工具，但门控模式仍为“每次都唤醒大模型”，切换为 on_change 可在结果无变化时 0 Token 跳过。",
         estimatedSavingsLabel: "预计省流 50%+",
       });
     }

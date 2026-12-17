@@ -578,7 +578,7 @@ const KEYLINE_MCP_WORKSPACE_WRITE_RE =
 /**
  * Shared fast-path permission classifier for Keyline's own local MCP tools
  * (used across Claude Stream, Codex, and ACP adapters).
- * Mutating/high-risk actions (e.g. importing elevated `.kltool` packages or deleting tools/schedules)
+ * Mutating/high-risk actions (e.g. importing elevated `.ktool` packages or deleting tools/schedules)
  * trigger Keyline's own rich approval cards inside `LocalMcpBridge`, so the runtime layer
  * should not double-prompt or misclassify them as shell commands.
  */

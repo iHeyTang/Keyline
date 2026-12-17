@@ -61,13 +61,13 @@ test("isOpaqueAttachmentName distinguishes generic screenshot/camera filenames f
 
 test("prepareMatterTitlePromptBody unwraps micro-tool boilerplate cleanly", () => {
   const wrapped = [
-    "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地微工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。",
+    "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地小工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。",
     "",
     "【工具需求】",
     "每天自动巡检 GitLab MR 列表并高亮超时未评审的条目",
   ].join("\n");
   const prepared = prepareMatterTitlePromptBody(wrapped);
-  assert.match(prepared, /^目标：制作 Keyline 本地微工具/);
+  assert.match(prepared, /^目标：制作 Keyline 本地小工具/);
   assert.match(prepared, /每天自动巡检 GitLab MR 列表并高亮超时未评审的条目/);
   assert.doesNotMatch(prepared, /keyline-micro-tools/);
 });
