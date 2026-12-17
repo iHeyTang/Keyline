@@ -26,6 +26,7 @@ export interface CloudMetaResponse {
   apiBaseUrl: string;
   wsUrl: string;
   registrationPolicy: RegistrationPolicy;
+  oauthProviders?: Array<{ provider: "github" | "google"; configured: boolean }>;
   publicSite?: PublicSiteMeta;
 }
 
@@ -63,8 +64,7 @@ export interface CloudBridgeSnapshot {
   session: StoredSession | null;
   wsStatus: BridgeWsStatus;
   devices: CloudDevice[];
-  selectedDeviceId: string | null;
-  targetOnline: boolean;
+  pendingApprovals: Array<Record<string, unknown>>;
   lastError: string | null;
   kickedReason: string | null;
 }
@@ -91,7 +91,6 @@ export class CloudApiError extends Error {
 
 const SESSION_KEY = "keyline_cloud_web_session_v1";
 const DEVICE_ID_KEY = "keyline_cloud_web_device_id_v1";
-const SELECTED_WORKSTATION_KEY = "keyline_cloud_web_workstation_v1";
 
 function getOrCreateWebDeviceId(): string {
   try {
@@ -159,22 +158,6 @@ async function rawRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   return json as T;
 }
 
-interface PendingRpcCall {
-  resolve: (value: unknown) => void;
-  reject: (err: Error) => void;
-  timer: number;
-}
-
-interface ChunkAssembly {
-  kind: "rpc:response" | "rpc:event";
-  reqId?: string;
-  event?: string;
-  totalChunks: number;
-  receivedCount: number;
-  parts: string[];
-  updatedAt: number;
-}
-
 type EventListenerFn = (payload: unknown) => void;
 type StateListenerFn = () => void;
 
@@ -183,8 +166,7 @@ class CloudWebBridge {
   private session: StoredSession | null = null;
   private wsStatus: BridgeWsStatus = "disconnected";
   private devices: CloudDevice[] = [];
-  private selectedDeviceId: string | null = null;
-  private targetOnline = false;
+  private pendingApprovals: Array<Record<string, unknown>> = [];
   private lastError: string | null = null;
   private kickedReason: string | null = null;
   private cachedSnapshot: CloudBridgeSnapshot | null = null;
@@ -192,21 +174,16 @@ class CloudWebBridge {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
+  private refreshWorkspaceTimer: number | null = null;
+  private pendingRefreshChannelId: string | null = null;
   private reconnectAttempt = 0;
   private refreshInFlight: Promise<StoredSession> | null = null;
 
-  private pendingRpc = new Map<string, PendingRpcCall>();
-  private chunkAssemblies = new Map<string, ChunkAssembly>();
   private eventListeners = new Map<string, Set<EventListenerFn>>();
   private stateListeners = new Set<StateListenerFn>();
 
   constructor() {
     this.session = this.loadStoredSession();
-    try {
-      this.selectedDeviceId = window.localStorage.getItem(SELECTED_WORKSTATION_KEY) || null;
-    } catch {
-      this.selectedDeviceId = null;
-    }
   }
 
   private loadStoredSession(): StoredSession | null {
@@ -244,8 +221,7 @@ class CloudWebBridge {
         session: this.session,
         wsStatus: this.wsStatus,
         devices: this.devices,
-        selectedDeviceId: this.selectedDeviceId,
-        targetOnline: this.targetOnline,
+        pendingApprovals: this.pendingApprovals,
         lastError: this.lastError,
         kickedReason: this.kickedReason,
       };
@@ -258,6 +234,42 @@ class CloudWebBridge {
     for (const listener of this.stateListeners) {
       listener();
     }
+    this.emitEvent("cloud-state-update", this.buildCloudStatusSnapshot());
+  }
+
+  buildCloudStatusSnapshot(): Record<string, unknown> {
+    const onlineWorkstations = this.devices.filter((d) => d.online && isDesktopWorkstationDevice(d));
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const wsProtocol = typeof window !== "undefined" && window.location.protocol === "https:" ? "wss:" : "ws:";
+    const defaultWsUrl = typeof window !== "undefined" ? `${wsProtocol}//${window.location.host}/v1/ws` : "";
+    return {
+      signedIn: Boolean(this.session),
+      serverUrl: origin,
+      defaultServerUrl: origin,
+      isCustomServer: false,
+      deviceId: this.session?.deviceId ?? "",
+      deviceName: this.session?.deviceName ?? "Keyline 网页工作台",
+      platform: "web",
+      arch: "",
+      user: this.session?.user ?? null,
+      regionRouting: this.session
+        ? {
+            region: this.session.user.region || this.meta?.region || "cn-hangzhou",
+            apiBaseUrl: this.meta?.apiBaseUrl || origin,
+            wsUrl: this.meta?.wsUrl || defaultWsUrl,
+            storageEndpoint: "",
+          }
+        : null,
+      wsStatus: this.wsStatus,
+      latestSyncSeq: 0,
+      devices: this.devices,
+      onlineWorkstationCount: onlineWorkstations.length,
+      remotePendingApprovals: this.pendingApprovals,
+      activeRemoteRuns: [],
+      oauthProviders: Array.isArray(this.meta?.oauthProviders) ? this.meta.oauthProviders : [],
+      registrationPolicy: this.meta?.registrationPolicy,
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    };
   }
 
   addEventListener(event: string, listener: EventListenerFn): () => void {
@@ -293,9 +305,10 @@ class CloudWebBridge {
       this.meta = await rawRequest<CloudMetaResponse>("/v1/meta/region");
       this.emitState();
     } catch {
-      // keep working if offline briefly
+      // ignore transient offline
     }
     if (this.session) {
+      void this.refreshDevices();
       this.connectRealtime();
     }
   }
@@ -363,6 +376,7 @@ class CloudWebBridge {
     this.lastError = null;
     this.saveStoredSession(next);
     this.emitState();
+    void this.refreshDevices();
     this.connectRealtime();
     return next;
   }
@@ -416,13 +430,44 @@ class CloudWebBridge {
 
   async authedJson<T>(path: string, init: RequestInit = {}): Promise<T> {
     const active = await this.ensureFreshSession();
-    return rawRequest<T>(path, {
-      ...init,
-      headers: {
-        ...(init.headers as Record<string, string> | undefined),
-        Authorization: `Bearer ${active.accessToken}`,
-      },
+    try {
+      return await rawRequest<T>(path, {
+        ...init,
+        headers: {
+          ...(init.headers as Record<string, string> | undefined),
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+    } catch (err) {
+      if (err instanceof CloudApiError && err.status === 401 && this.session) {
+        this.session = { ...this.session, expiresAt: 0 };
+        const refreshed = await this.ensureFreshSession();
+        return rawRequest<T>(path, {
+          ...init,
+          headers: {
+            ...(init.headers as Record<string, string> | undefined),
+            Authorization: `Bearer ${refreshed.accessToken}`,
+          },
+        });
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Executes an account-level Unified Cloud Workspace RPC directly against Keyline-Cloud Postgres.
+   * Works 100% even when ALL desktop computers are offline; automatically dispatches or queues
+   * workstation jobs as needed.
+   */
+  async invokeCloudWorkspaceRpc<T = unknown>(
+    method: string,
+    args: Record<string, unknown> = {},
+  ): Promise<T> {
+    const res = await this.authedJson<{ ok: boolean; result: T; message?: string }>("/v1/workspace/rpc", {
+      method: "POST",
+      body: JSON.stringify({ method, args }),
     });
+    return res.result;
   }
 
   async uploadRelayAttachment(file: Blob, filename: string, mimeType: string): Promise<{
@@ -438,7 +483,6 @@ class CloudWebBridge {
     }>("/v1/attachments/presign-upload", {
       method: "POST",
       body: JSON.stringify({
-        ...(this.selectedDeviceId ? { targetDeviceId: this.selectedDeviceId } : {}),
         filename: filename || "attachment.bin",
         mimeType: mimeType || "application/octet-stream",
         sizeBytes: file.size,
@@ -464,12 +508,32 @@ class CloudWebBridge {
     };
   }
 
+  async refreshDevices(): Promise<Record<string, unknown>> {
+    if (!this.session) return this.buildCloudStatusSnapshot();
+    try {
+      const res = await this.authedJson<{ devices: CloudDevice[] }>("/v1/devices");
+      if (Array.isArray(res.devices)) {
+        const currentId = this.session.deviceId;
+        this.devices = res.devices.map((d) => ({ ...d, isCurrentDevice: d.deviceId === currentId }));
+        this.emitState();
+      }
+    } catch {
+      // ignore transient error
+    }
+    return this.buildCloudStatusSnapshot();
+  }
+
+  async kickDevice(deviceId: string): Promise<void> {
+    await this.authedJson(`/v1/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+    await this.refreshDevices();
+  }
+
   async logout(): Promise<void> {
     const current = this.session;
     this.disconnectRealtime();
     this.session = null;
     this.devices = [];
-    this.targetOnline = false;
+    this.pendingApprovals = [];
     this.lastError = null;
     this.kickedReason = null;
     this.saveStoredSession(null);
@@ -482,38 +546,9 @@ class CloudWebBridge {
           body: JSON.stringify({ refreshToken: current.refreshToken }),
         });
       } catch {
-        // ignore remote logout error
+        // ignore
       }
     }
-  }
-
-  async refreshDevices(): Promise<void> {
-    if (!this.session) return;
-    try {
-      const res = await this.authedJson<{ devices: CloudDevice[] }>("/v1/devices");
-      if (Array.isArray(res.devices)) {
-        this.applyDeviceList(res.devices);
-      }
-    } catch {
-      // ignore transient error
-    }
-  }
-
-  selectWorkstation(deviceId: string): void {
-    if (this.selectedDeviceId === deviceId) return;
-    this.selectedDeviceId = deviceId;
-    try {
-      window.localStorage.setItem(SELECTED_WORKSTATION_KEY, deviceId);
-    } catch {
-      // ignore
-    }
-    const dev = this.devices.find((d) => d.deviceId === deviceId);
-    this.targetOnline = Boolean(dev?.online);
-    this.rejectAllPendingRpc("已切换目标工作站。");
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.sendFrame({ type: "rpc:subscribe", targetDeviceId: deviceId });
-    }
-    this.emitState();
   }
 
   connectRealtime(): void {
@@ -534,8 +569,6 @@ class CloudWebBridge {
 
   disconnectRealtime(): void {
     this.clearTimers();
-    this.rejectAllPendingRpc("已断开官方云连接。");
-    this.chunkAssemblies.clear();
     if (this.ws) {
       const sock = this.ws;
       this.ws = null;
@@ -569,10 +602,12 @@ class CloudWebBridge {
       this.lastError = null;
       this.emitState();
       this.heartbeatTimer = window.setInterval(() => {
-        this.sendFrame({
-          type: "presence:heartbeat",
-          capabilities: { supportsWorkstation: false, isWebClient: true },
-        });
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({
+            type: "presence:heartbeat",
+            capabilities: { supportsWorkstation: false, isWebClient: true },
+          }));
+        }
       }, 25_000);
     };
 
@@ -588,7 +623,6 @@ class CloudWebBridge {
     socket.onclose = (ev) => {
       if (this.ws === socket) this.ws = null;
       this.clearTimers();
-      this.rejectAllPendingRpc("官方云实时通道正在重连…");
       if (!this.session) {
         this.wsStatus = "disconnected";
         this.emitState();
@@ -603,7 +637,7 @@ class CloudWebBridge {
     };
 
     socket.onerror = () => {
-      // onclose triggers reconnect
+      // onclose schedules reconnect
     };
   }
 
@@ -628,104 +662,59 @@ class CloudWebBridge {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (this.refreshWorkspaceTimer !== null) {
+      window.clearTimeout(this.refreshWorkspaceTimer);
+      this.refreshWorkspaceTimer = null;
+    }
   }
 
-  private sendFrame(payload: Record<string, unknown>): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify(payload));
-    return true;
-  }
-
-  private applyDeviceList(rawDevices: CloudDevice[]): void {
-    const currentId = this.session?.deviceId;
-    this.devices = rawDevices.map((d) => ({
-      ...d,
-      isCurrentDevice: d.deviceId === currentId,
-    }));
-
-    const workstations = this.devices.filter(isDesktopWorkstationDevice);
-    const currentSelected = workstations.find((d) => d.deviceId === this.selectedDeviceId);
-
-    let nextSelectedId = currentSelected?.deviceId ?? null;
-    if (!currentSelected || !currentSelected.online) {
-      const onlineTunnel = workstations.find((d) => d.online && d.capabilities?.supportsRpcTunnel);
-      const anyOnline = workstations.find((d) => d.online);
-      const fallback = onlineTunnel ?? anyOnline ?? currentSelected ?? workstations[0] ?? null;
-      nextSelectedId = fallback?.deviceId ?? null;
+  private scheduleWorkspaceRefresh(channelId?: string): void {
+    if (channelId && channelId.trim()) {
+      this.pendingRefreshChannelId = channelId.trim();
     }
-
-    const changedTarget = nextSelectedId !== this.selectedDeviceId;
-    this.selectedDeviceId = nextSelectedId;
-    if (nextSelectedId) {
-      try {
-        window.localStorage.setItem(SELECTED_WORKSTATION_KEY, nextSelectedId);
-      } catch {
-        // ignore
-      }
-    }
-
-    const activeTarget = workstations.find((d) => d.deviceId === nextSelectedId);
-    this.targetOnline = Boolean(activeTarget?.online);
-
-    if (nextSelectedId && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.sendFrame({ type: "rpc:subscribe", targetDeviceId: nextSelectedId });
-    }
-    if (changedTarget) {
-      this.rejectAllPendingRpc("正在切换到在线电脑工作站…");
-    }
-    this.emitState();
+    if (this.refreshWorkspaceTimer !== null) return;
+    this.refreshWorkspaceTimer = window.setTimeout(() => {
+      this.refreshWorkspaceTimer = null;
+      const cid = this.pendingRefreshChannelId;
+      this.pendingRefreshChannelId = null;
+      void this.invokeCloudWorkspaceRpc("snapshot", cid ? { channelId: cid } : {})
+        .then((snap) => {
+          if (snap) this.emitEvent("agent-event", snap);
+        })
+        .catch(() => {});
+    }, 180);
   }
 
   private handleWsFrame(msg: Record<string, unknown>): void {
     const type = String(msg.type || "");
+    const currentId = this.session?.deviceId;
+
     if (type === "welcome") {
       if (Array.isArray(msg.devices)) {
-        this.applyDeviceList(msg.devices as CloudDevice[]);
+        this.devices = (msg.devices as CloudDevice[]).map((d) => ({
+          ...d,
+          isCurrentDevice: d.deviceId === currentId,
+        }));
       }
+      if (Array.isArray(msg.pendingApprovals)) {
+        this.pendingApprovals = msg.pendingApprovals as Array<Record<string, unknown>>;
+      }
+      this.emitState();
       return;
     }
 
     if (type === "presence:update" && Array.isArray(msg.devices)) {
-      this.applyDeviceList(msg.devices as CloudDevice[]);
+      this.devices = (msg.devices as CloudDevice[]).map((d) => ({
+        ...d,
+        isCurrentDevice: d.deviceId === currentId,
+      }));
+      this.emitState();
       return;
     }
 
-    if (type === "rpc:subscribed") {
-      if (msg.targetDeviceId === this.selectedDeviceId) {
-        this.targetOnline = msg.online === true;
-        this.emitState();
-      }
-      return;
-    }
-
-    if (type === "rpc:target_offline") {
-      if (msg.targetDeviceId === this.selectedDeviceId) {
-        this.targetOnline = false;
-        this.rejectAllPendingRpc("目标电脑已离线，等待重新上线…");
-        this.emitState();
-      }
-      return;
-    }
-
-    if (type === "rpc:target_online") {
-      if (msg.targetDeviceId === this.selectedDeviceId) {
-        this.targetOnline = true;
-        this.emitState();
-        // Trigger fresh snapshot refresh in AgentWorkspaceWindow
-        void this.invokeRemoteRpc("snapshot", {}).then((snap) => {
-          if (snap) this.emitEvent("agent-event", snap);
-        }).catch(() => {});
-      }
-      return;
-    }
-
-    if (type === "rpc:response") {
-      this.resolveRpcResponse(
-        String(msg.reqId || ""),
-        msg.ok === true,
-        msg.result,
-        typeof msg.error === "string" ? msg.error : undefined,
-      );
+    if (type === "workspace:updated") {
+      const chIds = Array.isArray(msg.channelIds) ? (msg.channelIds as string[]) : [];
+      this.scheduleWorkspaceRefresh(chIds[0]);
       return;
     }
 
@@ -737,8 +726,26 @@ class CloudWebBridge {
       return;
     }
 
-    if (type === "rpc:chunk") {
-      this.handleRpcChunk(msg);
+    if (type === "approval:request") {
+      const id = String(msg.approvalId || "");
+      if (id) {
+        this.pendingApprovals = [
+          msg,
+          ...this.pendingApprovals.filter((a) => String(a.approvalId || "") !== id),
+        ];
+        this.emitState();
+        this.scheduleWorkspaceRefresh();
+      }
+      return;
+    }
+
+    if (type === "approval:resolved") {
+      const id = String(msg.approvalId || "");
+      if (id) {
+        this.pendingApprovals = this.pendingApprovals.filter((a) => String(a.approvalId || "") !== id);
+        this.emitState();
+        this.scheduleWorkspaceRefresh();
+      }
       return;
     }
 
@@ -746,156 +753,6 @@ class CloudWebBridge {
       this.kickedReason = typeof msg.reason === "string" ? msg.reason : "当前设备已被下线。";
       void this.logout();
     }
-  }
-
-  private handleRpcChunk(msg: Record<string, unknown>): void {
-    const transferId = typeof msg.transferId === "string" ? msg.transferId : "";
-    const kind = msg.kind === "rpc:response" || msg.kind === "rpc:event" ? msg.kind : null;
-    const chunkIndex = typeof msg.chunkIndex === "number" ? msg.chunkIndex : -1;
-    const totalChunks = typeof msg.totalChunks === "number" ? msg.totalChunks : 0;
-    const data = typeof msg.data === "string" ? msg.data : "";
-    if (!transferId || !kind || chunkIndex < 0 || totalChunks < 1 || chunkIndex >= totalChunks) return;
-
-    let assembly = this.chunkAssemblies.get(transferId);
-    if (!assembly) {
-      assembly = {
-        kind,
-        reqId: typeof msg.reqId === "string" ? msg.reqId : undefined,
-        event: typeof msg.event === "string" ? msg.event : undefined,
-        totalChunks,
-        receivedCount: 0,
-        parts: new Array<string>(totalChunks),
-        updatedAt: Date.now(),
-      };
-      this.chunkAssemblies.set(transferId, assembly);
-    }
-
-    if (assembly.parts[chunkIndex] === undefined) {
-      assembly.parts[chunkIndex] = data;
-      assembly.receivedCount += 1;
-      assembly.updatedAt = Date.now();
-    }
-
-    if (assembly.receivedCount < assembly.totalChunks) return;
-    this.chunkAssemblies.delete(transferId);
-
-    try {
-      const joined = assembly.parts.join("");
-      const parsed = JSON.parse(joined) as Record<string, unknown>;
-      if (assembly.kind === "rpc:response" && assembly.reqId) {
-        this.resolveRpcResponse(
-          assembly.reqId,
-          parsed.ok === true,
-          parsed.result,
-          typeof parsed.error === "string" ? parsed.error : undefined,
-        );
-      } else if (assembly.kind === "rpc:event") {
-        const eventName = typeof parsed.event === "string" ? parsed.event : assembly.event || "";
-        if (eventName) {
-          this.emitEvent(eventName, parsed.payload);
-        }
-      }
-    } catch (err) {
-      if (assembly.kind === "rpc:response" && assembly.reqId) {
-        this.resolveRpcResponse(
-          assembly.reqId,
-          false,
-          undefined,
-          `分片数据解析失败：${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-  }
-
-  private resolveRpcResponse(reqId: string, ok: boolean, result: unknown, error?: string): void {
-    const pending = this.pendingRpc.get(reqId);
-    if (!pending) return;
-    this.pendingRpc.delete(reqId);
-    window.clearTimeout(pending.timer);
-    if (ok) {
-      pending.resolve(result);
-    } else {
-      pending.reject(new Error(error || "远程工作台请求失败。"));
-    }
-  }
-
-  private rejectAllPendingRpc(reason: string): void {
-    for (const [reqId, pending] of this.pendingRpc.entries()) {
-      window.clearTimeout(pending.timer);
-      pending.reject(new Error(reason));
-      this.pendingRpc.delete(reqId);
-    }
-  }
-
-  private waitForSocketReady(timeoutMs = 12_000): Promise<void> {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.selectedDeviceId) {
-      return Promise.resolve();
-    }
-    return new Promise((resolve, reject) => {
-      const start = Date.now();
-      const unsub = this.subscribeState(() => {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN && this.selectedDeviceId) {
-          unsub();
-          window.clearInterval(poll);
-          resolve();
-        } else if (!this.session) {
-          unsub();
-          window.clearInterval(poll);
-          reject(new Error("尚未登录官方云账号。"));
-        }
-      });
-      const poll = window.setInterval(() => {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN && this.selectedDeviceId) {
-          unsub();
-          window.clearInterval(poll);
-          resolve();
-        } else if (Date.now() - start > timeoutMs) {
-          unsub();
-          window.clearInterval(poll);
-          reject(new Error("等待连接目标电脑超时，请确认电脑端 Keyline 已打开并登录官方云。"));
-        }
-      }, 200);
-    });
-  }
-
-  async invokeRemoteRpc<T = unknown>(
-    method: string,
-    args: Record<string, unknown> = {},
-    timeoutMs = 45_000,
-  ): Promise<T> {
-    await this.waitForSocketReady(10_000);
-    const targetDeviceId = this.selectedDeviceId;
-    if (!targetDeviceId) {
-      throw new Error("当前没有选中的在线电脑工作站。");
-    }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error("官方云实时通道尚未连接。");
-    }
-
-    const reqId = `wrpc_${crypto.randomUUID()}`;
-    return new Promise<T>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        this.pendingRpc.delete(reqId);
-        reject(new Error(`远程调用 ${method} 超时，请确认电脑端 Keyline 已升级到最新版并保持在线。`));
-      }, timeoutMs);
-      this.pendingRpc.set(reqId, {
-        resolve: resolve as (v: unknown) => void,
-        reject,
-        timer,
-      });
-      const ok = this.sendFrame({
-        type: "rpc:request",
-        reqId,
-        targetDeviceId,
-        method,
-        args,
-      });
-      if (!ok) {
-        this.pendingRpc.delete(reqId);
-        window.clearTimeout(timer);
-        reject(new Error("官方云实时通道发送失败。"));
-      }
-    });
   }
 }
 

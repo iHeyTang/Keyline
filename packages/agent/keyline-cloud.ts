@@ -219,6 +219,21 @@ export interface CloudInboundRpcRequest {
   args: Record<string, unknown>;
 }
 
+export interface CloudInboundExecutionJob {
+  id: string;
+  orgId?: string | null;
+  executionTarget?: string;
+  preferredDeviceId?: string | null;
+  kind: string;
+  channelId?: string | null;
+  taskId?: string | null;
+  agentId?: string | null;
+  requestPayload: Record<string, unknown>;
+  status: string;
+  sourceDeviceId: string;
+  createdAt: number;
+}
+
 export interface KeylineCloudCallbacks {
   onStateChanged?: (status: KeylineCloudStatusSnapshot) => void;
   onSyncPoke?: (poke: { latestSeq: number; sourceDeviceId: string; paths: string[] }) => void;
@@ -227,6 +242,8 @@ export interface KeylineCloudCallbacks {
   onRemoteApprovalResolve?: (resolve: CloudInboundApprovalResolve) => Promise<void> | void;
   onLeaseRevoked?: (revoked: CloudInboundLeaseRevoked) => Promise<void> | void;
   onRpcRequest?: (req: CloudInboundRpcRequest) => Promise<unknown> | unknown;
+  onWorkspaceConnected?: () => Promise<void> | void;
+  onWorkspaceJob?: (job: CloudInboundExecutionJob) => Promise<void> | void;
   onDeviceKicked?: (reason: string) => void;
 }
 
@@ -1274,6 +1291,7 @@ export class KeylineCloudService {
         }
       }
       this.emitState();
+      void Promise.resolve(this.callbacks.onWorkspaceConnected?.()).catch(() => {});
       return;
     }
 
@@ -1460,6 +1478,11 @@ export class KeylineCloudService {
           });
         },
       );
+      return;
+    }
+
+    if (type === "workspace:job" && msg.job && typeof msg.job === "object") {
+      void Promise.resolve(this.callbacks.onWorkspaceJob?.(msg.job as CloudInboundExecutionJob)).catch(() => {});
       return;
     }
 
@@ -1771,6 +1794,40 @@ export class KeylineCloudService {
       status: params.status,
       ...(params.chosenOptionId ? { chosenOptionId: params.chosenOptionId } : {}),
       ...(params.note ? { note: params.note } : {}),
+    });
+  }
+
+  async pushWorkspaceProjection(payload: Record<string, unknown>): Promise<{
+    ok: boolean;
+    entitiesUpserted: number;
+    messagesUpserted: number;
+    xraysUpserted: number;
+    pendingJobCount: number;
+  }> {
+    return this.authenticatedJson("/v1/workspace/sync-push", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  async claimWorkspaceExecutionJobs(limit = 10): Promise<CloudInboundExecutionJob[]> {
+    const res = await this.authenticatedJson<{ ok: boolean; jobs: CloudInboundExecutionJob[] }>(
+      "/v1/workspace/jobs/claim",
+      {
+        method: "POST",
+        body: { limit },
+      },
+    );
+    return Array.isArray(res.jobs) ? res.jobs : [];
+  }
+
+  async completeWorkspaceExecutionJob(
+    jobId: string,
+    body: { ok: boolean; result?: Record<string, unknown>; error?: string },
+  ): Promise<void> {
+    await this.authenticatedJson(`/v1/workspace/jobs/${encodeURIComponent(jobId)}/complete`, {
+      method: "POST",
+      body,
     });
   }
 
