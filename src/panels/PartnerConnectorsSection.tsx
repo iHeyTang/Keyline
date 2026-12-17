@@ -20,6 +20,7 @@ import type {
 import { isImChatPlatform } from "../../packages/agent/connectors/types.ts";
 import {
   buildDefaultExternalConfig,
+  CalloutAlertIcon,
   DynamicConnectorFields,
   isExternalPlatformId,
   resolvePlatformDisplayLabel,
@@ -27,6 +28,7 @@ import {
   resolvePlatformShortLabel,
   serializeExternalConfigPayload,
   serializeExternalSecretsPayload,
+  SidecarInstallerBanner,
 } from "../shared/connector-extension-ui";
 import { formatExternalChannelBadge } from "../shared/external-message-origin";
 import { encodeQrDataUrl } from "../shared/qr-svg";
@@ -487,6 +489,7 @@ export function PartnerConnectorsSection({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
   const [qrNonce, setQrNonce] = useState(0);
+  const [skipSidecarInstall, setSkipSidecarInstall] = useState(false);
 
   const catalogByPlatform = useMemo(() => {
     const map = new Map<string, ConnectorPlatformMeta>();
@@ -572,14 +575,39 @@ export function PartnerConnectorsSection({
   const qrLatestExtRef = useRef({ extConfig: form.extConfig, extSecrets: form.extSecrets });
   qrLatestExtRef.current = { extConfig: form.extConfig, extSecrets: form.extSecrets };
 
+  const activeExtMeta = isExternalPlatformId(form.platform)
+    ? catalogByPlatform.get(form.platform)
+    : undefined;
+  const needsSidecarInstall = Boolean(
+    activeExtMeta?.extensionSlug
+    && activeExtMeta.sidecarInstall
+    && !activeExtMeta.sidecarInstalled,
+  );
+
   const isQrFlowActive = modalOpen
     && !form.bindingId
     && Boolean(agentId)
     && isQrPlatform(form.platform)
     && setupMode === "qr";
+  const shouldAutoFetchQr = isQrFlowActive && (!needsSidecarInstall || skipSidecarInstall);
+
+  const handleModalSidecarInstalled = useCallback(async (extMeta: ConnectorPlatformMeta) => {
+    const toggleKey = extMeta.sidecarToggleConfigKey
+      || extMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))?.key;
+    if (toggleKey) {
+      setForm((prev) => {
+        const nextExtConfig = { ...prev.extConfig, [toggleKey]: true };
+        qrLatestExtRef.current = { ...qrLatestExtRef.current, extConfig: nextExtConfig };
+        return { ...prev, extConfig: nextExtConfig };
+      });
+    }
+    setSkipSidecarInstall(false);
+    await loadData();
+    setQrNonce((n) => n + 1);
+  }, [loadData]);
 
   useEffect(() => {
-    if (!isQrFlowActive || !agentId) {
+    if (!shouldAutoFetchQr || !agentId) {
       setQrState({ phase: "idle" });
       return;
     }
@@ -662,7 +690,7 @@ export function PartnerConnectorsSection({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [agentId, catalogByPlatform, feishuRegion, form.platform, isQrFlowActive, loadData, qrNonce]);
+  }, [agentId, catalogByPlatform, feishuRegion, form.platform, loadData, qrNonce, shouldAutoFetchQr]);
 
   const openCreateModal = (platform: ConnectorPlatform) => {
     const meta = catalogByPlatform.get(platform);
@@ -672,6 +700,7 @@ export function PartnerConnectorsSection({
       (item) => item.endpoint.platform === platform && !boundEndpointIds.has(item.endpoint.id),
     );
     setSetupMode(reusable.length > 0 ? "existing" : (isQrPlatform(platform) ? "qr" : "manual"));
+    setSkipSidecarInstall(false);
     setEditTab("settings");
     setFeishuRegion("feishu");
     setAdvancedOpen(false);
@@ -1566,6 +1595,85 @@ export function PartnerConnectorsSection({
             </div>
           ) : !form.bindingId && isQrPlatform(form.platform) && setupMode === "qr" ? (
             <div className="pp-conn-qr-stage">
+              {isExternalPlatformId(form.platform) && activeExtMeta && (() => {
+                const urlField = activeExtMeta.configFields?.find((f) => f.type === "url");
+                const sidecarField = activeExtMeta.supportsSidecar
+                  ? activeExtMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))
+                  : undefined;
+                if (!urlField && !sidecarField) return null;
+                return (
+                  <div className="klconn-qr-form">
+                    {urlField && (
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label">{urlField.label}</label>
+                        <input
+                          type="url"
+                          className="pp-onboard-input"
+                          value={String(form.extConfig[urlField.key] ?? urlField.defaultValue ?? "")}
+                          placeholder={urlField.placeholder}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [urlField.key]: e.target.value } }))}
+                        />
+                      </div>
+                    )}
+                    {sidecarField && (
+                      <div className="klconn-qr-toggle-row">
+                        <div className="klconn-qr-toggle-copy">
+                          <span className="klconn-qr-toggle-label">{sidecarField.label}</span>
+                          {sidecarField.help && <span className="klconn-qr-toggle-desc">{sidecarField.help}</span>}
+                        </div>
+                        <Switch
+                          checked={Boolean(form.extConfig[sidecarField.key])}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setForm((p) => ({ ...p, extConfig: { ...p.extConfig, [sidecarField.key]: checked } }));
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+              {needsSidecarInstall && !skipSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall ? (
+                <SidecarInstallerBanner
+                  slug={activeExtMeta.extensionSlug}
+                  command={activeExtMeta.sidecarInstall.command}
+                  manager={activeExtMeta.sidecarInstall.manager}
+                  packageName={activeExtMeta.sidecarInstall.packageName}
+                  description={activeExtMeta.sidecarInstall.description}
+                  skipLabel="我已在 Docker / 终端启动，直接获取二维码"
+                  onSkip={() => { setSkipSidecarInstall(true); setQrNonce((n) => n + 1); }}
+                  onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
+                />
+              ) : qrState.phase === "error" ? (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 10, width: "100%" }}>
+                  {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                    <SidecarInstallerBanner
+                      slug={activeExtMeta.extensionSlug}
+                      command={activeExtMeta.sidecarInstall.command}
+                      manager={activeExtMeta.sidecarInstall.manager}
+                      packageName={activeExtMeta.sidecarInstall.packageName}
+                      description={activeExtMeta.sidecarInstall.description}
+                      onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
+                    />
+                  )}
+                  <div className="klconn-callout" data-tone="error">
+                    <div className="klconn-callout-head">
+                      <CalloutAlertIcon tone="error" />
+                      <span>获取登录二维码失败</span>
+                    </div>
+                    <div className="klconn-callout-copy">{qrState.message}</div>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
+                    <Button variant="filled" size="small" onClick={() => setQrNonce((n) => n + 1)}>
+                      重新生成二维码
+                    </Button>
+                    <Button variant="text" size="small" onClick={() => setSetupMode("manual")}>
+                      改用手动配置
+                    </Button>
+                  </div>
+                </div>
+              ) : (
               <div className="pp-conn-qr-frame" data-phase={qrState.phase}>
                 {qrState.phase === "loading" || qrState.phase === "idle" ? (
                   <div className="pp-conn-qr-placeholder">
@@ -1578,24 +1686,14 @@ export function PartnerConnectorsSection({
                     alt={`请使用${getShort(form.platform)}扫描二维码`}
                     draggable={false}
                   />
-                ) : qrState.phase === "success" ? (
+                ) : (
                   <div className="pp-conn-qr-placeholder pp-conn-qr-ok">
                     <span className="pp-conn-qr-check" aria-hidden="true">✓</span>
                     <span>已授权并完成接入</span>
                   </div>
-                ) : (
-                  <div className="pp-conn-qr-placeholder pp-conn-qr-fail">
-                    <span className="pp-conn-warn-text">{qrState.message}</span>
-                    <button
-                      type="button"
-                      className="pp-set-action-btn"
-                      onClick={() => setQrNonce((n) => n + 1)}
-                    >
-                      重新生成二维码
-                    </button>
-                  </div>
                 )}
               </div>
+              )}
 
               <div className="pp-conn-qr-copy">
                 <p className="pp-conn-qr-lead">
@@ -1693,17 +1791,31 @@ export function PartnerConnectorsSection({
                 )}
 
                 {isExternalPlatformId(form.platform) && (
-                  <DynamicConnectorFields
-                    meta={catalogByPlatform.get(form.platform)}
-                    config={form.extConfig}
-                    secrets={form.extSecrets}
-                    hasExistingSecret={form.hasExistingSecret}
-                    layout="settings-row"
-                    onChangeConfig={(key, value) =>
-                      setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
-                    onChangeSecret={(key, value) =>
-                      setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
-                  />
+                  <>
+                    {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                      <div style={{ padding: "10px 14px" }}>
+                        <SidecarInstallerBanner
+                          slug={activeExtMeta.extensionSlug}
+                          command={activeExtMeta.sidecarInstall.command}
+                          manager={activeExtMeta.sidecarInstall.manager}
+                          packageName={activeExtMeta.sidecarInstall.packageName}
+                          description={activeExtMeta.sidecarInstall.description}
+                          onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
+                        />
+                      </div>
+                    )}
+                    <DynamicConnectorFields
+                      meta={catalogByPlatform.get(form.platform)}
+                      config={form.extConfig}
+                      secrets={form.extSecrets}
+                      hasExistingSecret={form.hasExistingSecret}
+                      layout="settings-row"
+                      onChangeConfig={(key, value) =>
+                        setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
+                      onChangeSecret={(key, value) =>
+                        setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
+                    />
+                  </>
                 )}
 
                 {form.platform === "feishu" && (
@@ -2137,17 +2249,31 @@ export function PartnerConnectorsSection({
                     )}
 
                     {isExternalPlatformId(form.platform) && (
-                  <DynamicConnectorFields
-                    meta={catalogByPlatform.get(form.platform)}
-                    config={form.extConfig}
-                    secrets={form.extSecrets}
-                    hasExistingSecret={form.hasExistingSecret}
-                    layout="settings-row"
-                    onChangeConfig={(key, value) =>
-                      setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
-                    onChangeSecret={(key, value) =>
-                      setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
-                  />
+                  <>
+                    {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                      <div style={{ padding: "10px 14px" }}>
+                        <SidecarInstallerBanner
+                          slug={activeExtMeta.extensionSlug}
+                          command={activeExtMeta.sidecarInstall.command}
+                          manager={activeExtMeta.sidecarInstall.manager}
+                          packageName={activeExtMeta.sidecarInstall.packageName}
+                          description={activeExtMeta.sidecarInstall.description}
+                          onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
+                        />
+                      </div>
+                    )}
+                    <DynamicConnectorFields
+                      meta={catalogByPlatform.get(form.platform)}
+                      config={form.extConfig}
+                      secrets={form.extSecrets}
+                      hasExistingSecret={form.hasExistingSecret}
+                      layout="settings-row"
+                      onChangeConfig={(key, value) =>
+                        setForm((prev) => ({ ...prev, extConfig: { ...prev.extConfig, [key]: value } }))}
+                      onChangeSecret={(key, value) =>
+                        setForm((prev) => ({ ...prev, extSecrets: { ...prev.extSecrets, [key]: value } }))}
+                    />
+                  </>
                 )}
 
                 {form.platform === "feishu" && (

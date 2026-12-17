@@ -1,9 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { extname, join, sep } from "node:path";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { delimiter, dirname, extname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { redactSecretText } from "../micro-tool-runner.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxNetworkPolicy, type WrappedSandboxSpawn } from "../os-sandbox.ts";
+import { extendedEnv, resolveExecutable } from "../runtime-adapter.ts";
 import type {
   ConnectorCapabilities,
   ConnectorCardActionEvent,
@@ -77,6 +78,24 @@ function expandTemplateString(
   });
 }
 
+export function sidecarManagedToolsDir(dataDir: string): string {
+  return join(dataDir, "sidecar-tools");
+}
+
+export function sidecarManagedBinDir(dataDir: string): string {
+  return join(sidecarManagedToolsDir(dataDir), "node_modules", ".bin");
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    if (!statSync(filePath).isFile()) return false;
+    accessSync(filePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function buildSanitizedExtensionEnv(params: {
   slug: string;
   platform: ExternalConnectorPlatform;
@@ -85,7 +104,6 @@ function buildSanitizedExtensionEnv(params: {
   extraEnv?: Record<string, string>;
 }): NodeJS.ProcessEnv {
   const allowedKeys = [
-    "PATH",
     "HOME",
     "USER",
     "LOGNAME",
@@ -113,6 +131,11 @@ function buildSanitizedExtensionEnv(params: {
       env[key] = process.env[key];
     }
   }
+  const managedBin = sidecarManagedBinDir(params.dataDir);
+  const hostPath = extendedEnv().PATH || process.env.PATH || "";
+  const pathParts = [managedBin, ...hostPath.split(delimiter).filter(Boolean), dirname(process.execPath)];
+  env.PATH = [...new Set(pathParts)].join(delimiter);
+
   env.KEYLINE_EXT_SLUG = params.slug;
   env.KEYLINE_EXT_PLATFORM = params.platform;
   env.KEYLINE_EXT_PACKAGE_DIR = params.packageDir;
@@ -159,24 +182,58 @@ function resolveExecutableEntry(
   return { command: fullPath, args: [] };
 }
 
-function resolveSidecarCommand(
+export interface ResolvedSidecarExecutable {
+  found: boolean;
+  command: string;
+  argsPrefix: string[];
+  resolvedPath?: string;
+}
+
+export function resolveSidecarExecutable(
   packageDir: string,
+  dataDir: string,
   rawCommand: string,
   nodePath: string,
-): { command: string; argsPrefix: string[] } {
+): ResolvedSidecarExecutable {
   const trimmed = rawCommand.trim();
   if (!trimmed) {
     throw new Error("托管 Sidecar 缺少 command 字段。");
   }
-  // Package-relative executable or script (contains '/' or starts with '.')
+  // Package-relative executable or script (contains '/')
   if (trimmed.includes("/")) {
-    const entry = resolveExecutableEntry(packageDir, trimmed, nodePath);
-    return { command: entry.command, argsPrefix: entry.args };
+    if (!safeRelativePackagePath(trimmed)) {
+      throw new Error(`托管 Sidecar 相对路径非法：${trimmed}`);
+    }
+    try {
+      const entry = resolveExecutableEntry(packageDir, trimmed, nodePath);
+      return {
+        found: true,
+        command: entry.command,
+        argsPrefix: entry.args,
+        resolvedPath: entry.args[0] ?? entry.command,
+      };
+    } catch {
+      return { found: false, command: trimmed, argsPrefix: [] };
+    }
   }
   if (!SAFE_COMMAND_NAME_RE.test(trimmed) || FORBIDDEN_SIDECAR_COMMANDS.has(trimmed.toLowerCase())) {
     throw new Error(`安全策略拒绝托管 Sidecar 命令：${trimmed}`);
   }
-  return { command: trimmed, argsPrefix: [] };
+  // 1. Prefer Keyline-managed isolated sidecar tool installation under <dataDir>/sidecar-tools
+  const managedBin = sidecarManagedBinDir(dataDir);
+  const exts = process.platform === "win32" ? [".cmd", ".exe", ".bat", ""] : [""];
+  for (const ext of exts) {
+    const candidate = join(managedBin, `${trimmed}${ext}`);
+    if (isExecutableFile(candidate)) {
+      return { found: true, command: candidate, argsPrefix: [], resolvedPath: candidate };
+    }
+  }
+  // 2. Fallback to host login-shell PATH / standard developer bin directories
+  const onHost = resolveExecutable(trimmed);
+  if (onHost) {
+    return { found: true, command: onHost, argsPrefix: [], resolvedPath: onHost };
+  }
+  return { found: false, command: trimmed, argsPrefix: [] };
 }
 
 function collectSecretValues(secrets?: ConnectorSecretPayload): Set<string> {
@@ -334,9 +391,18 @@ export class ManagedSidecarSupervisor {
   }
 
   getStatus(): ConnectorSidecarStatus {
+    const probe = resolveSidecarExecutable(this.packageDir, this.dataDir, this.spec.command, this.nodePath);
     return {
       configured: true,
       running: Boolean(this.child && !this.child.killed && this.child.exitCode === null) || this.adoptedExternal,
+      installed: probe.found,
+      ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
+      canAutoInstall: Boolean(this.spec.install),
+      ...(this.spec.install ? {
+        installManager: this.spec.install.manager,
+        installPackage: this.spec.install.packageName,
+        ...(this.spec.install.description ? { installDescription: this.spec.install.description } : {}),
+      } : {}),
       ...(this.child?.pid ? { pid: this.child.pid } : {}),
       command: this.spec.command,
       ...(this.startedAt ? { startedAt: this.startedAt } : {}),
@@ -403,7 +469,15 @@ export class ManagedSidecarSupervisor {
 
   private async spawnOnce(config: PlatformEndpointConfig | undefined, healthUrl: string): Promise<void> {
     if (!this.active) return;
-    const resolved = resolveSidecarCommand(this.packageDir, this.spec.command, this.nodePath);
+    const resolved = resolveSidecarExecutable(this.packageDir, this.dataDir, this.spec.command, this.nodePath);
+    if (!resolved.found) {
+      const installHint = this.spec.install
+        ? `请先点击「一键安装 ${this.spec.command}（${this.spec.install.packageName}）」，或关闭自动托管改用 Attach 模式连接已有服务。`
+        : "请先安装对应 CLI 后重试，或关闭自动托管改用 Attach 模式连接已有服务。";
+      const friendly = `未在本机找到托管服务命令「${this.spec.command}」，${installHint}`;
+      this.lastError = friendly;
+      throw new Error(friendly);
+    }
     const expandedArgs = [
       ...resolved.argsPrefix,
       ...(this.spec.args ?? []).map((arg) =>
@@ -444,9 +518,11 @@ export class ManagedSidecarSupervisor {
     this.lastError = undefined;
 
     let earlyExitError: Error | null = null;
+    let lastStderrSnippet = "";
     child.stderr.on("data", (chunk: Buffer) => {
       const msg = chunk.toString("utf8").trim();
       if (msg) {
+        lastStderrSnippet = msg.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 240) ?? lastStderrSnippet;
         this.onLog?.("stderr", `[sidecar] ${msg.slice(0, 500)}`);
       }
     });
@@ -477,7 +553,9 @@ export class ManagedSidecarSupervisor {
       }
       if (!this.active) return;
       const reason = signal ? `signal ${signal}` : `exit code ${code ?? -1}`;
-      this.lastError = `托管服务异常退出（${reason}）`;
+      this.lastError = lastStderrSnippet
+        ? `托管服务异常退出（${reason}）：${lastStderrSnippet}`
+        : `托管服务异常退出（${reason}）`;
       earlyExitError = new Error(this.lastError);
       if (this.spec.restartPolicy !== "never") {
         this.restartCount += 1;
@@ -1427,9 +1505,18 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     }
     const first = this.sidecarsByEndpoint.values().next().value as ManagedSidecarSupervisor | undefined;
     if (first) return first.getStatus();
+    const probe = resolveSidecarExecutable(this.packageDir, this.dataDir, spec.command, this.nodePath);
     return {
       configured: true,
       running: false,
+      installed: probe.found,
+      ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
+      canAutoInstall: Boolean(spec.install),
+      ...(spec.install ? {
+        installManager: spec.install.manager,
+        installPackage: spec.install.packageName,
+        ...(spec.install.description ? { installDescription: spec.install.description } : {}),
+      } : {}),
       command: spec.command,
       restartCount: 0,
     };

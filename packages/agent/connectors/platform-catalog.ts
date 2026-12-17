@@ -191,13 +191,15 @@ export function getBuiltinPlatformMeta(platform: BuiltinConnectorPlatform): Conn
 export function buildExternalPlatformMeta(
   manifest: ConnectorExtensionManifest,
   iconDataUrl?: string,
+  sidecarInstalled?: boolean,
 ): ConnectorPlatformMeta {
   const platform = `ext:${manifest.slug}` as ExternalConnectorPlatform;
   const caps = manifest.connector.capabilities;
   const supportsQrOnboarding = Boolean(caps.supportsQrOnboarding);
   const supportsGroups = Boolean(caps.supportsGroups);
   const supportsRemoteApproval = caps.supportsRemoteApproval ?? (manifest.connector.role === "im_chat" && caps.outbound.canReply);
-  const supportsSidecar = Boolean(manifest.runtime.sidecar);
+  const sidecarSpec = manifest.runtime.sidecar;
+  const supportsSidecar = Boolean(sidecarSpec);
 
   const badges: string[] = [];
   if (supportsQrOnboarding) badges.push("扫码接入");
@@ -223,6 +225,17 @@ export function buildExternalPlatformMeta(
     supportsRemoteApproval,
     supportsGroups,
     supportsSidecar,
+    ...(sidecarSpec ? { sidecarCommand: sidecarSpec.command } : {}),
+    ...(sidecarSpec?.toggleConfigKey ? { sidecarToggleConfigKey: sidecarSpec.toggleConfigKey } : {}),
+    ...(typeof sidecarInstalled === "boolean" ? { sidecarInstalled } : {}),
+    ...(sidecarSpec?.install ? {
+      sidecarInstall: {
+        command: sidecarSpec.command,
+        manager: sidecarSpec.install.manager,
+        packageName: sidecarSpec.install.packageName,
+        ...(sidecarSpec.install.description ? { description: sidecarSpec.install.description } : {}),
+      },
+    } : {}),
     riskLevel: manifest.riskLevel ?? (manifest.runtime.permissions.includes("process:sidecar") ? "elevated" : "standard"),
     ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
     extensionSlug: manifest.slug,

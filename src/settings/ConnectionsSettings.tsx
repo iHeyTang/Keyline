@@ -25,6 +25,7 @@ import {
   resolvePlatformShortLabel,
   serializeExternalConfigPayload,
   serializeExternalSecretsPayload,
+  SidecarInstallerBanner,
 } from "../shared/connector-extension-ui";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import dingtalkLogoUrl from "../panels/assets/connectors/dingtalk.png";
@@ -471,6 +472,8 @@ export function ConnectionsSettings({
   const [importingExt, setImportingExt] = useState(false);
   const [confirmUninstallExt, setConfirmUninstallExt] = useState<ConnectorExtensionRecord | null>(null);
   const [uninstallPurgeData, setUninstallPurgeData] = useState(false);
+  const [inlineInstallSlug, setInlineInstallSlug] = useState<string | null>(null);
+  const [skipSidecarInstall, setSkipSidecarInstall] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -588,13 +591,38 @@ export function ConnectionsSettings({
   };
 
   // Software-level QR onboarding (creates standalone endpoint with 0 forced partner bindings!)
+  const activeExtMeta = isExternalPlatformId(form.platform)
+    ? catalogByPlatform.get(form.platform)
+    : undefined;
+  const needsSidecarInstall = Boolean(
+    activeExtMeta?.extensionSlug
+    && activeExtMeta.sidecarInstall
+    && !activeExtMeta.sidecarInstalled,
+  );
   const isQrFlowActive = modalOpen
     && !form.endpointId
     && supportsQrPlatform(form.platform)
     && setupMode === "qr";
+  const shouldAutoFetchQr = isQrFlowActive && (!needsSidecarInstall || skipSidecarInstall);
+
+  const handleModalSidecarInstalled = useCallback(async (extMeta: ConnectorPlatformMeta) => {
+    const toggleKey = extMeta.sidecarToggleConfigKey
+      || extMeta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))?.key;
+    if (toggleKey) {
+      setForm((prev) => {
+        const nextExtConfig = { ...prev.extConfig, [toggleKey]: true };
+        qrLatestFormRef.current = { ...qrLatestFormRef.current, extConfig: nextExtConfig };
+        return { ...prev, extConfig: nextExtConfig };
+      });
+    }
+    setSkipSidecarInstall(false);
+    await loadSummaries();
+    setQrNonce((n) => n + 1);
+    showToast(`已安装 ${extMeta.sidecarInstall?.command ?? "托管服务"}，正在自动拉起服务…`);
+  }, [loadSummaries, showToast]);
 
   useEffect(() => {
-    if (!isQrFlowActive) {
+    if (!shouldAutoFetchQr) {
       setQrState({ phase: "idle" });
       return;
     }
@@ -674,7 +702,7 @@ export function ConnectionsSettings({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [catalogByPlatform, feishuRegion, form.platform, getLabel, isQrFlowActive, loadSummaries, qrNonce, showToast]);
+  }, [catalogByPlatform, feishuRegion, form.platform, getLabel, loadSummaries, qrNonce, shouldAutoFetchQr, showToast]);
 
   const countByPlatform = useMemo(() => {
     const map = new Map<ConnectorPlatform, number>();
@@ -688,6 +716,7 @@ export function ConnectionsSettings({
     const meta = catalogByPlatform.get(platform);
     setForm(createEmptyForm(platform, countByPlatform.get(platform) ?? 0, meta));
     setSetupMode(supportsQrPlatform(platform) ? "qr" : "manual");
+    setSkipSidecarInstall(false);
     setFeishuRegion("feishu");
     setQrNonce((n) => n + 1);
     setTestResult(null);
@@ -1367,8 +1396,16 @@ export function ConnectionsSettings({
                             <span className="pp-conn-live-stat">· {ext.checksumVerified ? "SHA-256 已校验" : "本地开发包"}</span>
                             <span className="pp-conn-live-stat">· {ext.endpointCount ?? 0} 个连接</span>
                             {ext.sidecarStatus?.configured && (
-                              <span className="pp-conn-live-stat">
-                                · Sidecar：{ext.sidecarStatus.running ? `运行中${ext.sidecarStatus.pid ? ` (PID ${ext.sidecarStatus.pid})` : ""}` : "待机"}
+                              <span
+                                className="pp-conn-live-stat"
+                                style={!ext.sidecarStatus.installed ? { color: "var(--keyline-status-warn, #d97706)" } : undefined}
+                              >
+                                · Sidecar：
+                                {ext.sidecarStatus.running
+                                  ? `运行中${ext.sidecarStatus.pid ? ` (PID ${ext.sidecarStatus.pid})` : ""}`
+                                  : !ext.sidecarStatus.installed
+                                    ? `未安装 ${ext.sidecarStatus.command ?? "CLI"}`
+                                    : "已就绪（待机）"}
                               </span>
                             )}
                           </div>
@@ -1376,6 +1413,19 @@ export function ConnectionsSettings({
                       </div>
                       <div className="pp-conn-live-trail">
                         <div className="pp-conn-live-actions">
+                          {ext.sidecarStatus?.configured
+                            && !ext.sidecarStatus.installed
+                            && ext.sidecarStatus.canAutoInstall
+                            && ext.sidecarStatus.installPackage && (
+                            <button
+                              type="button"
+                              className="pp-conn-act-btn pp-conn-act-btn-primary"
+                              disabled={busy}
+                              onClick={() => setInlineInstallSlug((curr) => (curr === ext.slug ? null : ext.slug))}
+                            >
+                              {inlineInstallSlug === ext.slug ? "收起安装" : `一键安装 ${ext.sidecarStatus.command ?? ""}`}
+                            </button>
+                          )}
                           {ext.enabled && (
                             <button
                               type="button"
@@ -1403,6 +1453,27 @@ export function ConnectionsSettings({
                         />
                       </div>
                     </div>
+                    {inlineInstallSlug === ext.slug
+                      && ext.sidecarStatus?.configured
+                      && ext.sidecarStatus.canAutoInstall
+                      && ext.sidecarStatus.installManager
+                      && ext.sidecarStatus.installPackage && (
+                      <div className="klconn-ext-inline-installer">
+                        <SidecarInstallerBanner
+                          slug={ext.slug}
+                          command={ext.sidecarStatus.command || ext.slug}
+                          manager={ext.sidecarStatus.installManager}
+                          packageName={ext.sidecarStatus.installPackage}
+                          description={ext.sidecarStatus.installDescription}
+                          autoStart
+                          onInstalled={() => {
+                            void loadSummaries().then(() => {
+                              showToast(`已安装 ${ext.sidecarStatus?.command ?? ext.name}，现在可以直接「接入」了`);
+                            });
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1586,6 +1657,18 @@ export function ConnectionsSettings({
                   </button>
                 </div>
               )}
+              {needsSidecarInstall && !skipSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                <SidecarInstallerBanner
+                  slug={activeExtMeta.extensionSlug}
+                  command={activeExtMeta.sidecarInstall.command}
+                  manager={activeExtMeta.sidecarInstall.manager}
+                  packageName={activeExtMeta.sidecarInstall.packageName}
+                  description={activeExtMeta.sidecarInstall.description}
+                  skipLabel="我已在 Docker / 终端启动，直接获取二维码"
+                  onSkip={() => { setSkipSidecarInstall(true); setQrNonce((n) => n + 1); }}
+                  onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
+                />
+              )}
               {qrState.phase === "loading" && <p className="pp-set-desc">正在获取授权二维码…</p>}
               {qrState.phase === "waiting" && (
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
@@ -1623,6 +1706,16 @@ export function ConnectionsSettings({
               )}
               {qrState.phase === "error" && (
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 10, width: "100%" }}>
+                  {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                    <SidecarInstallerBanner
+                      slug={activeExtMeta.extensionSlug}
+                      command={activeExtMeta.sidecarInstall.command}
+                      manager={activeExtMeta.sidecarInstall.manager}
+                      packageName={activeExtMeta.sidecarInstall.packageName}
+                      description={activeExtMeta.sidecarInstall.description}
+                      onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
+                    />
+                  )}
                   <div className="klconn-callout" data-tone="error">
                     <div className="klconn-callout-head">
                       <CalloutAlertIcon tone="error" />
@@ -2054,6 +2147,16 @@ export function ConnectionsSettings({
 
               {isExternalPlatformId(form.platform) && (
                 <>
+                  {needsSidecarInstall && activeExtMeta?.extensionSlug && activeExtMeta.sidecarInstall && (
+                    <SidecarInstallerBanner
+                      slug={activeExtMeta.extensionSlug}
+                      command={activeExtMeta.sidecarInstall.command}
+                      manager={activeExtMeta.sidecarInstall.manager}
+                      packageName={activeExtMeta.sidecarInstall.packageName}
+                      description={activeExtMeta.sidecarInstall.description}
+                      onInstalled={() => { void handleModalSidecarInstalled(activeExtMeta); }}
+                    />
+                  )}
                   <DynamicConnectorFields
                     meta={catalogByPlatform.get(form.platform)}
                     config={form.extConfig}
@@ -2264,6 +2367,14 @@ export function ConnectionsSettings({
                   <div className="klconn-callout-code-row">
                     <span className="klconn-review-section-title">声明命令：</span>
                     <code className="klconn-code">{importPreview.sidecarCommand}</code>
+                    {importPreview.sidecarInstallPackage && importPreview.sidecarInstallManager && (
+                      <>
+                        <span className="klconn-review-section-title">· 支持一键安装：</span>
+                        <code className="klconn-code">
+                          {importPreview.sidecarInstallManager} · {importPreview.sidecarInstallPackage}
+                        </code>
+                      </>
+                    )}
                   </div>
                 </div>
               )}

@@ -347,3 +347,45 @@
   font-size: 11px;
   color: var(--keyline-text-secondary);
 }
+
+/* One-click Sidecar CLI Installer Card & Streaming Log Console */
+.klconn-install-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.klconn-install-log {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--keyline-surface-canvas);
+  border: 1px solid var(--keyline-surface-border);
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  line-height: 1.48;
+  color: var(--keyline-text-secondary);
+  max-height: 148px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+  user-select: text;
+}
+
+.klconn-install-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.klconn-ext-inline-installer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--keyline-surface-border);
+}
