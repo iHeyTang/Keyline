@@ -509,8 +509,9 @@
 }
 
 /* Share Modal sizing & icon picker */
-.kl-market-share-modal {
-  --keyline-modal-width: 640px;
+.kl-market-share-modal.keyline-modal {
+  --keyline-modal-width: 680px;
+  inline-size: min(var(--keyline-modal-width), calc(100vw - 48px));
 }
 
 .kl-pack-icon-picker {
@@ -545,8 +546,9 @@
 }
 
 /* ── Unified Marketplace Product Detail Sheet (App Store / Raycast craft) ── */
-.kl-market-detail-modal {
-  --keyline-modal-width: 780px;
+.kl-market-detail-modal.keyline-modal {
+  --keyline-modal-width: 820px;
+  inline-size: min(var(--keyline-modal-width), calc(100vw - 48px));
 }
 
 .kl-market-detail-modal .keyline-modal-heading {
@@ -585,7 +587,7 @@
   display: flex;
   align-items: flex-start;
   gap: 16px;
-  padding: 22px 48px 18px 24px;
+  padding: 24px 52px 20px 26px;
   border-bottom: 1px solid var(--keyline-surface-border, rgb(128 128 128 / 12%));
   background: linear-gradient(
     180deg,
@@ -766,14 +768,14 @@
 
 .kl-pd-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 252px;
+  grid-template-columns: minmax(0, 1fr) 268px;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }
 
 .kl-pd-main {
-  padding: 20px 24px 24px;
+  padding: 22px 26px 26px;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -783,7 +785,7 @@
 }
 
 .kl-pd-sidebar {
-  padding: 18px 20px 24px;
+  padding: 22px 22px 26px;
   overflow-y: auto;
   overscroll-behavior: contain;
   border-left: 1px solid var(--keyline-surface-border, rgb(128 128 128 / 12%));
