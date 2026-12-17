@@ -86,6 +86,121 @@ function ThemeMiniThumbnail({
   );
 }
 
+function ThemeModalPreview({
+  name,
+  palette,
+  mode,
+}: {
+  name: string;
+  palette: ThemePalette;
+  mode: ResolvedAppearance;
+}) {
+  const isDark = mode === "dark";
+  const accentHex = normalizeHexColor(palette.accent);
+  const accentCss = accentHex ?? `var(--desktop-accent, ${isDark ? "#64a9ff" : "#007aff"})`;
+  const primary = resolvePreviewPrimary(palette, mode);
+  const primaryBg = palette.primaryButton === "accent" && !accentHex ? accentCss : primary.bg;
+  const borderStrength = palette.borderStrength ?? "normal";
+  const hairline = hexWithAlpha(
+    palette.textPrimary,
+    borderStrength === "strong"
+      ? (isDark ? 0.28 : 0.22)
+      : borderStrength === "subtle"
+        ? (isDark ? 0.08 : 0.065)
+        : (isDark ? 0.13 : 0.1),
+  );
+  const statusSuccess = palette.statusSuccess ?? (isDark ? "#4ade80" : "#22c55e");
+  const statusWarning = palette.statusWarning ?? (isDark ? "#fbbf24" : "#f59e0b");
+  const statusError = palette.statusError ?? (isDark ? "#f87171" : "#ef4444");
+  const statusInfo = palette.statusInfo ?? (isDark ? "#60a5fa" : "#3b82f6");
+
+  return (
+    <div
+      className="kl-modal-preview"
+      style={{
+        background: palette.canvas,
+        color: palette.textPrimary,
+        borderColor: hairline,
+      }}
+      aria-label="主题实时预览"
+    >
+      <div
+        className="kl-modal-preview-side"
+        style={{
+          background: palette.sidebar,
+          borderRightColor: hairline,
+        }}
+      >
+        <div className="kl-modal-preview-lights" aria-hidden="true">
+          <span style={{ background: palette.textSecondary }} />
+          <span style={{ background: palette.textSecondary }} />
+          <span style={{ background: palette.textSecondary }} />
+        </div>
+        <div
+          className="kl-modal-preview-nav is-active"
+          style={{
+            background: `color-mix(in srgb, ${accentCss} ${isDark ? 20 : 13}%, transparent)`,
+            color: accentCss,
+          }}
+        >
+          <span className="kl-modal-preview-nav-dot" style={{ background: accentCss }} />
+          <span>指挥台</span>
+        </div>
+        <div className="kl-modal-preview-nav" style={{ color: palette.textSecondary }}>
+          <span>伙伴对话</span>
+        </div>
+        <div className="kl-modal-preview-nav" style={{ color: palette.textSecondary }}>
+          <span>工具</span>
+        </div>
+      </div>
+
+      <div className="kl-modal-preview-main">
+        <div className="kl-modal-preview-head" style={{ borderBottomColor: hairline }}>
+          <span className="kl-modal-preview-title">{name.trim() || "未命名主题"}</span>
+          <div className="kl-modal-preview-dots" aria-hidden="true">
+            <span style={{ background: statusSuccess }} />
+            <span style={{ background: statusInfo }} />
+            <span style={{ background: statusWarning }} />
+            <span style={{ background: statusError }} />
+          </div>
+        </div>
+
+        <div
+          className="kl-modal-preview-card"
+          style={{
+            background: palette.surface,
+            borderColor: hairline,
+          }}
+        >
+          <span className="kl-modal-preview-card-title">主文字与表面层次</span>
+          <span className="kl-modal-preview-card-sub" style={{ color: palette.textSecondary }}>
+            辅助说明 · {isDark ? "深色模式" : "浅色模式"}
+          </span>
+        </div>
+
+        <div className="kl-modal-preview-bar">
+          <div
+            className="kl-modal-preview-input"
+            style={{
+              background: palette.surface,
+              color: palette.textSecondary,
+              borderColor: hairline,
+            }}
+          >
+            输入指令…
+          </div>
+          <span
+            className="kl-modal-preview-cta"
+            style={{ background: primaryBg, color: primary.fg }}
+          >
+            发送
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function FlatColorRow({
   label,
   value,
@@ -706,6 +821,12 @@ export function AppearanceSettings() {
                 {editorError}
               </p>
             )}
+
+            <ThemeModalPreview
+              name={editingTheme.name}
+              palette={editorPalette}
+              mode={editorMode}
+            />
 
             {/* Basic Identity */}
             <div className="kl-editor-section">
