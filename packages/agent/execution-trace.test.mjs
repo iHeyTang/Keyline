@@ -690,3 +690,107 @@ test("AgentStore exposes runtimeProviderId on MatterRunSummary and tracks mid-ru
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("parseStructuredCliLine handles ACP cancelled/rejected tool_call_update and summarizeExecutionTrace distinguishes rejected approvals from grants", () => {
+  const cancelledActions = parseStructuredCliLine(JSON.stringify({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-cancel-1",
+        status: "cancelled",
+      },
+    },
+  }));
+  assert.deepEqual(cancelledActions, [
+    {
+      type: "tool_end",
+      id: "tc-cancel-1",
+      status: "failed",
+      error: "操作已拒绝或取消",
+    },
+  ]);
+
+  const rejectedActions = parseStructuredCliLine(JSON.stringify({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-reject-1",
+        status: "rejected",
+        content: "User denied permission",
+      },
+    },
+  }));
+  assert.deepEqual(rejectedActions, [
+    {
+      type: "tool_end",
+      id: "tc-reject-1",
+      status: "failed",
+      output: "User denied permission",
+      error: "User denied permission",
+    },
+  ]);
+
+  const baseRun = { id: "run-rej", status: "completed", createdAt: 1_000, updatedAt: 5_000, tools: [], artifacts: [] };
+  const cmdTool = { id: "t1", name: "command_execution", label: "deploy.sh", status: "failed", error: "操作已被拒绝", startedAt: 1_500, finishedAt: 2_000, order: 1 };
+  const rejectedApproval = {
+    id: "ap-rej",
+    channelId: "ch-1",
+    actionKind: "destructive_command",
+    title: "运行 deploy.sh",
+    status: "rejected",
+    createdAt: 1_600,
+    resolvedAt: 1_900,
+  };
+  const approvedApproval = {
+    id: "ap-ok",
+    channelId: "ch-1",
+    actionKind: "destructive_command",
+    title: "运行 build.sh",
+    status: "approved",
+    createdAt: 1_200,
+    resolvedAt: 1_300,
+  };
+  const expiredApproval = {
+    id: "ap-exp",
+    channelId: "ch-1",
+    actionKind: "destructive_command",
+    title: "运行 cleanup.sh",
+    status: "expired",
+    createdAt: 1_200,
+    resolvedAt: 1_300,
+  };
+
+  // Rejected approval with a command must NEVER say "含 1 次授权"
+  const rejTrace = buildRunExecutionTrace({ ...baseRun, tools: [cmdTool] }, undefined, "", { approvals: [rejectedApproval] });
+  assert.equal(
+    summarizeExecutionTrace(baseRun, rejTrace, 5_000, { includeDuration: false }),
+    "运行 1 条命令 · 含 1 次拒绝",
+  );
+
+  // Standalone rejected approval without tools
+  const standaloneRejTrace = buildRunExecutionTrace(baseRun, undefined, "", { approvals: [rejectedApproval] });
+  assert.equal(
+    summarizeExecutionTrace(baseRun, standaloneRejTrace, 5_000, { includeDuration: false }),
+    "已拒绝 1 次请求",
+  );
+
+  // Mixed approved + rejected approvals
+  const mixedTrace = buildRunExecutionTrace({ ...baseRun, tools: [cmdTool] }, undefined, "", {
+    approvals: [approvedApproval, rejectedApproval],
+  });
+  assert.equal(
+    summarizeExecutionTrace(baseRun, mixedTrace, 5_000, { includeDuration: false }),
+    "运行 1 条命令 · 含 1 次授权、1 次拒绝",
+  );
+
+  // Expired approval only
+  const expTrace = buildRunExecutionTrace(baseRun, undefined, "", { approvals: [expiredApproval] });
+  assert.equal(
+    summarizeExecutionTrace(baseRun, expTrace, 5_000, { includeDuration: false }),
+    "1 次审批已失效",
+  );
+});

@@ -401,7 +401,7 @@ rl.on("line", (line) => {
   // Child ACP runtime must receive once_opt (never always_opt) on workspace_cleanup so Keyline stays authoritative!
   assert.deepEqual(parsed.find((x) => x.id === "perm-dist-1").outcome, { outcome: "selected", optionId: "once_opt" });
   assert.deepEqual(parsed.find((x) => x.id === "perm-build-2").outcome, { outcome: "selected", optionId: "once_opt" });
-  assert.deepEqual(parsed.find((x) => x.id === "perm-high-3").outcome, { outcome: "cancelled", optionId: "deny_opt" });
+  assert.deepEqual(parsed.find((x) => x.id === "perm-high-3").outcome, { outcome: "selected", optionId: "deny_opt" });
 });
 
 test("AgentEngine persists safe_temp_rm grant across channels in workspace_write while blocking workspace_cleanup and high_risk", async (t) => {

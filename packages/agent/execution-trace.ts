@@ -921,8 +921,16 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       return actions;
     }
     if (kind === "tool_call_update") {
-      const status = update.status === "failed" ? "failed"
-        : update.status === "completed" ? "completed" : undefined;
+      const rawStatus = typeof update.status === "string" ? update.status.trim().toLowerCase() : "";
+      const isCancelledOrRejected = rawStatus === "cancelled"
+        || rawStatus === "canceled"
+        || rawStatus === "rejected"
+        || rawStatus === "denied";
+      const status = rawStatus === "failed" || rawStatus === "error" || isCancelledOrRejected
+        ? "failed"
+        : rawStatus === "completed"
+          ? "completed"
+          : undefined;
       if (status) {
         const output = extractToolResultContent(update.content) ?? stringifyMaybe(update.rawOutput ?? update.output);
         actions.push({
@@ -931,7 +939,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           ...(typeof update.title === "string" && update.title.trim() ? { label: update.title.trim() } : {}),
           status,
           ...(output ? { output } : {}),
-          ...(status === "failed" ? { error: output || "ACP 工具执行失败" } : {}),
+          ...(status === "failed" ? { error: output || (isCancelledOrRejected ? "操作已拒绝或取消" : "工具执行失败") } : {}),
         });
       }
       return actions;
@@ -2159,7 +2167,9 @@ export function summarizeExecutionTrace(
   let imageViewCount = 0;
   let webSearchCount = 0;
   let otherToolCount = 0;
-  let approvalCount = 0;
+  let approvedApprovalCount = 0;
+  let rejectedApprovalCount = 0;
+  let expiredApprovalCount = 0;
 
   for (const step of trace.steps) {
     switch (step.kind) {
@@ -2169,7 +2179,11 @@ export function summarizeExecutionTrace(
       case "file_read": fileReadCount += 1; break;
       case "image_view": imageViewCount += 1; break;
       case "web_search": webSearchCount += 1; break;
-      case "approval": approvalCount += 1; break;
+      case "approval":
+        if (step.approvalStatus === "rejected") rejectedApprovalCount += 1;
+        else if (step.approvalStatus === "expired") expiredApprovalCount += 1;
+        else approvedApprovalCount += 1;
+        break;
       case "mcp":
       case "tool":
       case "plan":
@@ -2188,7 +2202,19 @@ export function summarizeExecutionTrace(
   if (imageViewCount > 0) parts.push(`查看 ${imageViewCount} 张图片`);
   if (webSearchCount > 0) parts.push(`搜索 ${webSearchCount} 次网页`);
   if (otherToolCount > 0) parts.push(`调用 ${otherToolCount} 个工具`);
-  if (approvalCount > 0) parts.push(parts.length > 0 ? `含 ${approvalCount} 次授权` : `${approvalCount} 次权限确认`);
+  if (approvedApprovalCount > 0 && rejectedApprovalCount > 0) {
+    parts.push(
+      parts.length > 0
+        ? `含 ${approvedApprovalCount} 次授权、${rejectedApprovalCount} 次拒绝`
+        : `${approvedApprovalCount} 次授权、${rejectedApprovalCount} 次拒绝`,
+    );
+  } else if (approvedApprovalCount > 0) {
+    parts.push(parts.length > 0 ? `含 ${approvedApprovalCount} 次授权` : `${approvedApprovalCount} 次权限确认`);
+  } else if (rejectedApprovalCount > 0) {
+    parts.push(parts.length > 0 ? `含 ${rejectedApprovalCount} 次拒绝` : `已拒绝 ${rejectedApprovalCount} 次请求`);
+  } else if (expiredApprovalCount > 0) {
+    parts.push(parts.length > 0 ? `含 ${expiredApprovalCount} 次失效审批` : `${expiredApprovalCount} 次审批已失效`);
+  }
 
   if (parts.length === 0 && thoughtCount > 0) {
     if (!includeDuration) return "思考过程";
