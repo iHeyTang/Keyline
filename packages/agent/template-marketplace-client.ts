@@ -1,8 +1,4 @@
 import type { KeylineCloudService } from "./keyline-cloud.ts";
-import {
-  getBuiltinMarketplaceTemplate,
-  listBuiltinMarketplaceTemplates,
-} from "./template-builtin-catalog.ts";
 import type {
   KlpackCategory,
   KlpackCounts,
@@ -17,7 +13,7 @@ export type MarketplaceVisibilityMode = "public" | "unlisted";
 export interface MarketplaceCatalogItem {
   id: string;
   slug: string;
-  source: "cloud" | "builtin";
+  source: "cloud";
   kind: KlpackTemplateKind;
   title: string;
   summary: string;
@@ -134,37 +130,6 @@ export class TemplateMarketplaceClient {
     return json as T;
   }
 
-  private builtinToCatalogItem(b: ReturnType<typeof listBuiltinMarketplaceTemplates>[number]): MarketplaceCatalogItem {
-    return {
-      id: b.id,
-      slug: b.slug,
-      source: "builtin",
-      kind: b.kind,
-      title: b.title,
-      summary: b.summary,
-      description: b.description,
-      category: b.category,
-      tags: b.tags,
-      icon: b.icon,
-      version: b.version,
-      authorName: b.authorName,
-      visibility: "public",
-      moderationStatus: "approved",
-      featured: b.featured,
-      official: true,
-      counts: b.manifest.counts,
-      security: b.manifest.securitySummary,
-      packSha256: b.packSha256,
-      packSizeBytes: b.packSizeBytes,
-      installCount: 0,
-      remixCount: 0,
-      starCount: 0,
-      deepLink: `keyline://template/${encodeURIComponent(b.slug)}`,
-      createdAt: b.manifest.createdAt,
-      updatedAt: b.manifest.createdAt,
-    };
-  }
-
   async listCatalog(params: {
     q?: string;
     kind?: string;
@@ -181,7 +146,7 @@ export class TemplateMarketplaceClient {
     if (params.kind && params.kind !== "all") qs.set("kind", params.kind);
     if (params.category && params.category !== "all") qs.set("category", params.category);
     if (params.tag?.trim()) qs.set("tag", params.tag.trim());
-    if (params.featuredOnly) qs.set("featured", "1");
+    if (params.featuredOnly || params.officialOnly) qs.set("featured", "1");
     if (params.sort) qs.set("sort", params.sort);
     qs.set("limit", String(params.limit ?? 50));
 
@@ -189,46 +154,24 @@ export class TemplateMarketplaceClient {
     let cloudReachable = true;
     let cloudError: string | undefined;
 
-    if (!params.officialOnly) {
-      try {
-        const res = await this.fetchJson<{ ok: boolean; items: Array<Omit<MarketplaceCatalogItem, "source">> }>(
-          `/v1/marketplace/templates?${qs.toString()}`,
-          { auth: "optional", timeoutMs: 8_000 },
-        );
-        cloudItems = (res.items ?? []).map((item) => ({ ...item, source: "cloud" as const }));
-      } catch (err) {
-        cloudReachable = false;
-        cloudError = err instanceof Error ? err.message : "暂无法连接云端模板广场，已展示官方内置模板。";
-      }
+    try {
+      const res = await this.fetchJson<{ ok: boolean; items: Array<Omit<MarketplaceCatalogItem, "source">> }>(
+        `/v1/marketplace/templates?${qs.toString()}`,
+        { auth: "optional", timeoutMs: 8_000 },
+      );
+      cloudItems = (res.items ?? []).map((item) => ({ ...item, source: "cloud" as const }));
+    } catch (err) {
+      cloudReachable = false;
+      cloudError = err instanceof Error ? err.message : "暂无法连接云端模板广场，请稍后重试。";
     }
 
-    // Merge official built-in templates (deduped by slug; cloud version wins if published with same slug)
-    const cloudSlugs = new Set(cloudItems.map((i) => i.slug.toLowerCase()));
-    const q = params.q?.trim().toLowerCase() || "";
-    const tag = params.tag?.trim().toLowerCase() || "";
-
-    const builtinItems = listBuiltinMarketplaceTemplates()
-      .map((b) => this.builtinToCatalogItem(b))
-      .filter((item) => {
-        if (cloudSlugs.has(item.slug.toLowerCase())) return false;
-        if (params.kind && params.kind !== "all" && item.kind !== params.kind) return false;
-        if (params.category && params.category !== "all" && item.category !== params.category) return false;
-        if (params.featuredOnly && !item.featured && !item.official) return false;
-        if (tag && !item.tags.includes(tag)) return false;
-        if (q) {
-          const hay = [item.title, item.summary, item.description ?? "", item.slug, ...item.tags].join(" ").toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-    const merged = params.officialOnly
-      ? [...cloudItems.filter((i) => i.official || i.featured), ...builtinItems]
-      : [...cloudItems, ...builtinItems];
+    const items = params.officialOnly
+      ? cloudItems.filter((i) => i.official || i.featured)
+      : cloudItems;
 
     return {
-      items: merged,
-      total: merged.length,
+      items,
+      total: items.length,
       cloudReachable,
       ...(cloudError ? { cloudError } : {}),
       serverUrl,
@@ -246,27 +189,17 @@ export class TemplateMarketplaceClient {
         return { ...res.template, source: "cloud" };
       }
     } catch {
-      // fall through to built-in
+      return null;
     }
-
-    const builtin = getBuiltinMarketplaceTemplate(clean);
-    if (!builtin) return null;
-    return {
-      ...this.builtinToCatalogItem(builtin.summary),
-      manifest: builtin.summary.manifest,
-      recentRemixes: [],
-    };
+    return null;
   }
 
   async downloadTemplateArchive(slug: string, opts?: { trackInstall?: boolean }): Promise<{
-    source: "cloud" | "builtin";
+    source: "cloud";
     archiveBuf: Buffer;
     detail?: MarketplaceTemplateDetail;
   }> {
     const clean = slug.trim().toLowerCase();
-    const builtin = getBuiltinMarketplaceTemplate(clean);
-
-    // Try cloud first (unless it's clearly an official builtin slug not on cloud)
     const qs = opts?.trackInstall === false ? "?track=0" : "";
     try {
       const headers = await this.optionalAuthHeaders();
@@ -286,19 +219,7 @@ export class TemplateMarketplaceClient {
         };
       }
     } catch {
-      // fall through to built-in
-    }
-
-    if (builtin) {
-      return {
-        source: "builtin",
-        archiveBuf: builtin.archiveBuf,
-        detail: {
-          ...this.builtinToCatalogItem(builtin.summary),
-          manifest: builtin.summary.manifest,
-          recentRemixes: [],
-        },
-      };
+      // fall through to not found error
     }
 
     throw new Error(`未找到模板「${slug}」，请检查分享链接或网络连接。`);

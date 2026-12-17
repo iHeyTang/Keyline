@@ -6292,8 +6292,7 @@ export class AgentEngine {
         return (async () => {
           await this.cloudService.init().catch(() => {});
           let archiveBuf: Buffer;
-          let source: "cloud" | "builtin" | "file" =
-            args.source === "cloud" || args.source === "builtin" ? args.source : "file";
+          let source: "cloud" | "file" = args.source === "cloud" ? "cloud" : "file";
           let sourceSlug = typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined;
           let sourceAuthorName = typeof args.authorName === "string" && args.authorName.trim() ? args.authorName.trim() : undefined;
 

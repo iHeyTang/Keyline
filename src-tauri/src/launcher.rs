@@ -3756,9 +3756,9 @@ mod tests {
         assert_eq!(tpl.action, "template");
         assert_eq!(tpl.params.get("slug").map(String::as_str), Some("pr-review-kit"));
 
-        let tpl_q = parse_deep_link_url("keyline://template?slug=official-release-notes-tool").unwrap();
+        let tpl_q = parse_deep_link_url("keyline://template?slug=sample-release-notes-tool").unwrap();
         assert_eq!(tpl_q.action, "template");
-        assert_eq!(tpl_q.params.get("slug").map(String::as_str), Some("official-release-notes-tool"));
+        assert_eq!(tpl_q.params.get("slug").map(String::as_str), Some("sample-release-notes-tool"));
 
         assert!(parse_deep_link_url("https://example.com/task").is_none());
         assert!(parse_deep_link_url("keyline://unknown?x=1").is_none());

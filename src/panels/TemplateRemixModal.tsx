@@ -38,7 +38,7 @@ export interface TemplateRemixModalProps {
 }
 
 interface InspectRpcResponse {
-  source: "cloud" | "builtin" | "file";
+  source: "cloud" | "file";
   detail?: MarketplaceTemplateDetail;
   preview: KlpackInstallPreview;
   archiveBase64: string;
@@ -346,7 +346,7 @@ export function TemplateRemixModal({
                 <span className="kl-market-badge" data-tone="accent">
                   v{manifest.version}
                 </span>
-                {(data.detail?.official || data.source === "builtin") && (
+                {data.detail?.official && (
                   <span className="kl-market-badge" data-tone="official">官方精选</span>
                 )}
                 <span>作者：{data.detail?.authorName || manifest.author?.name || "本地 .klpack"}</span>

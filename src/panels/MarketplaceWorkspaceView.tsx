@@ -324,7 +324,8 @@ export function MarketplaceWorkspaceView({
 
         {(tab === "discover" || tab === "official") && !cloudReachable && cloudNotice && (
           <div className="kl-market-banner" data-tone="warn">
-            <span>云端广场暂未连通（{cloudNotice}），当前为你展示内置官方精选模板，离线 .klpack 导入导出仍可正常使用。</span>
+            <span>云端广场暂未连通（{cloudNotice}），离线 .klpack 导入与打包导出仍可正常使用。</span>
+            <Button size="small" variant="text" onClick={() => void loadData()}>重试</Button>
           </div>
         )}
 
@@ -333,8 +334,20 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-empty">正在加载模板广场…</div>
           ) : catalog.length === 0 ? (
             <div className="kl-market-empty">
-              <div className="kl-market-empty-title">暂无匹配的模板</div>
-              <div>试试切换筛选条件，或点击右上角把自己的伙伴与工具打包成第一个模板。</div>
+              <div className="kl-market-empty-title">
+                {!cloudReachable
+                  ? "暂无法连接到云端模板广场"
+                  : tab === "official"
+                    ? "暂无官方精选模板"
+                    : "暂无匹配的模板"}
+              </div>
+              <div>
+                {!cloudReachable
+                  ? "请检查网络或云端服务连接，也可以直接点击右上角导入本地 .klpack 文件。"
+                  : tab === "official"
+                    ? "云端官方精选模板上架后会展示在这里，你也可以切到「发现广场」或导入本地 .klpack。"
+                    : "试试切换筛选条件，或点击右上角把自己的伙伴与工具打包成第一个模板。"}
+              </div>
             </div>
           ) : (
             <div className="kl-market-grid">
@@ -382,38 +395,30 @@ export function MarketplaceWorkspaceView({
 
                     <div className="kl-market-card-footer">
                       <div className="kl-market-stats">
-                        {item.source === "cloud" ? (
-                          <>
-                            <span>↓ {item.installCount}</span>
-                            <span>⑂ {item.remixCount}</span>
-                            <button
-                              type="button"
-                              style={{
-                                border: 0,
-                                background: "transparent",
-                                color: item.starredByMe ? "var(--keyline-accent)" : "inherit",
-                                cursor: cloudSignedIn ? "pointer" : "default",
-                                padding: 0,
-                                fontSize: 11.5,
-                              }}
-                              disabled={!cloudSignedIn || busySlug === item.slug}
-                              title={cloudSignedIn ? "点赞" : "登录后可点赞"}
-                              onClick={() => void handleToggleStar(item)}
-                            >
-                              {item.starredByMe ? "★" : "☆"} {item.starCount}
-                            </button>
-                          </>
-                        ) : (
-                          <span>内置官方模板 · 离线秒装</span>
-                        )}
+                        <span>↓ {item.installCount}</span>
+                        <span>⑂ {item.remixCount}</span>
+                        <button
+                          type="button"
+                          style={{
+                            border: 0,
+                            background: "transparent",
+                            color: item.starredByMe ? "var(--keyline-accent)" : "inherit",
+                            cursor: cloudSignedIn ? "pointer" : "default",
+                            padding: 0,
+                            fontSize: 11.5,
+                          }}
+                          disabled={!cloudSignedIn || busySlug === item.slug}
+                          title={cloudSignedIn ? "点赞" : "登录后可点赞"}
+                          onClick={() => void handleToggleStar(item)}
+                        >
+                          {item.starredByMe ? "★" : "☆"} {item.starCount}
+                        </button>
                       </div>
 
                       <div className="kl-market-card-actions">
-                        {item.source === "cloud" && (
-                          <Button size="small" variant="text" onClick={() => void handleCopyShare(item)}>
-                            {copiedSlug === item.slug ? "已复制" : "分享"}
-                          </Button>
-                        )}
+                        <Button size="small" variant="text" onClick={() => void handleCopyShare(item)}>
+                          {copiedSlug === item.slug ? "已复制" : "分享"}
+                        </Button>
                         <Button
                           size="small"
                           variant="filled"
