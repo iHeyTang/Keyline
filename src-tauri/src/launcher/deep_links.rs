@@ -34,7 +34,7 @@ pub(crate) fn parse_deep_link_url(raw: &str) -> Option<DeepLinkCommand> {
     let action = if !host.is_empty() {
         host
     } else if !path_segment.is_empty() {
-        path_segment
+        path_segment.clone()
     } else {
         "open".to_string()
     };
