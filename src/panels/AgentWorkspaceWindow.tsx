@@ -29,6 +29,7 @@ import {
   type OpenAccountAuthOptions,
 } from "../shared/AccountAuthModal";
 import { SidebarAccountDock } from "./SidebarAccountDock";
+import { shouldShowSidebarAccountDock } from "./sidebar-account-presentation";
 import {
   formatExternalChannelBadge,
   type ExternalOriginScopeKind,
@@ -417,6 +418,7 @@ export function AgentWorkspaceWindow({
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
+  const showSidebarAccountDock = shouldShowSidebarAccountDock(cloudStatus);
   const [accountAuthModal, setAccountAuthModal] = useState<OpenAccountAuthOptions & { open: boolean }>({ open: false });
   const [marketplaceInspectTarget, setMarketplaceInspectTarget] = useState<TemplateInspectTarget | null>(null);
   const [marketplaceShareOpen, setMarketplaceShareOpen] = useState(false);
@@ -6169,12 +6171,13 @@ export function AgentWorkspaceWindow({
                   {...anchorProps}
                   type="button"
                   className="pp-foot-util-btn"
-                  aria-current={section === "settings" && settingsPage !== "account" ? "page" : undefined}
+                  aria-current={section === "settings" && (!showSidebarAccountDock || settingsPage !== "account") ? "page" : undefined}
                   onClick={() => {
-                    if (section === "settings" && settingsPage !== "account") {
+                    const isSettingsActive = section === "settings" && (!showSidebarAccountDock || settingsPage !== "account");
+                    if (isSettingsActive) {
                       setSection("tasks");
                     } else {
-                      if (settingsPage === "account") setSettingsPage("runtimes");
+                      if (showSidebarAccountDock && settingsPage === "account") setSettingsPage("runtimes");
                       setSection("settings");
                     }
                   }}
@@ -6188,21 +6191,23 @@ export function AgentWorkspaceWindow({
               )}
             />
           </div>
-          <div className="pp-sidebar-account-slot">
-            <SidebarAccountDock
-              cloudStatus={cloudStatus}
-              isAccountSettingsActive={section === "settings" && settingsPage === "account"}
-              onCloudStatusChange={setCloudStatus}
-              onOpenAccountSettings={() => {
-                setSettingsPage("account");
-                setSection("settings");
-              }}
-              onOpenCloudSyncSettings={() => {
-                setSettingsPage("sync");
-                setSection("settings");
-              }}
-            />
-          </div>
+          {showSidebarAccountDock && (
+            <div className="pp-sidebar-account-slot">
+              <SidebarAccountDock
+                cloudStatus={cloudStatus}
+                isAccountSettingsActive={section === "settings" && settingsPage === "account"}
+                onCloudStatusChange={setCloudStatus}
+                onOpenAccountSettings={() => {
+                  setSettingsPage("account");
+                  setSection("settings");
+                }}
+                onOpenCloudSyncSettings={() => {
+                  setSettingsPage("sync");
+                  setSection("settings");
+                }}
+              />
+            </div>
+          )}
         </div>
       </aside>
       )}

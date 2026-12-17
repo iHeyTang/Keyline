@@ -8,14 +8,7 @@ import {
 export type SidebarAccountPresenceTone = "online" | "connecting" | "offline";
 export type SidebarAccountSubtitleTone = "warn" | "online" | "muted";
 
-export interface SidebarAccountGuestPresentation {
-  signedIn: false;
-  title: string;
-  subtitle: string;
-  tooltip: string;
-}
-
-export interface SidebarAccountSignedInPresentation {
+export interface SidebarAccountDockPresentation {
   signedIn: true;
   displayName: string;
   email: string;
@@ -32,20 +25,17 @@ export interface SidebarAccountSignedInPresentation {
   tooltip: string;
 }
 
-export type SidebarAccountDockPresentation =
-  | SidebarAccountGuestPresentation
-  | SidebarAccountSignedInPresentation;
+export function shouldShowSidebarAccountDock(
+  cloudStatus: CloudStatusSnapshotView | null | undefined,
+): boolean {
+  return Boolean(cloudStatus?.signedIn && cloudStatus.user);
+}
 
 export function describeSidebarAccountDock(
   cloudStatus: CloudStatusSnapshotView | null | undefined,
-): SidebarAccountDockPresentation {
-  if (!cloudStatus?.signedIn || !cloudStatus.user) {
-    return {
-      signedIn: false,
-      title: "登录账号",
-      subtitle: "云同步 · 异机协同",
-      tooltip: "登录或注册 Keyline 账号，开启云同步与同事工位协同",
-    };
+): SidebarAccountDockPresentation | null {
+  if (!shouldShowSidebarAccountDock(cloudStatus) || !cloudStatus?.user) {
+    return null;
   }
 
   const displayName = (cloudStatus.user.displayName || cloudStatus.user.email || "Keyline 用户").trim();
