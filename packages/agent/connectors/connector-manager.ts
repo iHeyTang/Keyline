@@ -469,6 +469,7 @@ export class ConnectorManager {
         return {
           ...item,
           sidecarInstalled: sidecarStatus.installed,
+          sidecarSource: sidecarStatus.source,
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));

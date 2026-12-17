@@ -2558,6 +2558,7 @@ export type {
   ConnectorSecretPayload,
   ConnectorSidecarInstallJob,
   ConnectorSidecarInstallManager,
+  ConnectorSidecarSource,
   ConnectorSidecarStatus,
   ConnectorSourceKind,
   ConnectorTriagePolicy,

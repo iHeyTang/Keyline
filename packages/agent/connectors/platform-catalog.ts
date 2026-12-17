@@ -5,6 +5,7 @@ import {
   type ConnectorExtensionManifest,
   type ConnectorPlatform,
   type ConnectorPlatformMeta,
+  type ConnectorSidecarSource,
   type ExternalConnectorPlatform,
 } from "./types.ts";
 
@@ -192,6 +193,7 @@ export function buildExternalPlatformMeta(
   manifest: ConnectorExtensionManifest,
   iconDataUrl?: string,
   sidecarInstalled?: boolean,
+  sidecarSource?: ConnectorSidecarSource,
 ): ConnectorPlatformMeta {
   const platform = `ext:${manifest.slug}` as ExternalConnectorPlatform;
   const caps = manifest.connector.capabilities;
@@ -228,6 +230,7 @@ export function buildExternalPlatformMeta(
     ...(sidecarSpec ? { sidecarCommand: sidecarSpec.command } : {}),
     ...(sidecarSpec?.toggleConfigKey ? { sidecarToggleConfigKey: sidecarSpec.toggleConfigKey } : {}),
     ...(typeof sidecarInstalled === "boolean" ? { sidecarInstalled } : {}),
+    ...(sidecarSource ? { sidecarSource } : {}),
     ...(sidecarSpec?.install ? {
       sidecarInstall: {
         command: sidecarSpec.command,

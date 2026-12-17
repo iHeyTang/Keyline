@@ -764,10 +764,10 @@ export class ConnectorExtensionRegistry {
     const dataDir = this.dataDirFor(slug);
     mkdirSync(dataDir, { recursive: true });
     const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
-    const sidecarInstalled = manifest.runtime.sidecar
-      ? resolveSidecarExecutable(pkgDir, dataDir, manifest.runtime.sidecar.command, this.nodePath).found
+    const sidecarProbe = manifest.runtime.sidecar
+      ? resolveSidecarExecutable(pkgDir, dataDir, manifest.runtime.sidecar.command, this.nodePath)
       : undefined;
-    const meta = buildExternalPlatformMeta(manifest, iconDataUrl, sidecarInstalled);
+    const meta = buildExternalPlatformMeta(manifest, iconDataUrl, sidecarProbe?.found, sidecarProbe?.source);
     const adapter = new ExternalConnectorPluginAdapter({
       manifest,
       packageDir: pkgDir,

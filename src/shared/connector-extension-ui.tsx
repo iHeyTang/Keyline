@@ -167,6 +167,39 @@ export function resolvePlatformLogoSrc(
   return makeExtensionMonogramSvg(meta?.shortName || meta?.name || platform);
 }
 
+const EXT_DRAFT_STORAGE_PREFIX = "keyline:ext-connector-draft:v1:";
+
+export function resolveSidecarToggleKey(meta?: ConnectorPlatformMeta): string | undefined {
+  if (!meta?.supportsSidecar) return undefined;
+  return (
+    meta.sidecarToggleConfigKey
+    || meta.configFields?.find((f) => f.type === "boolean" && /sidecar/i.test(f.key))?.key
+  );
+}
+
+export function formatSidecarDetectionBadge(
+  meta?: ConnectorPlatformMeta,
+): { label: string; tone: "ok" | "muted" } | null {
+  if (!meta?.supportsSidecar) return null;
+  const cmd = meta.sidecarCommand || meta.sidecarInstall?.command || "服务";
+  if (meta.sidecarInstalled) {
+    if (meta.sidecarSource === "managed") {
+      return { label: `已检测到内置 ${cmd}`, tone: "ok" };
+    }
+    if (meta.sidecarSource === "host") {
+      return { label: `已检测到本机 ${cmd}`, tone: "ok" };
+    }
+    if (meta.sidecarSource === "bundled") {
+      return { label: `扩展已内置 ${cmd}`, tone: "ok" };
+    }
+    return { label: `已检测到可用 ${cmd}`, tone: "ok" };
+  }
+  return {
+    label: meta.sidecarInstall ? `未检测到 ${cmd}（可一键安装）` : `未检测到 ${cmd}`,
+    tone: "muted",
+  };
+}
+
 export function buildDefaultExternalConfig(fields?: ConnectorFieldSpec[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const field of fields ?? []) {
@@ -181,6 +214,68 @@ export function buildDefaultExternalConfig(fields?: ConnectorFieldSpec[]): Recor
     }
   }
   return out;
+}
+
+export function loadExternalConnectorDraft(
+  platform: ConnectorPlatform,
+  meta?: ConnectorPlatformMeta,
+): Record<string, unknown> {
+  const base = buildDefaultExternalConfig(meta?.configFields);
+  // Sidecar-capable extensions default to managed mode ON so Keyline automatically
+  // detects built-in / host-installed CLIs (and attaches if already running).
+  const toggleKey = resolveSidecarToggleKey(meta);
+  if (toggleKey) {
+    base[toggleKey] = true;
+  }
+  if (!isExternalPlatformId(platform)) return base;
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return base;
+    const raw = window.localStorage.getItem(`${EXT_DRAFT_STORAGE_PREFIX}${platform}`);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return base;
+    const stored = parsed as Record<string, unknown>;
+    for (const field of meta?.configFields ?? []) {
+      if (!(field.key in stored)) continue;
+      const val = stored[field.key];
+      if (field.type === "boolean" && typeof val === "boolean") {
+        base[field.key] = val;
+      } else if (field.type === "number" && (typeof val === "number" || typeof val === "string")) {
+        base[field.key] = val;
+      } else if (field.type !== "boolean" && typeof val === "string") {
+        base[field.key] = val;
+      }
+    }
+    if (toggleKey && typeof stored[toggleKey] === "boolean") {
+      base[toggleKey] = stored[toggleKey];
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return base;
+}
+
+export function saveExternalConnectorDraft(
+  platform: ConnectorPlatform,
+  config: Record<string, unknown>,
+  meta?: ConnectorPlatformMeta,
+): void {
+  if (!isExternalPlatformId(platform)) return;
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    const allowedKeys = new Set<string>((meta?.configFields ?? []).map((f) => f.key));
+    const toggleKey = resolveSidecarToggleKey(meta);
+    if (toggleKey) allowedKeys.add(toggleKey);
+    const snapshot: Record<string, unknown> = {};
+    for (const key of allowedKeys) {
+      if (key in config && config[key] !== undefined) {
+        snapshot[key] = config[key];
+      }
+    }
+    window.localStorage.setItem(`${EXT_DRAFT_STORAGE_PREFIX}${platform}`, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage failures
+  }
 }
 
 export function serializeExternalConfigPayload(

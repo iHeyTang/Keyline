@@ -337,10 +337,36 @@
   text-align: left;
 }
 
+.klconn-qr-toggle-label-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .klconn-qr-toggle-label {
   font-size: 12px;
   font-weight: 500;
   color: var(--keyline-text-primary);
+}
+
+.klconn-qr-toggle-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  font-weight: 500;
+  background: var(--keyline-surface-control);
+  border: 1px solid var(--keyline-surface-border);
+  color: var(--keyline-text-secondary);
+}
+
+.klconn-qr-toggle-badge[data-tone="ok"] {
+  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 28%, transparent);
+  color: color-mix(in srgb, var(--keyline-status-success, #16a34a) 88%, var(--keyline-text-primary));
 }
 
 .klconn-qr-toggle-desc {
