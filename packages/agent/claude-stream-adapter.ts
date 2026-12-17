@@ -16,6 +16,7 @@ import {
   normalizePermissionDecision,
   PauseableTimeout,
   sanitizeRuntimePermissionDetail,
+  shouldDeferAutoApproveToAiReviewer,
   summarizeToolInputPreview,
   type RuntimeTimeoutReason,
 } from "./runtime-permissions.ts";
@@ -41,6 +42,7 @@ export interface ClaudeStreamControlOptions {
   fullPrompt: string;
   env: NodeJS.ProcessEnv;
   safetyMode: ExecutionSafetyMode;
+  upstreamAutoReviewed?: boolean;
   engineLabel: string;
   killGracefully: (child: ChildProcessWithoutNullStreams) => void;
   formatCliFailureMessage: (raw: unknown, exitCode?: number | null) => string;
@@ -322,7 +324,16 @@ export async function runClaudeStreamControl(
     let sessionAllow = false;
     let denyMessage = "用户在 Keyline 审批弹窗中拒绝了该操作。";
 
-    if (classified.decision === "allow" || (classified.decision === "ask" && !isHighRiskCmd && toolKey && sessionAllowedTools.has(toolKey))) {
+    const deferToAiReviewer = safetyMode === "auto_approve"
+      && options.upstreamAutoReviewed !== true
+      && request.aiAutoReviewEnabled === true
+      && Boolean(request.onPermissionRequest)
+      && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, described.kindHint, toolInput);
+
+    if (
+      (classified.decision === "allow" && !deferToAiReviewer)
+      || (classified.decision === "ask" && !isHighRiskCmd && toolKey && sessionAllowedTools.has(toolKey))
+    ) {
       allow = true;
     } else if (classified.decision === "reject") {
       allow = false;
@@ -345,6 +356,8 @@ export async function runClaudeStreamControl(
               engine: engineLabel,
               cwd: request.cwd,
               ...described.detail,
+              ...(options.upstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
+              ...(deferToAiReviewer ? { staticAutoApproveDecision: classified.decision } : {}),
               ...buildInspectionDetailFields(inspection),
             }),
           }),

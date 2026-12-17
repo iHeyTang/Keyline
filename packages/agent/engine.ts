@@ -5996,7 +5996,9 @@ export class AgentEngine {
         if (event.type === "text_delta" && event.text) output += event.text;
         else if (event.type === "completed" && event.finalText) finalText = event.finalText;
       });
-      return (output.trim() || finalText.trim()) || null;
+      const candidate = output.trim() || finalText.trim();
+      if (!candidate || candidate === "本地 CLI 已完成执行。") return null;
+      return candidate;
     } catch {
       return null;
     } finally {
@@ -6776,10 +6778,12 @@ export class AgentEngine {
     agent: AgentProfile;
     engineLabel: string;
     fallbackCwd: string;
+    userIntent?: string;
     signal: AbortSignal;
   }): Promise<{
     decision: "approved" | "ask" | "aborted";
     detailOverrides?: Record<string, unknown>;
+    optionsOverride?: DecisionOption[];
   }> {
     if (this.closed || input.signal.aborted) {
       return { decision: "aborted" };
@@ -6787,12 +6791,27 @@ export class AgentEngine {
     const detail = input.perm.detail ?? {};
     const command = typeof detail.command === "string" ? detail.command.trim() : "";
     const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : input.fallbackCwd;
+    const paths = Array.isArray(detail.paths)
+      ? detail.paths.filter((p): p is string => typeof p === "string" && Boolean(p.trim())).map((p) => p.trim())
+      : undefined;
+    const networkHost = typeof detail.networkHost === "string" && detail.networkHost.trim() ? detail.networkHost.trim() : undefined;
+    const toolName = typeof detail.toolName === "string" && detail.toolName.trim() ? detail.toolName.trim() : undefined;
+    const toolInput = typeof detail.toolInput === "string" && detail.toolInput.trim() ? detail.toolInput.trim() : undefined;
+    const requestType = typeof detail.requestType === "string" ? detail.requestType : undefined;
     const upstreamAutoReviewed = detail.upstreamAutoReviewed === true;
+    const staticAutoApproveDecision = typeof detail.staticAutoApproveDecision === "string"
+      ? detail.staticAutoApproveDecision
+      : undefined;
+
     const eligibility = checkAutoReviewEligibility({
       safetyMode: input.safetyMode,
       actionKind: input.perm.actionKind,
-      command,
-      cwd,
+      requestType,
+      command: command || undefined,
+      paths,
+      networkHost,
+      toolInput,
+      title: input.perm.title,
       upstreamAutoReviewed,
     });
     if (!eligibility.eligible) {
@@ -6800,15 +6819,20 @@ export class AgentEngine {
     }
 
     const now = Date.now();
-    const cacheKey = `${input.sessionScopeKey}\0${cwd}\0${command}`;
+    const actionFingerprint = command
+      || (paths && paths.length > 0 ? `paths:${paths.join("|")}` : "")
+      || (networkHost ? `host:${networkHost}` : "")
+      || toolInput
+      || input.perm.title;
+    const cacheKey = `${input.sessionScopeKey}\0${cwd}\0${input.perm.actionKind}\0${actionFingerprint}`;
     const cached = this.aiAutoApproveCache.get(cacheKey);
     const taskProjectId = input.taskId ? this.store.background.findTask(input.taskId)?.projectId : undefined;
-    const targetPreview = boundText(command.replace(/\s+/g, " ").trim(), 240);
+    const targetPreview = boundText((command || actionFingerprint).replace(/\s+/g, " ").trim(), 240);
 
     if (cached && cached.expiresAt > now) {
       this.store.event(input.runId, "cli_log", {
         stream: "stderr",
-        line: boundText(`[auto-approve] 安全审查缓存放行：${cached.reason}`, 600),
+        line: boundText(`[auto-approve] AI 安全审查缓存放行：${cached.reason}`, 600),
       });
       this.store.audit.record({
         category: "approval",
@@ -6839,7 +6863,9 @@ export class AgentEngine {
 
     const picked = this.pickQuickExternalRuntime();
     if (!picked) {
-      return { decision: "ask" };
+      return staticAutoApproveDecision === "allow"
+        ? { decision: "approved" }
+        : { decision: "ask" };
     }
 
     const reviewTimeoutMs = 15_000;
@@ -6849,13 +6875,6 @@ export class AgentEngine {
     const timer = setTimeout(() => controller.abort(), reviewTimeoutMs);
     timer.unref?.();
 
-    const riskSignals = Array.isArray(detail.riskSignals)
-      ? detail.riskSignals
-          .filter((item): item is { label: string; tone?: string } => (
-            Boolean(item) && typeof item === "object" && !Array.isArray(item) && typeof (item as { label?: unknown }).label === "string"
-          ))
-      : undefined;
-
     try {
       const review = await reviewAutoApprovalWithCompleter(
         (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: reviewTimeoutMs }),
@@ -6863,15 +6882,19 @@ export class AgentEngine {
           actionKind: input.perm.actionKind,
           title: input.perm.title,
           engineLabel: input.engineLabel,
-          command,
+          ...(input.userIntent?.trim() ? { userIntent: input.userIntent.trim() } : {}),
+          ...(command ? { command } : {}),
           cwd,
-          ...(typeof detail.interceptionReason === "string" ? { interceptionReason: detail.interceptionReason } : {}),
+          ...(paths && paths.length > 0 ? { paths } : {}),
+          ...(networkHost ? { networkHost } : {}),
+          ...(toolName ? { toolName } : {}),
+          ...(toolInput ? { toolInput } : {}),
           ...(typeof detail.upstreamSummary === "string" ? { upstreamSummary: detail.upstreamSummary } : {}),
-          ...(riskSignals && riskSignals.length > 0 ? { riskSignals } : {}),
         },
         {
           signal: controller.signal,
           safetyMode: input.safetyMode,
+          requestType,
           upstreamAutoReviewed,
         },
       );
@@ -6881,7 +6904,7 @@ export class AgentEngine {
       }
 
       if (review.decision === "allow" && review.outcome === "ai_allowed") {
-        const reason = review.reason ?? "低风险局部操作，安全审查通过";
+        const reason = review.reason ?? "低风险局部操作，AI 安全审查通过";
         if (this.aiAutoApproveCache.size >= 128) {
           const oldestKey = this.aiAutoApproveCache.keys().next().value;
           if (oldestKey) this.aiAutoApproveCache.delete(oldestKey);
@@ -6894,7 +6917,7 @@ export class AgentEngine {
         });
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
-          line: boundText(`[auto-approve] 安全审查已自动放行：${reason}`, 600),
+          line: boundText(`[auto-approve] AI 安全审查已放行：${reason}`, 600),
         });
         this.store.audit.record({
           category: "approval",
@@ -6922,11 +6945,11 @@ export class AgentEngine {
         return { decision: "approved" };
       }
 
-      if (review.outcome === "ai_escalated") {
+      if (review.outcome === "ai_escalated" || review.outcome === "nuclear_veto") {
         const auditRisk: AuditRiskLevel = review.riskLevel === "high" ? "high" : "medium";
         this.store.audit.record({
           category: "approval",
-          action: "auto_approve_ai_escalated",
+          action: review.outcome === "nuclear_veto" ? "auto_approve_nuclear_veto" : "auto_approve_ai_escalated",
           actorType: "system",
           actorId: input.agent.id,
           actorName: input.agent.name,
@@ -6938,6 +6961,7 @@ export class AgentEngine {
           outcome: "denied",
           detail: {
             escalatedToUser: true,
+            outcome: review.outcome,
             engine: input.engineLabel,
             cwd,
             ...(review.reason ? { reason: review.reason } : {}),
@@ -6948,6 +6972,7 @@ export class AgentEngine {
         const detailOverrides: Record<string, unknown> = {
           aiAutoReview: {
             decision: "ask",
+            outcome: review.outcome,
             ...(review.riskLevel ? { riskLevel: review.riskLevel } : {}),
             ...(review.reason ? { reason: review.reason } : {}),
             reviewedAt: Date.now(),
@@ -6956,7 +6981,9 @@ export class AgentEngine {
           },
         };
         if (review.reason) {
-          detailOverrides.interceptionReason = `安全审查建议人工确认：${review.reason}`;
+          detailOverrides.interceptionReason = review.outcome === "nuclear_veto"
+            ? review.reason
+            : `AI 安全审查建议人工确认：${review.reason}`;
         }
         if (review.explanation?.whatItDoes) {
           detailOverrides.aiCommandExplanation = {
@@ -6964,7 +6991,46 @@ export class AgentEngine {
             ...review.explanation,
           };
         }
-        return { decision: "ask", detailOverrides };
+        let optionsOverride: DecisionOption[] | undefined;
+        if (input.perm.options?.length && input.perm.actionKind !== "external_send") {
+          if (review.outcome === "nuclear_veto" || review.riskLevel === "high") {
+            const clamped = input.perm.options.filter((opt) => opt.id === "accept" || opt.id === "decline");
+            if (clamped.length >= 2) optionsOverride = clamped;
+          } else if (review.riskLevel === "medium") {
+            const clamped = input.perm.options.filter((opt) => opt.id !== "accept_always");
+            if (clamped.length >= 2) optionsOverride = clamped;
+          }
+        }
+        return { decision: "ask", detailOverrides, ...(optionsOverride ? { optionsOverride } : {}) };
+      }
+
+      if (
+        (review.outcome === "unavailable" || review.outcome === "error")
+        && staticAutoApproveDecision === "allow"
+      ) {
+        this.store.event(input.runId, "cli_log", {
+          stream: "stderr",
+          line: "[auto-approve] AI 安全审查暂不可用，按本地安全基线放行",
+        });
+        this.store.audit.record({
+          category: "approval",
+          action: "auto_approve_fallback_allow",
+          actorType: "system",
+          actorId: input.agent.id,
+          actorName: input.agent.name,
+          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          runId: input.runId,
+          target: targetPreview,
+          riskLevel: "low",
+          outcome: "allowed",
+          detail: {
+            engine: input.engineLabel,
+            cwd,
+            fallbackReason: review.outcome,
+          },
+        });
+        return { decision: "approved" };
       }
 
       return { decision: "ask" };
@@ -10620,6 +10686,7 @@ export class AgentEngine {
           idleTimeoutMs: channel.guardrails.taskIdleTimeoutMs ?? DEFAULT_TASK_IDLE_TIMEOUT_MS,
           signal: active.externalAbort!.signal,
           ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
+          ...(effectiveSafetyMode === "auto_approve" && this.pickQuickExternalRuntime() ? { aiAutoReviewEnabled: true } : {}),
           osSandbox: normalizeOsSandboxSettings(
             this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
           ),
@@ -10642,7 +10709,10 @@ export class AgentEngine {
             if (autoApproved) return autoApproved;
 
             let detailOverrides: Record<string, unknown> | undefined;
+            let optionsOverride: DecisionOption[] | undefined;
             if (effectiveSafetyMode === "auto_approve") {
+              const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
+              const userIntent = [rootMatterTitle, request.text].filter((s): s is string => Boolean(s && s.trim())).join(" · ");
               const aiReview = await this.reviewRuntimePermissionForAutoApprove({
                 perm,
                 safetyMode: effectiveSafetyMode,
@@ -10653,6 +10723,7 @@ export class AgentEngine {
                 agent,
                 engineLabel: currentProvider.name,
                 fallbackCwd: executionWorkspace.cwd,
+                ...(userIntent ? { userIntent } : {}),
                 signal: active.externalAbort!.signal,
               });
               if (aiReview.decision === "approved") {
@@ -10662,8 +10733,10 @@ export class AgentEngine {
                 return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
               }
               detailOverrides = aiReview.detailOverrides;
+              optionsOverride = aiReview.optionsOverride;
             }
 
+            const effectiveOptions = optionsOverride ?? perm.options;
             return this.orchestrator.requestApprovalDecision({
               channelId: channel.id,
               taskId: backgroundTaskId,
@@ -10676,7 +10749,7 @@ export class AgentEngine {
                 fallback: "工具权限请求",
               }),
               ...(perm.summary ? { summary: boundText(perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
-              ...(perm.options?.length ? { options: perm.options } : {}),
+              ...(effectiveOptions?.length ? { options: effectiveOptions } : {}),
               detail: sanitizeRuntimePermissionDetail({
                 source: "runtime_permission",
                 runtimeProviderId: currentProvider.id,
