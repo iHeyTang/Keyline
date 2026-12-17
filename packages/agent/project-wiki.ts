@@ -1158,22 +1158,31 @@ export function appendWikiLinkToAgentsFile(agentsPath: string, relativePath: str
   }
 }
 
-export function promoteMatterDocumentToWiki(
+export function planPromoteMatterDocumentToWiki(
   orgWorkspaceDir: string,
   project: TaskProject,
   doc: MatterDocument,
-): { document: ProjectWikiDocument; updatedExisting: boolean } {
-  const { wikiRootPath, agentsPath, isCustom } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+): {
+  relativePath: string;
+  content: string;
+  updatedExisting: boolean;
+  agentsContent?: string;
+  createdAgents: boolean;
+} {
+  const { wikiRootPath, agentsPath, isCustom, createdAgents } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+  const body = buildPromotedMarkdown(doc);
 
-  // Check if an existing wiki file was already promoted from this MatterDocument
   for (const file of collectWikiFilesFlat(wikiRootPath)) {
     if (file.relativePath === PROJECT_AGENTS_FILENAME) continue;
     try {
       const head = readFileSync(file.absolutePath, "utf8").slice(0, 600);
       if (parseFrontmatterField(head, "sourceDocId") === doc.id) {
-        const body = buildPromotedMarkdown(doc);
-        const saved = writeProjectWikiFile(orgWorkspaceDir, project, file.relativePath, body);
-        return { document: saved, updatedExisting: true };
+        return {
+          relativePath: file.relativePath,
+          content: body,
+          updatedExisting: true,
+          createdAgents,
+        };
       }
     } catch {
       // Ignore
@@ -1192,9 +1201,47 @@ export function promoteMatterDocumentToWiki(
     counter += 1;
   }
 
-  const saved = writeProjectWikiFile(orgWorkspaceDir, project, candidateRel, buildPromotedMarkdown(doc));
-  appendWikiLinkToAgentsFile(agentsPath, saved.relativePath, doc.title);
-  return { document: saved, updatedExisting: false };
+  let agentsContent: string | undefined;
+  if (existsSync(agentsPath)) {
+    try {
+      const raw = readFileSync(agentsPath, "utf8");
+      if (!raw.includes(candidateRel)) {
+        const bullet = `- [[${candidateRel}|${doc.title}]]`;
+        const headingMatch = raw.match(/(^##\s+Wiki\s*目录[^\n]*\n)/m);
+        if (headingMatch && headingMatch.index !== undefined) {
+          const insertAt = headingMatch.index + headingMatch[0].length;
+          agentsContent = `${raw.slice(0, insertAt)}${bullet}\n${raw.slice(insertAt)}`;
+        } else {
+          const suffix = `${raw.endsWith("\n") ? "" : "\n"}\n## Wiki 目录\n${bullet}\n`;
+          agentsContent = `${raw}${suffix}`;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return {
+    relativePath: candidateRel,
+    content: body,
+    updatedExisting: false,
+    ...(agentsContent ? { agentsContent } : {}),
+    createdAgents,
+  };
+}
+
+export function promoteMatterDocumentToWiki(
+  orgWorkspaceDir: string,
+  project: TaskProject,
+  doc: MatterDocument,
+): { document: ProjectWikiDocument; updatedExisting: boolean } {
+  const plan = planPromoteMatterDocumentToWiki(orgWorkspaceDir, project, doc);
+  const { agentsPath } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+  const saved = writeProjectWikiFile(orgWorkspaceDir, project, plan.relativePath, plan.content);
+  if (!plan.updatedExisting) {
+    appendWikiLinkToAgentsFile(agentsPath, saved.relativePath, doc.title);
+  }
+  return { document: saved, updatedExisting: plan.updatedExisting };
 }
 
 function buildPromotedMarkdown(doc: MatterDocument): string {
@@ -1393,7 +1440,8 @@ export function buildProjectContextPromptSection(params: {
   indexBlocks.push(
     [
       "【产物 vs 项目资料库自主沉淀准则】不要把所有文件都只丢在任务产物里就完事——请主动判断产出物的复用周期：",
-      "- **应主动收入项目资料库**（用户要求或你判断后续任务/老板会反复用到）：① 长期有效的文档知识（架构、决策 ADR、发布/签名/排查手册、接口与业务规范）用 `project_wiki_write` 增量写入 `wiki/<主题>.md`；② 长期复用的正式文件/附件（公开证书 `.cer`/CSR、正式方案/合同/规范 PDF、品牌 Logo/视觉规范图、标准模板、配置样例等）用 `project_wiki_save_file`（支持 `sourcePath` 或 `artifactId`）直接落盘到 `files/<主题>/...` 或与对应文档同目录（如 `wiki/releases/...`），并视情况在相关文档中用 `[[相对路径|文件名]]` 做好索引，回复用户时可用返回的 `wikiLink` 直达资料库。",
+      "- **应主动收入项目资料库**（用户要求或你判断后续任务/老板会反复用到）：① 长期有效的文档知识（架构、决策 ADR、发布/签名/排查手册、接口与业务规范）用 `project_wiki_write` 增量写入 `wiki/<主题>.md`（推荐传 `reason` 说明变更依据，局部改动优先用 `mode: \"upsert_section\"` 或 `\"append_bullets\"` 并带 `baseRevision` 避免覆盖）；② 长期复用的正式文件/附件（公开证书 `.cer`/CSR、正式方案/合同/规范 PDF、品牌 Logo/视觉规范图、标准模板、配置样例等）用 `project_wiki_save_file`（支持 `sourcePath` 或 `artifactId`）直接落盘到 `files/<主题>/...` 或与对应文档同目录（如 `wiki/releases/...`），并视情况在相关文档中用 `[[相对路径|文件名]]` 做好索引，回复用户时可用返回的 `wikiLink` 直达资料库。",
+      "- **历史追溯与纠偏**：项目资料库具备完整版本历史。平时默认读最新版；如发现文档规则矛盾、怀疑被误改或需核查某条结论的演变原因与原始任务，可调用 `project_wiki_history`（`action: \"log\" | \"diff\" | \"trace\"`）或 `project_wiki_read(revision)` 溯源并顺着 `matterId` 回查原任务。",
       "- **只放任务产物（`outputs/` / `artifact_publish`），勿塞进资料库**：一次性过程稿、临时截图/录屏、调试日志、大体积中间构建包（`.dmg`/`.exe`/`.pkg`）或仅服务当次对话的临时导出。",
       "- **安全红线**：严禁将私钥、`.p12`/`.pfx`、密码、API Key、Token、`.env` 等机密凭据写入资料库（公开证书 `.cer` 与 CSR 可安全归档）。",
     ].join("\n"),

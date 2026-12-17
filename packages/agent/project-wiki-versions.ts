@@ -1,0 +1,1683 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { gunzipSync, gzipSync } from "node:zlib";
+import {
+  classifyProjectWikiFileKind,
+  deleteProjectWikiEntry,
+  ensureProjectWikiScaffold,
+  extractMarkdownTitle,
+  normalizeWikiRelativePath,
+  PROJECT_AGENTS_FILENAME,
+  PROJECT_FILES_SUBDIR,
+  renameProjectWikiEntry,
+  resolveProjectWikiRoot,
+  resolveSafeWikiTarget,
+  saveProjectWikiFileFromSource,
+  stripYamlFrontmatter,
+  writeProjectWikiFile,
+} from "./project-wiki.ts";
+import {
+  boundText,
+  type ProjectWikiDocument,
+  type ProjectWikiFileKind,
+  type ProjectWikiSavedFile,
+  type TaskProject,
+  type WikiActorType,
+  type WikiFileChangeOp,
+  type WikiFileChangeRecord,
+  type WikiFileHeadRecord,
+  type WikiMutationProvenance,
+  type WikiRevisionRecord,
+  type WikiTraceHit,
+  type WikiTrustLevel,
+} from "./protocol.ts";
+import { computeTextDiff, type DiffSideRow, type DiffStats } from "./text-diff.ts";
+
+const MAX_STORED_TEXT_BLOB_BYTES = 512 * 1024;
+const MAX_REASON_CHARS = 320;
+
+export type WikiPlannedMutation =
+  | {
+      op: "write_text";
+      relativePath: string;
+      content: string;
+      baseRevision?: number;
+    }
+  | {
+      op: "save_asset";
+      sourceAbsolutePath: string;
+      relativePath?: string;
+      fallbackFileName?: string;
+      overwrite?: boolean;
+    }
+  | {
+      op: "rename";
+      fromPath: string;
+      toPath: string;
+    }
+  | {
+      op: "delete";
+      relativePath: string;
+      baseRevision?: number;
+    };
+
+export interface WikiVersionConflict {
+  relativePath: string;
+  baseRevision: number;
+  currentSeq: number;
+  diffSinceBase: string;
+  latestRevision?: WikiRevisionRecord;
+}
+
+export interface WikiCommitResult {
+  ok: boolean;
+  changed: boolean;
+  conflict: boolean;
+  conflicts?: WikiVersionConflict[];
+  revision?: WikiRevisionRecord;
+  externalBaselineRevision?: WikiRevisionRecord;
+  writtenDocs: ProjectWikiDocument[];
+  savedFiles: ProjectWikiSavedFile[];
+}
+
+export interface WikiDiffSummary {
+  projectId: string;
+  relativePath: string;
+  fromSeq: number;
+  toSeq: number;
+  isMetaOnly: boolean;
+  unified: string;
+  stats: DiffStats;
+  rows: DiffSideRow[];
+  fromRevision?: WikiRevisionRecord;
+  toRevision?: WikiRevisionRecord;
+}
+
+export interface WikiHistoricalReadResult {
+  projectId: string;
+  relativePath: string;
+  requestedSeq: number;
+  resolvedSeq: number;
+  title: string;
+  content?: string;
+  deleted: boolean;
+  isMetaOnly: boolean;
+  fileKind: ProjectWikiFileKind;
+  byteSize: number;
+  revision?: WikiRevisionRecord;
+}
+
+export interface WikiMatterRollbackConflict {
+  relativePath: string;
+  matterLastSeq: number;
+  currentSeq: number;
+  laterActorType?: WikiActorType;
+  laterMatterId?: string;
+}
+
+export interface WikiMatterRollbackResult {
+  ok: boolean;
+  conflicts: WikiMatterRollbackConflict[];
+  revision?: WikiRevisionRecord;
+  rolledBackPaths: string[];
+  skippedAssetPaths: string[];
+}
+
+export function defaultTrustLevelForActor(actorType: WikiActorType): WikiTrustLevel {
+  if (actorType === "user" || actorType === "external") return 3;
+  if (actorType === "curator" || actorType === "signal_flow") return 1;
+  return 2;
+}
+
+function sha256Buffer(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function sha256Text(text: string): string {
+  return createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+}
+
+function normalizeHeadingKey(heading: string): string {
+  return heading
+    .replace(/^#+\s*/, "")
+    .replace(/[`*_~「」『』【】[\]()（）:：\-—·.,，。!?！？\s]+/g, "")
+    .toLowerCase();
+}
+
+interface ParsedH2Section {
+  heading: string;
+  key: string;
+  body: string;
+}
+
+export function extractMarkdownH2Sections(raw: string): ParsedH2Section[] {
+  const body = stripYamlFrontmatter(raw).replace(/\r\n/g, "\n");
+  const lines = body.split("\n");
+  const starts: Array<{ heading: string; key: string; lineIdx: number }> = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = trimmed.match(/^##\s+(.+?)\s*#*\s*$/);
+    if (match?.[1]) {
+      const heading = match[1].trim().slice(0, 120);
+      starts.push({ heading, key: normalizeHeadingKey(heading), lineIdx: i });
+    }
+  }
+  const sections: ParsedH2Section[] = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const cur = starts[i]!;
+    const endIdx = i + 1 < starts.length ? starts[i + 1]!.lineIdx : lines.length;
+    sections.push({
+      heading: cur.heading,
+      key: cur.key,
+      body: lines.slice(cur.lineIdx + 1, endIdx).join("\n").trim(),
+    });
+  }
+  return sections;
+}
+
+export function computeAffectedHeadings(beforeText: string | null, afterText: string | null): string[] {
+  const beforeSections = beforeText ? extractMarkdownH2Sections(beforeText) : [];
+  const afterSections = afterText ? extractMarkdownH2Sections(afterText) : [];
+  const beforeByKey = new Map(beforeSections.map((s) => [s.key, s]));
+  const afterByKey = new Map(afterSections.map((s) => [s.key, s]));
+  const affected: string[] = [];
+  const seen = new Set<string>();
+  const add = (heading: string) => {
+    const key = normalizeHeadingKey(heading);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    affected.push(heading);
+  };
+  for (const s of afterSections) {
+    const prev = beforeByKey.get(s.key);
+    if (!prev || prev.body !== s.body) {
+      add(s.heading);
+    }
+  }
+  for (const s of beforeSections) {
+    if (!afterByKey.has(s.key)) {
+      add(s.heading);
+    }
+  }
+  return affected.slice(0, 32);
+}
+
+export function computeUpdatedLockedHeadings(params: {
+  prevLocked: readonly string[];
+  beforeText: string | null;
+  afterText: string | null;
+  trustLevel: WikiTrustLevel;
+  op: WikiFileChangeOp;
+}): string[] {
+  if (params.op === "delete" || !params.afterText) return [];
+  const afterSections = extractMarkdownH2Sections(params.afterText);
+  const afterByKey = new Map(afterSections.map((s) => [s.key, s.heading]));
+  const lockedKeys = new Set<string>();
+  const ordered: string[] = [];
+  const pushHeading = (heading: string) => {
+    const key = normalizeHeadingKey(heading);
+    if (!key || !afterByKey.has(key) || lockedKeys.has(key)) return;
+    lockedKeys.add(key);
+    ordered.push(afterByKey.get(key)!);
+  };
+  for (const prev of params.prevLocked) {
+    pushHeading(prev);
+  }
+  if (params.trustLevel === 3) {
+    if (params.op === "create" || !params.beforeText) {
+      for (const s of afterSections) pushHeading(s.heading);
+    } else {
+      const affected = computeAffectedHeadings(params.beforeText, params.afterText);
+      for (const h of affected) pushHeading(h);
+    }
+  }
+  return ordered.slice(0, 48);
+}
+
+function parseJsonStringArray(raw: unknown): string[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+type RevisionRow = {
+  id: string;
+  project_id: string;
+  seq: number;
+  actor_type: string;
+  actor_id: string | null;
+  trust_level: number;
+  matter_id: string | null;
+  task_id: string | null;
+  run_id: string | null;
+  approval_id: string | null;
+  rollback_of_seq: number | null;
+  reason: string;
+  created_at: number;
+};
+
+type FileChangeRow = {
+  id: string;
+  revision_id: string;
+  project_id: string;
+  seq: number;
+  relative_path: string;
+  old_path: string | null;
+  op: string;
+  file_kind: string;
+  prev_blob_hash: string | null;
+  next_blob_hash: string | null;
+  affected_headings_json: string | null;
+  lines_added: number;
+  lines_removed: number;
+  byte_size: number;
+  created_at: number;
+};
+
+type FileHeadRow = {
+  project_id: string;
+  relative_path: string;
+  latest_seq: number;
+  latest_blob_hash: string | null;
+  deleted: number;
+  trust_level: number;
+  locked_headings_json: string;
+  updated_at: number;
+};
+
+type BlobRow = {
+  sha256: string;
+  encoding: string;
+  content_blob: Uint8Array | null;
+  byte_size: number;
+  created_at: number;
+};
+
+interface PreparedChangeEntry {
+  relativePath: string;
+  oldPath?: string;
+  op: WikiFileChangeOp;
+  fileKind: ProjectWikiFileKind;
+  prevBlobHash?: string;
+  nextBlobHash?: string;
+  prevText: string | null;
+  nextText: string | null;
+  affectedHeadings: string[];
+  linesAdded: number;
+  linesRemoved: number;
+  byteSize: number;
+  isTextBlob: boolean;
+  nextLockedHeadings: string[];
+}
+
+export class ProjectWikiVersionStore {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  initialize(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS wiki_revisions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        actor_type TEXT NOT NULL CHECK (
+          actor_type IN ('user', 'agent', 'curator', 'signal_flow', 'external', 'sync', 'rollback', 'gardening')
+        ),
+        actor_id TEXT,
+        trust_level INTEGER NOT NULL DEFAULT 2 CHECK (trust_level IN (1, 2, 3)),
+        matter_id TEXT,
+        task_id TEXT,
+        run_id TEXT,
+        approval_id TEXT,
+        rollback_of_seq INTEGER,
+        reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        UNIQUE (project_id, seq)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_wiki_revisions_project_seq
+        ON wiki_revisions(project_id, seq DESC);
+      CREATE INDEX IF NOT EXISTS idx_wiki_revisions_matter
+        ON wiki_revisions(matter_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS wiki_file_changes (
+        id TEXT PRIMARY KEY,
+        revision_id TEXT NOT NULL REFERENCES wiki_revisions(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        relative_path TEXT NOT NULL,
+        old_path TEXT,
+        op TEXT NOT NULL CHECK (op IN ('create', 'update', 'rename', 'delete')),
+        file_kind TEXT NOT NULL CHECK (file_kind IN ('markdown', 'text', 'asset')),
+        prev_blob_hash TEXT,
+        next_blob_hash TEXT,
+        affected_headings_json TEXT,
+        lines_added INTEGER NOT NULL DEFAULT 0,
+        lines_removed INTEGER NOT NULL DEFAULT 0,
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_wiki_changes_file
+        ON wiki_file_changes(project_id, relative_path, seq DESC);
+      CREATE INDEX IF NOT EXISTS idx_wiki_changes_revision
+        ON wiki_file_changes(revision_id);
+
+      CREATE TABLE IF NOT EXISTS wiki_blobs (
+        sha256 TEXT PRIMARY KEY,
+        encoding TEXT NOT NULL CHECK (encoding IN ('gzip', 'meta_only')),
+        content_blob BLOB,
+        byte_size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS wiki_file_heads (
+        project_id TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        latest_seq INTEGER NOT NULL,
+        latest_blob_hash TEXT,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        trust_level INTEGER NOT NULL DEFAULT 2,
+        locked_headings_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (project_id, relative_path)
+      ) STRICT;
+    `);
+  }
+
+  private mapChangeRow(row: FileChangeRow): WikiFileChangeRecord {
+    return {
+      id: row.id,
+      revisionId: row.revision_id,
+      projectId: row.project_id,
+      seq: Number(row.seq),
+      relativePath: row.relative_path,
+      ...(row.old_path ? { oldPath: row.old_path } : {}),
+      op: row.op as WikiFileChangeOp,
+      fileKind: row.file_kind as ProjectWikiFileKind,
+      ...(row.prev_blob_hash ? { prevBlobHash: row.prev_blob_hash } : {}),
+      ...(row.next_blob_hash ? { nextBlobHash: row.next_blob_hash } : {}),
+      affectedHeadings: parseJsonStringArray(row.affected_headings_json),
+      linesAdded: Number(row.lines_added),
+      linesRemoved: Number(row.lines_removed),
+      byteSize: Number(row.byte_size),
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  private mapRevisionRow(row: RevisionRow, changes: WikiFileChangeRecord[]): WikiRevisionRecord {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      seq: Number(row.seq),
+      actorType: row.actor_type as WikiActorType,
+      ...(row.actor_id ? { actorId: row.actor_id } : {}),
+      trustLevel: (Number(row.trust_level) === 1 ? 1 : Number(row.trust_level) === 3 ? 3 : 2) as WikiTrustLevel,
+      ...(row.matter_id ? { matterId: row.matter_id } : {}),
+      ...(row.task_id ? { taskId: row.task_id } : {}),
+      ...(row.run_id ? { runId: row.run_id } : {}),
+      ...(row.approval_id ? { approvalId: row.approval_id } : {}),
+      ...(row.rollback_of_seq != null ? { rollbackOfSeq: Number(row.rollback_of_seq) } : {}),
+      reason: row.reason,
+      createdAt: Number(row.created_at),
+      changes,
+    };
+  }
+
+  private mapHeadRow(row: FileHeadRow): WikiFileHeadRecord {
+    return {
+      projectId: row.project_id,
+      relativePath: row.relative_path,
+      latestSeq: Number(row.latest_seq),
+      ...(row.latest_blob_hash ? { latestBlobHash: row.latest_blob_hash } : {}),
+      deleted: Boolean(row.deleted),
+      trustLevel: (Number(row.trust_level) === 1 ? 1 : Number(row.trust_level) === 3 ? 3 : 2) as WikiTrustLevel,
+      lockedHeadings: parseJsonStringArray(row.locked_headings_json),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  getLatestProjectSeq(projectId: string): number {
+    const row = this.db
+      .prepare("SELECT MAX(seq) AS max_seq FROM wiki_revisions WHERE project_id = ?")
+      .get(projectId) as { max_seq: number | null } | undefined;
+    return row?.max_seq != null ? Number(row.max_seq) : 0;
+  }
+
+  getFileHead(projectId: string, relativePath: string): WikiFileHeadRecord | undefined {
+    const normalized = normalizeWikiRelativePath(relativePath);
+    const row = this.db
+      .prepare(
+        `SELECT project_id, relative_path, latest_seq, latest_blob_hash, deleted, trust_level, locked_headings_json, updated_at
+         FROM wiki_file_heads WHERE project_id = ? AND relative_path = ?`,
+      )
+      .get(projectId, normalized) as FileHeadRow | undefined;
+    return row ? this.mapHeadRow(row) : undefined;
+  }
+
+  listFileHeads(projectId: string, options?: { includeDeleted?: boolean }): WikiFileHeadRecord[] {
+    const sql = options?.includeDeleted
+      ? `SELECT project_id, relative_path, latest_seq, latest_blob_hash, deleted, trust_level, locked_headings_json, updated_at
+         FROM wiki_file_heads WHERE project_id = ? ORDER BY relative_path ASC`
+      : `SELECT project_id, relative_path, latest_seq, latest_blob_hash, deleted, trust_level, locked_headings_json, updated_at
+         FROM wiki_file_heads WHERE project_id = ? AND deleted = 0 ORDER BY relative_path ASC`;
+    const rows = this.db.prepare(sql).all(projectId) as FileHeadRow[];
+    return rows.map((r) => this.mapHeadRow(r));
+  }
+
+  getBlobText(sha256: string | undefined): { found: boolean; isMetaOnly: boolean; text?: string; byteSize: number } {
+    if (!sha256) return { found: false, isMetaOnly: false, byteSize: 0 };
+    const row = this.db
+      .prepare("SELECT sha256, encoding, content_blob, byte_size, created_at FROM wiki_blobs WHERE sha256 = ?")
+      .get(sha256) as BlobRow | undefined;
+    if (!row) return { found: false, isMetaOnly: false, byteSize: 0 };
+    if (row.encoding === "meta_only" || !row.content_blob) {
+      return { found: true, isMetaOnly: true, byteSize: Number(row.byte_size) };
+    }
+    const text = gunzipSync(Buffer.from(row.content_blob)).toString("utf8");
+    return { found: true, isMetaOnly: false, text, byteSize: Number(row.byte_size) };
+  }
+
+  private storeBlob(sha256: string, textOrNull: string | null, byteSize: number, now: number): void {
+    const existing = this.db.prepare("SELECT 1 FROM wiki_blobs WHERE sha256 = ?").get(sha256);
+    if (existing) return;
+    if (textOrNull !== null && byteSize <= MAX_STORED_TEXT_BLOB_BYTES) {
+      const compressed = gzipSync(Buffer.from(textOrNull, "utf8"));
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO wiki_blobs (sha256, encoding, content_blob, byte_size, created_at) VALUES (?, 'gzip', ?, ?, ?)",
+        )
+        .run(sha256, compressed, byteSize, now);
+    } else {
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO wiki_blobs (sha256, encoding, content_blob, byte_size, created_at) VALUES (?, 'meta_only', NULL, ?, ?)",
+        )
+        .run(sha256, byteSize, now);
+    }
+  }
+
+  private loadChangesForRevisionIds(revisionIds: readonly string[]): Map<string, WikiFileChangeRecord[]> {
+    const map = new Map<string, WikiFileChangeRecord[]>();
+    if (revisionIds.length === 0) return map;
+    const placeholders = revisionIds.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT id, revision_id, project_id, seq, relative_path, old_path, op, file_kind,
+                prev_blob_hash, next_blob_hash, affected_headings_json, lines_added, lines_removed, byte_size, created_at
+         FROM wiki_file_changes WHERE revision_id IN (${placeholders}) ORDER BY rowid ASC`,
+      )
+      .all(...revisionIds) as FileChangeRow[];
+    for (const row of rows) {
+      const list = map.get(row.revision_id) ?? [];
+      list.push(this.mapChangeRow(row));
+      map.set(row.revision_id, list);
+    }
+    return map;
+  }
+
+  getRevision(projectId: string, seq: number): WikiRevisionRecord | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id, project_id, seq, actor_type, actor_id, trust_level, matter_id, task_id, run_id,
+                approval_id, rollback_of_seq, reason, created_at
+         FROM wiki_revisions WHERE project_id = ? AND seq = ?`,
+      )
+      .get(projectId, seq) as RevisionRow | undefined;
+    if (!row) return undefined;
+    const changesMap = this.loadChangesForRevisionIds([row.id]);
+    return this.mapRevisionRow(row, changesMap.get(row.id) ?? []);
+  }
+
+  listRevisions(params: {
+    projectId: string;
+    relativePath?: string;
+    matterId?: string;
+    actorType?: WikiActorType;
+    limit?: number;
+  }): WikiRevisionRecord[] {
+    const cap = Math.max(1, Math.min(100, Math.floor(params.limit ?? 20)));
+    const conditions: string[] = ["r.project_id = ?"];
+    const values: (string | number)[] = [params.projectId];
+    if (params.matterId?.trim()) {
+      conditions.push("r.matter_id = ?");
+      values.push(params.matterId.trim());
+    }
+    if (params.actorType) {
+      conditions.push("r.actor_type = ?");
+      values.push(params.actorType);
+    }
+    let sql: string;
+    if (params.relativePath?.trim()) {
+      const normalized = normalizeWikiRelativePath(params.relativePath);
+      conditions.push("EXISTS (SELECT 1 FROM wiki_file_changes c WHERE c.revision_id = r.id AND (c.relative_path = ? OR c.old_path = ?))");
+      values.push(normalized, normalized);
+    }
+    sql = `
+      SELECT r.id, r.project_id, r.seq, r.actor_type, r.actor_id, r.trust_level,
+             r.matter_id, r.task_id, r.run_id, r.approval_id, r.rollback_of_seq, r.reason, r.created_at
+      FROM wiki_revisions r
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY r.seq DESC
+      LIMIT ?
+    `;
+    values.push(cap);
+    const rows = this.db.prepare(sql).all(...values) as RevisionRow[];
+    const changesMap = this.loadChangesForRevisionIds(rows.map((r) => r.id));
+    return rows.map((row) => this.mapRevisionRow(row, changesMap.get(row.id) ?? []));
+  }
+
+  private commitPreparedEntries(
+    projectId: string,
+    entries: readonly PreparedChangeEntry[],
+    provenance: WikiMutationProvenance,
+    now = Date.now(),
+  ): WikiRevisionRecord {
+    const trustLevel = provenance.trustLevel ?? defaultTrustLevelForActor(provenance.actorType);
+    const reason = boundText((provenance.reason ?? "").trim(), MAX_REASON_CHARS);
+    const revisionId = `wrev:${randomUUID()}`;
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const nextSeq = this.getLatestProjectSeq(projectId) + 1;
+      this.db
+        .prepare(
+          `INSERT INTO wiki_revisions (
+             id, project_id, seq, actor_type, actor_id, trust_level,
+             matter_id, task_id, run_id, approval_id, rollback_of_seq, reason, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          revisionId,
+          projectId,
+          nextSeq,
+          provenance.actorType,
+          provenance.actorId?.trim() || null,
+          trustLevel,
+          provenance.matterId?.trim() || null,
+          provenance.taskId?.trim() || null,
+          provenance.runId?.trim() || null,
+          provenance.approvalId?.trim() || null,
+          provenance.rollbackOfSeq ?? null,
+          reason,
+          now,
+        );
+
+      const recordedChanges: WikiFileChangeRecord[] = [];
+      for (const entry of entries) {
+        if (entry.nextBlobHash) {
+          this.storeBlob(entry.nextBlobHash, entry.isTextBlob ? entry.nextText : null, entry.byteSize, now);
+        }
+        const changeId = `wchg:${randomUUID()}`;
+        const affectedJson = JSON.stringify(entry.affectedHeadings);
+        this.db
+          .prepare(
+            `INSERT INTO wiki_file_changes (
+               id, revision_id, project_id, seq, relative_path, old_path, op, file_kind,
+               prev_blob_hash, next_blob_hash, affected_headings_json, lines_added, lines_removed, byte_size, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            changeId,
+            revisionId,
+            projectId,
+            nextSeq,
+            entry.relativePath,
+            entry.oldPath ?? null,
+            entry.op,
+            entry.fileKind,
+            entry.prevBlobHash ?? null,
+            entry.nextBlobHash ?? null,
+            affectedJson,
+            entry.linesAdded,
+            entry.linesRemoved,
+            entry.byteSize,
+            now,
+          );
+
+        if (entry.op === "rename" && entry.oldPath && entry.oldPath !== entry.relativePath) {
+          this.db
+            .prepare(
+              `INSERT INTO wiki_file_heads (project_id, relative_path, latest_seq, latest_blob_hash, deleted, trust_level, locked_headings_json, updated_at)
+               VALUES (?, ?, ?, NULL, 1, ?, '[]', ?)
+               ON CONFLICT(project_id, relative_path) DO UPDATE SET
+                 latest_seq = excluded.latest_seq,
+                 latest_blob_hash = NULL,
+                 deleted = 1,
+                 trust_level = excluded.trust_level,
+                 locked_headings_json = '[]',
+                 updated_at = excluded.updated_at`,
+            )
+            .run(projectId, entry.oldPath, nextSeq, trustLevel, now);
+        }
+
+        const existingHead = this.getFileHead(projectId, entry.relativePath);
+        const mergedTrust =
+          entry.op === "delete"
+            ? trustLevel
+            : existingHead && !existingHead.deleted
+              ? (Math.max(existingHead.trustLevel, trustLevel) as WikiTrustLevel)
+              : trustLevel;
+
+        this.db
+          .prepare(
+            `INSERT INTO wiki_file_heads (project_id, relative_path, latest_seq, latest_blob_hash, deleted, trust_level, locked_headings_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(project_id, relative_path) DO UPDATE SET
+               latest_seq = excluded.latest_seq,
+               latest_blob_hash = excluded.latest_blob_hash,
+               deleted = excluded.deleted,
+               trust_level = excluded.trust_level,
+               locked_headings_json = excluded.locked_headings_json,
+               updated_at = excluded.updated_at`,
+          )
+          .run(
+            projectId,
+            entry.relativePath,
+            nextSeq,
+            entry.op === "delete" ? null : (entry.nextBlobHash ?? null),
+            entry.op === "delete" ? 1 : 0,
+            mergedTrust,
+            JSON.stringify(entry.nextLockedHeadings),
+            now,
+          );
+
+        recordedChanges.push({
+          id: changeId,
+          revisionId,
+          projectId,
+          seq: nextSeq,
+          relativePath: entry.relativePath,
+          ...(entry.oldPath ? { oldPath: entry.oldPath } : {}),
+          op: entry.op,
+          fileKind: entry.fileKind,
+          ...(entry.prevBlobHash ? { prevBlobHash: entry.prevBlobHash } : {}),
+          ...(entry.nextBlobHash ? { nextBlobHash: entry.nextBlobHash } : {}),
+          affectedHeadings: entry.affectedHeadings,
+          linesAdded: entry.linesAdded,
+          linesRemoved: entry.linesRemoved,
+          byteSize: entry.byteSize,
+          createdAt: now,
+        });
+      }
+
+      this.db.exec("COMMIT");
+      return {
+        id: revisionId,
+        projectId,
+        seq: nextSeq,
+        actorType: provenance.actorType,
+        ...(provenance.actorId?.trim() ? { actorId: provenance.actorId.trim() } : {}),
+        trustLevel,
+        ...(provenance.matterId?.trim() ? { matterId: provenance.matterId.trim() } : {}),
+        ...(provenance.taskId?.trim() ? { taskId: provenance.taskId.trim() } : {}),
+        ...(provenance.runId?.trim() ? { runId: provenance.runId.trim() } : {}),
+        ...(provenance.approvalId?.trim() ? { approvalId: provenance.approvalId.trim() } : {}),
+        ...(provenance.rollbackOfSeq != null ? { rollbackOfSeq: provenance.rollbackOfSeq } : {}),
+        reason,
+        createdAt: now,
+        changes: recordedChanges,
+      };
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback error
+      }
+      throw error;
+    }
+  }
+
+  private inspectDiskFile(
+    wikiRootPath: string,
+    relativePath: string,
+  ): {
+    normalized: string;
+    exists: boolean;
+    fileKind: ProjectWikiFileKind;
+    sha256?: string;
+    text: string | null;
+    byteSize: number;
+    isTextBlob: boolean;
+  } {
+    const target = resolveSafeWikiTarget(wikiRootPath, relativePath, { allowMissing: true });
+    const fileKind = classifyProjectWikiFileKind(basename(target.normalized));
+    if (!existsSync(target.absolutePath)) {
+      return {
+        normalized: target.normalized,
+        exists: false,
+        fileKind,
+        text: null,
+        byteSize: 0,
+        isTextBlob: fileKind !== "asset",
+      };
+    }
+    const stat = statSync(target.absolutePath);
+    if (!stat.isFile()) {
+      return {
+        normalized: target.normalized,
+        exists: false,
+        fileKind,
+        text: null,
+        byteSize: 0,
+        isTextBlob: false,
+      };
+    }
+    const rawBytes = readFileSync(target.absolutePath);
+    const hash = sha256Buffer(rawBytes);
+    const isTextBlob = fileKind !== "asset" && stat.size <= MAX_STORED_TEXT_BLOB_BYTES;
+    return {
+      normalized: target.normalized,
+      exists: true,
+      fileKind,
+      sha256: hash,
+      text: isTextBlob ? rawBytes.toString("utf8") : null,
+      byteSize: stat.size,
+      isTextBlob,
+    };
+  }
+
+  /**
+   * Captures a clean `actor_type = 'external'` baseline revision whenever tracked or untracked
+   * files on disk drifted outside Keyline (e.g., edited in Obsidian/VS Code or copied manually).
+   */
+  ensureExternalBaseline(
+    orgWorkspaceDir: string,
+    project: TaskProject,
+    relativePaths: readonly string[],
+    now = Date.now(),
+  ): WikiRevisionRecord | undefined {
+    const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
+    if (!existsSync(wikiRootPath)) return undefined;
+    const uniquePaths = [...new Set(relativePaths.map((p) => {
+      try {
+        return normalizeWikiRelativePath(p);
+      } catch {
+        return "";
+      }
+    }).filter(Boolean))];
+    if (uniquePaths.length === 0) return undefined;
+
+    const drifted: PreparedChangeEntry[] = [];
+    for (const rel of uniquePaths) {
+      const disk = this.inspectDiskFile(wikiRootPath, rel);
+      const head = this.getFileHead(project.id, rel);
+
+      if (disk.exists) {
+        if (head && !head.deleted && head.latestBlobHash === disk.sha256) {
+          continue;
+        }
+        const prevBlob = head && !head.deleted ? this.getBlobText(head.latestBlobHash) : { found: false, isMetaOnly: false, byteSize: 0 };
+        const prevText = prevBlob.found && !prevBlob.isMetaOnly ? (prevBlob.text ?? null) : null;
+        const op: WikiFileChangeOp = !head || head.deleted ? "create" : "update";
+        const diff = disk.isTextBlob
+          ? computeTextDiff(prevText ?? "", disk.text ?? "")
+          : null;
+        const affectedHeadings = disk.fileKind === "markdown"
+          ? computeAffectedHeadings(prevText, disk.text)
+          : [];
+        const nextLockedHeadings = disk.fileKind === "markdown"
+          ? computeUpdatedLockedHeadings({
+              prevLocked: head?.lockedHeadings ?? [],
+              beforeText: prevText,
+              afterText: disk.text,
+              trustLevel: 3,
+              op,
+            })
+          : [];
+        drifted.push({
+          relativePath: disk.normalized,
+          op,
+          fileKind: disk.fileKind,
+          ...(head && !head.deleted && head.latestBlobHash ? { prevBlobHash: head.latestBlobHash } : {}),
+          ...(disk.sha256 ? { nextBlobHash: disk.sha256 } : {}),
+          prevText,
+          nextText: disk.text,
+          affectedHeadings,
+          linesAdded: diff ? diff.stats.added + diff.stats.modified : 0,
+          linesRemoved: diff ? diff.stats.removed + diff.stats.modified : 0,
+          byteSize: disk.byteSize,
+          isTextBlob: disk.isTextBlob,
+          nextLockedHeadings,
+        });
+      } else if (head && !head.deleted) {
+        const prevBlob = this.getBlobText(head.latestBlobHash);
+        const prevText = prevBlob.found && !prevBlob.isMetaOnly ? (prevBlob.text ?? null) : null;
+        const diff = prevText !== null ? computeTextDiff(prevText, "") : null;
+        drifted.push({
+          relativePath: disk.normalized,
+          op: "delete",
+          fileKind: disk.fileKind,
+          ...(head.latestBlobHash ? { prevBlobHash: head.latestBlobHash } : {}),
+          prevText,
+          nextText: null,
+          affectedHeadings: disk.fileKind === "markdown" ? computeAffectedHeadings(prevText, null) : [],
+          linesAdded: 0,
+          linesRemoved: diff ? diff.stats.removed : 0,
+          byteSize: 0,
+          isTextBlob: false,
+          nextLockedHeadings: [],
+        });
+      }
+    }
+
+    if (drifted.length === 0) return undefined;
+    return this.commitPreparedEntries(
+      project.id,
+      drifted,
+      {
+        actorType: "external",
+        trustLevel: 3,
+        reason: "检测到外部编辑器或本地直接变更（自动补记基线）",
+      },
+      now,
+    );
+  }
+
+  /**
+   * Records a freshly scaffolded file (e.g. initial `AGENTS.md`) cleanly as v1 instead of "external".
+   */
+  recordInitialScaffold(
+    orgWorkspaceDir: string,
+    project: TaskProject,
+    relativePath = PROJECT_AGENTS_FILENAME,
+    reason = "初始化项目 AGENTS.md 模板",
+    now = Date.now(),
+  ): WikiRevisionRecord | undefined {
+    const normalized = normalizeWikiRelativePath(relativePath);
+    if (this.getFileHead(project.id, normalized)) return undefined;
+    const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
+    const disk = this.inspectDiskFile(wikiRootPath, normalized);
+    if (!disk.exists || !disk.sha256) return undefined;
+    const diff = disk.isTextBlob ? computeTextDiff("", disk.text ?? "") : null;
+    const affectedHeadings = disk.fileKind === "markdown" ? computeAffectedHeadings(null, disk.text) : [];
+    return this.commitPreparedEntries(
+      project.id,
+      [
+        {
+          relativePath: disk.normalized,
+          op: "create",
+          fileKind: disk.fileKind,
+          nextBlobHash: disk.sha256,
+          prevText: null,
+          nextText: disk.text,
+          affectedHeadings,
+          linesAdded: diff ? diff.stats.added : 0,
+          linesRemoved: 0,
+          byteSize: disk.byteSize,
+          isTextBlob: disk.isTextBlob,
+          nextLockedHeadings: [],
+        },
+      ],
+      {
+        actorType: "user",
+        trustLevel: 2,
+        reason,
+      },
+      now,
+    );
+  }
+
+  /**
+   * Applies one or more wiki mutations atomically: captures external baselines first,
+   * validates optimistic locks (`baseRevision`), writes files to disk via `project-wiki.ts`,
+   * and commits a single `wiki_revisions` changeset.
+   */
+  applyChangeset(params: {
+    orgWorkspaceDir: string;
+    project: TaskProject;
+    mutations: readonly WikiPlannedMutation[];
+    provenance: WikiMutationProvenance;
+    now?: number;
+  }): WikiCommitResult {
+    const { orgWorkspaceDir, project, mutations, provenance } = params;
+    const now = params.now ?? Date.now();
+    if (mutations.length === 0) {
+      return { ok: true, changed: false, conflict: false, writtenDocs: [], savedFiles: [] };
+    }
+
+    const { wikiRootPath } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+
+    // 1. Collect all touched relativePaths and capture any external drift first
+    const baselinePaths: string[] = [];
+    for (const m of mutations) {
+      if (m.op === "write_text" || m.op === "delete") {
+        baselinePaths.push(m.relativePath);
+      } else if (m.op === "rename") {
+        baselinePaths.push(m.fromPath, m.toPath);
+      } else if (m.op === "save_asset") {
+        const fallbackName = basename((m.fallbackFileName?.trim() || basename(m.sourceAbsolutePath)).replace(/\\/g, "/"))
+          .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, "_")
+          .trim();
+        const rawRel = (m.relativePath ?? "").trim().replace(/\\/g, "/");
+        if (!rawRel && fallbackName) {
+          baselinePaths.push(`${PROJECT_FILES_SUBDIR}/${fallbackName}`);
+        } else if (rawRel.endsWith("/") && fallbackName) {
+          baselinePaths.push(`${rawRel}${fallbackName}`);
+        } else if (rawRel) {
+          baselinePaths.push(rawRel);
+        }
+      }
+    }
+    const externalBaselineRevision = this.ensureExternalBaseline(orgWorkspaceDir, project, baselinePaths, now);
+
+    // 2. Check optimistic lock (`baseRevision`) before mutating disk
+    const conflicts: WikiVersionConflict[] = [];
+    for (const m of mutations) {
+      if ((m.op === "write_text" || m.op === "delete") && typeof m.baseRevision === "number" && Number.isFinite(m.baseRevision)) {
+        const normalized = normalizeWikiRelativePath(m.relativePath);
+        const head = this.getFileHead(project.id, normalized);
+        if (head && head.latestSeq > m.baseRevision) {
+          const diffSummary = this.diffRevisions({
+            orgWorkspaceDir,
+            project,
+            relativePath: normalized,
+            fromRevision: m.baseRevision,
+            toRevision: head.latestSeq,
+          });
+          conflicts.push({
+            relativePath: normalized,
+            baseRevision: m.baseRevision,
+            currentSeq: head.latestSeq,
+            diffSinceBase: diffSummary.unified,
+            latestRevision: this.getRevision(project.id, head.latestSeq),
+          });
+        }
+      }
+    }
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        changed: false,
+        conflict: true,
+        conflicts,
+        ...(externalBaselineRevision ? { externalBaselineRevision } : {}),
+        writtenDocs: [],
+        savedFiles: [],
+      };
+    }
+
+    const trustLevel = provenance.trustLevel ?? defaultTrustLevelForActor(provenance.actorType);
+    const prepared: PreparedChangeEntry[] = [];
+    const writtenDocs: ProjectWikiDocument[] = [];
+    const savedFiles: ProjectWikiSavedFile[] = [];
+
+    for (const m of mutations) {
+      if (m.op === "write_text") {
+        const normalized = normalizeWikiRelativePath(m.relativePath);
+        const beforeDisk = this.inspectDiskFile(wikiRootPath, normalized);
+        const head = this.getFileHead(project.id, normalized);
+        const nextHash = sha256Text(m.content);
+        if (beforeDisk.exists && beforeDisk.sha256 === nextHash && head && !head.deleted && head.latestBlobHash === nextHash) {
+          // Pure no-op write: return current doc without creating empty revision
+          const doc = writeProjectWikiFile(orgWorkspaceDir, project, normalized, m.content);
+          writtenDocs.push({
+            ...doc,
+            currentRevision: head.latestSeq,
+            trustLevel: head.trustLevel,
+            lockedHeadings: head.lockedHeadings,
+          });
+          continue;
+        }
+        const savedDoc = writeProjectWikiFile(orgWorkspaceDir, project, normalized, m.content);
+        const op: WikiFileChangeOp = !beforeDisk.exists ? "create" : "update";
+        const fileKind = classifyProjectWikiFileKind(basename(savedDoc.relativePath));
+        const prevText = beforeDisk.exists && beforeDisk.isTextBlob ? beforeDisk.text : null;
+        const diff = computeTextDiff(prevText ?? "", m.content);
+        const affectedHeadings = fileKind === "markdown" ? computeAffectedHeadings(prevText, m.content) : [];
+        const nextLockedHeadings = fileKind === "markdown"
+          ? computeUpdatedLockedHeadings({
+              prevLocked: head?.lockedHeadings ?? [],
+              beforeText: prevText,
+              afterText: m.content,
+              trustLevel,
+              op,
+            })
+          : [];
+        prepared.push({
+          relativePath: savedDoc.relativePath,
+          op,
+          fileKind,
+          ...(beforeDisk.exists && beforeDisk.sha256 ? { prevBlobHash: beforeDisk.sha256 } : {}),
+          nextBlobHash: nextHash,
+          prevText,
+          nextText: m.content,
+          affectedHeadings,
+          linesAdded: diff.stats.added + diff.stats.modified,
+          linesRemoved: diff.stats.removed + diff.stats.modified,
+          byteSize: savedDoc.size,
+          isTextBlob: true,
+          nextLockedHeadings,
+        });
+        writtenDocs.push(savedDoc);
+      } else if (m.op === "save_asset") {
+        const preTargetRel = m.relativePath && !m.relativePath.endsWith("/")
+          ? normalizeWikiRelativePath(m.relativePath)
+          : undefined;
+        const preDisk = preTargetRel ? this.inspectDiskFile(wikiRootPath, preTargetRel) : undefined;
+        const saved = saveProjectWikiFileFromSource(orgWorkspaceDir, project, {
+          sourceAbsolutePath: m.sourceAbsolutePath,
+          ...(m.relativePath ? { relativePath: m.relativePath } : {}),
+          ...(m.fallbackFileName ? { fallbackFileName: m.fallbackFileName } : {}),
+          ...(m.overwrite !== undefined ? { overwrite: m.overwrite } : {}),
+        });
+        const afterDisk = this.inspectDiskFile(wikiRootPath, saved.relativePath);
+        const head = this.getFileHead(project.id, saved.relativePath);
+        const existedBefore = Boolean(preDisk?.exists || (head && !head.deleted));
+        const prevHash = preDisk?.sha256 ?? (head && !head.deleted ? head.latestBlobHash : undefined);
+        if (afterDisk.sha256 && prevHash === afterDisk.sha256 && head && !head.deleted) {
+          savedFiles.push({ ...saved, currentRevision: head.latestSeq });
+          continue;
+        }
+        const op: WikiFileChangeOp = existedBefore ? "update" : "create";
+        const prevText = preDisk?.exists && preDisk.isTextBlob ? preDisk.text : null;
+        const diff = afterDisk.isTextBlob ? computeTextDiff(prevText ?? "", afterDisk.text ?? "") : null;
+        prepared.push({
+          relativePath: saved.relativePath,
+          op,
+          fileKind: saved.fileKind,
+          ...(prevHash ? { prevBlobHash: prevHash } : {}),
+          ...(afterDisk.sha256 ? { nextBlobHash: afterDisk.sha256 } : {}),
+          prevText,
+          nextText: afterDisk.text,
+          affectedHeadings: saved.fileKind === "markdown" ? computeAffectedHeadings(prevText, afterDisk.text) : [],
+          linesAdded: diff ? diff.stats.added + diff.stats.modified : 0,
+          linesRemoved: diff ? diff.stats.removed + diff.stats.modified : 0,
+          byteSize: saved.size,
+          isTextBlob: afterDisk.isTextBlob,
+          nextLockedHeadings: saved.fileKind === "markdown"
+            ? computeUpdatedLockedHeadings({
+                prevLocked: head?.lockedHeadings ?? [],
+                beforeText: prevText,
+                afterText: afterDisk.text,
+                trustLevel,
+                op,
+              })
+            : [],
+        });
+        savedFiles.push(saved);
+      } else if (m.op === "rename") {
+        const srcNorm = normalizeWikiRelativePath(m.fromPath);
+        const srcDisk = this.inspectDiskFile(wikiRootPath, srcNorm);
+        const srcHead = this.getFileHead(project.id, srcNorm);
+        const renamed = renameProjectWikiEntry(orgWorkspaceDir, project, m.fromPath, m.toPath);
+        if (renamed.fromPath === renamed.toPath) continue;
+        const dstDisk = this.inspectDiskFile(wikiRootPath, renamed.toPath);
+        if (!dstDisk.exists) {
+          // Directory rename: skip single-file blob tracking for now
+          continue;
+        }
+        prepared.push({
+          relativePath: renamed.toPath,
+          oldPath: renamed.fromPath,
+          op: "rename",
+          fileKind: dstDisk.fileKind,
+          ...(srcDisk.sha256 ? { prevBlobHash: srcDisk.sha256 } : {}),
+          ...(dstDisk.sha256 ? { nextBlobHash: dstDisk.sha256 } : {}),
+          prevText: srcDisk.text,
+          nextText: dstDisk.text,
+          affectedHeadings: [],
+          linesAdded: 0,
+          linesRemoved: 0,
+          byteSize: dstDisk.byteSize,
+          isTextBlob: dstDisk.isTextBlob,
+          nextLockedHeadings: srcHead?.lockedHeadings ?? [],
+        });
+      } else if (m.op === "delete") {
+        const norm = normalizeWikiRelativePath(m.relativePath);
+        const beforeDisk = this.inspectDiskFile(wikiRootPath, norm);
+        const head = this.getFileHead(project.id, norm);
+        if (!beforeDisk.exists) {
+          if (!head || head.deleted) continue;
+        } else {
+          deleteProjectWikiEntry(orgWorkspaceDir, project, norm);
+        }
+        const prevText = beforeDisk.exists && beforeDisk.isTextBlob ? beforeDisk.text : null;
+        const diff = prevText !== null ? computeTextDiff(prevText, "") : null;
+        prepared.push({
+          relativePath: norm,
+          op: "delete",
+          fileKind: beforeDisk.fileKind,
+          ...(beforeDisk.sha256 ? { prevBlobHash: beforeDisk.sha256 } : (head?.latestBlobHash ? { prevBlobHash: head.latestBlobHash } : {})),
+          prevText,
+          nextText: null,
+          affectedHeadings: beforeDisk.fileKind === "markdown" ? computeAffectedHeadings(prevText, null) : [],
+          linesAdded: 0,
+          linesRemoved: diff ? diff.stats.removed : 0,
+          byteSize: 0,
+          isTextBlob: false,
+          nextLockedHeadings: [],
+        });
+      }
+    }
+
+    if (prepared.length === 0) {
+      return {
+        ok: true,
+        changed: false,
+        conflict: false,
+        ...(externalBaselineRevision ? { externalBaselineRevision } : {}),
+        writtenDocs,
+        savedFiles,
+      };
+    }
+
+    const revision = this.commitPreparedEntries(project.id, prepared, provenance, now);
+    const hydratedDocs = writtenDocs.map((doc) => {
+      const head = this.getFileHead(project.id, doc.relativePath);
+      return {
+        ...doc,
+        currentRevision: head?.latestSeq ?? revision.seq,
+        trustLevel: head?.trustLevel ?? revision.trustLevel,
+        lockedHeadings: head?.lockedHeadings ?? [],
+        revisionMeta: revision,
+      };
+    });
+    const hydratedFiles = savedFiles.map((file) => {
+      const head = this.getFileHead(project.id, file.relativePath);
+      return {
+        ...file,
+        currentRevision: head?.latestSeq ?? revision.seq,
+      };
+    });
+
+    return {
+      ok: true,
+      changed: true,
+      conflict: false,
+      revision,
+      ...(externalBaselineRevision ? { externalBaselineRevision } : {}),
+      writtenDocs: hydratedDocs,
+      savedFiles: hydratedFiles,
+    };
+  }
+
+  /**
+   * Records a synced file written by workspace backup/sync restore so synced devices retain a clean audit trail.
+   */
+  recordSyncedFileBytes(params: {
+    orgWorkspaceDir: string;
+    project: TaskProject;
+    relativePath: string;
+    data: Buffer;
+    sourceDeviceId?: string;
+    sourceDeviceName?: string;
+    now?: number;
+  }): WikiRevisionRecord | undefined {
+    const { orgWorkspaceDir, project, relativePath, data } = params;
+    const now = params.now ?? Date.now();
+    const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
+    const target = resolveSafeWikiTarget(wikiRootPath, relativePath, { allowMissing: true });
+    this.ensureExternalBaseline(orgWorkspaceDir, project, [target.normalized], now);
+
+    const beforeDisk = this.inspectDiskFile(wikiRootPath, target.normalized);
+    const head = this.getFileHead(project.id, target.normalized);
+    const nextHash = sha256Buffer(data);
+
+    mkdirSync(dirname(target.absolutePath), { recursive: true, mode: 0o700 });
+    writeFileSync(target.absolutePath, data, { mode: 0o600 });
+
+    if (beforeDisk.exists && beforeDisk.sha256 === nextHash && head && !head.deleted && head.latestBlobHash === nextHash) {
+      return undefined;
+    }
+
+    const fileKind = classifyProjectWikiFileKind(basename(target.normalized));
+    const isTextBlob = fileKind !== "asset" && data.byteLength <= MAX_STORED_TEXT_BLOB_BYTES;
+    const nextText = isTextBlob ? data.toString("utf8") : null;
+    const prevText = beforeDisk.exists && beforeDisk.isTextBlob ? beforeDisk.text : null;
+    const op: WikiFileChangeOp = !beforeDisk.exists ? "create" : "update";
+    const diff = isTextBlob ? computeTextDiff(prevText ?? "", nextText ?? "") : null;
+    const affectedHeadings = fileKind === "markdown" ? computeAffectedHeadings(prevText, nextText) : [];
+    const deviceLabel = params.sourceDeviceName?.trim() || params.sourceDeviceId?.trim() || "其他设备";
+
+    return this.commitPreparedEntries(
+      project.id,
+      [
+        {
+          relativePath: target.normalized,
+          op,
+          fileKind,
+          ...(beforeDisk.exists && beforeDisk.sha256 ? { prevBlobHash: beforeDisk.sha256 } : {}),
+          nextBlobHash: nextHash,
+          prevText,
+          nextText,
+          affectedHeadings,
+          linesAdded: diff ? diff.stats.added + diff.stats.modified : 0,
+          linesRemoved: diff ? diff.stats.removed + diff.stats.modified : 0,
+          byteSize: data.byteLength,
+          isTextBlob,
+          nextLockedHeadings: fileKind === "markdown"
+            ? computeUpdatedLockedHeadings({
+                prevLocked: head?.lockedHeadings ?? [],
+                beforeText: prevText,
+                afterText: nextText,
+                trustLevel: 2,
+                op,
+              })
+            : [],
+        },
+      ],
+      {
+        actorType: "sync",
+        actorId: params.sourceDeviceId?.trim() || undefined,
+        trustLevel: 2,
+        reason: `从同步设备「${deviceLabel}」拉取更新`,
+      },
+      now,
+    );
+  }
+
+  private resolvePathAtSeq(projectId: string, relativePath: string, targetSeq: number): string {
+    let cursor = normalizeWikiRelativePath(relativePath);
+    // Trace backwards through renames that occurred strictly AFTER targetSeq
+    const laterRenames = this.db
+      .prepare(
+        `SELECT relative_path, old_path, seq FROM wiki_file_changes
+         WHERE project_id = ? AND op = 'rename' AND seq > ? ORDER BY seq DESC`,
+      )
+      .all(projectId, targetSeq) as Array<{ relative_path: string; old_path: string | null; seq: number }>;
+    for (const r of laterRenames) {
+      if (r.relative_path === cursor && r.old_path) {
+        cursor = r.old_path;
+      }
+    }
+    return cursor;
+  }
+
+  readFileAtRevision(projectId: string, relativePath: string, targetSeq: number): WikiHistoricalReadResult {
+    const normalized = normalizeWikiRelativePath(relativePath);
+    const effectivePath = this.resolvePathAtSeq(projectId, normalized, targetSeq);
+    const row = this.db
+      .prepare(
+        `SELECT id, revision_id, project_id, seq, relative_path, old_path, op, file_kind,
+                prev_blob_hash, next_blob_hash, affected_headings_json, lines_added, lines_removed, byte_size, created_at
+         FROM wiki_file_changes
+         WHERE project_id = ? AND relative_path = ? AND seq <= ?
+         ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(projectId, effectivePath, targetSeq) as FileChangeRow | undefined;
+
+    if (!row) {
+      return {
+        projectId,
+        relativePath: normalized,
+        requestedSeq: targetSeq,
+        resolvedSeq: 0,
+        title: basename(normalized),
+        deleted: true,
+        isMetaOnly: false,
+        fileKind: classifyProjectWikiFileKind(basename(normalized)),
+        byteSize: 0,
+      };
+    }
+
+    const rev = this.getRevision(projectId, Number(row.seq));
+    if (row.op === "delete" || !row.next_blob_hash) {
+      return {
+        projectId,
+        relativePath: row.relative_path,
+        requestedSeq: targetSeq,
+        resolvedSeq: Number(row.seq),
+        title: basename(row.relative_path),
+        deleted: true,
+        isMetaOnly: false,
+        fileKind: row.file_kind as ProjectWikiFileKind,
+        byteSize: 0,
+        ...(rev ? { revision: rev } : {}),
+      };
+    }
+
+    const blob = this.getBlobText(row.next_blob_hash);
+    if (blob.isMetaOnly || !blob.found) {
+      return {
+        projectId,
+        relativePath: row.relative_path,
+        requestedSeq: targetSeq,
+        resolvedSeq: Number(row.seq),
+        title: basename(row.relative_path),
+        deleted: false,
+        isMetaOnly: true,
+        fileKind: row.file_kind as ProjectWikiFileKind,
+        byteSize: Number(row.byte_size),
+        ...(rev ? { revision: rev } : {}),
+      };
+    }
+
+    const content = blob.text ?? "";
+    return {
+      projectId,
+      relativePath: row.relative_path,
+      requestedSeq: targetSeq,
+      resolvedSeq: Number(row.seq),
+      title: row.file_kind === "markdown" ? extractMarkdownTitle(content, basename(row.relative_path)) : basename(row.relative_path),
+      content,
+      deleted: false,
+      isMetaOnly: false,
+      fileKind: row.file_kind as ProjectWikiFileKind,
+      byteSize: Number(row.byte_size),
+      ...(rev ? { revision: rev } : {}),
+    };
+  }
+
+  diffRevisions(params: {
+    orgWorkspaceDir?: string;
+    project?: TaskProject;
+    projectId?: string;
+    relativePath: string;
+    fromRevision?: number;
+    toRevision?: number;
+  }): WikiDiffSummary {
+    const projectId = params.project?.id ?? params.projectId;
+    if (!projectId) throw new Error("必须提供 projectId。");
+    const normalized = normalizeWikiRelativePath(params.relativePath);
+    if (params.orgWorkspaceDir && params.project && params.toRevision === undefined) {
+      this.ensureExternalBaseline(params.orgWorkspaceDir, params.project, [normalized]);
+    }
+
+    const head = this.getFileHead(projectId, normalized);
+    const toSeq = params.toRevision ?? head?.latestSeq ?? this.getLatestProjectSeq(projectId);
+    if (toSeq <= 0) {
+      throw new Error(`文档「${normalized}」暂无版本记录。`);
+    }
+
+    let fromSeq = params.fromRevision;
+    if (fromSeq === undefined) {
+      const priorRow = this.db
+        .prepare(
+          `SELECT seq FROM wiki_file_changes
+           WHERE project_id = ? AND relative_path = ? AND seq < ?
+           ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(projectId, this.resolvePathAtSeq(projectId, normalized, toSeq), toSeq) as { seq: number } | undefined;
+      fromSeq = priorRow ? Number(priorRow.seq) : 0;
+    }
+
+    const beforeState = fromSeq > 0 ? this.readFileAtRevision(projectId, normalized, fromSeq) : null;
+    const afterState = this.readFileAtRevision(projectId, normalized, toSeq);
+    const isMetaOnly = Boolean(beforeState?.isMetaOnly || afterState.isMetaOnly);
+    const beforeText = beforeState && !beforeState.deleted && !beforeState.isMetaOnly ? (beforeState.content ?? "") : "";
+    const afterText = !afterState.deleted && !afterState.isMetaOnly ? (afterState.content ?? "") : "";
+
+    const diff = computeTextDiff(beforeText, afterText, {
+      beforeLabel: fromSeq > 0 ? `${normalized} (v${fromSeq})` : `${normalized} (初始)`,
+      afterLabel: `${normalized} (v${toSeq})`,
+    });
+
+    return {
+      projectId,
+      relativePath: normalized,
+      fromSeq,
+      toSeq,
+      isMetaOnly,
+      unified: isMetaOnly ? "(非文本资产仅记录哈希与元数据，无行级文本差异)" : diff.unified,
+      stats: diff.stats,
+      rows: isMetaOnly ? [] : diff.rows,
+      ...(fromSeq > 0 ? { fromRevision: this.getRevision(projectId, fromSeq) } : {}),
+      ...(toSeq > 0 ? { toRevision: this.getRevision(projectId, toSeq) } : {}),
+    };
+  }
+
+  /**
+   * Traces when a keyword, phrase, or section heading was introduced, modified, or removed across history.
+   */
+  traceRule(params: {
+    projectId: string;
+    query: string;
+    relativePath?: string;
+    limit?: number;
+  }): WikiTraceHit[] {
+    const cleanQuery = params.query.trim();
+    if (!cleanQuery) return [];
+    const lowerQ = cleanQuery.toLowerCase();
+    const normHeadingQ = normalizeHeadingKey(cleanQuery);
+    const cap = Math.max(1, Math.min(40, Math.floor(params.limit ?? 15)));
+
+    const candidatePaths = params.relativePath?.trim()
+      ? [normalizeWikiRelativePath(params.relativePath)]
+      : this.listFileHeads(params.projectId, { includeDeleted: true }).map((h) => h.relativePath);
+
+    const hits: WikiTraceHit[] = [];
+    for (const relPath of candidatePaths) {
+      const changeRows = this.db
+        .prepare(
+          `SELECT c.id, c.revision_id, c.project_id, c.seq, c.relative_path, c.old_path, c.op, c.file_kind,
+                  c.prev_blob_hash, c.next_blob_hash, c.affected_headings_json, c.lines_added, c.lines_removed, c.byte_size, c.created_at,
+                  r.actor_type, r.actor_id, r.trust_level, r.matter_id, r.task_id, r.reason
+           FROM wiki_file_changes c
+           JOIN wiki_revisions r ON r.id = c.revision_id
+           WHERE c.project_id = ? AND c.relative_path = ?
+           ORDER BY c.seq ASC`,
+        )
+        .all(params.projectId, relPath) as Array<
+          FileChangeRow & {
+            actor_type: string;
+            actor_id: string | null;
+            trust_level: number;
+            matter_id: string | null;
+            task_id: string | null;
+            reason: string;
+          }
+        >;
+
+      let prevSnippet = "";
+      let prevPresent = false;
+      for (const row of changeRows) {
+        if (row.file_kind === "asset") continue;
+        const blob = row.op === "delete" ? null : this.getBlobText(row.next_blob_hash ?? undefined);
+        const text = blob && !blob.isMetaOnly ? (blob.text ?? "") : "";
+        const sections = row.file_kind === "markdown" ? extractMarkdownH2Sections(text) : [];
+        const matchedSection = sections.find(
+          (s) =>
+            (normHeadingQ && s.key.includes(normHeadingQ))
+            || s.heading.toLowerCase().includes(lowerQ)
+            || s.body.toLowerCase().includes(lowerQ),
+        );
+        const matchingLines = text
+          .split(/\r?\n/)
+          .filter((line) => line.toLowerCase().includes(lowerQ));
+        const present = Boolean(matchedSection || matchingLines.length > 0);
+        const currentSnippet = matchedSection
+          ? `## ${matchedSection.heading}\n${matchedSection.body}`
+          : matchingLines.join("\n");
+
+        let changeKind: WikiTraceHit["changeKind"] | null = null;
+        if (!prevPresent && present) {
+          changeKind = "introduced";
+        } else if (prevPresent && !present) {
+          changeKind = "removed";
+        } else if (prevPresent && present && currentSnippet !== prevSnippet) {
+          changeKind = "modified";
+        }
+
+        if (changeKind) {
+          hits.push({
+            relativePath: relPath,
+            seq: Number(row.seq),
+            changeKind,
+            actorType: row.actor_type as WikiActorType,
+            ...(row.actor_id ? { actorId: row.actor_id } : {}),
+            trustLevel: (Number(row.trust_level) === 1 ? 1 : Number(row.trust_level) === 3 ? 3 : 2) as WikiTrustLevel,
+            ...(row.matter_id ? { matterId: row.matter_id } : {}),
+            ...(row.task_id ? { taskId: row.task_id } : {}),
+            reason: row.reason,
+            createdAt: Number(row.created_at),
+            ...(matchedSection ? { matchedHeading: matchedSection.heading } : {}),
+            excerpt: boundText((currentSnippet || prevSnippet).replace(/\s+/g, " ").trim(), 220),
+          });
+        }
+        prevPresent = present;
+        prevSnippet = currentSnippet;
+      }
+    }
+
+    return hits.sort((a, b) => b.seq - a.seq).slice(0, cap);
+  }
+
+  rollbackFile(params: {
+    orgWorkspaceDir: string;
+    project: TaskProject;
+    relativePath: string;
+    targetSeq: number;
+    provenance?: Partial<WikiMutationProvenance>;
+    now?: number;
+  }): WikiCommitResult {
+    const normalized = normalizeWikiRelativePath(params.relativePath);
+    const snapshot = this.readFileAtRevision(params.project.id, normalized, params.targetSeq);
+    if (snapshot.isMetaOnly) {
+      throw new Error(`文件「${normalized}」为非文本二进制资产，仅保留了审计记录，无法恢复旧版本文件内容。`);
+    }
+    if (snapshot.deleted) {
+      if (normalized === PROJECT_AGENTS_FILENAME) {
+        throw new Error("AGENTS.md 为项目核心入口，不支持通过回滚删除。");
+      }
+      return this.applyChangeset({
+        orgWorkspaceDir: params.orgWorkspaceDir,
+        project: params.project,
+        mutations: [{ op: "delete", relativePath: normalized }],
+        provenance: {
+          actorType: "rollback",
+          trustLevel: 3,
+          rollbackOfSeq: params.targetSeq,
+          reason: params.provenance?.reason?.trim() || `将 ${normalized} 回滚至 v${params.targetSeq}（恢复前不存在）`,
+          ...(params.provenance?.actorId ? { actorId: params.provenance.actorId } : {}),
+          ...(params.provenance?.matterId ? { matterId: params.provenance.matterId } : {}),
+        },
+        now: params.now,
+      });
+    }
+
+    return this.applyChangeset({
+      orgWorkspaceDir: params.orgWorkspaceDir,
+      project: params.project,
+      mutations: [{ op: "write_text", relativePath: normalized, content: snapshot.content ?? "" }],
+      provenance: {
+        actorType: "rollback",
+        trustLevel: 3,
+        rollbackOfSeq: params.targetSeq,
+        reason: params.provenance?.reason?.trim() || `将 ${normalized} 恢复至 v${params.targetSeq}`,
+        ...(params.provenance?.actorId ? { actorId: params.provenance.actorId } : {}),
+        ...(params.provenance?.matterId ? { matterId: params.provenance.matterId } : {}),
+      },
+      now: params.now,
+    });
+  }
+
+  rollbackMatter(params: {
+    orgWorkspaceDir: string;
+    project: TaskProject;
+    matterId: string;
+    force?: boolean;
+    provenance?: Partial<WikiMutationProvenance>;
+    now?: number;
+  }): WikiMatterRollbackResult {
+    const revisions = this.listRevisions({
+      projectId: params.project.id,
+      matterId: params.matterId,
+      limit: 100,
+    }).sort((a, b) => a.seq - b.seq);
+
+    if (revisions.length === 0) {
+      return { ok: true, conflicts: [], rolledBackPaths: [], skippedAssetPaths: [] };
+    }
+
+    const earliestByPath = new Map<string, WikiFileChangeRecord>();
+    const latestSeqByPath = new Map<string, number>();
+    for (const rev of revisions) {
+      for (const ch of rev.changes) {
+        if (!earliestByPath.has(ch.relativePath)) {
+          earliestByPath.set(ch.relativePath, ch);
+        }
+        latestSeqByPath.set(ch.relativePath, Math.max(latestSeqByPath.get(ch.relativePath) ?? 0, rev.seq));
+      }
+    }
+
+    const touchedPaths = [...earliestByPath.keys()];
+    this.ensureExternalBaseline(params.orgWorkspaceDir, params.project, touchedPaths, params.now);
+
+    const conflicts: WikiMatterRollbackConflict[] = [];
+    for (const relPath of touchedPaths) {
+      const head = this.getFileHead(params.project.id, relPath);
+      const matterLast = latestSeqByPath.get(relPath) ?? 0;
+      if (head && head.latestSeq > matterLast) {
+        const laterRev = this.getRevision(params.project.id, head.latestSeq);
+        conflicts.push({
+          relativePath: relPath,
+          matterLastSeq: matterLast,
+          currentSeq: head.latestSeq,
+          laterActorType: laterRev?.actorType,
+          laterMatterId: laterRev?.matterId,
+        });
+      }
+    }
+
+    if (conflicts.length > 0 && !params.force) {
+      return { ok: false, conflicts, rolledBackPaths: [], skippedAssetPaths: [] };
+    }
+
+    const mutations: WikiPlannedMutation[] = [];
+    const rolledBackPaths: string[] = [];
+    const skippedAssetPaths: string[] = [];
+
+    for (const [relPath, earliest] of earliestByPath.entries()) {
+      if (earliest.fileKind === "asset") {
+        skippedAssetPaths.push(relPath);
+        continue;
+      }
+      if (!earliest.prevBlobHash) {
+        if (relPath === PROJECT_AGENTS_FILENAME) continue;
+        mutations.push({ op: "delete", relativePath: relPath });
+        rolledBackPaths.push(relPath);
+        continue;
+      }
+      const prevBlob = this.getBlobText(earliest.prevBlobHash);
+      if (!prevBlob.found || prevBlob.isMetaOnly) {
+        skippedAssetPaths.push(relPath);
+        continue;
+      }
+      mutations.push({ op: "write_text", relativePath: relPath, content: prevBlob.text ?? "" });
+      rolledBackPaths.push(relPath);
+    }
+
+    if (mutations.length === 0) {
+      return { ok: true, conflicts, rolledBackPaths: [], skippedAssetPaths };
+    }
+
+    const commit = this.applyChangeset({
+      orgWorkspaceDir: params.orgWorkspaceDir,
+      project: params.project,
+      mutations,
+      provenance: {
+        actorType: "rollback",
+        trustLevel: 3,
+        matterId: params.matterId,
+        rollbackOfSeq: revisions[revisions.length - 1]!.seq,
+        reason: params.provenance?.reason?.trim() || `撤销任务 ${params.matterId} 对项目资料库的改动`,
+        ...(params.provenance?.actorId ? { actorId: params.provenance.actorId } : {}),
+      },
+      now: params.now,
+    });
+
+    return {
+      ok: commit.ok,
+      conflicts,
+      ...(commit.revision ? { revision: commit.revision } : {}),
+      rolledBackPaths,
+      skippedAssetPaths,
+    };
+  }
+}

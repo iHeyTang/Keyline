@@ -506,19 +506,42 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "project_wiki_read",
-        description: "Read a Markdown/text document from a project's Library (`rootKey`: 'wiki', 'repo', or 'ref:<index>').",
+        description: "Read a Markdown/text document from a project's Library (`rootKey`: 'wiki', 'repo', or 'ref:<index>'). Pass `revision` to read a historical snapshot.",
         inputSchema: {
           type: "object",
           properties: {
             projectId: { type: "string" },
             relativePath: { type: "string" },
             rootKey: { type: "string" },
+            revision: { type: "integer", description: "Optional historical revision number (seq)." },
           },
           required: ["relativePath"],
           additionalProperties: false,
         },
       },
       { expose: true },
+    );
+
+    register(
+      {
+        name: "project_wiki_history",
+        description: "Inspect Project Library revision history (`action='log'`), compare two revisions (`action='diff'`), or trace when a rule/section changed (`action='trace'`).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["log", "diff", "trace"] },
+            projectId: { type: "string" },
+            relativePath: { type: "string" },
+            matterId: { type: "string" },
+            fromRevision: { type: "integer" },
+            toRevision: { type: "integer" },
+            query: { type: "string" },
+            limit: { type: "integer" },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: Boolean(hot.project || unlocked.has("project_admin")), toolset: "project_admin" },
     );
   }
 
@@ -2809,13 +2832,18 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "project_wiki_write",
-        description: "Write a Markdown/text doc (`content`) or archive a durable binary/asset file (`sourcePath` or `artifactId`) into a project's Library (`AGENTS.md`, `wiki/...`, `assets/...`). Never store private keys/secrets here.",
+        description: "Write/patch a Project Library doc (`content` or `mode='upsert_section'|'append_bullets'`) or archive a binary asset (`sourcePath`/`artifactId`). Pass `reason` and optional `baseRevision`.",
         inputSchema: {
           type: "object",
           properties: {
             projectId: { type: "string" },
             relativePath: { type: "string" },
-            content: { type: "string", description: "UTF-8 text/Markdown content (for text docs)." },
+            content: { type: "string", description: "UTF-8 text/Markdown content (full doc or section body)." },
+            mode: { type: "string", enum: ["replace", "upsert_section", "append_bullets"] },
+            sectionHeading: { type: "string", description: "Target H2 heading when mode is upsert_section or append_bullets." },
+            bullets: { type: "array", items: { type: "string" }, description: "Bullet items when mode='append_bullets'." },
+            baseRevision: { type: "integer", description: "Optional optimistic lock seq from project_wiki_read." },
+            reason: { type: "string", description: "Brief rationale recorded in revision history." },
             sourcePath: { type: "string", description: "Local file path to copy/archive (for binary/non-text assets)." },
             artifactId: { type: "string", description: "Artifact ID to copy/archive into Project Library." },
             overwrite: { type: "boolean" },
@@ -2824,7 +2852,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           additionalProperties: false,
         },
       },
-      { expose: Boolean(hot.project || exposeProjectAdmin), toolset: "project_admin" },
+      { expose: Boolean(hot.project || unlocked.has("project_admin")), toolset: "project_admin" },
     );
 
     register(

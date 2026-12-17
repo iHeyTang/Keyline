@@ -24,7 +24,10 @@ import {
   type MatterDocumentKind,
   type MatterDocumentStatus,
   type TaskProject,
+  type WikiMutationProvenance,
+  type WikiRevisionRecord,
 } from "./protocol.ts";
+import type { ProjectWikiVersionStore, WikiPlannedMutation } from "./project-wiki-versions.ts";
 import { stripAgentDirectives } from "./text-sanitize.ts";
 
 export type ProjectWikiSignalKind =
@@ -161,6 +164,7 @@ export interface ProjectWikiApplyResult {
   writtenPaths: string[];
   createdPaths: string[];
   skippedOperations: number;
+  revision?: WikiRevisionRecord;
 }
 
 export interface ProjectWikiCurationRunResult {
@@ -170,6 +174,7 @@ export interface ProjectWikiCurationRunResult {
   writtenPaths: string[];
   createdPaths: string[];
   evidenceHash: string;
+  revision?: WikiRevisionRecord;
 }
 
 export const PROJECT_WIKI_CURATOR_STATE_PREFIX = "project_wiki_curator_state:";
@@ -1220,18 +1225,26 @@ export function applyProjectWikiCuratorOperations(params: {
   dateStamp?: string;
   allowedArtifactIds?: ReadonlySet<string>;
   resolveArtifactSource?: (artifactId: string) => { path: string; name: string; mimeType?: string; size?: number } | null;
+  versionStore?: ProjectWikiVersionStore;
+  provenance?: Partial<WikiMutationProvenance>;
 }): ProjectWikiApplyResult {
   if (params.operations.length === 0) {
     return { changed: false, writtenPaths: [], createdPaths: [], skippedOperations: 0 };
   }
   const dateStamp = params.dateStamp ?? new Date().toISOString().slice(0, 10);
-  const { wikiRootPath, agentsPath, isCustom } = ensureProjectWikiScaffold(params.orgWorkspaceDir, params.project);
+  const { wikiRootPath, agentsPath, isCustom, createdAgents } = ensureProjectWikiScaffold(params.orgWorkspaceDir, params.project);
+  if (createdAgents && params.versionStore) {
+    params.versionStore.recordInitialScaffold(params.orgWorkspaceDir, params.project);
+  }
   const wikiSubdir = join(wikiRootPath, PROJECT_WIKI_SUBDIR);
   const hasWikiSubdir = existsSync(wikiSubdir) && statSync(wikiSubdir).isDirectory();
   const defaultCreatePrefix = !isCustom || hasWikiSubdir ? PROJECT_WIKI_SUBDIR : "";
 
   const writtenSet = new Set<string>();
   const createdSet = new Set<string>();
+  const createdLinks: Array<{ relativePath: string; title: string }> = [];
+  const plannedMutations: WikiPlannedMutation[] = [];
+  const pendingContentByPath = new Map<string, string>();
   let skippedOperations = 0;
 
   for (const op of params.operations.slice(0, MAX_OPERATIONS_PER_PASS)) {
@@ -1272,17 +1285,29 @@ export function applyProjectWikiCuratorOperations(params: {
         skippedOperations += 1;
         continue;
       }
-      try {
-        const saved = saveProjectWikiFileFromSource(params.orgWorkspaceDir, params.project, {
+      if (params.versionStore) {
+        plannedMutations.push({
+          op: "save_asset",
           sourceAbsolutePath: resolvedArt.path,
           relativePath: assetRelPath,
           fallbackFileName: resolvedArt.name,
           overwrite: false,
         });
-        writtenSet.add(saved.relativePath);
-        createdSet.add(saved.relativePath);
-      } catch {
-        skippedOperations += 1;
+        writtenSet.add(assetRelPath);
+        createdSet.add(assetRelPath);
+      } else {
+        try {
+          const saved = saveProjectWikiFileFromSource(params.orgWorkspaceDir, params.project, {
+            sourceAbsolutePath: resolvedArt.path,
+            relativePath: assetRelPath,
+            fallbackFileName: resolvedArt.name,
+            overwrite: false,
+          });
+          writtenSet.add(saved.relativePath);
+          createdSet.add(saved.relativePath);
+        } catch {
+          skippedOperations += 1;
+        }
       }
       continue;
     }
@@ -1293,9 +1318,9 @@ export function applyProjectWikiCuratorOperations(params: {
       continue;
     }
     const targetAbs = join(wikiRootPath, ...normalizedPath.split("/"));
-    const existed = existsSync(targetAbs);
-    let existingRaw: string | null = null;
-    if (existed) {
+    const existed = existsSync(targetAbs) || pendingContentByPath.has(normalizedPath);
+    let existingRaw: string | null = pendingContentByPath.get(normalizedPath) ?? null;
+    if (existingRaw === null && existsSync(targetAbs)) {
       try {
         existingRaw = readFileSync(targetAbs, "utf8");
       } catch {
@@ -1327,11 +1352,68 @@ export function applyProjectWikiCuratorOperations(params: {
       continue;
     }
 
-    const saved = writeProjectWikiFile(params.orgWorkspaceDir, params.project, normalizedPath, patched.content);
-    writtenSet.add(saved.relativePath);
-    if (!existed) {
-      createdSet.add(saved.relativePath);
-      appendWikiLinkToAgentsFile(agentsPath, saved.relativePath, saved.title || pageTitle);
+    if (params.versionStore) {
+      pendingContentByPath.set(normalizedPath, patched.content);
+      writtenSet.add(normalizedPath);
+      if (!existed) {
+        createdSet.add(normalizedPath);
+        createdLinks.push({
+          relativePath: normalizedPath,
+          title: extractMarkdownTitle(patched.content, basename(normalizedPath)) || pageTitle,
+        });
+      }
+    } else {
+      const saved = writeProjectWikiFile(params.orgWorkspaceDir, params.project, normalizedPath, patched.content);
+      writtenSet.add(saved.relativePath);
+      if (!existed) {
+        createdSet.add(saved.relativePath);
+        appendWikiLinkToAgentsFile(agentsPath, saved.relativePath, saved.title || pageTitle);
+      }
+    }
+  }
+
+  let revision: WikiRevisionRecord | undefined;
+  if (params.versionStore) {
+    for (const [relPath, content] of pendingContentByPath.entries()) {
+      plannedMutations.push({ op: "write_text", relativePath: relPath, content });
+    }
+    if (createdLinks.length > 0 && existsSync(agentsPath)) {
+      try {
+        let nextAgents = readFileSync(agentsPath, "utf8");
+        let agentsChanged = false;
+        for (const link of createdLinks) {
+          if (nextAgents.includes(link.relativePath)) continue;
+          const bullet = `- [[${link.relativePath}|${link.title}]]`;
+          const headingMatch = nextAgents.match(/(^##\s+Wiki\s*目录[^\n]*\n)/m);
+          if (headingMatch && headingMatch.index !== undefined) {
+            const insertAt = headingMatch.index + headingMatch[0].length;
+            nextAgents = `${nextAgents.slice(0, insertAt)}${bullet}\n${nextAgents.slice(insertAt)}`;
+          } else {
+            const suffix = `${nextAgents.endsWith("\n") ? "" : "\n"}\n## Wiki 目录\n${bullet}\n`;
+            nextAgents = `${nextAgents}${suffix}`;
+          }
+          agentsChanged = true;
+        }
+        if (agentsChanged) {
+          plannedMutations.push({ op: "write_text", relativePath: PROJECT_AGENTS_FILENAME, content: nextAgents });
+        }
+      } catch {
+        // Non-fatal index update
+      }
+    }
+    if (plannedMutations.length > 0) {
+      const committed = params.versionStore.applyChangeset({
+        orgWorkspaceDir: params.orgWorkspaceDir,
+        project: params.project,
+        mutations: plannedMutations,
+        provenance: {
+          actorType: "curator",
+          actorId: "system:project_wiki_curator",
+          trustLevel: 1,
+          ...params.provenance,
+        },
+      });
+      revision = committed.revision;
     }
   }
 
@@ -1340,6 +1422,7 @@ export function applyProjectWikiCuratorOperations(params: {
     writtenPaths: [...writtenSet],
     createdPaths: [...createdSet],
     skippedOperations,
+    ...(revision ? { revision } : {}),
   };
 }
 
@@ -1354,6 +1437,8 @@ export async function curateProjectWikiWithCompleter(
     previousEvidenceHash?: string;
     dateStamp?: string;
     signal?: AbortSignal;
+    versionStore?: ProjectWikiVersionStore;
+    provenance?: Partial<WikiMutationProvenance>;
   },
 ): Promise<ProjectWikiCurationRunResult> {
   const candidateArtifacts = (params.candidateArtifacts ?? []).filter((a) => isCuratorArchivableArtifact(a));
@@ -1440,6 +1525,11 @@ export async function curateProjectWikiWithCompleter(
     };
   }
 
+  const primaryMatterId = params.provenance?.matterId
+    ?? params.evidence[params.evidence.length - 1]?.matterId
+    ?? filteredCandidateArtifacts[0]?.matterId;
+  const isPureOwnerDecision = params.evidence.length > 0 && params.evidence.every((e) => e.kind === "decision");
+
   const applied = applyProjectWikiCuratorOperations({
     orgWorkspaceDir: params.orgWorkspaceDir,
     project: params.project,
@@ -1447,6 +1537,15 @@ export async function curateProjectWikiWithCompleter(
     dateStamp,
     allowedArtifactIds: new Set(filteredCandidateArtifacts.map((a) => a.id)),
     resolveArtifactSource: params.resolveArtifactSource,
+    versionStore: params.versionStore,
+    provenance: {
+      actorType: "curator",
+      actorId: "system:project_wiki_curator",
+      trustLevel: isPureOwnerDecision ? 3 : 1,
+      ...(primaryMatterId ? { matterId: primaryMatterId } : {}),
+      ...(plan.reason ? { reason: plan.reason } : {}),
+      ...params.provenance,
+    },
   });
 
   return {
@@ -1456,5 +1555,6 @@ export async function curateProjectWikiWithCompleter(
     writtenPaths: applied.writtenPaths,
     createdPaths: applied.createdPaths,
     evidenceHash,
+    ...(applied.revision ? { revision: applied.revision } : {}),
   };
 }

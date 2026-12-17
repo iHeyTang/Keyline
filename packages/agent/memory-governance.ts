@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { AgentStore } from "./store.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
@@ -5,6 +6,7 @@ import {
   appendWikiLinkToAgentsFile,
   ensureProjectWikiScaffold,
   extractMarkdownTitle,
+  PROJECT_AGENTS_FILENAME,
   writeProjectWikiFile,
 } from "./project-wiki.ts";
 import { boundText, type Memory, type VibeMicroToolDraft } from "./protocol.ts";
@@ -333,6 +335,8 @@ export function extractMatterWikiAdr(
     relativePath?: string;
     customMarkdown?: string;
     writeToWiki?: boolean;
+    actorAgentId?: string;
+    runId?: string;
   },
 ): MatterWikiAdrResult {
   const detail = store.backgroundDetail(options.rootTaskId, false);
@@ -428,9 +432,44 @@ export function extractMatterWikiAdr(
     const project = store.workspace.listProjects(true).find((p) => p.id === projectId);
     if (!project) throw new Error(`未找到项目：${projectId}`);
     const orgWorkspaceDir = store.orgWorkspaceRoot(project.orgId);
-    const { agentsPath } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
-    const saved = writeProjectWikiFile(orgWorkspaceDir, project, suggestedPath, markdown);
-    appendWikiLinkToAgentsFile(agentsPath, saved.relativePath, extractMarkdownTitle(markdown, saved.relativePath));
+    const { agentsPath, createdAgents } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+    if (createdAgents) {
+      store.wikiVersions.recordInitialScaffold(orgWorkspaceDir, project);
+    }
+    const mutations: Array<{ op: "write_text"; relativePath: string; content: string }> = [
+      { op: "write_text", relativePath: suggestedPath, content: markdown },
+    ];
+    if (existsSync(agentsPath)) {
+      try {
+        const rawAgents = readFileSync(agentsPath, "utf8");
+        if (!rawAgents.includes(suggestedPath)) {
+          const title = extractMarkdownTitle(markdown, suggestedPath);
+          const bullet = `- [[${suggestedPath}|${title}]]`;
+          const headingMatch = rawAgents.match(/(^##\s+Wiki\s*目录[^\n]*\n)/m);
+          const nextAgents = headingMatch && headingMatch.index !== undefined
+            ? `${rawAgents.slice(0, headingMatch.index + headingMatch[0].length)}${bullet}\n${rawAgents.slice(headingMatch.index + headingMatch[0].length)}`
+            : `${rawAgents}${rawAgents.endsWith("\n") ? "" : "\n"}\n## Wiki 目录\n${bullet}\n`;
+          mutations.push({ op: "write_text", relativePath: PROJECT_AGENTS_FILENAME, content: nextAgents });
+        }
+      } catch {
+        // Non-fatal index update
+      }
+    }
+    const committed = store.wikiVersions.applyChangeset({
+      orgWorkspaceDir,
+      project,
+      mutations,
+      provenance: {
+        actorType: options.actorAgentId ? "agent" : "user",
+        ...(options.actorAgentId ? { actorId: options.actorAgentId } : {}),
+        trustLevel: options.actorAgentId ? 2 : 3,
+        matterId: task.id,
+        ...(options.runId ? { runId: options.runId } : {}),
+        reason: `沉淀事项「${task.title}」的 ${kind === "postmortem" ? "复盘" : "ADR 决策记录"}`,
+      },
+    });
+    const saved = committed.writtenDocs.find((d) => d.relativePath === suggestedPath)
+      ?? writeProjectWikiFile(orgWorkspaceDir, project, suggestedPath, markdown);
     try {
       store.syncProjectWikiFts(project);
     } catch {

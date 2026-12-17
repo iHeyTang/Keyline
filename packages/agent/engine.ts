@@ -80,6 +80,8 @@ import {
   deleteProjectWikiEntry,
   ensureProjectWikiScaffold,
   extractProjectSummaryFromAgentsFile,
+  planPromoteMatterDocumentToWiki,
+  PROJECT_AGENTS_FILENAME,
   promoteMatterDocumentToWiki,
   readProjectWikiFile,
   renameProjectWikiEntry,
@@ -1711,7 +1713,18 @@ export class AgentEngine {
       },
       writeProjectWiki: async ({ projectId, relativePath, content }) => {
         const project = this.store.workspace.getProject(projectId);
-        const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relativePath, content);
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        const committed = this.store.wikiVersions.applyChangeset({
+          orgWorkspaceDir: orgWsDir,
+          project,
+          mutations: [{ op: "write_text", relativePath, content }],
+          provenance: {
+            actorType: "user",
+            trustLevel: 3,
+            reason: `批准执行待审资料库写入：${relativePath}`,
+          },
+        });
+        const doc = committed.writtenDocs[0] ?? readProjectWikiFile(orgWsDir, project, "wiki", relativePath);
         this.store.syncProjectWikiFts(project);
         this.markProjectWikiMutated(project.id);
         this.markWorkspaceSyncDirty();
@@ -1848,7 +1861,19 @@ export class AgentEngine {
             .slice(0, 48) || "note";
           const relPath = wikiPath?.trim() || `notes/${safeSlug}.md`;
           const content = `# ${signal.title || flow.title}\n\n${signal.url ? `> 来源：${signal.url}\n\n` : ""}${signal.summary || JSON.stringify(signal.payload, null, 2)}`;
-          const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relPath, content);
+          const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+          const committed = this.store.wikiVersions.applyChangeset({
+            orgWorkspaceDir: orgWsDir,
+            project,
+            mutations: [{ op: "write_text", relativePath: relPath, content }],
+            provenance: {
+              actorType: "signal_flow",
+              actorId: flow.id,
+              trustLevel: 1,
+              reason: `连线流「${flow.title}」自动沉淀：${signal.title || signal.entityKey}`,
+            },
+          });
+          const doc = committed.writtenDocs[0] ?? readProjectWikiFile(orgWsDir, project, "wiki", relPath);
           this.store.syncProjectWikiFts(project);
           this.markProjectWikiMutated(project.id);
           return { targetId: doc.relativePath, summary: `已自动写入项目 Wiki：${doc.relativePath}` };
@@ -3246,7 +3271,11 @@ export class AgentEngine {
       case "project_upsert": {
         const saved = this.store.workspace.upsertProject(args as unknown as TaskProjectInput);
         try {
-          ensureProjectWikiScaffold(this.store.orgWorkspaceRoot(saved.orgId), saved);
+          const orgWsDir = this.store.orgWorkspaceRoot(saved.orgId);
+          const scaffold = ensureProjectWikiScaffold(orgWsDir, saved);
+          if (scaffold.createdAgents) {
+            this.store.wikiVersions.recordInitialScaffold(orgWsDir, saved);
+          }
           this.store.syncProjectWikiFts(saved);
         } catch {
           // Best-effort scaffold & index sync
@@ -3338,13 +3367,49 @@ export class AgentEngine {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const rootKey = typeof args.rootKey === "string" && args.rootKey.trim() ? args.rootKey.trim() : "wiki";
         const relativePath = validation(args.relativePath, "文档路径", 2_048);
-        return readProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, rootKey, relativePath);
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        const requestedRev = typeof args.revision === "number" && Number.isInteger(args.revision) && args.revision > 0
+          ? args.revision
+          : undefined;
+        if (requestedRev !== undefined && rootKey === "wiki") {
+          return this.store.wikiVersions.readFileAtRevision(project.id, relativePath, requestedRev);
+        }
+        const doc = readProjectWikiFile(orgWsDir, project, rootKey, relativePath);
+        if (rootKey === "wiki") {
+          this.store.wikiVersions.ensureExternalBaseline(orgWsDir, project, [doc.relativePath]);
+          const head = this.store.wikiVersions.getFileHead(project.id, doc.relativePath);
+          if (head) {
+            const revMeta = this.store.wikiVersions.getRevision(project.id, head.latestSeq);
+            return {
+              ...doc,
+              currentRevision: head.latestSeq,
+              trustLevel: head.trustLevel,
+              lockedHeadings: head.lockedHeadings,
+              ...(revMeta ? { revisionMeta: revMeta } : {}),
+            };
+          }
+        }
+        return doc;
       }
       case "project_wiki_write": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const relativePath = validation(args.relativePath, "文档路径", 2_048);
         if (typeof args.content !== "string") throw new Error("文档内容必须是字符串。");
-        const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relativePath, args.content);
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        const reason = typeof args.reason === "string" && args.reason.trim()
+          ? args.reason.trim()
+          : `手动编辑 ${relativePath}`;
+        const committed = this.store.wikiVersions.applyChangeset({
+          orgWorkspaceDir: orgWsDir,
+          project,
+          mutations: [{ op: "write_text", relativePath, content: args.content }],
+          provenance: {
+            actorType: "user",
+            trustLevel: 3,
+            reason,
+          },
+        });
+        const doc = committed.writtenDocs[0] ?? readProjectWikiFile(orgWsDir, project, "wiki", relativePath);
         this.store.syncProjectWikiFts(project);
         this.markProjectWikiMutated(project.id);
         this.markWorkspaceSyncDirty();
@@ -3369,12 +3434,24 @@ export class AgentEngine {
         }
         const relativePath = typeof args.relativePath === "string" ? args.relativePath.trim() : undefined;
         const overwrite = typeof args.overwrite === "boolean" ? args.overwrite : true;
-        const saved = saveProjectWikiFileFromSource(this.store.orgWorkspaceRoot(project.orgId), project, {
-          sourceAbsolutePath,
-          ...(relativePath ? { relativePath } : {}),
-          ...(fallbackFileName ? { fallbackFileName } : {}),
-          overwrite,
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        const committed = this.store.wikiVersions.applyChangeset({
+          orgWorkspaceDir: orgWsDir,
+          project,
+          mutations: [{
+            op: "save_asset",
+            sourceAbsolutePath,
+            ...(relativePath ? { relativePath } : {}),
+            ...(fallbackFileName ? { fallbackFileName } : {}),
+            overwrite,
+          }],
+          provenance: {
+            actorType: "user",
+            trustLevel: 3,
+            reason: `归档文件 ${relativePath || fallbackFileName || basename(sourceAbsolutePath)}`,
+          },
         });
+        const saved = committed.savedFiles[0]!;
         this.store.syncProjectWikiFts(project);
         this.markProjectWikiMutated(project.id);
         this.markWorkspaceSyncDirty();
@@ -3391,7 +3468,18 @@ export class AgentEngine {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const fromPath = validation(args.fromPath, "原路径", 2_048);
         const toPath = validation(args.toPath, "目标路径", 2_048);
-        const res = renameProjectWikiEntry(this.store.orgWorkspaceRoot(project.orgId), project, fromPath, toPath);
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        this.store.wikiVersions.applyChangeset({
+          orgWorkspaceDir: orgWsDir,
+          project,
+          mutations: [{ op: "rename", fromPath, toPath }],
+          provenance: {
+            actorType: "user",
+            trustLevel: 3,
+            reason: `重命名 ${fromPath} → ${toPath}`,
+          },
+        });
+        const res = { fromPath, toPath };
         this.store.syncProjectWikiFts(project);
         this.markProjectWikiMutated(project.id);
         return res;
@@ -3399,7 +3487,18 @@ export class AgentEngine {
       case "project_wiki_delete": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const relativePath = validation(args.relativePath, "文档路径", 2_048);
-        const res = deleteProjectWikiEntry(this.store.orgWorkspaceRoot(project.orgId), project, relativePath);
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        this.store.wikiVersions.applyChangeset({
+          orgWorkspaceDir: orgWsDir,
+          project,
+          mutations: [{ op: "delete", relativePath }],
+          provenance: {
+            actorType: "user",
+            trustLevel: 3,
+            reason: `删除 ${relativePath}`,
+          },
+        });
+        const res = { deleted: true, relativePath };
         this.store.syncProjectWikiFts(project);
         this.markProjectWikiMutated(project.id);
         return res;
@@ -3407,7 +3506,29 @@ export class AgentEngine {
       case "project_wiki_promote_doc": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const doc = this.store.workspace.getDocument(validation(args.documentId, "文档标识", 64));
-        const promoted = promoteMatterDocumentToWiki(this.store.orgWorkspaceRoot(project.orgId), project, doc);
+        const orgWsDir = this.store.orgWorkspaceRoot(project.orgId);
+        const plan = planPromoteMatterDocumentToWiki(orgWsDir, project, doc);
+        if (plan.createdAgents) {
+          this.store.wikiVersions.recordInitialScaffold(orgWsDir, project);
+        }
+        const mutations: Array<{ op: "write_text"; relativePath: string; content: string }> = [
+          { op: "write_text", relativePath: plan.relativePath, content: plan.content },
+          ...(plan.agentsContent ? [{ op: "write_text" as const, relativePath: PROJECT_AGENTS_FILENAME, content: plan.agentsContent }] : []),
+        ];
+        const committed = this.store.wikiVersions.applyChangeset({
+          orgWorkspaceDir: orgWsDir,
+          project,
+          mutations,
+          provenance: {
+            actorType: "user",
+            trustLevel: 3,
+            ...(doc.rootTaskId ? { matterId: doc.rootTaskId } : {}),
+            reason: `将任务文档《${doc.title}》晋升至项目资料库`,
+          },
+        });
+        const promotedDoc = committed.writtenDocs.find((d) => d.relativePath === plan.relativePath)
+          ?? readProjectWikiFile(orgWsDir, project, "wiki", plan.relativePath);
+        const promoted = { document: promotedDoc, updatedExisting: plan.updatedExisting };
         // Also ensure pinnedDocIds records it for seamless backward-compat UI badges
         this.store.workspace.pinDocumentToProject(project.id, doc.id, true);
         this.store.syncProjectWikiFts(project);
@@ -9302,6 +9423,7 @@ export class AgentEngine {
           },
           previousEvidenceHash: prevState.lastEvidenceHash,
           signal: controller.signal,
+          versionStore: this.store.wikiVersions,
         },
       );
       if (this.closed || controller.signal.aborted) return;
