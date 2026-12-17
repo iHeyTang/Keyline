@@ -422,15 +422,11 @@ function buildAutonomyDirective(
 ): string {
   const lines: string[] = [];
   if (level === "L1_readonly") {
-    lines.push("【自主等级 L1 · 只读排查】本次仅做事实排查、根因定位与方案建议，不要修改代码库文件或提交对外更改。");
-  } else if (level === "L3_draft_delivery") {
-    lines.push("【自主等级 L3 · 草稿交付】可在隔离工作区完成修改并验证，准备好交付物与外部回写草稿；对外写操作请优先通过 `action_stage` 暂存待主人确认。");
-  } else {
-    lines.push("【自主等级 L2 · 隔离区完成开发与验证】请在隔离工作区直接完成排查、修改与验证（跑通测试/构建），不要直接推送主分支或直接改写外部平台状态。");
+    lines.push("【只读边界】本次仅做事实排查、根因定位与方案建议，不要修改代码库文件或提交对外更改。");
   }
 
   if (flow.effectPolicy.defaultWriteMode === "stage_for_review") {
-    lines.push("【动作草稿箱门控】本连线流启用了「写操作先存草稿（stage_for_review）」。完成后如需提 PR、更新飞书多维表格、发表评论或回复原群，请调用 `action_stage` 工具将拟执行的写操作打包暂存，无需停下来等待，直接汇报交付结论由主人集中拍板执行。");
+    lines.push("【写操作收尾说明】如需执行对外写操作（如提 PR、更新飞书多维表格、发表评论或回复外部群），请调用 `action_stage` 将拟执行动作暂存到收尾草稿箱，待主人集中确认后一键执行；排查、分析与本地验证可直接自主完成，无需中途停顿等待。");
   }
 
   const templates = flow.effectPolicy.stagedActionTemplates;
@@ -440,7 +436,7 @@ function buildAutonomyDirective(
       const renderedParams = interpolateSignalParams(t.paramsTemplate, ctx);
       return `${idx + 1}. \`${t.actionType}\`「${t.title}」参考参数：\`${JSON.stringify(renderedParams)}\``;
     });
-    lines.push("【预设收尾动作模板】完成排查/修复后，请结合最终结果补全占位符（如 `{{summary}}`、`{{prUrl}}`）并调用 `action_stage` 暂存以下动作：\n" + renderedList.join("\n"));
+    lines.push("【建议收尾动作参考】完成后可结合最终结果补全占位符（如 `{{summary}}`、`{{prUrl}}`）并调用 `action_stage` 暂存：\n" + renderedList.join("\n"));
   }
 
   return lines.join("\n\n");
@@ -1848,25 +1844,33 @@ export class SignalFlowEngine {
       ? boundText(interpolateSignalTemplate(target.titleTemplate, ctx), 120)
       : boundText(signal.title || `${flow.title} · ${signal.entityKey}`, 120);
 
-    const bodyCore = target.promptTemplate?.trim()
-      ? interpolateSignalTemplate(target.promptTemplate, ctx)
-      : [
-          `【连线流触发 · ${flow.title}】`,
-          `标题：${signal.title || signal.entityKey}`,
-          ...(signal.url ? [`原链接：${signal.url}`] : []),
-          `外部实体键：\`${signal.entityKey}\``,
-          "",
-          "数据内容：",
-          "```json",
-          boundText(JSON.stringify(signal.payload, null, 2), 6_000),
-          "```",
-          ...(signal.originRef
-            ? ["", `回写定位信息（originRef）：\`${JSON.stringify(signal.originRef)}\``]
-            : []),
-        ].join("\n");
+    const signalContextBlock = [
+      `【触发来源 · ${flow.title}】`,
+      `标题：${signal.title || signal.entityKey}`,
+      ...(signal.url ? [`原链接：${signal.url}`] : []),
+      `来源标识：\`${signal.entityKey}\``,
+      "",
+      "触发数据：",
+      "```json",
+      boundText(JSON.stringify(signal.payload, null, 2), 6_000),
+      "```",
+      ...(signal.originRef
+        ? ["", `回写定位信息（originRef）：\`${JSON.stringify(signal.originRef)}\``]
+        : []),
+    ].join("\n");
+
+    const rawTemplate = target.promptTemplate?.trim() ?? "";
+    let bodyCore: string;
+    if (rawTemplate) {
+      const rendered = interpolateSignalTemplate(rawTemplate, ctx).trim();
+      const embedsPayload = /\{\{\s*payload(?:Json)?\b/.test(rawTemplate);
+      bodyCore = embedsPayload ? rendered : `${rendered}\n\n${signalContextBlock}`;
+    } else {
+      bodyCore = `${signalContextBlock}\n\n请结合以上触发内容自主排查与处理。`;
+    }
 
     const autonomyGuide = buildAutonomyDirective(target.autonomyLevel, flow, signal);
-    const fullPrompt = `${bodyCore}\n\n${autonomyGuide}`.trim();
+    const fullPrompt = autonomyGuide ? `${bodyCore}\n\n${autonomyGuide}`.trim() : bodyCore.trim();
 
     const created = await this.deps.createMatter({
       orgId: flow.orgId,

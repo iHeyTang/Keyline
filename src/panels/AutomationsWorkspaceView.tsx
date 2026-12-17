@@ -15,7 +15,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
-import { Button, Menu, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
+import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { resolveMatterInteractionState } from "../shared/matter-disposition";
 import { AutomationCenterView } from "./AutomationCenterView";
 import { SignalFlowEditorModal } from "./SignalFlowEditorModal";
@@ -188,8 +188,6 @@ export function AutomationsWorkspaceView({
   const [detailMatterId, setDetailMatterId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
-  const [headerCreateMenuOpen, setHeaderCreateMenuOpen] = useState(false);
-  const [railCreateMenuOpen, setRailCreateMenuOpen] = useState(false);
   const [fetchedScopeMatters, setFetchedScopeMatters] = useState<MatterSummary[]>([]);
   const [fetchedRuleMatters, setFetchedRuleMatters] = useState<MatterSummary[]>([]);
   const [loadingMatters, setLoadingMatters] = useState(false);
@@ -519,29 +517,10 @@ export function AutomationsWorkspaceView({
     });
   }, [githubWatchers, filteredRules, normalizedQuery, archivedProjectIds]);
 
-  const createMenuGroups = useMemo(() => [{
-    actions: [
-      {
-        title: "可组合连线流（飞书表格 / 群消息 / 微工具 / Webhook）",
-        onSelect: () => {
-          setEditingFlow(null);
-          setFlowEditorOpen(true);
-        },
-      },
-      {
-        title: "定时执行",
-        onSelect: () => onCreateSchedule(undefined),
-      },
-      ...(onCreateWatcher ? [{
-        title: "文件夹有新文件时",
-        onSelect: () => onCreateWatcher(undefined),
-      }] : []),
-      ...(onCreateGitHubWatcher ? [{
-        title: "GitHub 仓库有新 Issue / PR 时",
-        onSelect: () => onCreateGitHubWatcher(undefined),
-      }] : []),
-    ],
-  }], [onCreateSchedule, onCreateWatcher, onCreateGitHubWatcher]);
+  const openUnifiedCreateModal = useCallback(() => {
+    setEditingFlow(null);
+    setFlowEditorOpen(true);
+  }, []);
 
   const sidebarToggle = (
     <DeskListSidebarToggle
@@ -655,22 +634,7 @@ export function AutomationsWorkspaceView({
                   规则配置
                 </Button>
               </SegmentedCapsule>
-              {(onCreateWatcher || onCreateGitHubWatcher) ? (
-                <Menu
-                  open={headerCreateMenuOpen}
-                  onOpenChange={setHeaderCreateMenuOpen}
-                  label="新建自动化规则"
-                  placement="down"
-                  align="end"
-                  contentClassName="pp-auto-create-menu"
-                  groups={createMenuGroups}
-                  renderAnchor={(props) => (
-                    <Button {...props} variant="glass">+ 新建</Button>
-                  )}
-                />
-              ) : (
-                <Button variant="glass" onClick={() => onCreateSchedule(undefined)}>+ 新建</Button>
-              )}
+              <Button variant="glass" onClick={openUnifiedCreateModal}>+ 新建</Button>
             </div>
           )}
         />
@@ -717,44 +681,19 @@ export function AutomationsWorkspaceView({
                   )}
                 </label>
 
-                {(onCreateWatcher || onCreateGitHubWatcher) ? (
-                  <Menu
-                    open={railCreateMenuOpen}
-                    onOpenChange={setRailCreateMenuOpen}
-                    label="新建自动化规则"
-                    placement="down"
-                    align="end"
-                    contentClassName="pp-auto-create-menu"
-                    groups={createMenuGroups}
-                    renderAnchor={(props) => (
-                      <button
-                        {...props}
-                        type="button"
-                        className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
-                        title="新建自动化规则"
-                        aria-label="新建自动化规则"
-                      >
-                        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
-                          <path d="M8 3.2v9.6M3.2 8h9.6" />
-                        </svg>
-                      </button>
-                    )}
-                  />
-                ) : (
-                  <Tooltip content="新建定时任务" placement="down" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
-                      aria-label="新建定时任务"
-                      onClick={() => onCreateSchedule(undefined)}
-                    >
-                      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
-                        <path d="M8 3.2v9.6M3.2 8h9.6" />
-                      </svg>
-                    </button>
-                  )} />
-                )}
+                <Tooltip content="新建自动化" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
+                    aria-label="新建自动化"
+                    onClick={openUnifiedCreateModal}
+                  >
+                    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
+                      <path d="M8 3.2v9.6M3.2 8h9.6" />
+                    </svg>
+                  </button>
+                )} />
               </div>
             </div>
           )}
@@ -998,7 +937,10 @@ export function AutomationsWorkspaceView({
       </div>
       <SignalFlowEditorModal
         open={flowEditorOpen}
+        initialMode={editingFlow ? "manual" : "ai"}
         initialFlow={editingFlow}
+        orgId={orgId}
+        activeChannelId={activeChannelId}
         projects={projects}
         agents={agents}
         endpoints={endpoints}
@@ -1011,6 +953,16 @@ export function AutomationsWorkspaceView({
           await Promise.resolve(onSignalFlowsChanged?.());
           setFetchNonce((n) => n + 1);
         }}
+        onAutomationApplied={async (res) => {
+          await Promise.resolve(onAutomationApplied?.(res));
+          await Promise.resolve(onSignalFlowsChanged?.());
+          setFetchNonce((n) => n + 1);
+        }}
+        onFineTuneExternalDraft={(draft) => {
+          onFineTuneAutomationDraft?.(draft);
+        }}
+        onSwitchToSchedule={() => onCreateSchedule(undefined)}
+        onOpenMatter={(matterId) => onOpenMatterXray(matterId)}
       />
     </div>
   );

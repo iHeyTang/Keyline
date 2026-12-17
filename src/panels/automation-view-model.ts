@@ -101,7 +101,7 @@ export function formatAutomationRuleKindLabel(kind: AutomationRuleKind): string 
     case "schedule": return "定时执行";
     case "watcher": return "文件夹监听";
     case "github_watcher": return "GitHub 监听";
-    case "signal_flow": return "连线流";
+    case "signal_flow": return "事件触发";
   }
 }
 

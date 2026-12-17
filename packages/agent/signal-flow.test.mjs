@@ -342,3 +342,57 @@ test("Pure helpers & NL composer: field predicates, template interpolation, and 
   // Dedup helper sanity
   assert.equal(classifySignalDedup({ signal: sig, existing: undefined, dedupMode: "once_per_entity", cooldownSec: 0 }).action, "new");
 });
+
+test("SignalFlowEngine: Free-form natural language promptTemplate auto-attaches live trigger context & action_stage guidance", async () => {
+  const { flowStore, stagedStore } = makeStores();
+  const created = [];
+  const engine = new SignalFlowEngine({
+    store: flowStore,
+    listFeishuBitableRecords: async () => ({
+      ok: true,
+      endpointId: "ep_fs",
+      appId: "cli_1",
+      identityUsed: "user",
+      appToken: "app1",
+      tableId: "tbl1",
+      tableName: "反馈表",
+      title: "客户反馈",
+      url: "https://ex.feishu.cn/base/app1?table=tbl1",
+      hasMore: false,
+      records: [
+        { recordId: "rec_42", fields: { 标题: "登录白屏", 优先级: "P0" }, recordUrl: "https://ex.feishu.cn/base/app1?table=tbl1&record=rec_42" },
+      ],
+    }),
+    runMicroTool: async () => ({ output: null, outputText: "" }),
+    countActiveFlowMatters: () => 0,
+    isMatterActiveOrWaiting: () => false,
+    createMatter: async (p) => {
+      created.push(p);
+      return { taskId: "m_42", title: p.title };
+    },
+    wakeMatter: async () => {},
+    writeKnowledge: async () => ({ summary: "ok" }),
+    stageAction: (input) => stagedStore.create(input),
+    executeActionImmediately: async (input) => ({ ok: true, actionId: stagedStore.create(input).id }),
+  });
+
+  const flow = flowStore.upsertFlow({
+    title: "客户反馈自动修复",
+    source: { kind: "feishu_bitable", urlOrToken: "https://ex.feishu.cn/base/app1?table=tbl1", seedExisting: false },
+    target: {
+      kind: "wake_or_create_matter",
+      promptTemplate: "帮我查清楚这个问题的根因并写好修复方案，最后更新表格状态等我确认。",
+    },
+    effectPolicy: { defaultWriteMode: "stage_for_review" },
+  });
+
+  const res = await engine.pollFlowNow(flow.id);
+  assert.equal(res.dispatched, 1);
+  assert.equal(created.length, 1);
+  // Natural language instruction stays front and center, live payload & originRef auto-attached, no stiff L2 label!
+  assert.match(created[0].text, /^帮我查清楚这个问题的根因并写好修复方案/);
+  assert.match(created[0].text, /登录白屏/);
+  assert.match(created[0].text, /rec_42/);
+  assert.match(created[0].text, /action_stage/);
+  assert.doesNotMatch(created[0].text, /自主等级 L2/);
+});

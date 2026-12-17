@@ -730,56 +730,32 @@ export function AutomationCenterView({
           )}
 
           {focusedRule && focusedRule.kind === "signal_flow" && (
-            <section
-              style={{
-                border: "1px solid var(--border)",
-                borderRadius: 11,
-                background: "var(--surface)",
-                padding: "9px 12px",
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-              aria-label="连线流实体账本"
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-                <span style={{ color: "var(--muted)" }}>
-                  实体去重账本：已追踪 <strong>{flowEntities.length}</strong> 条外部记录（
+            <section className="pp-auto-ledger-card" aria-label="来源记录去重账本">
+              <div className="pp-auto-ledger-head">
+                <span>
+                  来源去重记录：已追踪 <strong>{flowEntities.length}</strong> 条外部记录（
                   {flowEntities.filter((e) => e.status === "ignored").length} 条已忽略）
                 </span>
                 <Button variant="text" size="small" onClick={() => setShowFlowEntities((v) => !v)}>
-                  {showFlowEntities ? "收起账本" : "查看账本"}
+                  {showFlowEntities ? "收起记录" : "查看记录"}
                 </Button>
               </div>
               {showFlowEntities && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 240, overflowY: "auto" }}>
+                <div className="pp-auto-ledger-list">
                   {flowEntities.length === 0 ? (
-                    <div style={{ fontSize: 12, color: "var(--muted)" }}>暂无已追踪的外部实体记录。</div>
+                    <div className="pp-auto-ledger-empty">暂无已追踪的外部记录。</div>
                   ) : flowEntities.map((ent) => (
-                    <div
-                      key={`${ent.sourceId}:${ent.entityKey}`}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        padding: "6px 8px",
-                        borderRadius: 7,
-                        background: "var(--bg)",
-                        border: "1px solid var(--border)",
-                        fontSize: 12,
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <div key={`${ent.sourceId}:${ent.entityKey}`} className="pp-auto-ledger-row">
+                      <div className="pp-auto-ledger-copy">
+                        <div className="pp-auto-ledger-title">
                           {ent.title || ent.entityKey}
                         </div>
-                        <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                        <div className="pp-auto-ledger-meta">
                           状态：{ent.status} · 触发 {ent.triggerCount} 次
                           {ent.linkedTargetKind === "matter" && ent.linkedTargetId ? ` · 关联任务 ${ent.linkedTargetId.slice(0, 8)}` : ""}
                         </div>
                       </div>
-                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <div className="pp-auto-ledger-actions">
                         {ent.linkedTargetKind === "matter" && ent.linkedTargetId && (
                           <Button variant="glass" size="small" onClick={() => onOpenAutomationMatter(ent.linkedTargetId!)}>
                             打开任务
@@ -1021,19 +997,9 @@ export function AutomationCenterView({
         )}
 
         {optimizationInsights.length > 0 && (
-          <section
-            style={{
-              border: "1px solid var(--border-subtle, rgba(127,127,127,0.18))",
-              borderRadius: 10,
-              padding: "10px 12px",
-              background: "var(--surface-soft, rgba(37,99,235,0.04))",
-            }}
-            aria-label="自动化省流优化建议"
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                检测到 {optimizationInsights.length} 项 0-Token 省流与防打扰优化建议
-              </div>
+          <section className="pp-auto-insights-card" aria-label="自动化省流优化建议">
+            <div className="pp-auto-insights-head">
+              <div>检测到 {optimizationInsights.length} 项 0-Token 省流与防打扰优化建议</div>
               <button
                 type="button"
                 className="pp-text-link"
@@ -1044,29 +1010,17 @@ export function AutomationCenterView({
               </button>
             </div>
             {insightsExpanded && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+              <div className="pp-auto-insights-list">
                 {optimizationInsights.slice(0, 6).map((ins) => (
-                  <div
-                    key={ins.id}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      padding: "7px 10px",
-                      borderRadius: 8,
-                      background: "var(--surface, #fff)",
-                      border: "1px solid var(--border-subtle, rgba(127,127,127,0.14))",
-                    }}
-                  >
+                  <div key={ins.id} className="pp-auto-insights-row">
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      <div className="pp-auto-insights-title">
                         {ins.title}{" "}
-                        <span style={{ fontSize: 11, fontWeight: 500, color: "var(--accent, #2563eb)" }}>
+                        <span className="pp-auto-insights-savings">
                           · {ins.estimatedSavingsLabel}
                         </span>
                       </div>
-                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{ins.description}</div>
+                      <div className="pp-auto-insights-desc">{ins.description}</div>
                     </div>
                     {ins.targetType === "schedule" && onEditSchedule && (
                       <button

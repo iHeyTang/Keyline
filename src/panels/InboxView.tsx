@@ -931,8 +931,8 @@ export function InboxView({
                       {act.originUrl && (
                         <button
                           type="button"
+                          className="pp-auto-inline-link"
                           onClick={() => onOpenLink ? onOpenLink(act.originUrl!) : window.open(act.originUrl, "_blank")}
-                          style={{ background: "none", border: "none", color: "var(--accent)", cursor: "pointer", fontSize: 12 }}
                         >
                           查看原记录 ↗
                         </button>
