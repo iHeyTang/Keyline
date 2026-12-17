@@ -31,6 +31,7 @@ import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { renderHighlightedCode } from "../shared/code-highlight";
+import { useI18n } from "../shared/i18n";
 
 interface AgentMarkdownProps {
   text: string;
@@ -80,6 +81,7 @@ function MarkdownCodeBlock({
   children?: ReactNode;
   preProps: Record<string, unknown>;
 }) {
+  const { tr } = useI18n();
   const [copied, setCopied] = useState(false);
   const explicitLang = normalizeCodeLanguage(language);
   const inferredLang = useMemo(
@@ -134,14 +136,14 @@ function MarkdownCodeBlock({
         <div className="agent-code-header">
           <span className="agent-code-lang">{langLabel ?? ""}</span>
           {!streaming && displayCode.trim().length > 0 && (
-            <div className="agent-code-header-actions" role="toolbar" aria-label="代码块操作">
+            <div className="agent-code-header-actions" role="toolbar" aria-label={tr("代码块操作", "Code block actions")}>
               {canToggleFormat && (
                 <button
                   type="button"
                   className="agent-code-action-btn"
                   onClick={() => setFormattedMode((prev) => !prev)}
                 >
-                  {formattedMode ? "原文" : "格式化"}
+                  {formattedMode ? tr("原文", "Raw") : tr("格式化", "Format")}
                 </button>
               )}
               <button
@@ -149,20 +151,20 @@ function MarkdownCodeBlock({
                 className="agent-code-action-btn"
                 onClick={handleCopy}
               >
-                {copied ? "已复制" : "复制"}
+                {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
               </button>
             </div>
           )}
         </div>
       ) : (
         !streaming && displayCode.trim().length > 0 && (
-          <div className="agent-code-actions" role="toolbar" aria-label="代码块操作">
+          <div className="agent-code-actions" role="toolbar" aria-label={tr("代码块操作", "Code block actions")}>
             <button
               type="button"
               className="agent-code-action-btn"
               onClick={handleCopy}
             >
-              {copied ? "已复制" : "复制"}
+              {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
             </button>
           </div>
         )
@@ -181,6 +183,7 @@ function MarkdownCodeBlock({
 }
 
 const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
+  useI18n();
   const { lines, superseded, turnAttachments, onOpenLink, onOpenVisual } = useContext(VisualContext);
   const code = node?.children.length === 1 ? node.children[0] : undefined;
   if (code?.type !== "element" || code.tagName !== "code") return <pre {...props}>{children}</pre>;
@@ -331,11 +334,14 @@ const MarkdownImage: Components["img"] = ({ alt }) => (
   alt ? <span className="agent-markdown-image">{alt}</span> : null
 );
 
-const MarkdownTable: Components["table"] = ({ children }) => (
-  <div className="agent-markdown-table" role="region" aria-label="表格" tabIndex={0}>
-    <table>{children}</table>
-  </div>
-);
+const MarkdownTable: Components["table"] = ({ children }) => {
+  const { tr } = useI18n();
+  return (
+    <div className="agent-markdown-table" role="region" aria-label={tr("表格", "Table")} tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  );
+};
 
 // Keep component identities module-stable so React never unmounts/remounts <a> DOM nodes
 // mid-click if parent callbacks or streaming text update.
@@ -499,15 +505,16 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
 });
 
 export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, superseded, turnAttachments, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
+  const { tr } = useI18n();
   const displayText = useMemo(() => stripAgentDirectives(text), [text]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
   const remarkRehypeOptions = useMemo(() => ({
     clobberPrefix: footnotePrefix,
-    footnoteLabel: "脚注",
+    footnoteLabel: tr("脚注", "Footnotes"),
     footnoteLabelProperties: {},
-    footnoteBackLabel: "返回引用处",
-  }), [footnotePrefix]);
+    footnoteBackLabel: tr("返回引用处", "Back to reference"),
+  }), [footnotePrefix, tr]);
   const urlTransform = useCallback((url: string, key: string) => {
     if (key !== "href") return;
     if (url.startsWith(`#${footnotePrefix}`) || agentInternalLink(url)) return url;

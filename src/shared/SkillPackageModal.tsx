@@ -18,6 +18,7 @@ import {
   formatSkillUpstreamLabel,
   resolveSkillUpstreamUrl,
 } from "./skill-upstream-url";
+import { getIntlLocale, tr, useI18n } from "./i18n";
 import "./skill-package.css";
 
 export interface SkillPackageInfo {
@@ -46,23 +47,48 @@ export function formatSkillRelativeTime(input?: number | string): string {
   const ts = typeof input === "number" ? input : Date.parse(input);
   if (!Number.isFinite(ts)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  if (diffSec < 30 * 86_400) return `${Math.floor(diffSec / 86_400)} 天前`;
-  return new Date(ts).toLocaleDateString("zh-CN");
+  if (diffSec < 60) return tr("刚刚", "Just now");
+  if (diffSec < 3600) return tr("{n} 分钟前", "{n}m ago", { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86_400) return tr("{n} 小时前", "{n}h ago", { n: Math.floor(diffSec / 3600) });
+  if (diffSec < 30 * 86_400) return tr("{n} 天前", "{n}d ago", { n: Math.floor(diffSec / 86_400) });
+  return new Date(ts).toLocaleDateString(getIntlLocale());
 }
 
 function summarizeResourceText(summary?: SkillResourceSummary, fileCount?: number): string {
   const parts: string[] = [];
   if (summary) {
-    if (summary.scripts > 0) parts.push(`${summary.scripts} 个脚本`);
-    if (summary.references > 0) parts.push(`${summary.references} 份文档`);
-    if (summary.assets > 0) parts.push(`${summary.assets} 个资源`);
+    if (summary.scripts > 0) {
+      parts.push(
+        tr("{count} 个脚本", summary.scripts === 1 ? "{count} script" : "{count} scripts", {
+          count: summary.scripts,
+        }),
+      );
+    }
+    if (summary.references > 0) {
+      parts.push(
+        tr("{count} 份文档", summary.references === 1 ? "{count} doc" : "{count} docs", {
+          count: summary.references,
+        }),
+      );
+    }
+    if (summary.assets > 0) {
+      parts.push(
+        tr("{count} 个资源", summary.assets === 1 ? "{count} asset" : "{count} assets", {
+          count: summary.assets,
+        }),
+      );
+    }
   }
-  if (parts.length > 0) return `${fileCount ?? 1} 个文件（${parts.join(" · ")}）`;
-  if ((fileCount ?? 1) > 1) return `${fileCount} 个文件`;
-  return "1 个文件";
+  const total = fileCount ?? 1;
+  if (parts.length > 0) {
+    return tr(
+      "{count} 个文件（{details}）",
+      total === 1 ? "{count} file ({details})" : "{count} files ({details})",
+      { count: total, details: parts.join(" · ") },
+    );
+  }
+  if (total > 1) return tr("{count} 个文件", "{count} files", { count: total });
+  return tr("1 个文件", "1 file");
 }
 
 const ALLOWED_MARKDOWN_ELEMENTS = [
@@ -81,7 +107,7 @@ function errorText(err: unknown): string {
   if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
     return (err as { message: string }).message;
   }
-  return "无法读取该文件内容。";
+  return tr("无法读取该文件内容。", "Unable to read this file.");
 }
 
 function TreeChevron({ expanded }: { expanded: boolean }) {
@@ -208,6 +234,7 @@ export function SkillPackageModal({
   onRemove,
   extraFooterActions,
 }: SkillPackageModalProps) {
+  const { tr } = useI18n();
   const modalRef = useRef<HTMLDialogElement>(null);
   const backdropPressRef = useRef(false);
   const files = useMemo<SkillPackageFile[]>(() => {
@@ -334,7 +361,7 @@ export function SkillPackageModal({
   const upstream = skill.upstream;
   const upstreamUrl = resolveSkillUpstreamUrl(upstream);
   const upstreamLabel = upstream ? formatSkillUpstreamLabel(upstream) : "";
-  const sourceLabel = skill.source === "builtin" ? "内置技能" : "自定义技能";
+  const sourceLabel = skill.source === "builtin" ? tr("内置技能", "Built-in Skill") : tr("自定义技能", "Custom Skill");
   const resourceText = summarizeResourceText(skill.resourceSummary, skill.fileCount ?? files.length);
   const metaParts: string[] = [sourceLabel, skill.id];
   if (resourceText) metaParts.push(resourceText);
@@ -426,23 +453,23 @@ export function SkillPackageModal({
           <div className="skill-pkg-footer-left">
             {skill.source === "custom" && onReveal && (
               <Button variant="text" disabled={busy} onClick={() => onReveal(skill.id)}>
-                打开目录
+                {tr("打开目录", "Open Folder")}
               </Button>
             )}
             {upstream && onCheckUpdate && (
               <Button variant="text" disabled={busy} onClick={() => onCheckUpdate(skill.id)}>
-                检查更新
+                {tr("检查更新", "Check for Updates")}
               </Button>
             )}
             {skill.source === "custom" && onRemove && (
               <Button variant="text" disabled={busy} onClick={() => onRemove(skill)}>
-                移除
+                {tr("移除", "Remove")}
               </Button>
             )}
           </div>
           <div className="skill-pkg-footer-right">
             {extraFooterActions}
-            <Button variant="capsule" onClick={onClose}>完成</Button>
+            <Button variant="capsule" onClick={onClose}>{tr("完成", "Done")}</Button>
           </div>
         </div>
       )}
@@ -456,14 +483,14 @@ export function SkillPackageModal({
             <>
               <span className="skill-pkg-meta-sep" aria-hidden="true">·</span>
               <span className="skill-pkg-meta-source">
-                <span className="skill-pkg-meta-source-prefix">来源</span>
+                <span className="skill-pkg-meta-source-prefix">{tr("来源", "Source")}</span>
                 {upstreamUrl ? (
                   <button
                     type="button"
                     className="skill-pkg-source-link"
                     onClick={handleOpenSource}
-                    title={`在浏览器中打开 ${upstreamUrl}`}
-                    aria-label={`在浏览器中打开来源 ${upstreamLabel}`}
+                    title={tr("在浏览器中打开 {url}", "Open {url} in browser", { url: upstreamUrl })}
+                    aria-label={tr("在浏览器中打开来源 {label}", "Open source {label} in browser", { label: upstreamLabel })}
                   >
                     <span className="skill-pkg-source-link-label">{upstreamLabel}</span>
                     <ExternalLinkGlyph />
@@ -482,16 +509,16 @@ export function SkillPackageModal({
         </div>
         <div className="skill-pkg-meta-actions">
           {upstream?.localModified && (
-            <span className="skill-pkg-pill skill-pkg-pill-warn">本地已修改</span>
+            <span className="skill-pkg-pill skill-pkg-pill-warn">{tr("本地已修改", "Locally Modified")}</span>
           )}
           {skill.source === "builtin" && !onToggleEnabled && (
-            <span className="skill-pkg-pill">默认对全部伙伴开启 · 只读</span>
+            <span className="skill-pkg-pill">{tr("默认对全部伙伴开启 · 只读", "Enabled for all Partners by default · Read-only")}</span>
           )}
           {onToggleEnabled && (
             <label className="skill-pkg-enable-toggle">
-              <span>{enabledLabel ?? (enabled ? "已启用" : "未启用")}</span>
+              <span>{enabledLabel ?? (enabled ? tr("已启用", "Enabled") : tr("未启用", "Disabled"))}</span>
               <Switch
-                aria-label={enabledLabel ?? `启用${skill.name || skill.id}`}
+                aria-label={enabledLabel ?? tr("启用{name}", "Enable {name}", { name: skill.name || skill.id })}
                 checked={Boolean(enabled)}
                 disabled={busy}
                 onChange={(event) => onToggleEnabled(event.target.checked)}
@@ -508,8 +535,8 @@ export function SkillPackageModal({
               <>
                 <span className="skill-pkg-banner-title">
                   {upstream.kind === "skillhub" && upstream.upstreamVersion
-                    ? `上游有新版本 v${upstream.upstreamVersion}`
-                    : "上游有新版本"}
+                    ? tr("上游有新版本 v{version}", "New upstream version v{version}", { version: upstream.upstreamVersion })
+                    : tr("上游有新版本", "Upstream update available")}
                   {upstream.upstreamUpdatedAt ? ` · ${formatSkillRelativeTime(upstream.upstreamUpdatedAt)}` : ""}
                 </span>
                 {upstream.upstreamCommitMessage && (
@@ -529,26 +556,32 @@ export function SkillPackageModal({
               disabled={busy}
               onClick={() => onSyncUpstream(skill.id)}
             >
-              立即更新
+              {tr("立即更新", "Update Now")}
             </Button>
           )}
         </div>
       )}
 
       <div className="skill-pkg-body">
-        <aside className="skill-pkg-tree" aria-label="技能目录结构">
+        <aside className="skill-pkg-tree" aria-label={tr("技能目录结构", "Skill directory structure")}>
           <div className="skill-pkg-tree-head">
             <span className="skill-pkg-tree-root-label" title={skill.packageDir || skill.id}>
               {skill.id}
             </span>
-            <span className="skill-pkg-tree-total">{files.length} 个文件</span>
+            <span className="skill-pkg-tree-total">
+              {tr("{count} 个文件", files.length === 1 ? "{count} file" : "{count} files", { count: files.length })}
+            </span>
           </div>
-          <div className="skill-pkg-tree-scroll" role="tree" aria-label={`${skill.name || skill.id} 文件树`}>
+          <div
+            className="skill-pkg-tree-scroll"
+            role="tree"
+            aria-label={tr("{name} 文件树", "{name} file tree", { name: skill.name || skill.id })}
+          >
             {renderTreeNodes(fileTree, 0)}
           </div>
         </aside>
 
-        <section className="skill-pkg-preview" aria-label="文件内容预览">
+        <section className="skill-pkg-preview" aria-label={tr("文件内容预览", "File content preview")}>
           {selectedFile && (
             <div className="skill-pkg-preview-head">
               <div className="skill-pkg-preview-title">
@@ -557,7 +590,7 @@ export function SkillPackageModal({
                 </span>
                 <span className="skill-pkg-preview-size">{formatSkillFileSize(selectedFile.size)}</span>
                 {selectedFile.executable && (
-                  <span className="skill-pkg-pill">可执行</span>
+                  <span className="skill-pkg-pill">{tr("可执行", "Executable")}</span>
                 )}
               </div>
               {canRenderMarkdown && (
@@ -566,7 +599,7 @@ export function SkillPackageModal({
                   className="skill-pkg-mode-toggle"
                   onClick={() => setRawView((prev) => !prev)}
                 >
-                  {rawView ? "预览" : "源码"}
+                  {rawView ? tr("预览", "Preview") : tr("源码", "Source")}
                 </button>
               )}
             </div>
@@ -574,7 +607,7 @@ export function SkillPackageModal({
 
           <div className="skill-pkg-preview-scroll">
             {loadingFile && !fileContent ? (
-              <p className="skill-pkg-placeholder">正在读取文件…</p>
+              <p className="skill-pkg-placeholder">{tr("正在读取文件…", "Reading file…")}</p>
             ) : fileError ? (
               <p className="skill-pkg-error" role="alert">{fileError}</p>
             ) : isPrimaryDoc && !rawView ? (
@@ -590,13 +623,13 @@ export function SkillPackageModal({
               </div>
             ) : fileContent?.isBinary ? (
               <div className="skill-pkg-binary">
-                <p className="skill-pkg-binary-title">二进制资源文件</p>
+                <p className="skill-pkg-binary-title">{tr("二进制资源文件", "Binary asset file")}</p>
                 <p className="skill-pkg-binary-meta">
                   {fileContent.relativePath} · {formatSkillFileSize(fileContent.size)}
                 </p>
                 {skill.source === "custom" && onReveal && (
                   <Button variant="capsule" onClick={() => onReveal(skill.id)}>
-                    在访达中查看
+                    {tr("在访达中查看", "Show in Finder")}
                   </Button>
                 )}
               </div>
@@ -620,7 +653,7 @@ export function SkillPackageModal({
             {fileContent && !fileContent.isBinary && fileContent.nextOffset !== null && (
               <div className="skill-pkg-more">
                 <Button variant="text" disabled={loadingFile} onClick={() => { void handleLoadMore(); }}>
-                  {loadingFile ? "加载中…" : "加载更多"}
+                  {loadingFile ? tr("加载中…", "Loading…") : tr("加载更多", "Load More")}
                 </Button>
               </div>
             )}

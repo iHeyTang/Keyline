@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "../../packages/ui/index.js";
 import type { CloudStatusSnapshotView } from "./cloud-presentation";
+import { useI18n } from "./i18n";
 import "./account-auth-modal.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -61,6 +62,7 @@ export function AccountAuthModal({
   onClose,
   onSuccess,
 }: AccountAuthModalProps) {
+  const { tr } = useI18n();
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
 
   const [email, setEmail] = useState("");
@@ -158,7 +160,7 @@ export function AccountAuthModal({
   const handleSaveServerUrl = async () => {
     const trimmed = serverUrlInput.trim();
     if (!trimmed) {
-      setError("请输入有效的服务器地址。");
+      setError(tr("请输入有效的服务器地址。", "Please enter a valid server URL."));
       return;
     }
     setBusy(true);
@@ -173,10 +175,10 @@ export function AccountAuthModal({
       setInviteCode("");
       setCode("");
       setCodeCooldown(0);
-      setNotice("已更新服务器地址。");
+      setNotice(tr("已更新服务器地址。", "Server URL updated."));
       setShowAdvancedServer(false);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "保存服务器地址失败。");
+      setError(typeof failure === "string" ? failure : tr("保存服务器地址失败。", "Failed to save server URL."));
     } finally {
       setBusy(false);
     }
@@ -187,7 +189,7 @@ export function AccountAuthModal({
     if (!cleanEmail || !SIMPLE_EMAIL_RE.test(cleanEmail)) {
       setInfoHint("");
       setNotice("");
-      setError("请先输入有效的邮箱地址。");
+      setError(tr("请先输入有效的邮箱地址。", "Please enter a valid email address first."));
       emailInputRef.current?.focus();
       return;
     }
@@ -195,7 +197,7 @@ export function AccountAuthModal({
     if (showInviteInput && !cleanInvite) {
       setInfoHint("");
       setNotice("");
-      setError("请先填写内测邀请码。");
+      setError(tr("请先填写内测邀请码。", "Please enter a beta invite code first."));
       inviteInputRef.current?.focus();
       return;
     }
@@ -215,13 +217,18 @@ export function AccountAuthModal({
         setInviteRequiredForEmail(normalizedEmail);
         setIsNewUserFlow(true);
         if (res.inviteCodeInvalid) {
-          setError(res.message || "内测邀请码无效，请核对后重试。");
+          setError(res.message || tr("内测邀请码无效，请核对后重试。", "Invalid beta invite code. Please check and try again."));
           setTimeout(() => {
             inviteInputRef.current?.focus();
             inviteInputRef.current?.select();
           }, 30);
         } else {
-          setInfoHint(res.message || "该邮箱尚未注册，请填写内测邀请码后再发送验证码。");
+          setInfoHint(
+            res.message || tr(
+              "该邮箱尚未注册，请填写内测邀请码后再发送验证码。",
+              "This email isn't registered yet. Enter a beta invite code before requesting a verification code.",
+            ),
+          );
           setTimeout(() => {
             inviteInputRef.current?.focus();
           }, 30);
@@ -238,15 +245,23 @@ export function AccountAuthModal({
       }
       setNotice(
         res.isNewUser
-          ? "验证码已发送到你的邮箱，验证后将自动完成注册并登录。"
-          : "6 位验证码已发送到你的邮箱，请注意查收。",
+          ? tr(
+              "验证码已发送到你的邮箱，验证后将自动完成注册并登录。",
+              "Verification code sent to your email. Verifying will automatically create your account and sign you in.",
+            )
+          : tr(
+              "6 位验证码已发送到你的邮箱，请注意查收。",
+              "A 6-digit verification code has been sent to your email.",
+            ),
       );
       setTimeout(() => {
         codeInputRef.current?.focus();
       }, 30);
     } catch (failure) {
-      const msg = typeof failure === "string" ? failure : "发送验证码失败，请稍后重试。";
-      if (msg.includes("邀请码")) {
+      const msg = typeof failure === "string"
+        ? failure
+        : tr("发送验证码失败，请稍后重试。", "Failed to send verification code. Please try again later.");
+      if (msg.includes("邀请码") || /\binvite(?:\s+code)?\b/i.test(msg)) {
         setInviteRequiredForEmail(normalizedEmail);
         setIsNewUserFlow(true);
         if (!cleanInvite) {
@@ -275,20 +290,20 @@ export function AccountAuthModal({
     const cleanEmail = email.trim();
     if (!cleanEmail || !SIMPLE_EMAIL_RE.test(cleanEmail)) {
       setInfoHint("");
-      setError("请输入有效的邮箱地址。");
+      setError(tr("请输入有效的邮箱地址。", "Please enter a valid email address."));
       emailInputRef.current?.focus();
       return;
     }
     const cleanInvite = showInviteInput ? inviteCode.trim() : "";
     if (showInviteInput && !cleanInvite) {
       setInfoHint("");
-      setError("请先填写内测邀请码。");
+      setError(tr("请先填写内测邀请码。", "Please enter a beta invite code first."));
       inviteInputRef.current?.focus();
       return;
     }
     if (!/^\d{6}$/.test(code.trim())) {
       setInfoHint("");
-      setError("请输入 6 位数字验证码。");
+      setError(tr("请输入 6 位数字验证码。", "Please enter the 6-digit verification code."));
       codeInputRef.current?.focus();
       return;
     }
@@ -311,8 +326,10 @@ export function AccountAuthModal({
       onSuccess?.(nextStatus);
       onClose();
     } catch (failure) {
-      const msg = typeof failure === "string" ? failure : "登录失败，请检查信息后重试。";
-      if (msg.includes("邀请码")) {
+      const msg = typeof failure === "string"
+        ? failure
+        : tr("登录失败，请检查信息后重试。", "Sign-in failed. Please check your details and try again.");
+      if (msg.includes("邀请码") || /\binvite(?:\s+code)?\b/i.test(msg)) {
         setInviteRequiredForEmail(normalizedEmail);
         setIsNewUserFlow(true);
         setTimeout(() => {
@@ -338,19 +355,25 @@ export function AccountAuthModal({
         ...(effectiveServerUrl ? { serverUrl: effectiveServerUrl } : {}),
       });
       await invoke("agent_runtime_open_url", { url: res.authorizationUrl });
-      setNotice(`已在浏览器打开 ${provider === "github" ? "GitHub" : "Google"} 授权页，完成后将自动登录。`);
+      setNotice(
+        tr(
+          "已在浏览器打开 {provider} 授权页，完成后将自动登录。",
+          "Opened {provider} authorization page in your browser. You will be signed in automatically once complete.",
+          { provider: provider === "github" ? "GitHub" : "Google" },
+        ),
+      );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "发起第三方登录失败。");
+      setError(typeof failure === "string" ? failure : tr("发起第三方登录失败。", "Failed to start third-party sign-in."));
     } finally {
       setBusy(false);
     }
   };
 
   const primaryLabel = busy
-    ? "请稍候…"
+    ? tr("请稍候…", "Please wait…")
     : isNewUserFlow
-      ? "注册并登录"
-      : "登录";
+      ? tr("注册并登录", "Sign Up & Sign In")
+      : tr("登录", "Sign In");
 
   const modalNode = (
     <div
@@ -369,7 +392,7 @@ export function AccountAuthModal({
         <button
           type="button"
           className="kl-auth-close"
-          aria-label="关闭"
+          aria-label={tr("关闭", "Close")}
           disabled={busy}
           onClick={onClose}
         >
@@ -384,15 +407,15 @@ export function AccountAuthModal({
               <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
             </svg>
           </div>
-          <h2 id="kl-auth-title" className="kl-auth-title">登录 Keyline 账号</h2>
+          <h2 id="kl-auth-title" className="kl-auth-title">{tr("登录 Keyline 账号", "Sign In to Keyline")}</h2>
           <p className="kl-auth-subtitle">
-            {contextHint || "一个账号，连通云同步、同事工位与团队协作"}
+            {contextHint || tr("一个账号，连通云同步、同事工位与团队协作", "One account for Cloud Sync, Colleague Desks, and Team Collaboration")}
           </p>
         </div>
 
         <form className="kl-auth-form" onSubmit={(e) => void handleSubmit(e)}>
           <div className="kl-auth-field">
-            <label className="kl-auth-label" htmlFor="kl-auth-email">邮箱地址</label>
+            <label className="kl-auth-label" htmlFor="kl-auth-email">{tr("邮箱地址", "Email Address")}</label>
             <input
               ref={emailInputRef}
               id="kl-auth-email"
@@ -422,8 +445,8 @@ export function AccountAuthModal({
           {showInviteInput && (
             <div className="kl-auth-field is-revealed">
               <div className="kl-auth-label-row">
-                <label className="kl-auth-label" htmlFor="kl-auth-invite">内测邀请码</label>
-                <span className="kl-auth-label-hint">新用户注册需填写</span>
+                <label className="kl-auth-label" htmlFor="kl-auth-invite">{tr("内测邀请码", "Beta Invite Code")}</label>
+                <span className="kl-auth-label-hint">{tr("新用户注册需填写", "Required for new accounts")}</span>
               </div>
               <input
                 ref={inviteInputRef}
@@ -431,7 +454,7 @@ export function AccountAuthModal({
                 type="text"
                 autoComplete="off"
                 className="kl-auth-input"
-                placeholder="输入内测邀请码"
+                placeholder={tr("输入内测邀请码", "Enter beta invite code")}
                 value={inviteCode}
                 onChange={(e) => {
                   setInviteCode(e.target.value);
@@ -451,7 +474,7 @@ export function AccountAuthModal({
           )}
 
           <div className="kl-auth-field">
-            <label className="kl-auth-label" htmlFor="kl-auth-code">邮箱验证码</label>
+            <label className="kl-auth-label" htmlFor="kl-auth-code">{tr("邮箱验证码", "Verification Code")}</label>
             <div className="kl-auth-code-row">
               <input
                 ref={codeInputRef}
@@ -461,7 +484,7 @@ export function AccountAuthModal({
                 maxLength={6}
                 autoComplete="one-time-code"
                 className="kl-auth-input"
-                placeholder="6 位数字验证码"
+                placeholder={tr("6 位数字验证码", "6-digit code")}
                 value={code}
                 onChange={(e) => {
                   setCode(e.target.value.replace(/\D/g, "").slice(0, 6));
@@ -475,7 +498,7 @@ export function AccountAuthModal({
                 disabled={busy || sendingCode || codeCooldown > 0 || !email.trim()}
                 onClick={() => void handleSendCode()}
               >
-                {sendingCode ? "发送中…" : codeCooldown > 0 ? `${codeCooldown}s` : "发送验证码"}
+                {sendingCode ? tr("发送中…", "Sending…") : codeCooldown > 0 ? `${codeCooldown}s` : tr("发送验证码", "Send Code")}
               </button>
             </div>
           </div>
@@ -491,7 +514,7 @@ export function AccountAuthModal({
 
         {configuredOAuth.length > 0 && (
           <div className="kl-auth-oauth">
-            <div className="kl-auth-divider"><span>或使用其他方式</span></div>
+            <div className="kl-auth-divider"><span>{tr("或使用其他方式", "Or continue with")}</span></div>
             <div className="kl-auth-oauth-row">
               {configuredOAuth.map((p) => (
                 <Button
@@ -501,7 +524,7 @@ export function AccountAuthModal({
                   disabled={busy}
                   onClick={() => void handleOAuth(p.provider)}
                 >
-                  {p.provider === "github" ? "GitHub 继续" : "Google 继续"}
+                  {p.provider === "github" ? tr("GitHub 继续", "Continue with GitHub") : tr("Google 继续", "Continue with Google")}
                 </Button>
               ))}
             </div>
@@ -509,28 +532,28 @@ export function AccountAuthModal({
         )}
 
         <div className="kl-auth-footer">
-          <span className="kl-auth-footer-hint">未注册邮箱验证后将自动注册</span>
+          <span className="kl-auth-footer-hint">{tr("未注册邮箱验证后将自动注册", "New emails are registered automatically upon verification")}</span>
           <button
             type="button"
             className="kl-auth-advanced-btn"
             aria-expanded={showAdvancedServer}
             onClick={() => setShowAdvancedServer((v) => !v)}
           >
-            高级
+            {tr("高级", "Advanced")}
           </button>
         </div>
 
         {showAdvancedServer && (
           <div className="kl-auth-advanced-panel">
             <div className="kl-auth-label-row">
-              <span className="kl-auth-label">自定义服务器地址</span>
+              <span className="kl-auth-label">{tr("自定义服务器地址", "Custom Server URL")}</span>
               {cloudStatus?.defaultServerUrl && serverUrlInput.trim() !== cloudStatus.defaultServerUrl && (
                 <button
                   type="button"
                   className="kl-auth-inline-link"
                   onClick={() => setServerUrlInput(cloudStatus.defaultServerUrl)}
                 >
-                  恢复官方默认
+                  {tr("恢复官方默认", "Reset to Default")}
                 </button>
               )}
             </div>
@@ -549,7 +572,7 @@ export function AccountAuthModal({
                 disabled={busy}
                 onClick={() => void handleSaveServerUrl()}
               >
-                保存
+                {tr("保存", "Save")}
               </button>
             </div>
           </div>

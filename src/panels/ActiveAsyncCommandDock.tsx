@@ -8,6 +8,7 @@ import {
   formatAsyncTimeoutLimit,
   type AsyncCommandInspectSnapshot,
 } from "../shared/async-command-presentation";
+import { useI18n } from "../shared/i18n";
 
 export interface ActiveAsyncCommandDockProps {
   commands: readonly ActiveAsyncCommandSummary[];
@@ -28,6 +29,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
   pluginActions,
   onTriggerPluginAction,
 }: ActiveAsyncCommandDockProps) {
+  const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancellingIds, setCancellingIds] = useState<Record<string, boolean>>({});
@@ -126,7 +128,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
     <section
       className={`pp-async-cmd-dock${className ? ` ${className}` : ""}`}
       data-expanded={expanded || undefined}
-      aria-label="后台异步命令执行状态"
+      aria-label={tr("后台异步命令执行状态", "Background async command status")}
       role="status"
       aria-live="polite"
     >
@@ -136,14 +138,16 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
           className="pp-async-cmd-toggle"
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
-          title={singleCommand ? `${singleCommand.label}（${singleCommand.jobId}）` : summary.headline}
+          title={singleCommand
+            ? tr("{label}（{jobId}）", "{label} ({jobId})", { label: singleCommand.label, jobId: singleCommand.jobId })
+            : summary.headline}
         >
           <span className="pp-async-cmd-dot" aria-hidden="true" />
           <span className="pp-async-cmd-headline">{summary.headline}</span>
           <span className="pp-async-cmd-wake-chip" data-wake={summary.wakeCount > 0 ? "auto" : "manual"}>
             {summary.wakeBadge}
           </span>
-          <span className="pp-async-cmd-elapsed pp-mono">已运行 {elapsedLabel}</span>
+          <span className="pp-async-cmd-elapsed pp-mono">{tr("已运行 {elapsed}", "Running {elapsed}", { elapsed: elapsedLabel })}</span>
         </button>
 
         <div className="pp-async-cmd-bar-actions">
@@ -153,7 +157,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
           >
-            <span>{expanded ? "收起" : "详情"}</span>
+            <span>{expanded ? tr("收起", "Collapse") : tr("详情", "Details")}</span>
             <svg
               className="pp-async-cmd-chev"
               data-open={expanded || undefined}
@@ -178,7 +182,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
               disabled={Boolean(cancellingIds[singleCommand.jobId])}
               onClick={() => { void handleCancel(singleCommand.jobId); }}
             >
-              {cancellingIds[singleCommand.jobId] ? "取消中…" : "取消"}
+              {cancellingIds[singleCommand.jobId] ? tr("取消中…", "Cancelling…") : tr("取消", "Cancel")}
             </button>
           )}
         </div>
@@ -202,7 +206,12 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
                   </div>
                   <div className="pp-async-cmd-item-meta">
                     <span className="pp-mono">
-                      已运行 {itemElapsed}{timeoutLabel ? ` / 上限 ${timeoutLabel}` : ""}
+                      {timeoutLabel
+                        ? tr("已运行 {elapsed} / 上限 {limit}", "Running {elapsed} / limit {limit}", {
+                            elapsed: itemElapsed,
+                            limit: timeoutLabel,
+                          })
+                        : tr("已运行 {elapsed}", "Running {elapsed}", { elapsed: itemElapsed })}
                     </span>
                     {commands.length > 1 && (
                       <button
@@ -212,7 +221,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
                         disabled={isCancelling}
                         onClick={() => { void handleCancel(cmd.jobId); }}
                       >
-                        {isCancelling ? "取消中…" : "取消"}
+                        {isCancelling ? tr("取消中…", "Cancelling…") : tr("取消", "Cancel")}
                       </button>
                     )}
                   </div>
@@ -220,8 +229,21 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
 
                 <div className="pp-async-cmd-item-plan">
                   {cmd.wakeOnComplete
-                    ? `命令结束或异常退出后将自动唤醒 ${partnerName?.trim() || "伙伴"} 继续推进${cmd.wakeNote ? `（${cmd.wakeNote}）` : ""}。`
-                    : "仅在宿主后台执行，完成后不会自动唤醒伙伴。"}
+                    ? (cmd.wakeNote
+                        ? tr(
+                            "命令结束或异常退出后将自动唤醒 {partner} 继续推进（{note}）。",
+                            "Will automatically wake {partner} to continue when the command finishes or exits with an error ({note}).",
+                            { partner: partnerName?.trim() || tr("伙伴", "Partner"), note: cmd.wakeNote },
+                          )
+                        : tr(
+                            "命令结束或异常退出后将自动唤醒 {partner} 继续推进。",
+                            "Will automatically wake {partner} to continue when the command finishes or exits with an error.",
+                            { partner: partnerName?.trim() || tr("伙伴", "Partner") },
+                          ))
+                    : tr(
+                        "仅在宿主后台执行，完成后不会自动唤醒伙伴。",
+                        "Running in the host background only; will not automatically wake the Partner when done.",
+                      )}
                 </div>
 
                 <div className="pp-async-cmd-meta-row">
@@ -230,7 +252,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
 
                 <div className="pp-async-cmd-log-head">
                   <span className="pp-async-cmd-log-meta">
-                    实时输出（{formatAsyncByteSize(outputBytes)}）
+                    {tr("实时输出（{size}）", "Live output ({size})", { size: formatAsyncByteSize(outputBytes) })}
                   </span>
                   <div className="pp-async-cmd-log-actions">
                     {onFetchStatus && (
@@ -240,7 +262,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
                         disabled={loadingDetails}
                         onClick={() => { void refreshDetails(); }}
                       >
-                        {loadingDetails ? "刷新中…" : "刷新输出"}
+                        {loadingDetails ? tr("刷新中…", "Refreshing…") : tr("刷新输出", "Refresh output")}
                       </button>
                     )}
                     {pluginActions && pluginActions.length > 0 && onTriggerPluginAction && pluginActions.map((act) => (
@@ -259,12 +281,14 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
                       className="pp-async-cmd-link-btn"
                       onClick={() => { void handleCopyLogPath(cmd.jobId, cmd.logPath); }}
                     >
-                      {copiedPathId === cmd.jobId ? "已复制日志路径" : "复制日志路径"}
+                      {copiedPathId === cmd.jobId ? tr("已复制日志路径", "Log path copied") : tr("复制日志路径", "Copy log path")}
                     </button>
                   </div>
                 </div>
                 <pre className="pp-async-cmd-log-tail">
-                  {tailOutput || (loadingDetails ? "正在读取实时输出…" : "暂未产生标准输出，仍在后台运行中…")}
+                  {tailOutput || (loadingDetails
+                    ? tr("正在读取实时输出…", "Loading live output…")
+                    : tr("暂未产生标准输出，仍在后台运行中…", "No standard output yet; still running in the background…"))}
                 </pre>
               </div>
             );

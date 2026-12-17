@@ -5,6 +5,7 @@ import {
   CAPABILITY_GUIDE_ITEMS,
   type CapabilitySurfaceId,
 } from "./capability-guide";
+import { useI18n } from "./i18n";
 import "./capability-guide.css";
 
 export function dispatchCapabilityNavigate(surface: CapabilitySurfaceId) {
@@ -56,19 +57,24 @@ function ArrowRightGlyph() {
 
 export function CapabilityBoundaryButton({
   current,
-  label = "怎么选？",
+  label,
 }: {
   current: CapabilitySurfaceId;
   label?: string;
 }) {
+  const { tr, isEn } = useI18n();
   const [open, setOpen] = useState(false);
+  const resolvedLabel = label ?? tr("怎么选？", "How to choose?");
 
   return (
     <>
       <button
         type="button"
         className="cap-guide-trigger"
-        title="一分钟看懂：快捷指令、小工具、自动化与技能分别适合什么场景"
+        title={tr(
+          "一分钟看懂：快捷指令、小工具、自动化与技能分别适合什么场景",
+          "1-minute guide: When to use Quick Actions, Micro-Tools, Automations, and Skills",
+        )}
         onClick={() => setOpen(true)}
       >
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -76,13 +82,16 @@ export function CapabilityBoundaryButton({
           <path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.7c0 1-1.6 1.2-1.6 2.2" />
           <circle cx="8" cy="11.5" r="0.65" fill="currentColor" stroke="none" />
         </svg>
-        <span>{label}</span>
+        <span>{resolvedLabel}</span>
       </button>
 
       <Modal
         open={open}
-        title="四类能力怎么选"
-        description="按「触发方式」与「是否调用 AI」区分，四者互补不重叠。"
+        title={tr("四类能力怎么选", "Choosing the Right Capability")}
+        description={tr(
+          "按「触发方式」与「是否调用 AI」区分，四者互补不重叠。",
+          "Distinguished by how they trigger and whether they call AI — four complementary capabilities with no overlap.",
+        )}
         className="cap-guide-modal"
         onCancel={() => setOpen(false)}
         onClick={(e) => {
@@ -91,7 +100,15 @@ export function CapabilityBoundaryButton({
         actions={(
           <div className="cap-guide-footer">
             <span className="cap-guide-footer-tip">
-              速记：一键问 AI 用<strong>快捷指令</strong> · 纯本地秒开用<strong>小工具</strong> · 无人值守用<strong>自动化</strong> · 长期立规矩用<strong>技能</strong>
+              {isEn ? (
+                <>
+                  Quick guide: one-click AI prompts use <strong>Quick Actions</strong> · instant local tools use <strong>Micro-Tools</strong> · unattended runs use <strong>Automations</strong> · lasting guidelines use <strong>Skills</strong>
+                </>
+              ) : (
+                <>
+                  速记：一键问 AI 用<strong>快捷指令</strong> · 纯本地秒开用<strong>小工具</strong> · 无人值守用<strong>自动化</strong> · 长期立规矩用<strong>技能</strong>
+                </>
+              )}
             </span>
             <Button
               ref={(el) => {
@@ -101,7 +118,7 @@ export function CapabilityBoundaryButton({
               size="small"
               onClick={() => setOpen(false)}
             >
-              知道了
+              {tr("知道了", "Got it")}
             </Button>
           </div>
         )}
@@ -144,7 +161,7 @@ export function CapabilityBoundaryButton({
                           {isCurrent ? (
                             <span className="cap-guide-current-pill">
                               <span className="cap-guide-current-dot" aria-hidden="true" />
-                              当前位置
+                              {tr("当前位置", "Current")}
                             </span>
                           ) : (
                             <button
@@ -174,7 +191,7 @@ export function CapabilityBoundaryButton({
                         </ul>
 
                         <div className="cap-guide-entry">
-                          <span className="cap-guide-entry-title">入口</span>
+                          <span className="cap-guide-entry-title">{tr("入口", "Access")}</span>
                           <div className="cap-guide-entry-list">
                             {item.entryItems.map((segments, idx) => (
                               <Fragment key={idx}>

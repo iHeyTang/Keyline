@@ -69,7 +69,7 @@ test("task rail hover actions, header status bar actions, and project move picke
 
   // Composer stop button ONLY aborts the current conversation stream, while header/info buttons terminate the task via confirmation popover
   assert.match(xraySrc, /onClick=\{\(\) => \{ void handleStopTurn\(\); \}\}/);
-  assert.match(xraySrc, /aria-label=\{isStoppingTurn \? "正在停止回复" : "停止当前回复"\}/);
+  assert.match(xraySrc, /aria-label=\{isStoppingTurn \? (?:"正在停止回复"|tr\("正在停止回复",[^)]*\)) : (?:"停止当前回复"|tr\("停止当前回复",[^)]*\))\}/);
   assert.match(xraySrc, /openActionConfirm\("stop",\s*e\.currentTarget\)/);
 
   // Styles define confirmation popover and inline move confirmation bar

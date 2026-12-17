@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { memo, useEffect, useRef, useState } from "react";
 import type { PluginRuntimeEvent, WorkspaceContextSnapshot } from "../../packages/agent/plugins/types.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useI18n } from "../shared/i18n";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import "./plugin-surfaces.css";
 
@@ -41,6 +42,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   onOpenBrowserUrl,
   onCloseDrawer,
 }: PluginWebviewHostProps) {
+  const { tr } = useI18n();
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -162,10 +164,18 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   }, [pluginSlug]);
 
   if (error) {
-    return <div className="kl-plugin-webview-state" role="alert">加载插件面板失败：{error}</div>;
+    return (
+      <div className="kl-plugin-webview-state" role="alert">
+        {tr("加载插件面板失败：{error}", "Failed to load plugin panel: {error}", { error })}
+      </div>
+    );
   }
   if (!html) {
-    return <div className="kl-plugin-webview-state" aria-busy="true">正在连接「{title}」…</div>;
+    return (
+      <div className="kl-plugin-webview-state" aria-busy="true">
+        {tr("正在连接「{title}」…", "Connecting to “{title}”…", { title })}
+      </div>
+    );
   }
 
   return (

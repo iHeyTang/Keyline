@@ -27,6 +27,7 @@ import type {
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { tr as i18nTr, useI18n } from "../shared/i18n";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -43,7 +44,7 @@ function errorMessageText(err: unknown): string {
   ) {
     return (err as { message: string }).message.trim();
   }
-  return "操作失败，请稍后重试。";
+  return i18nTr("操作失败，请稍后重试。", "Operation failed. Please try again later.");
 }
 
 export interface SignalFlowEditorModalProps {
@@ -65,64 +66,98 @@ export interface SignalFlowEditorModalProps {
   onOpenMatter?: (matterId: string) => void;
 }
 
-const AI_INSPIRATION_PILLS: readonly string[] = [
-  "盯住飞书表格里状态为待排查的缺陷，自动排查修复并把 PR 和状态更新存草稿等我确认",
-  "工作日早上 9:00 汇总昨日重要进展",
-  "GitHub 仓库有新 Issue 时自动分析根因并整理修复建议",
-];
+function getAiInspirationPills(t: typeof i18nTr): string[] {
+  return [
+    t(
+      "盯住飞书表格里状态为待排查的缺陷，自动排查修复并把 PR 和状态更新存草稿等我确认",
+      "Watch our Feishu table for bugs marked Pending Investigation, auto-investigate and fix them, and stage the PR and status update as drafts for my review",
+    ),
+    t(
+      "工作日早上 9:00 汇总昨日重要进展",
+      "Summarize yesterday's key updates every weekday at 9:00 AM",
+    ),
+    t(
+      "GitHub 仓库有新 Issue 时自动分析根因并整理修复建议",
+      "When a new GitHub Issue is opened, analyze the root cause and draft fix recommendations",
+    ),
+  ];
+}
 
-const SOURCE_OPTIONS: Array<{ value: SignalSourceKind; label: string }> = [
-  { value: "feishu_bitable", label: "飞书多维表格" },
-  { value: "connector_event", label: "外部渠道消息（实时）" },
-  { value: "github_repo", label: "GitHub 仓库动态" },
-  { value: "web_url", label: "网页内容变更" },
-  { value: "folder", label: "本地文件夹" },
-  { value: "micro_tool", label: "小工具轮询" },
-  { value: "webhook", label: "Webhook 回调" },
-];
+function getSourceOptions(t: typeof i18nTr): Array<{ value: SignalSourceKind; label: string }> {
+  return [
+    { value: "feishu_bitable", label: t("飞书多维表格", "Feishu Bitable") },
+    { value: "connector_event", label: t("外部渠道消息（实时）", "External Channel Messages (Real-time)") },
+    { value: "github_repo", label: t("GitHub 仓库动态", "GitHub Repository Activity") },
+    { value: "web_url", label: t("网页内容变更", "Webpage Content Changes") },
+    { value: "folder", label: t("本地文件夹", "Local Folder") },
+    { value: "micro_tool", label: t("小工具轮询", "Micro-Tool Polling") },
+    { value: "webhook", label: t("Webhook 回调", "Webhook Callback") },
+  ];
+}
 
-const FIELD_OPS: Array<{ value: SignalFieldOp; label: string }> = [
-  { value: "eq", label: "等于" },
-  { value: "neq", label: "不等于" },
-  { value: "contains", label: "包含" },
-  { value: "not_contains", label: "不包含" },
-  { value: "in", label: "属于（逗号分隔）" },
-  { value: "not_empty", label: "非空" },
-  { value: "empty", label: "为空" },
-  { value: "regex", label: "正则匹配" },
-];
+function getFieldOps(t: typeof i18nTr): Array<{ value: SignalFieldOp; label: string }> {
+  return [
+    { value: "eq", label: t("等于", "Equals") },
+    { value: "neq", label: t("不等于", "Does not equal") },
+    { value: "contains", label: t("包含", "Contains") },
+    { value: "not_contains", label: t("不包含", "Does not contain") },
+    { value: "in", label: t("属于（逗号分隔）", "In (comma-separated)") },
+    { value: "not_empty", label: t("非空", "Is not empty") },
+    { value: "empty", label: t("为空", "Is empty") },
+    { value: "regex", label: t("正则匹配", "Matches regex") },
+  ];
+}
 
-const DEDUP_OPTIONS: Array<{ value: SignalDedupMode; label: string }> = [
-  { value: "on_change_update_linked", label: "内容更新时续接原任务（推荐）" },
-  { value: "once_per_entity", label: "每条记录仅触发一次" },
-  { value: "on_change_new", label: "每次更新都新建任务" },
-  { value: "always", label: "不去重（每次命中都触发）" },
-];
+function getDedupOptions(t: typeof i18nTr): Array<{ value: SignalDedupMode; label: string }> {
+  return [
+    { value: "on_change_update_linked", label: t("内容更新时续接原任务（推荐）", "Resume existing task on update (Recommended)") },
+    { value: "once_per_entity", label: t("每条记录仅触发一次", "Trigger once per record") },
+    { value: "on_change_new", label: t("每次更新都新建任务", "Create a new task on every update") },
+    { value: "always", label: t("不去重（每次命中都触发）", "No deduplication (trigger on every match)") },
+  ];
+}
 
-const TARGET_MODE_OPTIONS: Array<{ value: Exclude<SignalTargetConfig["kind"], "execute_action">; label: string }> = [
-  { value: "wake_or_create_matter", label: "智能体任务（同来源自动续接，推荐）" },
-  { value: "create_matter", label: "智能体任务（每次新建独立任务）" },
-  { value: "run_micro_tool", label: "仅运行 0-Token 小工具" },
-  { value: "write_knowledge", label: "写入项目 Wiki / 长期记忆" },
-];
+function getTargetModeOptions(t: typeof i18nTr): Array<{ value: Exclude<SignalTargetConfig["kind"], "execute_action">; label: string }> {
+  return [
+    { value: "wake_or_create_matter", label: t("智能体任务（同来源自动续接，推荐）", "Agent Task (auto-resume same source, Recommended)") },
+    { value: "create_matter", label: t("智能体任务（每次新建独立任务）", "Agent Task (create new task each time)") },
+    { value: "run_micro_tool", label: t("仅运行 0-Token 小工具", "Run 0-Token Micro-Tool only") },
+    { value: "write_knowledge", label: t("写入项目 Wiki / 长期记忆", "Write to Project Wiki / Long-term Memory") },
+  ];
+}
 
 function isRuleWithId(flow?: SignalFlowRule | SignalFlowRuleInput | null): flow is SignalFlowRule {
   return Boolean(flow && "id" in flow && typeof flow.id === "string" && flow.id.trim().length > 0);
 }
 
 function buildPartnerSetupPrompt(userIntent: string): string {
-  return [
-    "请帮主人配置并验证一条自动化规则。",
-    "",
-    "【主人的需求】",
-    userIntent.trim(),
-    "",
-    "【配置步骤与原则】",
-    "1. 按「触发器（何时触发）+ 任务（触发后做什么）」的灵活方式设计，任务说明保持自然清晰，不要套用僵硬流程。",
-    "2. 如涉及飞书多维表格、外部群聊或三方数据，先调用 `feishu_bitable_inspect` / `feishu_bitable_list_records` 等工具探查真实表头与样例；若需要自定义三方接口采集，可用 `keyline_save_micro_tool` 沉淀一个 0-Token 小工具。",
-    "3. 用 `signal_flow_dry_run` 试跑真实样本，核对筛选条件是否准确、会不会误触历史记录；如果有不明确的链接、字段或权限，直接在对话里向主人确认。",
-    "4. 确认无误后调用 `signal_flow_upsert`（或 `schedule_upsert` / `watcher_upsert`）落盘启用；对外写操作默认开启「先存草稿等主人收尾（stage_for_review）」，并在回复中简明汇报触发条件、任务说明与试跑结果。",
-  ].join("\n");
+  return i18nTr(
+    [
+      "请帮主人配置并验证一条自动化规则。",
+      "",
+      "【主人的需求】",
+      "{intent}",
+      "",
+      "【配置步骤与原则】",
+      "1. 按「触发器（何时触发）+ 任务（触发后做什么）」的灵活方式设计，任务说明保持自然清晰，不要套用僵硬流程。",
+      "2. 如涉及飞书多维表格、外部群聊或三方数据，先调用 `feishu_bitable_inspect` / `feishu_bitable_list_records` 等工具探查真实表头与样例；若需要自定义三方接口采集，可用 `keyline_save_micro_tool` 沉淀一个 0-Token 小工具。",
+      "3. 用 `signal_flow_dry_run` 试跑真实样本，核对筛选条件是否准确、会不会误触历史记录；如果有不明确的链接、字段或权限，直接在对话里向主人确认。",
+      "4. 确认无误后调用 `signal_flow_upsert`（或 `schedule_upsert` / `watcher_upsert`）落盘启用；对外写操作默认开启「先存草稿等主人收尾（stage_for_review）」，并在回复中简明汇报触发条件、任务说明与试跑结果。",
+    ].join("\n"),
+    [
+      "Please help configure and verify an automation rule.",
+      "",
+      "[Requirements]",
+      "{intent}",
+      "",
+      "[Setup Steps & Guidelines]",
+      "1. Design it flexibly as Trigger (when to fire) + Task (what to do), keeping the task instructions natural and clear without rigid boilerplate.",
+      "2. If Feishu Bitable, external group chats, or third-party data are involved, call `feishu_bitable_inspect` / `feishu_bitable_list_records` first to inspect real column headers and sample records; if custom third-party polling is needed, use `keyline_save_micro_tool` to save a 0-Token Micro-Tool.",
+      "3. Run `signal_flow_dry_run` against real samples to verify filter accuracy and avoid triggering historical records; if any links, fields, or permissions are unclear, ask the user directly in the chat.",
+      "4. Once verified, call `signal_flow_upsert` (or `schedule_upsert` / `watcher_upsert`) to save and enable it; default external write operations to draft staging for review (`stage_for_review`), and briefly summarize the trigger, task instructions, and dry-run results in your reply.",
+    ].join("\n"),
+    { intent: userIntent.trim() },
+  );
 }
 
 function deriveManualFlowTitle(
@@ -133,11 +168,11 @@ function deriveManualFlowTitle(
 ): string {
   const clean = explicitTitle.trim();
   if (clean) return clean;
-  if (extraHint?.trim()) return `${extraHint.trim()} · 自动处理`;
+  if (extraHint?.trim()) return i18nTr("{hint} · 自动处理", "{hint} · Auto-handle", { hint: extraHint.trim() });
   const firstLine = taskPrompt.trim().split(/\r?\n/)[0]?.trim() ?? "";
   if (firstLine) return firstLine.slice(0, 32);
-  const srcLabel = SOURCE_OPTIONS.find((s) => s.value === sourceKind)?.label ?? "自动触发";
-  return `${srcLabel}自动任务`;
+  const srcLabel = getSourceOptions(i18nTr).find((s) => s.value === sourceKind)?.label ?? i18nTr("自动触发", "Auto Trigger");
+  return i18nTr("{srcLabel}自动任务", "{srcLabel} Automation", { srcLabel });
 }
 
 export function SignalFlowEditorModal({
@@ -158,6 +193,12 @@ export function SignalFlowEditorModal({
   onSwitchToSchedule,
   onOpenMatter,
 }: SignalFlowEditorModalProps) {
+  const { tr, isEn } = useI18n();
+  const aiInspirationPills = useMemo(() => getAiInspirationPills(tr), [tr]);
+  const sourceOptions = useMemo(() => getSourceOptions(tr), [tr]);
+  const fieldOps = useMemo(() => getFieldOps(tr), [tr]);
+  const dedupOptions = useMemo(() => getDedupOptions(tr), [tr]);
+  const targetModeOptions = useMemo(() => getTargetModeOptions(tr), [tr]);
   const isEditingExisting = isRuleWithId(initialFlow);
   const [mode, setMode] = useState<"ai" | "manual">(isEditingExisting ? "manual" : initialMode);
 
@@ -607,7 +648,11 @@ export function SignalFlowEditorModal({
         ...(orgId ? { orgId } : {}),
         ...(defaultProjectId ? { projectId: defaultProjectId } : {}),
         requestId: crypto.randomUUID(),
-        title: `配置自动化：${intent.replace(/https?:\/\/\S+/g, "").trim().slice(0, 26) || "新规则"}`,
+        title: tr(
+          "配置自动化：{name}",
+          "Configure Automation: {name}",
+          { name: intent.replace(/https?:\/\/\S+/g, "").trim().slice(0, 26) || tr("新规则", "New Rule") },
+        ),
         autoTitle: false,
         text: buildPartnerSetupPrompt(intent),
       });
@@ -626,7 +671,7 @@ export function SignalFlowEditorModal({
   // ---- Manual handlers ----
   const handleInspectFeishu = async () => {
     if (!feishuUrl.trim()) {
-      setManualError("请先粘贴飞书多维表格或知识库表格链接。");
+      setManualError(tr("请先粘贴飞书多维表格或知识库表格链接。", "Please paste a Feishu Bitable or Wiki table URL first."));
       return;
     }
     setInspecting(true);
@@ -645,14 +690,14 @@ export function SignalFlowEditorModal({
         ...(feishuTableId.trim() ? { tableId: feishuTableId.trim() } : {}),
       });
       if (!res.ok) {
-        setManualError(res.guidance?.message || "无法读取表格结构，请确认飞书已授权多维表格只读权限。");
+        setManualError(res.guidance?.message || tr("无法读取表格结构，请确认飞书已授权多维表格只读权限。", "Unable to read table schema. Please make sure Feishu has read-only permission for Bitable."));
         return;
       }
       if (res.tableId && !feishuTableId) setFeishuTableId(res.tableId);
       if (res.viewId && !feishuViewId) setFeishuViewId(res.viewId);
       if (res.title) {
         setInspectedTitle(res.title);
-        if (!title.trim()) setTitle(`${res.title} · 自动处理`);
+        if (!title.trim()) setTitle(tr("{title} · 自动处理", "{title} · Auto-handle", { title: res.title }));
       }
       setInspectedFields(res.fields ?? []);
     } catch (err) {
@@ -683,27 +728,27 @@ export function SignalFlowEditorModal({
 
   const handleManualSave = async () => {
     if (sourceKind === "feishu_bitable" && !feishuUrl.trim()) {
-      setManualError("请粘贴飞书多维表格或知识库表格链接。");
+      setManualError(tr("请粘贴飞书多维表格或知识库表格链接。", "Please paste a Feishu Bitable or Wiki table URL."));
       return;
     }
     if (sourceKind === "github_repo" && !githubRepo.trim()) {
-      setManualError("请填写 GitHub 仓库（如 owner/repo）。");
+      setManualError(tr("请填写 GitHub 仓库（如 owner/repo）。", "Please enter a GitHub repository (e.g. owner/repo)."));
       return;
     }
     if (sourceKind === "web_url" && !webUrl.trim()) {
-      setManualError("请填写要监测的网址。");
+      setManualError(tr("请填写要监测的网址。", "Please enter a webpage URL to monitor."));
       return;
     }
     if (sourceKind === "folder" && !folderPath.trim()) {
-      setManualError("请填写本地文件夹路径。");
+      setManualError(tr("请填写本地文件夹路径。", "Please enter a local folder path."));
       return;
     }
     if (sourceKind === "micro_tool" && !sourceToolId) {
-      setManualError("请选择一个用于拉取数据的小工具。");
+      setManualError(tr("请选择一个用于拉取数据的小工具。", "Please select a Micro-Tool to fetch data."));
       return;
     }
     if (targetKind === "run_micro_tool" && !targetToolId) {
-      setManualError("请在「更多设置」中选择要执行的小工具。");
+      setManualError(tr("请在「更多设置」中选择要执行的小工具。", "Please select a Micro-Tool to run under More Settings."));
       return;
     }
     setSaving(true);
@@ -729,7 +774,7 @@ export function SignalFlowEditorModal({
     && (nlDraft.signalFlow.source.kind !== "feishu_bitable" || Boolean(nlDraft.signalFlow.source.urlOrToken?.trim())),
   );
 
-  const selectedSourceLabel = SOURCE_OPTIONS.find((s) => s.value === sourceKind)?.label ?? "飞书多维表格";
+  const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? tr("飞书多维表格", "Feishu Bitable");
   const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId);
   const selectedProject = activeProjects.find((p) => p.id === projectId);
   const selectedFeishuEndpoint = feishuEndpoints.find((ep) => ep.id === feishuEndpointId);
@@ -737,9 +782,9 @@ export function SignalFlowEditorModal({
   const selectedGithubEndpoint = githubEndpoints.find((ep) => ep.id === githubEndpointId);
   const selectedSourceTool = enabledMicroTools.find((t) => t.id === sourceToolId);
   const selectedTargetTool = enabledMicroTools.find((t) => t.id === targetToolId);
-  const selectedDedupLabel = DEDUP_OPTIONS.find((d) => d.value === dedupMode)?.label ?? DEDUP_OPTIONS[0]!.label;
-  const selectedTargetModeLabel = TARGET_MODE_OPTIONS.find((t) => t.value === targetKind)?.label
-    ?? (targetKind === "execute_action" ? "直接执行/暂存外部动作" : TARGET_MODE_OPTIONS[0]!.label);
+  const selectedDedupLabel = dedupOptions.find((d) => d.value === dedupMode)?.label ?? dedupOptions[0]!.label;
+  const selectedTargetModeLabel = targetModeOptions.find((t) => t.value === targetKind)?.label
+    ?? (targetKind === "execute_action" ? tr("直接执行/暂存外部动作", "Execute / Stage External Action") : targetModeOptions[0]!.label);
 
   const advancedCount = [
     Boolean(ownerAgentId),
@@ -763,7 +808,7 @@ export function SignalFlowEditorModal({
     return nlDraft.summary;
   }, [nlDraft]);
 
-  const modalTitle = isEditingExisting ? "编辑自动化" : "新建自动化";
+  const modalTitle = isEditingExisting ? tr("编辑自动化", "Edit Automation") : tr("新建自动化", "New Automation");
 
   const footerActions = mode === "ai" ? (
     nlDraft ? (
@@ -775,7 +820,7 @@ export function SignalFlowEditorModal({
             disabled={nlApplying || nlDryRunning}
             onClick={handleNlFineTune}
           >
-            转手工微调
+            {tr("转手工微调", "Fine-Tune Manually")}
           </button>
           {canNlDryRun && (
             <button
@@ -784,7 +829,7 @@ export function SignalFlowEditorModal({
               disabled={nlApplying || nlDryRunning}
               onClick={() => { void handleNlDryRun(); }}
             >
-              {nlDryRunning ? "试跑中…" : "试跑看看"}
+              {nlDryRunning ? tr("试跑中…", "Testing…") : tr("试跑看看", "Dry Run")}
             </button>
           )}
         </div>
@@ -800,7 +845,7 @@ export function SignalFlowEditorModal({
               requestAnimationFrame(() => nlTextareaRef.current?.focus());
             }}
           >
-            重新描述
+            {tr("重新描述", "Describe Again")}
           </button>
           <button
             type="button"
@@ -808,7 +853,7 @@ export function SignalFlowEditorModal({
             disabled={nlApplying}
             onClick={() => { void handleNlApply(); }}
           >
-            {nlApplying ? "启用中…" : "确认启用"}
+            {nlApplying ? tr("启用中…", "Enabling…") : tr("确认启用", "Enable Automation")}
           </button>
         </div>
       </div>
@@ -818,10 +863,10 @@ export function SignalFlowEditorModal({
           type="button"
           className="pp-org-ghost-btn"
           disabled={!nlPrompt.trim() || nlDrafting || nlDelegating}
-          title="创建一个任务，让伙伴先探查外部数据并帮你对话式配好规则"
+          title={tr("创建一个任务，让伙伴先探查外部数据并帮你对话式配好规则", "Create a Task so your Partner can inspect external data and configure this rule with you interactively")}
           onClick={() => { void handleDelegateToPartner(); }}
         >
-          {nlDelegating ? "派发中…" : "交给伙伴对话配置"}
+          {nlDelegating ? tr("派发中…", "Dispatching…") : tr("交给伙伴对话配置", "Configure with Partner")}
         </button>
         <div className="pp-auto-modal-footer-group">
           <button
@@ -830,7 +875,7 @@ export function SignalFlowEditorModal({
             disabled={nlDrafting || nlDelegating}
             onClick={onClose}
           >
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button
             type="button"
@@ -838,7 +883,7 @@ export function SignalFlowEditorModal({
             disabled={!nlPrompt.trim() || nlDrafting || nlDelegating}
             onClick={() => { void handleNlGenerate(); }}
           >
-            {nlDrafting ? "生成中…" : "生成配置"}
+            {nlDrafting ? tr("生成中…", "Generating…") : tr("生成配置", "Generate Config")}
           </button>
         </div>
       </div>
@@ -853,7 +898,7 @@ export function SignalFlowEditorModal({
             disabled={saving || dryRunning}
             onClick={() => { void handleManualDryRun(); }}
           >
-            {dryRunning ? "试跑中…" : "试跑看看"}
+            {dryRunning ? tr("试跑中…", "Testing…") : tr("试跑看看", "Dry Run")}
           </button>
         )}
       </div>
@@ -864,7 +909,7 @@ export function SignalFlowEditorModal({
           disabled={saving}
           onClick={onClose}
         >
-          取消
+          {tr("取消", "Cancel")}
         </button>
         <button
           type="button"
@@ -872,7 +917,7 @@ export function SignalFlowEditorModal({
           disabled={saving}
           onClick={() => { void handleManualSave(); }}
         >
-          {saving ? "保存中…" : isEditingExisting ? "保存" : "创建"}
+          {saving ? tr("保存中…", "Saving…") : isEditingExisting ? tr("保存", "Save") : tr("创建", "Create")}
         </button>
       </div>
     </div>
@@ -888,24 +933,26 @@ export function SignalFlowEditorModal({
     >
       {!isEditingExisting && (
         <div className="pp-auto-mode-bar">
-          <SegmentedCapsule aria-label="创建方式">
+          <SegmentedCapsule aria-label={tr("创建方式", "Creation mode")}>
             <Button
               variant="capsule"
               aria-pressed={mode === "ai"}
               onClick={() => setMode("ai")}
             >
-              一句话新建
+              {tr("一句话新建", "Quick Create")}
             </Button>
             <Button
               variant="capsule"
               aria-pressed={mode === "manual"}
               onClick={() => setMode("manual")}
             >
-              手工配置
+              {tr("手工配置", "Manual Setup")}
             </Button>
           </SegmentedCapsule>
           <span className="pp-auto-mode-note">
-            {mode === "ai" ? "自然描述即可，或交给伙伴对话配置" : "按触发器 + 任务手工微调"}
+            {mode === "ai"
+              ? tr("自然描述即可，或交给伙伴对话配置", "Describe in plain language, or configure with your Partner")
+              : tr("按触发器 + 任务手工微调", "Fine-tune Trigger + Task manually")}
           </span>
         </div>
       )}
@@ -914,7 +961,7 @@ export function SignalFlowEditorModal({
         <div className="pp-org-modal-form">
           <div className="pp-onboard-field">
             <label className="pp-onboard-label" htmlFor="auto-nl-prompt">
-              想让伙伴自动帮你做什么？
+              {tr("想让伙伴自动帮你做什么？", "What would you like your Partner to automate?")}
             </label>
             <textarea
               ref={nlTextareaRef}
@@ -924,7 +971,10 @@ export function SignalFlowEditorModal({
               className="pp-onboard-textarea pp-auto-ai-textarea"
               disabled={nlDrafting || nlApplying || nlDelegating}
               value={nlPrompt}
-              placeholder={"直接写触发时机和想做的事，可粘贴飞书表格链接、定时时间、仓库或群名…\n例如：盯住飞书表格 https://xxx.feishu.cn/base/... 里状态为「待排查」的记录，自动排查并修复，提 PR 和回写表格先存草稿等我确认"}
+              placeholder={tr(
+                "直接写触发时机和想做的事，可粘贴飞书表格链接、定时时间、仓库或群名…\n例如：盯住飞书表格 https://xxx.feishu.cn/base/... 里状态为「待排查」的记录，自动排查并修复，提 PR 和回写表格先存草稿等我确认",
+                "Describe when to trigger and what to do—paste a Feishu table URL, schedule, repo, or group name…\nExample: Watch Feishu table https://xxx.feishu.cn/base/... for records marked \"Pending Investigation\", fix them automatically, and stage the PR and table update as drafts for my review",
+              )}
               onChange={(e) => {
                 setNlPrompt(e.target.value);
                 if (nlError) setNlError(null);
@@ -943,8 +993,8 @@ export function SignalFlowEditorModal({
           </div>
 
           {!nlPrompt.trim() && !nlDraft && (
-            <div className="pp-auto-ai-pills" role="group" aria-label="常见示例">
-              {AI_INSPIRATION_PILLS.map((pill) => (
+            <div className="pp-auto-ai-pills" role="group" aria-label={tr("常见示例", "Examples")}>
+              {aiInspirationPills.map((pill) => (
                 <button
                   key={pill}
                   type="button"
@@ -959,7 +1009,10 @@ export function SignalFlowEditorModal({
 
           {!nlDraft && (
             <p className="pp-auto-ai-hint">
-              简单规则点「生成配置」即可预览启用；涉及复杂三方表头、多步脚本或需要边聊边配时，直接点左下角「交给伙伴对话配置」。
+              {tr(
+                "简单规则点「生成配置」即可预览启用；涉及复杂三方表头、多步脚本或需要边聊边配时，直接点左下角「交给伙伴对话配置」。",
+                "Click \"Generate Config\" to preview and enable simple rules. For complex schemas, multi-step scripts, or guided setup, click \"Configure with Partner\" below.",
+              )}
             </p>
           )}
 
@@ -967,12 +1020,16 @@ export function SignalFlowEditorModal({
             <div className="pp-auto-draft-card">
               <div className="pp-auto-draft-head">
                 <span className="pp-nl-auto-kind-badge" data-kind={nlDraft.kind}>
-                  {nlDraft.kind === "schedule" ? "定时执行" : nlDraft.kind === "watcher" ? "文件夹监听" : "事件触发"}
+                  {nlDraft.kind === "schedule"
+                    ? tr("定时执行", "Scheduled")
+                    : nlDraft.kind === "watcher"
+                      ? tr("文件夹监听", "Folder Watch")
+                      : tr("事件触发", "Event Trigger")}
                 </span>
                 <input
                   type="text"
                   className="pp-onboard-input"
-                  aria-label="规则名称"
+                  aria-label={tr("规则名称", "Rule name")}
                   value={nlEditedTitle}
                   disabled={nlApplying}
                   onChange={(e) => setNlEditedTitle(e.target.value)}
@@ -981,27 +1038,31 @@ export function SignalFlowEditorModal({
 
               <div className="pp-auto-draft-rows">
                 <div className="pp-auto-draft-row">
-                  <span className="pp-auto-draft-label">触发器</span>
+                  <span className="pp-auto-draft-label">{tr("触发器", "Trigger")}</span>
                   <span className="pp-auto-draft-value">{nlDraft.triggerLabel}</span>
                 </div>
                 <div className="pp-auto-draft-row">
-                  <span className="pp-auto-draft-label">任务</span>
+                  <span className="pp-auto-draft-label">{tr("任务", "Task")}</span>
                   <span className="pp-auto-draft-value">{nlTaskPreview}</span>
                 </div>
               </div>
 
               <div className="pp-auto-draft-chips">
                 <span className="pp-auto-draft-chip">
-                  伙伴：{nlDraft.targetAgentName || "自动指派"}
+                  {tr("伙伴：{name}", "Partner: {name}", { name: nlDraft.targetAgentName || tr("自动指派", "Auto-assign") })}
                 </span>
                 {nlDraft.projectName && (
-                  <span className="pp-auto-draft-chip">项目：{nlDraft.projectName}</span>
+                  <span className="pp-auto-draft-chip">
+                    {tr("项目：{name}", "Project: {name}", { name: nlDraft.projectName })}
+                  </span>
                 )}
                 {nlDraft.kind === "signal_flow" && nlDraft.signalFlow?.effectPolicy?.defaultWriteMode === "stage_for_review" && (
-                  <span className="pp-auto-draft-chip">写操作先存草稿确认</span>
+                  <span className="pp-auto-draft-chip">{tr("写操作先存草稿确认", "Stage writes as drafts")}</span>
                 )}
                 {nlDraft.notifyChannelLabel && (
-                  <span className="pp-auto-draft-chip">推送：{nlDraft.notifyChannelLabel}</span>
+                  <span className="pp-auto-draft-chip">
+                    {tr("推送：{label}", "Notify: {label}", { label: nlDraft.notifyChannelLabel })}
+                  </span>
                 )}
                 <button
                   type="button"
@@ -1010,7 +1071,7 @@ export function SignalFlowEditorModal({
                   disabled={nlDelegating || nlApplying}
                   onClick={() => { void handleDelegateToPartner(); }}
                 >
-                  {nlDelegating ? "派发中…" : "交给伙伴继续完善 →"}
+                  {nlDelegating ? tr("派发中…", "Dispatching…") : tr("交给伙伴继续完善 →", "Refine with Partner →")}
                 </button>
               </div>
 
@@ -1027,7 +1088,15 @@ export function SignalFlowEditorModal({
               {nlDryRunResult && (
                 <div className="pp-auto-dryrun-box">
                   <div className="pp-auto-dryrun-summary">
-                    试跑结果：读取 <strong>{nlDryRunResult.totalFetched}</strong> 条 · 命中 <strong>{nlDryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{nlDryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+                    {isEn ? (
+                      <>
+                        Dry run: fetched <strong>{nlDryRunResult.totalFetched}</strong> · matched <strong>{nlDryRunResult.matchedCount}</strong> · would trigger <strong>{nlDryRunResult.wouldDispatchCount}</strong> (no tasks created)
+                      </>
+                    ) : (
+                      <>
+                        试跑结果：读取 <strong>{nlDryRunResult.totalFetched}</strong> 条 · 命中 <strong>{nlDryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{nlDryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+                      </>
+                    )}
                   </div>
                   {nlDryRunResult.samples.length > 0 && (
                     <div className="pp-auto-dryrun-samples">
@@ -1040,8 +1109,8 @@ export function SignalFlowEditorModal({
                               data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
                             >
                               {s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")
-                                ? "将触发"
-                                : (s.skipReason || "跳过")}
+                                ? tr("将触发", "Will trigger")
+                                : (s.skipReason || tr("跳过", "Skipped"))}
                             </span>
                           </div>
                         </div>
@@ -1068,15 +1137,15 @@ export function SignalFlowEditorModal({
           {/* 1. Name */}
           <div className="pp-onboard-field">
             <label className="pp-onboard-label" htmlFor="auto-manual-title">
-              名称
-              <span className="pp-onboard-optional">选填，留空自动生成</span>
+              {tr("名称", "Name")}
+              <span className="pp-onboard-optional">{tr("选填，留空自动生成", "Optional, auto-generated if empty")}</span>
             </label>
             <input
               id="auto-manual-title"
               type="text"
               className="pp-onboard-input"
               value={title}
-              placeholder="例如：飞书缺陷自动排查"
+              placeholder={tr("例如：飞书缺陷自动排查", "e.g. Auto-investigate Feishu bugs")}
               onChange={(e) => setTitle(e.target.value)}
             />
           </div>
@@ -1085,8 +1154,8 @@ export function SignalFlowEditorModal({
           <div className="pp-onboard-field">
             <div className="pp-auto-label-row">
               <label className="pp-onboard-label" htmlFor="auto-trigger-kind">
-                触发器
-                <span className="pp-onboard-optional">什么时候触发</span>
+                {tr("触发器", "Trigger")}
+                <span className="pp-onboard-optional">{tr("什么时候触发", "When to trigger")}</span>
               </label>
               {!isEditingExisting && onSwitchToSchedule && (
                 <button
@@ -1097,7 +1166,7 @@ export function SignalFlowEditorModal({
                     onSwitchToSchedule();
                   }}
                 >
-                  改为定时执行 →
+                  {tr("改为定时执行 →", "Switch to schedule →")}
                 </button>
               )}
             </div>
@@ -1114,7 +1183,7 @@ export function SignalFlowEditorModal({
                 setManualError(null);
               }}
             >
-              {SOURCE_OPTIONS.map((opt) => (
+              {sourceOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
               ))}
             </CapsuleSelect>
@@ -1126,7 +1195,10 @@ export function SignalFlowEditorModal({
                     type="text"
                     className="pp-onboard-input"
                     value={feishuUrl}
-                    placeholder="粘贴飞书多维表格或知识库表格链接（https://xxx.feishu.cn/base/...）"
+                    placeholder={tr(
+                      "粘贴飞书多维表格或知识库表格链接（https://xxx.feishu.cn/base/...）",
+                      "Paste a Feishu Bitable or Wiki table URL (https://xxx.feishu.cn/base/...)",
+                    )}
                     onChange={(e) => setFeishuUrl(e.target.value)}
                   />
                   <Button
@@ -1136,29 +1208,31 @@ export function SignalFlowEditorModal({
                     disabled={inspecting || !feishuUrl.trim()}
                     onClick={() => { void handleInspectFeishu(); }}
                   >
-                    {inspecting ? "探测中…" : "探测表头"}
+                    {inspecting ? tr("探测中…", "Inspecting…") : tr("探测表头", "Inspect Fields")}
                   </Button>
                 </div>
 
                 {feishuEndpoints.length > 1 && (
                   <CapsuleSelect
-                    aria-label="飞书连接"
+                    aria-label={tr("飞书连接", "Feishu connection")}
                     className="pp-onboard-select"
                     variant="compact"
-                    selectedLabel={selectedFeishuEndpoint ? `飞书 · ${selectedFeishuEndpoint.label}` : "自动选择飞书连接"}
+                    selectedLabel={selectedFeishuEndpoint
+                      ? tr("飞书 · {label}", "Feishu · {label}", { label: selectedFeishuEndpoint.label })
+                      : tr("自动选择飞书连接", "Auto-select Feishu connection")}
                     value={feishuEndpointId}
                     onChange={(e) => setFeishuEndpointId(e.target.value)}
                   >
-                    <option value="">自动选择飞书连接</option>
+                    <option value="">{tr("自动选择飞书连接", "Auto-select Feishu connection")}</option>
                     {feishuEndpoints.map((ep) => (
-                      <option key={ep.id} value={ep.id}>飞书 · {ep.label}</option>
+                      <option key={ep.id} value={ep.id}>{tr("飞书 · {label}", "Feishu · {label}", { label: ep.label })}</option>
                     ))}
                   </CapsuleSelect>
                 )}
 
                 {inspectedFields.length > 0 && (
                   <div className="pp-auto-field-chips">
-                    <span className="pp-auto-field-chips-label">点击字段添加筛选：</span>
+                    <span className="pp-auto-field-chips-label">{tr("点击字段添加筛选：", "Click a field to add filter:")}</span>
                     {inspectedFields.slice(0, 10).map((f) => (
                       <button
                         key={f.fieldName}
@@ -1177,14 +1251,16 @@ export function SignalFlowEditorModal({
             {sourceKind === "connector_event" && (
               <div className="pp-auto-modal-grid">
                 <CapsuleSelect
-                  aria-label="外部渠道连接"
+                  aria-label={tr("外部渠道连接", "External channel connection")}
                   className="pp-onboard-select"
                   variant="compact"
-                  selectedLabel={selectedConnectorEndpoint ? `${selectedConnectorEndpoint.platform} · ${selectedConnectorEndpoint.label}` : "全部已连接渠道"}
+                  selectedLabel={selectedConnectorEndpoint
+                    ? `${selectedConnectorEndpoint.platform} · ${selectedConnectorEndpoint.label}`
+                    : tr("全部已连接渠道", "All connected channels")}
                   value={connectorEndpointId}
                   onChange={(e) => setConnectorEndpointId(e.target.value)}
                 >
-                  <option value="">全部已连接渠道</option>
+                  <option value="">{tr("全部已连接渠道", "All connected channels")}</option>
                   {endpoints.filter((ep) => ep.enabled).map((ep) => (
                     <option key={ep.id} value={ep.id}>{ep.platform} · {ep.label}</option>
                   ))}
@@ -1193,7 +1269,7 @@ export function SignalFlowEditorModal({
                   type="text"
                   className="pp-onboard-input"
                   value={connectorChatId}
-                  placeholder="群 / 会话 ID（留空监听全部）"
+                  placeholder={tr("群 / 会话 ID（留空监听全部）", "Group / chat ID (leave empty for all)")}
                   onChange={(e) => setConnectorChatId(e.target.value)}
                 />
               </div>
@@ -1205,15 +1281,15 @@ export function SignalFlowEditorModal({
                   type="text"
                   className="pp-onboard-input"
                   value={githubRepo}
-                  placeholder="仓库地址，例如 owner/repo"
+                  placeholder={tr("仓库地址，例如 owner/repo", "Repository, e.g. owner/repo")}
                   onChange={(e) => setGithubRepo(e.target.value)}
                 />
                 {githubEndpoints.length > 1 && (
                   <CapsuleSelect
-                    aria-label="GitHub 账号"
+                    aria-label={tr("GitHub 账号", "GitHub account")}
                     className="pp-onboard-select"
                     variant="compact"
-                    selectedLabel={selectedGithubEndpoint ? selectedGithubEndpoint.label : "选择 GitHub 连接"}
+                    selectedLabel={selectedGithubEndpoint ? selectedGithubEndpoint.label : tr("选择 GitHub 连接", "Select GitHub connection")}
                     value={githubEndpointId}
                     onChange={(e) => setGithubEndpointId(e.target.value)}
                   >
@@ -1240,7 +1316,7 @@ export function SignalFlowEditorModal({
                 type="text"
                 className="pp-onboard-input"
                 value={folderPath}
-                placeholder="本地文件夹绝对路径，例如 /Users/you/Downloads"
+                placeholder={tr("本地文件夹绝对路径，例如 /Users/you/Downloads", "Absolute local folder path, e.g. /Users/you/Downloads")}
                 onChange={(e) => setFolderPath(e.target.value)}
               />
             )}
@@ -1248,28 +1324,39 @@ export function SignalFlowEditorModal({
             {sourceKind === "micro_tool" && (
               enabledMicroTools.length > 0 ? (
                 <CapsuleSelect
-                  aria-label="数据采集小工具"
+                  aria-label={tr("数据采集小工具", "Data collection Micro-Tool")}
                   className="pp-onboard-select"
                   variant="compact"
-                  selectedLabel={selectedSourceTool ? selectedSourceTool.title : "选择小工具"}
+                  selectedLabel={selectedSourceTool ? selectedSourceTool.title : tr("选择小工具", "Select Micro-Tool")}
                   value={sourceToolId}
                   onChange={(e) => setSourceToolId(e.target.value)}
                 >
-                  <option value="">选择小工具…</option>
+                  <option value="">{tr("选择小工具…", "Select Micro-Tool…")}</option>
                   {enabledMicroTools.map((t) => (
                     <option key={t.id} value={t.id}>{t.title}</option>
                   ))}
                 </CapsuleSelect>
               ) : (
                 <div className="pp-auto-readonly-note">
-                  当前还没有自定义小工具。可以先切换到「一句话新建」，点击「交给伙伴对话配置」让伙伴帮你写一个。
+                  {tr(
+                    "当前还没有自定义小工具。可以先切换到「一句话新建」，点击「交给伙伴对话配置」让伙伴帮你写一个。",
+                    "No custom Micro-Tools yet. Switch to \"Quick Create\" and click \"Configure with Partner\" to have a Partner build one for you.",
+                  )}
                 </div>
               )
             )}
 
             {sourceKind === "webhook" && (
               <div className="pp-auto-readonly-note">
-                保存后可向本地回调地址 <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code> 推送 JSON 事件。
+                {isEn ? (
+                  <>
+                    After saving, send JSON events to the local callback URL <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code>.
+                  </>
+                ) : (
+                  <>
+                    保存后可向本地回调地址 <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code> 推送 JSON 事件。
+                  </>
+                )}
               </div>
             )}
 
@@ -1278,7 +1365,7 @@ export function SignalFlowEditorModal({
               <div className="pp-auto-predicate-list">
                 {fieldPredicates.map((pred, idx) => {
                   const valueless = pred.op === "empty" || pred.op === "not_empty";
-                  const opLabel = FIELD_OPS.find((o) => o.value === pred.op)?.label ?? "等于";
+                  const opLabel = fieldOps.find((o) => o.value === pred.op)?.label ?? tr("等于", "Equals");
                   return (
                     <div
                       key={idx}
@@ -1289,18 +1376,18 @@ export function SignalFlowEditorModal({
                         type="text"
                         className="pp-onboard-input"
                         value={pred.field}
-                        placeholder="字段名，如 状态"
+                        placeholder={tr("字段名，如 状态", "Field name, e.g. Status")}
                         onChange={(e) => setFieldPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, field: e.target.value } : p)))}
                       />
                       <CapsuleSelect
-                        aria-label="筛选条件"
+                        aria-label={tr("筛选条件", "Filter operator")}
                         className="pp-onboard-select"
                         variant="compact"
                         selectedLabel={opLabel}
                         value={pred.op}
                         onChange={(e) => setFieldPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, op: e.target.value as SignalFieldOp } : p)))}
                       >
-                        {FIELD_OPS.map((o) => (
+                        {fieldOps.map((o) => (
                           <option key={o.value} value={o.value}>{o.label}</option>
                         ))}
                       </CapsuleSelect>
@@ -1309,14 +1396,14 @@ export function SignalFlowEditorModal({
                           type="text"
                           className="pp-onboard-input"
                           value={String(pred.value ?? "")}
-                          placeholder="匹配值，如 待排查"
+                          placeholder={tr("匹配值，如 待排查", "Match value, e.g. Pending")}
                           onChange={(e) => setFieldPredicates((prev) => prev.map((p, i) => (i === idx ? { ...p, value: e.target.value } : p)))}
                         />
                       )}
                       <button
                         type="button"
                         className="pp-auto-predicate-remove"
-                        aria-label="移除筛选条件"
+                        aria-label={tr("移除筛选条件", "Remove filter condition")}
                         onClick={() => setFieldPredicates((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         ×
@@ -1333,7 +1420,7 @@ export function SignalFlowEditorModal({
                 className="pp-auto-inline-link"
                 onClick={() => setFieldPredicates((prev) => [...prev, { field: "", op: "eq", value: "" }])}
               >
-                + 添加字段筛选条件
+                {tr("+ 添加字段筛选条件", "+ Add field filter")}
               </button>
             </div>
           </div>
@@ -1342,15 +1429,18 @@ export function SignalFlowEditorModal({
           {targetKind !== "run_micro_tool" && targetKind !== "execute_action" && (
             <div className="pp-onboard-field">
               <label className="pp-onboard-label" htmlFor="auto-task-prompt">
-                任务说明
-                <span className="pp-onboard-optional">触发后让伙伴做什么</span>
+                {tr("任务说明", "Task Instructions")}
+                <span className="pp-onboard-optional">{tr("触发后让伙伴做什么", "What your Partner should do when triggered")}</span>
               </label>
               <textarea
                 id="auto-task-prompt"
                 rows={4}
                 className="pp-onboard-textarea"
                 value={promptTemplate}
-                placeholder="像平时派活一样自然描述，例如：先排查问题根因，在隔离工作区修复并跑通测试；完成后整理修复结论，把提 PR 和更新飞书表格状态暂存到草稿箱等我确认。"
+                placeholder={tr(
+                  "像平时派活一样自然描述，例如：先排查问题根因，在隔离工作区修复并跑通测试；完成后整理修复结论，把提 PR 和更新飞书表格状态暂存到草稿箱等我确认。",
+                  "Describe the work naturally, e.g. Investigate the root cause, fix it in an isolated workspace, and verify tests; then summarize the fix and stage the PR and Feishu table update as drafts for my approval.",
+                )}
                 onChange={(e) => setPromptTemplate(e.target.value)}
               />
             </div>
@@ -1359,14 +1449,17 @@ export function SignalFlowEditorModal({
           {/* 4. Single clean review switch */}
           <div className="pp-auto-flat-switch">
             <div className="pp-auto-flat-switch-copy">
-              <span className="pp-auto-flat-switch-title">对外写操作先存草稿，等我确认收尾</span>
+              <span className="pp-auto-flat-switch-title">{tr("对外写操作先存草稿，等我确认收尾", "Stage external writes as drafts for review")}</span>
               <span className="pp-auto-flat-switch-sub">
-                提 PR、改飞书表格、发群回复等会打包到收尾清单里，不中途打断也不盲目外发
+                {tr(
+                  "提 PR、改飞书表格、发群回复等会打包到收尾清单里，不中途打断也不盲目外发",
+                  "PRs, Feishu table edits, and group replies are bundled into a review checklist—no mid-run interruptions or unintended sends",
+                )}
               </span>
             </div>
             <Switch
               checked={writeMode === "stage_for_review"}
-              aria-label="对外写操作先存草稿"
+              aria-label={tr("对外写操作先存草稿", "Stage external writes as drafts")}
               onChange={(e) => setWriteMode(e.target.checked ? "stage_for_review" : "auto")}
             />
           </div>
@@ -1393,9 +1486,11 @@ export function SignalFlowEditorModal({
               >
                 <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
               </svg>
-              <span>更多设置</span>
+              <span>{tr("更多设置", "More Settings")}</span>
               {!showAdvanced && advancedCount > 0 && (
-                <span className="pp-auto-advanced-badge">已设 {advancedCount} 项</span>
+                <span className="pp-auto-advanced-badge">
+                  {tr("已设 {count} 项", "{count} set", { count: advancedCount })}
+                </span>
               )}
             </button>
 
@@ -1403,16 +1498,16 @@ export function SignalFlowEditorModal({
               <div className="pp-project-advanced-body">
                 <div className="pp-auto-modal-grid">
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-agent">负责伙伴</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-agent">{tr("负责伙伴", "Assigned Partner")}</label>
                     <CapsuleSelect
                       id="auto-adv-agent"
                       className="pp-onboard-select"
                       variant="compact"
-                      selectedLabel={selectedAgent ? selectedAgent.name : "自动指派"}
+                      selectedLabel={selectedAgent ? selectedAgent.name : tr("自动指派", "Auto-assign")}
                       value={ownerAgentId}
                       onChange={(e) => setOwnerAgentId(e.target.value)}
                     >
-                      <option value="">自动指派</option>
+                      <option value="">{tr("自动指派", "Auto-assign")}</option>
                       {activeAgents.map((a) => (
                         <option key={a.id} value={a.id}>{a.name}</option>
                       ))}
@@ -1420,16 +1515,16 @@ export function SignalFlowEditorModal({
                   </div>
 
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-project">所属项目</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属项目", "Project")}</label>
                     <CapsuleSelect
                       id="auto-adv-project"
                       className="pp-onboard-select"
                       variant="compact"
-                      selectedLabel={selectedProject ? selectedProject.name : "不归属项目"}
+                      selectedLabel={selectedProject ? selectedProject.name : tr("不归属项目", "No project")}
                       value={projectId}
                       onChange={(e) => setProjectId(e.target.value)}
                     >
-                      <option value="">不归属项目</option>
+                      <option value="">{tr("不归属项目", "No project")}</option>
                       {activeProjects.map((p) => (
                         <option key={p.id} value={p.id}>{p.name}</option>
                       ))}
@@ -1439,24 +1534,24 @@ export function SignalFlowEditorModal({
 
                 <div className="pp-auto-modal-grid">
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-include">包含关键词</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-include">{tr("包含关键词", "Include Keywords")}</label>
                     <input
                       id="auto-adv-include"
                       type="text"
                       className="pp-onboard-input"
                       value={textPattern}
-                      placeholder="选填，支持正则"
+                      placeholder={tr("选填，支持正则", "Optional, regex supported")}
                       onChange={(e) => setTextPattern(e.target.value)}
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-exclude">排除关键词</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-exclude">{tr("排除关键词", "Exclude Keywords")}</label>
                     <input
                       id="auto-adv-exclude"
                       type="text"
                       className="pp-onboard-input"
                       value={excludePattern}
-                      placeholder="选填，支持正则"
+                      placeholder={tr("选填，支持正则", "Optional, regex supported")}
                       onChange={(e) => setExcludePattern(e.target.value)}
                     />
                   </div>
@@ -1465,7 +1560,7 @@ export function SignalFlowEditorModal({
                 <div className="pp-auto-modal-grid">
                   {canManualDryRun && (
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="auto-adv-interval">检查间隔（秒）</label>
+                      <label className="pp-onboard-label" htmlFor="auto-adv-interval">{tr("检查间隔（秒）", "Check Interval (sec)")}</label>
                       <input
                         id="auto-adv-interval"
                         type="number"
@@ -1478,7 +1573,7 @@ export function SignalFlowEditorModal({
                     </div>
                   )}
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-dedup">重复变化处理</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-dedup">{tr("重复变化处理", "Deduplication")}</label>
                     <CapsuleSelect
                       id="auto-adv-dedup"
                       className="pp-onboard-select"
@@ -1487,7 +1582,7 @@ export function SignalFlowEditorModal({
                       value={dedupMode}
                       onChange={(e) => setDedupMode(e.target.value as SignalDedupMode)}
                     >
-                      {DEDUP_OPTIONS.map((opt) => (
+                      {dedupOptions.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                       ))}
                     </CapsuleSelect>
@@ -1496,7 +1591,7 @@ export function SignalFlowEditorModal({
 
                 <div className="pp-auto-modal-grid">
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-conc">同时运行上限</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-conc">{tr("同时运行上限", "Max Concurrent Runs")}</label>
                     <input
                       id="auto-adv-conc"
                       type="number"
@@ -1508,7 +1603,7 @@ export function SignalFlowEditorModal({
                     />
                   </div>
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-daily">每日触发上限</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-daily">{tr("每日触发上限", "Daily Trigger Limit")}</label>
                     <input
                       id="auto-adv-daily"
                       type="number"
@@ -1522,7 +1617,7 @@ export function SignalFlowEditorModal({
                 </div>
 
                 <div className="pp-onboard-field">
-                  <label className="pp-onboard-label" htmlFor="auto-adv-target-mode">执行方式</label>
+                  <label className="pp-onboard-label" htmlFor="auto-adv-target-mode">{tr("执行方式", "Execution Mode")}</label>
                   <CapsuleSelect
                     id="auto-adv-target-mode"
                     className="pp-onboard-select"
@@ -1531,27 +1626,27 @@ export function SignalFlowEditorModal({
                     value={targetKind}
                     onChange={(e) => setTargetKind(e.target.value as SignalTargetConfig["kind"])}
                   >
-                    {TARGET_MODE_OPTIONS.map((opt) => (
+                    {targetModeOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                     {preservedExecuteTarget && (
-                      <option value="execute_action">直接执行/暂存外部动作</option>
+                      <option value="execute_action">{tr("直接执行/暂存外部动作", "Execute / Stage External Action")}</option>
                     )}
                   </CapsuleSelect>
                 </div>
 
                 {targetKind === "run_micro_tool" && (
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-target-tool">执行小工具</label>
+                    <label className="pp-onboard-label" htmlFor="auto-adv-target-tool">{tr("执行小工具", "Micro-Tool to Run")}</label>
                     <CapsuleSelect
                       id="auto-adv-target-tool"
                       className="pp-onboard-select"
                       variant="compact"
-                      selectedLabel={selectedTargetTool ? selectedTargetTool.title : "选择小工具"}
+                      selectedLabel={selectedTargetTool ? selectedTargetTool.title : tr("选择小工具", "Select Micro-Tool")}
                       value={targetToolId}
                       onChange={(e) => setTargetToolId(e.target.value)}
                     >
-                      <option value="">选择小工具…</option>
+                      <option value="">{tr("选择小工具…", "Select Micro-Tool…")}</option>
                       {enabledMicroTools.map((t) => (
                         <option key={t.id} value={t.id}>{t.title}</option>
                       ))}
@@ -1562,22 +1657,22 @@ export function SignalFlowEditorModal({
                 {targetKind === "write_knowledge" && (
                   <div className="pp-auto-modal-grid">
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="auto-adv-wiki-dest">写入去向</label>
+                      <label className="pp-onboard-label" htmlFor="auto-adv-wiki-dest">{tr("写入去向", "Destination")}</label>
                       <CapsuleSelect
                         id="auto-adv-wiki-dest"
                         className="pp-onboard-select"
                         variant="compact"
-                        selectedLabel={wikiDest === "project_wiki" ? "项目 Wiki 文档" : "长期记忆"}
+                        selectedLabel={wikiDest === "project_wiki" ? tr("项目 Wiki 文档", "Project Wiki Doc") : tr("长期记忆", "Long-term Memory")}
                         value={wikiDest}
                         onChange={(e) => setWikiDest(e.target.value as "project_wiki" | "memory")}
                       >
-                        <option value="project_wiki">项目 Wiki 文档</option>
-                        <option value="memory">长期记忆</option>
+                        <option value="project_wiki">{tr("项目 Wiki 文档", "Project Wiki Doc")}</option>
+                        <option value="memory">{tr("长期记忆", "Long-term Memory")}</option>
                       </CapsuleSelect>
                     </div>
                     {wikiDest === "project_wiki" && (
                       <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="auto-adv-wiki-path">文档路径</label>
+                        <label className="pp-onboard-label" htmlFor="auto-adv-wiki-path">{tr("文档路径", "Document Path")}</label>
                         <input
                           id="auto-adv-wiki-path"
                           type="text"
@@ -1595,29 +1690,29 @@ export function SignalFlowEditorModal({
                   <div className="pp-auto-modal-grid">
                     <div className="pp-onboard-field">
                       <label className="pp-onboard-label" htmlFor="auto-adv-table-id">
-                        指定数据表 ID
-                        <span className="pp-onboard-optional">选填</span>
+                        {tr("指定数据表 ID", "Table ID")}
+                        <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
                       </label>
                       <input
                         id="auto-adv-table-id"
                         type="text"
                         className="pp-onboard-input"
                         value={feishuTableId}
-                        placeholder="留空自动识别"
+                        placeholder={tr("留空自动识别", "Auto-detect if empty")}
                         onChange={(e) => setFeishuTableId(e.target.value)}
                       />
                     </div>
                     <div className="pp-onboard-field">
                       <label className="pp-onboard-label" htmlFor="auto-adv-view-id">
-                        指定视图 ID
-                        <span className="pp-onboard-optional">选填</span>
+                        {tr("指定视图 ID", "View ID")}
+                        <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
                       </label>
                       <input
                         id="auto-adv-view-id"
                         type="text"
                         className="pp-onboard-input"
                         value={feishuViewId}
-                        placeholder="留空拉取全表"
+                        placeholder={tr("留空拉取全表", "Fetch entire table if empty")}
                         onChange={(e) => setFeishuViewId(e.target.value)}
                       />
                     </div>
@@ -1627,7 +1722,7 @@ export function SignalFlowEditorModal({
                 {sourceKind === "webhook" && (
                   <div className="pp-auto-modal-grid">
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="auto-adv-slug">回调路径标识</label>
+                      <label className="pp-onboard-label" htmlFor="auto-adv-slug">{tr("回调路径标识", "Callback Path Slug")}</label>
                       <input
                         id="auto-adv-slug"
                         type="text"
@@ -1637,7 +1732,7 @@ export function SignalFlowEditorModal({
                       />
                     </div>
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="auto-adv-secret">验签密钥（选填）</label>
+                      <label className="pp-onboard-label" htmlFor="auto-adv-secret">{tr("验签密钥（选填）", "Signing Secret (Optional)")}</label>
                       <input
                         id="auto-adv-secret"
                         type="text"
@@ -1653,12 +1748,12 @@ export function SignalFlowEditorModal({
                 {sourceKind === "connector_event" && (
                   <div className="pp-auto-flat-switch">
                     <div className="pp-auto-flat-switch-copy">
-                      <span className="pp-auto-flat-switch-title">包含未 @ 机器人的群消息</span>
-                      <span className="pp-auto-flat-switch-sub">关闭后仅在明确 @ 伙伴时触发</span>
+                      <span className="pp-auto-flat-switch-title">{tr("包含未 @ 机器人的群消息", "Include group messages without @mention")}</span>
+                      <span className="pp-auto-flat-switch-sub">{tr("关闭后仅在明确 @ 伙伴时触发", "When off, only triggers when a Partner is explicitly @mentioned")}</span>
                     </div>
                     <Switch
                       checked={includeNonMention}
-                      aria-label="包含未 @ 机器人的群消息"
+                      aria-label={tr("包含未 @ 机器人的群消息", "Include group messages without @mention")}
                       onChange={(e) => setIncludeNonMention(e.target.checked)}
                     />
                   </div>
@@ -1667,12 +1762,12 @@ export function SignalFlowEditorModal({
                 {canManualDryRun && sourceKind !== "web_url" && (
                   <div className="pp-auto-flat-switch">
                     <div className="pp-auto-flat-switch-copy">
-                      <span className="pp-auto-flat-switch-title">首次启用不追溯历史旧数据</span>
-                      <span className="pp-auto-flat-switch-sub">开启后先记住当前内容，只处理后续新增或变化</span>
+                      <span className="pp-auto-flat-switch-title">{tr("首次启用不追溯历史旧数据", "Skip existing history on first enable")}</span>
+                      <span className="pp-auto-flat-switch-sub">{tr("开启后先记住当前内容，只处理后续新增或变化", "Snapshots current items first and only processes future additions or updates")}</span>
                     </div>
                     <Switch
                       checked={seedExisting}
-                      aria-label="首次启用不追溯历史旧数据"
+                      aria-label={tr("首次启用不追溯历史旧数据", "Skip existing history on first enable")}
                       onChange={(e) => setSeedExisting(e.target.checked)}
                     />
                   </div>
@@ -1680,12 +1775,12 @@ export function SignalFlowEditorModal({
 
                 <div className="pp-auto-flat-switch">
                   <div className="pp-auto-flat-switch-copy">
-                    <span className="pp-auto-flat-switch-title">触发前用轻量 AI 二次筛查</span>
-                    <span className="pp-auto-flat-switch-sub">过滤闲聊与噪音，仅对真正值得处理的内容建任务</span>
+                    <span className="pp-auto-flat-switch-title">{tr("触发前用轻量 AI 二次筛查", "Lightweight AI triage before triggering")}</span>
+                    <span className="pp-auto-flat-switch-sub">{tr("过滤闲聊与噪音，仅对真正值得处理的内容建任务", "Filters out chatter and noise so tasks are only created for actionable items")}</span>
                   </div>
                   <Switch
                     checked={aiTriageEnabled}
-                    aria-label="触发前用轻量 AI 二次筛查"
+                    aria-label={tr("触发前用轻量 AI 二次筛查", "Lightweight AI triage before triggering")}
                     onChange={(e) => setAiTriageEnabled(e.target.checked)}
                   />
                 </div>
@@ -1695,7 +1790,7 @@ export function SignalFlowEditorModal({
                     type="text"
                     className="pp-onboard-input"
                     value={aiTriageInstruction}
-                    placeholder="判断标准，例如：仅当消息包含明确报错或客户投诉时放行"
+                    placeholder={tr("判断标准，例如：仅当消息包含明确报错或客户投诉时放行", "Criteria, e.g. Only pass when message reports a clear error or customer complaint")}
                     onChange={(e) => setAiTriageInstruction(e.target.value)}
                   />
                 )}
@@ -1703,14 +1798,21 @@ export function SignalFlowEditorModal({
                 {stagedTemplates.length > 0 && (
                   <div className="pp-auto-readonly-link">
                     <span className="pp-auto-readonly-link-copy">
-                      已附带 {stagedTemplates.length} 项收尾草稿建议（{stagedTemplates.map((t) => t.title).join("、")}）
+                      {tr(
+                        "已附带 {count} 项收尾草稿建议（{titles}）",
+                        "{count} staged draft templates attached ({titles})",
+                        {
+                          count: stagedTemplates.length,
+                          titles: stagedTemplates.map((t) => t.title).join(isEn ? ", " : "、"),
+                        },
+                      )}
                     </span>
                     <button
                       type="button"
                       className="pp-auto-inline-link"
                       onClick={() => setStagedTemplates([])}
                     >
-                      清空
+                      {tr("清空", "Clear")}
                     </button>
                   </div>
                 )}
@@ -1725,7 +1827,15 @@ export function SignalFlowEditorModal({
           {dryRunResult && (
             <div className="pp-auto-dryrun-box">
               <div className="pp-auto-dryrun-summary">
-                试跑结果：读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+                {isEn ? (
+                  <>
+                    Dry run: fetched <strong>{dryRunResult.totalFetched}</strong> · matched <strong>{dryRunResult.matchedCount}</strong> · would trigger <strong>{dryRunResult.wouldDispatchCount}</strong> (no tasks created)
+                  </>
+                ) : (
+                  <>
+                    试跑结果：读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+                  </>
+                )}
               </div>
               {dryRunResult.samples.length > 0 && (
                 <div className="pp-auto-dryrun-samples">
@@ -1738,8 +1848,8 @@ export function SignalFlowEditorModal({
                           data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
                         >
                           {s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")
-                            ? `将触发（${s.resolvedTargetPreview || "任务"}）`
-                            : (s.skipReason || "跳过")}
+                            ? tr("将触发（{target}）", "Will trigger ({target})", { target: s.resolvedTargetPreview || tr("任务", "Task") })
+                            : (s.skipReason || tr("跳过", "Skipped"))}
                         </span>
                       </div>
                       {s.signal.summary && (

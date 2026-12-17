@@ -156,7 +156,11 @@ fn start_apps() -> Result<Vec<StartApp>, String> {
         .map_err(|error| error.to_string())?;
 
     if !output.status.success() {
-        return Err("无法读取 Windows 开始菜单的应用列表。".into());
+        return Err(crate::i18n::tr(
+            "无法读取 Windows 开始菜单的应用列表。",
+            "Unable to read the Windows Start Menu application list.",
+        )
+        .into());
     }
     serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
 }
@@ -178,7 +182,7 @@ pub fn list_apps() -> Result<Vec<super::AppEntry>, String> {
                 apps.push(super::AppEntry {
                     name,
                     alias: String::new(),
-                    location: "开始菜单".into(),
+                    location: crate::i18n::tr("开始菜单", "Start Menu").into(),
                     icon: None,
                     target: path,
                 });
@@ -195,7 +199,7 @@ pub fn list_apps() -> Result<Vec<super::AppEntry>, String> {
                     apps.push(super::AppEntry {
                         name: app.name,
                         alias: String::new(),
-                        location: "应用程序".into(),
+                        location: crate::i18n::tr("应用程序", "Applications").into(),
                         icon: None,
                         target: PathBuf::from(format!(r"shell:AppsFolder\{}", app.app_id)),
                     });
@@ -225,10 +229,14 @@ pub fn open_app(target: &Path) -> Result<(), String> {
     if result as isize > 32 {
         Ok(())
     } else {
-        Err(format!(
-            "Windows 无法打开这个应用（错误 {}）。",
-            result as isize
-        ))
+        Err(if crate::i18n::is_en() {
+            format!(
+                "Windows could not open this application (error {}).",
+                result as isize
+            )
+        } else {
+            format!("Windows 无法打开这个应用（错误 {}）。", result as isize)
+        })
     }
 }
 
@@ -256,14 +264,22 @@ pub fn reveal_path(target: &Path) -> Result<(), String> {
         .arg(format!("/select,{}", target.display()))
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("无法在资源管理器中定位该路径：{error}"))
+        .map_err(|error| {
+            if crate::i18n::is_en() {
+                format!("Unable to reveal this path in File Explorer: {error}")
+            } else {
+                format!("无法在资源管理器中定位该路径：{error}")
+            }
+        })
 }
 
 pub fn run_system_action(action_id: &str) -> Result<(), String> {
     match action_id {
-        "toggle_appearance" => {
-            Err("Windows 暂不支持一键切换深浅色模式，可在「系统设置 → 个性化」中调整。".into())
-        }
+        "toggle_appearance" => Err(crate::i18n::tr(
+            "Windows 暂不支持一键切换深浅色模式，可在「系统设置 → 个性化」中调整。",
+            "One-click Light/Dark mode toggle is not supported on Windows. You can change it in Settings → Personalization.",
+        )
+        .into()),
         "lock_screen" => {
             #[link(name = "user32")]
             extern "system" {
@@ -273,12 +289,16 @@ pub fn run_system_action(action_id: &str) -> Result<(), String> {
             if ok != 0 {
                 Ok(())
             } else {
-                Err("无法锁定屏幕。".into())
+                Err(crate::i18n::tr("无法锁定屏幕。", "Unable to lock screen.").into())
             }
         }
         "open_system_settings" => open_app(Path::new("ms-settings:")),
         "open_trash" => open_app(Path::new("shell:RecycleBinFolder")),
-        _ => Err(format!("不支持的系统动作：{action_id}")),
+        _ => Err(if crate::i18n::is_en() {
+            format!("Unsupported system action: {action_id}")
+        } else {
+            format!("不支持的系统动作：{action_id}")
+        }),
     }
 }
 
@@ -341,7 +361,11 @@ pub(crate) fn synthesize_paste() -> bool {
 }
 
 pub(crate) fn start_voice_dictation(_app: &tauri::AppHandle, _locale: Option<&str>) -> Result<(), String> {
-    Err("当前系统暂不支持原生语音识别。".into())
+    Err(crate::i18n::tr(
+        "当前系统暂不支持原生语音识别。",
+        "Native speech recognition is not supported on this platform.",
+    )
+    .into())
 }
 
 pub(crate) fn stop_voice_dictation() {}

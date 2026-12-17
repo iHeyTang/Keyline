@@ -400,12 +400,22 @@ fn get_store(app: &AppHandle) -> Result<&'static Mutex<FaviconStore>, String> {
     let root = app
         .path()
         .app_data_dir()
-        .map_err(|e| format!("无法获取应用数据目录：{e}"))?
+        .map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Unable to get app data directory: {e}")
+            } else {
+                format!("无法获取应用数据目录：{e}")
+            }
+        })?
         .join("browser-favicons");
     let _ = FAVICON_STORE.set(Mutex::new(FaviconStore::open(root)));
-    FAVICON_STORE
-        .get()
-        .ok_or_else(|| "无法初始化浏览器图标缓存。".to_owned())
+    FAVICON_STORE.get().ok_or_else(|| {
+        crate::i18n::tr(
+            "无法初始化浏览器图标缓存。",
+            "Unable to initialize browser favicon cache.",
+        )
+        .to_owned()
+    })
 }
 
 fn emit_favicons_updated(app: &AppHandle, payload: &FaviconBatchPayload) {
@@ -970,18 +980,36 @@ fn read_chromium_favicons_from_db(
     if !favicons_db_path.is_file() || targets.is_empty() {
         return Ok(json!({ "icons": {}, "matches": [] }));
     }
-    let tmp = tempfile::tempdir().map_err(|e| format!("创建图标临时目录失败：{e}"))?;
+    let tmp = tempfile::tempdir().map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to create temporary favicon directory: {e}")
+        } else {
+            format!("创建图标临时目录失败：{e}")
+        }
+    })?;
     let copy = crate::browser_import::copy_sqlite_with_wal_pub(
         favicons_db_path,
         tmp.path(),
         "Favicons",
     )?;
-    let c_path = CString::new(copy.to_string_lossy().as_bytes())
-        .map_err(|_| "Favicons 路径包含无效字符。".to_owned())?;
-    let targets_str = serde_json::to_string(targets)
-        .map_err(|e| format!("序列化图标查询目标失败：{e}"))?;
-    let c_targets = CString::new(targets_str)
-        .map_err(|_| "图标查询目标包含非法字符。".to_owned())?;
+    let c_path = CString::new(copy.to_string_lossy().as_bytes()).map_err(|_| {
+        crate::i18n::tr("Favicons 路径包含无效字符。", "Favicons path contains invalid characters.")
+            .to_owned()
+    })?;
+    let targets_str = serde_json::to_string(targets).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to serialize favicon query targets: {e}")
+        } else {
+            format!("序列化图标查询目标失败：{e}")
+        }
+    })?;
+    let c_targets = CString::new(targets_str).map_err(|_| {
+        crate::i18n::tr(
+            "图标查询目标包含非法字符。",
+            "Favicon query targets contain invalid characters.",
+        )
+        .to_owned()
+    })?;
 
     let mut out_json: *mut c_char = std::ptr::null_mut();
     let mut out_err: *mut c_char = std::ptr::null_mut();
@@ -1015,10 +1043,28 @@ fn read_chromium_favicons_from_db(
     };
 
     if rc != 0 {
-        return Err(err_str.unwrap_or_else(|| "读取 Chrome Favicons 数据库失败。".into()));
+        return Err(err_str.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "读取 Chrome Favicons 数据库失败。",
+                "Failed to read Chrome Favicons database.",
+            )
+            .into()
+        }));
     }
-    let raw = json_str.ok_or_else(|| "Chrome Favicons 查询返回空结果。".to_owned())?;
-    serde_json::from_str(&raw).map_err(|e| format!("解析 Chrome Favicons 结果失败：{e}"))
+    let raw = json_str.ok_or_else(|| {
+        crate::i18n::tr(
+            "Chrome Favicons 查询返回空结果。",
+            "Chrome Favicons query returned an empty result.",
+        )
+        .to_owned()
+    })?;
+    serde_json::from_str(&raw).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to parse Chrome Favicons result: {e}")
+        } else {
+            format!("解析 Chrome Favicons 结果失败：{e}")
+        }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -1587,9 +1633,13 @@ pub(crate) async fn browser_favicons_resolve(
         let mut missing_urls = Vec::new();
 
         {
-            let store = store_mutex
-                .lock()
-                .map_err(|_| "无法访问浏览器图标缓存锁。".to_owned())?;
+            let store = store_mutex.lock().map_err(|_| {
+                crate::i18n::tr(
+                    "无法访问浏览器图标缓存锁。",
+                    "Unable to acquire browser favicon cache lock.",
+                )
+                .to_owned()
+            })?;
             for raw in &urls {
                 let Some((canonical, origin, hash_opt)) = store.resolve_hash_for_url(raw) else {
                     continue;
@@ -1619,7 +1669,13 @@ pub(crate) async fn browser_favicons_resolve(
         }
     })
     .await
-    .map_err(|e| format!("解析浏览器图标失败：{e}"))?
+    .map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to resolve browser favicons: {e}")
+        } else {
+            format!("解析浏览器图标失败：{e}")
+        }
+    })?
 }
 
 #[cfg(test)]

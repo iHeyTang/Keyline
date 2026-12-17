@@ -272,9 +272,9 @@ test("automation stage defaults to triggered tasks view, exposes config switcher
   const rustSrc = fs.readFileSync(path.join(repoRoot, "src-tauri/src/agent.rs"), "utf8");
 
   assert.match(viewsSrc, /useState<AutomationStageViewMode>\("tasks"\)/);
-  assert.match(viewsSrc, /aria-label="自动化视图模式"/);
-  assert.match(viewsSrc, />\s*运行任务\s*</);
-  assert.match(viewsSrc, />\s*规则配置\s*</);
+  assert.match(viewsSrc, /aria-label=(?:"自动化视图模式"|\{tr\("自动化视图模式",)/);
+  assert.match(viewsSrc, />(?:\s*运行任务\s*|\s*\{tr\("运行任务",[^}]*\}\s*)</);
+  assert.match(viewsSrc, />(?:\s*规则配置\s*|\s*\{tr\("规则配置",[^}]*\}\s*)</);
   assert.match(viewsSrc, /method:\s*"automation_tasks_list"/);
   assert.match(viewsSrc, /className="pp-auto-back-btn"/);
   assert.match(viewsSrc, /automationDetailMatterId && renderMatterDetail/);
@@ -427,7 +427,7 @@ test("automations is promoted to primary sidebar nav (Cmd+4) with dedicated work
 
   // Primary nav renders 自动化 (Cmd+4) with activity badge/dot, mounts AutomationsWorkspaceView, and wires Cmd+4
   assert.match(workspaceSrc, /<NavIcon kind="automations" \/>/);
-  assert.match(workspaceSrc, /<span className="pp-nav-label">自动化<\/span>/);
+  assert.match(workspaceSrc, /<span className="pp-nav-label">(?:自动化|\{tr\("自动化",[^}]*\})<\/span>/);
   assert.match(workspaceSrc, /key === "4"/);
   assert.match(workspaceSrc, /section === "automations" && \(/);
   assert.match(workspaceSrc, /<AutomationsWorkspaceView\b/);

@@ -20,6 +20,7 @@ import {
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { fetchSystemPermissions } from "../shared/system-permissions";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
+import { useI18n } from "../shared/i18n";
 import {
   defaultDesktopPetMofli,
   resolveDesktopPetMofli,
@@ -33,6 +34,7 @@ export {
 };
 
 export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotifications?: () => void } = {}) {
+  const { tr } = useI18n();
   const caps = usePlatformCapabilities();
   const [settings, setSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
@@ -135,7 +137,8 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     };
   }, [refreshNotifyPerm]);
 
-  const persist = useCallback(async (next: DesktopPetSettingsRecord, notice = "已同步到桌面宠物") => {
+  const persist = useCallback(async (next: DesktopPetSettingsRecord, notice?: string) => {
+    const resolvedNotice = notice ?? tr("已同步到桌面宠物", "Synced to Desktop Pet");
     const seq = ++saveSeqRef.current;
     const normalized: DesktopPetSettingsRecord = {
       ...next,
@@ -158,12 +161,12 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       setSettings(saved);
       settingsRef.current = saved;
       setNameInput(saved.name || "Keyline");
-      showStatusNotice(notice, 1800);
+      showStatusNotice(resolvedNotice, 1800);
     } catch (failure) {
       if (!mountedRef.current || saveSeqRef.current !== seq) return;
-      setError(typeof failure === "string" ? failure : "保存桌宠设置失败。");
+      setError(typeof failure === "string" ? failure : tr("保存桌宠设置失败。", "Failed to save Desktop Pet settings."));
     }
-  }, [showStatusNotice]);
+  }, [showStatusNotice, tr]);
 
   const flushPendingSize = useCallback(() => {
     if (sizeThrottleTimerRef.current !== null) {
@@ -175,9 +178,9 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     pendingSizeRef.current = null;
     void persist(
       { ...settingsRef.current, size: targetSize },
-      `桌宠大小已设为 ${targetSize} px`,
+      tr("桌宠大小已设为 {size} px", "Desktop Pet size set to {size} px", { size: targetSize }),
     );
-  }, [persist]);
+  }, [persist, tr]);
 
   const handleSlideSize = useCallback((rawSize: number) => {
     const nextSize = clampDesktopPetSize(rawSize);
@@ -195,11 +198,11 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
         pendingSizeRef.current = null;
         void persist(
           { ...settingsRef.current, size: target },
-          `桌宠大小已设为 ${target} px`,
+          tr("桌宠大小已设为 {size} px", "Desktop Pet size set to {size} px", { size: target }),
         );
       }, 45);
     }
-  }, [persist]);
+  }, [persist, tr]);
 
   const handleCommitSizeDrag = useCallback(() => {
     sizeDraggingRef.current = false;
@@ -216,9 +219,9 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     const nextSize = clampDesktopPetSize(presetSize);
     void persist(
       { ...settingsRef.current, size: nextSize },
-      `桌宠大小已设为 ${nextSize} px`,
+      tr("桌宠大小已设为 {size} px", "Desktop Pet size set to {size} px", { size: nextSize }),
     );
-  }, [persist]);
+  }, [persist, tr]);
 
   const handleToggleVisible = async (nextVisible: boolean) => {
     if (busyToggle) return;
@@ -232,7 +235,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       }
       setVisible(nextVisible);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "切换桌宠状态失败。");
+      setError(typeof failure === "string" ? failure : tr("切换桌宠状态失败。", "Failed to toggle Desktop Pet visibility."));
     } finally {
       setBusyToggle(false);
     }
@@ -256,37 +259,52 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     [settings.mofli],
   );
 
+  const getSizePresetLabel = (preset: { id: string; label: string }) => {
+    switch (preset.id) {
+      case "sm":
+        return tr("小", "S");
+      case "md":
+        return tr("中", "M");
+      case "lg":
+        return tr("大", "L");
+      case "xl":
+        return tr("超大", "XL");
+      default:
+        return preset.label;
+    }
+  };
+
   return (
     <div className="pp-mofli-editor">
       <div className="pp-set-section">
         <div className="pp-set-section-head">
-          <h3>常驻与交互</h3>
+          <h3>{tr("常驻与交互", "Presence & Interaction")}</h3>
           {statusNotice && <span className="pp-set-hint">{statusNotice}</span>}
         </div>
         <div className="pp-set-card">
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="desktop-pet-visible">在桌面显示桌宠</label>
-              <SettingsInfoTip content="独立悬浮于所有桌面之上，用于全局任务提醒、审批提示与快速交代任务。" />
+              <label className="pp-set-label" htmlFor="desktop-pet-visible">{tr("在桌面显示桌宠", "Show Desktop Pet")}</label>
+              <SettingsInfoTip content={tr("独立悬浮于所有桌面之上，用于全局任务提醒、审批提示与快速交代任务。", "Floats above all desktops for global task alerts, approval prompts, and quick task dispatch.")} />
             </div>
             <div className="pp-set-control">
               <Switch
                 id="desktop-pet-visible"
                 checked={visible}
                 disabled={busyToggle}
-                aria-label="在桌面显示桌宠"
+                aria-label={tr("在桌面显示桌宠", "Show Desktop Pet")}
                 onChange={(e) => { void handleToggleVisible(e.target.checked); }}
               />
             </div>
           </div>
 
           <div className="pp-set-row">
-            <label className="pp-set-label" htmlFor="desktop-pet-startup">随 Keyline 启动自动显示</label>
+            <label className="pp-set-label" htmlFor="desktop-pet-startup">{tr("随 Keyline 启动自动显示", "Show automatically on Keyline launch")}</label>
             <div className="pp-set-control">
               <Switch
                 id="desktop-pet-startup"
                 checked={settings.showOnStartup}
-                aria-label="随 Keyline 启动自动显示"
+                aria-label={tr("随 Keyline 启动自动显示", "Show automatically on Keyline launch")}
                 onChange={(e) => {
                   void persist({ ...settings, showOnStartup: e.target.checked });
                 }}
@@ -297,11 +315,11 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
           <div className="pp-set-row pp-set-row-stack">
             <div className="pp-set-row-stack-head">
               <div className="pp-set-label-wrap">
-                <label className="pp-set-label" htmlFor="desktop-pet-size">桌宠大小</label>
-                <SettingsInfoTip content="调整悬浮桌宠的显示尺寸（64–156 px），拖动滑块或点选档位可实时生效。" />
+                <label className="pp-set-label" htmlFor="desktop-pet-size">{tr("桌宠大小", "Desktop Pet Size")}</label>
+                <SettingsInfoTip content={tr("调整悬浮桌宠的显示尺寸（64–156 px），拖动滑块或点选档位可实时生效。", "Adjust the floating Desktop Pet size (64–156 px). Drag the slider or pick a preset to apply live.")} />
               </div>
               <div className="pp-pet-size-head-right">
-                <div className="pp-pet-size-presets" role="group" aria-label="桌宠尺寸预设">
+                <div className="pp-pet-size-presets" role="group" aria-label={tr("桌宠尺寸预设", "Desktop Pet size presets")}>
                   {DESKTOP_PET_SIZE_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
@@ -310,7 +328,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                       data-active={currentSize === preset.size ? "true" : undefined}
                       onClick={() => handleSelectSizePreset(preset.size)}
                     >
-                      {preset.label}
+                      {getSizePresetLabel(preset)}
                     </button>
                   ))}
                 </div>
@@ -327,8 +345,8 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                 max={DESKTOP_PET_MAX_SIZE}
                 step={DESKTOP_PET_SIZE_STEP}
                 value={currentSize}
-                aria-label="桌宠大小"
-                aria-valuetext={`${currentSize} 像素`}
+                aria-label={tr("桌宠大小", "Desktop Pet Size")}
+                aria-valuetext={tr("{size} 像素", "{size} px", { size: currentSize })}
                 style={{ "--pp-pet-size-pct": `${sizePercent}%` } as CSSProperties}
                 onPointerDown={() => { sizeDraggingRef.current = true; }}
                 onPointerUp={handleCommitSizeDrag}
@@ -342,19 +360,19 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
 
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="desktop-pet-bubble-notifications">桌宠优先弹出提醒气泡</label>
-              <SettingsInfoTip content="桌宠显示时，任务交付、待拍板审批与紧急消息优先从桌宠上方弹出气泡提示，不重复刷系统横幅；桌宠隐藏或关闭此项时自动回退系统通知。" />
+              <label className="pp-set-label" htmlFor="desktop-pet-bubble-notifications">{tr("桌宠优先弹出提醒气泡", "Prefer Desktop Pet notification bubbles")}</label>
+              <SettingsInfoTip content={tr("桌宠显示时，任务交付、待拍板审批与紧急消息优先从桌宠上方弹出气泡提示，不重复刷系统横幅；桌宠隐藏或关闭此项时自动回退系统通知。", "When the Desktop Pet is visible, task deliveries, Needs Decision approvals, and urgent alerts appear as bubbles above the pet without duplicating system banners. Automatically falls back to system notifications when hidden or disabled.")} />
             </div>
             <div className="pp-set-control">
               <Switch
                 id="desktop-pet-bubble-notifications"
                 checked={settings.bubbleNotifications !== false}
-                aria-label="桌宠优先弹出提醒气泡"
+                aria-label={tr("桌宠优先弹出提醒气泡", "Prefer Desktop Pet notification bubbles")}
                 onChange={(e) => {
                   const nextVal = e.target.checked;
                   void persist(
                     { ...settings, bubbleNotifications: nextVal },
-                    nextVal ? "已开启桌宠提醒气泡" : "已改为仅走系统通知",
+                    nextVal ? tr("已开启桌宠提醒气泡", "Desktop Pet notification bubbles enabled") : tr("已改为仅走系统通知", "Switched to system notifications only"),
                   );
                 }}
               />
@@ -363,8 +381,8 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
 
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="desktop-notifications-enabled">系统通知提醒</label>
-              <SettingsInfoTip content="桌宠未显示或关闭桌宠气泡时，通过系统横幅送达提醒，点击可直达对应界面。" />
+              <label className="pp-set-label" htmlFor="desktop-notifications-enabled">{tr("系统通知提醒", "System Notifications")}</label>
+              <SettingsInfoTip content={tr("桌宠未显示或关闭桌宠气泡时，通过系统横幅送达提醒，点击可直达对应界面。", "Delivers alerts via system banners when the Desktop Pet is hidden or bubbles are off. Click a banner to jump straight to the relevant view.")} />
             </div>
             <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
               {caps.nativeNotifications ? (
@@ -391,19 +409,19 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                             setError(feedback.error);
                           }
                         })
-                        .catch((failure) => setError(typeof failure === "string" ? failure : "发送测试通知失败。"))
+                        .catch((failure) => setError(typeof failure === "string" ? failure : tr("发送测试通知失败。", "Failed to send test notification.")))
                         .finally(() => {
                           setTestingNotify(false);
                           refreshNotifyPerm();
                         });
                     }}
                   >
-                    {testingNotify ? "发送中…" : "测试通知"}
+                    {testingNotify ? tr("发送中…", "Sending…") : tr("测试通知", "Test Notification")}
                   </Button>
                   <Switch
                     id="desktop-notifications-enabled"
                     checked={notificationsEnabled}
-                    aria-label="系统通知提醒"
+                    aria-label={tr("系统通知提醒", "System Notifications")}
                     onChange={(e) => {
                       const next = e.target.checked;
                       setNotificationsEnabled(next);
@@ -411,19 +429,19 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                       void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
                         .then((saved) => {
                           if (saved) setNotificationsEnabled(saved.enabled);
-                          showStatusNotice(next ? "已开启系统通知" : "已关闭系统通知", 1800);
+                          showStatusNotice(next ? tr("已开启系统通知", "System notifications enabled") : tr("已关闭系统通知", "System notifications disabled"), 1800);
                           if (next) refreshNotifyPerm();
                         })
-                        .catch((failure) => setError(typeof failure === "string" ? failure : "保存通知设置失败。"));
+                        .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存通知设置失败。", "Failed to save notification settings.")));
                     }}
                   />
                 </>
               ) : (
-                <span className="pp-set-hint">当前平台暂未提供原生横幅通知</span>
+                <span className="pp-set-hint">{tr("当前平台暂未提供原生横幅通知", "Native banner notifications are not available on this platform")}</span>
               )}
               {onOpenNotifications && (
                 <Button variant="text" size="small" onClick={onOpenNotifications}>
-                  详细设置 →
+                  {tr("详细设置 →", "More Settings →")}
                 </Button>
               )}
             </div>
@@ -439,7 +457,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
           )}
 
           <div className="pp-set-row">
-            <label className="pp-set-label" htmlFor="desktop-pet-name">桌宠称呼</label>
+            <label className="pp-set-label" htmlFor="desktop-pet-name">{tr("桌宠称呼", "Desktop Pet Name")}</label>
             <input
               id="desktop-pet-name"
               type="text"
@@ -464,13 +482,13 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       <MofliAvatarEditor
         value={resolvedMofli}
         partnerName={settings.name || "Keyline"}
-        actionsLabel="全局运行态动作试看（任务推进 / 待拍板 / 完成时自动联动）"
+        actionsLabel={tr("全局运行态动作试看（任务推进 / 待拍板 / 完成时自动联动）", "Global status animations preview (automatically reacts to In Progress / Needs Decision / Completed)")}
         hasCustomOverride={Boolean(settings.mofli)}
         onChange={(nextConfig) => {
           void persist({ ...settings, mofli: nextConfig as AgentMofliConfig });
         }}
         onResetDefault={() => {
-          void persist({ ...settings, mofli: undefined }, "已恢复默认桌宠形象");
+          void persist({ ...settings, mofli: undefined }, tr("已恢复默认桌宠形象", "Restored default Desktop Pet appearance"));
         }}
       />
     </div>

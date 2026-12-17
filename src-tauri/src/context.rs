@@ -303,14 +303,35 @@ impl ContextFolder {
                 .take(8)
                 .map(|(ext, n)| format!("{ext} ×{n}"))
                 .collect();
-            format!("常见文件类型：{}\n", parts.join("、"))
+            if crate::i18n::is_en() {
+                format!("Common file types: {}\n", parts.join(", "))
+            } else {
+                format!("常见文件类型：{}\n", parts.join("、"))
+            }
         };
 
-        let header = format!(
-            "顶层共 {dir_count} 个子文件夹、{file_count} 个文件\n{ext_summary}"
-        );
+        let header = if crate::i18n::is_en() {
+            let dirs_word = if dir_count == 1 {
+                "subfolder"
+            } else {
+                "subfolders"
+            };
+            let files_word = if file_count == 1 { "file" } else { "files" };
+            format!("Top level: {dir_count} {dirs_word}, {file_count} {files_word}\n{ext_summary}")
+        } else {
+            format!("顶层共 {dir_count} 个子文件夹、{file_count} 个文件\n{ext_summary}")
+        };
         let tree_excerpt = if lines.is_empty() {
-            format!("{header}（空目录或无可见项）")
+            if crate::i18n::is_en() {
+                format!("{header}(Empty directory or no visible items)")
+            } else {
+                format!("{header}（空目录或无可见项）")
+            }
+        } else if crate::i18n::is_en() {
+            format!(
+                "{header}Directory structure (top 2 levels excerpt):\n{}",
+                lines.join("\n")
+            )
         } else {
             format!("{header}目录结构（前 2 层节选）：\n{}", lines.join("\n"))
         };
@@ -333,7 +354,11 @@ impl ContextFolder {
                     if let Ok(text) = std::str::from_utf8(&buf) {
                         let snippet: String = text.trim().chars().take(MAX_DOC_CHARS).collect();
                         if !snippet.is_empty() {
-                            readme_excerpt = Some(format!("【{candidate} 节选】\n{snippet}"));
+                            readme_excerpt = Some(if crate::i18n::is_en() {
+                                format!("[{candidate} excerpt]\n{snippet}")
+                            } else {
+                                format!("【{candidate} 节选】\n{snippet}")
+                            });
                             break;
                         }
                     }
@@ -466,11 +491,11 @@ impl ContextFile {
     }
 
     pub(crate) fn read(&self, max: usize) -> Result<Vec<u8>, String> {
-        let error = "无法读取选中的文件。";
+        let error = crate::i18n::tr("无法读取选中的文件。", "Could not read the selected file.");
         let mut file = self.file.lock().map_err(|_| error)?;
         let size = file.metadata().map_err(|_| error)?.len();
         if size > max as u64 {
-            return Err("文件超出读取限制。".into());
+            return Err(crate::i18n::tr("文件超出读取限制。", "File exceeds the read size limit.").into());
         }
         file.seek(SeekFrom::Start(0)).map_err(|_| error)?;
         let mut bytes = Vec::with_capacity(size as usize);
@@ -479,13 +504,13 @@ impl ContextFile {
             .read_to_end(&mut bytes)
             .map_err(|_| error)?;
         if bytes.len() > max {
-            return Err("文件超出读取限制。".into());
+            return Err(crate::i18n::tr("文件超出读取限制。", "File exceeds the read size limit.").into());
         }
         Ok(bytes)
     }
 
     pub(crate) fn read_prefix(&self, max: usize) -> Result<Vec<u8>, String> {
-        let error = "无法读取选中的文件。";
+        let error = crate::i18n::tr("无法读取选中的文件。", "Could not read the selected file.");
         let mut file = self.file.lock().map_err(|_| error)?;
         let size = file.metadata().map_err(|_| error)?.len();
         let cap = size.min(max as u64) as usize;
@@ -499,7 +524,7 @@ impl ContextFile {
     }
 
     pub(crate) fn read_range(&self, offset: u64, max_len: usize) -> Result<(Vec<u8>, u64), String> {
-        let error = "无法读取选中的文件。";
+        let error = crate::i18n::tr("无法读取选中的文件。", "Could not read the selected file.");
         let mut file = self.file.lock().map_err(|_| error)?;
         let total_len = file.metadata().map_err(|_| error)?.len();
         if offset >= total_len || max_len == 0 {
@@ -522,7 +547,10 @@ impl ContextFile {
     }
 
     pub(crate) fn copy_to(&self, destination: &Path) -> Result<u64, String> {
-        let error = "无法读取或暂存选中的文件。";
+        let error = crate::i18n::tr(
+            "无法读取或暂存选中的文件。",
+            "Could not read or stage the selected file.",
+        );
         let mut file = self.file.lock().map_err(|_| error)?;
         file.seek(SeekFrom::Start(0)).map_err(|_| error)?;
         let mut options = OpenOptions::new();
@@ -586,7 +614,13 @@ impl ContextImage {
                     .collect::<String>()
             })
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| format!("随境图片.{extension}"));
+            .unwrap_or_else(|| {
+                if crate::i18n::is_en() {
+                    format!("context-image.{extension}")
+                } else {
+                    format!("随境图片.{extension}")
+                }
+            });
         Some(Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
@@ -762,7 +796,11 @@ pub(crate) fn set_context_hold_duration(
     hold_duration_ms: u32,
 ) -> Result<ContextPermissionStatus, String> {
     if !HOLD_MS_RANGE.contains(&hold_duration_ms) {
-        return Err("请输入 1 到 60000 之间的整数毫秒数。".into());
+        return Err(crate::i18n::tr(
+            "请输入 1 到 60000 之间的整数毫秒数。",
+            "Please enter an integer between 1 and 60000 milliseconds.",
+        )
+        .into());
     }
     let _guard = CONFIG_WRITE.lock().map_err(|e| e.to_string())?;
     persist_gesture_preference(&app, HOLD_MS_FILE, hold_duration_ms.to_string().as_bytes())?;
@@ -808,7 +846,11 @@ pub(crate) async fn open_context_permissions(input: Option<ContextField>) -> Res
                 .status()
                 .map_err(|error| error.to_string())?;
             if !status.success() {
-                return Err("无法打开系统权限设置。".into());
+                return Err(crate::i18n::tr(
+                    "无法打开系统权限设置。",
+                    "Could not open system permission settings.",
+                )
+                .into());
             }
             Ok(())
         })

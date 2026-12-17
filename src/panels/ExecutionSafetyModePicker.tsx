@@ -6,6 +6,7 @@ import {
   resolveEffectiveSafetyMode,
   resolveSafetyModeEngineHint,
 } from "../shared/execution-safety-modes.ts";
+import { useI18n } from "../shared/i18n";
 
 function SafetyModeIcon({ mode }: { mode: ExecutionSafetyMode }) {
   if (mode === "full_auto") {
@@ -53,7 +54,7 @@ export function ExecutionSafetyModePicker({
   partnerName,
   partnerDefaultMode,
   sessionOverrideMode,
-  scopeLabel = "当前会话",
+  scopeLabel,
   provider,
   disabled = false,
   savingDefault = false,
@@ -72,6 +73,8 @@ export function ExecutionSafetyModePicker({
   onResetToDefault?: () => void;
   onSetAsPartnerDefault?: (mode: ExecutionSafetyMode) => Promise<void> | void;
 }) {
+  const { tr } = useI18n();
+  const resolvedScopeLabel = scopeLabel ?? tr("当前会话", "this session");
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -116,8 +119,24 @@ export function ExecutionSafetyModePicker({
         aria-expanded={open}
         title={
           isOverridden
-            ? `审批方式：${currentMeta.shortLabel}（${scopeLabel}已覆盖 · 伙伴默认：${EXECUTION_SAFETY_MODE_META[defaultMode].shortLabel}）· ${engineHint}`
-            : `审批方式：${currentMeta.shortLabel}（${engineHint}）`
+            ? tr(
+              "审批方式：{current}（{scopeLabel}已覆盖 · 伙伴默认：{fallback}）· {engineHint}",
+              "Approval mode: {current} (overridden for {scopeLabel} · Partner default: {fallback}) · {engineHint}",
+              {
+                current: currentMeta.shortLabel,
+                scopeLabel: resolvedScopeLabel,
+                fallback: EXECUTION_SAFETY_MODE_META[defaultMode].shortLabel,
+                engineHint,
+              },
+            )
+            : tr(
+              "审批方式：{current}（{engineHint}）",
+              "Approval mode: {current} ({engineHint})",
+              {
+                current: currentMeta.shortLabel,
+                engineHint,
+              },
+            )
         }
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => setOpen((prev) => !prev)}
@@ -142,9 +161,9 @@ export function ExecutionSafetyModePicker({
       </button>
 
       {open && (
-        <div className="pp-safety-popover" role="menu" aria-label="选择审批方式">
+        <div className="pp-safety-popover" role="menu" aria-label={tr("选择审批方式", "Choose approval mode")}>
           <div className="pp-safety-popover-head">
-            <span className="pp-safety-popover-title">审批方式</span>
+            <span className="pp-safety-popover-title">{tr("审批方式", "Approval Mode")}</span>
             {provider?.name && (
               <span className="pp-safety-popover-engine pp-mono">{provider.name}</span>
             )}
@@ -180,7 +199,7 @@ export function ExecutionSafetyModePicker({
                   <span className="pp-safety-option-copy">
                     <span className="pp-safety-option-top">
                       <span className="pp-safety-option-name">{meta.shortLabel}</span>
-                      {isDefault && <span className="pp-safety-default-tag">伙伴默认</span>}
+                      {isDefault && <span className="pp-safety-default-tag">{tr("伙伴默认", "Partner default")}</span>}
                     </span>
                     <span className="pp-safety-option-desc">{meta.description}</span>
                     <span className="pp-safety-option-hint">{hint}</span>
@@ -210,7 +229,7 @@ export function ExecutionSafetyModePicker({
                       setOpen(false);
                     }}
                   >
-                    恢复默认
+                    {tr("恢复默认", "Reset to default")}
                   </button>
                 )}
                 <button
@@ -223,12 +242,20 @@ export function ExecutionSafetyModePicker({
                     });
                   }}
                 >
-                  {savingDefault ? "保存中…" : `设为${partnerName ? `「${partnerName}」` : "伙伴"}默认`}
+                  {savingDefault
+                    ? tr("保存中…", "Saving…")
+                    : partnerName
+                      ? tr("设为「{partnerName}」默认", "Set as default for {partnerName}", { partnerName })
+                      : tr("设为伙伴默认", "Set as Partner default")}
                 </button>
               </>
             ) : (
               <span className="pp-safety-popover-note">
-                默认继承伙伴策略，切换仅对{scopeLabel}生效
+                {tr(
+                  "默认继承伙伴策略，切换仅对{scopeLabel}生效",
+                  "Inherits the Partner's default policy; changes apply only to {scopeLabel}",
+                  { scopeLabel: resolvedScopeLabel },
+                )}
               </span>
             )}
           </div>

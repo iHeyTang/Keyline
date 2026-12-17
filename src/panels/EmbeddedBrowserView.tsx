@@ -50,17 +50,28 @@ import {
   syncBrowserViewport,
 } from "../shared/browser-viewport";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { tr, useI18n } from "../shared/i18n";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
 import { EmbeddedBrowserStartPage } from "./EmbeddedBrowserStartPage";
 import "./embedded-browser.css";
 
-const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
-  login: "登录",
-  captcha: "验证码",
-  payment: "支付确认",
-  confirm_submit: "提交确认",
-  manual_step: "手动操作",
-};
+function getTakeoverReasonText(
+  reason: BrowserTakeoverReason,
+  trFn: typeof tr = tr,
+): string {
+  switch (reason) {
+    case "login":
+      return trFn("登录", "Sign-in");
+    case "captcha":
+      return trFn("验证码", "CAPTCHA");
+    case "payment":
+      return trFn("支付确认", "Payment Confirmation");
+    case "confirm_submit":
+      return trFn("提交确认", "Submit Confirmation");
+    case "manual_step":
+      return trFn("手动操作", "Manual Action");
+  }
+}
 
 type BrowserDrawerTab = "groups" | "bookmarks" | "history" | "actions";
 
@@ -101,7 +112,7 @@ function errorText(err: unknown): string {
   if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
     return (err as { message: string }).message;
   }
-  return "操作失败，请重试。";
+  return tr("操作失败，请重试。", "Action failed. Please try again.");
 }
 
 function formatClock(ts: number): string {
@@ -112,12 +123,12 @@ function formatClock(ts: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-function formatHistoryTime(ts: number): string {
+function formatHistoryTime(ts: number, trFn: typeof tr = tr): string {
   if (!ts || ts <= 0) return "";
   const now = Date.now();
   const diff = now - ts;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 60_000) return trFn("刚刚", "Just now");
+  if (diff < 3_600_000) return trFn("{n} 分钟前", "{n}m ago", { n: Math.floor(diff / 60_000) });
   const d = new Date(ts);
   const today = new Date(now);
   const isSameDay =
@@ -132,32 +143,41 @@ function formatHistoryTime(ts: number): string {
   return `${mon}-${day}`;
 }
 
-function displayTabTitle(tab: BrowserTabSnapshot): string {
+function displayTabTitle(tab: BrowserTabSnapshot, trFn: typeof tr = tr): string {
   if (tab.title && tab.title.trim()) return tab.title.trim();
-  if (isBlankBrowserUrl(tab.url)) return "新标签页";
+  if (isBlankBrowserUrl(tab.url)) return trFn("新标签页", "New Tab");
   return displayBrowserHost(tab.url) || tab.url;
 }
 
-function tabOwnerTooltip(tab: BrowserTabSnapshot): string {
-  const title = displayTabTitle(tab);
+function tabOwnerTooltip(tab: BrowserTabSnapshot, trFn: typeof tr = tr): string {
+  const title = displayTabTitle(tab, trFn);
   const host = displayBrowserHost(tab.url);
+  const hostPart = host ? ` (${host})` : "";
   if (tab.owner.kind === "user") {
     const scopePart = tab.owner.taskTitle || tab.owner.agentName;
     if (scopePart) {
-      return `${title}${host ? ` (${host})` : ""}\n归属：${scopePart}`;
+      return trFn("{title}{hostPart}\n归属：{scope}", "{title}{hostPart}\nOwner: {scope}", {
+        title,
+        hostPart,
+        scope: scopePart,
+      });
     }
     return host ? `${title}\n${host}` : title;
   }
   const stateLabel = tab.controlState === "awaiting_human"
-    ? "等待接管"
+    ? trFn("等待接管", "Awaiting takeover")
     : tab.controlState === "human"
-      ? "手动接管中"
+      ? trFn("手动接管中", "Manual takeover")
       : tab.controlState === "agent"
-        ? "伙伴操作中"
-        : "已完成 / 空闲";
-  const scopePart = tab.owner.taskTitle || "对话";
-  const agentPart = tab.owner.agentName || "伙伴";
-  return `${title}${host ? ` (${host})` : ""}\n归属：${scopePart} · ${agentPart} · ${stateLabel}`;
+        ? trFn("伙伴操作中", "Partner active")
+        : trFn("已完成 / 空闲", "Done / Idle");
+  const scopePart = tab.owner.taskTitle || trFn("对话", "Conversation");
+  const agentPart = tab.owner.agentName || trFn("伙伴", "Partner");
+  return trFn(
+    "{title}{hostPart}\n归属：{scope} · {agent} · {state}",
+    "{title}{hostPart}\nOwner: {scope} · {agent} · {state}",
+    { title, hostPart, scope: scopePart, agent: agentPart, state: stateLabel },
+  );
 }
 
 function OmniboxSuggestionLeadingIcon({ item }: { item: BrowserOmniboxSuggestion }) {
@@ -222,6 +242,7 @@ export function EmbeddedBrowserView({
   preferredTabId,
   onOpenSettings,
 }: EmbeddedBrowserViewProps) {
+  const { tr, locale } = useI18n();
   const omniboxIme = useImeCompositionGuard();
   const ownerTokenRef = useRef<symbol>(Symbol("embedded-browser-viewport"));
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -578,15 +599,15 @@ export function EmbeddedBrowserView({
         .map((t) => ({
           tabId: t.tabId,
           url: t.url,
-          title: displayTabTitle(t),
-          ownerLabel: t.owner.kind === "agent" ? (t.owner.agentName || "伙伴") : "我的页签",
+          title: displayTabTitle(t, tr),
+          ownerLabel: t.owner.kind === "agent" ? (t.owner.agentName || tr("伙伴", "Partner")) : tr("我的页签", "My Tabs"),
         })),
       bookmarks: library.bookmarks,
       quickSites: library.quickSites,
       history: library.history,
       limit: 6,
     });
-  }, [omniboxFocused, omniboxEdited, urlDraft, allTabs, library.bookmarks, library.quickSites, library.history]);
+  }, [omniboxFocused, omniboxEdited, urlDraft, allTabs, library.bookmarks, library.quickSites, library.history, tr, locale]);
 
   const omniboxPanelOpen = omniboxSuggestions.length > 0;
 
@@ -967,7 +988,7 @@ export function EmbeddedBrowserView({
               <div
                 key={bm.id}
                 className="eb-group-row eb-lib-row eb-tree-bookmark"
-                title={`${bm.title}\n${bm.url}\n点击打开 · ⌘ 点击新页签`}
+                title={tr("{title}\n{url}\n点击打开 · ⌘ 点击新页签", "{title}\n{url}\nClick to open · ⌘-Click for new tab", { title: bm.title, url: bm.url })}
                 onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
               >
                 <BrowserFavicon
@@ -990,8 +1011,8 @@ export function EmbeddedBrowserView({
                   <button
                     type="button"
                     className="eb-group-row-close"
-                    title="添加到起始页「常用网站」"
-                    aria-label={`将 ${bm.title} 添加到常用网站`}
+                    title={tr("添加到起始页「常用网站」", "Add to Start Page \"Quick Sites\"")}
+                    aria-label={tr("将 {title} 添加到常用网站", "Add {title} to Quick Sites", { title: bm.title })}
                     onClick={(e) => {
                       e.stopPropagation();
                       addQuickSiteItem(bm.url, bm.title);
@@ -1002,8 +1023,8 @@ export function EmbeddedBrowserView({
                   <button
                     type="button"
                     className="eb-group-row-close"
-                    title="删除书签"
-                    aria-label={`删除书签 ${bm.title}`}
+                    title={tr("删除书签", "Delete bookmark")}
+                    aria-label={tr("删除书签 {title}", "Delete bookmark {title}", { title: bm.title })}
                     onClick={(e) => {
                       e.stopPropagation();
                       removeBookmarkById(bm.id);
@@ -1096,7 +1117,7 @@ export function EmbeddedBrowserView({
         } else {
           taskGroups.set(key, {
             scopeKey: key,
-            title: tab.owner.taskTitle || `${tab.owner.agentName || "伙伴"} 的对话`,
+            title: tab.owner.taskTitle || tr("{agent} 的对话", "{agent}'s conversation", { agent: tab.owner.agentName || tr("伙伴", "Partner") }),
             colorIndex: tab.owner.groupColorIndex ?? 0,
             tabs: [tab],
           });
@@ -1108,14 +1129,14 @@ export function EmbeddedBrowserView({
       userTabs,
       taskGroups: Array.from(taskGroups.values()),
     };
-  }, [allTabs]);
+  }, [allTabs, tr]);
 
   const awaitingCount = localSnapshot?.awaitingTakeoverCount ?? 0;
 
   const renderTabPill = (tab: BrowserTabSnapshot) => {
     const isActive = tab.tabId === activeTab?.tabId;
     const isAgent = tab.owner.kind === "agent";
-    const agentInitial = (tab.owner.agentName || "伙").slice(0, 1);
+    const agentInitial = (tab.owner.agentName || tr("伙", "P")).slice(0, 1);
     const showDot = isAgent && (
       tab.controlState === "agent"
       || tab.controlState === "awaiting_human"
@@ -1132,7 +1153,7 @@ export function EmbeddedBrowserView({
         data-active={isActive ? "true" : undefined}
         data-owner={tab.owner.kind}
         data-group-color={isAgent ? String(tab.owner.groupColorIndex ?? 0) : undefined}
-        title={tabOwnerTooltip(tab)}
+        title={tabOwnerTooltip(tab, tr)}
         onClick={() => { void handleActivateTab(tab.tabId); }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -1159,11 +1180,11 @@ export function EmbeddedBrowserView({
           )}
           {showDot && <span className="eb-tab-state-dot" data-state={tab.controlState} />}
         </span>
-        <span className="eb-tab-title">{displayTabTitle(tab)}</span>
+        <span className="eb-tab-title">{displayTabTitle(tab, tr)}</span>
         <button
           type="button"
           className="eb-tab-close"
-          aria-label={`关闭页签 ${displayTabTitle(tab)}`}
+          aria-label={tr("关闭页签 {title}", "Close tab {title}", { title: displayTabTitle(tab, tr) })}
           onClick={(e) => {
             e.stopPropagation();
             void handleCloseTab(tab.tabId);
@@ -1179,14 +1200,14 @@ export function EmbeddedBrowserView({
 
   const tabStripContent = (
     <>
-      <div className="eb-tab-scroll" role="tablist" aria-label="浏览器页签">
+      <div className="eb-tab-scroll" role="tablist" aria-label={tr("浏览器页签", "Browser tabs")}>
         {visibleTabs.map(renderTabPill)}
       </div>
       <button
         type="button"
         className="eb-icon-btn"
-        title="新建页签 (⌘T)"
-        aria-label="新建页签"
+        title={tr("新建页签 (⌘T)", "New tab (⌘T)")}
+        aria-label={tr("新建页签", "New tab")}
         onClick={() => { void handleNewTab(""); }}
       >
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
@@ -1218,10 +1239,10 @@ export function EmbeddedBrowserView({
             type="button"
             className="eb-scope-toggle"
             data-active={splitFilterActive ? "true" : undefined}
-            title={splitFilterActive ? "当前仅显示本对话页签，点击查看全部页签" : "当前显示全部页签，点击仅看本对话"}
+            title={splitFilterActive ? tr("当前仅显示本对话页签，点击查看全部页签", "Showing tabs for this conversation only. Click to show all tabs") : tr("当前显示全部页签，点击仅看本对话", "Showing all tabs. Click to show only this conversation")}
             onClick={() => setSplitFilterActive((v) => !v)}
           >
-            {splitFilterActive ? `当前 ${scopedTabs.length}` : `全部 ${allTabs.length}`}
+            {splitFilterActive ? tr("当前 {count}", "Current {count}", { count: scopedTabs.length }) : tr("全部 {count}", "All {count}", { count: allTabs.length })}
           </button>
         )}
         <div className="eb-header-right">
@@ -1230,7 +1251,7 @@ export function EmbeddedBrowserView({
             className="eb-count-btn"
             data-active={drawerTab === "groups" ? "true" : undefined}
             data-warn={awaitingCount > 0 ? "true" : undefined}
-            title="按任务与伙伴查看全部页签"
+            title={tr("按任务与伙伴查看全部页签", "View all tabs by task and partner")}
             onClick={() => setDrawerTab((prev) => (prev === "groups" ? null : "groups"))}
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
@@ -1243,8 +1264,8 @@ export function EmbeddedBrowserView({
             type="button"
             className="eb-icon-btn"
             data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
-            title="书签、历史与操作记录"
-            aria-label="书签、历史与操作记录"
+            title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+            aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
             onClick={() => {
               setDrawerTab((prev) => (
                 prev === "bookmarks" || prev === "history" || prev === "actions"
@@ -1267,8 +1288,8 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            title="后退 (⌘[)"
-            aria-label="后退"
+            title={tr("后退 (⌘[)", "Back (⌘[)")}
+            aria-label={tr("后退", "Back")}
             disabled={!activeTab?.canGoBack}
             onClick={() => { void handleNavigate("back"); }}
           >
@@ -1279,8 +1300,8 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            title="前进 (⌘])"
-            aria-label="前进"
+            title={tr("前进 (⌘])", "Forward (⌘])")}
+            aria-label={tr("前进", "Forward")}
             disabled={!activeTab?.canGoForward}
             onClick={() => { void handleNavigate("forward"); }}
           >
@@ -1291,8 +1312,8 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            title={activeTab?.isLoading ? "停止加载" : "刷新 (⌘R)"}
-            aria-label={activeTab?.isLoading ? "停止加载" : "刷新"}
+            title={activeTab?.isLoading ? tr("停止加载", "Stop loading") : tr("刷新 (⌘R)", "Reload (⌘R)")}
+            aria-label={activeTab?.isLoading ? tr("停止加载", "Stop loading") : tr("刷新", "Reload")}
             disabled={!activeTabHasLivePage}
             onClick={() => { void handleNavigate(activeTab?.isLoading ? "stop" : "reload"); }}
           >
@@ -1327,7 +1348,7 @@ export function EmbeddedBrowserView({
             type="text"
             className="eb-omnibox-input"
             value={urlDraft}
-            placeholder="输入网址、书签或历史关键词，回车前往…"
+            placeholder={tr("输入网址、书签或历史关键词，回车前往…", "Enter URL, bookmark, or history keyword, then press Enter…")}
             onFocus={(e) => {
               addressFocusedRef.current = true;
               setOmniboxFocused(true);
@@ -1357,8 +1378,8 @@ export function EmbeddedBrowserView({
                 type="button"
                 className="eb-omnibox-star"
                 data-bookmarked={designModeTabId === activeTab.tabId ? "true" : undefined}
-                title={designModeTabId === activeTab.tabId ? "退出页面元素点选（Design Mode）" : "点选页面元素添加批注（指哪改哪）"}
-                aria-label="点选页面元素添加批注"
+                title={designModeTabId === activeTab.tabId ? tr("退出页面元素点选（Design Mode）", "Exit element picker (Design Mode)") : tr("点选页面元素添加批注（指哪改哪）", "Pick a page element to annotate (Point & Edit)")}
+                aria-label={tr("点选页面元素添加批注", "Pick a page element to annotate")}
                 aria-pressed={designModeTabId === activeTab.tabId}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
@@ -1388,8 +1409,8 @@ export function EmbeddedBrowserView({
               <button
                 type="button"
                 className="eb-omnibox-star"
-                title="引用当前网页或选中内容到输入框"
-                aria-label="引用当前网页到对话"
+                title={tr("引用当前网页或选中内容到输入框", "Quote current page or selection to composer")}
+                aria-label={tr("引用当前网页到对话", "Quote current page to conversation")}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   void invoke<{ markdownSnippet?: string; title?: string; url?: string }>("agent_workspace_rpc", {
@@ -1411,15 +1432,15 @@ export function EmbeddedBrowserView({
               <button
                 type="button"
                 className="eb-omnibox-star"
-                title="定时监控此页面变化（仅在内容变化时通知）"
-                aria-label="监控此页变化"
+                title={tr("定时监控此页面变化（仅在内容变化时通知）", "Monitor this page on a schedule (notify only on changes)")}
+                aria-label={tr("监控此页变化", "Monitor page changes")}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   void invoke("agent_workspace_rpc", {
                     method: "browser_watch_page",
                     args: {
                       url: activeTab.url,
-                      title: displayTabTitle(activeTab),
+                      title: displayTabTitle(activeTab, tr),
                       cadence: "daily",
                       ...(scope?.channelId ? { channelId: scope.channelId } : {}),
                       ...(scope?.agentId ? { agentId: scope.agentId } : {}),
@@ -1436,11 +1457,11 @@ export function EmbeddedBrowserView({
                 type="button"
                 className="eb-omnibox-star"
                 data-bookmarked={activeTabBookmarked ? "true" : undefined}
-                title={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
-                aria-label={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
+                title={activeTabBookmarked ? tr("取消收藏此页", "Remove bookmark") : tr("收藏此页到书签", "Bookmark this page")}
+                aria-label={activeTabBookmarked ? tr("取消收藏此页", "Remove bookmark") : tr("收藏此页到书签", "Bookmark this page")}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
-                  toggleCurrentPageBookmark(activeTab.url, displayTabTitle(activeTab));
+                  toggleCurrentPageBookmark(activeTab.url, displayTabTitle(activeTab, tr));
                 }}
               >
                 {activeTabBookmarked ? (
@@ -1458,16 +1479,16 @@ export function EmbeddedBrowserView({
         </form>
 
         {activeIsAgentRunning && activeTab && (
-          <div className="eb-agent-pill" title="直接点击下方网页也会自动暂停伙伴">
+          <div className="eb-agent-pill" title={tr("直接点击下方网页也会自动暂停伙伴", "Clicking the page below also pauses the partner automatically")}>
             <span className="eb-agent-pill-dot" />
-            <span>{activeTab.owner.agentName || "伙伴"}</span>
+            <span>{activeTab.owner.agentName || tr("伙伴", "Partner")}</span>
             <button
               type="button"
               className="eb-agent-pill-btn"
               disabled={busy}
               onClick={() => { void runRpc("browser_takeover_begin", { tabId: activeTab.tabId }); }}
             >
-              接管
+              {tr("接管", "Take Over")}
             </button>
           </div>
         )}
@@ -1482,7 +1503,7 @@ export function EmbeddedBrowserView({
 
       {/* Slim Hierarchical Bookmarks Bar (native macOS cascading NSMenu for folders) */}
       {showBookmarksBar && (
-        <div className="eb-bookmarks-bar" role="navigation" aria-label="书签栏">
+        <div className="eb-bookmarks-bar" role="navigation" aria-label={tr("书签栏", "Bookmarks bar")}>
           <div className="eb-bookmarks-bar-scroll">
             {bookmarksBarEntries.map((entry) => {
               if (entry.kind === "folder") {
@@ -1493,7 +1514,7 @@ export function EmbeddedBrowserView({
                     type="button"
                     className="eb-bm-bar-item eb-bm-bar-folder"
                     data-active={isFolderOpen ? "true" : undefined}
-                    title={`${entry.name}（${entry.node.totalCount} 项）\n点击展开多级菜单 · ⌘ 点击菜单项新页签打开`}
+                    title={tr("{name}（{count} 项）\n点击展开多级菜单 · ⌘ 点击菜单项新页签打开", "{name} ({count} items)\nClick to open menu · ⌘-Click an item to open in new tab", { name: entry.name, count: entry.node.totalCount })}
                     onClick={(e) => {
                       void handleOpenBookmarkBarFolderMenu(entry.node, e.currentTarget);
                     }}
@@ -1513,7 +1534,7 @@ export function EmbeddedBrowserView({
                   key={bm.id}
                   type="button"
                   className="eb-bm-bar-item"
-                  title={`${bm.title}\n${bm.url}\n点击打开 · ⌘ 点击新建页签`}
+                  title={tr("{title}\n{url}\n点击打开 · ⌘ 点击新建页签", "{title}\n{url}\nClick to open · ⌘-Click for new tab", { title: bm.title, url: bm.url })}
                   onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
                 >
                   <BrowserFavicon
@@ -1530,10 +1551,10 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-bm-bar-more"
-            title="在侧边栏查看全部书签"
+            title={tr("在侧边栏查看全部书签", "View all bookmarks in sidebar")}
             onClick={() => openDrawerTab("bookmarks")}
           >
-            全部 ({library.bookmarks.length})
+            {tr("全部 ({count})", "All ({count})", { count: library.bookmarks.length })}
           </button>
         </div>
       )}
@@ -1541,7 +1562,7 @@ export function EmbeddedBrowserView({
       {/* In-Flow Design Mode Status & Picked Element Annotation Card (always above WKWebView) */}
       {designModeTabId && activeTab?.tabId === designModeTabId && (
         <div className="kl-browser-picker-bar" role="status">
-          <span>指哪改哪已开启：点击下方网页任意元素即可添加定点修订批注（按 Esc 退出）</span>
+          <span>{tr("指哪改哪已开启：点击下方网页任意元素即可添加定点修订批注（按 Esc 退出）", "Point & Edit active: click any element below to add a targeted revision note (press Esc to exit)")}</span>
           <button
             type="button"
             className="kl-review-dock-link"
@@ -1554,15 +1575,15 @@ export function EmbeddedBrowserView({
               }).catch(() => {});
             }}
           >
-            退出点选
+            {tr("退出点选", "Exit Picker")}
           </button>
         </div>
       )}
 
       {pickedElement && (
-        <div className="kl-browser-picked-card" role="region" aria-label="网页元素批注">
+        <div className="kl-browser-picked-card" role="region" aria-label={tr("网页元素批注", "Web element annotation")}>
           <div className="kl-browser-picked-head">
-            <span className="kl-review-kind-pill" data-kind="web_element">网页元素</span>
+            <span className="kl-review-kind-pill" data-kind="web_element">{tr("网页元素", "Web Element")}</span>
             <span className="kl-browser-picked-selector" title={pickedElement.cssSelector}>
               {pickedElement.cssSelector || `<${pickedElement.tagName}>`}
             </span>
@@ -1574,7 +1595,7 @@ export function EmbeddedBrowserView({
             <button
               type="button"
               className="kl-review-item-remove"
-              aria-label="取消元素批注"
+              aria-label={tr("取消元素批注", "Cancel element annotation")}
               onClick={() => {
                 setPickedElement(null);
                 setPickedComment("");
@@ -1613,7 +1634,7 @@ export function EmbeddedBrowserView({
               ref={pickedInputRef}
               type="text"
               className="kl-review-inline-input"
-              placeholder="告诉伙伴这个元素要怎么改（如：圆角改 8px、间距调宽）…"
+              placeholder={tr("告诉伙伴这个元素要怎么改（如：圆角改 8px、间距调宽）…", "Tell Partner how to change this element (e.g., 8px radius, wider spacing)…")}
               value={pickedComment}
               onChange={(e) => setPickedComment(e.target.value)}
               onKeyDown={(e) => {
@@ -1629,7 +1650,7 @@ export function EmbeddedBrowserView({
               className="kl-sel-popover-trigger"
               disabled={!pickedComment.trim()}
             >
-              加入修订篮
+              {tr("加入修订篮", "Add to Review Queue")}
             </button>
           </form>
         </div>
@@ -1637,7 +1658,7 @@ export function EmbeddedBrowserView({
 
       {/* In-Flow Omnibox Autocomplete Panel (always above WKWebView, never clipped!) */}
       {omniboxPanelOpen && (
-        <div className="eb-omnibox-panel" role="listbox" aria-label="地址栏联想建议">
+        <div className="eb-omnibox-panel" role="listbox" aria-label={tr("地址栏联想建议", "Address bar suggestions")}>
           {omniboxSuggestions.map((item, idx) => (
             <button
               key={item.id}
@@ -1671,14 +1692,23 @@ export function EmbeddedBrowserView({
             {activeTab.controlState === "awaiting_human" ? (
               <>
                 <strong>
-                  {activeTab.owner.agentName || "伙伴"}等待{activeTab.takeoverReason ? TAKEOVER_REASON_TEXT[activeTab.takeoverReason] : "接管"}
+                  {tr("{agent}等待{reason}", "{agent} waiting for {reason}", {
+                    agent: activeTab.owner.agentName || tr("伙伴", "Partner"),
+                    reason: activeTab.takeoverReason
+                      ? getTakeoverReasonText(activeTab.takeoverReason, tr)
+                      : tr("接管", "Takeover"),
+                  })}
                 </strong>
-                {activeTab.takeoverSummary ? `：${activeTab.takeoverSummary}` : " — 请直接在下方网页完成操作"}
+                {activeTab.takeoverSummary
+                  ? tr("：{summary}", ": {summary}", { summary: activeTab.takeoverSummary })
+                  : tr(" — 请直接在下方网页完成操作", " — please complete this directly in the page below")}
               </>
             ) : (
               <>
-                <strong>你正在手动操作</strong>
-                （{activeTab.owner.agentName || "伙伴"}已暂停，完成后点击交还即可继续）
+                <strong>{tr("你正在手动操作", "Manual control active")}</strong>
+                {tr("（{agent}已暂停，完成后点击交还即可继续）", " ({agent} is paused; click Hand Back when done to resume)", {
+                  agent: activeTab.owner.agentName || tr("伙伴", "Partner"),
+                })}
               </>
             )}
           </span>
@@ -1690,7 +1720,7 @@ export function EmbeddedBrowserView({
               disabled={busy}
               onClick={() => { void runRpc("browser_takeover_resume", { tabId: activeTab.tabId }); }}
             >
-              {activeTab.controlState === "awaiting_human" ? "已完成，交还继续" : "交还继续"}
+              {activeTab.controlState === "awaiting_human" ? tr("已完成，交还继续", "Done, Hand Back") : tr("交还继续", "Hand Back")}
             </button>
             <button
               type="button"
@@ -1699,7 +1729,7 @@ export function EmbeddedBrowserView({
               disabled={busy}
               onClick={() => { void runRpc("browser_takeover_resume", { tabId: activeTab.tabId, cancel: true }); }}
             >
-              停止
+              {tr("停止", "Stop")}
             </button>
           </div>
         </div>
@@ -1708,7 +1738,7 @@ export function EmbeddedBrowserView({
       {error && (
         <div className="eb-error-strip" role="alert">
           <span>{error}</span>
-          <button type="button" className="eb-error-close" onClick={() => setError("")} aria-label="关闭提示">×</button>
+          <button type="button" className="eb-error-close" onClick={() => setError("")} aria-label={tr("关闭提示", "Dismiss alert")}>×</button>
         </div>
       )}
 
@@ -1758,12 +1788,12 @@ export function EmbeddedBrowserView({
               className="eb-drawer"
               aria-label={
                 renderedDrawerTab === "groups"
-                  ? "全部页签分组"
+                  ? tr("全部页签分组", "All tab groups")
                   : renderedDrawerTab === "bookmarks"
-                    ? "浏览器书签"
+                    ? tr("浏览器书签", "Browser bookmarks")
                     : renderedDrawerTab === "history"
-                      ? "浏览历史"
-                      : "页签操作记录"
+                      ? tr("浏览历史", "Browsing history")
+                      : tr("页签操作记录", "Tab activity log")
               }
             >
               <div className="eb-drawer-head">
@@ -1775,7 +1805,7 @@ export function EmbeddedBrowserView({
                     data-active={renderedDrawerTab === "groups" ? "true" : undefined}
                     onClick={() => openDrawerTab("groups")}
                   >
-                    页签
+                    {tr("页签", "Tabs")}
                   </button>
                   <button
                     type="button"
@@ -1784,7 +1814,7 @@ export function EmbeddedBrowserView({
                     data-active={renderedDrawerTab === "bookmarks" ? "true" : undefined}
                     onClick={() => openDrawerTab("bookmarks")}
                   >
-                    书签
+                    {tr("书签", "Bookmarks")}
                   </button>
                   <button
                     type="button"
@@ -1793,7 +1823,7 @@ export function EmbeddedBrowserView({
                     data-active={renderedDrawerTab === "history" ? "true" : undefined}
                     onClick={() => openDrawerTab("history")}
                   >
-                    历史
+                    {tr("历史", "History")}
                   </button>
                   <button
                     type="button"
@@ -1802,13 +1832,13 @@ export function EmbeddedBrowserView({
                     data-active={renderedDrawerTab === "actions" ? "true" : undefined}
                     onClick={() => openDrawerTab("actions")}
                   >
-                    操作
+                    {tr("操作", "Activity")}
                   </button>
                 </div>
                 <button
                   type="button"
                   className="eb-icon-btn"
-                  aria-label="收起侧栏"
+                  aria-label={tr("收起侧栏", "Collapse sidebar")}
                   onClick={() => setDrawerTab(null)}
                 >
                   <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
@@ -1820,7 +1850,7 @@ export function EmbeddedBrowserView({
               <div className="eb-drawer-body">
                 {renderedDrawerTab === "groups" && (
                 allTabs.length === 0 ? (
-                  <div className="eb-drawer-empty">暂无已打开的页签</div>
+                  <div className="eb-drawer-empty">{tr("暂无已打开的页签", "No open tabs")}</div>
                 ) : (
                   <>
                     {groupedTabs.awaiting.length > 0 && (
@@ -1828,7 +1858,7 @@ export function EmbeddedBrowserView({
                         <div className="eb-group-header">
                           <span className="eb-group-header-left">
                             <span className="eb-group-accent" style={{ background: "#f59e0b" }} />
-                            <span className="eb-group-name">等待接管（{groupedTabs.awaiting.length}）</span>
+                            <span className="eb-group-name">{tr("等待接管（{count}）", "Awaiting Takeover ({count})", { count: groupedTabs.awaiting.length })}</span>
                           </span>
                         </div>
                         {groupedTabs.awaiting.map((tab) => (
@@ -1839,9 +1869,9 @@ export function EmbeddedBrowserView({
                             onClick={() => { void handleActivateTab(tab.tabId); }}
                           >
                             <span className="eb-group-row-copy">
-                              <span className="eb-group-row-title">{displayTabTitle(tab)}</span>
+                              <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
                               <span className="eb-group-row-meta">
-                                {tab.owner.agentName || "伙伴"} · {tab.takeoverReason ? TAKEOVER_REASON_TEXT[tab.takeoverReason] : "接管"}
+                                {tab.owner.agentName || tr("伙伴", "Partner")} · {tab.takeoverReason ? getTakeoverReasonText(tab.takeoverReason, tr) : tr("接管", "Takeover")}
                               </span>
                             </span>
                           </div>
@@ -1853,7 +1883,7 @@ export function EmbeddedBrowserView({
                       <div className="eb-group-block">
                         <div className="eb-group-header">
                           <span className="eb-group-header-left">
-                            <span className="eb-group-name">我的页签（{groupedTabs.userTabs.length}）</span>
+                            <span className="eb-group-name">{tr("我的页签（{count}）", "My Tabs ({count})", { count: groupedTabs.userTabs.length })}</span>
                           </span>
                         </div>
                         {groupedTabs.userTabs.map((tab) => (
@@ -1875,13 +1905,13 @@ export function EmbeddedBrowserView({
                               )}
                             />
                             <span className="eb-group-row-copy">
-                              <span className="eb-group-row-title">{displayTabTitle(tab)}</span>
-                              <span className="eb-group-row-meta">{displayBrowserHost(tab.url) || "新标签页"}</span>
+                              <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
+                              <span className="eb-group-row-meta">{displayBrowserHost(tab.url) || tr("新标签页", "New Tab")}</span>
                             </span>
                             <button
                               type="button"
                               className="eb-group-row-close"
-                              aria-label="关闭页签"
+                              aria-label={tr("关闭页签", "Close tab")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void handleCloseTab(tab.tabId);
@@ -1904,10 +1934,10 @@ export function EmbeddedBrowserView({
                           <button
                             type="button"
                             className="eb-group-clear"
-                            title="关闭该任务全部页签"
+                            title={tr("关闭该任务全部页签", "Close all tabs for this task")}
                             onClick={() => { void runRpc("browser_tabs_close_scope", { scopeKey: group.scopeKey }); }}
                           >
-                            全关
+                            {tr("全关", "Close All")}
                           </button>
                         </div>
                         {group.tabs.map((tab) => (
@@ -1918,16 +1948,16 @@ export function EmbeddedBrowserView({
                             onClick={() => { void handleActivateTab(tab.tabId); }}
                           >
                             <span className="eb-group-row-copy">
-                              <span className="eb-group-row-title">{displayTabTitle(tab)}</span>
+                              <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
                               <span className="eb-group-row-meta">
-                                {tab.owner.agentName || "伙伴"}
+                                {tab.owner.agentName || tr("伙伴", "Partner")}
                                 {displayBrowserHost(tab.url) ? ` · ${displayBrowserHost(tab.url)}` : ""}
                               </span>
                             </span>
                             <button
                               type="button"
                               className="eb-group-row-close"
-                              aria-label="关闭页签"
+                              aria-label={tr("关闭页签", "Close tab")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void handleCloseTab(tab.tabId);
@@ -1951,18 +1981,18 @@ export function EmbeddedBrowserView({
                         type="text"
                         className="eb-drawer-search"
                         value={bookmarkQuery}
-                        placeholder="搜索书签标题、网址或文件夹…"
+                        placeholder={tr("搜索书签标题、网址或文件夹…", "Search bookmark titles, URLs, or folders…")}
                         onChange={(e) => setBookmarkQuery(e.target.value)}
                       />
                     </div>
                   )}
 
                   {library.bookmarks.length === 0 ? (
-                    <div className="eb-drawer-empty">暂无已保存的书签</div>
+                    <div className="eb-drawer-empty">{tr("暂无已保存的书签", "No saved bookmarks")}</div>
                   ) : bookmarkTreeRoots.length === 0 ? (
-                    <div className="eb-drawer-empty">未找到匹配的书签</div>
+                    <div className="eb-drawer-empty">{tr("未找到匹配的书签", "No matching bookmarks found")}</div>
                   ) : (
-                    <div className="eb-bm-tree" role="tree" aria-label="书签目录树">
+                    <div className="eb-bm-tree" role="tree" aria-label={tr("书签目录树", "Bookmark tree")}>
                       {bookmarkTreeRoots.map((root) => renderBookmarkTreeNode(root, 0))}
                     </div>
                   )}
@@ -1977,7 +2007,7 @@ export function EmbeddedBrowserView({
                         type="text"
                         className="eb-drawer-search"
                         value={historyQuery}
-                        placeholder="搜索历史标题或网址…"
+                        placeholder={tr("搜索历史标题或网址…", "Search history titles or URLs…")}
                         onChange={(e) => setHistoryQuery(e.target.value)}
                       />
                       <div className="eb-drawer-tool-row">
@@ -1986,23 +2016,23 @@ export function EmbeddedBrowserView({
                           className="eb-drawer-mini-btn"
                           onClick={() => clearBrowserHistory()}
                         >
-                          清空历史
+                          {tr("清空历史", "Clear History")}
                         </button>
                       </div>
                     </div>
                   )}
 
                   {library.history.length === 0 ? (
-                    <div className="eb-drawer-empty">暂无浏览历史</div>
+                    <div className="eb-drawer-empty">{tr("暂无浏览历史", "No browsing history")}</div>
                   ) : filteredHistory.length === 0 ? (
-                    <div className="eb-drawer-empty">未找到匹配的历史记录</div>
+                    <div className="eb-drawer-empty">{tr("未找到匹配的历史记录", "No matching history entries found")}</div>
                   ) : (
                     <div className="eb-group-block">
                       {filteredHistory.map((entry) => (
                         <div
                           key={entry.url}
                           className="eb-group-row eb-lib-row"
-                          title={`${entry.title}\n${entry.url}\n点击打开 · ⌘ 点击新页签`}
+                          title={tr("{title}\n{url}\n点击打开 · ⌘ 点击新页签", "{title}\n{url}\nClick to open · ⌘-Click for new tab", { title: entry.title, url: entry.url })}
                           onClick={(e) => handleOpenSavedUrl(entry.url, e.metaKey || e.ctrlKey)}
                         >
                           <BrowserFavicon
@@ -2021,15 +2051,15 @@ export function EmbeddedBrowserView({
                             <span className="eb-group-row-title">{entry.title}</span>
                             <span className="eb-group-row-meta">
                               {displayBrowserHost(entry.url) || entry.url}
-                              {entry.lastVisitAt > 0 ? ` · ${formatHistoryTime(entry.lastVisitAt)}` : ""}
+                              {entry.lastVisitAt > 0 ? ` · ${formatHistoryTime(entry.lastVisitAt, tr)}` : ""}
                               {entry.source === "chrome" ? " · Chrome" : ""}
                             </span>
                           </span>
                           <button
                             type="button"
                             className="eb-group-row-close"
-                            title="移除此历史记录"
-                            aria-label={`移除历史 ${entry.title}`}
+                            title={tr("移除此历史记录", "Remove from history")}
+                            aria-label={tr("移除历史 {title}", "Remove history item {title}", { title: entry.title })}
                             onClick={(e) => {
                               e.stopPropagation();
                               removeHistoryEntryByUrl(entry.url);
@@ -2046,7 +2076,7 @@ export function EmbeddedBrowserView({
 
               {renderedDrawerTab === "actions" && (
                 activeActions.length === 0 ? (
-                  <div className="eb-drawer-empty">当前页签暂无操作记录</div>
+                  <div className="eb-drawer-empty">{tr("当前页签暂无操作记录", "No activity logged for this tab")}</div>
                 ) : (
                   <div className="eb-log-list">
                     {activeActions.map((item) => (
@@ -2077,7 +2107,7 @@ export function EmbeddedBrowserView({
                       <circle cx="8" cy="8" r="2.2" />
                       <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
                     </svg>
-                    <span>浏览器设置…</span>
+                    <span>{tr("浏览器设置…", "Browser Settings…")}</span>
                   </button>
                 </div>
               )}

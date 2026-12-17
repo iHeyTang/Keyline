@@ -23,6 +23,7 @@ import {
 } from "../../packages/agent/code-syntax.ts";
 import { renderHighlightedCode } from "../shared/code-highlight";
 import { parseUserBubbleContent } from "../shared/composer-syntax";
+import { useI18n } from "../shared/i18n";
 import {
   remarkUserMessageMarkdown,
   transformUserMarkdownUrl,
@@ -62,6 +63,7 @@ function UserMarkdownCodeBlock({
   children: ReactNode;
   preProps: Record<string, unknown>;
 }) {
+  const { tr } = useI18n();
   const [copied, setCopied] = useState(false);
   const effectiveLang = useMemo(() => {
     const normalized = normalizeCodeLanguage(language);
@@ -86,13 +88,13 @@ function UserMarkdownCodeBlock({
   return (
     <div className="pp-user-md-code-block" data-language={effectiveLang !== "plain" ? effectiveLang : undefined}>
       {source.trim().length > 0 && (
-        <div className="pp-user-md-code-actions" role="toolbar" aria-label="代码块操作">
+        <div className="pp-user-md-code-actions" role="toolbar" aria-label={tr("代码块操作", "Code block actions")}>
           <button
             type="button"
             className="pp-user-md-code-copy"
             onClick={handleCopy}
           >
-            {copied ? "已复制" : "复制"}
+            {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
           </button>
         </div>
       )}
@@ -175,6 +177,7 @@ const UserMarkdownSpan = ({
   children,
   ...rest
 }: UserSyntaxSpanProps) => {
+  const { tr } = useI18n();
   const { onOpenAgent } = useContext(UserMessageRenderContext);
 
   if (isUserSyntax !== "true" || !kind) {
@@ -185,13 +188,13 @@ const UserMarkdownSpan = ({
   const canOpenPartner = kind === "partner" && Boolean(onOpenAgent && agentId);
   const title = kind === "partner"
     ? (canOpenPartner
-        ? `点击前往与「${agentName ?? rawText.slice(1)}」的对话`
-        : `提及伙伴：${agentName ?? rawText.slice(1)}`)
+        ? tr("点击前往与「{name}」的对话", "Open conversation with {name}", { name: agentName ?? rawText.slice(1) })
+        : tr("提及伙伴：{name}", "Mentioned Partner: {name}", { name: agentName ?? rawText.slice(1) }))
     : kind === "command"
-      ? (commandTitle ? `指令：${commandTitle}` : `指令：${rawText}`)
+      ? tr("指令：{command}", "Command: {command}", { command: commandTitle || rawText })
       : kind === "skill"
-        ? `技能：${skillName ?? rawText.slice(1)}`
-        : `引用路径：${filePath ?? rawText.slice(1)}`;
+        ? tr("技能：{name}", "Skill: {name}", { name: skillName ?? rawText.slice(1) })
+        : tr("引用路径：{path}", "Referenced path: {path}", { path: filePath ?? rawText.slice(1) });
 
   return (
     <span
@@ -221,11 +224,14 @@ const UserMarkdownImage: Components["img"] = ({ node: _, alt }) => (
   alt ? <span className="pp-user-md-image">{alt}</span> : null
 );
 
-const UserMarkdownTable: Components["table"] = ({ node: _, children }) => (
-  <div className="pp-user-md-table" role="region" aria-label="表格" tabIndex={0}>
-    <table>{children}</table>
-  </div>
-);
+const UserMarkdownTable: Components["table"] = ({ node: _, children }) => {
+  const { tr } = useI18n();
+  return (
+    <div className="pp-user-md-table" role="region" aria-label={tr("表格", "Table")} tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  );
+};
 
 // Keep component identities module-stable so React never unmounts/remounts
 // interactive <a> or @partner pill nodes mid-click across parent re-renders.

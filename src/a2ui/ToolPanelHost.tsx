@@ -11,6 +11,7 @@ import {
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import { Button } from "../../packages/ui/index.js";
 import { getSecretInputCopy } from "../shared/approval-presentation.ts";
+import { tr as trCurrent, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
 import { getBuiltinA2UIController } from "./builtin-controllers";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
@@ -53,6 +54,7 @@ export function ToolPanelHost({
   onOpenLink,
   onUsageChanged,
 }: ToolPanelHostProps) {
+  const { tr } = useI18n();
   const [surface, setSurface] = useState<A2UISurfaceState | null>(null);
   const [loading, setLoading] = useState(true);
   const [showLoadingHint, setShowLoadingHint] = useState(false);
@@ -135,17 +137,17 @@ export function ToolPanelHost({
           } catch {
             await navigator.clipboard.writeText(eff.text);
           }
-          showToast("已复制到剪贴板", "ok");
+          showToast(trCurrent("已复制到剪贴板", "Copied to clipboard"), "ok");
         } else if (eff.type === "copy_image") {
           await invoke("copy_image_base64", { base64: eff.base64 });
-          showToast("已复制图片到剪贴板", "ok");
+          showToast(trCurrent("已复制图片到剪贴板", "Image copied to clipboard"), "ok");
         } else if (eff.type === "save_file") {
           const saved = await invoke<boolean>("tool_save_file", {
             suggestedName: eff.filename,
             text: eff.text ?? null,
             base64: eff.base64 ?? null,
           });
-          if (saved) showToast(`已保存 ${eff.filename}`, "ok");
+          if (saved) showToast(trCurrent("已保存 {filename}", "Saved {filename}", { filename: eff.filename }), "ok");
         } else if (eff.type === "open_url") {
           await handleOpenUrl(eff.url);
         } else if (eff.type === "open_new_task") {
@@ -178,7 +180,7 @@ export function ToolPanelHost({
               ...(attachments ? { attachments } : {}),
             },
           });
-          showToast("已带入伙伴对话草稿", "ok");
+          showToast(trCurrent("已带入伙伴对话草稿", "Added to Partner chat draft"), "ok");
         } else if (eff.type === "prompt_secret") {
           setSecretValue("");
           setSecretRevealed(false);
@@ -209,7 +211,7 @@ export function ToolPanelHost({
           }
         }
       } catch (err) {
-        showToast(typeof err === "string" ? err : err instanceof Error ? err.message : "操作失败", "error");
+        showToast(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("操作失败", "Action failed"), "error");
       }
     }
   }, [handleOpenUrl, projectId, showToast]);
@@ -307,7 +309,7 @@ export function ToolPanelHost({
         }
       } catch (err) {
         if (!cancelled) {
-          setError(typeof err === "string" ? err : err instanceof Error ? err.message : "加载小工具面板失败。");
+          setError(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("加载小工具面板失败。", "Failed to load Micro-Tool panel."));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -348,10 +350,10 @@ export function ToolPanelHost({
         applyResponse(res);
       }
     } catch (err) {
-      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : "交互执行失败";
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("交互执行失败", "Action failed");
       if (!controller && /会话已过期|会话已关闭/.test(msg)) {
         sessionIdRef.current = null;
-        showToast("工具会话已自动重连", "info");
+        showToast(trCurrent("工具会话已自动重连", "Tool session reconnected automatically"), "info");
         setRetryNonce((n) => n + 1);
       } else {
         showToast(msg, "error");
@@ -388,7 +390,7 @@ export function ToolPanelHost({
     if (!secretPrompt || secretSaving) return;
     const trimmed = secretValue.trim();
     if (!trimmed) {
-      setSecretError(`请填写「${secretPrompt.label}」。`);
+      setSecretError(trCurrent("请填写「{label}」。", "Please enter \"{label}\".", { label: secretPrompt.label }));
       return;
     }
     setSecretSaving(true);
@@ -470,7 +472,7 @@ export function ToolPanelHost({
       <div className="a2ui-root" data-presentation={presentation}>
         {showLoadingHint && (
           <div className="a2ui-empty">
-            <div className="a2ui-empty-desc">正在打开工具…</div>
+            <div className="a2ui-empty-desc">{tr("正在打开工具…", "Opening tool…")}</div>
           </div>
         )}
       </div>
@@ -481,9 +483,9 @@ export function ToolPanelHost({
     return (
       <div className="a2ui-root" data-presentation={presentation}>
         <div className="a2ui-empty">
-          <div className="a2ui-empty-title">暂时无法打开工具</div>
+          <div className="a2ui-empty-title">{tr("暂时无法打开工具", "Unable to open tool")}</div>
           <div className="a2ui-empty-desc">{error}</div>
-          <Button variant="capsule" size="small" onClick={() => setRetryNonce((n) => n + 1)}>重试</Button>
+          <Button variant="capsule" size="small" onClick={() => setRetryNonce((n) => n + 1)}>{tr("重试", "Retry")}</Button>
         </div>
       </div>
     );
@@ -497,9 +499,9 @@ export function ToolPanelHost({
           contextLabel={`ToolPanel:${toolId}`}
           fallback={(err, reset) => (
             <div className="a2ui-empty">
-              <div className="a2ui-empty-title">工具界面暂时无法显示</div>
-              <div className="a2ui-empty-desc">{err.message || "工具返回的内容格式不太兼容，可以尝试重新加载。"}</div>
-              <Button variant="capsule" size="small" onClick={() => { reset(); setRetryNonce((n) => n + 1); }}>重新加载</Button>
+              <div className="a2ui-empty-title">{tr("工具界面暂时无法显示", "Unable to display tool interface")}</div>
+              <div className="a2ui-empty-desc">{err.message || tr("工具返回的内容格式不太兼容，可以尝试重新加载。", "The tool returned an incompatible format. Try reloading.")}</div>
+              <Button variant="capsule" size="small" onClick={() => { reset(); setRetryNonce((n) => n + 1); }}>{tr("重新加载", "Reload")}</Button>
             </div>
           )}
         >
@@ -509,7 +511,7 @@ export function ToolPanelHost({
             onDataChange={handleDataChange}
             onOpenLink={(href) => {
               void handleOpenUrl(href).catch((err) => {
-                showToast(typeof err === "string" ? err : err instanceof Error ? err.message : "打开链接失败", "error");
+                showToast(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("打开链接失败", "Failed to open link"), "error");
               });
             }}
             onUserAction={(action) => { void handleUserAction(action); }}
@@ -521,7 +523,7 @@ export function ToolPanelHost({
           className="a2ui-secret-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label={secretPrompt.title || "配置工具密钥"}
+          aria-label={secretPrompt.title || tr("配置工具密钥", "Configure Tool Secret")}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && !secretSaving) {
               setSecretValue("");
@@ -539,8 +541,8 @@ export function ToolPanelHost({
             }}
           >
             <div className="a2ui-secret-header">
-              <div className="a2ui-secret-title">{secretPrompt.title || "配置工具密钥"}</div>
-              <div className="a2ui-secret-badge">本机加密直存 · 仅此工具隔离读取</div>
+              <div className="a2ui-secret-title">{secretPrompt.title || tr("配置工具密钥", "Configure Tool Secret")}</div>
+              <div className="a2ui-secret-badge">{tr("本机加密直存 · 仅此工具隔离读取", "Encrypted locally · Isolated to this tool")}</div>
             </div>
             {secretPrompt.description && (
               <p className="a2ui-secret-desc">{secretPrompt.description}</p>
@@ -561,7 +563,7 @@ export function ToolPanelHost({
                 autoCorrect="off"
                 autoCapitalize="off"
                 spellCheck={false}
-                placeholder={secretPrompt.placeholder || `粘贴或输入 ${secretPrompt.label}…`}
+                placeholder={secretPrompt.placeholder || tr("粘贴或输入 {label}…", "Paste or enter {label}…", { label: secretPrompt.label })}
                 onChange={(e) => {
                   setSecretValue(e.target.value);
                   if (secretError) setSecretError("");
@@ -573,7 +575,7 @@ export function ToolPanelHost({
                 disabled={secretSaving}
                 onClick={() => setSecretRevealed((v) => !v)}
               >
-                {secretRevealed ? "隐藏" : "显示"}
+                {secretRevealed ? tr("隐藏", "Hide") : tr("显示", "Show")}
               </button>
             </div>
             {secretError && (
@@ -591,7 +593,7 @@ export function ToolPanelHost({
                   setSecretPrompt(null);
                 }}
               >
-                取消
+                {tr("取消", "Cancel")}
               </Button>
               <Button
                 type="submit"
@@ -599,7 +601,7 @@ export function ToolPanelHost({
                 size="small"
                 disabled={secretSaving || !secretValue.trim()}
               >
-                {secretSaving ? "写入中…" : "安全保存"}
+                {secretSaving ? tr("写入中…", "Saving…") : tr("安全保存", "Save Securely")}
               </Button>
             </div>
           </form>

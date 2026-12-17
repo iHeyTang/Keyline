@@ -34,7 +34,11 @@ fn resolve_owner_hwnd() -> Option<windows_sys::Win32::Foundation::HWND> {
 
 fn dispatch_shell_notification(title: &str, subtitle: Option<&str>, body: &str) -> Result<(), String> {
     let Some(hwnd) = resolve_owner_hwnd() else {
-        return Err("Keyline 主窗口尚未初始化，无法投递 Windows 系统通知。".into());
+        return Err(crate::i18n::tr(
+            "Keyline 主窗口尚未初始化，无法投递 Windows 系统通知。",
+            "Keyline main window is not initialized; unable to deliver Windows system notification.",
+        )
+        .into());
     };
     let clean_title = title.trim();
     let full_body = match subtitle.map(str::trim).filter(|s| !s.is_empty()) {
@@ -82,7 +86,11 @@ fn dispatch_shell_notification(title: &str, subtitle: Option<&str>, body: &str) 
     if ok != 0 {
         Ok(())
     } else {
-        Err("Windows Shell_NotifyIconW 投递系统通知失败。".into())
+        Err(crate::i18n::tr(
+            "Windows Shell_NotifyIconW 投递系统通知失败。",
+            "Failed to deliver system notification via Windows Shell_NotifyIconW.",
+        )
+        .into())
     }
 }
 

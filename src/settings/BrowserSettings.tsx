@@ -21,7 +21,9 @@ import {
   subscribeBrowserLibrary,
   type BrowserLibraryState,
   type BrowserSearchEngine,
+  type BrowserSearchEngineOption,
 } from "../shared/browser-library";
+import { useI18n } from "../shared/i18n";
 import { requestBrowserFavicons } from "../shared/browser-favicons";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { BrowserChromeImportModal } from "../panels/BrowserChromeImportModal";
@@ -38,6 +40,7 @@ import {
 import "./browser-settings.css";
 
 export function BrowserSettings() {
+  const { tr } = useI18n();
   const ime = useImeCompositionGuard();
   const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
   const [snapshot, setSnapshot] = useState<BrowserWorkspaceSnapshot | null>(null);
@@ -103,6 +106,24 @@ export function BrowserSettings() {
 
   const searchEngine: BrowserSearchEngine = normalizeBrowserSearchEngine(library.prefs.searchEngine);
   const currentEngineMeta = BROWSER_SEARCH_ENGINES.find((item) => item.id === searchEngine) ?? BROWSER_SEARCH_ENGINES[0]!;
+  const getSearchEngineLabel = (engine: BrowserSearchEngineOption) => {
+    if (engine.id === "baidu") return tr("百度", "Baidu");
+    return engine.label;
+  };
+  const getSearchEngineDescription = (engine: BrowserSearchEngineOption) => {
+    switch (engine.id) {
+      case "bing":
+        return tr("微软必应搜索，国内与海外网络均可直连", "Microsoft Bing Search, accessible directly worldwide");
+      case "google":
+        return tr("Google 网页搜索", "Google Web Search");
+      case "baidu":
+        return tr("中文关键词与国内站点检索", "Search Chinese keywords and mainland China sites");
+      case "duckduckgo":
+        return tr("隐私优先搜索引擎", "Privacy-first search engine");
+      default:
+        return engine.description;
+    }
+  };
   const isolateByConversation = library.prefs.isolateTabsByConversation !== false;
   const openTabs = snapshot?.tabs ?? [];
   const openAgentTabCount = openTabs.filter((t) => t.owner.kind === "agent").length;
@@ -117,9 +138,9 @@ export function BrowserSettings() {
         args: {},
       });
       if (next && "tabs" in next) setSnapshot(next);
-      showNotice("已关闭全部浏览器页签");
+      showNotice(tr("已关闭全部浏览器页签", "Closed all browser tabs"));
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "关闭全部页签失败，请重试。");
+      setError(typeof failure === "string" ? failure : tr("关闭全部页签失败，请重试。", "Failed to close all tabs. Please try again."));
     } finally {
       setClosingTabs(false);
     }
@@ -130,22 +151,25 @@ export function BrowserSettings() {
     if (ime.isComposing()) return;
     const res = addQuickSiteItem(quickUrl, quickLabel);
     if (!res.ok) {
-      setQuickError(res.error ?? "请输入有效的网址");
+      setQuickError(res.error ?? tr("请输入有效的网址", "Please enter a valid URL"));
       return;
     }
     setQuickUrl("");
     setQuickLabel("");
     setQuickError("");
     setAddingQuickSite(false);
-    showNotice("已添加到常用网站");
+    showNotice(tr("已添加到常用网站", "Added to quick sites"));
   };
 
   return (
     <section className="settings-page browser-settings-page" aria-labelledby="browser-settings-heading">
       <SettingsHeading
         id="browser-settings-heading"
-        title="浏览器"
-        description="统一管理任务对话与伙伴对话侧边栏中共享内置浏览器的偏好、书签、常用网站、Chrome 数据导入与会话记录。"
+        title={tr("浏览器", "Browser")}
+        description={tr(
+          "统一管理任务对话与伙伴对话侧边栏中共享内置浏览器的偏好、书签、常用网站、Chrome 数据导入与会话记录。",
+          "Manage preferences, bookmarks, quick sites, Chrome data import, and session history for the shared built-in browser in Task and Partner sidebars.",
+        )}
       />
 
       {error && (
@@ -155,89 +179,117 @@ export function BrowserSettings() {
       )}
 
       <SettingsGroup
-        title="浏览与界面"
+        title={tr("浏览与界面", "Browsing & Interface")}
         actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
       >
         <SettingsRow
-          label="默认搜索引擎"
+          label={tr("默认搜索引擎", "Default Search Engine")}
           htmlFor="settings-browser-search-engine"
-          description={currentEngineMeta.description}
+          description={getSearchEngineDescription(currentEngineMeta)}
         >
           <SettingsSelect
             id="settings-browser-search-engine"
             value={searchEngine}
-            selectedLabel={currentEngineMeta.label}
-            aria-label="默认搜索引擎"
+            selectedLabel={getSearchEngineLabel(currentEngineMeta)}
+            aria-label={tr("默认搜索引擎", "Default search engine")}
             onChange={(event) => {
               const next = normalizeBrowserSearchEngine(event.target.value);
               setBrowserSearchEngine(next);
-              const label = BROWSER_SEARCH_ENGINES.find((item) => item.id === next)?.label ?? next;
-              showNotice(`默认搜索引擎已切换为 ${label}`);
+              const nextMeta = BROWSER_SEARCH_ENGINES.find((item) => item.id === next);
+              const label = nextMeta ? getSearchEngineLabel(nextMeta) : next;
+              showNotice(tr("默认搜索引擎已切换为 {label}", "Default search engine switched to {label}", { label }));
             }}
           >
             {BROWSER_SEARCH_ENGINES.map((engine) => (
               <option key={engine.id} value={engine.id}>
-                {engine.label}
+                {getSearchEngineLabel(engine)}
               </option>
             ))}
           </SettingsSelect>
         </SettingsRow>
 
         <SettingsRow
-          label="显示书签栏"
+          label={tr("显示书签栏", "Show Bookmarks Bar")}
           htmlFor="settings-browser-bookmarks-bar"
           description={library.bookmarks.length > 0
-            ? `在侧边栏浏览器地址栏下方展示层级书签栏（当前共 ${library.bookmarks.length} 个书签）。`
-            : "收藏网页或从 Chrome 导入书签后，将在地址栏下方展示书签栏。"}
+            ? tr(
+              "在侧边栏浏览器地址栏下方展示层级书签栏（当前共 {count} 个书签）。",
+              library.bookmarks.length === 1
+                ? "Show the nested bookmarks bar below the sidebar browser address bar ({count} bookmark)."
+                : "Show the nested bookmarks bar below the sidebar browser address bar ({count} bookmarks).",
+              { count: library.bookmarks.length },
+            )
+            : tr(
+              "收藏网页或从 Chrome 导入书签后，将在地址栏下方展示书签栏。",
+              "Bookmark a page or import bookmarks from Chrome to display the bookmarks bar below the address bar.",
+            )}
         >
           <SettingsSwitch
             id="settings-browser-bookmarks-bar"
             checked={library.prefs.showBookmarksBar}
-            aria-label="显示书签栏"
+            aria-label={tr("显示书签栏", "Show bookmarks bar")}
             onChange={(event) => {
               const next = event.target.checked;
               setShowBookmarksBar(next);
-              showNotice(next ? "已开启书签栏" : "已隐藏书签栏");
+              showNotice(next ? tr("已开启书签栏", "Bookmarks bar shown") : tr("已隐藏书签栏", "Bookmarks bar hidden"));
             }}
           />
         </SettingsRow>
 
         <SettingsRow
-          label="按对话隔离页签视图"
+          label={tr("按对话隔离页签视图", "Isolate Tabs by Conversation")}
           htmlFor="settings-browser-isolate-tabs"
-          tooltip="开启后，任务对话与伙伴对话侧边栏默认仅显示归属当前对话的页签；你仍可在页签栏一键切换查看全部页签。"
-          description="保持不同任务与伙伴的网页上下文清爽互不干扰。"
+          tooltip={tr(
+            "开启后，任务对话与伙伴对话侧边栏默认仅显示归属当前对话的页签；你仍可在页签栏一键切换查看全部页签。",
+            "When enabled, Task and Partner sidebars show only tabs belonging to the current conversation by default. You can still toggle to view all tabs in the tab bar.",
+          )}
+          description={tr(
+            "保持不同任务与伙伴的网页上下文清爽互不干扰。",
+            "Keep web context separate and focused across different Tasks and Partners.",
+          )}
         >
           <SettingsSwitch
             id="settings-browser-isolate-tabs"
             checked={isolateByConversation}
-            aria-label="按对话隔离页签视图"
+            aria-label={tr("按对话隔离页签视图", "Isolate tabs by conversation")}
             onChange={(event) => {
               const next = event.target.checked;
               setIsolateTabsByConversation(next);
-              showNotice(next ? "已开启按对话隔离页签" : "已设为默认显示全部页签");
+              showNotice(
+                next
+                  ? tr("已开启按对话隔离页签", "Tab isolation by conversation enabled")
+                  : tr("已设为默认显示全部页签", "Set to show all tabs by default"),
+              );
             }}
           />
         </SettingsRow>
       </SettingsGroup>
 
-      <SettingsGroup title="外部浏览器迁移">
+      <SettingsGroup title={tr("外部浏览器迁移", "Import from External Browsers")}>
         <SettingsRow
-          label="从 Chrome / Arc / Edge / Brave 导入"
-          description={`将本机浏览器的书签、常用网站、浏览历史与共享站点登录态（Cookies）迁入 Keyline 内置浏览器。当前库：${library.bookmarks.length} 书签 · ${library.quickSites.length} 常用网站 · ${library.history.length} 历史。`}
+          label={tr("从 Chrome / Arc / Edge / Brave 导入", "Import from Chrome / Arc / Edge / Brave")}
+          description={tr(
+            "将本机浏览器的书签、常用网站、浏览历史与共享站点登录态（Cookies）迁入 Keyline 内置浏览器。当前库：{bookmarks} 书签 · {quickSites} 常用网站 · {history} 历史。",
+            "Import bookmarks, quick sites, browsing history, and shared site cookies from your local browser into Keyline's built-in browser. Current library: {bookmarks} bookmarks · {quickSites} quick sites · {history} history items.",
+            {
+              bookmarks: library.bookmarks.length,
+              quickSites: library.quickSites.length,
+              history: library.history.length,
+            },
+          )}
         >
           <Button
             variant="capsule"
             size="small"
             onClick={() => setImportModalOpen(true)}
           >
-            从 Chrome 导入…
+            {tr("从 Chrome 导入…", "Import from Chrome…")}
           </Button>
         </SettingsRow>
       </SettingsGroup>
 
       <SettingsGroup
-        title="起始页常用网站"
+        title={tr("起始页常用网站", "Start Page Quick Sites")}
         actions={(
           <div className="settings-inline-controls">
             {library.quickSitesCustomized && (
@@ -248,10 +300,10 @@ export function BrowserSettings() {
                   resetQuickSitesToDefault();
                   setAddingQuickSite(false);
                   setQuickError("");
-                  showNotice("已恢复默认常用网站");
+                  showNotice(tr("已恢复默认常用网站", "Restored default quick sites"));
                 }}
               >
-                恢复默认
+                {tr("恢复默认", "Restore Defaults")}
               </Button>
             )}
             {library.quickSites.length < MAX_QUICK_SITES && (
@@ -263,7 +315,7 @@ export function BrowserSettings() {
                   setQuickError("");
                 }}
               >
-                {addingQuickSite ? "收起" : "+ 添加网站"}
+                {addingQuickSite ? tr("收起", "Collapse") : tr("+ 添加网站", "+ Add Site")}
               </Button>
             )}
           </div>
@@ -271,9 +323,11 @@ export function BrowserSettings() {
       >
         <div className="browser-settings-quick-wrap">
           {library.quickSites.length === 0 ? (
-            <p className="browser-settings-empty-note">暂无常用网站，可点击右上角添加或恢复默认。</p>
+            <p className="browser-settings-empty-note">
+              {tr("暂无常用网站，可点击右上角添加或恢复默认。", "No quick sites yet. Click top right to add one or restore defaults.")}
+            </p>
           ) : (
-            <div className="browser-settings-quick-grid" role="list" aria-label="起始页常用网站列表">
+            <div className="browser-settings-quick-grid" role="list" aria-label={tr("起始页常用网站列表", "Start page quick sites list")}>
               {library.quickSites.map((site) => {
                 const host = displayBrowserHost(site.url);
                 return (
@@ -297,10 +351,10 @@ export function BrowserSettings() {
                     <button
                       type="button"
                       className="browser-settings-site-remove"
-                      aria-label={`移除常用网站 ${site.label}`}
+                      aria-label={tr("移除常用网站 {label}", "Remove quick site {label}", { label: site.label })}
                       onClick={() => {
                         removeQuickSiteItem(site.id);
-                        showNotice(`已移除 ${site.label}`);
+                        showNotice(tr("已移除 {label}", "Removed {label}", { label: site.label }));
                       }}
                     >
                       ×
@@ -316,8 +370,8 @@ export function BrowserSettings() {
               <SettingsInput
                 className="browser-settings-add-url"
                 value={quickUrl}
-                placeholder="网址，如 linear.app 或 https://..."
-                aria-label="常用网站网址"
+                placeholder={tr("网址，如 linear.app 或 https://...", "URL, e.g. linear.app or https://...")}
+                aria-label={tr("常用网站网址", "Quick site URL")}
                 onCompositionStart={ime.onCompositionStart}
                 onCompositionEnd={ime.onCompositionEnd}
                 onBlur={ime.onBlur}
@@ -332,8 +386,8 @@ export function BrowserSettings() {
               <SettingsInput
                 className="browser-settings-add-label"
                 value={quickLabel}
-                placeholder="名称（可选）"
-                aria-label="常用网站名称"
+                placeholder={tr("名称（可选）", "Name (optional)")}
+                aria-label={tr("常用网站名称", "Quick site name")}
                 onCompositionStart={ime.onCompositionStart}
                 onCompositionEnd={ime.onCompositionEnd}
                 onBlur={ime.onBlur}
@@ -343,7 +397,7 @@ export function BrowserSettings() {
                 onChange={(e) => setQuickLabel(e.target.value)}
               />
               <Button variant="filled" size="small" type="submit" disabled={!quickUrl.trim()}>
-                保存
+                {tr("保存", "Save")}
               </Button>
             </form>
           )}
@@ -351,12 +405,26 @@ export function BrowserSettings() {
         </div>
       </SettingsGroup>
 
-      <SettingsGroup title="数据与页签管理">
+      <SettingsGroup title={tr("数据与页签管理", "Data & Tab Management")}>
         <SettingsRow
-          label="已打开的共享页签"
+          label={tr("已打开的共享页签", "Open Shared Tabs")}
           description={openTabs.length > 0
-            ? `当前共 ${openTabs.length} 个打开中的页签${openAgentTabCount > 0 ? `（含 ${openAgentTabCount} 个伙伴页签）` : ""}。`
-            : "当前没有已打开的浏览器页签。"}
+            ? openAgentTabCount > 0
+              ? tr(
+                "当前共 {total} 个打开中的页签（含 {agentCount} 个伙伴页签）。",
+                openTabs.length === 1
+                  ? "{total} open tab (including {agentCount} Partner tab)."
+                  : openAgentTabCount === 1
+                    ? "{total} open tabs (including {agentCount} Partner tab)."
+                    : "{total} open tabs (including {agentCount} Partner tabs).",
+                { total: openTabs.length, agentCount: openAgentTabCount },
+              )
+              : tr(
+                "当前共 {total} 个打开中的页签。",
+                openTabs.length === 1 ? "{total} open tab." : "{total} open tabs.",
+                { total: openTabs.length },
+              )
+            : tr("当前没有已打开的浏览器页签。", "No open browser tabs.")}
         >
           <Button
             variant="capsule"
@@ -365,15 +433,19 @@ export function BrowserSettings() {
             disabled={closingTabs || openTabs.length === 0}
             onClick={() => { void handleCloseAllTabs(); }}
           >
-            {closingTabs ? "关闭中…" : "关闭全部页签"}
+            {closingTabs ? tr("关闭中…", "Closing…") : tr("关闭全部页签", "Close All Tabs")}
           </Button>
         </SettingsRow>
 
         <SettingsRow
-          label="书签库"
+          label={tr("书签库", "Bookmarks")}
           description={library.bookmarks.length > 0
-            ? `当前共保存 ${library.bookmarks.length} 个书签。`
-            : "暂无已保存的书签。"}
+            ? tr(
+              "当前共保存 {count} 个书签。",
+              library.bookmarks.length === 1 ? "{count} saved bookmark." : "{count} saved bookmarks.",
+              { count: library.bookmarks.length },
+            )
+            : tr("暂无已保存的书签。", "No saved bookmarks.")}
         >
           {confirmClearBookmarks ? (
             <div className="settings-inline-controls">
@@ -382,7 +454,7 @@ export function BrowserSettings() {
                 size="small"
                 onClick={() => setConfirmClearBookmarks(false)}
               >
-                取消
+                {tr("取消", "Cancel")}
               </Button>
               <Button
                 variant="capsule"
@@ -391,10 +463,10 @@ export function BrowserSettings() {
                 onClick={() => {
                   clearAllBookmarks();
                   setConfirmClearBookmarks(false);
-                  showNotice("已清空全部书签");
+                  showNotice(tr("已清空全部书签", "Cleared all bookmarks"));
                 }}
               >
-                确认清空
+                {tr("确认清空", "Confirm Clear")}
               </Button>
             </div>
           ) : (
@@ -405,16 +477,20 @@ export function BrowserSettings() {
               disabled={library.bookmarks.length === 0}
               onClick={() => setConfirmClearBookmarks(true)}
             >
-              清空书签
+              {tr("清空书签", "Clear Bookmarks")}
             </Button>
           )}
         </SettingsRow>
 
         <SettingsRow
-          label="浏览历史"
+          label={tr("浏览历史", "Browsing History")}
           description={library.history.length > 0
-            ? `当前共记录 ${library.history.length} 条历史访问。`
-            : "暂无浏览历史记录。"}
+            ? tr(
+              "当前共记录 {count} 条历史访问。",
+              library.history.length === 1 ? "{count} history entry recorded." : "{count} history entries recorded.",
+              { count: library.history.length },
+            )
+            : tr("暂无浏览历史记录。", "No browsing history.")}
         >
           <Button
             variant="capsule"
@@ -423,10 +499,10 @@ export function BrowserSettings() {
             disabled={library.history.length === 0}
             onClick={() => {
               clearBrowserHistory();
-              showNotice("已清空浏览历史");
+              showNotice(tr("已清空浏览历史", "Cleared browsing history"));
             }}
           >
-            清空历史
+            {tr("清空历史", "Clear History")}
           </Button>
         </SettingsRow>
       </SettingsGroup>
@@ -443,7 +519,14 @@ export function BrowserSettings() {
           if (urls.length > 0) {
             requestBrowserFavicons(urls, { forceRefresh: true });
           }
-          showNotice(`已导入 ${summary.bookmarksAdded} 个书签与 ${summary.historyAdded} 条历史`, 2600);
+          showNotice(
+            tr(
+              "已导入 {bookmarks} 个书签与 {history} 条历史",
+              "Imported {bookmarks} bookmarks and {history} history items",
+              { bookmarks: summary.bookmarksAdded, history: summary.historyAdded },
+            ),
+            2600,
+          );
         }}
       />
     </section>

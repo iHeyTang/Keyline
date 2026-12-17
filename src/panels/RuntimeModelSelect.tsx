@@ -9,6 +9,7 @@ import type {
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { isExternalRuntimeProvider, isRuntimeProviderReady, providerDisplayLabel } from "./runtime-provider-picker";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { tr, useI18n } from "../shared/i18n";
 
 const catalogCache = new Map<string, RuntimeModelCatalog>();
 
@@ -19,18 +20,40 @@ function cacheKeyFor(provider: RuntimeProviderRecord): string {
 function catalogSourceSubtitle(
   provider: RuntimeProviderRecord,
   catalog: RuntimeModelCatalog | null,
+  loadFailed = false,
 ): string {
-  if (!catalog) return "正在读取该引擎支持的模型列表…";
+  if (loadFailed) {
+    return tr(
+      "读取模型列表失败，可直接输入模型 ID 或沿用默认。",
+      "Failed to load model list. Enter a model ID directly or use the default.",
+    );
+  }
+  if (!catalog) return tr("正在读取该引擎支持的模型列表…", "Loading supported models for this runtime…");
   const count = catalog.models.length;
   if (catalog.source === "live_cli") {
-    return `来自本机 ${providerDisplayLabel(provider)} 实时检测 · 共 ${count} 个可用模型`;
+    return tr(
+      "来自本机 {provider} 实时检测 · 共 {count} 个可用模型",
+      count === 1
+        ? "Detected live from local {provider} · 1 available model"
+        : "Detected live from local {provider} · {count} available models",
+      { provider: providerDisplayLabel(provider), count },
+    );
   }
   if (catalog.source === "local_config" || catalog.source === "builtin_catalog" || catalog.source === "preset") {
     return count > 0
-      ? `来自本机配置与引擎支持列表 · 共 ${count} 个模型`
-      : (catalog.note ?? "可直接输入模型 ID 覆盖默认设置。");
+      ? tr(
+        "来自本机配置与引擎支持列表 · 共 {count} 个模型",
+        count === 1
+          ? "From local config & runtime catalog · 1 model"
+          : "From local config & runtime catalog · {count} models",
+        { count },
+      )
+      : (catalog.note ?? tr("可直接输入模型 ID 覆盖默认设置。", "Enter a model ID directly to override the default."));
   }
-  return catalog.note ?? "该引擎未公开模型列表接口，可直接输入模型 ID 或沿用默认。";
+  return catalog.note ?? tr(
+    "该引擎未公开模型列表接口，可直接输入模型 ID 或沿用默认。",
+    "This runtime does not expose a model list API. Enter a model ID directly or use the default.",
+  );
 }
 
 function resolveDefaultHint(
@@ -47,6 +70,7 @@ function RuntimeModelPickerModal({
   value,
   catalog,
   loading,
+  loadFailed = false,
   onRefresh,
   onSelect,
   onClose,
@@ -56,10 +80,12 @@ function RuntimeModelPickerModal({
   value: string;
   catalog: RuntimeModelCatalog | null;
   loading: boolean;
+  loadFailed?: boolean;
   onRefresh: () => void;
   onSelect: (modelId: string) => void;
   onClose: () => void;
 }) {
+  const { tr } = useI18n();
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
   const searchIme = useImeCompositionGuard();
@@ -95,8 +121,8 @@ function RuntimeModelPickerModal({
     <Modal
       open
       className="pp-org-modal pp-model-picker-modal"
-      title={`选择模型 · ${providerDisplayLabel(provider)}`}
-      description={catalogSourceSubtitle(provider, catalog)}
+      title={tr("选择模型 · {provider}", "Select Model · {provider}", { provider: providerDisplayLabel(provider) })}
+      description={catalogSourceSubtitle(provider, catalog, loadFailed)}
       onCancel={onClose}
       actions={(
         <button
@@ -104,7 +130,7 @@ function RuntimeModelPickerModal({
           className="pp-org-ghost-btn"
           onClick={onClose}
         >
-          关闭
+          {tr("关闭", "Close")}
         </button>
       )}
     >
@@ -131,8 +157,8 @@ function RuntimeModelPickerModal({
               type="text"
               className="pp-onboard-input pp-engine-search-input"
               value={query}
-              placeholder="筛选模型或直接输入自定义模型 ID…"
-              aria-label="筛选或输入模型 ID"
+              placeholder={tr("筛选模型或直接输入自定义模型 ID…", "Filter models or enter a custom model ID…")}
+              aria-label={tr("筛选或输入模型 ID", "Filter or enter model ID")}
               onChange={(e) => setQuery(e.target.value)}
               onCompositionStart={searchIme.onCompositionStart}
               onCompositionEnd={searchIme.onCompositionEnd}
@@ -148,12 +174,12 @@ function RuntimeModelPickerModal({
               }}
             />
             {query && (
-              <Tooltip className="pp-engine-search-clear-anchor" content="清空搜索" placement="down" renderAnchor={(props) => (
+              <Tooltip className="pp-engine-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-engine-search-clear"
-                  aria-label="清空搜索"
+                  aria-label={tr("清空搜索", "Clear search")}
                   onClick={() => {
                     setQuery("");
                     searchRef.current?.focus();
@@ -168,7 +194,7 @@ function RuntimeModelPickerModal({
             type="button"
             className="pp-onboard-link-btn pp-runtime-refresh-btn"
             disabled={loading}
-            title="重新获取该引擎支持的模型列表"
+            title={tr("重新获取该引擎支持的模型列表", "Refresh supported models for this runtime")}
             onClick={onRefresh}
           >
             <svg
@@ -186,11 +212,11 @@ function RuntimeModelPickerModal({
               <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
               <path d="M13.5 3.2v2.9h-2.9" />
             </svg>
-            <span>{loading ? "获取中…" : "刷新列表"}</span>
+            <span>{loading ? tr("获取中…", "Loading…") : tr("刷新列表", "Refresh")}</span>
           </button>
         </div>
 
-        <div className="pp-model-list" role="listbox" aria-label="支持的模型列表">
+        <div className="pp-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
           {!trimmedQuery && (
             <button
               type="button"
@@ -205,13 +231,13 @@ function RuntimeModelPickerModal({
             >
               <span className="pp-model-option-main">
                 <span className="pp-model-option-top">
-                  <span className="pp-model-option-name">沿用默认</span>
+                  <span className="pp-model-option-name">{tr("沿用默认", "Use Default")}</span>
                   {defaultHint && (
                     <span className="pp-model-option-id pp-mono">{defaultHint}</span>
                   )}
                 </span>
                 <span className="pp-model-option-desc">
-                  跟随该本地 CLI 自身的默认模型配置
+                  {tr("跟随该本地 CLI 自身的默认模型配置", "Follow this local CLI's own default model setting")}
                 </span>
               </span>
               {!selectedId && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
@@ -233,9 +259,9 @@ function RuntimeModelPickerModal({
               <span className="pp-model-option-main">
                 <span className="pp-model-option-top">
                   <span className="pp-model-option-name pp-mono">{selectedId}</span>
-                  <span className="pp-model-option-tag">自定义</span>
+                  <span className="pp-model-option-tag">{tr("自定义", "Custom")}</span>
                 </span>
-                <span className="pp-model-option-desc">当前手动指定的模型 ID</span>
+                <span className="pp-model-option-desc">{tr("当前手动指定的模型 ID", "Currently manually specified model ID")}</span>
               </span>
               <span className="pp-model-option-check" aria-hidden="true">✓</span>
             </button>
@@ -265,7 +291,7 @@ function RuntimeModelPickerModal({
                       <span className="pp-model-option-id pp-mono">{model.id}</span>
                     )}
                     {isDefaultTag && (
-                      <span className="pp-model-option-tag">默认</span>
+                      <span className="pp-model-option-tag">{tr("默认", "Default")}</span>
                     )}
                   </span>
                   {model.description && (
@@ -290,22 +316,22 @@ function RuntimeModelPickerModal({
             >
               <span className="pp-model-option-main">
                 <span className="pp-model-option-top">
-                  <span className="pp-model-option-name">使用自定义模型</span>
+                  <span className="pp-model-option-name">{tr("使用自定义模型", "Use custom model")}</span>
                   <span className="pp-model-option-id pp-mono">{trimmedQuery}</span>
                 </span>
-                <span className="pp-model-option-desc">按回车或点击直接应用此模型 ID</span>
+                <span className="pp-model-option-desc">{tr("按回车或点击直接应用此模型 ID", "Press Enter or click to apply this model ID")}</span>
               </span>
               <span className="pp-model-option-check" aria-hidden="true">↵</span>
             </button>
           )}
 
           {loading && models.length === 0 && !trimmedQuery && (
-            <div className="pp-model-list-empty">正在读取可用模型列表…</div>
+            <div className="pp-model-list-empty">{tr("正在读取可用模型列表…", "Loading available models…")}</div>
           )}
 
           {!loading && models.length === 0 && !trimmedQuery && (
             <div className="pp-model-list-empty">
-              在上方输入框中可直接键入任意模型 ID 覆盖默认设置
+              {tr("在上方输入框中可直接键入任意模型 ID 覆盖默认设置", "Type any model ID above to override the default setting")}
             </div>
           )}
         </div>
@@ -327,15 +353,18 @@ function useRuntimeModelCatalog(
     provider && isExternalRuntimeProvider(provider) ? (catalogCache.get(cacheKeyFor(provider)) ?? null) : null
   ));
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const requestSeq = useRef(0);
 
   const fetchCatalog = useCallback((refresh = false) => {
     if (!provider || !isExternalRuntimeProvider(provider)) {
       setCatalog(null);
       setLoading(false);
+      setLoadFailed(false);
       return;
     }
     const key = cacheKeyFor(provider);
+    setLoadFailed(false);
     if (!refresh) {
       const cached = catalogCache.get(key);
       if (cached) {
@@ -357,6 +386,7 @@ function useRuntimeModelCatalog(
       catalogCache.set(key, result);
       if (requestSeq.current === seq) {
         setCatalog(result);
+        setLoadFailed(false);
         setLoading(false);
       }
     }).catch(() => {
@@ -365,8 +395,8 @@ function useRuntimeModelCatalog(
           providerId: provider.id,
           source: "none",
           models: [],
-          note: "读取模型列表失败，可直接输入模型 ID 或沿用默认。",
         });
+        setLoadFailed(true);
         setLoading(false);
       }
     });
@@ -376,7 +406,7 @@ function useRuntimeModelCatalog(
     fetchCatalog(false);
   }, [fetchCatalog]);
 
-  return { catalog, loading, fetchCatalog };
+  return { catalog, loading, loadFailed, fetchCatalog };
 }
 
 export function RuntimeModelSelect({
@@ -394,8 +424,9 @@ export function RuntimeModelSelect({
   statusHint?: string;
   statusTone?: "ready" | "warn";
 }) {
+  const { tr } = useI18n();
   const [open, setOpen] = useState(false);
-  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(provider);
+  const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(provider);
 
   if (!provider || !isExternalRuntimeProvider(provider)) return null;
 
@@ -406,13 +437,15 @@ export function RuntimeModelSelect({
 
   const activeText = selectedId
     ? (matched?.displayName || selectedId)
-    : (defaultHint ? `沿用默认 · ${defaultHint}` : "沿用默认模型");
+    : (defaultHint
+      ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
+      : tr("沿用默认模型", "Use default model"));
 
   const metaBadge = loading && modelCount === 0
-    ? "加载中…"
+    ? tr("加载中…", "Loading…")
     : modelCount > 0
-      ? `${modelCount} 个可选`
-      : "自定义";
+      ? tr("{count} 个可选", modelCount === 1 ? "1 option" : "{count} options", { count: modelCount })
+      : tr("自定义", "Custom");
 
   return (
     <div className="pp-model-picker-row">
@@ -421,10 +454,14 @@ export function RuntimeModelSelect({
         className="pp-model-picker-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={selectedId ? `当前模型：${selectedId}` : `点击选择 ${providerDisplayLabel(provider)} 使用的模型`}
+        title={
+          selectedId
+            ? tr("当前模型：{id}", "Current model: {id}", { id: selectedId })
+            : tr("点击选择 {provider} 使用的模型", "Click to select model for {provider}", { provider: providerDisplayLabel(provider) })
+        }
         onClick={() => setOpen(true)}
       >
-        <span className="pp-model-picker-kicker">模型</span>
+        <span className="pp-model-picker-kicker">{tr("模型", "Model")}</span>
         <span className="pp-model-picker-value" data-custom={selectedId ? "true" : undefined}>
           {activeText}
         </span>
@@ -449,6 +486,7 @@ export function RuntimeModelSelect({
           value={value}
           catalog={catalog}
           loading={loading}
+          loadFailed={loadFailed}
           onRefresh={() => fetchCatalog(true)}
           onSelect={onChange}
           onClose={() => setOpen(false)}
@@ -477,6 +515,7 @@ function RuntimeEngineModelModal({
   onApply: (nextProviderId: string, nextModelId: string) => void;
   onClose: () => void;
 }) {
+  const { tr } = useI18n();
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
     [providers],
@@ -510,7 +549,7 @@ function RuntimeEngineModelModal({
   );
 
   const pendingModel = pendingProvider ? (modelByProvider[pendingProvider.id] ?? "") : "";
-  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(pendingProvider);
+  const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(pendingProvider);
 
   const models: RuntimeModelOption[] = catalog?.models ?? [];
   const trimmedQuery = query.trim();
@@ -533,7 +572,9 @@ function RuntimeEngineModelModal({
   const matchedModel = selectedId ? models.find((m) => m.id === selectedId) : undefined;
   const previewModelText = selectedId
     ? (matchedModel?.displayName || selectedId)
-    : (defaultHint ? `沿用默认 · ${defaultHint}` : "沿用默认");
+    : (defaultHint
+      ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
+      : tr("沿用默认", "Use Default"));
 
   const setPendingModel = (nextModel: string) => {
     if (!pendingProvider) return;
@@ -552,8 +593,8 @@ function RuntimeEngineModelModal({
     <Modal
       open
       className="pp-org-modal pp-engine-model-modal"
-      title="选择引擎与模型"
-      description="左侧选择执行引擎，右侧选择或输入该引擎使用的模型。"
+      title={tr("选择引擎与模型", "Select Runtime & Model")}
+      description={tr("左侧选择执行引擎，右侧选择或输入该引擎使用的模型。", "Choose a runtime on the left, then pick or enter a model on the right.")}
       onCancel={onClose}
       actions={(
         <div className="pp-em-footer">
@@ -566,9 +607,9 @@ function RuntimeEngineModelModal({
             <span className="pp-em-footer-model">{previewModelText}</span>
           </div>
           <div className="pp-em-footer-actions">
-            <Button variant="text" onClick={onClose}>取消</Button>
+            <Button variant="text" onClick={onClose}>{tr("取消", "Cancel")}</Button>
             <Button variant="filled" className="agent-modal-primary" onClick={() => commitSelection()}>
-              确定
+              {tr("确定", "Confirm")}
             </Button>
           </div>
         </div>
@@ -578,13 +619,13 @@ function RuntimeEngineModelModal({
         {/* Left Column: Execution Engines */}
         <div className="pp-em-engines">
           <div className="pp-em-col-head">
-            <span>执行引擎</span>
+            <span>{tr("执行引擎", "Runtimes")}</span>
             {onDiscoverCli && (
               <button
                 type="button"
                 className="pp-onboard-link-btn pp-runtime-refresh-btn"
                 disabled={probingCli}
-                title="重新探测本机 CLI 引擎"
+                title={tr("重新探测本机 CLI 引擎", "Re-detect local CLI runtimes")}
                 onClick={() => {
                   void Promise.resolve(onDiscoverCli()).finally(() => fetchCatalog(true));
                 }}
@@ -604,16 +645,16 @@ function RuntimeEngineModelModal({
                   <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
                   <path d="M13.5 3.2v2.9h-2.9" />
                 </svg>
-                <span>{probingCli ? "检测中" : "刷新"}</span>
+                <span>{probingCli ? tr("检测中", "Scanning") : tr("刷新", "Refresh")}</span>
               </button>
             )}
           </div>
-          <div className="pp-em-engine-list" role="listbox" aria-label="执行引擎列表">
+          <div className="pp-em-engine-list" role="listbox" aria-label={tr("执行引擎列表", "Runtimes list")}>
             {sortedProviders.map((p) => {
               const selected = p.id === pendingProvider.id;
               const ready = isRuntimeProviderReady(p);
               const ver = compactEngineVersion(p.detectedVersion);
-              const subText = ready ? (ver || "已就绪") : "未检测到";
+              const subText = ready ? (ver || tr("已就绪", "Ready")) : tr("未检测到", "Not detected");
               return (
                 <button
                   key={p.id}
@@ -667,8 +708,8 @@ function RuntimeEngineModelModal({
                 type="text"
                 className="pp-onboard-input pp-engine-search-input"
                 value={query}
-                placeholder="筛选模型或输入自定义模型 ID…"
-                aria-label="筛选或输入模型 ID"
+                placeholder={tr("筛选模型或输入自定义模型 ID…", "Filter models or enter a custom model ID…")}
+                aria-label={tr("筛选或输入模型 ID", "Filter or enter model ID")}
                 onChange={(e) => setQuery(e.target.value)}
                 onCompositionStart={searchIme.onCompositionStart}
                 onCompositionEnd={searchIme.onCompositionEnd}
@@ -683,12 +724,12 @@ function RuntimeEngineModelModal({
                 }}
               />
               {query && (
-                <Tooltip className="pp-engine-search-clear-anchor" content="清空搜索" placement="down" renderAnchor={(props) => (
+                <Tooltip className="pp-engine-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="pp-engine-search-clear"
-                    aria-label="清空搜索"
+                    aria-label={tr("清空搜索", "Clear search")}
                     onClick={() => {
                       setQuery("");
                       searchRef.current?.focus();
@@ -703,7 +744,7 @@ function RuntimeEngineModelModal({
               type="button"
               className="pp-onboard-link-btn pp-runtime-refresh-btn"
               disabled={loading}
-              title="重新获取该引擎支持的模型列表"
+              title={tr("重新获取该引擎支持的模型列表", "Refresh supported models for this runtime")}
               onClick={() => fetchCatalog(true)}
             >
               <svg
@@ -721,18 +762,18 @@ function RuntimeEngineModelModal({
                 <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
                 <path d="M13.5 3.2v2.9h-2.9" />
               </svg>
-              <span>{loading ? "获取中…" : "刷新列表"}</span>
+              <span>{loading ? tr("获取中…", "Loading…") : tr("刷新列表", "Refresh")}</span>
             </button>
           </div>
 
           <div
             className="pp-em-model-caption"
-            title={catalogSourceSubtitle(pendingProvider, catalog)}
+            title={catalogSourceSubtitle(pendingProvider, catalog, loadFailed)}
           >
-            {catalogSourceSubtitle(pendingProvider, catalog)}
+            {catalogSourceSubtitle(pendingProvider, catalog, loadFailed)}
           </div>
 
-          <div className="pp-model-list pp-em-model-list" role="listbox" aria-label="支持的模型列表">
+          <div className="pp-model-list pp-em-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
             {!trimmedQuery && (
               <button
                 type="button"
@@ -745,13 +786,13 @@ function RuntimeEngineModelModal({
               >
                 <span className="pp-model-option-main">
                   <span className="pp-model-option-top">
-                    <span className="pp-model-option-name">沿用默认</span>
+                    <span className="pp-model-option-name">{tr("沿用默认", "Use Default")}</span>
                     {defaultHint && (
                       <span className="pp-model-option-id pp-mono">{defaultHint}</span>
                     )}
                   </span>
                   <span className="pp-model-option-desc">
-                    跟随该本地 CLI 自身的默认模型配置
+                    {tr("跟随该本地 CLI 自身的默认模型配置", "Follow this local CLI's own default model setting")}
                   </span>
                 </span>
                 {!selectedId && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
@@ -771,9 +812,9 @@ function RuntimeEngineModelModal({
                 <span className="pp-model-option-main">
                   <span className="pp-model-option-top">
                     <span className="pp-model-option-name pp-mono">{selectedId}</span>
-                    <span className="pp-model-option-tag">自定义</span>
+                    <span className="pp-model-option-tag">{tr("自定义", "Custom")}</span>
                   </span>
-                  <span className="pp-model-option-desc">当前手动指定的模型 ID</span>
+                  <span className="pp-model-option-desc">{tr("当前手动指定的模型 ID", "Currently manually specified model ID")}</span>
                 </span>
                 <span className="pp-model-option-check" aria-hidden="true">✓</span>
               </button>
@@ -801,7 +842,7 @@ function RuntimeEngineModelModal({
                         <span className="pp-model-option-id pp-mono">{model.id}</span>
                       )}
                       {isDefaultTag && (
-                        <span className="pp-model-option-tag">默认</span>
+                        <span className="pp-model-option-tag">{tr("默认", "Default")}</span>
                       )}
                     </span>
                     {model.description && (
@@ -823,22 +864,22 @@ function RuntimeEngineModelModal({
               >
                 <span className="pp-model-option-main">
                   <span className="pp-model-option-top">
-                    <span className="pp-model-option-name">使用自定义模型</span>
+                    <span className="pp-model-option-name">{tr("使用自定义模型", "Use custom model")}</span>
                     <span className="pp-model-option-id pp-mono">{trimmedQuery}</span>
                   </span>
-                  <span className="pp-model-option-desc">按回车或点击直接应用此模型 ID</span>
+                  <span className="pp-model-option-desc">{tr("按回车或点击直接应用此模型 ID", "Press Enter or click to apply this model ID")}</span>
                 </span>
                 <span className="pp-model-option-check" aria-hidden="true">↵</span>
               </button>
             )}
 
             {loading && models.length === 0 && !trimmedQuery && (
-              <div className="pp-model-list-empty">正在读取可用模型列表…</div>
+              <div className="pp-model-list-empty">{tr("正在读取可用模型列表…", "Loading available models…")}</div>
             )}
 
             {!loading && models.length === 0 && !trimmedQuery && (
               <div className="pp-model-list-empty">
-                在上方输入框中可直接键入任意模型 ID 覆盖默认设置
+                {tr("在上方输入框中可直接键入任意模型 ID 覆盖默认设置", "Type any model ID above to override the default setting")}
               </div>
             )}
           </div>
@@ -863,6 +904,7 @@ export function RuntimeEngineModelField({
   onDiscoverCli?: () => Promise<void> | void;
   onChange: (nextProviderId: string, nextModelId: string) => void;
 }) {
+  const { tr } = useI18n();
   const [open, setOpen] = useState(false);
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
@@ -880,11 +922,11 @@ export function RuntimeEngineModelField({
         <div className="pp-set-engine-lead">
           <div className="pp-set-copy">
             <div className="pp-set-engine-title-row">
-              <span className="pp-set-label">未检测到本地 CLI 引擎</span>
-              <span className="pp-set-engine-warn">需配置</span>
+              <span className="pp-set-label">{tr("未检测到本地 CLI 引擎", "No local CLI runtime detected")}</span>
+              <span className="pp-set-engine-warn">{tr("需配置", "Setup needed")}</span>
             </div>
             <span className="pp-set-desc">
-              请先安装 Codex、Claude Code、Gemini CLI 或在「设置 → 执行引擎」中添加自定义 CLI
+              {tr("请先安装 Codex、Claude Code、Gemini CLI 或在「设置 → 执行引擎」中添加自定义 CLI", "Install Codex, Claude Code, or Gemini CLI first, or add a custom CLI in Settings → Runtimes")}
             </span>
           </div>
         </div>
@@ -896,7 +938,7 @@ export function RuntimeEngineModelField({
               disabled={probingCli}
               onClick={() => { void onDiscoverCli(); }}
             >
-              {probingCli ? "扫描中…" : "扫描本机 CLI"}
+              {probingCli ? tr("扫描中…", "Scanning…") : tr("扫描本机 CLI", "Scan local CLIs")}
             </button>
           </div>
         )}
@@ -910,10 +952,12 @@ export function RuntimeEngineModelField({
   const ready = selectedProvider ? isRuntimeProviderReady(selectedProvider) : false;
   const ver = selectedProvider ? compactEngineVersion(selectedProvider.detectedVersion) : "";
   const modelText = !selectedProvider
-    ? "点击右侧选择一个本地 CLI 引擎与模型"
+    ? tr("点击右侧选择一个本地 CLI 引擎与模型", "Click on the right to choose a local CLI runtime and model")
     : trimmedModel
       ? (matched?.displayName || trimmedModel)
-      : (defaultHint ? `沿用默认 · ${defaultHint}` : "沿用默认模型");
+      : (defaultHint
+        ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
+        : tr("沿用默认模型", "Use default model"));
 
   return (
     <>
@@ -940,12 +984,12 @@ export function RuntimeEngineModelField({
           <div className="pp-set-copy">
             <div className="pp-set-engine-title-row">
               <span className="pp-set-label">
-                {selectedProvider ? providerDisplayLabel(selectedProvider) : "未绑定执行引擎"}
+                {selectedProvider ? providerDisplayLabel(selectedProvider) : tr("未绑定执行引擎", "No runtime bound")}
               </span>
               {ver && <span className="pp-set-engine-ver pp-mono">{ver}</span>}
               {!ready && (
                 <span className="pp-set-engine-warn">
-                  {selectedProvider ? "未检测到" : "请选择引擎"}
+                  {selectedProvider ? tr("未检测到", "Not detected") : tr("请选择引擎", "Select runtime")}
                 </span>
               )}
             </div>
@@ -961,7 +1005,7 @@ export function RuntimeEngineModelField({
               setOpen(true);
             }}
           >
-            {selectedProvider ? "更改…" : "选择…"}
+            {selectedProvider ? tr("更改…", "Change…") : tr("选择…", "Select…")}
           </button>
         </div>
       </div>

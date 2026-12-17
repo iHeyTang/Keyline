@@ -10,6 +10,7 @@ mod context;
 mod credentials;
 mod file_dialogs;
 mod html_preview;
+mod i18n;
 mod launcher;
 mod permissions;
 mod platform;

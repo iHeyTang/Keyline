@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { useI18n, tr } from "../shared/i18n";
 import type {
   AgentProfile, Artifact, Channel, ExternalChannelLink, InboxItem, InboxItemKind, MatterDocument, MatterSummary, MatterXray,
 } from "../../packages/agent/protocol.ts";
@@ -59,35 +60,38 @@ function InboxSourceIcon({ kind }: { kind: InboxSourceKind }) {
 
 type InboxFilter = "pending" | "history";
 
-const KIND_META: Record<
-  InboxItemKind,
-  {
-    pendingLabel: string;
-    resolvedLabel: string;
-    tone: "warn" | "busy" | "ready";
+function getKindMeta(kind: InboxItemKind): {
+  pendingLabel: string;
+  resolvedLabel: string;
+  tone: "warn" | "busy" | "ready";
+} {
+  switch (kind) {
+    case "decision":
+      return {
+        pendingLabel: tr("待拍板", "Needs Decision"),
+        resolvedLabel: tr("已拍板", "Decided"),
+        tone: "warn",
+      };
+    case "staged_action":
+      return {
+        pendingLabel: tr("待执行动作", "Staged Action"),
+        resolvedLabel: tr("已处理动作", "Action Handled"),
+        tone: "warn",
+      };
+    case "plan_review":
+      return {
+        pendingLabel: tr("待审方案", "Plan Review"),
+        resolvedLabel: tr("已审阅", "Reviewed"),
+        tone: "busy",
+      };
+    case "matter_completed":
+      return {
+        pendingLabel: tr("待验收", "Pending Review"),
+        resolvedLabel: tr("已验收", "Accepted"),
+        tone: "ready",
+      };
   }
-> = {
-  decision: {
-    pendingLabel: "待拍板",
-    resolvedLabel: "已拍板",
-    tone: "warn",
-  },
-  staged_action: {
-    pendingLabel: "待执行动作",
-    resolvedLabel: "已处理动作",
-    tone: "warn",
-  },
-  plan_review: {
-    pendingLabel: "待审方案",
-    resolvedLabel: "已审阅",
-    tone: "busy",
-  },
-  matter_completed: {
-    pendingLabel: "待验收",
-    resolvedLabel: "已验收",
-    tone: "ready",
-  },
-};
+}
 
 function formatClockStamp(timestamp: number): string {
   const date = new Date(timestamp);
@@ -97,7 +101,7 @@ function formatClockStamp(timestamp: number): string {
   const sameDay = date.getFullYear() === now.getFullYear()
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
-  if (sameDay) return `今天 ${hh}:${mm}`;
+  if (sameDay) return tr("今天 {time}", "Today {time}", { time: `${hh}:${mm}` });
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${month}/${day} ${hh}:${mm}`;
@@ -115,10 +119,18 @@ function summarizePendingKinds(items: InboxItem[]): string {
     else deliveries += 1;
   }
   const parts: string[] = [];
-  if (decisions > 0) parts.push(`${decisions} 项待拍板`);
-  if (stagedActions > 0) parts.push(`${stagedActions} 项待执行动作`);
-  if (plans > 0) parts.push(`${plans} 份待审方案`);
-  if (deliveries > 0) parts.push(`${deliveries} 项待验收`);
+  if (decisions > 0) {
+    parts.push(tr("{count} 项待拍板", decisions === 1 ? "1 needs decision" : "{count} need decision", { count: decisions }));
+  }
+  if (stagedActions > 0) {
+    parts.push(tr("{count} 项待执行动作", stagedActions === 1 ? "1 staged action" : "{count} staged actions", { count: stagedActions }));
+  }
+  if (plans > 0) {
+    parts.push(tr("{count} 份待审方案", plans === 1 ? "1 plan review" : "{count} plan reviews", { count: plans }));
+  }
+  if (deliveries > 0) {
+    parts.push(tr("{count} 项待验收", "{count} pending review", { count: deliveries }));
+  }
   return parts.join(" · ");
 }
 
@@ -151,6 +163,7 @@ export function InboxView({
   onOpenChannel: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onOpenLink: (url: string) => void;
 }) {
+  const { tr: t, locale } = useI18n();
   const [filter, setFilter] = useState<InboxFilter>("pending");
   const [searchQuery, setSearchQuery] = useState("");
   const [allItems, setAllItems] = useState<InboxItem[]>(pendingItems);
@@ -205,7 +218,7 @@ export function InboxView({
       mattersById,
       agentsById,
     }),
-    [agentsById, channelsById, externalChannelLinksById, mattersById],
+    [agentsById, channelsById, externalChannelLinksById, mattersById, locale],
   );
 
   useEffect(() => {
@@ -255,7 +268,7 @@ export function InboxView({
       mattersById,
       agentsById,
     });
-  }, [filter, filteredItems, channelsById, externalChannelLinksById, mattersById, agentsById]);
+  }, [filter, filteredItems, channelsById, externalChannelLinksById, mattersById, agentsById, locale]);
 
   const selectedGroup = useMemo<InboxPendingGroup | null>(
     () => (filter === "pending"
@@ -388,7 +401,7 @@ export function InboxView({
     onOpenChannel(source.target);
   };
 
-  const pendingBreakdown = useMemo(() => summarizePendingKinds(pendingItems), [pendingItems]);
+  const pendingBreakdown = useMemo(() => summarizePendingKinds(pendingItems), [pendingItems, locale]);
 
   return (
     <div className="pp-view-shell">
@@ -397,10 +410,10 @@ export function InboxView({
           <DeskListSidebarToggle
             open={listRail.open}
             onToggle={listRail.toggle}
-            label="收件箱列表"
+            label={t("收件箱列表", "Inbox list")}
           />
         )}
-        title="收件箱"
+        title={t("收件箱", "Inbox")}
         actions={(
           <>
             {unreadDeliveries.length > 0 && (
@@ -409,18 +422,18 @@ export function InboxView({
                 disabled={dismissing}
                 onClick={() => { void handleMarkAllDeliveriesRead(); }}
               >
-                全部标为已读
+                {t("全部标为已读", "Mark All Read")}
               </Button>
             )}
             <Tooltip
-              content="刷新"
+              content={t("刷新", "Refresh")}
               placement="down"
               renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-topbar-icon-btn"
-                  aria-label="刷新收件箱"
+                  aria-label={t("刷新收件箱", "Refresh inbox")}
                   onClick={() => { void onRefresh(); }}
                 >
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -444,13 +457,13 @@ export function InboxView({
           onResizeWidth={listRail.setWidth}
           onResetWidth={listRail.resetWidth}
           onResizingChange={listRail.setResizing}
-          ariaLabel="收件箱列表"
+          ariaLabel={t("收件箱列表", "Inbox list")}
           header={(
             <div className="pp-inbox-rail-controls">
-              <div className="pp-inbox-segment" role="tablist" aria-label="筛选收件箱分类">
+              <div className="pp-inbox-segment" role="tablist" aria-label={t("筛选收件箱分类", "Filter inbox category")}>
                 {([
-                  ["pending", "待处理", pendingItems.length],
-                  ["history", "已处理", 0],
+                  ["pending", t("待处理", "Pending"), pendingItems.length],
+                  ["history", t("已处理", "Handled"), 0],
                 ] as const).map(([key, label, count]) => (
                   <button
                     key={key}
@@ -474,17 +487,17 @@ export function InboxView({
                 <input
                   type="text"
                   value={searchQuery}
-                  aria-label="搜索收件箱"
-                  placeholder="搜索事项或伙伴…"
+                  aria-label={t("搜索收件箱", "Search inbox")}
+                  placeholder={t("搜索事项或伙伴…", "Search Matters or Partners…")}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
                 {searchQuery && (
-                  <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                  <Tooltip content={t("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="pp-chat-search-clear"
-                      aria-label="清空搜索"
+                      aria-label={t("清空搜索", "Clear search")}
                       onClick={() => setSearchQuery("")}
                     >
                       ×
@@ -501,13 +514,15 @@ export function InboxView({
           {filter === "pending" ? (
             pendingGroups.length === 0 ? (
               <div className="pp-inbox-rail-empty">
-                {searchQuery.trim() ? "未找到匹配的事项" : "暂无待处理事项"}
+                {searchQuery.trim()
+                  ? t("未找到匹配的事项", "No matching Matters found")
+                  : t("暂无待处理事项", "No pending Matters")}
               </div>
             ) : (
               <div className="pp-inbox-rail-list">
                 {pendingGroups.map((group) => {
                   const isSelected = selectedGroup?.id === group.id;
-                  const meta = KIND_META[group.primaryKind];
+                  const meta = getKindMeta(group.primaryKind);
                   const agent = group.agentId ? agentsById.get(group.agentId) : undefined;
                   const source = group.source;
                   const isMulti = group.items.length > 1;
@@ -552,7 +567,7 @@ export function InboxView({
                           <span
                             className="pp-inbox-row-source"
                             data-kind={source.kind}
-                            title={`来源：${source.fullLabel}`}
+                            title={t("来源：{source}", "Source: {source}", { source: source.fullLabel })}
                           >
                             <InboxSourceIcon kind={source.kind} />
                             <span>{sourceShortLabel}</span>
@@ -563,12 +578,12 @@ export function InboxView({
                   }
 
                   const groupBadgeText = group.decisionCount === group.items.length
-                    ? "待拍板"
+                    ? t("待拍板", "Needs Decision")
                     : group.planReviewCount === group.items.length
-                      ? "待审方案"
+                      ? t("待审方案", "Plan Review")
                       : group.deliveryCount === group.items.length
-                        ? "待验收"
-                        : "待处理";
+                        ? t("待验收", "Pending Review")
+                        : t("待处理", "Pending");
                   const rowTitle = source.name || agent?.name || source.fullLabel;
                   const sourceTypeTag = source.typeLabel;
                   const visiblePreviews = group.items.slice(0, 2);
@@ -601,7 +616,11 @@ export function InboxView({
                           </div>
                         ))}
                         {hiddenCount > 0 && (
-                          <div className="pp-inbox-group-preview-more">另有 {hiddenCount} 项待处理</div>
+                          <div className="pp-inbox-group-preview-more">
+                            {t("另有 {count} 项待处理", hiddenCount === 1 ? "+1 more pending" : "+{count} more pending", {
+                              count: hiddenCount,
+                            })}
+                          </div>
                         )}
                       </div>
                       <div className="pp-inbox-row-foot">
@@ -614,7 +633,7 @@ export function InboxView({
                         <span
                           className="pp-inbox-row-source"
                           data-kind={source.kind}
-                          title={`来源：${source.fullLabel}`}
+                          title={t("来源：{source}", "Source: {source}", { source: source.fullLabel })}
                         >
                           <InboxSourceIcon kind={source.kind} />
                           <span>{sourceTypeTag}</span>
@@ -628,14 +647,14 @@ export function InboxView({
           ) : filteredItems.length === 0 ? (
             <div className="pp-inbox-rail-empty">
               {searchQuery.trim()
-                ? "未找到匹配的事项"
-                : "暂无已处理记录"}
+                ? t("未找到匹配的事项", "No matching Matters found")
+                : t("暂无已处理记录", "No handled items yet")}
             </div>
           ) : (
             <div className="pp-inbox-rail-list">
               {filteredItems.map((item) => {
                 const isSelected = selected?.id === item.id;
-                const meta = KIND_META[item.kind];
+                const meta = getKindMeta(item.kind);
                 const agent = item.agentId ? agentsById.get(item.agentId) : undefined;
                 const source = resolveSource(item);
                 const sourceShortLabel = source.kind === "partner_chat" && agent && source.name === agent.name
@@ -679,7 +698,7 @@ export function InboxView({
                       <span
                         className="pp-inbox-row-source"
                         data-kind={source.kind}
-                        title={`来源：${source.fullLabel}`}
+                        title={t("来源：{source}", "Source: {source}", { source: source.fullLabel })}
                       >
                         <InboxSourceIcon kind={source.kind} />
                         <span>{sourceShortLabel}</span>
@@ -692,7 +711,7 @@ export function InboxView({
           )}
         </DeskListSidebar>
 
-        <section className="pp-inbox-stage" aria-label="收件箱详情">
+        <section className="pp-inbox-stage" aria-label={t("收件箱详情", "Inbox details")}>
           {!selected ? (
             <div className="pp-inbox-empty-stage">
               <div className="pp-inbox-empty-card">
@@ -704,17 +723,17 @@ export function InboxView({
                 </div>
                 <div className="pp-inbox-empty-title">
                   {searchQuery.trim()
-                    ? "没有匹配的记录"
+                    ? t("没有匹配的记录", "No matching items")
                     : filter === "history"
-                      ? "暂无已处理记录"
-                      : "收件箱已清空"}
+                      ? t("暂无已处理记录", "No handled items yet")
+                      : t("收件箱已清空", "Inbox Zero")}
                 </div>
                 <p className="pp-inbox-empty-desc">
                   {searchQuery.trim()
-                    ? "换个关键词试试，或清空搜索条件。"
+                    ? t("换个关键词试试，或清空搜索条件。", "Try a different keyword or clear the search filter.")
                     : filter === "history"
-                      ? "已拍板、已审阅或已验收的事项会归档在这里。"
-                      : "伙伴完成交付或需要你确认时，会自动出现在这里。"}
+                      ? t("已拍板、已审阅或已验收的事项会归档在这里。", "Decided, reviewed, and accepted Matters are archived here.")
+                      : t("伙伴完成交付或需要你确认时，会自动出现在这里。", "When Partners finish deliverables or need your confirmation, they will appear here automatically.")}
                 </p>
               </div>
             </div>
@@ -733,22 +752,32 @@ export function InboxView({
                     <div className="pp-inbox-doc-eyebrow">
                       {selectedGroup.decisionCount > 0 && (
                         <span className="pp-inbox-kind-pill" data-tone="warn">
-                          {selectedGroup.decisionCount} 项待拍板
+                          {t("{count} 项待拍板", selectedGroup.decisionCount === 1 ? "1 Needs Decision" : "{count} Need Decision", {
+                            count: selectedGroup.decisionCount,
+                          })}
                         </span>
                       )}
                       {selectedGroup.planReviewCount > 0 && (
                         <span className="pp-inbox-kind-pill" data-tone="busy">
-                          {selectedGroup.planReviewCount} 份待审方案
+                          {t("{count} 份待审方案", selectedGroup.planReviewCount === 1 ? "1 Plan Review" : "{count} Plan Reviews", {
+                            count: selectedGroup.planReviewCount,
+                          })}
                         </span>
                       )}
                       {selectedGroup.deliveryCount > 0 && (
                         <span className="pp-inbox-kind-pill" data-tone="ready">
-                          {selectedGroup.deliveryCount} 项待验收
+                          {t("{count} 项待验收", "{count} Pending Review", {
+                            count: selectedGroup.deliveryCount,
+                          })}
                         </span>
                       )}
-                      <span className="pp-inbox-source-chip" data-kind={groupSource.kind} title={`来源：${groupSource.fullLabel}`}>
+                      <span
+                        className="pp-inbox-source-chip"
+                        data-kind={groupSource.kind}
+                        title={t("来源：{source}", "Source: {source}", { source: groupSource.fullLabel })}
+                      >
                         <InboxSourceIcon kind={groupSource.kind} />
-                        <span>来源：{groupSource.fullLabel}</span>
+                        <span>{t("来源：{source}", "Source: {source}", { source: groupSource.fullLabel })}</span>
                       </span>
                       {groupSource.target && (
                         <div className="pp-inbox-eyebrow-actions">
@@ -771,14 +800,18 @@ export function InboxView({
                       <div className="pp-inbox-group-title-copy">
                         <h2 className="pp-inbox-doc-title pp-inbox-group-title">{groupSource.name}</h2>
                         <div className="pp-inbox-group-sub">
-                          同一会话共有 {selectedGroup.items.length} 项待处理，可在此逐条处理或前往原地查看上下文
+                          {t(
+                            "同一会话共有 {count} 项待处理，可在此逐条处理或前往原地查看上下文",
+                            "{count} pending items in this conversation. Handle them here or jump to the original context.",
+                            { count: selectedGroup.items.length },
+                          )}
                         </div>
                       </div>
                     </div>
                   </header>
 
                   {decisionItems.length > 0 && (
-                    <div className="pp-inbox-group-stack" role="list" aria-label="同会话待拍板审批">
+                    <div className="pp-inbox-group-stack" role="list" aria-label={t("同会话待拍板审批", "Pending decisions in this conversation")}>
                       {decisionItems.map((item, idx) => {
                         const ap = item.approval!;
                         const apAgent = agentsById.get(ap.agentId);
@@ -794,7 +827,7 @@ export function InboxView({
                                   className="pp-text-link pp-inbox-group-card-locate"
                                   onClick={() => handleJumpToSource(item, itemSource)}
                                 >
-                                  原地定位此条 →
+                                  {t("原地定位此条 →", "Jump to item →")}
                                 </button>
                               )}
                             </div>
@@ -812,14 +845,14 @@ export function InboxView({
                   )}
 
                   {planItems.length > 0 && (
-                    <div className="pp-inbox-group-stack" aria-label="同会话待审方案">
+                    <div className="pp-inbox-group-stack" aria-label={t("同会话待审方案", "Plans pending review in this conversation")}>
                       {planItems.map((item) => {
                         const doc = item.document!;
                         const itemSource = resolveSource(item);
                         return (
                           <div key={item.id} className="pp-inbox-group-plan-card">
                             <div className="pp-inbox-group-plan-head">
-                              <span className="pp-inbox-kind-pill" data-tone="busy">待审方案</span>
+                              <span className="pp-inbox-kind-pill" data-tone="busy">{t("待审方案", "Plan Review")}</span>
                               <span className="pp-inbox-group-plan-title">{doc.title}</span>
                               {itemSource.target && (
                                 <button
@@ -827,7 +860,7 @@ export function InboxView({
                                   className="pp-text-link pp-inbox-group-card-locate"
                                   onClick={() => handleJumpToSource(item, itemSource)}
                                 >
-                                  原地查看方案 →
+                                  {t("原地查看方案 →", "View plan in context →")}
                                 </button>
                               )}
                             </div>
@@ -851,24 +884,29 @@ export function InboxView({
                   )}
 
                   {deliveryItems.length > 0 && (
-                    <div className="pp-inbox-group-stack" aria-label="同会话待验收交付">
+                    <div className="pp-inbox-group-stack" aria-label={t("同会话待验收交付", "Deliverables pending review in this conversation")}>
                       {deliveryItems.map((item) => {
                         const matter = item.matter!;
                         const owner = agentsById.get(matter.ownerAgentId);
-                        const ownerName = owner?.name ?? "伙伴";
+                        const ownerName = owner?.name ?? t("伙伴", "Partner");
                         const rawReport = matter.task.result?.text?.trim()
                           ? stripAgentDirectives(matter.task.result.text)
                           : "";
-                        const reportMarkdown = rawReport || extractReadableSummary(matter.bossSummary, 400) || "伙伴已完成该任务。";
+                        const reportMarkdown =
+                          rawReport
+                          || extractReadableSummary(matter.bossSummary, 400)
+                          || t("伙伴已完成该任务。", "The Partner has completed this task.");
                         const deliveryArtifacts = matter.task.id === selectedMatterId
                           ? selectedArtifacts
                           : (matter.task.result?.artifacts ?? []);
                         return (
                           <article key={item.id} className="pp-inbox-group-delivery-card">
                             <div className="pp-inbox-group-plan-head">
-                              <span className="pp-inbox-kind-pill" data-tone="ready">待验收</span>
+                              <span className="pp-inbox-kind-pill" data-tone="ready">{t("待验收", "Pending Review")}</span>
                               <span className="pp-inbox-group-plan-title">{matter.task.title}</span>
-                              <span className="pp-inbox-group-card-stamp">由 {ownerName} 交付</span>
+                              <span className="pp-inbox-group-card-stamp">
+                                {t("由 {name} 交付", "Delivered by {name}", { name: ownerName })}
+                              </span>
                             </div>
                             <div className="pp-inbox-doc-body">
                               <AgentMarkdown text={reportMarkdown} incomplete={false} onOpenLink={onOpenLink} />
@@ -900,14 +938,14 @@ export function InboxView({
                                 disabled={dismissing}
                                 onClick={() => { void handleDismiss(item.id); }}
                               >
-                                确认已阅
+                                {t("确认已阅", "Mark as Read")}
                               </Button>
                               <button
                                 type="button"
                                 className="pp-btn-primary"
                                 onClick={() => handleOpenCompletedMatter(item, matter.task.id)}
                               >
-                                进入任务继续沟通 →
+                                {t("进入任务继续沟通 →", "Open Task to Continue →")}
                               </button>
                             </div>
                           </article>
@@ -926,7 +964,9 @@ export function InboxView({
                   <header className="pp-inbox-doc-header">
                     <div className="pp-inbox-doc-eyebrow">
                       <span className="pp-inbox-kind-pill" data-tone={selected.status === "pending" ? "warn" : "ready"}>
-                        {selected.status === "pending" ? "待执行动作" : "已处理动作"}
+                        {selected.status === "pending"
+                          ? t("待执行动作", "Staged Action")
+                          : t("已处理动作", "Action Handled")}
                       </span>
                       {act.originUrl && (
                         <button
@@ -934,7 +974,7 @@ export function InboxView({
                           className="pp-auto-inline-link"
                           onClick={() => onOpenLink ? onOpenLink(act.originUrl!) : window.open(act.originUrl, "_blank")}
                         >
-                          查看原记录 ↗
+                          {t("查看原记录 ↗", "View Source Record ↗")}
                         </button>
                       )}
                     </div>
@@ -960,7 +1000,7 @@ export function InboxView({
                         className="pp-inbox-kind-pill"
                         data-tone={isPendingPlan ? "busy" : "muted"}
                       >
-                        {isPendingPlan ? "待审方案" : "已审阅"}
+                        {isPendingPlan ? t("待审方案", "Plan Review") : t("已审阅", "Reviewed")}
                       </span>
                       {planAgent && (
                         <span className="pp-inbox-meta-actor">
@@ -968,9 +1008,13 @@ export function InboxView({
                           <span>{planAgent.name}</span>
                         </span>
                       )}
-                      <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                      <span
+                        className="pp-inbox-source-chip"
+                        data-kind={selectedSource.kind}
+                        title={t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}
+                      >
                         <InboxSourceIcon kind={selectedSource.kind} />
-                        <span>来源：{selectedSource.fullLabel}</span>
+                        <span>{t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}</span>
                       </span>
                     </div>
                     {selectedSource.target && (
@@ -1014,12 +1058,20 @@ export function InboxView({
                           className="pp-inbox-kind-pill"
                           data-tone={isPending ? "warn" : "muted"}
                         >
-                          {isPending ? "待拍板" : approval.status === "approved" ? "已批准" : "已驳回"}
+                          {isPending
+                            ? t("待拍板", "Needs Decision")
+                            : approval.status === "approved"
+                              ? t("已批准", "Approved")
+                              : t("已驳回", "Rejected")}
                         </span>
                         {selectedSource && (
-                          <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                          <span
+                            className="pp-inbox-source-chip"
+                            data-kind={selectedSource.kind}
+                            title={t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}
+                          >
                             <InboxSourceIcon kind={selectedSource.kind} />
-                            <span>来源：{selectedSource.fullLabel}</span>
+                            <span>{t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}</span>
                           </span>
                         )}
                         {!isPending && (
@@ -1047,7 +1099,7 @@ export function InboxView({
                                   }));
                                 }}
                               >
-                                前往内置浏览器
+                                {t("前往内置浏览器", "Open Built-in Browser")}
                               </Button>
                             )}
                             <Button
@@ -1105,20 +1157,20 @@ export function InboxView({
                               )
                             : undefined;
                           const fallbackLabel = approval.chosenOptionId === "secret_saved"
-                            ? (secretCopy?.resolvedLabel ?? "已安全保存凭据")
+                            ? (secretCopy?.resolvedLabel ?? t("已安全保存凭据", "Credentials saved securely"))
                             : approval.chosenOptionId === "cancel" && approval.actionKind === "secret_input"
-                              ? (secretCopy?.cancelLabel ?? "暂不配置")
+                              ? (secretCopy?.cancelLabel ?? t("暂不配置", "Skip for now"))
                               : approval.chosenOptionId === "approve_and_auto_send"
-                                ? "批准并以后自动发送"
+                                ? t("批准并以后自动发送", "Approve & auto-send in future")
                                 : approval.chosenOptionId === "approve_send"
-                                  ? "批准发送"
+                                  ? t("批准发送", "Approve & send")
                                   : approval.chosenOptionId === "reject"
-                                    ? "取消发送"
+                                    ? t("取消发送", "Cancel send")
                                     : undefined;
                           const label = chosen?.label ?? fallbackLabel;
                           return label ? (
                             <div className="pp-inbox-resolution-note">
-                              <span className="pp-inbox-section-kicker">已选方案</span>
+                              <span className="pp-inbox-section-kicker">{t("已选方案", "Selected Option")}</span>
                               <p>{label}</p>
                             </div>
                           ) : null;
@@ -1127,8 +1179,8 @@ export function InboxView({
                           <div className="pp-inbox-resolution-note">
                             <span className="pp-inbox-section-kicker">
                               {approval.actionKind === "external_send" && approval.status === "approved"
-                                ? "实际发送正文"
-                                : "补充说明"}
+                                ? t("实际发送正文", "Sent Message Body")
+                                : t("补充说明", "Additional Note")}
                             </span>
                             <p><ApprovalRichText text={approval.decisionNote} onOpenLink={onOpenLink} /></p>
                           </div>
@@ -1141,7 +1193,11 @@ export function InboxView({
                 {!isPending && selectedSource?.target && (
                   <footer className="pp-inbox-action-bar">
                     <div className="pp-inbox-action-inner">
-                      <span className="pp-inbox-action-meta">已完成决策 · 来源：{selectedSource.fullLabel}</span>
+                      <span className="pp-inbox-action-meta">
+                        {t("已完成决策 · 来源：{source}", "Decision completed · Source: {source}", {
+                          source: selectedSource.fullLabel,
+                        })}
+                      </span>
                       <div className="pp-inbox-action-btns">
                         <button
                           type="button"
@@ -1159,14 +1215,17 @@ export function InboxView({
           })() : selected.kind === "matter_completed" && selected.matter ? (() => {
             const matter = selected.matter;
             const owner = agentsById.get(matter.ownerAgentId);
-            const ownerName = owner?.name ?? "伙伴";
+            const ownerName = owner?.name ?? t("伙伴", "Partner");
             const startedAt = matter.task.createdAt;
             const finishedAt = matter.task.finishedAt ?? matter.task.updatedAt;
             const durationMs = finishedAt > startedAt ? finishedAt - startedAt : 0;
             const rawReport = matter.task.result?.text?.trim()
               ? stripAgentDirectives(matter.task.result.text)
               : "";
-            const reportMarkdown = rawReport || extractReadableSummary(matter.bossSummary, 400) || "伙伴已完成该任务。";
+            const reportMarkdown =
+              rawReport
+              || extractReadableSummary(matter.bossSummary, 400)
+              || t("伙伴已完成该任务。", "The Partner has completed this task.");
             const isPending = selected.status === "pending";
 
             return (
@@ -1179,17 +1238,21 @@ export function InboxView({
                           className="pp-inbox-kind-pill"
                           data-tone={isPending ? "ready" : "muted"}
                         >
-                          {isPending ? "待验收" : "已验收"}
+                          {isPending ? t("待验收", "Pending Review") : t("已验收", "Accepted")}
                         </span>
                         {selectedSource && (
-                          <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                          <span
+                            className="pp-inbox-source-chip"
+                            data-kind={selectedSource.kind}
+                            title={t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}
+                          >
                             <InboxSourceIcon kind={selectedSource.kind} />
-                            <span>来源：{selectedSource.fullLabel}</span>
+                            <span>{t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}</span>
                           </span>
                         )}
                         <div className="pp-inbox-eyebrow-actions">
                           <Tooltip
-                            content={copiedId === selected.id ? "已复制" : "复制汇报正文"}
+                            content={copiedId === selected.id ? t("已复制", "Copied") : t("复制汇报正文", "Copy report body")}
                             placement="down"
                             renderAnchor={(props) => (
                               <button
@@ -1197,7 +1260,7 @@ export function InboxView({
                                 type="button"
                                 className="pp-msg-action-btn pp-msg-icon-btn"
                                 data-copied={copiedId === selected.id || undefined}
-                                aria-label={copiedId === selected.id ? "已复制" : "复制汇报正文"}
+                                aria-label={copiedId === selected.id ? t("已复制", "Copied") : t("复制汇报正文", "Copy report body")}
                                 onClick={() => { void handleCopyReport(selected.id, reportMarkdown); }}
                               >
                                 <CopyActionIcon copied={copiedId === selected.id} />
@@ -1210,7 +1273,7 @@ export function InboxView({
                             size="small"
                             onClick={() => handleOpenCompletedMatter(selected, matter.task.id)}
                           >
-                            前往任务 →
+                            {t("前往任务 →", "Open Task →")}
                           </Button>
                         </div>
                       </div>
@@ -1223,23 +1286,36 @@ export function InboxView({
                           <span>{ownerName}</span>
                         </span>
                         <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
-                        <span>完成于 {formatClockStamp(finishedAt)}</span>
+                        <span>{t("完成于 {time}", "Completed {time}", { time: formatClockStamp(finishedAt) })}</span>
                         {durationMs > 0 && (
                           <>
                             <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
-                            <span className="pp-mono">耗时 {formatDurationMs(durationMs)}</span>
+                            <span className="pp-mono">
+                              {t("耗时 {duration}", "Duration {duration}", { duration: formatDurationMs(durationMs) })}
+                            </span>
                           </>
                         )}
                         {matter.progressTotal > 1 && (
                           <>
                             <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
-                            <span className="pp-mono">协作 {matter.progressDone}/{matter.progressTotal} 步</span>
+                            <span className="pp-mono">
+                              {t("协作 {done}/{total} 步", "Collaborated {done}/{total} steps", {
+                                done: matter.progressDone,
+                                total: matter.progressTotal,
+                              })}
+                            </span>
                           </>
                         )}
                         {selectedArtifacts.length > 0 && (
                           <>
                             <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
-                            <span>{selectedArtifacts.length} 个交付文件</span>
+                            <span>
+                              {t(
+                                "{count} 个交付文件",
+                                selectedArtifacts.length === 1 ? "1 deliverable file" : "{count} deliverable files",
+                                { count: selectedArtifacts.length },
+                              )}
+                            </span>
                           </>
                         )}
                       </div>
@@ -1250,9 +1326,9 @@ export function InboxView({
                     </div>
 
                     {selectedArtifacts.length > 0 && (
-                      <section className="pp-inbox-artifacts-section" aria-label="交付文件">
+                      <section className="pp-inbox-artifacts-section" aria-label={t("交付文件", "Deliverable files")}>
                         <div className="pp-inbox-section-kicker">
-                          交付文件（{selectedArtifacts.length}）
+                          {t("交付文件（{count}）", "Deliverable Files ({count})", { count: selectedArtifacts.length })}
                         </div>
                         <div className="agent-artifacts">
                           {selectedArtifacts.map((art) => (
@@ -1282,8 +1358,14 @@ export function InboxView({
                   <div className="pp-inbox-action-inner">
                     <span className="pp-inbox-action-meta">
                       {isPending
-                        ? (selectedArtifacts.length > 0 ? `含 ${selectedArtifacts.length} 个交付文件` : `由 ${ownerName} 交付`)
-                        : "已标记已阅归档"}
+                        ? (selectedArtifacts.length > 0
+                          ? t(
+                              "含 {count} 个交付文件",
+                              selectedArtifacts.length === 1 ? "Includes 1 deliverable file" : "Includes {count} deliverable files",
+                              { count: selectedArtifacts.length },
+                            )
+                          : t("由 {name} 交付", "Delivered by {name}", { name: ownerName }))
+                        : t("已标记已阅归档", "Marked as read & archived")}
                     </span>
                     <div className="pp-inbox-action-btns">
                       {isPending && (
@@ -1292,7 +1374,7 @@ export function InboxView({
                           disabled={dismissing}
                           onClick={() => { void handleDismiss(selected.id); }}
                         >
-                          确认已阅
+                          {t("确认已阅", "Mark as Read")}
                         </Button>
                       )}
                       <button
@@ -1300,7 +1382,7 @@ export function InboxView({
                         className="pp-btn-primary"
                         onClick={() => handleOpenCompletedMatter(selected, matter.task.id)}
                       >
-                        {isPending ? "进入任务继续沟通 →" : "查看任务详情 →"}
+                        {isPending ? t("进入任务继续沟通 →", "Open Task to Continue →") : t("查看任务详情 →", "View Task Details →")}
                       </button>
                     </div>
                   </div>
@@ -1314,9 +1396,13 @@ export function InboxView({
                   <header className="pp-inbox-doc-header">
                     {selectedSource && (
                       <div className="pp-inbox-doc-eyebrow">
-                        <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                        <span
+                          className="pp-inbox-source-chip"
+                          data-kind={selectedSource.kind}
+                          title={t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}
+                        >
                           <InboxSourceIcon kind={selectedSource.kind} />
-                          <span>来源：{selectedSource.fullLabel}</span>
+                          <span>{t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}</span>
                         </span>
                         {selectedSource.target && (
                           <div className="pp-inbox-eyebrow-actions">
@@ -1342,7 +1428,9 @@ export function InboxView({
               {selectedSource?.target && (
                 <footer className="pp-inbox-action-bar">
                   <div className="pp-inbox-action-inner">
-                    <span className="pp-inbox-action-meta">来源：{selectedSource.fullLabel}</span>
+                    <span className="pp-inbox-action-meta">
+                      {t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}
+                    </span>
                     <div className="pp-inbox-action-btns">
                       <button
                         type="button"

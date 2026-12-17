@@ -20,6 +20,7 @@ import {
   type LedgerTone,
   type MatterOverviewTabId,
 } from "../shared/matter-ledger-presentation";
+import { useI18n } from "../shared/i18n";
 import "./styles/matter-ledger.css";
 
 function LedgerStatusIndicator({ tone }: { tone: LedgerTone }) {
@@ -48,12 +49,16 @@ function DeliverableStatusChip({
   deliverable: MatterLedgerDeliverable;
   onOpenDeliverable: (deliverable: MatterLedgerDeliverable) => void;
 }) {
+  const { tr } = useI18n();
   const meta = LEDGER_DELIVERABLE_STATUS_META[deliverable.status] ?? LEDGER_DELIVERABLE_STATUS_META.unknown;
   const tooltipLines = [
     deliverable.label,
-    `状态：${meta.label}${deliverable.scope ? ` · ${deliverable.scope}` : ""}`,
+    tr("状态：{status}{scope}", "Status: {status}{scope}", {
+      status: meta.label,
+      scope: deliverable.scope ? ` · ${deliverable.scope}` : "",
+    }),
     ...(deliverable.note ? [deliverable.note] : []),
-    ...(deliverable.href ? ["点击打开链接"] : []),
+    ...(deliverable.href ? [tr("点击打开链接", "Click to open link")] : []),
   ].join("\n");
   return (
     <Tooltip content={tooltipLines} placement="down" renderAnchor={(props) => (
@@ -88,7 +93,8 @@ export function MatterLedgerContextStrip({
   onOpenDeliverable,
   onOpenOverviewTab,
 }: MatterLedgerContextStripProps) {
-  const stats = useMemo(() => summarizeLedgerPresentation(ledger), [ledger]);
+  const { tr, locale } = useI18n();
+  const stats = useMemo(() => summarizeLedgerPresentation(ledger), [ledger, locale]);
 
   const orderedDeliverables = useMemo(() => {
     if (!ledger?.deliverables.length) return [];
@@ -105,10 +111,10 @@ export function MatterLedgerContextStrip({
   const primaryTab: MatterOverviewTabId = (stats.totalItems > 0 || Boolean(ledger.scopeDrift)) ? "items" : "deliverables";
 
   return (
-    <section className="pp-ledger-strip" aria-label="任务全局态势条">
+    <section className="pp-ledger-strip" aria-label={tr("任务全局态势条", "Task overview progress bar")}>
       <div className="pp-ledger-strip-bar">
         <Tooltip
-          content={overviewOpen ? "在右侧概览查看详情" : "点击打开右侧概览"}
+          content={overviewOpen ? tr("在右侧概览查看详情", "View details in the Overview sidebar") : tr("点击打开右侧概览", "Click to open Overview sidebar")}
           placement="down"
           delay="slow"
           renderAnchor={(props) => (
@@ -116,7 +122,7 @@ export function MatterLedgerContextStrip({
               {...props}
               type="button"
               className="pp-ledger-strip-toggle"
-              aria-label="在右侧概览查看任务进度"
+              aria-label={tr("在右侧概览查看任务进度", "View task progress in Overview sidebar")}
               disabled={!onOpenOverviewTab}
               onClick={() => onOpenOverviewTab?.(primaryTab)}
             >
@@ -125,23 +131,29 @@ export function MatterLedgerContextStrip({
                   tone={focusItem ? LEDGER_ITEM_STATUS_META[focusItem.status].tone : (stats.unfinishedCount > 0 ? "busy" : "done")}
                 />
                 <span className="pp-ledger-strip-focus-title">
-                  {focusItem ? `聚焦：${focusItem.title}` : "任务进度"}
+                  {focusItem ? tr("聚焦：{title}", "Focus: {title}", { title: focusItem.title }) : tr("任务进度", "Task Progress")}
                 </span>
               </span>
 
               {stats.totalItems > 0 && (
                 <span className="pp-ledger-strip-counts">
                   <span className="pp-ledger-count-pill" data-tone={stats.doneCount === stats.totalItems ? "done" : "muted"}>
-                    {stats.doneCount}/{stats.totalItems} 完成
+                    {tr("{done}/{total} 完成", "{done}/{total} done", { done: stats.doneCount, total: stats.totalItems })}
                   </span>
                   {stats.partialCount > 0 && (
-                    <span className="pp-ledger-count-pill" data-tone="warn">{stats.partialCount} 部分</span>
+                    <span className="pp-ledger-count-pill" data-tone="warn">
+                      {tr("{count} 部分", "{count} partial", { count: stats.partialCount })}
+                    </span>
                   )}
                   {stats.blockedCount > 0 && (
-                    <span className="pp-ledger-count-pill" data-tone="error">{stats.blockedCount} 阻塞</span>
+                    <span className="pp-ledger-count-pill" data-tone="error">
+                      {tr("{count} 阻塞", "{count} blocked", { count: stats.blockedCount })}
+                    </span>
                   )}
                   {stats.deferredCount > 0 && (
-                    <span className="pp-ledger-count-pill" data-tone="muted">{stats.deferredCount} 暂缓</span>
+                    <span className="pp-ledger-count-pill" data-tone="muted">
+                      {tr("{count} 暂缓", "{count} deferred", { count: stats.deferredCount })}
+                    </span>
                   )}
                 </span>
               )}
@@ -154,7 +166,11 @@ export function MatterLedgerContextStrip({
 
         {ledger.scopeDrift && onOpenOverviewTab && (
           <Tooltip
-            content={`检测到「${ledger.scopeDrift.suggestedTitle}」偏离当前主线：${ledger.scopeDrift.reason}\n点击在右侧概览查看拆分建议`}
+            content={tr(
+              "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
+              "Detected scope drift for \"{title}\": {reason}\nClick to view split suggestion in Overview",
+              { title: ledger.scopeDrift.suggestedTitle, reason: ledger.scopeDrift.reason },
+            )}
             placement="down"
             renderAnchor={(props) => (
               <button
@@ -164,14 +180,14 @@ export function MatterLedgerContextStrip({
                 onClick={() => onOpenOverviewTab("items")}
               >
                 <span className="pp-ledger-dot" data-tone="warn" aria-hidden="true" />
-                <span>偏离主线 · 可拆分</span>
+                <span>{tr("偏离主线 · 可拆分", "Scope Drift · Split")}</span>
               </button>
             )}
           />
         )}
 
         {visibleDeliverables.length > 0 && (
-          <div className="pp-ledger-strip-deliverables" aria-label="累计外部产出">
+          <div className="pp-ledger-strip-deliverables" aria-label={tr("累计外部产出", "External deliverables")}>
             {visibleDeliverables.map((del) => (
               <DeliverableStatusChip
                 key={del.id}
@@ -180,17 +196,21 @@ export function MatterLedgerContextStrip({
               />
             ))}
             {overflowDeliverables > 0 && onOpenOverviewTab && (
-              <Tooltip content={`在右侧概览查看全部 ${orderedDeliverables.length} 项产出`} placement="down" renderAnchor={(props) => (
-                <button
-                  {...props}
-                  type="button"
-                  className="pp-ledger-strip-btn"
-                  aria-label={`查看其余 ${overflowDeliverables} 项产出`}
-                  onClick={() => onOpenOverviewTab("deliverables")}
-                >
-                  +{overflowDeliverables}
-                </button>
-              )} />
+              <Tooltip
+                content={tr("在右侧概览查看全部 {count} 项产出", "View all {count} deliverables in Overview", { count: orderedDeliverables.length })}
+                placement="down"
+                renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-ledger-strip-btn"
+                    aria-label={tr("查看其余 {count} 项产出", "View {count} more deliverables", { count: overflowDeliverables })}
+                    onClick={() => onOpenOverviewTab("deliverables")}
+                  >
+                    +{overflowDeliverables}
+                  </button>
+                )}
+              />
             )}
           </div>
         )}
@@ -258,6 +278,7 @@ export function MatterLedgerOverviewBoard({
   onSendLedgerPrompt,
   onOpenDeliverable,
 }: MatterLedgerOverviewBoardProps) {
+  const { tr, locale } = useI18n();
   const [itemFilter, setItemFilter] = useState<"all" | "open" | "deferred">("all");
   const [deliverableFilter, setDeliverableFilter] = useState<"all" | "open" | null>(null);
   const [addingItem, setAddingItem] = useState(false);
@@ -271,7 +292,7 @@ export function MatterLedgerOverviewBoard({
     setAddingItem(false);
   }, [matterKey]);
 
-  const stats = useMemo(() => summarizeLedgerPresentation(ledger), [ledger]);
+  const stats = useMemo(() => summarizeLedgerPresentation(ledger), [ledger, locale]);
   const delById = useMemo(
     () => new Map((ledger?.deliverables ?? []).map((d) => [d.id, d])),
     [ledger?.deliverables],
@@ -326,7 +347,7 @@ export function MatterLedgerOverviewBoard({
   const curatorLabel = ledger?.curatedBy
     ? (ledger.curatedBy.model
         ? `${ledger.curatedBy.providerName ? `${ledger.curatedBy.providerName} · ` : ""}${ledger.curatedBy.model}`
-        : (ledger.curatedBy.providerName || "系统辅助模型"))
+        : (ledger.curatedBy.providerName || tr("系统辅助模型", "System Assistant Model")))
     : null;
   const barPct = stats.totalItems > 0 ? stats.progressPct : (matterProgressPct ?? 0);
   const barTone = stats.totalItems > 0
@@ -344,27 +365,27 @@ export function MatterLedgerOverviewBoard({
   }> = [
     {
       id: "items",
-      label: "事项",
+      label: tr("事项", "Matters"),
       ...(stats.totalItems > 0 ? { badge: String(stats.totalItems) } : {}),
       ...((stats.blockedCount > 0 || Boolean(ledger?.scopeDrift)) ? { dotTone: "warn" as const } : {}),
     },
     {
       id: "deliverables",
-      label: "产出",
+      label: tr("产出", "Deliverables"),
       ...(stats.totalDeliverables > 0 ? { badge: String(stats.totalDeliverables) } : {}),
       ...(stats.openDeliverableCount > 0 ? { dotTone: "busy" as const } : {}),
     },
     ...(subtaskCount > 0
       ? [{
           id: "subtasks" as const,
-          label: "子任务",
+          label: tr("子任务", "Subtasks"),
           badge: subtaskCountLabel || String(subtaskCount),
           ...(hasRunningSubtask ? { dotTone: "busy" as const } : {}),
         }]
       : []),
     {
       id: "info",
-      label: "信息",
+      label: tr("信息", "Info"),
     },
   ];
 
@@ -377,7 +398,7 @@ export function MatterLedgerOverviewBoard({
       <input
         type="text"
         className="pp-ledger-input"
-        placeholder="新增事项名称…"
+        placeholder={tr("新增事项名称…", "New matter title…")}
         value={newTitle}
         onChange={(e) => setNewTitle(e.target.value)}
         onKeyDown={(e) => {
@@ -392,7 +413,7 @@ export function MatterLedgerOverviewBoard({
       <input
         type="text"
         className="pp-ledger-input"
-        placeholder="进展或待处理说明（可选）"
+        placeholder={tr("进展或待处理说明（可选）", "Progress or follow-up notes (optional)")}
         value={newSummary}
         onChange={(e) => setNewSummary(e.target.value)}
       />
@@ -407,9 +428,9 @@ export function MatterLedgerOverviewBoard({
           ))}
         </select>
         <div style={{ display: "inline-flex", gap: 6 }}>
-          <Button variant="text" size="small" onClick={() => setAddingItem(false)}>取消</Button>
+          <Button variant="text" size="small" onClick={() => setAddingItem(false)}>{tr("取消", "Cancel")}</Button>
           <Button variant="filled" size="small" disabled={!newTitle.trim() || busy} onClick={() => { void handleAddItem(); }}>
-            添加
+            {tr("添加", "Add")}
           </Button>
         </div>
       </div>
@@ -442,13 +463,13 @@ export function MatterLedgerOverviewBoard({
               {curating ? (
                 <span className="pp-overview-curating-note">
                   <span className="pp-overview-curating-dot" aria-hidden="true" />
-                  <span>正在由系统辅助模型整理概览…</span>
+                  <span>{tr("正在由系统辅助模型整理概览…", "Organizing overview with system assistant model…")}</span>
                 </span>
               ) : stats.openLoopWarning ? (
                 <span className="pp-ledger-open-loop-note">{stats.openLoopWarning}</span>
               ) : (
                 <span className="pp-overview-derived-note">
-                  系统辅助整理{curatorLabel ? ` · ${curatorLabel}` : ""}
+                  {tr("系统辅助整理", "Curated by assistant")}{curatorLabel ? ` · ${curatorLabel}` : ""}
                 </span>
               )}
               {!curating && (stats.hasContent || Boolean(ledger?.goalSummary)) && (
@@ -458,7 +479,7 @@ export function MatterLedgerOverviewBoard({
                   disabled={busy}
                   onClick={() => { void onReconcileFromHistory(); }}
                 >
-                  重新整理
+                  {tr("重新整理", "Re-organize")}
                 </button>
               )}
             </div>
@@ -469,7 +490,7 @@ export function MatterLedgerOverviewBoard({
         </div>
       )}
 
-      <div className="pp-overview-tabs" role="tablist" aria-label="任务概览分类">
+      <div className="pp-overview-tabs" role="tablist" aria-label={tr("任务概览分类", "Task overview sections")}>
         {tabs.map((tab) => {
           const isActive = effectiveTab === tab.id;
           return (
@@ -504,14 +525,14 @@ export function MatterLedgerOverviewBoard({
               .filter((it): it is MatterLedgerItem => Boolean(it))
           : [];
         const driftBannerNode = drift ? (
-          <div className="pp-ledger-drift-card" role="region" aria-label="偏离主线拆分建议">
+          <div className="pp-ledger-drift-card" role="region" aria-label={tr("偏离主线拆分建议", "Scope drift split suggestion")}>
             <div className="pp-ledger-drift-head">
-              <span className="pp-ledger-drift-badge">检测到支线偏离</span>
+              <span className="pp-ledger-drift-badge">{tr("检测到支线偏离", "Scope Drift Detected")}</span>
               <strong className="pp-ledger-drift-title">{drift.suggestedTitle}</strong>
             </div>
             <p className="pp-ledger-drift-reason">{drift.reason}</p>
             {driftedItems.length > 0 && (
-              <div className="pp-ledger-drift-items" aria-label="涉及事项">
+              <div className="pp-ledger-drift-items" aria-label={tr("涉及事项", "Related matters")}>
                 {driftedItems.map((it) => (
                   <span key={it.id} className="pp-ledger-scope-tag">{it.title}</span>
                 ))}
@@ -525,7 +546,7 @@ export function MatterLedgerOverviewBoard({
                   disabled={busy}
                   onClick={() => onSplitDrift(drift)}
                 >
-                  拆为新任务
+                  {tr("拆为新任务", "Split into New Task")}
                 </Button>
               )}
               <Button
@@ -534,20 +555,23 @@ export function MatterLedgerOverviewBoard({
                 disabled={busy}
                 onClick={() => { void onPatchLedger({ dismissScopeDrift: true }); }}
               >
-                留在当前任务
+                {tr("留在当前任务", "Keep in Current Task")}
               </Button>
             </div>
           </div>
         ) : null;
 
         return (
-        <div className="pp-overview-pane" role="tabpanel" aria-label="事项">
+        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("事项", "Matters")}>
           {!ledger || ledger.items.length === 0 ? (
             <div className="pp-overview-pane-stack">
               {driftBannerNode}
               <div className="pp-xray-card pp-ledger-board">
                 <p className="pp-ledger-empty-hint">
-                  每轮任务交付后，系统辅助模型会在后台自动提炼并去重核心事项与产出，你也可以随时手动整理或添加。
+                  {tr(
+                    "每轮任务交付后，系统辅助模型会在后台自动提炼并去重核心事项与产出，你也可以随时手动整理或添加。",
+                    "After each task turn, the system assistant model automatically extracts and deduplicates key matters and deliverables. You can also organize or add them manually at any time.",
+                  )}
                 </p>
                 {addingItem ? addItemFormNode : (
                   <div className="pp-ledger-empty-actions">
@@ -557,10 +581,10 @@ export function MatterLedgerOverviewBoard({
                       disabled={busy || curating}
                       onClick={() => { void onReconcileFromHistory(); }}
                     >
-                      {curating ? "整理中…" : "整理概览"}
+                      {curating ? tr("整理中…", "Organizing…") : tr("整理概览", "Organize Overview")}
                     </Button>
                     <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
-                      + 添加事项
+                      {tr("+ 添加事项", "+ Add Matter")}
                     </Button>
                   </div>
                 )}
@@ -571,14 +595,14 @@ export function MatterLedgerOverviewBoard({
               {driftBannerNode}
               {stats.totalItems >= 4 && (
                 <div className="pp-overview-pane-toolbar">
-                  <div className="pp-ledger-board-filters" role="tablist" aria-label="按状态筛选事项">
+                  <div className="pp-ledger-board-filters" role="tablist" aria-label={tr("按状态筛选事项", "Filter matters by status")}>
                     <button
                       type="button"
                       className="pp-ledger-filter-btn"
                       data-active={itemFilter === "all" || undefined}
                       onClick={() => setItemFilter("all")}
                     >
-                      全部 {stats.totalItems}
+                      {tr("全部 {count}", "All {count}", { count: stats.totalItems })}
                     </button>
                     <button
                       type="button"
@@ -586,7 +610,7 @@ export function MatterLedgerOverviewBoard({
                       data-active={itemFilter === "open" || undefined}
                       onClick={() => setItemFilter("open")}
                     >
-                      待办 {stats.unfinishedCount}
+                      {tr("待办 {count}", "Open {count}", { count: stats.unfinishedCount })}
                     </button>
                     {stats.deferredCount > 0 && (
                       <button
@@ -595,7 +619,7 @@ export function MatterLedgerOverviewBoard({
                         data-active={itemFilter === "deferred" || undefined}
                         onClick={() => setItemFilter("deferred")}
                       >
-                        暂缓 {stats.deferredCount}
+                        {tr("暂缓 {count}", "Deferred {count}", { count: stats.deferredCount })}
                       </button>
                     )}
                   </div>
@@ -621,13 +645,13 @@ export function MatterLedgerOverviewBoard({
                       <div className="pp-ledger-row-head" style={{ flex: 1, minWidth: 0 }}>
                         <LedgerStatusIndicator tone={meta.tone} />
                         <span className="pp-ledger-row-title">{item.title}</span>
-                        {isFocused && <span className="pp-ledger-focus-tag">聚焦</span>}
-                        {isDrifted && <span className="pp-ledger-drift-item-tag">支线</span>}
+                        {isFocused && <span className="pp-ledger-focus-tag">{tr("聚焦", "Focus")}</span>}
+                        {isDrifted && <span className="pp-ledger-drift-item-tag">{tr("支线", "Side Track")}</span>}
                       </div>
                       <select
                         className="pp-ledger-status-select"
                         data-tone={meta.tone}
-                        aria-label={`修改「${item.title}」状态`}
+                        aria-label={tr("修改「{title}」状态", "Change status of \"{title}\"", { title: item.title })}
                         disabled={busy}
                         value={item.status}
                         onChange={(e) => {
@@ -669,7 +693,7 @@ export function MatterLedgerOverviewBoard({
                           className="pp-ledger-strip-btn"
                           onClick={() => onJumpToTurn(item.sourceTaskId!)}
                         >
-                          定位对话
+                          {tr("定位对话", "Jump to Turn")}
                         </button>
                       )}
                       {onContinueItem && (
@@ -683,17 +707,17 @@ export function MatterLedgerOverviewBoard({
                             onContinueItem(item, buildContinueItemPrompt(item, delById));
                           }}
                         >
-                          聚焦继续
+                          {tr("聚焦继续", "Focus & Continue")}
                         </button>
                       )}
                       {onSplitItem && item.status !== "done" && (
                         <button
                           type="button"
                           className="pp-ledger-strip-btn"
-                          title="将该事项拆出为独立新任务"
+                          title={tr("将该事项拆出为独立新任务", "Split this matter into a standalone task")}
                           onClick={() => onSplitItem(item)}
                         >
-                          拆新任务
+                          {tr("拆新任务", "Split Task")}
                         </button>
                       )}
                       {!isFocused && (
@@ -703,7 +727,7 @@ export function MatterLedgerOverviewBoard({
                           disabled={busy}
                           onClick={() => { void onPatchLedger({ activeFocusItemId: item.id }); }}
                         >
-                          设为焦点
+                          {tr("设为焦点", "Set Focus")}
                         </button>
                       )}
                       <button
@@ -711,10 +735,10 @@ export function MatterLedgerOverviewBoard({
                         className="pp-ledger-strip-btn"
                         style={{ marginLeft: "auto" }}
                         disabled={busy}
-                        title="移除此项"
+                        title={tr("移除此项", "Remove this item")}
                         onClick={() => { void onPatchLedger({ removeItemIds: [item.id] }); }}
                       >
-                        移除
+                        {tr("移除", "Remove")}
                       </button>
                     </div>
                   </div>
@@ -724,7 +748,7 @@ export function MatterLedgerOverviewBoard({
               {addingItem ? addItemFormNode : (
                 <div className="pp-overview-pane-foot-actions">
                   <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
-                    + 添加事项
+                    {tr("+ 添加事项", "+ Add Matter")}
                   </Button>
                   <Button
                     variant="text"
@@ -732,7 +756,7 @@ export function MatterLedgerOverviewBoard({
                     disabled={busy || curating}
                     onClick={() => { void onReconcileFromHistory(); }}
                   >
-                    {curating ? "整理中…" : "重新整理"}
+                    {curating ? tr("整理中…", "Organizing…") : tr("重新整理", "Re-organize")}
                   </Button>
                 </div>
               )}
@@ -744,11 +768,14 @@ export function MatterLedgerOverviewBoard({
 
       {/* Tab 2: 产出（外部 MR/PR/分支/文档活状态） */}
       {effectiveTab === "deliverables" && (
-        <div className="pp-overview-pane" role="tabpanel" aria-label="产出">
+        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("产出", "Deliverables")}>
           {!ledger || ledger.deliverables.length === 0 ? (
             <div className="pp-xray-card pp-ledger-board">
               <p className="pp-ledger-empty-hint">
-                任务实际创建或直接推进的 MR / PR、分支与版本化文档，会由系统辅助模型自动汇聚并去重。
+                {tr(
+                  "任务实际创建或直接推进的 MR / PR、分支与版本化文档，会由系统辅助模型自动汇聚并去重。",
+                  "MRs/PRs, branches, and versioned documents created or advanced by this task are automatically collected and deduplicated by the system assistant model.",
+                )}
               </p>
               <div className="pp-ledger-empty-actions">
                 <Button
@@ -757,7 +784,7 @@ export function MatterLedgerOverviewBoard({
                   disabled={busy || curating}
                   onClick={() => { void onReconcileFromHistory(); }}
                 >
-                  {curating ? "整理中…" : "整理概览"}
+                  {curating ? tr("整理中…", "Organizing…") : tr("整理概览", "Organize Overview")}
                 </Button>
               </div>
             </div>
@@ -765,14 +792,14 @@ export function MatterLedgerOverviewBoard({
             <div className="pp-overview-pane-stack">
               <div className="pp-overview-pane-toolbar">
                 {hasMixedDeliverables ? (
-                  <div className="pp-ledger-board-filters" role="tablist" aria-label="筛选外部产出">
+                  <div className="pp-ledger-board-filters" role="tablist" aria-label={tr("筛选外部产出", "Filter external deliverables")}>
                     <button
                       type="button"
                       className="pp-ledger-filter-btn"
                       data-active={effectiveDeliverableFilter === "open" || undefined}
                       onClick={() => setDeliverableFilter("open")}
                     >
-                      未合入 {stats.openDeliverableCount}
+                      {tr("未合入 {count}", "Open {count}", { count: stats.openDeliverableCount })}
                     </button>
                     <button
                       type="button"
@@ -780,11 +807,13 @@ export function MatterLedgerOverviewBoard({
                       data-active={effectiveDeliverableFilter === "all" || undefined}
                       onClick={() => setDeliverableFilter("all")}
                     >
-                      全部 {stats.totalDeliverables}
+                      {tr("全部 {count}", "All {count}", { count: stats.totalDeliverables })}
                     </button>
                   </div>
                 ) : (
-                  <span className="pp-overview-toolbar-count">共 {stats.totalDeliverables} 项产出</span>
+                  <span className="pp-overview-toolbar-count">
+                    {tr("共 {count} 项产出", stats.totalDeliverables === 1 ? "{count} deliverable" : "{count} deliverables", { count: stats.totalDeliverables })}
+                  </span>
                 )}
                 {canSendPrompt && onSendLedgerPrompt && (
                   <button
@@ -793,7 +822,7 @@ export function MatterLedgerOverviewBoard({
                     disabled={busy}
                     onClick={() => { void onSendLedgerPrompt(buildVerifyDeliverablesPrompt(ledger.deliverables)); }}
                   >
-                    核对远端
+                    {tr("核对远端", "Verify Remote")}
                   </button>
                 )}
               </div>
@@ -818,7 +847,7 @@ export function MatterLedgerOverviewBoard({
                     <select
                       className="pp-ledger-status-select"
                       data-tone={meta.tone}
-                      aria-label={`修改「${del.label}」状态`}
+                      aria-label={tr("修改「{label}」状态", "Change status of \"{label}\"", { label: del.label })}
                       disabled={busy}
                       value={del.status}
                       onChange={(e) => {
@@ -842,7 +871,7 @@ export function MatterLedgerOverviewBoard({
 
       {/* Tab 3: 子任务 */}
       {effectiveTab === "subtasks" && (
-        <div className="pp-overview-pane" role="tabpanel" aria-label="子任务">
+        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("子任务", "Subtasks")}>
           <div className="pp-xray-card">
             {renderSubtasks()}
           </div>
@@ -851,7 +880,7 @@ export function MatterLedgerOverviewBoard({
 
       {/* Tab 4: 信息（任务元数据与管理操作） */}
       {effectiveTab === "info" && (
-        <div className="pp-overview-pane" role="tabpanel" aria-label="信息">
+        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("信息", "Info")}>
           {renderTaskInfo()}
         </div>
       )}

@@ -88,6 +88,7 @@ import {
   findArtifactToolHandoff,
   openArtifactInTool,
 } from "../shared/tool-launcher";
+import { tr, useI18n } from "../shared/i18n";
 import {
   StreamCard,
   StreamCardAction,
@@ -338,23 +339,24 @@ function CopyTextAction({
   copiedPartial?: boolean;
   onCopy: () => void;
 }) {
+  const { tr } = useI18n();
   const copied = status === "copied";
   const copying = status === "copying";
   const errored = status === "error";
   const tooltip = copying
-    ? "正在复制…"
+    ? tr("正在复制…", "Copying…")
     : copied
-      ? (copiedPartial ? "已复制前 256 KiB" : "已复制")
+      ? (copiedPartial ? tr("已复制前 256 KiB", "Copied first 256 KiB") : tr("已复制", "Copied"))
       : errored
-        ? "复制失败，请重试"
-        : "复制内容";
+        ? tr("复制失败，请重试", "Copy failed, please retry")
+        : tr("复制内容", "Copy content");
   const ariaLabel = copying
-    ? "正在复制内容"
+    ? tr("正在复制内容", "Copying content")
     : copied
-      ? (copiedPartial ? "已复制前 256 KiB" : "已复制")
+      ? (copiedPartial ? tr("已复制前 256 KiB", "Copied first 256 KiB") : tr("已复制", "Copied"))
       : errored
-        ? "复制失败，请重试"
-        : `复制 ${fileName} 内容`;
+        ? tr("复制失败，请重试", "Copy failed, please retry")
+        : tr("复制 {fileName} 内容", "Copy {fileName} content", { fileName });
 
   if (compact) {
     return (
@@ -388,14 +390,20 @@ function CopyTextAction({
       onClick={onCopy}
     >
       <CopyGlyph copied={copied} />
-      {copying ? "复制中…" : copied ? (copiedPartial ? "已复制预览" : "已复制") : errored ? "复制失败" : "复制"}
+      {copying
+        ? tr("复制中…", "Copying…")
+        : copied
+          ? (copiedPartial ? tr("已复制预览", "Preview copied") : tr("已复制", "Copied"))
+          : errored
+            ? tr("复制失败", "Copy failed")
+            : tr("复制", "Copy")}
     </Button>
   );
 }
 
 function errorText(error: unknown, fallback: string) {
   const message = typeof error === "string" ? error : error instanceof Error ? error.message : "";
-  if (/ENOENT|未找到附件/.test(message)) return "找不到这个文件了。";
+  if (/ENOENT|未找到附件/.test(message)) return tr("找不到这个文件了。", "This file could not be found.");
   return message || fallback;
 }
 
@@ -405,6 +413,7 @@ function SaveArtifact({ file, compact = false, tooltipPlacement = "up", onError 
   tooltipPlacement?: "up" | "down";
   onError?(message: string): void;
 }) {
+  const { tr } = useI18n();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   async function save() {
@@ -414,7 +423,7 @@ function SaveArtifact({ file, compact = false, tooltipPlacement = "up", onError 
     try {
       await invoke("agent_artifact_save", { id: file.id });
     } catch (failure) {
-      const msg = errorText(failure, "保存失败，请再试一次。");
+      const msg = errorText(failure, tr("保存失败，请再试一次。", "Failed to save. Please try again."));
       setError(msg);
       onError?.(msg);
     } finally {
@@ -422,21 +431,22 @@ function SaveArtifact({ file, compact = false, tooltipPlacement = "up", onError 
     }
   }
   return <>
-    {compact ? <Tooltip content="保存文件" placement={tooltipPlacement} renderAnchor={(props) =>
-      <Button {...props} iconOnly variant="text" aria-label={`保存 ${file.name}`}
+    {compact ? <Tooltip content={tr("保存文件", "Save file")} placement={tooltipPlacement} renderAnchor={(props) =>
+      <Button {...props} iconOnly variant="text" aria-label={tr("保存 {name}", "Save {name}", { name: file.name })}
         onClick={(event) => {
           event.stopPropagation();
           void save();
         }} disabled={saving}>
         <SaveGlyph />
-      </Button>} /> : <Button variant="filled" size="small" aria-label="保存文件" onClick={() => void save()} disabled={saving}>
-      <SaveGlyph />保存
+      </Button>} /> : <Button variant="filled" size="small" aria-label={tr("保存文件", "Save file")} onClick={() => void save()} disabled={saving}>
+      <SaveGlyph />{tr("保存", "Save")}
     </Button>}
     {!onError && error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
   </>;
 }
 
 function OpenExternalArtifact({ file, compact = false }: { file: AgentArtifactFile; compact?: boolean }) {
+  const { tr } = useI18n();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
   if (!canOpenArtifactExternally(file.name)) return null;
@@ -446,21 +456,21 @@ function OpenExternalArtifact({ file, compact = false }: { file: AgentArtifactFi
     try {
       await invoke("agent_artifact_open", { id: file.id });
     } catch (failure) {
-      setError(errorText(failure, "无法用系统应用打开该文件。"));
+      setError(errorText(failure, tr("无法用系统应用打开该文件。", "Unable to open this file with a system app.")));
     } finally {
       setOpening(false);
     }
   }
   return <>
     {compact ? (
-      <Tooltip content="用系统应用打开" placement="down" renderAnchor={(props) => (
-        <Button {...props} iconOnly variant="text" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
+      <Tooltip content={tr("用系统应用打开", "Open with system app")} placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={opening}>
           <OpenExternalGlyph />
         </Button>
       )} />
     ) : (
-      <Button variant="glass" size="small" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
-        <OpenExternalGlyph />{opening ? "打开中…" : "系统打开"}
+      <Button variant="glass" size="small" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={opening}>
+        <OpenExternalGlyph />{opening ? tr("打开中…", "Opening…") : tr("系统打开", "Open in App")}
       </Button>
     )}
     {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
@@ -498,6 +508,7 @@ function workspaceCommandPayload(target: WorkspaceFileTarget) {
 }
 
 function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFileTarget; compact?: boolean }) {
+  const { tr } = useI18n();
   const [busy, setBusy] = useState<"reveal" | "open" | "save" | null>(null);
   const [error, setError] = useState("");
   const canOpen = canOpenArtifactExternally(target.name);
@@ -508,7 +519,7 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
     try {
       await invoke("agent_workspace_reveal", workspaceCommandPayload(target));
     } catch (failure) {
-      setError(errorText(failure, "无法在访达中显示该文件。"));
+      setError(errorText(failure, tr("无法在访达中显示该文件。", "Unable to reveal this file in Finder.")));
     } finally {
       setBusy(null);
     }
@@ -520,7 +531,7 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
     try {
       await invoke("agent_workspace_open_file", workspaceCommandPayload(target));
     } catch (failure) {
-      setError(errorText(failure, "无法用系统应用打开该文件。"));
+      setError(errorText(failure, tr("无法用系统应用打开该文件。", "Unable to open this file with a system app.")));
     } finally {
       setBusy(null);
     }
@@ -532,7 +543,7 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
     try {
       await invoke("agent_workspace_save_file", workspaceCommandPayload(target));
     } catch (failure) {
-      setError(errorText(failure, "另存文件失败。"));
+      setError(errorText(failure, tr("另存文件失败。", "Failed to save file as.")));
     } finally {
       setBusy(null);
     }
@@ -540,20 +551,20 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
 
   if (compact) {
     return <>
-      <Tooltip content="在访达中显示" placement="down" renderAnchor={(props) => (
-        <Button {...props} iconOnly variant="text" aria-label="在访达中显示" onClick={() => void revealInFinder()} disabled={busy !== null}>
+      <Tooltip content={tr("在访达中显示", "Reveal in Finder")} placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label={tr("在访达中显示", "Reveal in Finder")} onClick={() => void revealInFinder()} disabled={busy !== null}>
           <FolderGlyph />
         </Button>
       )} />
       {canOpen && (
-        <Tooltip content="用系统应用打开" placement="down" renderAnchor={(props) => (
-          <Button {...props} iconOnly variant="text" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={busy !== null}>
+        <Tooltip content={tr("用系统应用打开", "Open with system app")} placement="down" renderAnchor={(props) => (
+          <Button {...props} iconOnly variant="text" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={busy !== null}>
             <OpenExternalGlyph />
           </Button>
         )} />
       )}
-      <Tooltip content="另存为" placement="down" renderAnchor={(props) => (
-        <Button {...props} iconOnly variant="text" aria-label="另存为" onClick={() => void saveAs()} disabled={busy !== null}>
+      <Tooltip content={tr("另存为", "Save As")} placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label={tr("另存为", "Save As")} onClick={() => void saveAs()} disabled={busy !== null}>
           <SaveGlyph />
         </Button>
       )} />
@@ -562,16 +573,16 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
   }
 
   return <>
-    <Button variant="glass" size="small" aria-label="在访达中显示" onClick={() => void revealInFinder()} disabled={busy !== null}>
-      <FolderGlyph />{busy === "reveal" ? "打开中…" : "访达显示"}
+    <Button variant="glass" size="small" aria-label={tr("在访达中显示", "Reveal in Finder")} onClick={() => void revealInFinder()} disabled={busy !== null}>
+      <FolderGlyph />{busy === "reveal" ? tr("打开中…", "Opening…") : tr("访达显示", "Show in Finder")}
     </Button>
     {canOpen && (
-      <Button variant="glass" size="small" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={busy !== null}>
-        <OpenExternalGlyph />{busy === "open" ? "打开中…" : "系统打开"}
+      <Button variant="glass" size="small" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={busy !== null}>
+        <OpenExternalGlyph />{busy === "open" ? tr("打开中…", "Opening…") : tr("系统打开", "Open in App")}
       </Button>
     )}
-    <Button variant="filled" size="small" aria-label="另存为" onClick={() => void saveAs()} disabled={busy !== null}>
-      <SaveGlyph />{busy === "save" ? "保存中…" : "另存为"}
+    <Button variant="filled" size="small" aria-label={tr("另存为", "Save As")} onClick={() => void saveAs()} disabled={busy !== null}>
+      <SaveGlyph />{busy === "save" ? tr("保存中…", "Saving…") : tr("另存为", "Save As")}
     </Button>
     {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
   </>;
@@ -611,7 +622,7 @@ export function useMediaStreamSource(options: {
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
-          setError(errorText(err, "无法加载预览。"));
+          setError(errorText(err, tr("无法加载预览。", "Unable to load preview.")));
           setStage("failed");
         }
       });
@@ -656,6 +667,7 @@ function MediaScrubber({
   onScrubStateChange?(scrubbing: boolean): void;
   tone: "overlay" | "surface";
 }) {
+  const { tr } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
 
@@ -731,7 +743,7 @@ function MediaScrubber({
       data-dragging={dragRatio !== null || undefined}
       role="slider"
       tabIndex={0}
-      aria-label="播放进度"
+      aria-label={tr("播放进度", "Playback progress")}
       aria-valuemin={0}
       aria-valuemax={Math.round(duration || 0)}
       aria-valuenow={Math.round(currentTime || 0)}
@@ -787,6 +799,7 @@ function ArtifactVideoPlayer({
   onDimensions?(dims: MediaDimensions): void;
   onError(): void;
 }) {
+  const { tr } = useI18n();
   const shellRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimerRef = useRef<number | null>(null);
@@ -1131,7 +1144,7 @@ function ArtifactVideoPlayer({
         <button
           type="button"
           className="agent-video-center-play"
-          aria-label="播放视频"
+          aria-label={tr("播放视频", "Play video")}
           onClick={(e) => {
             e.stopPropagation();
             togglePlay();
@@ -1154,12 +1167,12 @@ function ArtifactVideoPlayer({
           tone="overlay"
         />
         <div className="agent-video-controls-row">
-          <Tooltip content={playing ? "暂停" : "播放"} placement="up" renderAnchor={(props) => (
+          <Tooltip content={playing ? tr("暂停", "Pause") : tr("播放", "Play")} placement="up" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="agent-video-ctl-btn"
-              aria-label={playing ? "暂停" : "播放"}
+              aria-label={playing ? tr("暂停", "Pause") : tr("播放", "Play")}
               onClick={togglePlay}
             >
               {playing ? <PauseGlyph size={12} /> : <PlayGlyph size={12} />}
@@ -1173,12 +1186,12 @@ function ArtifactVideoPlayer({
           <span className="agent-video-spacer" />
 
           {expandedControls && (
-            <Tooltip content="切换倍速" placement="up" renderAnchor={(props) => (
+            <Tooltip content={tr("切换倍速", "Playback speed")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="agent-video-rate-btn"
-                aria-label={`倍速 ${playbackRate}x`}
+                aria-label={tr("倍速 {rate}x", "Playback speed {rate}x", { rate: playbackRate })}
                 onClick={cycleRate}
               >
                 {playbackRate}×
@@ -1186,12 +1199,12 @@ function ArtifactVideoPlayer({
             )} />
           )}
 
-          <Tooltip content={effectiveMuted ? "取消静音" : "静音"} placement="up" renderAnchor={(props) => (
+          <Tooltip content={effectiveMuted ? tr("取消静音", "Unmute") : tr("静音", "Mute")} placement="up" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="agent-video-ctl-btn"
-              aria-label={effectiveMuted ? "取消静音" : "静音"}
+              aria-label={effectiveMuted ? tr("取消静音", "Unmute") : tr("静音", "Mute")}
               onClick={toggleMute}
             >
               <VolumeGlyph muted={effectiveMuted} size={13} />
@@ -1206,17 +1219,17 @@ function ArtifactVideoPlayer({
               max={1}
               step={0.05}
               value={effectiveMuted ? 0 : volume}
-              aria-label="音量"
+              aria-label={tr("音量", "Volume")}
               onChange={(e) => setAudioVolume(Number(e.target.value))}
             />
           )}
 
-          <Tooltip content={isFullscreen ? "退出全屏 (Esc)" : "全屏播放"} placement="up" renderAnchor={(props) => (
+          <Tooltip content={isFullscreen ? tr("退出全屏 (Esc)", "Exit fullscreen (Esc)") : tr("全屏播放", "Fullscreen")} placement="up" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="agent-video-ctl-btn"
-              aria-label={isFullscreen ? "退出全屏" : "全屏播放"}
+              aria-label={isFullscreen ? tr("退出全屏", "Exit fullscreen") : tr("全屏播放", "Fullscreen")}
               onClick={toggleFullscreen}
             >
               {isFullscreen ? <FullscreenExitGlyph size={13} /> : <FullscreenGlyph size={13} />}
@@ -1235,6 +1248,7 @@ function ArtifactAudioPlayer({
   url: string;
   onError(): void;
 }) {
+  const { tr } = useI18n();
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -1301,12 +1315,12 @@ function ArtifactAudioPlayer({
         onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
         onError={onError}
       />
-      <Tooltip content={playing ? "暂停" : "播放"} placement="up" renderAnchor={(props) => (
+      <Tooltip content={playing ? tr("暂停", "Pause") : tr("播放", "Play")} placement="up" renderAnchor={(props) => (
         <button
           {...props}
           type="button"
           className="agent-audio-play-btn"
-          aria-label={playing ? "暂停音频" : "播放音频"}
+          aria-label={playing ? tr("暂停音频", "Pause audio") : tr("播放音频", "Play audio")}
           onClick={togglePlay}
         >
           {playing ? <PauseGlyph size={11} /> : <PlayGlyph size={11} />}
@@ -1322,12 +1336,12 @@ function ArtifactAudioPlayer({
       <span className="agent-audio-time">
         {formatMediaTime(currentTime)} / {formatMediaTime(duration)}
       </span>
-      <Tooltip content={muted ? "取消静音" : "静音"} placement="up" renderAnchor={(props) => (
+      <Tooltip content={muted ? tr("取消静音", "Unmute") : tr("静音", "Mute")} placement="up" renderAnchor={(props) => (
         <button
           {...props}
           type="button"
           className="agent-audio-mute-btn"
-          aria-label={muted ? "取消静音" : "静音"}
+          aria-label={muted ? tr("取消静音", "Unmute") : tr("静音", "Mute")}
           onClick={toggleMute}
         >
           <VolumeGlyph muted={muted} size={13} />
@@ -1348,6 +1362,7 @@ function InlineMediaArtifactCard({
   active?: boolean;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
+  const { tr } = useI18n();
   const posterUrl = useMemo(
     () => (kind === "video" && supportsNativeVideoPoster(artifact.name) ? artifactPosterUrl(artifact) : undefined),
     [artifact.id, artifact.name, kind],
@@ -1398,7 +1413,7 @@ function InlineMediaArtifactCard({
             <button
               type="button"
               className="agent-media-poster-stage"
-              aria-label={`播放视频 ${artifact.name}`}
+              aria-label={tr("播放视频 {name}", "Play video {name}", { name: artifact.name })}
               onClick={() => setPlayingInline(true)}
             >
               {posterLoaded && mediaLayout && !mediaLayout.exactFit && (
@@ -1440,10 +1455,10 @@ function InlineMediaArtifactCard({
           ) : stage === "failed" ? (
             <button type="button" className="agent-media-fallback" onClick={() => onOpenPreview(artifact)}>
               <FileMark file={artifact} />
-              <span>{error || "内嵌播放器暂不支持该编码，点击打开预览或用系统应用播放"}</span>
+              <span>{error || tr("内嵌播放器暂不支持该编码，点击打开预览或用系统应用播放", "This codec is not supported by the built-in player. Click to preview or play in a system app")}</span>
             </button>
           ) : (
-            <div className="agent-media-loading" role="status">正在加载视频预览…</div>
+            <div className="agent-media-loading" role="status">{tr("正在加载视频预览…", "Loading video preview…")}</div>
           )}
         </div>
         <div className="agent-media-bar">
@@ -1474,8 +1489,8 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className="agent-media-bar-actions">
-            <Tooltip content="展开预览" placement="up" renderAnchor={(props) => (
-              <Button {...props} iconOnly variant="text" aria-label={`预览 ${artifact.name}`}
+            <Tooltip content={tr("展开预览", "Expand preview")} placement="up" renderAnchor={(props) => (
+              <Button {...props} iconOnly variant="text" aria-label={tr("预览 {name}", "Preview {name}", { name: artifact.name })}
                 onClick={() => onOpenPreview(artifact)}>
                 <ExpandGlyph />
               </Button>
@@ -1487,9 +1502,9 @@ function InlineMediaArtifactCard({
           {url && stage !== "failed" ? (
             <ArtifactAudioPlayer url={url} onError={handleMediaError} />
           ) : stage === "failed" ? (
-            <p className="agent-file-notice">{error || "暂无法播放该音频，可点击右侧按钮保存或系统打开。"}</p>
+            <p className="agent-file-notice">{error || tr("暂无法播放该音频，可点击右侧按钮保存或系统打开。", "Unable to play this audio. Save it or open in a system app using the buttons on the right.")}</p>
           ) : (
-            <div className="agent-media-loading-compact" role="status">正在加载音频…</div>
+            <div className="agent-media-loading-compact" role="status">{tr("正在加载音频…", "Loading audio…")}</div>
           )}
         </div>
       </Card>
@@ -1513,7 +1528,7 @@ function InlineMediaArtifactCard({
         className="agent-image-inline-stage"
         data-sized={Boolean(mediaLayout) || undefined}
         style={imageStageStyle}
-        aria-label={`预览图片 ${artifact.name}`}
+        aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
         onClick={() => onOpenPreview(artifact)}
       >
         {url && stage !== "failed" ? (
@@ -1531,9 +1546,9 @@ function InlineMediaArtifactCard({
             onError={handleMediaError}
           />
         ) : stage === "failed" ? (
-          <span className="agent-media-fallback-inline">{error || "点击查看图片"}</span>
+          <span className="agent-media-fallback-inline">{error || tr("点击查看图片", "Click to view image")}</span>
         ) : (
-          <span className="agent-media-loading-compact" role="status">正在加载图片…</span>
+          <span className="agent-media-loading-compact" role="status">{tr("正在加载图片…", "Loading image…")}</span>
         )}
       </button>
       <div className="agent-media-bar">
@@ -1576,14 +1591,15 @@ function fileKindIconTone(kind: ArtifactPreviewKind): StreamCardIconTone {
 }
 
 function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) {
-  const handoff = useMemo(() => findArtifactToolHandoff(artifact), [artifact.name, artifact.mimeType]);
+  const { tr, locale } = useI18n();
+  const handoff = useMemo(() => findArtifactToolHandoff(artifact), [artifact.name, artifact.mimeType, locale]);
   const [opening, setOpening] = useState(false);
 
   if (!handoff) return null;
 
   return (
     <Tooltip
-      content={`在「${handoff.label}」中打开`}
+      content={tr("在「{label}」中打开", "Open in \"{label}\"", { label: handoff.label })}
       delay="slow"
       renderAnchor={(anchorProps) => (
         <StreamCardAction
@@ -1601,7 +1617,7 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
               .finally(() => setOpening(false));
           }}
         >
-          {opening ? "打开中…" : handoff.label}
+          {opening ? tr("打开中…", "Opening…") : handoff.label}
         </StreamCardAction>
       )}
     />
@@ -1619,6 +1635,7 @@ export function AgentArtifactCard({
   inlineMedia?: boolean;
   active?: boolean;
 }) {
+  const { tr } = useI18n();
   const [saveError, setSaveError] = useState("");
   const kind = detectArtifactPreviewKind(artifact);
   if (inlineMedia && (kind === "video" || kind === "audio" || kind === "image")) {
@@ -1629,7 +1646,7 @@ export function AgentArtifactCard({
       <StreamCard category="resource" tone="neutral" size="compact" active={active} className="agent-file-card">
         <StreamCardHeader
           onPrimaryClick={() => onOpenPreview(artifact)}
-          primaryAriaLabel={`预览 ${artifact.name}`}
+          primaryAriaLabel={tr("预览 {name}", "Preview {name}", { name: artifact.name })}
           leading={(
             <StreamCardIcon tone={fileKindIconTone(kind)}>
               <FileTypeIcon kind={kind} />
@@ -1666,7 +1683,7 @@ type PreviewState =
   | { kind: "zip"; bytes: Uint8Array; entries: ZipEntryInfo[] }
   | { kind: "tar"; bytes: Uint8Array; entries: TarEntryInfo[] }
   | { kind: "text"; text: string; truncated: boolean; detectedKind?: ArtifactPreviewKind; renderHtml?: string }
-  | { kind: "unsupported"; message?: string }
+  | { kind: "unsupported"; reason?: "legacy-doc" | "iwork" | "gzip-binary"; message?: string }
   | { kind: "error"; message: string };
 
 interface PreviewProps {
@@ -1841,6 +1858,7 @@ function OpenExternalDraftAttachment({
   name: string;
   compact?: boolean;
 }) {
+  const { tr } = useI18n();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
   if (!canOpenArtifactExternally(name)) return null;
@@ -1850,21 +1868,21 @@ function OpenExternalDraftAttachment({
     try {
       await invoke("agent_draft_attachment_open", { contextId, id });
     } catch (failure) {
-      setError(errorText(failure, "无法用系统应用打开该文件。"));
+      setError(errorText(failure, tr("无法用系统应用打开该文件。", "Unable to open this file with a system app.")));
     } finally {
       setOpening(false);
     }
   }
   return <>
     {compact ? (
-      <Tooltip content="用系统应用打开" placement="down" renderAnchor={(props) => (
-        <Button {...props} iconOnly variant="text" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
+      <Tooltip content={tr("用系统应用打开", "Open with system app")} placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={opening}>
           <OpenExternalGlyph />
         </Button>
       )} />
     ) : (
-      <Button variant="glass" size="small" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
-        <OpenExternalGlyph />{opening ? "打开中…" : "系统打开"}
+      <Button variant="glass" size="small" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={opening}>
+        <OpenExternalGlyph />{opening ? tr("打开中…", "Opening…") : tr("系统打开", "Open in App")}
       </Button>
     )}
     {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
@@ -1886,6 +1904,7 @@ export function DraftAttachmentPreview({
   onClose?: () => void;
   onOpenLink?: (href: string) => void;
 }) {
+  const { tr } = useI18n();
   const nativeId = target.nativeId || target.id;
   const hasContextGrant = Boolean(target.contextId && nativeId && isTauri());
   const hasArtifactRef = Boolean(target.artifactId && isTauri());
@@ -1985,13 +2004,13 @@ export function DraftAttachmentPreview({
         size: effectiveSize,
       }, signal);
     }
-    throw new Error("找不到该待发送附件内容。");
-  }, [effectiveMime, effectiveSize, hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.name]);
+    throw new Error(tr("找不到该待发送附件内容。", "Could not find the pending attachment content."));
+  }, [effectiveMime, effectiveSize, hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.name, tr]);
 
   const loadBytes = useCallback(async (signal: AbortSignal): Promise<Uint8Array> => {
     if (target.file) {
       if (target.file.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
-        throw new Error("文件超出 64 MiB 浏览器内存展开上限。");
+        throw new Error(tr("文件超出 64 MiB 浏览器内存展开上限。", "File exceeds the 64 MiB in-memory browser preview limit."));
       }
       signal.throwIfAborted();
       const buf = await target.file.arrayBuffer();
@@ -2021,8 +2040,8 @@ export function DraftAttachmentPreview({
     if (target.textExcerpt !== undefined) {
       return new TextEncoder().encode(target.textExcerpt);
     }
-    throw new Error("找不到该待发送附件内容。");
-  }, [effectiveMime, effectiveSize, hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.name, target.textExcerpt]);
+    throw new Error(tr("找不到该待发送附件内容。", "Could not find the pending attachment content."));
+  }, [effectiveMime, effectiveSize, hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.name, target.textExcerpt, tr]);
 
   const readTextSlice = useCallback(async (length: number): Promise<{ base64: string; nextOffset: number | null }> => {
     if (target.file) {
@@ -2064,8 +2083,8 @@ export function DraftAttachmentPreview({
         nextOffset: target.truncated ? bytes.byteLength : null,
       };
     }
-    throw new Error("找不到该待发送附件内容。");
-  }, [hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.textExcerpt, target.truncated]);
+    throw new Error(tr("找不到该待发送附件内容。", "Could not find the pending attachment content."));
+  }, [hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.textExcerpt, target.truncated, tr]);
 
   const combinedHeaderActions = (
     <>
@@ -2112,6 +2131,7 @@ export function DraftAttachmentPreviewModal({
   onClose: () => void;
   onOpenLink?: (href: string) => void;
 }) {
+  const { tr } = useI18n();
   const backdropDownRef = useRef(false);
   const activeIdx = activeId ? attachments.findIndex((item) => item.id === activeId) : -1;
   const active = activeIdx >= 0 ? attachments[activeIdx] : null;
@@ -2177,14 +2197,14 @@ export function DraftAttachmentPreviewModal({
         onClose={onClose}
         onOpenLink={onOpenLink}
         headerActions={canStep ? (
-          <div className="agent-file-pager" role="group" aria-label="切换预览附件">
-            <Tooltip content="上一个附件 (←)" placement="down" renderAnchor={(props) => (
+          <div className="agent-file-pager" role="group" aria-label={tr("切换预览附件", "Switch attachment preview")}>
+            <Tooltip content={tr("上一个附件 (←)", "Previous attachment (←)")} placement="down" renderAnchor={(props) => (
               <Button
                 {...props}
                 iconOnly
                 variant="text"
                 size="small"
-                aria-label="上一个附件"
+                aria-label={tr("上一个附件", "Previous attachment")}
                 onClick={() => step(-1)}
               >
                 <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -2195,13 +2215,13 @@ export function DraftAttachmentPreviewModal({
             <span className="agent-file-pager-count" aria-live="polite">
               {activeIdx + 1} / {count}
             </span>
-            <Tooltip content="下一个附件 (→)" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("下一个附件 (→)", "Next attachment (→)")} placement="down" renderAnchor={(props) => (
               <Button
                 {...props}
                 iconOnly
                 variant="text"
                 size="small"
-                aria-label="下一个附件"
+                aria-label={tr("下一个附件", "Next attachment")}
                 onClick={() => step(1)}
               >
                 <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -2248,6 +2268,7 @@ function FilePreviewCore({
   headerActions: ReactNode;
   onOpenLink(href: string): void;
 }) {
+  const { tr } = useI18n();
   const [preview, setPreview] = useState<PreviewState>();
   const [retry, setRetry] = useState(0);
   const [htmlViewMode, setHtmlViewMode] = useState<"render" | "source">("render");
@@ -2408,7 +2429,7 @@ function FilePreviewCore({
           if (!controller.signal.aborted) {
             setPreview({
               kind: "unsupported",
-              message: "此旧版二进制 .doc 文档无法内置解析，请点击右上角「系统打开」或「保存」查看。",
+              reason: "legacy-doc",
             });
           }
           return;
@@ -2444,7 +2465,7 @@ function FilePreviewCore({
           } else {
             setPreview({
               kind: "unsupported",
-              message: "该 Apple iWork 文件未包含内嵌预览，可直接用系统应用打开查看。",
+              reason: "iwork",
             });
           }
           return;
@@ -2506,7 +2527,7 @@ function FilePreviewCore({
             setPreview({ kind: "text", text, truncated, detectedKind: innerKind === "unsupported" ? "text" : innerKind, renderHtml });
             return;
           }
-          setPreview({ kind: "unsupported", message: "此 GZIP 文件解压后为二进制内容，请保存后解压查看。" });
+          setPreview({ kind: "unsupported", reason: "gzip-binary" });
           return;
         }
 
@@ -2531,7 +2552,7 @@ function FilePreviewCore({
         setPreview({ kind: "text", text, truncated });
       } catch (error) {
         if (!controller.signal.aborted) {
-          setPreview({ kind: "error", message: errorText(error, "读取文件失败。") });
+          setPreview({ kind: "error", message: errorText(error, tr("读取文件失败。", "Failed to read file.")) });
         }
       }
     }
@@ -2548,12 +2569,12 @@ function FilePreviewCore({
     if (mediaSource.stage === "failed") {
       const msg = mediaSource.error || (
         kind === "video"
-          ? "内置播放器暂不支持此视频编码，请点击右上角「系统打开」或「保存」播放。"
+          ? tr("内置播放器暂不支持此视频编码，请点击右上角「系统打开」或「保存」播放。", "This video codec is not supported by the built-in player. Click \"Open in App\" or \"Save\" in the top right to play.")
           : kind === "audio"
-            ? "内置播放器暂不支持此音频编码，请点击右上角「系统打开」或「保存」播放。"
+            ? tr("内置播放器暂不支持此音频编码，请点击右上角「系统打开」或「保存」播放。", "This audio codec is not supported by the built-in player. Click \"Open in App\" or \"Save\" in the top right to play.")
             : kind === "image"
-              ? "图片无法显示，可用系统应用打开或保存后查看。"
-              : "PDF 预览加载失败，请点击右上角「系统打开」或「保存」查看。"
+              ? tr("图片无法显示，可用系统应用打开或保存后查看。", "Unable to display image. Open in a system app or save to view.")
+              : tr("PDF 预览加载失败，请点击右上角「系统打开」或「保存」查看。", "Failed to load PDF preview. Click \"Open in App\" or \"Save\" in the top right to view.")
       );
       return { kind: "error", message: msg };
     }
@@ -2562,7 +2583,7 @@ function FilePreviewCore({
     if (kind === "video") return { kind: "video", url: mediaSource.url };
     if (kind === "audio") return { kind: "audio", url: mediaSource.url };
     return { kind: "pdf", url: mediaSource.url };
-  }, [isStreamMediaKind, kind, mediaSource.error, mediaSource.stage, mediaSource.url, preview]);
+  }, [isStreamMediaKind, kind, mediaSource.error, mediaSource.stage, mediaSource.url, preview, tr]);
 
   const effectiveTextKind: ArtifactPreviewKind =
     effectivePreview?.kind === "text" && effectivePreview.detectedKind
@@ -2653,18 +2674,18 @@ function FilePreviewCore({
 
   const extractZipEntry = useCallback(
     (entry: ZipEntryInfo & { size: number }) => {
-      if (effectivePreview?.kind !== "zip") return Promise.reject(new Error("压缩包不可用。"));
+      if (effectivePreview?.kind !== "zip") return Promise.reject(new Error(tr("压缩包不可用。", "Archive is unavailable.")));
       return extractZipEntryBytes(effectivePreview.bytes, entry);
     },
-    [effectivePreview],
+    [effectivePreview, tr],
   );
 
   const extractTarEntry = useCallback(
     (entry: TarEntryInfo) => {
-      if (effectivePreview?.kind !== "tar") return Promise.reject(new Error("归档不可用。"));
+      if (effectivePreview?.kind !== "tar") return Promise.reject(new Error(tr("归档不可用。", "Archive is unavailable.")));
       return Promise.resolve(effectivePreview.bytes.subarray(entry.dataOffset, entry.dataOffset + entry.size).slice());
     },
-    [effectivePreview],
+    [effectivePreview, tr],
   );
 
   const isMediaStage = effectivePreview?.kind === "image" || effectivePreview?.kind === "video" || effectivePreview?.kind === "audio";
@@ -2677,11 +2698,22 @@ function FilePreviewCore({
     || effectivePreview?.kind === "legacy-html"
     || (effectiveTextKind === "html" && effectivePreview?.kind === "text" && htmlViewMode === "render");
 
+  const unsupportedMessage = effectivePreview?.kind === "unsupported"
+    ? effectivePreview.message
+      || (effectivePreview.reason === "legacy-doc"
+        ? tr("此旧版二进制 .doc 文档无法内置解析，请点击右上角「系统打开」或「保存」查看。", "This legacy binary .doc file cannot be parsed inline. Click \"Open in App\" or \"Save\" in the top right to view.")
+        : effectivePreview.reason === "iwork"
+          ? tr("该 Apple iWork 文件未包含内嵌预览，可直接用系统应用打开查看。", "This Apple iWork file does not include an embedded preview. Open it directly with a system app to view.")
+          : effectivePreview.reason === "gzip-binary"
+            ? tr("此 GZIP 文件解压后为二进制内容，请保存后解压查看。", "This GZIP archive decompresses to binary data. Save and extract it to view.")
+            : tr("当前格式暂不支持直接预览，可直接用系统应用打开或保存到电脑查看。", "This format is not supported for direct preview. Open it with a system app or save it to your computer to view."))
+    : "";
+
   return (
     <section
       className="agent-file-preview"
       data-compact={compact || undefined}
-      aria-label={`预览 ${name}`}
+      aria-label={tr("预览 {name}", "Preview {name}", { name })}
     >
       <header className="agent-file-header">
         {leadingAction}
@@ -2704,7 +2736,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setShowDocRevisions(false)}
               >
-                最终稿
+                {tr("最终稿", "Final")}
               </button>
               <button
                 type="button"
@@ -2713,7 +2745,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setShowDocRevisions(true)}
               >
-                修订
+                {tr("修订", "Revisions")}
               </button>
             </div>
           )}
@@ -2726,7 +2758,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setRtfViewMode("render")}
               >
-                排版
+                {tr("排版", "Formatted")}
               </button>
               <button
                 type="button"
@@ -2735,7 +2767,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setRtfViewMode("raw")}
               >
-                源码
+                {tr("源码", "Source")}
               </button>
             </div>
           )}
@@ -2748,7 +2780,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setHtmlViewMode("render")}
               >
-                {compact ? "预览" : "页面预览"}
+                {compact ? tr("预览", "Preview") : tr("页面预览", "Page Preview")}
               </button>
               <button
                 type="button"
@@ -2757,7 +2789,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setHtmlViewMode("source")}
               >
-                源码
+                {tr("源码", "Source")}
               </button>
             </div>
           )}
@@ -2770,7 +2802,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setCsvViewMode("table")}
               >
-                表格
+                {tr("表格", "Table")}
               </button>
               <button
                 type="button"
@@ -2779,7 +2811,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setCsvViewMode("raw")}
               >
-                原文
+                {tr("原文", "Raw")}
               </button>
             </div>
           )}
@@ -2792,7 +2824,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setJsonViewMode("formatted")}
               >
-                格式化
+                {tr("格式化", "Formatted")}
               </button>
               <button
                 type="button"
@@ -2801,7 +2833,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setJsonViewMode("raw")}
               >
-                原文
+                {tr("原文", "Raw")}
               </button>
             </div>
           )}
@@ -2816,13 +2848,13 @@ function FilePreviewCore({
           )}
           {headerActions}
           {onClose && (
-            <Tooltip content="关闭 (Esc)" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("关闭 (Esc)", "Close (Esc)")} placement="down" renderAnchor={(props) => (
               <Button
                 {...props}
                 iconOnly
                 variant="text"
                 className="agent-file-close-btn"
-                aria-label="关闭预览"
+                aria-label={tr("关闭预览", "Close preview")}
                 onClick={onClose}
               >
                 <CloseGlyph />
@@ -2837,20 +2869,20 @@ function FilePreviewCore({
         data-full-bleed={isFullBleed || undefined}
         tabIndex={0}
         role="region"
-        aria-label="文件内容"
+        aria-label={tr("文件内容", "File content")}
       >
         {!effectivePreview ? (
-          <p role="status">正在读取文件…</p>
+          <p role="status">{tr("正在读取文件…", "Reading file…")}</p>
         ) : effectivePreview.kind === "unsupported" ? (
           <div className="agent-file-empty-stage">
             <FileMark file={file} />
-            <p role="status">{effectivePreview.message || "当前格式暂不支持直接预览，可直接用系统应用打开或保存到电脑查看。"}</p>
+            <p role="status">{unsupportedMessage}</p>
           </div>
         ) : effectivePreview.kind === "error" ? (
           <div className="agent-file-notice" role="alert">
             <span>{effectivePreview.message}</span>
             {!isStreamMediaKind && (
-              <Button variant="text" onClick={() => setRetry((n) => n + 1)}>重试</Button>
+              <Button variant="text" onClick={() => setRetry((n) => n + 1)}>{tr("重试", "Retry")}</Button>
             )}
           </div>
         ) : effectivePreview.kind === "image" ? (
@@ -2916,11 +2948,11 @@ function FilePreviewCore({
         ) : effectivePreview.kind === "tar" ? (
           <ArchiveExplorerView compact={compact} entries={effectivePreview.entries} extractEntry={extractTarEntry} onOpenLink={onOpenLink} />
         ) : !effectivePreview.text ? (
-          <p>文件为空。</p>
+          <p>{tr("文件为空。", "File is empty.")}</p>
         ) : effectiveTextKind === "html" && htmlViewMode === "render" ? (
           effectivePreview.truncated && !effectivePreview.renderHtml ? (
             <div className="agent-file-notice" role="alert">
-              <span>该 HTML 文件超过 16 MiB 内置预览上限，请切换「源码」或保存后使用浏览器查看。</span>
+              <span>{tr("该 HTML 文件超过 16 MiB 内置预览上限，请切换「源码」或保存后使用浏览器查看。", "This HTML file exceeds the 16 MiB built-in preview limit. Switch to \"Source\" or save it to view in a browser.")}</span>
             </div>
           ) : (
             <SandboxedHtmlFrame
@@ -2951,7 +2983,7 @@ function FilePreviewCore({
               </tbody>
             </table>
             {(parsedCsv.truncatedRows || effectivePreview.truncated) && (
-              <p className="agent-file-notice">表格已截断显示前 200 行，保存文件可查看全部数据。</p>
+              <p className="agent-file-notice">{tr("表格已截断显示前 200 行，保存文件可查看全部数据。", "Table truncated to the first 200 rows. Save the file to view all data.")}</p>
             )}
           </div>
         ) : (effectiveTextKind === "mermaid" || effectiveTextKind === "vega-lite") && !effectivePreview.truncated ? (
@@ -2966,7 +2998,7 @@ function FilePreviewCore({
               </pre>
             )}
             {effectivePreview.truncated && (
-              <p className="agent-file-notice">已显示前 {previewBytes / 1024} KiB，保存文件可查看全部内容。</p>
+              <p className="agent-file-notice">{tr("已显示前 {kib} KiB，保存文件可查看全部内容。", "Showing first {kib} KiB. Save the file to view the full content.", { kib: previewBytes / 1024 })}</p>
             )}
           </article>
         )}

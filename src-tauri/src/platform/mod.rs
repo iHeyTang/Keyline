@@ -328,21 +328,31 @@ pub(crate) fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| "图像尺寸溢出。".to_owned())?;
+        .ok_or_else(|| crate::i18n::tr("图像尺寸溢出。", "Image dimensions overflowed.").to_owned())?;
     if width == 0 || height == 0 || rgba.len() < expected {
-        return Err("RGBA 图像缓冲区尺寸不足。".into());
+        return Err(
+            crate::i18n::tr("RGBA 图像缓冲区尺寸不足。", "RGBA image buffer is too small.").into(),
+        );
     }
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|e| format!("初始化 PNG 编码头失败：{e}"))?;
-        writer
-            .write_image_data(&rgba[..expected])
-            .map_err(|e| format!("写入 PNG 像素数据失败：{e}"))?;
+        let mut writer = encoder.write_header().map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to initialize PNG header: {e}")
+            } else {
+                format!("初始化 PNG 编码头失败：{e}")
+            }
+        })?;
+        writer.write_image_data(&rgba[..expected]).map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to write PNG image data: {e}")
+            } else {
+                format!("写入 PNG 像素数据失败：{e}")
+            }
+        })?;
     }
     Ok(out)
 }
@@ -359,11 +369,17 @@ pub(crate) fn crop_rgba_to_png(
     h: f64,
 ) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
     if src_width == 0 || src_height == 0 {
-        return Err("原始截屏尺寸为空。".into());
+        return Err(
+            crate::i18n::tr("原始截屏尺寸为空。", "Source screenshot dimensions are empty.").into(),
+        );
     }
     if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
     {
-        return Err("截屏选区过小或超出屏幕范围。".into());
+        return Err(crate::i18n::tr(
+            "截屏选区过小或超出屏幕范围。",
+            "Screenshot selection is too small or outside screen bounds.",
+        )
+        .into());
     }
     let left = x.max(0.0).min(src_width as f64).floor() as u32;
     let top = y.max(0.0).min(src_height as f64).floor() as u32;
@@ -372,12 +388,19 @@ pub(crate) fn crop_rgba_to_png(
     let cw = right.saturating_sub(left);
     let ch = bottom.saturating_sub(top);
     if cw == 0 || ch == 0 {
-        return Err("截屏选区过小或超出屏幕范围。".into());
+        return Err(crate::i18n::tr(
+            "截屏选区过小或超出屏幕范围。",
+            "Screenshot selection is too small or outside screen bounds.",
+        )
+        .into());
     }
     let src_stride = (src_width as usize) * 4;
     let dst_stride = (cw as usize) * 4;
     if src_rgba.len() < src_stride * (src_height as usize) {
-        return Err("原始截屏缓冲区长度不足。".into());
+        return Err(
+            crate::i18n::tr("原始截屏缓冲区长度不足。", "Source screenshot buffer is too small.")
+                .into(),
+        );
     }
     let mut cropped = vec![0u8; dst_stride * (ch as usize)];
     for row in 0..(ch as usize) {

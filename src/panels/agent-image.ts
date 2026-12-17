@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { WorkspaceFileChunk, WorkspaceFileScope } from "../../packages/agent/protocol.ts";
+import { tr } from "../shared/i18n.ts";
 import { fileExtension, inferPreviewMimeType } from "./artifact-preview-model";
 import {
   base64ToBytes,
@@ -151,7 +152,10 @@ export async function readAgentArtifactBytes(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (!artifact.size || artifact.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
-    throw new Error("文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」或「保存」查看。");
+    throw new Error(tr(
+      "文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」或「保存」查看。",
+      'File exceeds the 64 MiB in-browser preview limit. Click "Open in System" or "Save" to view it.',
+    ));
   }
   const hit = artifactBytesCache.get(artifact.id);
   if (hit && hit.size === artifact.size) {
@@ -173,7 +177,7 @@ export async function readAgentArtifactBytes(
     const binary = atob(base64);
     const len = binary.length;
     if (!len || offset + len > artifact.size) {
-      throw new Error("无法完整读取文件内容。");
+      throw new Error(tr("无法完整读取文件内容。", "Unable to read the full file contents."));
     }
     for (let i = 0; i < len; i += 1) {
       out[offset + i] = binary.charCodeAt(i);
@@ -206,7 +210,10 @@ export async function readWorkspaceFileBytes(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (!target.size || target.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
-    throw new Error("文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在访达中查看。");
+    throw new Error(tr(
+      "文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在访达中查看。",
+      "File exceeds the 64 MiB in-browser preview limit. Open it with a system app or reveal it in Finder.",
+    ));
   }
   const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
   const hit = artifactBytesCache.get(cacheKey);
@@ -228,7 +235,7 @@ export async function readWorkspaceFileBytes(
     const binary = atob(base64);
     const len = binary.length;
     if (!len || offset + len > target.size) {
-      throw new Error("无法完整读取工作区文件内容。");
+      throw new Error(tr("无法完整读取工作区文件内容。", "Unable to read the full workspace file contents."));
     }
     for (let i = 0; i < len; i += 1) {
       out[offset + i] = binary.charCodeAt(i);
@@ -303,7 +310,7 @@ export async function readToolImageBytes(
     if (res.name) resolvedName = res.name;
     if (res.mimeType) resolvedMime = res.mimeType;
     if (!totalSize || totalSize > MAX_IN_MEMORY_PREVIEW_BYTES) {
-      throw new Error("图片超出 64 MiB 浏览器内存展开上限。");
+      throw new Error(tr("图片超出 64 MiB 浏览器内存展开上限。", "Image exceeds the 64 MiB in-browser preview limit."));
     }
     const binary = atob(res.base64);
     const chunk = new Uint8Array(binary.length);
@@ -361,7 +368,10 @@ export async function readDraftAttachmentBytes(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (target.size && target.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
-    throw new Error("文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」查看。");
+    throw new Error(tr(
+      "文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」查看。",
+      'File exceeds the 64 MiB in-browser preview limit. Click "Open in System" to view it.',
+    ));
   }
   const cacheKey = `draft:${target.contextId}:${target.id}`;
   const hit = artifactBytesCache.get(cacheKey);
@@ -384,7 +394,10 @@ export async function readDraftAttachmentBytes(
     );
     totalSize = res.size;
     if (!totalSize || totalSize > MAX_IN_MEMORY_PREVIEW_BYTES) {
-      throw new Error("文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」查看。");
+      throw new Error(tr(
+        "文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」查看。",
+        'File exceeds the 64 MiB in-browser preview limit. Click "Open in System" to view it.',
+      ));
     }
     const chunk = base64ToBytes(res.base64);
     chunks.push(chunk);

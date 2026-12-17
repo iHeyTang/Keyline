@@ -23,11 +23,29 @@ import {
   extractLatestActivityLine,
   formatElapsedClock,
 } from "../settings/runtime-install-presentation";
+import { tr, useI18n } from "./i18n";
+
+export function getSidecarManagerLabel(manager: ConnectorSidecarInstallManager): string {
+  switch (manager) {
+    case "npm":
+      return tr("npm（隔离目录，无需 sudo）", "npm (isolated dir, no sudo)");
+    case "pypi":
+      return "Python / uv";
+    case "homebrew":
+      return "Homebrew";
+  }
+}
 
 export const SIDECAR_MANAGER_LABELS: Record<ConnectorSidecarInstallManager, string> = {
-  npm: "npm（隔离目录，无需 sudo）",
-  pypi: "Python / uv",
-  homebrew: "Homebrew",
+  get npm() {
+    return getSidecarManagerLabel("npm");
+  },
+  get pypi() {
+    return getSidecarManagerLabel("pypi");
+  },
+  get homebrew() {
+    return getSidecarManagerLabel("homebrew");
+  },
 };
 
 export function sidecarTargetFromPlatformMeta(meta?: ConnectorPlatformMeta): ConnectorSidecarInstallTarget | null {
@@ -69,18 +87,78 @@ export const KEYLINE_PLUGIN_PERMISSION_LABELS: Record<
   KeylinePluginPermission,
   { label: string; elevated: boolean }
 > = {
-  "net:localhost": { label: "本机回环网络 (127.0.0.1)", elevated: false },
-  "net:all": { label: "访问本机与外部网络", elevated: false },
-  "fs:data": { label: "读写插件私有数据目录", elevated: false },
-  "fs:project": { label: "读写项目工作区文件", elevated: true },
-  "process:sidecar": { label: "托管后台服务进程 (Sidecar)", elevated: true },
-  "process:exec": { label: "在工作区执行系统命令", elevated: true },
-  "pty:spawn": { label: "启动交互式终端 (PTY)", elevated: true },
-  "workspace:hooks": { label: "注册 Worktree 生命周期钩子", elevated: true },
-  "workspace:backend": { label: "提供容器 / SSH 执行后端", elevated: true },
-  "ui:webview": { label: "渲染沙箱 WebView 面板", elevated: true },
-  storage: { label: "持久化键值存储", elevated: false },
-  secrets: { label: "访问安全凭据", elevated: false },
+  "net:localhost": {
+    get label() {
+      return tr("本机回环网络 (127.0.0.1)", "Local loopback network (127.0.0.1)");
+    },
+    elevated: false,
+  },
+  "net:all": {
+    get label() {
+      return tr("访问本机与外部网络", "Access local and external networks");
+    },
+    elevated: false,
+  },
+  "fs:data": {
+    get label() {
+      return tr("读写插件私有数据目录", "Read and write plugin private data directory");
+    },
+    elevated: false,
+  },
+  "fs:project": {
+    get label() {
+      return tr("读写项目工作区文件", "Read and write project workspace files");
+    },
+    elevated: true,
+  },
+  "process:sidecar": {
+    get label() {
+      return tr("托管后台服务进程 (Sidecar)", "Manage background service process (Sidecar)");
+    },
+    elevated: true,
+  },
+  "process:exec": {
+    get label() {
+      return tr("在工作区执行系统命令", "Execute system commands in workspace");
+    },
+    elevated: true,
+  },
+  "pty:spawn": {
+    get label() {
+      return tr("启动交互式终端 (PTY)", "Launch interactive terminal (PTY)");
+    },
+    elevated: true,
+  },
+  "workspace:hooks": {
+    get label() {
+      return tr("注册 Worktree 生命周期钩子", "Register Worktree lifecycle hooks");
+    },
+    elevated: true,
+  },
+  "workspace:backend": {
+    get label() {
+      return tr("提供容器 / SSH 执行后端", "Provide container / SSH execution backend");
+    },
+    elevated: true,
+  },
+  "ui:webview": {
+    get label() {
+      return tr("渲染沙箱 WebView 面板", "Render sandboxed WebView panel");
+    },
+    elevated: true,
+  },
+  storage: {
+    get label() {
+      return tr("持久化键值存储", "Persistent key-value storage");
+    },
+    elevated: false,
+  },
+  secrets: {
+    get label() {
+      return tr("访问安全凭据", "Access secure credentials");
+    },
+    elevated: false,
+  },
 };
 
 export function normalizeDisplayPermissions(
@@ -100,20 +178,22 @@ export function formatExtensionBytes(bytes: number): string {
 export function ModalTitleWithClose({
   title,
   onClose,
-  closeLabel = "关闭",
+  closeLabel,
 }: {
   title: string;
   onClose: () => void;
   closeLabel?: string;
 }) {
+  const { tr } = useI18n();
+  const resolvedCloseLabel = closeLabel ?? tr("关闭", "Close");
   return (
     <span className="kplugin-modal-title-row">
       <span className="kplugin-modal-title-text">{title}</span>
       <button
         type="button"
         className="kplugin-modal-close-btn"
-        aria-label={closeLabel}
-        title={closeLabel}
+        aria-label={resolvedCloseLabel}
+        title={resolvedCloseLabel}
         onClick={onClose}
       >
         <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
@@ -216,21 +296,23 @@ export function formatSidecarDetectionBadge(
   meta?: ConnectorPlatformMeta,
 ): { label: string; tone: "ok" | "muted" } | null {
   if (!meta?.supportsSidecar) return null;
-  const cmd = meta.sidecarCommand || meta.sidecarInstall?.command || "服务";
+  const cmd = meta.sidecarCommand || meta.sidecarInstall?.command || tr("服务", "service");
   if (meta.sidecarInstalled) {
     if (meta.sidecarSource === "managed") {
-      return { label: `已检测到内置 ${cmd}`, tone: "ok" };
+      return { label: tr("已检测到内置 {cmd}", "Built-in {cmd} detected", { cmd }), tone: "ok" };
     }
     if (meta.sidecarSource === "host") {
-      return { label: `已检测到本机 ${cmd}`, tone: "ok" };
+      return { label: tr("已检测到本机 {cmd}", "Local {cmd} detected", { cmd }), tone: "ok" };
     }
     if (meta.sidecarSource === "bundled") {
-      return { label: `插件已内置 ${cmd}`, tone: "ok" };
+      return { label: tr("插件已内置 {cmd}", "Plugin bundles {cmd}", { cmd }), tone: "ok" };
     }
-    return { label: `已检测到可用 ${cmd}`, tone: "ok" };
+    return { label: tr("已检测到可用 {cmd}", "Available {cmd} detected", { cmd }), tone: "ok" };
   }
   return {
-    label: meta.sidecarInstall ? `未检测到 ${cmd}（可一键安装）` : `未检测到 ${cmd}`,
+    label: meta.sidecarInstall
+      ? tr("未检测到 {cmd}（可一键安装）", "{cmd} not detected (one-click install available)", { cmd })
+      : tr("未检测到 {cmd}", "{cmd} not detected", { cmd }),
     tone: "muted",
   };
 }
@@ -370,6 +452,7 @@ export function DynamicConnectorFields({
   onChangeSecret: (key: string, value: string) => void;
   layout?: "stacked" | "settings-row";
 }) {
+  const { tr } = useI18n();
   const configFields: ConnectorFieldSpec[] = meta?.configFields ?? [];
   const secretFields: ConnectorSecretFieldSpec[] = meta?.secretFields ?? [];
 
@@ -378,10 +461,13 @@ export function DynamicConnectorFields({
       <div className="kplugin-callout" data-tone="warn">
         <div className="kplugin-callout-head">
           <CalloutAlertIcon tone="warn" />
-          <span>连接器插件不可用</span>
+          <span>{tr("连接器插件不可用", "Connector plugin unavailable")}</span>
         </div>
         <div className="kplugin-callout-copy">
-          当前连接器插件尚未安装或已停用，无法读取其配置项定义；请先在「设置 → 能力插件」中安装或重新启用该插件。
+          {tr(
+            "当前连接器插件尚未安装或已停用，无法读取其配置项定义；请先在「设置 → 能力插件」中安装或重新启用该插件。",
+            "This connector plugin is not installed or is disabled, so its configuration fields cannot be loaded. Install or re-enable it in Settings → Plugins.",
+          )}
         </div>
       </div>
     );
@@ -393,7 +479,11 @@ export function DynamicConnectorFields({
         <div className="kplugin-callout" data-tone={meta.riskLevel === "elevated" ? "warn" : "info"}>
           <div className="kplugin-callout-head">
             <CalloutAlertIcon tone={meta.riskLevel === "elevated" ? "warn" : "info"} />
-            <span>{meta.riskLevel === "elevated" ? "插件安全与风控提示" : "使用说明"}</span>
+            <span>
+              {meta.riskLevel === "elevated"
+                ? tr("插件安全与风控提示", "Plugin Security & Risk Notice")
+                : tr("使用说明", "Usage Notes")}
+            </span>
           </div>
           <div className="kplugin-callout-copy">{meta.riskNotice}</div>
         </div>
@@ -435,7 +525,7 @@ export function DynamicConnectorFields({
               <div className="pp-set-copy">
                 <label className={layout === "settings-row" ? "pp-set-label" : "pp-onboard-label"}>
                   {field.label}
-                  {!field.required && <span className="pp-onboard-optional">选填</span>}
+                  {!field.required && <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>}
                 </label>
                 {field.help && <span className="pp-set-desc">{field.help}</span>}
               </div>
@@ -458,7 +548,7 @@ export function DynamicConnectorFields({
             <div key={field.key} className={layout === "settings-row" ? "pp-set-row pp-set-row-stack" : "pp-onboard-field"}>
               <label className={layout === "settings-row" ? "pp-set-label" : "pp-onboard-label"}>
                 {field.label}
-                {!field.required && <span className="pp-onboard-optional">选填</span>}
+                {!field.required && <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>}
               </label>
               <textarea
                 className={layout === "settings-row" ? "pp-set-input pp-conn-full-input" : "pp-onboard-input"}
@@ -478,7 +568,7 @@ export function DynamicConnectorFields({
             <div className="pp-set-copy">
               <label className={layout === "settings-row" ? "pp-set-label" : "pp-onboard-label"}>
                 {field.label}
-                {!field.required && <span className="pp-onboard-optional">选填</span>}
+                {!field.required && <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>}
               </label>
               {field.help && <span className="pp-set-desc">{field.help}</span>}
             </div>
@@ -499,9 +589,9 @@ export function DynamicConnectorFields({
             <label className={layout === "settings-row" ? "pp-set-label" : "pp-onboard-label"}>
               {field.label}
               {hasExistingSecret ? (
-                <span className="pp-onboard-optional">留空保留现有密钥</span>
+                <span className="pp-onboard-optional">{tr("留空保留现有密钥", "Leave blank to keep existing secret")}</span>
               ) : !field.required ? (
-                <span className="pp-onboard-optional">选填</span>
+                <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
               ) : null}
             </label>
             {field.help && <span className="pp-set-desc">{field.help}</span>}
@@ -510,7 +600,11 @@ export function DynamicConnectorFields({
             type="password"
             className={layout === "settings-row" ? "pp-set-input pp-set-input-mono" : "pp-onboard-input"}
             value={secrets[field.key] ?? ""}
-            placeholder={hasExistingSecret ? "已加密保存在系统钥匙串（留空不变）" : (field.placeholder || "")}
+            placeholder={
+              hasExistingSecret
+                ? tr("已加密保存在系统钥匙串（留空不变）", "Encrypted in system keychain (leave blank to keep)")
+                : (field.placeholder || "")
+            }
             onChange={(e) => onChangeSecret(field.key, e.target.value)}
           />
         </div>
@@ -532,6 +626,7 @@ export function SidecarInstallerBanner({
   onBackgrounded?: () => void;
   onInstalled?: (installedPath?: string) => void;
 }) {
+  const { tr } = useI18n();
   const snapshot = useSyncExternalStore(
     runtimeInstallManager.subscribe,
     runtimeInstallManager.getSnapshot,
@@ -602,33 +697,55 @@ export function SidecarInstallerBanner({
         <CalloutAlertIcon tone={tone} />
         <span>
           {isSucceeded
-            ? `已安装本地依赖「${target.command}」`
+            ? tr("已安装本地依赖「{command}」", "Local dependency \"{command}\" installed", { command: target.command })
             : isRunning
-              ? `正在安装「${target.command}」(${target.packageName})…`
+              ? tr("正在安装「{command}」({packageName})…", "Installing \"{command}\" ({packageName})…", {
+                  command: target.command,
+                  packageName: target.packageName,
+                })
               : isQueued
-                ? `已加入后台安装队列（等待安装「${target.command}」）`
+                ? tr("已加入后台安装队列（等待安装「{command}」）", "Queued for background install (waiting to install \"{command}\")", {
+                    command: target.command,
+                  })
                 : isFailed
-                  ? `安装「${target.command}」失败`
+                  ? tr("安装「{command}」失败", "Failed to install \"{command}\"", { command: target.command })
                   : isCancelled
-                    ? `已取消安装「${target.command}」`
-                    : `未检测到本地依赖「${target.command}」`}
+                    ? tr("已取消安装「{command}」", "Installation of \"{command}\" cancelled", { command: target.command })
+                    : tr("未检测到本地依赖「{command}」", "Local dependency \"{command}\" not detected", { command: target.command })}
         </span>
       </div>
 
       {!isRunning && !isQueued && (
         <div className="kplugin-callout-copy">
           {isSucceeded
-            ? `已安装至 Keyline 插件隔离目录${job?.installedPath ? `（${job.installedPath}）` : ""}，现可自动托管启动后台服务。`
+            ? (job?.installedPath
+                ? tr(
+                    "已安装至 Keyline 插件隔离目录（{path}），现可自动托管启动后台服务。",
+                    "Installed to Keyline's isolated plugin directory ({path}). Keyline can now manage and launch the background service automatically.",
+                    { path: job.installedPath },
+                  )
+                : tr(
+                    "已安装至 Keyline 插件隔离目录，现可自动托管启动后台服务。",
+                    "Installed to Keyline's isolated plugin directory. Keyline can now manage and launch the background service automatically.",
+                  ))
             : isFailed
-              ? (job?.error || "安装过程出现异常，请检查网络或本机环境后重试。")
+              ? (job?.error || tr("安装过程出现异常，请检查网络或本机环境后重试。", "An error occurred during installation. Check your network or local environment and retry."))
               : isCancelled
-                ? "本次安装已取消，随时可重新点击一键安装。"
-                : (target.description || `支持一键将 ${target.packageName} 安装到 Keyline 插件隔离目录，无需手动配置终端或 sudo。`)}
+                ? tr("本次安装已取消，随时可重新点击一键安装。", "Installation was cancelled. You can restart one-click install anytime.")
+                : (target.description || tr(
+                    "支持一键将 {packageName} 安装到 Keyline 插件隔离目录，无需手动配置终端或 sudo。",
+                    "One-click install {packageName} into Keyline's isolated plugin directory—no manual terminal setup or sudo required.",
+                    { packageName: target.packageName },
+                  ))}
         </div>
       )}
 
       <div className="kplugin-install-meta-row">
-        <span>安装方式：{SIDECAR_MANAGER_LABELS[target.manager] ?? target.manager}</span>
+        <span>
+          {tr("安装方式：{manager}", "Install method: {manager}", {
+            manager: SIDECAR_MANAGER_LABELS[target.manager] ?? target.manager,
+          })}
+        </span>
         <span>·</span>
         <code className="kplugin-code">{target.packageName}</code>
       </div>
@@ -666,7 +783,7 @@ export function SidecarInstallerBanner({
               aria-expanded={logsOpen}
               onClick={() => setLogsOpen((prev) => !prev)}
             >
-              <span>{logsOpen ? "收起输出" : "终端输出"}</span>
+              <span>{logsOpen ? tr("收起输出", "Hide Output") : tr("终端输出", "Terminal Output")}</span>
               {job.logs.length > 1 && (
                 <span className="kplugin-install-log-count">{job.logs.length}</span>
               )}
@@ -680,14 +797,14 @@ export function SidecarInstallerBanner({
                 size="small"
                 onClick={() => { void runtimeInstallManager.cancelCurrent(); }}
               >
-                取消
+                {tr("取消", "Cancel")}
               </Button>
               <Button
                 variant="filled"
                 size="small"
                 onClick={handleMinimizeToBackground}
               >
-                后台安装
+                {tr("后台安装", "Install in Background")}
               </Button>
             </>
           ) : isQueued ? (
@@ -701,7 +818,7 @@ export function SidecarInstallerBanner({
                   onBackgrounded?.();
                 }}
               >
-                查看后台队列
+                {tr("查看后台队列", "View Queue")}
               </Button>
             </>
           ) : (
@@ -711,11 +828,13 @@ export function SidecarInstallerBanner({
                 size="small"
                 onClick={handleStart}
               >
-                {isFailed || isCancelled ? `重试安装 ${target.command}` : `一键安装 ${target.command}`}
+                {isFailed || isCancelled
+                  ? tr("重试安装 {command}", "Retry Installing {command}", { command: target.command })
+                  : tr("一键安装 {command}", "Install {command}", { command: target.command })}
               </Button>
               {onSkip && (
                 <Button variant="text" size="small" onClick={onSkip}>
-                  {skipLabel || "我已在 Docker / 终端启动，直接连接"}
+                  {skipLabel || tr("我已在 Docker / 终端启动，直接连接", "Already running in Docker / terminal — connect directly")}
                 </Button>
               )}
             </>

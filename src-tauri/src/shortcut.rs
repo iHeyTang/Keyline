@@ -28,13 +28,25 @@ impl Binding {
     fn parse(self) -> Result<(Self, Option<Shortcut>), String> {
         match self {
             Self::DoubleCommand if cfg!(target_os = "macos") => Ok((self, None)),
-            Self::DoubleCommand => Err("双击 Command 仅在 macOS 上可用。".into()),
+            Self::DoubleCommand => Err(crate::i18n::tr(
+                "双击 Command 仅在 macOS 上可用。",
+                "Double-tap Command is only available on macOS.",
+            )
+            .into()),
             Self::Chord { accelerator } => {
-                let shortcut = accelerator
-                    .parse::<Shortcut>()
-                    .map_err(|_| "系统不支持这个快捷键组合。".to_string())?;
+                let shortcut = accelerator.parse::<Shortcut>().map_err(|_| {
+                    crate::i18n::tr(
+                        "系统不支持这个快捷键组合。",
+                        "This hotkey combination is not supported by the system.",
+                    )
+                    .to_string()
+                })?;
                 if shortcut.mods.is_empty() && !is_function_key(shortcut.key) {
-                    return Err("请使用修饰键加一个普通按键，或单独使用功能键。".into());
+                    return Err(crate::i18n::tr(
+                        "请使用修饰键加一个普通按键，或单独使用功能键。",
+                        "Please use a modifier key with a regular key, or a function key by itself.",
+                    )
+                    .into());
                 }
                 let accelerator = accelerator_for(shortcut);
                 Ok((Self::Chord { accelerator }, Some(shortcut)))
@@ -44,7 +56,7 @@ impl Binding {
 
     fn label(&self) -> String {
         match self {
-            Self::DoubleCommand => "双击 Command".into(),
+            Self::DoubleCommand => crate::i18n::tr("双击 Command", "Double-tap Command").into(),
             Self::Chord { accelerator } => accelerator
                 .split('+')
                 .map(|key| match key {
@@ -386,11 +398,26 @@ pub(crate) struct PttKeyPreset {
 
 fn ptt_presets() -> Vec<PttKeyPreset> {
     vec![
-        PttKeyPreset { id: "right_option".into(), label: "右 Option (⌥)".into() },
-        PttKeyPreset { id: "left_option".into(), label: "左 Option (⌥)".into() },
-        PttKeyPreset { id: "right_command".into(), label: "右 Command (⌘)".into() },
-        PttKeyPreset { id: "right_control".into(), label: "右 Control (⌃)".into() },
-        PttKeyPreset { id: "fn_key".into(), label: "Fn 键".into() },
+        PttKeyPreset {
+            id: "right_option".into(),
+            label: crate::i18n::tr("右 Option (⌥)", "Right Option (⌥)").into(),
+        },
+        PttKeyPreset {
+            id: "left_option".into(),
+            label: crate::i18n::tr("左 Option (⌥)", "Left Option (⌥)").into(),
+        },
+        PttKeyPreset {
+            id: "right_command".into(),
+            label: crate::i18n::tr("右 Command (⌘)", "Right Command (⌘)").into(),
+        },
+        PttKeyPreset {
+            id: "right_control".into(),
+            label: crate::i18n::tr("右 Control (⌃)", "Right Control (⌃)").into(),
+        },
+        PttKeyPreset {
+            id: "fn_key".into(),
+            label: crate::i18n::tr("Fn 键", "Fn Key").into(),
+        },
     ]
 }
 
@@ -399,7 +426,11 @@ fn normalize_ptt_key(raw: &str) -> Result<String, String> {
         "right_option" | "left_option" | "right_command" | "right_control" | "fn_key" => {
             Ok(raw.trim().to_string())
         }
-        _ => Err("不支持的按住说话触发键。".into()),
+        _ => Err(crate::i18n::tr(
+            "不支持的按住说话触发键。",
+            "Unsupported push-to-talk trigger key.",
+        )
+        .into()),
     }
 }
 
@@ -477,7 +508,10 @@ fn load_ptt_binding(app: &AppHandle) -> Result<StoredPttShortcut, String> {
 
 fn store_ptt_binding(app: &AppHandle, stored: &StoredPttShortcut) -> Result<(), String> {
     let path = ptt_config_path(app)?;
-    let directory = path.parent().ok_or("无法定位快捷键设置目录。")?;
+    let directory = path.parent().ok_or(crate::i18n::tr(
+        "无法定位快捷键设置目录。",
+        "Could not locate the hotkey settings directory.",
+    ))?;
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
     serde_json::to_writer(file.as_file(), stored).map_err(|error| error.to_string())?;
@@ -506,7 +540,10 @@ pub(crate) fn set_ptt_shortcut(
         key: clean_key.clone(),
         auto_send: next_auto_send,
     };
-    store_ptt_binding(&app, &stored).map_err(|_| "无法保存按住说话设置。".to_string())?;
+    store_ptt_binding(&app, &stored).map_err(|_| {
+        crate::i18n::tr("无法保存按住说话设置。", "Could not save push-to-talk settings.")
+            .to_string()
+    })?;
     active.enabled = enabled;
     active.key = clean_key;
     active.auto_send = next_auto_send;
@@ -555,7 +592,10 @@ fn store_screenshot_binding(
     stored: &StoredScreenshotShortcut,
 ) -> Result<(), String> {
     let path = screenshot_config_path(app)?;
-    let directory = path.parent().ok_or("无法定位快捷键设置目录。")?;
+    let directory = path.parent().ok_or(crate::i18n::tr(
+        "无法定位快捷键设置目录。",
+        "Could not locate the hotkey settings directory.",
+    ))?;
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
     serde_json::to_writer(file.as_file(), stored).map_err(|error| error.to_string())?;
@@ -610,7 +650,10 @@ pub(crate) async fn set_screenshot_shortcut(
         ));
     })
     .map_err(|error| error.to_string())?;
-    receive.recv().await.ok_or("无法更新截图快捷键设置。")?
+    receive.recv().await.ok_or(crate::i18n::tr(
+        "无法更新截图快捷键设置。",
+        "Could not update screenshot hotkey settings.",
+    ))?
 }
 
 fn commit_screenshot_binding(
@@ -627,10 +670,18 @@ fn commit_screenshot_binding(
     };
     if let Some(target) = desired {
         if matches(app, &target) {
-            return Err("该快捷键已分配给闪派指令框，请更换其他组合键。".into());
+            return Err(crate::i18n::tr(
+                "该快捷键已分配给闪派指令框，请更换其他组合键。",
+                "This hotkey is already assigned to Quick Dispatch. Please choose a different combination.",
+            )
+            .into());
         }
         if matches_clipboard(app, &target) {
-            return Err("该快捷键已分配给剪贴板历史，请更换其他组合键。".into());
+            return Err(crate::i18n::tr(
+                "该快捷键已分配给剪贴板历史，请更换其他组合键。",
+                "This hotkey is already assigned to Clipboard History. Please choose a different combination.",
+            )
+            .into());
         }
     }
     let state = app.state::<ScreenshotShortcut>();
@@ -640,7 +691,11 @@ fn commit_screenshot_binding(
     if let Some(shortcut) = new_registration {
         app.global_shortcut().register(shortcut).map_err(|error| {
             eprintln!("Could not register screenshot shortcut: {error}");
-            "无法注册这个截图快捷键，请检查是否被系统或其他应用占用。".to_string()
+            crate::i18n::tr(
+                "无法注册这个截图快捷键，请检查是否被系统或其他应用占用。",
+                "Could not register this screenshot hotkey. Please check whether it is already in use by the system or another app.",
+            )
+            .to_string()
         })?;
     }
     let stored = StoredScreenshotShortcut {
@@ -650,7 +705,11 @@ fn commit_screenshot_binding(
     if let Err(error) = store_screenshot_binding(app, &stored) {
         remove_chord(app, new_registration);
         eprintln!("Could not save screenshot shortcut: {error}");
-        return Err("无法保存截图快捷键设置。".into());
+        return Err(crate::i18n::tr(
+            "无法保存截图快捷键设置。",
+            "Could not save screenshot hotkey settings.",
+        )
+        .into());
     }
     active.enabled = enabled;
     active.accelerator = accelerator;
@@ -729,7 +788,10 @@ fn store_clipboard_binding(
     stored: &StoredClipboardShortcut,
 ) -> Result<(), String> {
     let path = clipboard_config_path(app)?;
-    let directory = path.parent().ok_or("无法定位快捷键设置目录。")?;
+    let directory = path.parent().ok_or(crate::i18n::tr(
+        "无法定位快捷键设置目录。",
+        "Could not locate the hotkey settings directory.",
+    ))?;
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
     serde_json::to_writer(file.as_file(), stored).map_err(|error| error.to_string())?;
@@ -784,7 +846,10 @@ pub(crate) async fn set_clipboard_shortcut(
         ));
     })
     .map_err(|error| error.to_string())?;
-    receive.recv().await.ok_or("无法更新剪贴板快捷键设置。")?
+    receive.recv().await.ok_or(crate::i18n::tr(
+        "无法更新剪贴板快捷键设置。",
+        "Could not update clipboard hotkey settings.",
+    ))?
 }
 
 fn commit_clipboard_binding(
@@ -801,10 +866,18 @@ fn commit_clipboard_binding(
     };
     if let Some(target) = desired {
         if matches(app, &target) {
-            return Err("该快捷键已分配给闪派指令框，请更换其他组合键。".into());
+            return Err(crate::i18n::tr(
+                "该快捷键已分配给闪派指令框，请更换其他组合键。",
+                "This hotkey is already assigned to Quick Dispatch. Please choose a different combination.",
+            )
+            .into());
         }
         if matches_screenshot(app, &target) {
-            return Err("该快捷键已分配给全局框选截屏，请更换其他组合键。".into());
+            return Err(crate::i18n::tr(
+                "该快捷键已分配给全局框选截屏，请更换其他组合键。",
+                "This hotkey is already assigned to Capture Screen Region. Please choose a different combination.",
+            )
+            .into());
         }
     }
     let state = app.state::<ClipboardShortcut>();
@@ -814,7 +887,11 @@ fn commit_clipboard_binding(
     if let Some(shortcut) = new_registration {
         app.global_shortcut().register(shortcut).map_err(|error| {
             eprintln!("Could not register clipboard shortcut: {error}");
-            "无法注册这个剪贴板快捷键，请检查是否被系统或其他应用占用。".to_string()
+            crate::i18n::tr(
+                "无法注册这个剪贴板快捷键，请检查是否被系统或其他应用占用。",
+                "Could not register this clipboard hotkey. Please check whether it is already in use by the system or another app.",
+            )
+            .to_string()
         })?;
     }
     let stored = StoredClipboardShortcut {
@@ -824,7 +901,11 @@ fn commit_clipboard_binding(
     if let Err(error) = store_clipboard_binding(app, &stored) {
         remove_chord(app, new_registration);
         eprintln!("Could not save clipboard shortcut: {error}");
-        return Err("无法保存剪贴板快捷键设置。".into());
+        return Err(crate::i18n::tr(
+            "无法保存剪贴板快捷键设置。",
+            "Could not save clipboard hotkey settings.",
+        )
+        .into());
     }
     active.enabled = enabled;
     active.accelerator = accelerator;
@@ -902,7 +983,10 @@ fn load_binding(app: &AppHandle) -> Result<Binding, String> {
 
 fn store_binding(app: &AppHandle, binding: &Binding) -> Result<(), String> {
     let path = config_path(app)?;
-    let directory = path.parent().ok_or("无法定位快捷键设置目录。")?;
+    let directory = path.parent().ok_or(crate::i18n::tr(
+        "无法定位快捷键设置目录。",
+        "Could not locate the hotkey settings directory.",
+    ))?;
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
     serde_json::to_writer(file.as_file(), binding).map_err(|error| error.to_string())?;
@@ -942,7 +1026,10 @@ pub(crate) async fn set_launcher_shortcut(
         let _ = send.try_send(commit_binding(&handle, binding, chord));
     })
     .map_err(|error| error.to_string())?;
-    receive.recv().await.ok_or("无法更新快捷键设置。")?
+    receive.recv().await.ok_or(crate::i18n::tr(
+        "无法更新快捷键设置。",
+        "Could not update hotkey settings.",
+    ))?
 }
 
 fn commit_binding(
@@ -961,23 +1048,35 @@ fn commit_binding(
     };
     if let Some(target) = desired {
         if matches_screenshot(app, &target) {
-            return Err("该快捷键已分配给全局框选截屏，请更换其他组合键。".into());
+            return Err(crate::i18n::tr(
+                "该快捷键已分配给全局框选截屏，请更换其他组合键。",
+                "This hotkey is already assigned to Capture Screen Region. Please choose a different combination.",
+            )
+            .into());
         }
         if matches_clipboard(app, &target) {
-            return Err("该快捷键已分配给剪贴板历史，请更换其他组合键。".into());
+            return Err(crate::i18n::tr(
+                "该快捷键已分配给剪贴板历史，请更换其他组合键。",
+                "This hotkey is already assigned to Clipboard History. Please choose a different combination.",
+            )
+            .into());
         }
     }
     let new_registration = desired.filter(|shortcut| Some(*shortcut) != previous);
     if let Some(shortcut) = new_registration {
         app.global_shortcut().register(shortcut).map_err(|error| {
             eprintln!("Could not register launcher shortcut: {error}");
-            "无法注册这个快捷键，请检查是否被系统或其他应用占用。".to_string()
+            crate::i18n::tr(
+                "无法注册这个快捷键，请检查是否被系统或其他应用占用。",
+                "Could not register this hotkey. Please check whether it is already in use by the system or another app.",
+            )
+            .to_string()
         })?;
     }
     if let Err(error) = store_binding(app, &binding) {
         remove_chord(app, new_registration);
         eprintln!("Could not save launcher shortcut: {error}");
-        return Err("无法保存快捷键设置。".into());
+        return Err(crate::i18n::tr("无法保存快捷键设置。", "Could not save hotkey settings.").into());
     }
 
     active.binding = binding;
@@ -1005,7 +1104,11 @@ fn publish(app: &AppHandle, settings: &ShortcutSettings) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let name = crate::coexistence::app_display_name(app);
         let tooltip = if crate::coexistence::is_dev_app(app) && crate::coexistence::is_yielding() {
-            format!("{name} · 共存避让中（正式版运行中）")
+            if crate::i18n::is_en() {
+                format!("{name} · Yielding to Release (Release Running)")
+            } else {
+                format!("{name} · 共存避让中（正式版运行中）")
+            }
         } else if let Some(accelerator) = settings.fallback.as_deref() {
             format!("{name} · {}", Binding::chord(accelerator).label())
         } else if settings.ready {

@@ -1,4 +1,5 @@
 import type { ActiveAsyncCommandSummary } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export interface AsyncCommandInspectSnapshot {
   jobId: string;
@@ -22,23 +23,31 @@ export interface AsyncCommandInspectSnapshot {
 
 export function formatAsyncElapsed(ms: number): string {
   const safeSec = Math.max(0, Math.floor(ms / 1_000));
-  if (safeSec < 60) return `${safeSec} 秒`;
+  if (safeSec < 60) return tr("{sec} 秒", "{sec}s", { sec: safeSec });
   const mins = Math.floor(safeSec / 60);
   const secs = safeSec % 60;
-  if (mins < 60) return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分钟`;
+  if (mins < 60) {
+    return secs > 0
+      ? tr("{mins} 分 {secs} 秒", "{mins}m {secs}s", { mins, secs })
+      : tr("{mins} 分钟", "{mins}m", { mins });
+  }
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours} 小时 ${remMins} 分` : `${hours} 小时`;
+  return remMins > 0
+    ? tr("{hours} 小时 {mins} 分", "{hours}h {mins}m", { hours, mins: remMins })
+    : tr("{hours} 小时", "{hours}h", { hours });
 }
 
 export function formatAsyncTimeoutLimit(timeoutSec: number): string {
   if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) return "";
-  if (timeoutSec < 60) return `${Math.round(timeoutSec)} 秒`;
+  if (timeoutSec < 60) return tr("{sec} 秒", "{sec}s", { sec: Math.round(timeoutSec) });
   const mins = Math.round(timeoutSec / 60);
-  if (mins < 60) return `${mins} 分钟`;
+  if (mins < 60) return tr("{mins} 分钟", "{mins}m", { mins });
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours} 小时 ${remMins} 分` : `${hours} 小时`;
+  return remMins > 0
+    ? tr("{hours} 小时 {mins} 分", "{hours}h {mins}m", { hours, mins: remMins })
+    : tr("{hours} 小时", "{hours}h", { hours });
 }
 
 export function formatAsyncByteSize(bytes: number): string {
@@ -62,22 +71,29 @@ export function buildAsyncCommandDockSummary(
     (min, c) => (c.startedAt < min ? c.startedAt : min),
     commands[0]?.startedAt ?? Date.now(),
   );
-  const targetLabel = partnerName?.trim() ? partnerName.trim() : "伙伴";
+  const targetLabel = partnerName?.trim() ? partnerName.trim() : tr("伙伴", "Partner");
 
   if (commands.length === 1) {
     const only = commands[0]!;
     return {
-      headline: `后台执行中 · ${only.label}`,
-      wakeBadge: only.wakeOnComplete ? `完成后自动唤醒${targetLabel}` : "不自动唤醒",
+      headline: tr("后台执行中 · {label}", "Running in background · {label}", { label: only.label }),
+      wakeBadge: only.wakeOnComplete
+        ? tr("完成后自动唤醒{target}", "Auto-wake {target} when done", { target: targetLabel })
+        : tr("不自动唤醒", "No auto-wake"),
       wakeCount,
       oldestStartedAt,
     };
   }
 
-  const firstLabel = commands[0]?.label ?? "后台命令";
+  const firstLabel = commands[0]?.label ?? tr("后台命令", "Background command");
   return {
-    headline: `后台执行中（${commands.length} 项）· ${firstLabel} 等`,
-    wakeBadge: wakeCount > 0 ? `完成后自动唤醒${targetLabel}` : "不自动唤醒",
+    headline: tr("后台执行中（{count} 项）· {first} 等", "Running in background ({count}) · {first} & more", {
+      count: commands.length,
+      first: firstLabel,
+    }),
+    wakeBadge: wakeCount > 0
+      ? tr("完成后自动唤醒{target}", "Auto-wake {target} when done", { target: targetLabel })
+      : tr("不自动唤醒", "No auto-wake"),
     wakeCount,
     oldestStartedAt,
   };

@@ -1,6 +1,7 @@
 import { compile, type TopLevelSpec } from "vega-lite";
 import { loader, parse, View } from "vega";
 import { expressionInterpreter } from "vega-interpreter";
+import { getIntlLocale, tr } from "../shared/i18n.ts";
 import { prepareXAxis } from "./agent-chart-axis";
 import { attachPathHover, type ChartTooltip } from "./agent-chart-hover";
 import { readChart, resolveChartHeight } from "./agent-visual-source";
@@ -24,7 +25,7 @@ export async function renderChart(
     autosize: { type: "fit", contains: "padding", resize: false }, padding: chartPadding, background: "transparent",
   };
   const { spec: compiled } = compile(spec, { config: {
-    locale: /^zh(?:-|$)/i.test(document.documentElement.lang) ? { time: {
+    locale: /^zh(?:-|$)/i.test(getIntlLocale()) ? { time: {
       dateTime: "%x %A %X", date: "%Y年%-m月%-d日", time: "%H:%M:%S", periods: ["上午", "下午"],
       days: ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"],
       shortDays: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
@@ -40,9 +41,9 @@ export async function renderChart(
   } });
   const fitXAxis = prepareXAxis(compiled);
   const offline = loader();
-  offline.load = offline.sanitize = async () => { throw new Error("图表仅使用内联数据。"); };
+  offline.load = offline.sanitize = async () => { throw new Error(tr("图表仅使用内联数据。", "Charts only support inline data.")); };
   const continuous = "mark" in input && ["line", "area"].includes(typeof input.mark === "string" ? input.mark : input.mark.type);
-  const label = caption || input.description || "统计图表";
+  const label = caption || input.description || tr("统计图表", "Chart");
   const view = new View(parse(compiled, undefined, { ast: true }), {
     renderer: "canvas", loader: offline, expr: expressionInterpreter,
     tooltip: (_handler, event, _item, value) => { if (!continuous) onTooltip(event, value); },

@@ -118,6 +118,32 @@ html[data-web-shell="true"] #root {
   border-radius: 7px;
 }
 
+.kl-web-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kl-web-locale-select {
+  appearance: none;
+  -webkit-appearance: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--keyline-text-secondary, #6b7280);
+  background: transparent;
+  border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 12%));
+  border-radius: 8px;
+  padding: 4px 10px;
+  cursor: pointer;
+  outline: none;
+}
+
+.kl-web-locale-select:hover,
+.kl-web-locale-select:focus-visible {
+  color: var(--keyline-text-primary, #18191c);
+  background: var(--pp-nav-hover-bg, rgb(0 0 0 / 5%));
+}
+
 .kl-web-ghost-link {
   font-size: 13px;
   color: var(--keyline-text-secondary, #6b7280);

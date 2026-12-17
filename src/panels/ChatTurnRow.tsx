@@ -45,6 +45,7 @@ import {
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
+import { useI18n } from "../shared/i18n";
 import { clockFormatter, ExternalOriginGlyph } from "./workspace-window-helpers";
 
 export interface ExternalSendRequestPayload {
@@ -135,6 +136,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   onOpenMatterInSidebar,
   onRequestExternalSend,
 }: ChatTurnRowProps) {
+  const { tr } = useI18n();
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [resendingEdit, setResendingEdit] = useState(false);
@@ -167,7 +169,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
     [run.artifacts, combinedReplyText, visibleReplies],
   );
 
-  const runAgentName = runAgent?.name ?? "伙伴";
+  const runAgentName = runAgent?.name ?? tr("伙伴", "Partner");
   const headerLeading = useMemo(
     () => <strong className="pp-assistant-name">{runAgentName}</strong>,
     [runAgentName],
@@ -201,7 +203,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             key={msg.id}
             data-message-id={msg.id}
             className="pp-user-msg-wrap"
-            aria-label={originBadge ? `${originBadge.scopeLabel}${originBadge.senderLabel ? ` · ${originBadge.senderLabel}` : ""}` : "你"}
+            aria-label={originBadge ? `${originBadge.scopeLabel}${originBadge.senderLabel ? ` · ${originBadge.senderLabel}` : ""}` : tr("你", "You")}
           >
             {originBadge && (
               <div className="pp-user-origin-row" title={originBadge.tooltip}>
@@ -226,7 +228,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             )}
             {originBadge?.handoffSummary && (
               <div className="pp-origin-handoff">
-                交接摘要：{originBadge.handoffSummary}
+                {tr("交接摘要：{summary}", "Handoff summary: {summary}", { summary: originBadge.handoffSummary })}
               </div>
             )}
             {Boolean(msg.attachments?.length) && (
@@ -265,8 +267,17 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                     <div className="pp-user-inline-edit-foot">
                       <span className="pp-user-inline-edit-hint">
                         {subsequentTurnCount > 0
-                          ? `重发将移除本条及之后 ${subsequentTurnCount} 轮对话，避免旧上下文干扰`
-                          : "重发将替换本轮回复并重新生成（⌘Enter 发送）"}
+                          ? tr(
+                              "重发将移除本条及之后 {count} 轮对话，避免旧上下文干扰",
+                              subsequentTurnCount === 1
+                                ? "Resending removes this message and the next {count} turn to avoid stale context"
+                                : "Resending removes this message and the next {count} turns to avoid stale context",
+                              { count: subsequentTurnCount },
+                            )
+                          : tr(
+                              "重发将替换本轮回复并重新生成（⌘Enter 发送）",
+                              "Resending replaces this reply and regenerates (⌘Enter to send)",
+                            )}
                       </span>
                       <div style={{ display: "inline-flex", gap: 6 }}>
                         <Button
@@ -275,7 +286,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                           disabled={resendingEdit}
                           onClick={() => setEditingMsgId(null)}
                         >
-                          取消
+                          {tr("取消", "Cancel")}
                         </Button>
                         <Button
                           variant="filled"
@@ -289,7 +300,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                               .finally(() => setResendingEdit(false));
                           }}
                         >
-                          {resendingEdit ? "发送中…" : "重新发送"}
+                          {resendingEdit ? tr("发送中…", "Sending…") : tr("重新发送", "Resend")}
                         </Button>
                       </div>
                     </div>
@@ -318,14 +329,14 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                 <div className="pp-user-actions">
                   {canEditResend && onEditResend && !originBadge && (
                     <Tooltip
-                      content="编辑并重发"
+                      content={tr("编辑并重发", "Edit & resend")}
                       placement="up"
                       renderAnchor={(props) => (
                         <button
                           {...props}
                           type="button"
                           className="pp-msg-action-btn pp-msg-icon-btn"
-                          aria-label="编辑并重发"
+                          aria-label={tr("编辑并重发", "Edit & resend")}
                           onClick={() => {
                             const body = stripLegacyAttachmentDisplayText(
                               cleanBody,
@@ -343,7 +354,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                     />
                   )}
                   <Tooltip
-                    content={copiedMsgId === msg.id ? "已复制" : "复制"}
+                    content={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
                     placement="up"
                     renderAnchor={(props) => (
                       <button
@@ -351,7 +362,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                         type="button"
                         className="pp-msg-action-btn pp-msg-icon-btn"
                         data-copied={copiedMsgId === msg.id || undefined}
-                        aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                        aria-label={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
                         onClick={() => { void onCopyMessage(msg.id, cleanBody); }}
                       >
                         <CopyActionIcon copied={copiedMsgId === msg.id} />
@@ -404,7 +415,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   {replyIdx === visibleReplies.length - 1
                     && (run.status === "stopped" || (run.status === "interrupted" && !canRecoverRun)) && (
                     <p className="pp-assistant-terminal-note" role="status">
-                      {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+                      {run.error?.trim() || (run.status === "stopped" ? tr("已停止", "Stopped") : tr("运行已中断", "Run interrupted"))}
                     </p>
                   )}
                 </div>
@@ -412,7 +423,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
                       <Tooltip
-                        content={copiedMsgId === msg.id ? "已复制" : "复制"}
+                        content={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
                         placement="up"
                         renderAnchor={(props) => (
                           <button
@@ -420,7 +431,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                             type="button"
                             className="pp-msg-action-btn pp-msg-icon-btn"
                             data-copied={copiedMsgId === msg.id || undefined}
-                            aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                            aria-label={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
                             onClick={() => { void onCopyMessage(msg.id, msg.text); }}
                           >
                             <CopyActionIcon copied={copiedMsgId === msg.id} />
@@ -436,7 +447,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                       )}
                       {run.status !== "running" && canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
                         <Tooltip
-                          content={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
+                          content={tr("预览并确认以机器人身份发送到{platform}", "Preview and confirm sending as bot to {platform}", { platform: currentExternalHeaderBadge.platformLabel })}
                           placement="up"
                           delay="slow"
                         renderAnchor={(props) => (
@@ -451,7 +462,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                                 channelId: currentExternalLink.channelId,
                                 platformLabel: currentExternalHeaderBadge.platformLabel,
                                 chatTitle: currentExternalHeaderBadge.cleanTitle,
-                                botLabel: currentExternalBotLabel || runAgent?.name || "机器人",
+                                botLabel: currentExternalBotLabel || runAgent?.name || tr("机器人", "Bot"),
                                 text: msg.text,
                               });
                             }}
@@ -468,8 +479,8 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                             )}
                             <span>
                               {sentExternalMsgIds[msg.id]
-                                ? `已发到${currentExternalHeaderBadge.platformLabel}`
-                                : `发到${currentExternalHeaderBadge.platformLabel}`}
+                                ? tr("已发到{platform}", "Sent to {platform}", { platform: currentExternalHeaderBadge.platformLabel })
+                                : tr("发到{platform}", "Send to {platform}", { platform: currentExternalHeaderBadge.platformLabel })}
                             </span>
                           </button>
                         )}
@@ -479,7 +490,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   <div className="pp-msg-meta">
                     <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
                     {run.status !== "running" && replyIdx === visibleReplies.length - 1 && runDurationLabel && (
-                      <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
+                      <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: runDurationLabel })}</span>
                     )}
                   </div>
                 </div>
@@ -566,7 +577,17 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   )}
                   title={matter.task.title}
                   titleAttr={matter.task.title}
-                  subtitle={`牵头负责人：${owner?.name ?? "伙伴"}${matter.collaboratorIds.length > 0 ? ` · +${matter.collaboratorIds.length} 位协助` : ""}`}
+                  subtitle={matter.collaboratorIds.length > 0
+                    ? tr(
+                        "牵头负责人：{owner} · +{count} 位协助",
+                        "Lead: {owner} · +{count} supporting",
+                        { owner: owner?.name ?? tr("伙伴", "Partner"), count: matter.collaboratorIds.length },
+                      )
+                    : tr(
+                        "牵头负责人：{owner}",
+                        "Lead: {owner}",
+                        { owner: owner?.name ?? tr("伙伴", "Partner") },
+                      )}
                   trailing={(
                     <StreamCardPill tone={phaseMeta.tone}>
                       <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
@@ -584,7 +605,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                     <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
                   </div>
                   <span className="pp-mono">{matter.progressDone}/{matter.progressTotal}</span>
-                  <span className="kl-sc-nav-hint">查看进度 →</span>
+                  <span className="kl-sc-nav-hint">{tr("查看进度 →", "View progress →")}</span>
                 </div>
               </StreamCard>
             );
@@ -620,7 +641,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
               {(run.status === "stopped" || run.status === "interrupted")
                 && visibleReplies.length === 0 && (
                 <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                  {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+                  {run.error?.trim() || (run.status === "stopped" ? tr("已停止", "Stopped") : tr("运行已中断", "Run interrupted"))}
                 </div>
               )}
             </>
@@ -639,7 +660,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   {formatRelativeDay(run.updatedAt || run.createdAt)}
                 </time>
                 {runDurationLabel && (
-                  <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
+                  <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: runDurationLabel })}</span>
                 )}
               </div>
             </div>
@@ -649,7 +670,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 
       {run.restartAfter !== undefined && (
         <div className="agent-restart-divider" role="separator">
-          <span>重新开始 · <time>{clockFormatter.format(run.restartAfter)}</time></span>
+          <span>{tr("重新开始", "Restarted")} · <time>{clockFormatter.format(run.restartAfter)}</time></span>
         </div>
       )}
     </div>

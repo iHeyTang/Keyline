@@ -1,5 +1,6 @@
 import type { ExecutionSafetyMode, MessageReference } from "../../packages/agent/protocol.ts";
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes.ts";
+import { tr } from "../shared/i18n.ts";
 import {
   emptyAgentDraft,
   type AgentDraft,
@@ -184,7 +185,7 @@ function deserializeDraftFromStorage(raw: unknown): AgentDraft | null {
       if (!isPlainObject(item)) continue;
       if (typeof item.artifactId !== "string" || !item.artifactId.trim()) continue;
       const id = typeof item.id === "string" && item.id.trim() ? item.id : item.artifactId;
-      const name = typeof item.name === "string" && item.name.trim() ? item.name : "附件";
+      const name = typeof item.name === "string" && item.name.trim() ? item.name : tr("附件", "Attachment");
       attachments.push({
         id,
         name,

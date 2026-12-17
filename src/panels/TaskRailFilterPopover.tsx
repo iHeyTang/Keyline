@@ -9,6 +9,7 @@ import {
   toggleTaskRailFilterValue,
   type PopoverPositionStyle,
 } from "./task-rail-filter-model";
+import { useI18n } from "../shared/i18n";
 
 export interface TaskRailFilterPopoverProps {
   projectFilter: string;
@@ -72,6 +73,7 @@ export function TaskRailFilterPopover({
   onCreateProject,
   onEditProject,
 }: TaskRailFilterPopoverProps) {
+  const { tr } = useI18n();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<PopoverPositionStyle>({
     top: 64,
@@ -142,7 +144,9 @@ export function TaskRailFilterPopover({
     onAgentFilterChange("all");
   };
 
-  const tooltipLabel = activeCount > 0 ? `筛选（已选 ${activeCount} 项）` : "筛选任务";
+  const tooltipLabel = activeCount > 0
+    ? tr("筛选（已选 {count} 项）", "Filter ({count} selected)", { count: activeCount })
+    : tr("筛选任务", "Filter tasks");
 
   const renderProjectRow = (proj: TaskProject, archived = false) => {
     const isSelected = projectFilter === proj.id;
@@ -166,7 +170,7 @@ export function TaskRailFilterPopover({
             aria-hidden="true"
           />
           <span className="pp-task-filter-label" title={proj.name}>
-            {archived ? `已归档 · ${proj.name}` : proj.name}
+            {archived ? tr("已归档 · {name}", "Archived · {name}", { name: proj.name }) : proj.name}
           </span>
           {isSelected && <CheckMark />}
         </button>
@@ -174,8 +178,8 @@ export function TaskRailFilterPopover({
           <button
             type="button"
             className="pp-task-filter-row-edit"
-            aria-label={`编辑项目 ${proj.name}`}
-            title="项目设置"
+            aria-label={tr("编辑项目 {name}", "Edit project {name}", { name: proj.name })}
+            title={tr("项目设置", "Project settings")}
             onClick={(event) => {
               event.stopPropagation();
               setOpen(false);
@@ -235,7 +239,7 @@ export function TaskRailFilterPopover({
           ref={popoverRef}
           className="pp-task-filter-popover"
           role="menu"
-          aria-label="任务筛选"
+          aria-label={tr("任务筛选", "Task filters")}
           style={{
             top: position.top,
             left: position.left,
@@ -243,14 +247,14 @@ export function TaskRailFilterPopover({
           }}
         >
           <div className="pp-task-filter-head">
-            <span className="pp-task-filter-head-title">筛选任务</span>
+            <span className="pp-task-filter-head-title">{tr("筛选任务", "Filter tasks")}</span>
             {activeCount > 0 && (
               <button
                 type="button"
                 className="pp-task-filter-reset"
                 onClick={handleReset}
               >
-                重置
+                {tr("重置", "Reset")}
               </button>
             )}
           </div>
@@ -258,7 +262,7 @@ export function TaskRailFilterPopover({
           <div className="pp-task-filter-scroll">
             {hasAnyProjects && (
               <div className="pp-task-filter-section">
-                <div className="pp-task-filter-section-label">项目</div>
+                <div className="pp-task-filter-section-label">{tr("项目", "Projects")}</div>
                 <button
                   type="button"
                   className="pp-task-filter-item"
@@ -267,7 +271,7 @@ export function TaskRailFilterPopover({
                   data-active={projectFilter === "all" || undefined}
                   onClick={() => onProjectFilterChange("all")}
                 >
-                  <span className="pp-task-filter-label">全部项目</span>
+                  <span className="pp-task-filter-label">{tr("全部项目", "All Projects")}</span>
                   {projectFilter === "all" && <CheckMark />}
                 </button>
                 <button
@@ -278,7 +282,7 @@ export function TaskRailFilterPopover({
                   data-active={projectFilter === "unassigned" || undefined}
                   onClick={() => onProjectFilterChange(toggleTaskRailFilterValue(projectFilter, "unassigned"))}
                 >
-                  <span className="pp-task-filter-label">未分类</span>
+                  <span className="pp-task-filter-label">{tr("未分类", "Unassigned")}</span>
                   {projectFilter === "unassigned" && <CheckMark />}
                 </button>
                 {activeProjects.map((proj) => renderProjectRow(proj, false))}
@@ -288,7 +292,7 @@ export function TaskRailFilterPopover({
 
             {activeAgents.length > 0 && (
               <div className="pp-task-filter-section" data-divided={hasAnyProjects || undefined}>
-                <div className="pp-task-filter-section-label">伙伴</div>
+                <div className="pp-task-filter-section-label">{tr("伙伴", "Partners")}</div>
                 <button
                   type="button"
                   className="pp-task-filter-item"
@@ -297,7 +301,7 @@ export function TaskRailFilterPopover({
                   data-active={agentFilter === "all" || undefined}
                   onClick={() => onAgentFilterChange("all")}
                 >
-                  <span className="pp-task-filter-label">全部伙伴</span>
+                  <span className="pp-task-filter-label">{tr("全部伙伴", "All Partners")}</span>
                   {agentFilter === "all" && <CheckMark />}
                 </button>
                 {activeAgents.map((ag) => {
@@ -345,7 +349,7 @@ export function TaskRailFilterPopover({
                 >
                   <path d="M8 3.2v9.6M3.2 8h9.6" />
                 </svg>
-                <span>新建项目</span>
+                <span>{tr("新建项目", "New Project")}</span>
               </button>
             </div>
           )}

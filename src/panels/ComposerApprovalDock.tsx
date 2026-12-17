@@ -18,6 +18,24 @@ import {
 } from "../shared/approval-presentation.ts";
 import { ApprovalExternalUrlLink, ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
+import { useI18n } from "../shared/i18n";
+
+const APPROVAL_ACTION_KIND_EN: Record<ApprovalRequest["actionKind"], string> = {
+  destructive_command: "Command Execution",
+  outside_cwd_write: "External File Write",
+  system_change: "System & Permissions",
+  extension_write: "Extension Config",
+  schedule_write: "Schedule Change",
+  owner_escalation: "Matter Decision",
+  tool_publish: "Tool Publish",
+  plan_approval: "Plan Review",
+  budget_override: "Budget Override",
+  external_send: "External Send",
+  cross_channel_history: "Cross-Channel History",
+  browser_takeover: "Browser Takeover",
+  secret_input: "Secret Input",
+  capability_grant: "Capability Grant",
+};
 
 export function ApprovalDetailBlock({
   approval,
@@ -30,9 +48,10 @@ export function ApprovalDetailBlock({
   compact?: boolean;
   onOpenLink?: (href: string) => void;
 }) {
+  const { tr, locale } = useI18n();
   const meta = useMemo(
     () => providedMeta ?? extractApprovalDetailSummary(approval),
-    [approval, providedMeta],
+    [approval, providedMeta, locale],
   );
   const [copied, setCopied] = useState(false);
 
@@ -94,12 +113,12 @@ export function ApprovalDetailBlock({
       {hasExplainBlock && (
         <div className="pp-approval-explain-box" data-compact={compact || undefined}>
           <div className="pp-approval-explain-head">
-            <span className="pp-approval-explain-title">脚本解读</span>
+            <span className="pp-approval-explain-title">{tr("脚本解读", "Script Summary")}</span>
             {aiPending && (
-              <span className="pp-approval-explain-status is-pending">AI 深度解读中…</span>
+              <span className="pp-approval-explain-status is-pending">{tr("AI 深度解读中…", "AI analyzing…")}</span>
             )}
             {aiReady && (
-              <span className="pp-approval-explain-status is-ready">AI 解读</span>
+              <span className="pp-approval-explain-status is-ready">{tr("AI 解读", "AI Summary")}</span>
             )}
           </div>
 
@@ -107,18 +126,18 @@ export function ApprovalDetailBlock({
             {aiReady ? (
               <>
                 <div className="pp-approval-explain-row">
-                  <span className="pp-approval-explain-key">做什么</span>
+                  <span className="pp-approval-explain-key">{tr("做什么", "What it does")}</span>
                   <span className="pp-approval-explain-val">{meta.aiExplanation!.whatItDoes}</span>
                 </div>
                 {meta.aiExplanation!.impact && (
                   <div className="pp-approval-explain-row">
-                    <span className="pp-approval-explain-key">影响风险</span>
+                    <span className="pp-approval-explain-key">{tr("影响风险", "Impact & risk")}</span>
                     <span className="pp-approval-explain-val">{meta.aiExplanation!.impact}</span>
                   </div>
                 )}
                 {meta.aiExplanation!.checkFocus && (
                   <div className="pp-approval-explain-row">
-                    <span className="pp-approval-explain-key">核对重点</span>
+                    <span className="pp-approval-explain-key">{tr("核对重点", "Check carefully")}</span>
                     <span className="pp-approval-explain-val">{meta.aiExplanation!.checkFocus}</span>
                   </div>
                 )}
@@ -126,14 +145,14 @@ export function ApprovalDetailBlock({
             ) : (
               meta.instantSummary && (
                 <div className="pp-approval-explain-row">
-                  <span className="pp-approval-explain-key">做什么</span>
+                  <span className="pp-approval-explain-key">{tr("做什么", "What it does")}</span>
                   <span className="pp-approval-explain-val">{meta.instantSummary}</span>
                 </div>
               )
             )}
             {meta.interceptionReason && (
               <div className="pp-approval-explain-row is-reason">
-                <span className="pp-approval-explain-key">拦截原因</span>
+                <span className="pp-approval-explain-key">{tr("拦截原因", "Why intercepted")}</span>
                 <span className="pp-approval-explain-val">{meta.interceptionReason}</span>
               </div>
             )}
@@ -154,9 +173,9 @@ export function ApprovalDetailBlock({
       {meta.command && (
         <div className="pp-approval-detail-section">
           <div className="pp-approval-detail-label-row">
-            <span className="pp-approval-detail-label">执行命令</span>
+            <span className="pp-approval-detail-label">{tr("执行命令", "Command")}</span>
             <button type="button" className="pp-text-link" onClick={handleCopyCommand}>
-              {copied ? "已复制" : "复制命令"}
+              {copied ? tr("已复制", "Copied") : tr("复制命令", "Copy command")}
             </button>
           </div>
           <pre className="pp-approval-code-block">{meta.command}</pre>
@@ -165,14 +184,14 @@ export function ApprovalDetailBlock({
 
       {meta.networkHost && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">目标主机</span>
+          <span className="pp-approval-detail-label">{tr("目标主机", "Target host")}</span>
           <span className="pp-mono pp-approval-path">{meta.networkHost}</span>
         </div>
       )}
 
       {meta.elicitationUrl && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">授权链接</span>
+          <span className="pp-approval-detail-label">{tr("授权链接", "Auth link")}</span>
           <ApprovalExternalUrlLink
             url={meta.elicitationUrl}
             className="pp-mono pp-approval-path"
@@ -183,20 +202,20 @@ export function ApprovalDetailBlock({
 
       {meta.cwd && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">工作目录</span>
+          <span className="pp-approval-detail-label">{tr("工作目录", "Working dir")}</span>
           <span className="pp-mono pp-approval-path">{meta.cwd}</span>
         </div>
       )}
 
       {meta.paths.length > 0 && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">涉及路径</span>
+          <span className="pp-approval-detail-label">{tr("涉及路径", "Paths")}</span>
           <div className="pp-approval-path-list">
             {meta.paths.slice(0, maxVisiblePaths).map((p) => (
               <span key={p} className="pp-mono pp-approval-path">{p}</span>
             ))}
             {meta.paths.length > maxVisiblePaths && (
-              <span className="pp-mono">…等共 {meta.paths.length} 项</span>
+              <span className="pp-mono">{tr("…等共 {count} 项", "… {count} total", { count: meta.paths.length })}</span>
             )}
           </div>
         </div>
@@ -204,21 +223,21 @@ export function ApprovalDetailBlock({
 
       {approval.actionKind === "cross_channel_history" && meta.requestedPlatform && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">目标渠道</span>
+          <span className="pp-approval-detail-label">{tr("目标渠道", "Channel")}</span>
           <span>{meta.requestedPlatform}</span>
         </div>
       )}
 
       {approval.actionKind === "cross_channel_history" && meta.query && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">检索词</span>
+          <span className="pp-approval-detail-label">{tr("检索词", "Query")}</span>
           <span className="pp-mono pp-approval-path">{meta.query}</span>
         </div>
       )}
 
       {approval.actionKind === "extension_write" && meta.extensionId && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">目标扩展</span>
+          <span className="pp-approval-detail-label">{tr("目标扩展", "Extension")}</span>
           <span className="pp-mono pp-approval-path">{meta.extensionId}</span>
         </div>
       )}
@@ -227,13 +246,13 @@ export function ApprovalDetailBlock({
         <>
           {meta.browserTitle && (
             <div className="pp-approval-detail-row">
-              <span className="pp-approval-detail-label">当前网页</span>
+              <span className="pp-approval-detail-label">{tr("当前网页", "Page title")}</span>
               <span>{meta.browserTitle}</span>
             </div>
           )}
           {meta.browserUrl && (
             <div className="pp-approval-detail-row">
-              <span className="pp-approval-detail-label">页面地址</span>
+              <span className="pp-approval-detail-label">{tr("页面地址", "Page URL")}</span>
               <ApprovalExternalUrlLink
                 url={meta.browserUrl}
                 className="pp-mono pp-approval-path"
@@ -242,9 +261,9 @@ export function ApprovalDetailBlock({
             </div>
           )}
           <div className="pp-approval-detail-row">
-            <span className="pp-approval-detail-label">快捷接管</span>
+            <span className="pp-approval-detail-label">{tr("快捷接管", "Quick takeover")}</span>
             <button type="button" className="pp-text-link" onClick={handleOpenEmbeddedBrowser}>
-              在内置浏览器中打开 ↗
+              {tr("在内置浏览器中打开 ↗", "Open in built-in browser ↗")}
             </button>
           </div>
         </>
@@ -254,15 +273,15 @@ export function ApprovalDetailBlock({
         <>
           <div className="pp-approval-detail-row">
             <span className="pp-approval-detail-label">
-              {meta.secretInput.targetKind === "ephemeral_secret" ? "使用方式" : "写入目标"}
+              {meta.secretInput.targetKind === "ephemeral_secret" ? tr("使用方式", "Usage") : tr("写入目标", "Destination")}
             </span>
             <span className="pp-mono pp-approval-path">{meta.secretInput.targetSummary}</span>
           </div>
           <div className="pp-approval-detail-row">
             <span className="pp-approval-detail-label">
-              {meta.secretInput.targetKind === "ephemeral_secret" ? "输入字段" : "配置字段"}
+              {meta.secretInput.targetKind === "ephemeral_secret" ? tr("输入字段", "Input fields") : tr("配置字段", "Config fields")}
             </span>
-            <span>{meta.secretInput.fields.map((f) => f.label).join("、")}</span>
+            <span>{meta.secretInput.fields.map((f) => f.label).join(tr("、", ", "))}</span>
           </div>
         </>
       )}
@@ -270,7 +289,7 @@ export function ApprovalDetailBlock({
       {approval.actionKind === "capability_grant" && meta.capabilityGrant && (
         <>
           <div className="pp-approval-detail-row">
-            <span className="pp-approval-detail-label">申请权限</span>
+            <span className="pp-approval-detail-label">{tr("申请权限", "Permission")}</span>
             <span>
               {meta.capabilityGrant.capabilityLabel}
               {meta.capabilityGrant.requestedToolTitle ? ` · ${meta.capabilityGrant.requestedToolTitle}` : ""}
@@ -278,16 +297,16 @@ export function ApprovalDetailBlock({
           </div>
           {meta.capabilityGrant.capabilityDescription && (
             <div className="pp-approval-detail-row">
-              <span className="pp-approval-detail-label">权限范围</span>
+              <span className="pp-approval-detail-label">{tr("权限范围", "Scope")}</span>
               <span>
                 <ApprovalRichText text={meta.capabilityGrant.capabilityDescription} onOpenLink={onOpenLink} />
-                （可随时在伙伴设置中关闭）
+                {tr("（可随时在伙伴设置中关闭）", " (can be turned off anytime in Partner settings)")}
               </span>
             </div>
           )}
           {meta.capabilityGrant.nextStep && (
             <div className="pp-approval-detail-row">
-              <span className="pp-approval-detail-label">开通后继续</span>
+              <span className="pp-approval-detail-label">{tr("开通后继续", "Next step")}</span>
               <span><ApprovalRichText text={meta.capabilityGrant.nextStep} onOpenLink={onOpenLink} /></span>
             </div>
           )}
@@ -296,21 +315,21 @@ export function ApprovalDetailBlock({
 
       {meta.toolName && !meta.command && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">调用工具</span>
+          <span className="pp-approval-detail-label">{tr("调用工具", "Tool")}</span>
           <span className="pp-mono">{meta.toolName}</span>
         </div>
       )}
 
       {meta.reason && meta.reason !== approval.summary && approval.actionKind !== "browser_takeover" && (
         <div className="pp-approval-detail-row">
-          <span className="pp-approval-detail-label">申请说明</span>
+          <span className="pp-approval-detail-label">{tr("申请说明", "Reason")}</span>
           <span><ApprovalRichText text={meta.reason} onOpenLink={onOpenLink} /></span>
         </div>
       )}
 
       {meta.toolInput && !meta.command && (
         <div className="pp-approval-detail-section">
-          <span className="pp-approval-detail-label">工具参数</span>
+          <span className="pp-approval-detail-label">{tr("工具参数", "Tool input")}</span>
           <pre className="pp-approval-code-block">{meta.toolInput}</pre>
         </div>
       )}
@@ -349,6 +368,7 @@ export function ComposerApprovalDock({
   showAgentBadge?: boolean;
   className?: string;
 }) {
+  const { tr, locale, isEn } = useI18n();
   const [activeId, setActiveId] = useState<string>("");
   const [collapsed, setCollapsed] = useState(false);
   const [note, setNote] = useState("");
@@ -388,7 +408,7 @@ export function ComposerApprovalDock({
 
   const meta = useMemo(
     () => (current ? extractApprovalDetailSummary(current) : undefined),
-    [current],
+    [current, locale],
   );
 
   useEffect(() => {
@@ -402,7 +422,10 @@ export function ComposerApprovalDock({
 
   const busy = busyId === current.id;
   const agent = agentsById.get(current.agentId);
-  const kindLabel = APPROVAL_ACTION_KIND_LABELS[current.actionKind] ?? "操作审批";
+  const rawKindLabel = APPROVAL_ACTION_KIND_LABELS[current.actionKind];
+  const kindLabel = isEn
+    ? (APPROVAL_ACTION_KIND_EN[current.actionKind] ?? rawKindLabel ?? tr("操作审批", "Action Approval"))
+    : (rawKindLabel ?? tr("操作审批", "Action Approval"));
   const displayTitle = formatApprovalDisplayTitle(current, { contextTitle });
   const orderedOptions = resolveApprovalOptions(current);
   const choiceListOptions = meta.shouldRenderChoiceList
@@ -449,10 +472,10 @@ export function ComposerApprovalDock({
     <section
       className={className ? `pp-composer-approval-dock ${className}` : "pp-composer-approval-dock"}
       data-collapsed={collapsed || undefined}
-      aria-label="待处理审批"
+      aria-label={tr("待处理审批", "Pending approvals")}
     >
       <div className="pp-approval-dock-bar">
-        <div className="pp-approval-dock-tabs" role="tablist" aria-label="审批页签">
+        <div className="pp-approval-dock-tabs" role="tablist" aria-label={tr("审批页签", "Approval tabs")}>
           {approvals.map((ap, idx) => {
             const isActive = ap.id === current.id;
             const tab = formatApprovalTabLabel(ap, { contextTitle });
@@ -481,7 +504,13 @@ export function ComposerApprovalDock({
 
         <div className="pp-approval-dock-controls">
           {approvals.length > 1 && (
-            <span className="pp-approval-dock-count pp-mono" aria-label={`第 ${currentIndex + 1} 项，共 ${approvals.length} 项`}>
+            <span
+              className="pp-approval-dock-count pp-mono"
+              aria-label={tr("第 {current} 项，共 {total} 项", "{current} of {total}", {
+                current: currentIndex + 1,
+                total: approvals.length,
+              })}
+            >
               {currentIndex + 1}/{approvals.length}
             </span>
           )}
@@ -489,10 +518,10 @@ export function ComposerApprovalDock({
             type="button"
             className="pp-approval-dock-toggle"
             aria-expanded={!collapsed}
-            title={collapsed ? "展开审批详情" : "折叠审批面板"}
+            title={collapsed ? tr("展开审批详情", "Expand approval details") : tr("折叠审批面板", "Collapse approval panel")}
             onClick={() => setCollapsed((v) => !v)}
           >
-            <span>{collapsed ? "展开" : "收起"}</span>
+            <span>{collapsed ? tr("展开", "Expand") : tr("收起", "Collapse")}</span>
             <svg
               width="12"
               height="12"
@@ -541,7 +570,7 @@ export function ComposerApprovalDock({
 
             {meta.recommendation && (
               <div className="pp-decision-recommendation">
-                <span className="pp-decision-rec-kicker">推荐建议</span>
+                <span className="pp-decision-rec-kicker">{tr("推荐建议", "Recommendation")}</span>
                 <span className="pp-decision-rec-text">
                   <ApprovalRichText text={meta.recommendation} onOpenLink={onOpenLink} />
                 </span>
@@ -551,14 +580,14 @@ export function ComposerApprovalDock({
             {meta.isConnectorExternalSend ? (
               <div className="pp-decision-draft-box">
                 <div className="pp-approval-detail-label-row">
-                  <span className="pp-approval-detail-label">即将发送的外部正文</span>
+                  <span className="pp-approval-detail-label">{tr("即将发送的外部正文", "Outgoing message")}</span>
                   <button
                     type="button"
                     className="pp-text-link"
                     disabled={busy}
                     onClick={() => setEditingDraft((v) => !v)}
                   >
-                    {editingDraft ? "完成编辑" : "编辑发送正文"}
+                    {editingDraft ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
                   </button>
                 </div>
                 {editingDraft ? (
@@ -599,7 +628,15 @@ export function ComposerApprovalDock({
 
             {current.attempted && current.attempted.length > 0 && (
               <details className="pp-decision-attempted">
-                <summary>负责人已尝试 {current.attempted.length} 次排查恢复</summary>
+                <summary>
+                  {tr(
+                    "负责人已尝试 {count} 次排查恢复",
+                    current.attempted.length === 1
+                      ? "Owner attempted 1 recovery step"
+                      : "Owner attempted {count} recovery steps",
+                    { count: current.attempted.length },
+                  )}
+                </summary>
                 <ul>
                   {current.attempted.map((item, idx) => (
                     <li key={idx}><ApprovalRichText text={item} onOpenLink={onOpenLink} /></li>
@@ -609,7 +646,7 @@ export function ComposerApprovalDock({
             )}
 
             {hasChoiceList && (
-              <div className="pp-decision-choice-list" role="group" aria-label="可选方案">
+              <div className="pp-decision-choice-list" role="group" aria-label={tr("可选方案", "Available options")}>
                 {choiceListOptions.map((opt) => {
                   const isRec = opt.id === meta.recommendedOptionId;
                   const isReject = isRejectApprovalOption(opt);
@@ -624,8 +661,8 @@ export function ComposerApprovalDock({
                       onClick={() => { void handleChoose(opt); }}
                     >
                       <span className="pp-decision-choice-head">
-                        <span className="pp-decision-choice-label">{busy ? "提交中…" : opt.label}</span>
-                        {isRec && <span className="pp-decision-rec-pill">推荐</span>}
+                        <span className="pp-decision-choice-label">{busy ? tr("提交中…", "Submitting…") : opt.label}</span>
+                        {isRec && <span className="pp-decision-rec-pill">{tr("推荐", "Recommended")}</span>}
                       </span>
                       {opt.description && (
                         <span className="pp-decision-choice-desc">{opt.description}</span>
@@ -648,8 +685,8 @@ export function ComposerApprovalDock({
                     disabled={busy}
                     placeholder={
                       hasChoiceList
-                        ? "可选：补充说明或调整意见（点击上方选项时一并附带）…"
-                        : "可选：补充说明或拒绝理由…"
+                        ? tr("可选：补充说明或调整意见（点击上方选项时一并附带）…", "Optional: add a note or adjustment (sent with the option you click above)…")
+                        : tr("可选：补充说明或拒绝理由…", "Optional: add a note or rejection reason…")
                     }
                     onChange={(e) => setNote(e.target.value)}
                   />
@@ -661,7 +698,7 @@ export function ComposerApprovalDock({
                         disabled={busy}
                         onChange={(e) => setRememberPreference(e.target.checked)}
                       />
-                      <span>记住我的选择，以后同类情况默认按此处理</span>
+                      <span>{tr("记住我的选择，以后同类情况默认按此处理", "Remember my choice for similar cases")}</span>
                     </label>
                   )}
                 </div>
@@ -676,7 +713,7 @@ export function ComposerApprovalDock({
                       type="button"
                       variant="glass"
                       disabled={busy}
-                      title="切到 Keyline 内置浏览器对应页签完成操作"
+                      title={tr("切到 Keyline 内置浏览器对应页签完成操作", "Switch to the corresponding tab in Keyline's built-in browser")}
                       onClick={() => {
                         const tabId = typeof current.detail?.tabId === "string" ? current.detail.tabId : undefined;
                         window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
@@ -690,7 +727,7 @@ export function ComposerApprovalDock({
                         }));
                       }}
                     >
-                      前往内置浏览器
+                      {tr("前往内置浏览器", "Open Built-in Browser")}
                     </Button>
                   )}
                   {orderedOptions.map((opt) => (
@@ -703,7 +740,11 @@ export function ComposerApprovalDock({
                         title={opt.description}
                         onClick={() => { void handleChoose(opt); }}
                       >
-                        {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
+                        {busy
+                          ? tr("提交中…", "Submitting…")
+                          : (opt.id === meta.recommendedOptionId
+                            ? tr("推荐 · {label}", "Recommended · {label}", { label: opt.label })
+                            : opt.label)}
                       </button>
                     ) : (
                       <Button

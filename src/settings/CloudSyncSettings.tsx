@@ -8,6 +8,7 @@ import {
   formatCloudWsStatusLabel,
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
+import { getIntlLocale, tr, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -136,45 +137,71 @@ interface SyncConflictItemView {
   wikiConflictPath?: string;
 }
 
-const CONFLICT_TYPE_LABELS: Record<SyncConflictItemView["entityType"], string> = {
-  agent: "伙伴",
-  project: "项目",
-  memory: "长期记忆",
-  playbook: "剧本",
-  mcp_server: "MCP 服务",
-  skill: "技能",
-  micro_tool: "小工具",
-  wiki_file: "项目 Wiki",
-};
+function getConflictTypeLabel(entityType: SyncConflictItemView["entityType"]): string {
+  switch (entityType) {
+    case "agent": return tr("伙伴", "Partner");
+    case "project": return tr("项目", "Project");
+    case "memory": return tr("长期记忆", "Long-Term Memory");
+    case "playbook": return tr("剧本", "Playbook");
+    case "mcp_server": return tr("MCP 服务", "MCP Server");
+    case "skill": return tr("技能", "Skill");
+    case "micro_tool": return tr("小工具", "Micro-Tool");
+    case "wiki_file": return tr("项目 Wiki", "Project Wiki");
+    default: return entityType;
+  }
+}
 
-const BYO_PROVIDERS: ReadonlyArray<{
+function getByoProviders(): ReadonlyArray<{
   id: ByoProviderId;
   title: string;
   subtitle: string;
   tag?: string;
-}> = [
-  { id: "icloud", title: "iCloud", subtitle: "Apple 设备间自动同步，零配置开启" },
-  { id: "nutstore", title: "坚果云", subtitle: "Mac 与 Windows 通用，免装客户端直连", tag: "国内推荐" },
-  { id: "dropbox", title: "Dropbox", subtitle: "海外跨平台高速同步，稳定可靠" },
-  { id: "self_hosted", title: "自建云盘", subtitle: "NAS、Nextcloud、OneDrive 或私有 Git" },
-];
+}> {
+  return [
+    {
+      id: "icloud",
+      title: "iCloud",
+      subtitle: tr("Apple 设备间自动同步，零配置开启", "Automatic sync across Apple devices with zero setup"),
+    },
+    {
+      id: "nutstore",
+      title: tr("坚果云", "Nutstore"),
+      subtitle: tr("Mac 与 Windows 通用，免装客户端直连", "Works on Mac & Windows, direct connect without desktop client"),
+      tag: tr("国内推荐", "Recommended in CN"),
+    },
+    {
+      id: "dropbox",
+      title: "Dropbox",
+      subtitle: tr("海外跨平台高速同步，稳定可靠", "Fast and reliable cross-platform sync"),
+    },
+    {
+      id: "self_hosted",
+      title: tr("自建云盘", "Self-Hosted"),
+      subtitle: tr("NAS、Nextcloud、OneDrive 或私有 Git", "NAS, Nextcloud, OneDrive, or private Git"),
+    },
+  ];
+}
 
-const PROVIDER_TITLES: Record<SyncProviderId, string> = {
-  none: "未开启",
-  icloud: "iCloud",
-  nutstore: "坚果云",
-  dropbox: "Dropbox",
-  self_hosted: "自建云盘",
-  keyline_cloud: "Keyline 官方云",
-};
+function getProviderTitle(provider: SyncProviderId): string {
+  switch (provider) {
+    case "none": return tr("未开启", "Off");
+    case "icloud": return "iCloud";
+    case "nutstore": return tr("坚果云", "Nutstore");
+    case "dropbox": return "Dropbox";
+    case "self_hosted": return tr("自建云盘", "Self-Hosted");
+    case "keyline_cloud": return tr("Keyline 官方云", "Keyline Cloud");
+  }
+}
 
-const INTERVAL_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
-  { value: 1, label: "每 1 分钟" },
-  { value: 3, label: "每 3 分钟" },
-  { value: 5, label: "每 5 分钟" },
-  { value: 15, label: "每 15 分钟" },
-  { value: 30, label: "每 30 分钟" },
-];
+function getIntervalOptions(): ReadonlyArray<{ value: number; label: string }> {
+  return [
+    { value: 1, label: tr("每 1 分钟", "Every 1 minute") },
+    { value: 3, label: tr("每 3 分钟", "Every 3 minutes") },
+    { value: 5, label: tr("每 5 分钟", "Every 5 minutes") },
+    { value: 15, label: tr("每 15 分钟", "Every 15 minutes") },
+    { value: 30, label: tr("每 30 分钟", "Every 30 minutes") },
+  ];
+}
 
 function ProviderGlyph({ id, size = 18 }: { id: Exclude<SyncProviderId, "none">; size?: number }) {
   switch (id) {
@@ -225,24 +252,24 @@ function formatPlatformLabel(platform: string): string {
   if (platform === "darwin") return "macOS";
   if (platform === "win32") return "Windows";
   if (platform === "linux") return "Linux";
-  return platform || "桌面端";
+  return platform || tr("桌面端", "Desktop");
 }
 
 function formatRelativeTime(ts?: number): string {
-  if (!ts) return "尚未同步";
+  if (!ts) return tr("尚未同步", "Not synced yet");
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 45) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return new Date(ts).toLocaleString();
+  if (diffSec < 45) return tr("刚刚", "Just now");
+  if (diffSec < 3600) return tr("{n} 分钟前", "{n}m ago", { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86_400) return tr("{n} 小时前", "{n}h ago", { n: Math.floor(diffSec / 3600) });
+  return new Date(ts).toLocaleString(getIntlLocale());
 }
 
 function formatExecutableKindLabel(kind: SyncExecutionOwnershipView["kind"]): string {
   switch (kind) {
-    case "schedule": return "定时任务";
-    case "watcher": return "文件夹监听";
-    case "github_watcher": return "GitHub 监听";
-    case "connector_endpoint": return "外部连接器";
+    case "schedule": return tr("定时任务", "Scheduled Task");
+    case "watcher": return tr("文件夹监听", "Folder Watcher");
+    case "github_watcher": return tr("GitHub 监听", "GitHub Watcher");
+    case "connector_endpoint": return tr("外部连接器", "External Connector");
   }
 }
 
@@ -302,6 +329,7 @@ export function CloudSyncPreferences({
 }: {
   onOpenAccount?: () => void;
 } = {}) {
+  const { tr } = useI18n();
   const [config, setConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const [env, setEnv] = useState<SyncEnvironmentDetection | null>(null);
   const [ownerships, setOwnerships] = useState<SyncExecutionOwnershipView[]>([]);
@@ -346,9 +374,9 @@ export function CloudSyncPreferences({
         setCloudStatus(cloud);
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "读取云同步配置失败。");
+      setError(typeof failure === "string" ? failure : tr("读取云同步配置失败。", "Failed to load Cloud Sync settings."));
     }
-  }, []);
+  }, [tr]);
 
   useEffect(() => {
     void load();
@@ -377,17 +405,19 @@ export function CloudSyncPreferences({
       setConfig(next);
       setTestResult(null);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "保存同步设置失败。");
+      setError(typeof failure === "string" ? failure : tr("保存同步设置失败。", "Failed to save sync settings."));
     }
   };
 
   const handleOpenUnifiedAccountAuth = () => {
     openKeylineAccountAuthModal({
-      contextHint: "登录后即可开启 Keyline 官方云同步，并共用跨设备协作身份",
+      contextHint: tr("登录后即可开启 Keyline 官方云同步，并共用跨设备协作身份", "Sign in to enable Keyline Cloud Sync and share your identity across devices"),
       onSuccess: (next) => {
         setCloudStatus(next);
         setShowKeylineCloudPanel(true);
-        setNotice(`已登录 Keyline 账号（${next.user?.email ?? ""}），现在可以一键开启官方云同步。`);
+        setNotice(tr("已登录 Keyline 账号（{email}），现在可以一键开启官方云同步。", "Signed in to Keyline account ({email}). You can now enable Keyline Cloud Sync in one click.", {
+          email: next.user?.email ?? "",
+        }));
         void load();
       },
     });
@@ -426,7 +456,9 @@ export function CloudSyncPreferences({
       });
       setTestResult(check);
       if (!check.ok) {
-        setError(`Keyline 官方云连接校验未通过：${check.message}`);
+        setError(tr("Keyline 官方云连接校验未通过：{message}", "Keyline Cloud connection check failed: {message}", {
+          message: check.message,
+        }));
         return;
       }
       const activated = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", {
@@ -440,10 +472,10 @@ export function CloudSyncPreferences({
       const syncRes = await workspaceRpc<{ ok: boolean; message: string }>("workspace_sync_run", { action: "both" });
       await load();
       setNotice(syncRes.ok
-        ? `已开启 Keyline 官方云同步：${syncRes.message}`
-        : `已开启 Keyline 官方云同步，首次同步提示：${syncRes.message}`);
+        ? tr("已开启 Keyline 官方云同步：{message}", "Keyline Cloud Sync enabled: {message}", { message: syncRes.message })
+        : tr("已开启 Keyline 官方云同步，首次同步提示：{message}", "Keyline Cloud Sync enabled. Initial sync note: {message}", { message: syncRes.message }));
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "开启 Keyline 官方云同步失败。");
+      setError(typeof failure === "string" ? failure : tr("开启 Keyline 官方云同步失败。", "Failed to enable Keyline Cloud Sync."));
     } finally {
       setEnabling(false);
     }
@@ -457,7 +489,7 @@ export function CloudSyncPreferences({
         setTestResult(null);
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "打开文件夹选择器失败。");
+      setError(typeof failure === "string" ? failure : tr("打开文件夹选择器失败。", "Failed to open folder picker."));
     }
   };
 
@@ -468,7 +500,7 @@ export function CloudSyncPreferences({
         await patchConfig({ [field]: picked });
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "打开文件夹选择器失败。");
+      setError(typeof failure === "string" ? failure : tr("打开文件夹选择器失败。", "Failed to open folder picker."));
     }
   };
 
@@ -490,7 +522,7 @@ export function CloudSyncPreferences({
       });
       setTestResult(res);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "连接检查失败。");
+      setError(typeof failure === "string" ? failure : tr("连接检查失败。", "Connection test failed."));
     } finally {
       setTesting(false);
     }
@@ -509,25 +541,25 @@ export function CloudSyncPreferences({
     const draftUsesGit = draft.provider === "self_hosted" && draft.selfHostedTransport === "git";
 
     if (draftUsesFolder && !draft.syncFolderPath.trim()) {
-      setError("请先选择或填写同步文件夹路径。");
+      setError(tr("请先选择或填写同步文件夹路径。", "Please select or enter a sync folder path."));
       return;
     }
     if (draftUsesWebdav) {
       if (!draft.webdavUrl.trim()) {
-        setError("请填写 WebDAV 服务器地址。");
+        setError(tr("请填写 WebDAV 服务器地址。", "Please enter a WebDAV server URL."));
         return;
       }
       if (draft.provider === "nutstore" && !draft.webdavUsername.trim()) {
-        setError("请填写坚果云注册邮箱。");
+        setError(tr("请填写坚果云注册邮箱。", "Please enter your Nutstore account email."));
         return;
       }
       if (draft.provider === "nutstore" && !draft.webdavPassword.trim() && !(config.provider === "nutstore" && config.hasWebdavPassword)) {
-        setError("请填写坚果云应用专用密码。");
+        setError(tr("请填写坚果云应用专用密码。", "Please enter your Nutstore app password."));
         return;
       }
     }
     if (draftUsesGit && !draft.gitRepoDir.trim()) {
-      setError("请先选择或填写本地 Git 仓库目录。");
+      setError(tr("请先选择或填写本地 Git 仓库目录。", "Please select or enter a local Git repository folder."));
       return;
     }
 
@@ -549,7 +581,9 @@ export function CloudSyncPreferences({
       });
       setTestResult(check);
       if (!check.ok) {
-        setError(`连接校验未通过，尚未开启同步：${check.message}`);
+        setError(tr("连接校验未通过，尚未开启同步：{message}", "Connection test failed; sync was not enabled: {message}", {
+          message: check.message,
+        }));
         return;
       }
 
@@ -580,13 +614,20 @@ export function CloudSyncPreferences({
       // 4. Perform initial bidirectional sync cleanly
       const syncRes = await workspaceRpc<{ ok: boolean; message: string }>("workspace_sync_run", { action: "both" });
       await load();
+      const providerTitle = getProviderTitle(draft.provider);
       if (syncRes.ok) {
-        setNotice(`已开启 ${PROVIDER_TITLES[draft.provider]} 云同步：${syncRes.message}`);
+        setNotice(tr("已开启 {provider} 云同步：{message}", "{provider} Cloud Sync enabled: {message}", {
+          provider: providerTitle,
+          message: syncRes.message,
+        }));
       } else {
-        setNotice(`已开启 ${PROVIDER_TITLES[draft.provider]} 云同步，首次同步提示：${syncRes.message}`);
+        setNotice(tr("已开启 {provider} 云同步，首次同步提示：{message}", "{provider} Cloud Sync enabled. Initial sync note: {message}", {
+          provider: providerTitle,
+          message: syncRes.message,
+        }));
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "开启云同步失败。");
+      setError(typeof failure === "string" ? failure : tr("开启云同步失败。", "Failed to enable Cloud Sync."));
     } finally {
       setEnabling(false);
     }
@@ -606,9 +647,9 @@ export function CloudSyncPreferences({
       setSwitching(false);
       setConfirmDisable(false);
       setTestResult(null);
-      setNotice("已关闭云同步（本机数据与云盘已有文件均完整保留）。");
+      setNotice(tr("已关闭云同步（本机数据与云盘已有文件均完整保留）。", "Cloud Sync turned off (both local data and existing cloud files are preserved)."));
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "关闭云同步失败。");
+      setError(typeof failure === "string" ? failure : tr("关闭云同步失败。", "Failed to turn off Cloud Sync."));
     } finally {
       setBusy(false);
     }
@@ -617,11 +658,13 @@ export function CloudSyncPreferences({
   const handleSaveSecret = async (kind: "webdav_password" | "vault_passphrase") => {
     const raw = kind === "webdav_password" ? webdavPasswordInput : vaultPassphraseInput;
     if (!raw.trim()) {
-      setError(kind === "webdav_password" ? "请输入密码或应用专用密码。" : "请输入加密同步口令。");
+      setError(kind === "webdav_password"
+        ? tr("请输入密码或应用专用密码。", "Please enter a password or app password.")
+        : tr("请输入加密同步口令。", "Please enter an encryption passphrase."));
       return;
     }
     if (kind === "vault_passphrase" && raw.trim().length < 6) {
-      setError("加密同步口令至少需要 6 个字符。");
+      setError(tr("加密同步口令至少需要 6 个字符。", "Encryption passphrase must be at least 6 characters."));
       return;
     }
     setBusy(true);
@@ -633,14 +676,14 @@ export function CloudSyncPreferences({
       if (kind === "webdav_password") {
         setWebdavPasswordInput("");
         setEditingWebdavPassword(false);
-        setNotice("密码已安全存入系统钥匙串。");
+        setNotice(tr("密码已安全存入系统钥匙串。", "Password securely saved to the system keychain."));
       } else {
         setVaultPassphraseInput("");
         setEditingVaultPassphrase(false);
-        setNotice("加密口令已安全存入系统钥匙串。");
+        setNotice(tr("加密口令已安全存入系统钥匙串。", "Encryption passphrase securely saved to the system keychain."));
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "保存凭据到钥匙串失败。");
+      setError(typeof failure === "string" ? failure : tr("保存凭据到钥匙串失败。", "Failed to save credential to keychain."));
     } finally {
       setBusy(false);
     }
@@ -654,9 +697,11 @@ export function CloudSyncPreferences({
       setConfig(next);
       if (kind === "webdav_password") setEditingWebdavPassword(false);
       else setEditingVaultPassphrase(false);
-      setNotice(kind === "webdav_password" ? "已从钥匙串清除密码。" : "已从钥匙串清除加密口令。");
+      setNotice(kind === "webdav_password"
+        ? tr("已从钥匙串清除密码。", "Password removed from keychain.")
+        : tr("已从钥匙串清除加密口令。", "Encryption passphrase removed from keychain."));
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "清除凭据失败。");
+      setError(typeof failure === "string" ? failure : tr("清除凭据失败。", "Failed to remove credential."));
     } finally {
       setBusy(false);
     }
@@ -674,7 +719,7 @@ export function CloudSyncPreferences({
       });
       setTestResult(res);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "连接检查失败。");
+      setError(typeof failure === "string" ? failure : tr("连接检查失败。", "Connection test failed."));
     } finally {
       setTesting(false);
     }
@@ -691,7 +736,7 @@ export function CloudSyncPreferences({
       if (res.ok) setNotice(res.message);
       else setError(res.message);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "同步失败。");
+      setError(typeof failure === "string" ? failure : tr("同步失败。", "Sync failed."));
     } finally {
       setBusy(false);
     }
@@ -709,9 +754,11 @@ export function CloudSyncPreferences({
         enableLocally: true,
       });
       setOwnerships(res.ownerships ?? []);
-      setNotice(`已将「${item.title}」切换为本机执行，下次同步后其他电脑将自动暂停。`);
+      setNotice(tr("已将「{title}」切换为本机执行，下次同步后其他电脑将自动暂停。", "Switched \"{title}\" to run on this device. Other devices will pause it after the next sync.", {
+        title: item.title,
+      }));
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "切换执行设备失败。");
+      setError(typeof failure === "string" ? failure : tr("切换执行设备失败。", "Failed to switch execution device."));
     } finally {
       setBusy(false);
     }
@@ -735,30 +782,39 @@ export function CloudSyncPreferences({
         strategy,
       });
       setSyncConflicts(Array.isArray(res?.remainingConflicts) ? res.remainingConflicts : []);
-      setNotice(res?.message || `已解决「${conflict.entityName}」的同步冲突。`);
+      setNotice(res?.message || tr("已解决「{name}」的同步冲突。", "Resolved sync conflict for \"{name}\".", {
+        name: conflict.entityName,
+      }));
       await load();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "处理同步冲突失败。");
+      setError(typeof failure === "string" ? failure : tr("处理同步冲突失败。", "Failed to resolve sync conflict."));
     } finally {
       setResolvingConflictId(null);
     }
   };
 
   if (!config) {
-    return <p className="settings-note" role="status">正在读取云同步配置…</p>;
+    return <p className="settings-note" role="status">{tr("正在读取云同步配置…", "Loading Cloud Sync settings…")}</p>;
   }
 
   const isActive = config.provider !== "none";
   const showPicker = !isActive || switching;
-  const activeIntervalLabel = INTERVAL_OPTIONS.find((o) => o.value === config.autoSyncIntervalMinutes)?.label
-    ?? `每 ${config.autoSyncIntervalMinutes} 分钟`;
+  const intervalOptions = getIntervalOptions();
+  const byoProviders = getByoProviders();
+  const activeIntervalLabel = intervalOptions.find((o) => o.value === config.autoSyncIntervalMinutes)?.label
+    ?? tr("每 {minutes} 分钟", "Every {minutes} min", { minutes: config.autoSyncIntervalMinutes });
 
   const advancedSummary = [
-    config.autoSyncEnabled ? `${activeIntervalLabel}自动同步` : "手动同步",
-    config.syncThreads ? "含对话与事项" : "仅配置与资产",
-    config.preserveLocalPaths ? "保留本机路径" : "",
-    config.preventAutomationDoubleRun ? "防双跑" : "",
-    config.syncSecrets ? "密钥已加密同步" : "",
+    config.autoSyncEnabled
+      ? tr("{interval}自动同步", "Auto-sync {intervalLower}", {
+        interval: activeIntervalLabel,
+        intervalLower: activeIntervalLabel.toLowerCase(),
+      })
+      : tr("手动同步", "Manual sync"),
+    config.syncThreads ? tr("含对话与事项", "Includes chats & Matters") : tr("仅配置与资产", "Config & assets only"),
+    config.preserveLocalPaths ? tr("保留本机路径", "Preserve local paths") : "",
+    config.preventAutomationDoubleRun ? tr("防双跑", "Prevent duplicate runs") : "",
+    config.syncSecrets ? tr("密钥已加密同步", "Encrypted secrets") : "",
   ].filter(Boolean).join(" · ");
 
   const remoteOwnedAutomations = config.preventAutomationDoubleRun
@@ -807,7 +863,7 @@ export function CloudSyncPreferences({
               </div>
               <div className="sync-hero-copy">
                 <div className="sync-hero-title-row">
-                  <span className="sync-hero-title">{PROVIDER_TITLES[config.provider]}</span>
+                  <span className="sync-hero-title">{getProviderTitle(config.provider)}</span>
                   <span
                     className={`sync-dot-pill ${
                       config.lastSyncStatus === "error"
@@ -817,10 +873,10 @@ export function CloudSyncPreferences({
                   >
                     <span className="sync-dot" aria-hidden="true" />
                     {config.lastSyncStatus === "error"
-                      ? "同步异常"
+                      ? tr("同步异常", "Sync Error")
                       : config.lastSyncAt
-                        ? `已开启 · ${formatRelativeTime(config.lastSyncAt)}同步`
-                        : "已开启"}
+                        ? tr("已开启 · {time}同步", "On · Synced {time}", { time: formatRelativeTime(config.lastSyncAt) })
+                        : tr("已开启", "On")}
                   </span>
                   {activeIsKeylineCloud && cloudStatus && (
                     <span className={`sync-dot-pill ${cloudStatus.wsStatus === "connected" ? "is-ok" : "is-idle"}`}>
@@ -830,7 +886,11 @@ export function CloudSyncPreferences({
                   )}
                   {syncConflicts.length > 0 && (
                     <span className="sync-pill is-warm">
-                      {syncConflicts.length} 项双端冲突待确认
+                      {tr(
+                        "{count} 项双端冲突待确认",
+                        syncConflicts.length === 1 ? "1 sync conflict to resolve" : "{count} sync conflicts to resolve",
+                        { count: syncConflicts.length },
+                      )}
                     </span>
                   )}
                 </div>
@@ -838,14 +898,21 @@ export function CloudSyncPreferences({
                   {config.lastSyncMessage
                     ? config.lastSyncMessage
                     : activeIsKeylineCloud && cloudStatus?.user
-                      ? `${cloudStatus.user.email} · ${formatCloudRegionLabel(cloudStatus.user.region)} · 本机「${config.deviceName}」`
-                      : `本机「${config.deviceName}」· ${advancedSummary}`}
+                      ? tr("{email} · {region} · 本机「{device}」", "{email} · {region} · This device: {device}", {
+                        email: cloudStatus.user.email,
+                        region: formatCloudRegionLabel(cloudStatus.user.region),
+                        device: config.deviceName,
+                      })
+                      : tr("本机「{device}」· {summary}", "This device: {device} · {summary}", {
+                        device: config.deviceName,
+                        summary: advancedSummary,
+                      })}
                 </div>
               </div>
             </div>
             <div className="sync-hero-actions">
               <Button variant="filled" size="small" disabled={busy || enabling} onClick={() => void handleRunSync("both")}>
-                {busy ? "同步中…" : "立即同步"}
+                {busy ? tr("同步中…", "Syncing…") : tr("立即同步", "Sync Now")}
               </Button>
               <Button
                 variant="capsule"
@@ -859,7 +926,7 @@ export function CloudSyncPreferences({
                   setError("");
                 }}
               >
-                {switching ? "取消更换" : "更换云盘"}
+                {switching ? tr("取消更换", "Cancel Switch") : tr("更换云盘", "Change Provider")}
               </Button>
               <Button
                 variant="text"
@@ -867,17 +934,17 @@ export function CloudSyncPreferences({
                 disabled={busy || enabling}
                 onClick={() => setConfirmDisable((v) => !v)}
               >
-                关闭
+                {tr("关闭", "Turn Off")}
               </Button>
             </div>
           </div>
 
           {activeIsKeylineCloud && !cloudSignedIn && (
             <div className="sync-confirm-bar">
-              <span>当前未登录统一的 Keyline 账号，官方云同步已暂停。</span>
+              <span>{tr("当前未登录统一的 Keyline 账号，官方云同步已暂停。", "Not signed in to your Keyline account. Keyline Cloud Sync is paused.")}</span>
               <div className="sync-inline-controls">
                 <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
-                  登录 Keyline 账号
+                  {tr("登录 Keyline 账号", "Sign In to Keyline")}
                 </Button>
               </div>
             </div>
@@ -885,13 +952,13 @@ export function CloudSyncPreferences({
 
           {confirmDisable && (
             <div className="sync-confirm-bar">
-              <span>确认关闭云同步？关闭后仅停止自动同步，本机数据与云盘已有文件均完整保留。</span>
+              <span>{tr("确认关闭云同步？关闭后仅停止自动同步，本机数据与云盘已有文件均完整保留。", "Turn off Cloud Sync? Automatic sync will stop, while both local data and existing cloud files remain intact.")}</span>
               <div className="sync-inline-controls">
                 <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmDisable(false)}>
-                  取消
+                  {tr("取消", "Cancel")}
                 </Button>
                 <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleDisableSync()}>
-                  确认关闭
+                  {tr("确认关闭", "Turn Off")}
                 </Button>
               </div>
             </div>
@@ -901,14 +968,17 @@ export function CloudSyncPreferences({
 
       {syncConflicts.length > 0 && (
         <SettingsGroup
-          title={`双端同步冲突待确认（${syncConflicts.length}）`}
+          title={tr("双端同步冲突待确认（{count}）", "Sync Conflicts to Resolve ({count})", { count: syncConflicts.length })}
           actions={
-            <span className="sync-pill is-warm">已保护本机，未自动覆盖</span>
+            <span className="sync-pill is-warm">{tr("已保护本机，未自动覆盖", "Local data protected · not overwritten")}</span>
           }
         >
           <div className="sync-conflict-list">
             <div className="sync-conflict-hint">
-              以下条目在两端设备均发生过修改（或首次汇合时存在差异）。其他未冲突的对话、事项与配置仍照常同步；请逐项选择保留方式，解决后其他设备将在下次同步时自动对齐。
+              {tr(
+                "以下条目在两端设备均发生过修改（或首次汇合时存在差异）。其他未冲突的对话、事项与配置仍照常同步；请逐项选择保留方式，解决后其他设备将在下次同步时自动对齐。",
+                "The items below were edited on multiple devices (or differed on initial merge). Non-conflicting chats, Matters, and settings continue syncing normally. Choose which version to keep; other devices will align on the next sync.",
+              )}
             </div>
             {syncConflicts.map((item) => {
               const isResolving = resolvingConflictId === item.id;
@@ -916,10 +986,13 @@ export function CloudSyncPreferences({
                 <div key={item.id} className="sync-conflict-card">
                   <div className="sync-conflict-head">
                     <div className="sync-conflict-title-wrap">
-                      <span className="sync-pill is-accent">{CONFLICT_TYPE_LABELS[item.entityType] ?? item.entityType}</span>
+                      <span className="sync-pill is-accent">{getConflictTypeLabel(item.entityType)}</span>
                       <span className="sync-conflict-name">{item.entityName}</span>
                       <span className="sync-conflict-meta">
-                        来自「{item.sourceDeviceName}」· {formatRelativeTime(item.detectedAt)}
+                        {tr("来自「{device}」· {time}", "From {device} · {time}", {
+                          device: item.sourceDeviceName,
+                          time: formatRelativeTime(item.detectedAt),
+                        })}
                       </span>
                     </div>
                     <div className="sync-inline-controls">
@@ -929,7 +1002,7 @@ export function CloudSyncPreferences({
                         disabled={Boolean(resolvingConflictId)}
                         onClick={() => void handleResolveSyncConflict(item, "keep_local")}
                       >
-                        {isResolving ? "处理中…" : "保留本机"}
+                        {isResolving ? tr("处理中…", "Resolving…") : tr("保留本机", "Keep Local")}
                       </Button>
                       <Button
                         variant="filled"
@@ -937,7 +1010,7 @@ export function CloudSyncPreferences({
                         disabled={Boolean(resolvingConflictId)}
                         onClick={() => void handleResolveSyncConflict(item, "use_remote")}
                       >
-                        采用远端
+                        {tr("采用远端", "Use Remote")}
                       </Button>
                       {item.canKeepBoth && (
                         <Button
@@ -946,7 +1019,7 @@ export function CloudSyncPreferences({
                           disabled={Boolean(resolvingConflictId)}
                           onClick={() => void handleResolveSyncConflict(item, "keep_both")}
                         >
-                          两边都保留
+                          {tr("两边都保留", "Keep Both")}
                         </Button>
                       )}
                     </div>
@@ -958,7 +1031,7 @@ export function CloudSyncPreferences({
                           <div className="sync-conflict-diff-field">{d.label}</div>
                           <div className="sync-conflict-diff-cols">
                             <div className="sync-conflict-diff-box is-local">
-                              <span className="sync-conflict-diff-tag">本机版本</span>
+                              <span className="sync-conflict-diff-tag">{tr("本机版本", "Local Version")}</span>
                               <div className="sync-conflict-diff-val">{d.localPreview}</div>
                             </div>
                             <div className="sync-conflict-diff-box is-remote">
@@ -979,15 +1052,17 @@ export function CloudSyncPreferences({
 
       {showPicker && (
         <SettingsGroup
-          title={isActive ? "更换同步云盘（单选）" : "选择同步云盘（单选）"}
+          title={isActive ? tr("更换同步云盘（单选）", "Change Sync Provider") : tr("选择同步云盘（单选）", "Choose Sync Provider")}
           actions={isActive ? (
             <span className="sync-dot-pill is-idle">
-              当前仍使用 {PROVIDER_TITLES[config.provider]}，点击下方「切换」前不会中断同步
+              {tr("当前仍使用 {provider}，点击下方「切换」前不会中断同步", "Still syncing with {provider} until you confirm the switch below", {
+                provider: getProviderTitle(config.provider),
+              })}
             </span>
           ) : (
             <span className="sync-dot-pill is-idle">
               <span className="sync-dot" aria-hidden="true" />
-              未开启
+              {tr("未开启", "Off")}
             </span>
           )}
         >
@@ -1002,33 +1077,36 @@ export function CloudSyncPreferences({
               </div>
               <div className="sync-featured-copy">
                 <div className="sync-provider-card-head">
-                  <span className="sync-provider-card-title">Keyline 官方云</span>
+                  <span className="sync-provider-card-title">{tr("Keyline 官方云", "Keyline Cloud")}</span>
                   <span className="sync-provider-card-head-right">
                     {activeIsKeylineCloud ? (
-                      <span className="sync-pill is-accent">当前使用</span>
+                      <span className="sync-pill is-accent">{tr("当前使用", "Active")}</span>
                     ) : cloudSignedIn ? (
                       <span className="sync-pill is-green">
-                        {cloudStatus?.wsStatus === "connected" ? "已登录 · 实时在线" : "已登录"}
+                        {cloudStatus?.wsStatus === "connected" ? tr("已登录 · 实时在线", "Signed in · Live") : tr("已登录", "Signed in")}
                       </span>
                     ) : (
-                      <span className="sync-pill is-accent">官方云 · 实时协同</span>
+                      <span className="sync-pill is-accent">{tr("官方云 · 实时协同", "Official Cloud · Real-Time")}</span>
                     )}
                   </span>
                 </div>
                 <span className="sync-provider-card-desc">
                   {cloudSignedIn && cloudStatus?.user
-                    ? `已登录 ${cloudStatus.user.email}（${formatCloudRegionLabel(cloudStatus.user.region)}），点击即可一键开启官方云同步。`
-                    : "免配第三方网盘，通过统一的 Keyline 账号接入秒级增量同步，并同步解锁同事工位与跨设备协作。"}
+                    ? tr("已登录 {email}（{region}），点击即可一键开启官方云同步。", "Signed in as {email} ({region}). Click to enable Keyline Cloud Sync in one click.", {
+                      email: cloudStatus.user.email,
+                      region: formatCloudRegionLabel(cloudStatus.user.region),
+                    })
+                    : tr("免配第三方网盘，通过统一的 Keyline 账号接入秒级增量同步，并同步解锁同事工位与跨设备协作。", "No third-party drive setup needed. Use your Keyline account for fast incremental sync, remote workstations, and cross-device collaboration.")}
                 </span>
               </div>
             </button>
 
             {showKeylineCloudPanel && !cloudSignedIn && (
               <div className="sync-confirm-bar">
-                <span>开启 Keyline 官方云同步需要先登录统一的 Keyline 账号（同账号通用云同步、同事工位与未来移动端/组织协作）。</span>
+                <span>{tr("开启 Keyline 官方云同步需要先登录统一的 Keyline 账号（同账号通用云同步、同事工位与未来移动端/组织协作）。", "Sign in to your Keyline account to enable Keyline Cloud Sync (one account for Cloud Sync, remote workstations, and future mobile/team collaboration).")}</span>
                 <div className="sync-inline-controls">
                   <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
-                    登录 Keyline 账号
+                    {tr("登录 Keyline 账号", "Sign In to Keyline")}
                   </Button>
                 </div>
               </div>
@@ -1037,23 +1115,33 @@ export function CloudSyncPreferences({
             {showKeylineCloudPanel && cloudSignedIn && !activeIsKeylineCloud && (
               <div className="sync-confirm-bar">
                 <span>
-                  已登录 {cloudStatus?.user?.email}，可将当前同步渠道无损{isActive ? "切换" : "开启"}为官方云（原网盘数据完整保留）。
+                  {isActive
+                    ? tr("已登录 {email}，可将当前同步渠道无损切换为官方云（原网盘数据完整保留）。", "Signed in as {email}. You can seamlessly switch to Keyline Cloud (files in your previous provider remain untouched).", {
+                      email: cloudStatus?.user?.email ?? "",
+                    })
+                    : tr("已登录 {email}，可将当前同步渠道无损开启为官方云（原网盘数据完整保留）。", "Signed in as {email}. You can seamlessly enable Keyline Cloud (existing cloud files remain untouched).", {
+                      email: cloudStatus?.user?.email ?? "",
+                    })}
                 </span>
                 <div className="sync-inline-controls">
                   {onOpenAccount && (
                     <Button variant="text" size="small" onClick={onOpenAccount}>
-                      账号与设备
+                      {tr("账号与设备", "Account & Devices")}
                     </Button>
                   )}
                   <Button variant="filled" size="small" disabled={enabling || busy} onClick={() => void handleActivateKeylineCloudSync()}>
-                    {enabling ? "正在开启…" : isActive ? "切换到 Keyline 官方云" : "开启 Keyline 官方云同步"}
+                    {enabling
+                      ? tr("正在开启…", "Enabling…")
+                      : isActive
+                        ? tr("切换到 Keyline 官方云", "Switch to Keyline Cloud")
+                        : tr("开启 Keyline 官方云同步", "Enable Keyline Cloud Sync")}
                   </Button>
                 </div>
               </div>
             )}
 
-            <div className="sync-provider-grid-2x2" role="radiogroup" aria-label="选择自带同步云盘">
-              {BYO_PROVIDERS.map((item) => {
+            <div className="sync-provider-grid-2x2" role="radiogroup" aria-label={tr("选择自带同步云盘", "Choose a sync provider")}>
+              {byoProviders.map((item) => {
                 const det = env?.providers[item.id];
                 const isSelectedDraft = draft?.provider === item.id;
                 const isCurrentActive = isActive && config.provider === item.id;
@@ -1075,9 +1163,9 @@ export function CloudSyncPreferences({
                         <span className="sync-provider-card-title">{item.title}</span>
                         <span className="sync-provider-card-head-right">
                           {isCurrentActive ? (
-                            <span className="sync-pill is-accent">当前使用</span>
+                            <span className="sync-pill is-accent">{tr("当前使用", "Active")}</span>
                           ) : showDetected ? (
-                            <span className="sync-pill is-green">已检测到</span>
+                            <span className="sync-pill is-green">{tr("已检测到", "Detected")}</span>
                           ) : item.tag ? (
                             <span className="sync-pill is-warm">{item.tag}</span>
                           ) : null}
@@ -1093,7 +1181,7 @@ export function CloudSyncPreferences({
 
             {!draft && !isActive && (
               <div className="sync-picker-hint">
-                同一时间仅绑定一个主同步云盘，点击上方云盘配置并确认后即可开启，随时可无损切换。
+                {tr("同一时间仅绑定一个主同步云盘，点击上方云盘配置并确认后即可开启，随时可无损切换。", "Only one primary sync provider is active at a time. Select a provider above to configure and enable it — you can switch seamlessly anytime.")}
               </div>
             )}
           </div>
@@ -1106,9 +1194,9 @@ export function CloudSyncPreferences({
           title={
             isActive
               ? draft.provider === config.provider
-                ? `重新配置 ${PROVIDER_TITLES[draft.provider]}`
-                : `配置并切换到 ${PROVIDER_TITLES[draft.provider]}`
-              : `配置 ${PROVIDER_TITLES[draft.provider]} 同步`
+                ? tr("重新配置 {provider}", "Reconfigure {provider}", { provider: getProviderTitle(draft.provider) })
+                : tr("配置并切换到 {provider}", "Configure & Switch to {provider}", { provider: getProviderTitle(draft.provider) })
+              : tr("配置 {provider} 同步", "Configure {provider} Sync", { provider: getProviderTitle(draft.provider) })
           }
           actions={
             <Button
@@ -1121,15 +1209,20 @@ export function CloudSyncPreferences({
                 setError("");
               }}
             >
-              取消
+              {tr("取消", "Cancel")}
             </Button>
           }
         >
           {draft.provider === "nutstore" && (
-            <SettingsRow label="接入方式" description="推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。">
+            <SettingsRow
+              label={tr("接入方式", "Connection Method")}
+              description={tr("推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。", "WebDAV is recommended — no desktop client required, with a consistent experience on Mac and Windows.")}
+            >
               <SettingsSelect
                 value={draft.nutstoreTransport}
-                selectedLabel={draft.nutstoreTransport === "webdav" ? "WebDAV 免客户端（推荐）" : "本机同步目录"}
+                selectedLabel={draft.nutstoreTransport === "webdav"
+                  ? tr("WebDAV 免客户端（推荐）", "WebDAV (No Client, Recommended)")
+                  : tr("本机同步目录", "Local Sync Folder")}
                 onChange={(e) => {
                   const nextTransport = e.target.value as "webdav" | "folder";
                   setDraft((cur) => cur ? {
@@ -1142,22 +1235,25 @@ export function CloudSyncPreferences({
                   setTestResult(null);
                 }}
               >
-                <option value="webdav">WebDAV 免客户端（推荐）</option>
-                <option value="folder">本机同步目录</option>
+                <option value="webdav">{tr("WebDAV 免客户端（推荐）", "WebDAV (No Client, Recommended)")}</option>
+                <option value="folder">{tr("本机同步目录", "Local Sync Folder")}</option>
               </SettingsSelect>
             </SettingsRow>
           )}
 
           {draft.provider === "self_hosted" && (
-            <SettingsRow label="存储协议" description="选择你的 NAS、私有网盘或代码仓库接入方式。">
+            <SettingsRow
+              label={tr("存储协议", "Storage Protocol")}
+              description={tr("选择你的 NAS、私有网盘或代码仓库接入方式。", "Choose how to connect your NAS, private cloud drive, or Git repository.")}
+            >
               <SettingsSelect
                 value={draft.selfHostedTransport}
                 selectedLabel={
                   draft.selfHostedTransport === "webdav"
-                    ? "通用 WebDAV"
+                    ? tr("通用 WebDAV", "Standard WebDAV")
                     : draft.selfHostedTransport === "git"
-                      ? "私有 Git 仓库"
-                      : "自定义本地目录"
+                      ? tr("私有 Git 仓库", "Private Git Repository")
+                      : tr("自定义本地目录", "Custom Local Folder")
                 }
                 onChange={(e) => {
                   setDraft((cur) => cur ? {
@@ -1167,9 +1263,9 @@ export function CloudSyncPreferences({
                   setTestResult(null);
                 }}
               >
-                <option value="webdav">通用 WebDAV</option>
-                <option value="folder">自定义本地目录</option>
-                <option value="git">私有 Git 仓库</option>
+                <option value="webdav">{tr("通用 WebDAV", "Standard WebDAV")}</option>
+                <option value="folder">{tr("自定义本地目录", "Custom Local Folder")}</option>
+                <option value="git">{tr("私有 Git 仓库", "Private Git Repository")}</option>
               </SettingsSelect>
             </SettingsRow>
           )}
@@ -1179,8 +1275,8 @@ export function CloudSyncPreferences({
             const suggestedPath = det?.suggestedFolderPath;
             return (
               <SettingsRow
-                label="同步文件夹"
-                description={det?.note ?? "选择本机网盘客户端对应的同步目录。"}
+                label={tr("同步文件夹", "Sync Folder")}
+                description={det?.note ?? tr("选择本机网盘客户端对应的同步目录。", "Choose the local folder synced by your cloud drive client.")}
               >
                 <div className="sync-inline-controls">
                   <SettingsInput
@@ -1197,9 +1293,9 @@ export function CloudSyncPreferences({
                     variant="capsule"
                     size="small"
                     disabled={enabling}
-                    onClick={() => void handlePickFolderForDraft("syncFolderPath", "选择云同步文件夹")}
+                    onClick={() => void handlePickFolderForDraft("syncFolderPath", tr("选择云同步文件夹", "Select Cloud Sync Folder"))}
                   >
-                    选择…
+                    {tr("选择…", "Choose…")}
                   </Button>
                 </div>
               </SettingsRow>
@@ -1209,7 +1305,10 @@ export function CloudSyncPreferences({
           {draftIsWebdav && (
             <>
               {draft.provider === "self_hosted" && (
-                <SettingsRow label="服务器地址" description="填写 NAS、Nextcloud 或 Alist 的 WebDAV 根地址。">
+                <SettingsRow
+                  label={tr("服务器地址", "Server URL")}
+                  description={tr("填写 NAS、Nextcloud 或 Alist 的 WebDAV 根地址。", "Enter the WebDAV root URL of your NAS, Nextcloud, or Alist server.")}
+                >
                   <SettingsInput
                     type="url"
                     value={draft.webdavUrl}
@@ -1223,8 +1322,10 @@ export function CloudSyncPreferences({
                 </SettingsRow>
               )}
               <SettingsRow
-                label={draft.provider === "nutstore" ? "坚果云邮箱" : "用户名"}
-                description={draft.provider === "nutstore" ? "填写注册坚果云的账号邮箱。" : "免认证服务可留空。"}
+                label={draft.provider === "nutstore" ? tr("坚果云邮箱", "Nutstore Email") : tr("用户名", "Username")}
+                description={draft.provider === "nutstore"
+                  ? tr("填写注册坚果云的账号邮箱。", "Enter your Nutstore account email address.")
+                  : tr("免认证服务可留空。", "Leave blank if no authentication is required.")}
               >
                 <SettingsInput
                   value={draft.webdavUsername}
@@ -1237,10 +1338,10 @@ export function CloudSyncPreferences({
                 />
               </SettingsRow>
               <SettingsRow
-                label={draft.provider === "nutstore" ? "应用专用密码" : "密码"}
+                label={draft.provider === "nutstore" ? tr("应用专用密码", "App Password") : tr("密码", "Password")}
                 description={draft.provider === "nutstore"
-                  ? "在坚果云网页版「安全选项 → 第三方应用管理」中生成，将安全存入系统钥匙串。"
-                  : "将安全存入本机系统钥匙串。"}
+                  ? tr("在坚果云网页版「安全选项 → 第三方应用管理」中生成，将安全存入系统钥匙串。", "Generate this in Nutstore Web under Security Options → Third-Party Apps. Stored securely in your system keychain.")
+                  : tr("将安全存入本机系统钥匙串。", "Stored securely in your system keychain.")}
               >
                 <SettingsInput
                   type="password"
@@ -1251,10 +1352,10 @@ export function CloudSyncPreferences({
                   }}
                   placeholder={
                     config.provider === draft.provider && config.hasWebdavPassword
-                      ? "已存钥匙串（留空沿用）"
+                      ? tr("已存钥匙串（留空沿用）", "Saved in keychain (leave blank to keep)")
                       : draft.provider === "nutstore"
-                        ? "输入坚果云应用密码"
-                        : "输入密码"
+                        ? tr("输入坚果云应用密码", "Enter Nutstore app password")
+                        : tr("输入密码", "Enter password")
                   }
                   className="sync-input-medium"
                 />
@@ -1264,7 +1365,10 @@ export function CloudSyncPreferences({
 
           {draftIsGit && (
             <>
-              <SettingsRow label="本地仓库目录" description="Keyline 在此保存同步快照并自动提交历史。">
+              <SettingsRow
+                label={tr("本地仓库目录", "Local Repository Folder")}
+                description={tr("Keyline 在此保存同步快照并自动提交历史。", "Keyline stores sync snapshots and commits history here automatically.")}
+              >
                 <div className="sync-inline-controls">
                   <SettingsInput
                     value={draft.gitRepoDir}
@@ -1279,13 +1383,16 @@ export function CloudSyncPreferences({
                     variant="capsule"
                     size="small"
                     disabled={enabling}
-                    onClick={() => void handlePickFolderForDraft("gitRepoDir", "选择本地 Git 同步目录")}
+                    onClick={() => void handlePickFolderForDraft("gitRepoDir", tr("选择本地 Git 同步目录", "Select Local Git Sync Folder"))}
                   >
-                    选择…
+                    {tr("选择…", "Choose…")}
                   </Button>
                 </div>
               </SettingsRow>
-              <SettingsRow label="远端仓库地址" description="私有 GitHub / Gitee / GitLab 地址（留空仅本地提交）。">
+              <SettingsRow
+                label={tr("远端仓库地址", "Remote Repository URL")}
+                description={tr("私有 GitHub / Gitee / GitLab 地址（留空仅本地提交）。", "Private GitHub / Gitee / GitLab URL (leave blank for local commits only).")}
+              >
                 <SettingsInput
                   value={draft.gitRemoteUrl}
                   onChange={(e) => {
@@ -1300,23 +1407,25 @@ export function CloudSyncPreferences({
           )}
 
           <SettingsRow
-            label={testResult ? (testResult.ok ? "连接校验通过" : "连接校验失败") : "确认开启"}
+            label={testResult
+              ? (testResult.ok ? tr("连接校验通过", "Connection Verified") : tr("连接校验失败", "Connection Failed"))
+              : tr("确认开启", "Confirm & Enable")}
             description={testResult
-              ? `${testResult.message}（${testResult.latencyMs}ms）`
-              : "点击右侧按钮会先校验读写权限，通过后再正式启用并执行首次同步。"}
+              ? tr("{message}（{latency}ms）", "{message} ({latency}ms)", { message: testResult.message, latency: testResult.latencyMs })
+              : tr("点击右侧按钮会先校验读写权限，通过后再正式启用并执行首次同步。", "Verifies read/write access first, then enables sync and runs the initial sync.")}
           >
             <div className="sync-inline-controls">
               <Button variant="capsule" size="small" disabled={enabling || testing} onClick={() => void handleTestDraftConnection()}>
-                {testing ? "检查中…" : "测试连接"}
+                {testing ? tr("检查中…", "Testing…") : tr("测试连接", "Test Connection")}
               </Button>
               <Button variant="filled" size="small" disabled={enabling || testing} onClick={() => void handleEnableOrSwitchFromDraft()}>
                 {enabling
-                  ? "正在开启…"
+                  ? tr("正在开启…", "Enabling…")
                   : isActive
                     ? draft.provider === config.provider
-                      ? `更新 ${PROVIDER_TITLES[draft.provider]} 配置`
-                      : `切换到 ${PROVIDER_TITLES[draft.provider]}`
-                    : `开启 ${PROVIDER_TITLES[draft.provider]} 同步`}
+                      ? tr("更新 {provider} 配置", "Update {provider} Config", { provider: getProviderTitle(draft.provider) })
+                      : tr("切换到 {provider}", "Switch to {provider}", { provider: getProviderTitle(draft.provider) })
+                    : tr("开启 {provider} 同步", "Enable {provider} Sync", { provider: getProviderTitle(draft.provider) })}
               </Button>
             </div>
           </SettingsRow>
@@ -1326,26 +1435,26 @@ export function CloudSyncPreferences({
       {/* Active provider settings (only shown when sync is ON and not currently in switch picker) */}
       {isActive && !switching && (
         <>
-          <SettingsGroup title="当前连接">
+          <SettingsGroup title={tr("当前连接", "Active Connection")}>
             {activeIsKeylineCloud && (
               <SettingsRow
-                label="Keyline 账号"
+                label={tr("Keyline 账号", "Keyline Account")}
                 description={
                   cloudSignedIn && cloudStatus?.user
                     ? `${cloudStatus.user.email} · ${formatCloudRegionLabel(cloudStatus.user.region)}`
-                    : "当前未登录 Keyline 账号，请先登录后继续官方云同步。"
+                    : tr("当前未登录 Keyline 账号，请先登录后继续官方云同步。", "Not signed in to a Keyline account. Sign in to continue Keyline Cloud Sync.")
                 }
               >
                 <div className="sync-inline-controls">
                   {cloudSignedIn ? (
                     onOpenAccount && (
                       <Button variant="capsule" size="small" onClick={onOpenAccount}>
-                        管理账号与设备
+                        {tr("管理账号与设备", "Manage Account & Devices")}
                       </Button>
                     )
                   ) : (
                     <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
-                      登录 Keyline 账号
+                      {tr("登录 Keyline 账号", "Sign In to Keyline")}
                     </Button>
                   )}
                 </div>
@@ -1353,10 +1462,15 @@ export function CloudSyncPreferences({
             )}
 
             {config.provider === "nutstore" && (
-              <SettingsRow label="接入方式" description="推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。">
+              <SettingsRow
+                label={tr("接入方式", "Connection Method")}
+                description={tr("推荐使用 WebDAV 免装客户端，Mac 与 Windows 体验一致。", "WebDAV is recommended — no desktop client required, with a consistent experience on Mac and Windows.")}
+              >
                 <SettingsSelect
                   value={config.nutstoreTransport}
-                  selectedLabel={config.nutstoreTransport === "webdav" ? "WebDAV 免客户端（推荐）" : "本机同步目录"}
+                  selectedLabel={config.nutstoreTransport === "webdav"
+                    ? tr("WebDAV 免客户端（推荐）", "WebDAV (No Client, Recommended)")
+                    : tr("本机同步目录", "Local Sync Folder")}
                   onChange={(e) => void patchConfig({
                     nutstoreTransport: e.target.value as WorkspaceBackupSyncConfig["nutstoreTransport"],
                     ...(e.target.value === "folder" && !config.syncFolderPath && env?.providers.nutstore.suggestedFolderPath
@@ -1364,30 +1478,33 @@ export function CloudSyncPreferences({
                       : {}),
                   })}
                 >
-                  <option value="webdav">WebDAV 免客户端（推荐）</option>
-                  <option value="folder">本机同步目录</option>
+                  <option value="webdav">{tr("WebDAV 免客户端（推荐）", "WebDAV (No Client, Recommended)")}</option>
+                  <option value="folder">{tr("本机同步目录", "Local Sync Folder")}</option>
                 </SettingsSelect>
               </SettingsRow>
             )}
 
             {config.provider === "self_hosted" && (
-              <SettingsRow label="存储协议" description="选择你的 NAS、私有网盘或代码仓库接入方式。">
+              <SettingsRow
+                label={tr("存储协议", "Storage Protocol")}
+                description={tr("选择你的 NAS、私有网盘或代码仓库接入方式。", "Choose how to connect your NAS, private cloud drive, or Git repository.")}
+              >
                 <SettingsSelect
                   value={config.selfHostedTransport}
                   selectedLabel={
                     config.selfHostedTransport === "webdav"
-                      ? "通用 WebDAV"
+                      ? tr("通用 WebDAV", "Standard WebDAV")
                       : config.selfHostedTransport === "git"
-                        ? "私有 Git 仓库"
-                        : "自定义本地目录"
+                        ? tr("私有 Git 仓库", "Private Git Repository")
+                        : tr("自定义本地目录", "Custom Local Folder")
                   }
                   onChange={(e) => void patchConfig({
                     selfHostedTransport: e.target.value as WorkspaceBackupSyncConfig["selfHostedTransport"],
                   })}
                 >
-                  <option value="webdav">通用 WebDAV</option>
-                  <option value="folder">自定义本地目录</option>
-                  <option value="git">私有 Git 仓库</option>
+                  <option value="webdav">{tr("通用 WebDAV", "Standard WebDAV")}</option>
+                  <option value="folder">{tr("自定义本地目录", "Custom Local Folder")}</option>
+                  <option value="git">{tr("私有 Git 仓库", "Private Git Repository")}</option>
                 </SettingsSelect>
               </SettingsRow>
             )}
@@ -1397,8 +1514,8 @@ export function CloudSyncPreferences({
               const suggestedPath = activeDet?.suggestedFolderPath;
               return (
                 <SettingsRow
-                  label="同步文件夹"
-                  description={activeDet?.note ?? "选择本机网盘客户端对应的同步目录。"}
+                  label={tr("同步文件夹", "Sync Folder")}
+                  description={activeDet?.note ?? tr("选择本机网盘客户端对应的同步目录。", "Choose the local folder synced by your cloud drive client.")}
                 >
                   <div className="sync-inline-controls">
                     <SettingsInput
@@ -1413,9 +1530,9 @@ export function CloudSyncPreferences({
                       variant="capsule"
                       size="small"
                       disabled={busy}
-                      onClick={() => void handlePickFolderForActive("syncFolderPath", "选择云同步文件夹")}
+                      onClick={() => void handlePickFolderForActive("syncFolderPath", tr("选择云同步文件夹", "Select Cloud Sync Folder"))}
                     >
-                      选择…
+                      {tr("选择…", "Choose…")}
                     </Button>
                     {suggestedPath && config.syncFolderPath !== suggestedPath && (
                       <Button
@@ -1424,7 +1541,7 @@ export function CloudSyncPreferences({
                         disabled={busy}
                         onClick={() => void patchConfig({ syncFolderPath: suggestedPath })}
                       >
-                        恢复默认
+                        {tr("恢复默认", "Reset Default")}
                       </Button>
                     )}
                   </div>
@@ -1435,7 +1552,10 @@ export function CloudSyncPreferences({
             {activeIsWebdav && (
               <>
                 {config.provider === "self_hosted" && (
-                  <SettingsRow label="服务器地址" description="填写 NAS、Nextcloud 或 Alist 的 WebDAV 根地址。">
+                  <SettingsRow
+                    label={tr("服务器地址", "Server URL")}
+                    description={tr("填写 NAS、Nextcloud 或 Alist 的 WebDAV 根地址。", "Enter the WebDAV root URL of your NAS, Nextcloud, or Alist server.")}
+                  >
                     <SettingsInput
                       type="url"
                       value={config.webdavUrl ?? ""}
@@ -1448,8 +1568,10 @@ export function CloudSyncPreferences({
                 )}
 
                 <SettingsRow
-                  label={config.provider === "nutstore" ? "坚果云邮箱" : "用户名"}
-                  description={config.provider === "nutstore" ? "填写注册坚果云的账号邮箱。" : "免认证服务可留空。"}
+                  label={config.provider === "nutstore" ? tr("坚果云邮箱", "Nutstore Email") : tr("用户名", "Username")}
+                  description={config.provider === "nutstore"
+                    ? tr("填写注册坚果云的账号邮箱。", "Enter your Nutstore account email address.")
+                    : tr("免认证服务可留空。", "Leave blank if no authentication is required.")}
                 >
                   <SettingsInput
                     value={config.webdavUsername ?? ""}
@@ -1461,21 +1583,21 @@ export function CloudSyncPreferences({
                 </SettingsRow>
 
                 <SettingsRow
-                  label={config.provider === "nutstore" ? "应用专用密码" : "密码"}
+                  label={config.provider === "nutstore" ? tr("应用专用密码", "App Password") : tr("密码", "Password")}
                   description={config.hasWebdavPassword && !editingWebdavPassword
-                    ? "已安全存入系统钥匙串。"
+                    ? tr("已安全存入系统钥匙串。", "Securely stored in the system keychain.")
                     : config.provider === "nutstore"
-                      ? "在坚果云网页版「安全选项 → 第三方应用管理」中生成，非登录密码。"
-                      : "密码仅存入本机系统钥匙串。"}
+                      ? tr("在坚果云网页版「安全选项 → 第三方应用管理」中生成，非登录密码。", "Generate this in Nutstore Web under Security Options → Third-Party Apps (not your login password).")
+                      : tr("密码仅存入本机系统钥匙串。", "Password is stored only in your local system keychain.")}
                 >
                   {config.hasWebdavPassword && !editingWebdavPassword ? (
                     <div className="sync-inline-controls">
-                      <span className="sync-pill is-green">已存入钥匙串</span>
+                      <span className="sync-pill is-green">{tr("已存入钥匙串", "Saved in Keychain")}</span>
                       <Button variant="capsule" size="small" disabled={busy} onClick={() => setEditingWebdavPassword(true)}>
-                        更换
+                        {tr("更换", "Change")}
                       </Button>
                       <Button variant="text" size="small" disabled={busy} onClick={() => void handleClearSecret("webdav_password")}>
-                        清除
+                        {tr("清除", "Clear")}
                       </Button>
                     </div>
                   ) : (
@@ -1484,7 +1606,9 @@ export function CloudSyncPreferences({
                         type="password"
                         value={webdavPasswordInput}
                         onChange={(e) => setWebdavPasswordInput(e.target.value)}
-                        placeholder={config.provider === "nutstore" ? "输入坚果云应用密码" : "输入密码"}
+                        placeholder={config.provider === "nutstore"
+                          ? tr("输入坚果云应用密码", "Enter Nutstore app password")
+                          : tr("输入密码", "Enter password")}
                         className="sync-input-medium"
                       />
                       <Button
@@ -1493,7 +1617,7 @@ export function CloudSyncPreferences({
                         disabled={busy || !webdavPasswordInput.trim()}
                         onClick={() => void handleSaveSecret("webdav_password")}
                       >
-                        保存
+                        {tr("保存", "Save")}
                       </Button>
                       {editingWebdavPassword && (
                         <Button
@@ -1504,7 +1628,7 @@ export function CloudSyncPreferences({
                             setWebdavPasswordInput("");
                           }}
                         >
-                          取消
+                          {tr("取消", "Cancel")}
                         </Button>
                       )}
                     </div>
@@ -1515,7 +1639,10 @@ export function CloudSyncPreferences({
 
             {activeIsGit && (
               <>
-                <SettingsRow label="本地仓库目录" description="Keyline 在此保存同步快照并自动提交历史。">
+                <SettingsRow
+                  label={tr("本地仓库目录", "Local Repository Folder")}
+                  description={tr("Keyline 在此保存同步快照并自动提交历史。", "Keyline stores sync snapshots and commits history here automatically.")}
+                >
                   <div className="sync-inline-controls">
                     <SettingsInput
                       value={config.gitRepoDir ?? ""}
@@ -1528,13 +1655,16 @@ export function CloudSyncPreferences({
                       variant="capsule"
                       size="small"
                       disabled={busy}
-                      onClick={() => void handlePickFolderForActive("gitRepoDir", "选择本地 Git 同步目录")}
+                      onClick={() => void handlePickFolderForActive("gitRepoDir", tr("选择本地 Git 同步目录", "Select Local Git Sync Folder"))}
                     >
-                      选择…
+                      {tr("选择…", "Choose…")}
                     </Button>
                   </div>
                 </SettingsRow>
-                <SettingsRow label="远端仓库地址" description="私有 GitHub / Gitee / GitLab 地址（留空仅本地提交）。">
+                <SettingsRow
+                  label={tr("远端仓库地址", "Remote Repository URL")}
+                  description={tr("私有 GitHub / Gitee / GitLab 地址（留空仅本地提交）。", "Private GitHub / Gitee / GitLab URL (leave blank for local commits only).")}
+                >
                   <SettingsInput
                     value={config.gitRemoteUrl ?? ""}
                     onChange={(e) => setConfig({ ...config, gitRemoteUrl: e.target.value })}
@@ -1547,57 +1677,62 @@ export function CloudSyncPreferences({
             )}
 
             <SettingsRow
-              label="连接操作"
+              label={tr("连接操作", "Connection Actions")}
               description={testResult
-                ? `${testResult.message}（${testResult.latencyMs}ms）`
-                : "可随时检查读写状态，或按需单独拉取与推送。"}
+                ? tr("{message}（{latency}ms）", "{message} ({latency}ms)", { message: testResult.message, latency: testResult.latencyMs })
+                : tr("可随时检查读写状态，或按需单独拉取与推送。", "Test read/write access anytime, or manually pull and push as needed.")}
             >
               <div className="sync-inline-controls">
                 {testResult && (
                   <span className={`sync-pill ${testResult.ok ? "is-green" : "is-danger"}`}>
-                    {testResult.ok ? "连接正常" : "连接失败"}
+                    {testResult.ok ? tr("连接正常", "Connected") : tr("连接失败", "Failed")}
                   </span>
                 )}
                 <Button variant="capsule" size="small" disabled={busy || testing} onClick={() => void handleTestActiveConnection()}>
-                  {testing ? "检查中…" : "测试连接"}
+                  {testing ? tr("检查中…", "Testing…") : tr("测试连接", "Test Connection")}
                 </Button>
                 <Button variant="text" size="small" disabled={busy} onClick={() => void handleRunSync("pull")}>
-                  仅拉取
+                  {tr("仅拉取", "Pull Only")}
                 </Button>
                 <Button variant="text" size="small" disabled={busy} onClick={() => void handleRunSync("push")}>
-                  仅推送
+                  {tr("仅推送", "Push Only")}
                 </Button>
               </div>
             </SettingsRow>
           </SettingsGroup>
 
           {config.knownDevices && config.knownDevices.length > 0 && (
-            <SettingsGroup title={`已连接设备（${config.knownDevices.length}）`}>
+            <SettingsGroup title={tr("已连接设备（{count}）", "Connected Devices ({count})", { count: config.knownDevices.length })}>
               {config.knownDevices.map((dev) => (
                 <SettingsRow
                   key={dev.deviceId}
                   label={
                     <span className="sync-device-label">
                       <span>{dev.deviceName}</span>
-                      {dev.isCurrentDevice && <span className="sync-pill is-accent">本机</span>}
+                      {dev.isCurrentDevice && <span className="sync-pill is-accent">{tr("本机", "This Device")}</span>}
                     </span>
                   }
-                  description={`${formatPlatformLabel(dev.platform)} · 最近同步：${formatRelativeTime(dev.updatedAt)}`}
+                  description={tr("{platform} · 最近同步：{time}", "{platform} · Last synced: {time}", {
+                    platform: formatPlatformLabel(dev.platform),
+                    time: formatRelativeTime(dev.updatedAt),
+                  })}
                 />
               ))}
             </SettingsGroup>
           )}
 
           {remoteOwnedAutomations.length > 0 && (
-            <SettingsGroup title="其他设备运行的自动化与连接器">
+            <SettingsGroup title={tr("其他设备运行的自动化与连接器", "Automations & Connectors Running on Other Devices")}>
               {remoteOwnedAutomations.map((item) => (
                 <SettingsRow
                   key={item.key}
                   label={`${formatExecutableKindLabel(item.kind)} · ${item.title}`}
-                  description={`当前由「${item.ownerDeviceName}」执行，本机已自动暂停以防重复运行。`}
+                  description={tr("当前由「{device}」执行，本机已自动暂停以防重复运行。", "Currently running on \"{device}\". Paused on this device to prevent duplicate runs.", {
+                    device: item.ownerDeviceName,
+                  })}
                 >
                   <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleClaimOwner(item)}>
-                    切换到本机
+                    {tr("切换到本机", "Run on This Device")}
                   </Button>
                 </SettingsRow>
               ))}
@@ -1612,7 +1747,7 @@ export function CloudSyncPreferences({
               onClick={() => setAdvancedOpen((v) => !v)}
             >
               <div className="sync-disclosure-copy">
-                <span className="settings-row-label">高级同步选项</span>
+                <span className="settings-row-label">{tr("高级同步选项", "Advanced Sync Options")}</span>
                 <span className="settings-row-description">{advancedSummary}</span>
               </div>
               <svg
@@ -1633,17 +1768,23 @@ export function CloudSyncPreferences({
 
             {advancedOpen && (
               <>
-                <SettingsRow label="本机设备名称" description="用于在设备列表与文档冲突副本中区分当前电脑。">
+                <SettingsRow
+                  label={tr("本机设备名称", "This Device Name")}
+                  description={tr("用于在设备列表与文档冲突副本中区分当前电脑。", "Identifies this computer in the device list and conflict copies.")}
+                >
                   <SettingsInput
                     value={config.deviceName}
                     onChange={(e) => setConfig({ ...config, deviceName: e.target.value })}
                     onBlur={(e) => void patchConfig({ deviceName: e.target.value })}
-                    placeholder="例如：公司的 MacBook Pro"
+                    placeholder={tr("例如：公司的 MacBook Pro", "e.g. Work MacBook Pro")}
                     className="sync-input-medium"
                   />
                 </SettingsRow>
 
-                <SettingsRow label="自动同步" description="启动时自动拉取，本地变更后静默增量推送。">
+                <SettingsRow
+                  label={tr("自动同步", "Automatic Sync")}
+                  description={tr("启动时自动拉取，本地变更后静默增量推送。", "Pulls automatically on startup and pushes incremental local changes in the background.")}
+                >
                   <SettingsSwitch
                     checked={config.autoSyncEnabled}
                     onChange={(e) => void patchConfig({ autoSyncEnabled: e.target.checked })}
@@ -1651,13 +1792,16 @@ export function CloudSyncPreferences({
                 </SettingsRow>
 
                 {config.autoSyncEnabled && (
-                  <SettingsRow label="拉取检查频率" description="定期检查其他电脑上传的新变更。">
+                  <SettingsRow
+                    label={tr("拉取检查频率", "Pull Check Interval")}
+                    description={tr("定期检查其他电脑上传的新变更。", "Periodically checks for updates uploaded by other devices.")}
+                  >
                     <SettingsSelect
                       value={String(config.autoSyncIntervalMinutes)}
                       selectedLabel={activeIntervalLabel}
                       onChange={(e) => void patchConfig({ autoSyncIntervalMinutes: Number(e.target.value) })}
                     >
-                      {INTERVAL_OPTIONS.map((opt) => (
+                      {intervalOptions.map((opt) => (
                         <option key={opt.value} value={String(opt.value)}>{opt.label}</option>
                       ))}
                     </SettingsSelect>
@@ -1665,8 +1809,8 @@ export function CloudSyncPreferences({
                 )}
 
                 <SettingsRow
-                  label="同步对话、事项与文档"
-                  description="同步全部文字对话与事项文档（不含大体积二进制附件），换电脑可无缝续聊。"
+                  label={tr("同步对话、事项与文档", "Sync Chats, Matters & Docs")}
+                  description={tr("同步全部文字对话与事项文档（不含大体积二进制附件），换电脑可无缝续聊。", "Syncs all text conversations and Matter documents (excluding large binary attachments) so you can continue seamlessly on another device.")}
                 >
                   <SettingsSwitch
                     checked={config.syncThreads}
@@ -1675,8 +1819,8 @@ export function CloudSyncPreferences({
                 </SettingsRow>
 
                 <SettingsRow
-                  label="保留本机项目路径"
-                  description="同步项目信息时不覆盖当前电脑已绑定的本地代码目录。"
+                  label={tr("保留本机项目路径", "Preserve Local Project Paths")}
+                  description={tr("同步项目信息时不覆盖当前电脑已绑定的本地代码目录。", "Keeps each project's local code directory binding on this computer untouched during sync.")}
                 >
                   <SettingsSwitch
                     checked={config.preserveLocalPaths}
@@ -1685,8 +1829,8 @@ export function CloudSyncPreferences({
                 </SettingsRow>
 
                 <SettingsRow
-                  label="自动化与连接器防双跑"
-                  description="其他电脑已启用的定时任务和外部连接器同步到本机后默认暂停。"
+                  label={tr("自动化与连接器防双跑", "Prevent Duplicate Automation & Connector Runs")}
+                  description={tr("其他电脑已启用的定时任务和外部连接器同步到本机后默认暂停。", "Scheduled tasks and external connectors active on another device are paused by default when synced here.")}
                 >
                   <SettingsSwitch
                     checked={config.preventAutomationDoubleRun}
@@ -1695,8 +1839,8 @@ export function CloudSyncPreferences({
                 </SettingsRow>
 
                 <SettingsRow
-                  label="端到端加密同步私有密钥"
-                  description="将连接器、MCP 与小工具密钥经 AES-256-GCM 加密后同步，云盘仅存密文。"
+                  label={tr("端到端加密同步私有密钥", "End-to-End Encrypted Secret Sync")}
+                  description={tr("将连接器、MCP 与小工具密钥经 AES-256-GCM 加密后同步，云盘仅存密文。", "Encrypts connector, MCP, and Micro-Tool secrets with AES-256-GCM before syncing so only ciphertext is stored in the cloud.")}
                 >
                   <SettingsSwitch
                     checked={config.syncSecrets}
@@ -1706,19 +1850,19 @@ export function CloudSyncPreferences({
 
                 {config.syncSecrets && (
                   <SettingsRow
-                    label="端到端加密口令"
+                    label={tr("端到端加密口令", "Encryption Passphrase")}
                     description={config.hasVaultPassphrase && !editingVaultPassphrase
-                      ? "口令已存入本机钥匙串，其他设备输入相同口令即可解密。"
-                      : "至少 6 个字符，所有设备需保持一致。"}
+                      ? tr("口令已存入本机钥匙串，其他设备输入相同口令即可解密。", "Passphrase is saved in this device's keychain. Enter the same passphrase on other devices to decrypt.")
+                      : tr("至少 6 个字符，所有设备需保持一致。", "At least 6 characters; must match across all devices.")}
                   >
                     {config.hasVaultPassphrase && !editingVaultPassphrase ? (
                       <div className="sync-inline-controls">
-                        <span className="sync-pill is-green">口令已就绪</span>
+                        <span className="sync-pill is-green">{tr("口令已就绪", "Passphrase Ready")}</span>
                         <Button variant="capsule" size="small" disabled={busy} onClick={() => setEditingVaultPassphrase(true)}>
-                          更换
+                          {tr("更换", "Change")}
                         </Button>
                         <Button variant="text" size="small" disabled={busy} onClick={() => void handleClearSecret("vault_passphrase")}>
-                          清除
+                          {tr("清除", "Clear")}
                         </Button>
                       </div>
                     ) : (
@@ -1727,7 +1871,7 @@ export function CloudSyncPreferences({
                           type="password"
                           value={vaultPassphraseInput}
                           onChange={(e) => setVaultPassphraseInput(e.target.value)}
-                          placeholder="输入至少 6 位口令"
+                          placeholder={tr("输入至少 6 位口令", "Enter passphrase (6+ chars)")}
                           className="sync-input-medium"
                         />
                         <Button
@@ -1736,7 +1880,7 @@ export function CloudSyncPreferences({
                           disabled={busy || vaultPassphraseInput.trim().length < 6}
                           onClick={() => void handleSaveSecret("vault_passphrase")}
                         >
-                          保存
+                          {tr("保存", "Save")}
                         </Button>
                         {editingVaultPassphrase && (
                           <Button
@@ -1747,7 +1891,7 @@ export function CloudSyncPreferences({
                               setVaultPassphraseInput("");
                             }}
                           >
-                            取消
+                            {tr("取消", "Cancel")}
                           </Button>
                         )}
                       </div>
@@ -1757,7 +1901,10 @@ export function CloudSyncPreferences({
 
                 {activeIsWebdav && (
                   <>
-                    <SettingsRow label="远端同步目录名" description="将在 WebDAV 根目录下自动创建此文件夹。">
+                    <SettingsRow
+                      label={tr("远端同步目录名", "Remote Sync Folder Name")}
+                      description={tr("将在 WebDAV 根目录下自动创建此文件夹。", "Created automatically under your WebDAV root directory.")}
+                    >
                       <SettingsInput
                         value={config.webdavRemotePath}
                         onChange={(e) => setConfig({ ...config, webdavRemotePath: e.target.value })}
@@ -1767,7 +1914,10 @@ export function CloudSyncPreferences({
                       />
                     </SettingsRow>
                     {config.provider === "nutstore" && (
-                      <SettingsRow label="坚果云 WebDAV 地址" description="默认已指向官方接口，一般无需修改。">
+                      <SettingsRow
+                        label={tr("坚果云 WebDAV 地址", "Nutstore WebDAV URL")}
+                        description={tr("默认已指向官方接口，一般无需修改。", "Points to the official endpoint by default; usually no change is needed.")}
+                      >
                         <SettingsInput
                           type="url"
                           value={config.webdavUrl ?? "https://dav.jianguoyun.com/dav/"}

@@ -9,6 +9,7 @@ import {
   formatAbnormalExitItemMeta,
   formatAbnormalExitModalCopy,
 } from "../shared/abnormal-exit-recovery";
+import { useI18n } from "../shared/i18n";
 import "./abnormal-exit-recovery-modal.css";
 
 export interface AbnormalExitRecoveryFailure {
@@ -46,6 +47,7 @@ export function AbnormalExitRecoveryModal({
   onDismiss,
   onInspectItem,
 }: AbnormalExitRecoveryModalProps) {
+  const { tr } = useI18n();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const itemIdSignature = useMemo(
@@ -120,8 +122,17 @@ export function AbnormalExitRecoveryModal({
           <div className="pp-crash-recovery-banner-left">
             <span className="pp-crash-recovery-warn-icon">{warnGlyph}</span>
             <span className="pp-crash-recovery-banner-text">
-              共检测到 {total} 个中断任务
-              {total > 1 ? ` · 已选 ${selectedIds.length} 项` : ""}
+              {total > 1
+                ? tr(
+                    "共检测到 {total} 个中断任务 · 已选 {selected} 项",
+                    "{total} interrupted tasks detected · {selected} selected",
+                    { total, selected: selectedIds.length },
+                  )
+                : tr(
+                    "共检测到 {total} 个中断任务",
+                    "{total} interrupted task detected",
+                    { total },
+                  )}
             </span>
           </div>
           {total > 1 && (
@@ -131,14 +142,20 @@ export function AbnormalExitRecoveryModal({
               disabled={busy}
               onClick={toggleAll}
             >
-              {allSelected ? "取消全选" : "全选"}
+              {allSelected ? tr("取消全选", "Deselect all") : tr("全选", "Select all")}
             </button>
           )}
         </div>
 
         {failures.length > 0 && (
           <div className="pp-crash-recovery-alert" role="alert">
-            有 {failures.length} 个任务恢复失败，请检查下方提示后重试或暂不继续。
+            {tr(
+              "有 {count} 个任务恢复失败，请检查下方提示后重试或暂不继续。",
+              failures.length === 1
+                ? "{count} task failed to resume. Check the details below to retry or skip for now."
+                : "{count} tasks failed to resume. Check the details below to retry or skip for now.",
+              { count: failures.length },
+            )}
           </div>
         )}
 
@@ -193,7 +210,7 @@ export function AbnormalExitRecoveryModal({
                       void onInspectItem(item);
                     }}
                   >
-                    查看
+                    {tr("查看", "View")}
                   </button>
                 )}
               </div>

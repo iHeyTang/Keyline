@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useI18n } from "../shared/i18n";
 import { HTML_PREVIEW_MAX_BYTES, type HtmlPreviewMode } from "./html-preview-frame";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import {
@@ -142,6 +143,7 @@ function renderInlines(
   showRevisions: boolean,
   onOpenLink: (href: string) => void,
   prefix: string,
+  t: ReturnType<typeof useI18n>["tr"],
 ): ReactNode[] {
   const out: ReactNode[] = [];
   for (let i = 0; i < inlines.length; i += 1) {
@@ -156,7 +158,7 @@ function renderInlines(
       out.push(<span key={key} className="agent-rich-tab">{"\u00a0\u00a0\u00a0\u00a0"}</span>);
     } else if (node.type === "footnoteRef") {
       out.push(
-        <sup key={key} className="agent-rich-fn-ref" title={`脚注 ${node.label}`}>
+        <sup key={key} className="agent-rich-fn-ref" title={t("脚注 {label}", "Footnote {label}", { label: node.label })}>
           [{node.label}]
         </sup>,
       );
@@ -187,6 +189,7 @@ function renderRichBlocks(
   showRevisions: boolean,
   onOpenLink: (href: string) => void,
   prefix: string,
+  t: ReturnType<typeof useI18n>["tr"],
 ): ReactNode[] {
   const out: ReactNode[] = [];
 
@@ -197,8 +200,8 @@ function renderRichBlocks(
     if (block.type === "divider") {
       out.push(
         block.pageBreak ? (
-          <div key={key} className="agent-rich-page-break" aria-label="分页符">
-            <span>分页</span>
+          <div key={key} className="agent-rich-page-break" aria-label={t("分页符", "Page break")}>
+            <span>{t("分页", "Page break")}</span>
           </div>
         ) : (
           <hr key={key} className="agent-rich-hr" />
@@ -209,7 +212,7 @@ function renderRichBlocks(
 
     if (block.type === "heading") {
       if (!hasVisibleInlinesForMode(block.inlines, showRevisions)) continue;
-      const children = renderInlines(block.inlines, mediaUrls, showRevisions, onOpenLink, key);
+      const children = renderInlines(block.inlines, mediaUrls, showRevisions, onOpenLink, key, t);
       const style: CSSProperties | undefined = block.align ? { textAlign: block.align } : undefined;
       const cls = `agent-rich-h agent-rich-h${block.level}`;
       if (block.level === 1) out.push(<h1 key={key} className={cls} style={style}>{children}</h1>);
@@ -223,7 +226,7 @@ function renderRichBlocks(
 
     if (block.type === "paragraph") {
       if (!hasVisibleInlinesForMode(block.inlines, showRevisions)) continue;
-      const children = renderInlines(block.inlines, mediaUrls, showRevisions, onOpenLink, key);
+      const children = renderInlines(block.inlines, mediaUrls, showRevisions, onOpenLink, key, t);
       const style: CSSProperties = {};
       if (block.align) style.textAlign = block.align;
       if (block.indentLevel && !block.quote) style.paddingInlineStart = `${block.indentLevel * 18}px`;
@@ -265,13 +268,14 @@ function renderRichBlocks(
                 </span>
               )}
               <div className="agent-rich-list-body">
-                {renderInlines(item.inlines, mediaUrls, showRevisions, onOpenLink, `${key}-li${idx}`)}
+                {renderInlines(item.inlines, mediaUrls, showRevisions, onOpenLink, `${key}-li${idx}`, t)}
                 {item.children && item.children.length > 0 && renderRichBlocks(
                   item.children,
                   mediaUrls,
                   showRevisions,
                   onOpenLink,
                   `${key}-li${idx}-c`,
+                  t,
                 )}
               </div>
             </li>
@@ -301,7 +305,7 @@ function renderRichBlocks(
                         style={Object.keys(cellStyle).length ? cellStyle : undefined}
                       >
                         {cell.blocks.length > 0
-                          ? renderRichBlocks(cell.blocks, mediaUrls, showRevisions, onOpenLink, `${key}-r${rIdx}-c${cIdx}`)
+                          ? renderRichBlocks(cell.blocks, mediaUrls, showRevisions, onOpenLink, `${key}-r${rIdx}-c${cIdx}`, t)
                           : "\u00a0"}
                       </CellTag>
                     );
@@ -329,10 +333,11 @@ export function RichDocumentView({
   onOpenLink: (href: string) => void;
   embedded?: boolean;
 }) {
+  const { tr } = useI18n();
   const mediaUrls = useMediaBlobUrls(doc.media);
   const renderedBlocks = useMemo(
-    () => renderRichBlocks(doc.blocks, mediaUrls, showRevisions, onOpenLink, "doc"),
-    [doc.blocks, mediaUrls, showRevisions, onOpenLink],
+    () => renderRichBlocks(doc.blocks, mediaUrls, showRevisions, onOpenLink, "doc", tr),
+    [doc.blocks, mediaUrls, showRevisions, onOpenLink, tr],
   );
 
   return (
@@ -340,17 +345,22 @@ export function RichDocumentView({
       {renderedBlocks.length > 0 ? (
         renderedBlocks
       ) : (
-        <p className="agent-file-notice">文档内容为空，或仅包含暂不支持直接预览的复杂排版，可点击右上角用系统应用打开。</p>
+        <p className="agent-file-notice">
+          {tr(
+            "文档内容为空，或仅包含暂不支持直接预览的复杂排版，可点击右上角用系统应用打开。",
+            "Document is empty or contains complex formatting not supported for direct preview. Open with a system app from the top right.",
+          )}
+        </p>
       )}
       {doc.footnotes.length > 0 && (
-        <footer className="agent-rich-footnotes" aria-label="脚注">
-          <div className="agent-rich-footnotes-title">注释</div>
+        <footer className="agent-rich-footnotes" aria-label={tr("脚注", "Footnotes")}>
+          <div className="agent-rich-footnotes-title">{tr("注释", "Notes")}</div>
           <ol className="agent-rich-footnotes-list">
             {doc.footnotes.map((fn) => (
               <li key={fn.id}>
                 <span className="agent-rich-fn-label">[{fn.label}]</span>
                 <div className="agent-rich-fn-content">
-                  {renderRichBlocks(fn.blocks, mediaUrls, showRevisions, onOpenLink, `fn-${fn.id}`)}
+                  {renderRichBlocks(fn.blocks, mediaUrls, showRevisions, onOpenLink, `fn-${fn.id}`, tr)}
                 </div>
               </li>
             ))}
@@ -366,6 +376,7 @@ export function RichDocumentView({
    -------------------------------------------------------------------------- */
 
 export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
+  const { tr } = useI18n();
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
 
   useEffect(() => {
@@ -373,7 +384,7 @@ export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
   }, [data]);
 
   if (data.sheets.length === 0) {
-    return <p className="agent-file-notice" role="status">工作簿中没有可显示的工作表。</p>;
+    return <p className="agent-file-notice" role="status">{tr("工作簿中没有可显示的工作表。", "No displayable sheets in this workbook.")}</p>;
   }
 
   const sheet = data.sheets[activeSheetIdx] ?? data.sheets[0]!;
@@ -382,7 +393,7 @@ export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
   return (
     <div className="agent-sheet-viewer">
       <div className="agent-sheet-toolbar">
-        <div className="agent-sheet-tabs" role="tablist" aria-label="工作表列表">
+        <div className="agent-sheet-tabs" role="tablist" aria-label={tr("工作表列表", "Worksheet list")}>
           {data.sheets.map((s, idx) => (
             <button
               key={`${s.name}-${idx}`}
@@ -397,17 +408,17 @@ export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
           ))}
         </div>
         <span className="agent-sheet-stats">
-          {sheet.totalRows} 行 × {sheet.totalCols} 列
+          {tr("{rows} 行 × {cols} 列", "{rows} rows × {cols} cols", { rows: sheet.totalRows, cols: sheet.totalCols })}
         </span>
       </div>
       <div className="agent-sheet-scroll">
         {sheet.rows.length === 0 || colCount === 0 ? (
-          <p className="agent-file-notice" style={{ padding: "16px" }}>该工作表为空。</p>
+          <p className="agent-file-notice" style={{ padding: "16px" }}>{tr("该工作表为空。", "This worksheet is empty.")}</p>
         ) : (
           <table className="agent-sheet-table">
             <thead>
               <tr>
-                <th className="agent-sheet-corner" aria-label="行号" />
+                <th className="agent-sheet-corner" aria-label={tr("行号", "Row number")} />
                 {Array.from({ length: colCount }, (_, cIdx) => (
                   <th key={cIdx} className="agent-sheet-col-head">
                     {columnIndexToLabel(cIdx)}
@@ -440,7 +451,11 @@ export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
       </div>
       {(sheet.truncatedRows || sheet.truncatedCols) && (
         <div className="agent-sheet-footer-notice">
-          当前仅预览前 {sheet.rows.length} 行 × {colCount} 列（共 {sheet.totalRows} 行 × {sheet.totalCols} 列），用系统应用打开可查看完整数据。
+          {tr(
+            "当前仅预览前 {rows} 行 × {cols} 列（共 {totalRows} 行 × {totalCols} 列），用系统应用打开可查看完整数据。",
+            "Showing first {rows} rows × {cols} cols ({totalRows} rows × {totalCols} cols total). Open with a system app to view all data.",
+            { rows: sheet.rows.length, cols: colCount, totalRows: sheet.totalRows, totalCols: sheet.totalCols },
+          )}
         </div>
       )}
     </div>
@@ -458,18 +473,19 @@ export function PresentationView({
   data: ParsedPresentation;
   onOpenLink: (href: string) => void;
 }) {
+  const { tr } = useI18n();
   const mediaUrls = useMediaBlobUrls(data.media);
   const hasAnyNotes = useMemo(() => data.slides.some((s) => Boolean(s.notes)), [data.slides]);
   const [showNotes, setShowNotes] = useState(false);
 
   if (data.slides.length === 0) {
-    return <p className="agent-file-notice" role="status">演示文稿中没有可解析的幻灯片内容。</p>;
+    return <p className="agent-file-notice" role="status">{tr("演示文稿中没有可解析的幻灯片内容。", "No parseable slides found in this presentation.")}</p>;
   }
 
   return (
     <div className="agent-slides-deck">
       <div className="agent-slides-bar">
-        <span>共 {data.slides.length} 页幻灯片</span>
+        <span>{tr("共 {count} 页幻灯片", data.slides.length === 1 ? "{count} slide" : "{count} slides", { count: data.slides.length })}</span>
         {hasAnyNotes && (
           <button
             type="button"
@@ -477,13 +493,13 @@ export function PresentationView({
             aria-pressed={showNotes}
             onClick={() => setShowNotes((v) => !v)}
           >
-            {showNotes ? "隐藏备注" : "显示演讲者备注"}
+            {showNotes ? tr("隐藏备注", "Hide Notes") : tr("显示演讲者备注", "Show Speaker Notes")}
           </button>
         )}
       </div>
       <div className="agent-slides-list">
         {data.slides.map((slide) => (
-          <section key={slide.index} className="agent-slide-card" aria-label={`第 ${slide.index} 页幻灯片`}>
+          <section key={slide.index} className="agent-slide-card" aria-label={tr("第 {index} 页幻灯片", "Slide {index}", { index: slide.index })}>
             <header className="agent-slide-card-head">
               <span className="agent-slide-num">
                 {String(slide.index).padStart(2, "0")} / {String(data.slides.length).padStart(2, "0")}
@@ -492,7 +508,7 @@ export function PresentationView({
             </header>
             {slide.subtitle && <p className="agent-slide-subtitle">{slide.subtitle}</p>}
             <div className="agent-slide-body agent-rich-doc">
-              {renderRichBlocks(slide.blocks, mediaUrls, false, onOpenLink, `slide-${slide.index}`)}
+              {renderRichBlocks(slide.blocks, mediaUrls, false, onOpenLink, `slide-${slide.index}`, tr)}
               {slide.images.length > 0 && (
                 <div className="agent-slide-images">
                   {slide.images.map((img, idx) => {
@@ -503,19 +519,19 @@ export function PresentationView({
                         key={`${slide.index}-img-${idx}`}
                         className="agent-slide-img"
                         src={url}
-                        alt={img.alt || `第 ${slide.index} 页插图`}
+                        alt={img.alt || tr("第 {index} 页插图", "Slide {index} image", { index: slide.index })}
                       />
                     );
                   })}
                 </div>
               )}
               {!slide.title && !slide.subtitle && slide.blocks.length === 0 && slide.images.length === 0 && (
-                <p className="agent-file-notice">（此页仅包含装饰图形或空白内容）</p>
+                <p className="agent-file-notice">{tr("（此页仅包含装饰图形或空白内容）", "(This slide contains only decorative graphics or is blank)")}</p>
               )}
             </div>
             {showNotes && slide.notes && (
               <footer className="agent-slide-notes">
-                <strong>演讲者备注</strong>
+                <strong>{tr("演讲者备注", "Speaker Notes")}</strong>
                 <p>{slide.notes}</p>
               </footer>
             )}
@@ -537,6 +553,7 @@ export function EpubView({
   data: ParsedEpub;
   onOpenLink: (href: string) => void;
 }) {
+  const { tr } = useI18n();
   const [chapterIdx, setChapterIdx] = useState(0);
 
   useEffect(() => {
@@ -559,7 +576,7 @@ export function EpubView({
   }, [chapter, data.author, data.media, data.title]);
 
   if (!chapterDoc || data.chapters.length === 0) {
-    return <p className="agent-file-notice" role="status">电子书中没有可读取的章节内容。</p>;
+    return <p className="agent-file-notice" role="status">{tr("电子书中没有可读取的章节内容。", "No readable chapters found in this e-book.")}</p>;
   }
 
   return (
@@ -571,11 +588,11 @@ export function EpubView({
           disabled={chapterIdx <= 0}
           onClick={() => setChapterIdx((i) => Math.max(0, i - 1))}
         >
-          上一章
+          {tr("上一章", "Previous")}
         </button>
         <select
           className="agent-epub-select"
-          aria-label="选择章节"
+          aria-label={tr("选择章节", "Select chapter")}
           value={chapterIdx}
           onChange={(e) => setChapterIdx(Number(e.target.value))}
         >
@@ -591,7 +608,7 @@ export function EpubView({
           disabled={chapterIdx >= data.chapters.length - 1}
           onClick={() => setChapterIdx((i) => Math.min(data.chapters.length - 1, i + 1))}
         >
-          下一章
+          {tr("下一章", "Next")}
         </button>
       </div>
       <div className="agent-epub-scroll">
@@ -606,6 +623,7 @@ export function EpubView({
    -------------------------------------------------------------------------- */
 
 export function EmailView({ data }: { data: ParsedEmail }) {
+  const { tr } = useI18n();
   const [mode, setMode] = useState<"html" | "text">(() => (data.htmlBody ? "html" : "text"));
 
   useEffect(() => {
@@ -619,31 +637,31 @@ export function EmailView({ data }: { data: ParsedEmail }) {
         <dl className="agent-email-meta">
           {data.from && (
             <div>
-              <dt>发件人</dt>
+              <dt>{tr("发件人", "From")}</dt>
               <dd>{data.from}</dd>
             </div>
           )}
           {data.to && (
             <div>
-              <dt>收件人</dt>
+              <dt>{tr("收件人", "To")}</dt>
               <dd>{data.to}</dd>
             </div>
           )}
           {data.cc && (
             <div>
-              <dt>抄送</dt>
+              <dt>{tr("抄送", "Cc")}</dt>
               <dd>{data.cc}</dd>
             </div>
           )}
           {data.date && (
             <div>
-              <dt>日期</dt>
+              <dt>{tr("日期", "Date")}</dt>
               <dd>{data.date}</dd>
             </div>
           )}
         </dl>
         {data.attachments.length > 0 && (
-          <div className="agent-email-attachments" aria-label="邮件附件列表">
+          <div className="agent-email-attachments" aria-label={tr("邮件附件列表", "Email attachments")}>
             {data.attachments.map((att, idx) => (
               <span key={`${att.filename}-${idx}`} className="agent-email-att-pill" title={att.filename}>
                 {att.filename} · {formatArtifactSize(att.size)}
@@ -661,7 +679,7 @@ export function EmailView({ data }: { data: ParsedEmail }) {
                 className="agent-file-mode-tab"
                 onClick={() => setMode("html")}
               >
-                富文本
+                {tr("富文本", "Rich Text")}
               </button>
               <button
                 type="button"
@@ -670,7 +688,7 @@ export function EmailView({ data }: { data: ParsedEmail }) {
                 className="agent-file-mode-tab"
                 onClick={() => setMode("text")}
               >
-                纯文本
+                {tr("纯文本", "Plain Text")}
               </button>
             </div>
           </div>
@@ -684,7 +702,7 @@ export function EmailView({ data }: { data: ParsedEmail }) {
             <pre data-plain-text="true">{data.textBody}</pre>
           </article>
         ) : (
-          <p className="agent-file-notice" style={{ padding: "16px" }}>邮件正文为空。</p>
+          <p className="agent-file-notice" style={{ padding: "16px" }}>{tr("邮件正文为空。", "Email body is empty.")}</p>
         )}
       </div>
     </div>
@@ -696,19 +714,24 @@ export function EmailView({ data }: { data: ParsedEmail }) {
    -------------------------------------------------------------------------- */
 
 export function FontSpecimenView({ bytes, name }: { bytes: Uint8Array; name: string }) {
+  const { tr } = useI18n();
   const [family, setFamily] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [sample, setSample] = useState("敏捷的棕色狐狸跃过懒狗 · The quick brown fox jumps over the lazy dog 0123456789");
+  const [errorKind, setErrorKind] = useState<"" | "unsupported" | "parse_failed">("");
+  const [customSample, setCustomSample] = useState<string | null>(null);
+  const sample = customSample ?? tr(
+    "敏捷的棕色狐狸跃过懒狗 · The quick brown fox jumps over the lazy dog 0123456789",
+    "The quick brown fox jumps over the lazy dog 0123456789",
+  );
 
   useEffect(() => {
     let cancelled = false;
     let loadedFace: FontFace | null = null;
     const uniqueFamily = `keyline-preview-font-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setFamily(null);
-    setError("");
+    setErrorKind("");
 
     if (typeof FontFace === "undefined" || typeof document === "undefined" || !document.fonts) {
-      setError("当前环境不支持字体实时预览。");
+      setErrorKind("unsupported");
       return;
     }
 
@@ -721,7 +744,7 @@ export function FontSpecimenView({ bytes, name }: { bytes: Uint8Array; name: str
         setFamily(uniqueFamily);
       })
       .catch(() => {
-        if (!cancelled) setError("无法解析该字体文件，可用系统字体册打开查看。");
+        if (!cancelled) setErrorKind("parse_failed");
       });
 
     return () => {
@@ -732,11 +755,14 @@ export function FontSpecimenView({ bytes, name }: { bytes: Uint8Array; name: str
     };
   }, [bytes, name]);
 
-  if (error) {
-    return <p className="agent-file-notice" role="alert">{error}</p>;
+  if (errorKind) {
+    const errorMessage = errorKind === "unsupported"
+      ? tr("当前环境不支持字体实时预览。", "Live font preview is not supported in this environment.")
+      : tr("无法解析该字体文件，可用系统字体册打开查看。", "Failed to parse this font file. Open it with your system font viewer.");
+    return <p className="agent-file-notice" role="alert">{errorMessage}</p>;
   }
   if (!family) {
-    return <p role="status">正在加载字体预览…</p>;
+    return <p role="status">{tr("正在加载字体预览…", "Loading font preview…")}</p>;
   }
 
   return (
@@ -744,16 +770,16 @@ export function FontSpecimenView({ bytes, name }: { bytes: Uint8Array; name: str
       <input
         type="text"
         className="agent-font-input"
-        aria-label="自定义字体测试文本"
+        aria-label={tr("自定义字体测试文本", "Custom font sample text")}
         value={sample}
-        onChange={(e) => setSample(e.target.value)}
-        placeholder="输入任意文字以测试字体效果…"
+        onChange={(e) => setCustomSample(e.target.value)}
+        placeholder={tr("输入任意文字以测试字体效果…", "Type any text to preview this font…")}
       />
       {[40, 28, 20, 14].map((px) => (
         <div key={px} className="agent-font-row">
           <span className="agent-font-size-tag">{px}px</span>
           <p className="agent-font-sample" style={{ fontFamily: `"${family}", sans-serif`, fontSize: `${px}px` }}>
-            {sample || "AaBbCc 中文示例 0123456789"}
+            {sample || tr("AaBbCc 中文示例 0123456789", "AaBbCc Sample 0123456789")}
           </p>
         </div>
       ))}
@@ -788,7 +814,7 @@ type ArchiveEntryPreviewState =
   | { kind: "html"; html: string; truncated: boolean; mode: HtmlPreviewMode }
   | { kind: "csv"; headers: string[]; rows: string[][]; truncatedRows: boolean; rawText: string; truncated: boolean }
   | { kind: "text"; text: string; entryKind: ArtifactPreviewKind; truncated: boolean }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message?: string; zh?: string; en?: string };
 
 function ArchiveCopyGlyph({ copied }: { copied: boolean }) {
   if (copied) {
@@ -836,6 +862,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
   onOpenLink: (href: string) => void;
   compact?: boolean;
 }) {
+  const { tr } = useI18n();
   const explorerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startCoord: number; startSize: number; containerSize: number } | null>(null);
 
@@ -938,11 +965,19 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
     }
     const entryKind = detectArtifactPreviewKind({ name: selectedEntry.name, mimeType: "" });
     if (entryKind === "zip" || entryKind === "archive" || entryKind === "video" || entryKind === "audio") {
-      setEntryPreview({ kind: "error", message: "此条目格式不支持在压缩包内直接展开，可保存压缩包后解压查看。" });
+      setEntryPreview({
+        kind: "error",
+        zh: "此条目格式不支持在压缩包内直接展开，可保存压缩包后解压查看。",
+        en: "This file format cannot be expanded directly inside an archive. Save and extract the archive to view it.",
+      });
       return;
     }
     if (entryKind === "unsupported" && !canSniffAsPlainText(selectedEntry.name)) {
-      setEntryPreview({ kind: "error", message: "此条目为二进制文件，请保存压缩包后解压查看。" });
+      setEntryPreview({
+        kind: "error",
+        zh: "此条目为二进制文件，请保存压缩包后解压查看。",
+        en: "This entry is a binary file. Save and extract the archive to view it.",
+      });
       return;
     }
 
@@ -993,7 +1028,11 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
             const slice = truncated ? extracted.subarray(0, ARCHIVE_TEXT_PREVIEW_BYTES) : extracted;
             setEntryPreview({ kind: "text", text: new TextDecoder("utf-8", { fatal: false }).decode(slice), entryKind: "text", truncated });
           } else {
-            setEntryPreview({ kind: "error", message: "压缩包内的旧版二进制 .doc 文件暂不支持直接展开，请保存压缩包后解压查看。" });
+            setEntryPreview({
+              kind: "error",
+              zh: "压缩包内的旧版二进制 .doc 文件暂不支持直接展开，请保存压缩包后解压查看。",
+              en: "Legacy binary .doc files inside archives cannot be expanded directly. Save and extract the archive to view it.",
+            });
           }
           return;
         }
@@ -1017,7 +1056,11 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
             blobUrl = URL.createObjectURL(new Blob([parsed.bytes.slice().buffer], { type: parsed.mimeType }));
             setEntryPreview({ kind: "image", url: blobUrl });
           } else {
-            setEntryPreview({ kind: "error", message: "该 iWork 文件未包含内嵌预览图，请保存压缩包后解压查看。" });
+            setEntryPreview({
+              kind: "error",
+              zh: "该 iWork 文件未包含内嵌预览图，请保存压缩包后解压查看。",
+              en: "This iWork file does not include an embedded preview. Save and extract the archive to view it.",
+            });
           }
           return;
         }
@@ -1036,13 +1079,21 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
         }
 
         if (entryKind === "unsupported" && !isLikelyUtf8Text(extracted)) {
-          setEntryPreview({ kind: "error", message: "此条目为二进制格式，暂不支持直接展开，请保存压缩包后解压查看。" });
+          setEntryPreview({
+            kind: "error",
+            zh: "此条目为二进制格式，暂不支持直接展开，请保存压缩包后解压查看。",
+            en: "This entry is in a binary format and cannot be expanded directly. Save and extract the archive to view it.",
+          });
           return;
         }
 
         if (entryKind === "html") {
           if (extracted.byteLength > HTML_PREVIEW_MAX_BYTES) {
-            setEntryPreview({ kind: "error", message: "此 HTML 条目超过 16 MiB 内置预览上限，请保存压缩包后解压查看。" });
+            setEntryPreview({
+              kind: "error",
+              zh: "此 HTML 条目超过 16 MiB 内置预览上限，请保存压缩包后解压查看。",
+              en: "This HTML entry exceeds the 16 MiB built-in preview limit. Save and extract the archive to view it.",
+            });
             return;
           }
           setEntryPreview({
@@ -1070,8 +1121,17 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
       })
       .catch((err) => {
         if (!cancelled) {
-          const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "无法解压预览此文件。";
-          setEntryPreview({ kind: "error", message: msg });
+          if (err instanceof Error) {
+            setEntryPreview({ kind: "error", message: err.message });
+          } else if (typeof err === "string") {
+            setEntryPreview({ kind: "error", message: err });
+          } else {
+            setEntryPreview({
+              kind: "error",
+              zh: "无法解压预览此文件。",
+              en: "Failed to extract and preview this file.",
+            });
+          }
         }
       })
       .finally(() => {
@@ -1159,7 +1219,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
   );
 
   if (fileEntries.length === 0) {
-    return <p role="status">压缩包内没有可列出的文件，可保存到本地后解压查看。</p>;
+    return <p role="status">{tr("压缩包内没有可列出的文件，可保存到本地后解压查看。", "No listable files in this archive. Save it locally and extract to view.")}</p>;
   }
 
   const isPaneFullBleed = entryPreview?.kind === "pdf"
@@ -1180,7 +1240,11 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
       <div className="agent-zip-sidebar">
         <div className="agent-zip-summary">
           <span className="agent-zip-summary-text">
-            共 {fileEntries.length} 个文件 · 解压约 {formatArtifactSize(totalUncompressed)}
+            {tr(
+              "共 {count} 个文件 · 解压约 {size}",
+              fileEntries.length === 1 ? "{count} file · ~{size} uncompressed" : "{count} files · ~{size} uncompressed",
+              { count: fileEntries.length, size: formatArtifactSize(totalUncompressed) },
+            )}
           </span>
           {orientation === "vertical" && (
             <button
@@ -1189,12 +1253,12 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
               aria-expanded={!listCollapsed}
               onClick={() => setListCollapsed((v) => !v)}
             >
-              {listCollapsed ? "展开列表" : "收起"}
+              {listCollapsed ? tr("展开列表", "Show List") : tr("收起", "Collapse")}
             </button>
           )}
         </div>
         {!listCollapsed && (
-          <div className="agent-zip-list" role="listbox" aria-label="压缩包文件列表">
+          <div className="agent-zip-list" role="listbox" aria-label={tr("压缩包文件列表", "Archive file list")}>
             {fileEntries.map((entry) => {
               const active = selectedEntry?.name === entry.name;
               return (
@@ -1221,9 +1285,17 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
           role="separator"
           tabIndex={0}
           aria-orientation={orientation === "vertical" ? "horizontal" : "vertical"}
-          aria-label={orientation === "vertical" ? "拖拽调整压缩包文件列表高度，双击重置" : "拖拽调整压缩包文件列表宽度，双击重置"}
+          aria-label={
+            orientation === "vertical"
+              ? tr("拖拽调整压缩包文件列表高度，双击重置", "Drag to resize archive file list height, double-click to reset")
+              : tr("拖拽调整压缩包文件列表宽度，双击重置", "Drag to resize archive file list width, double-click to reset")
+          }
           aria-valuenow={activeSplitSize}
-          title={orientation === "vertical" ? "拖拽调整高度（双击重置）" : "拖拽调整宽度（双击重置）"}
+          title={
+            orientation === "vertical"
+              ? tr("拖拽调整高度（双击重置）", "Drag to resize height (double-click to reset)")
+              : tr("拖拽调整宽度（双击重置）", "Drag to resize width (double-click to reset)")
+          }
           onPointerDown={handleResizerPointerDown}
           onPointerMove={handleResizerPointerMove}
           onPointerUp={finishResizerDrag}
@@ -1244,12 +1316,12 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
                 <Tooltip
                   content={
                     copyStatus === "copying"
-                      ? "正在复制…"
+                      ? tr("正在复制…", "Copying…")
                       : copyStatus === "copied"
-                        ? (copiedPartial ? "已复制前 256 KiB" : "已复制")
+                        ? (copiedPartial ? tr("已复制前 256 KiB", "Copied first 256 KiB") : tr("已复制", "Copied"))
                         : copyStatus === "error"
-                          ? "复制失败，请重试"
-                          : "复制内容"
+                          ? tr("复制失败，请重试", "Copy failed, please retry")
+                          : tr("复制内容", "Copy Content")
                   }
                   placement="down"
                   renderAnchor={(props) => (
@@ -1261,7 +1333,11 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
                       className="agent-file-copy-btn agent-zip-copy-btn"
                       data-copied={copyStatus === "copied" || undefined}
                       data-copy-error={copyStatus === "error" || undefined}
-                      aria-label={copyStatus === "copied" ? "已复制" : `复制 ${selectedEntry.name} 内容`}
+                      aria-label={
+                        copyStatus === "copied"
+                          ? tr("已复制", "Copied")
+                          : tr("复制 {name} 内容", "Copy contents of {name}", { name: selectedEntry.name })
+                      }
                       disabled={copyStatus === "copying"}
                       onClick={() => { void handleCopyEntry(); }}
                     >
@@ -1275,9 +1351,13 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
         )}
         <div className="agent-zip-pane-body" data-full-bleed={isPaneFullBleed || undefined}>
           {loadingEntry ? (
-            <p role="status">正在读取条目…</p>
+            <p role="status">{tr("正在读取条目…", "Loading entry…")}</p>
           ) : !entryPreview ? null : entryPreview.kind === "error" ? (
-            <p className="agent-file-notice">{entryPreview.message}</p>
+            <p className="agent-file-notice">
+              {entryPreview.zh !== undefined && entryPreview.en !== undefined
+                ? tr(entryPreview.zh, entryPreview.en)
+                : entryPreview.message}
+            </p>
           ) : entryPreview.kind === "image" ? (
             <div className="agent-zip-image-wrap">
               <img src={entryPreview.url} alt={selectedEntry?.name ?? ""} />
@@ -1324,7 +1404,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
                 </tbody>
               </table>
               {entryPreview.truncatedRows && (
-                <p className="agent-file-notice">表格已截断显示前 200 行。</p>
+                <p className="agent-file-notice">{tr("表格已截断显示前 200 行。", "Table truncated to the first 200 rows.")}</p>
               )}
             </div>
           ) : entryPreview.entryKind === "markdown" ? (
@@ -1333,9 +1413,9 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
             </div>
           ) : (
             <div className="agent-file-document agent-zip-doc">
-              <pre>{entryPreview.text || "（空文件）"}</pre>
+              <pre>{entryPreview.text || tr("（空文件）", "(Empty file)")}</pre>
               {entryPreview.truncated && (
-                <p className="agent-file-notice">已显示前 {ARCHIVE_TEXT_PREVIEW_BYTES / 1024} KiB。</p>
+                <p className="agent-file-notice">{tr("已显示前 {kb} KiB。", "Showing first {kb} KiB.", { kb: ARCHIVE_TEXT_PREVIEW_BYTES / 1024 })}</p>
               )}
             </div>
           )}

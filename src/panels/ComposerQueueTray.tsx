@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from "react";
 import type { AgentProfile } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
 import type { MatterQueuedFollowupItem } from "../shared/matter-queue-dock";
+import { useI18n } from "../shared/i18n";
 import {
   FileTypeIcon,
   useArtifactMediaSource,
@@ -47,6 +48,7 @@ function QueueAttachmentChip({
   artifact: AgentArtifactFile;
   onOpenPreview?: (artifact: AgentArtifactFile) => void;
 }) {
+  const { tr } = useI18n();
   const kind = detectArtifactPreviewKind(artifact);
   const isImage = kind === "image";
   const { url, stage, handleMediaError } = useArtifactMediaSource(artifact, isImage);
@@ -56,8 +58,8 @@ function QueueAttachmentChip({
       <button
         type="button"
         className="pp-queue-att-thumb"
-        title={`预览图片 ${artifact.name}`}
-        aria-label={`预览图片 ${artifact.name}`}
+        title={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
+        aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
         onClick={(event) => {
           event.stopPropagation();
           onOpenPreview?.(artifact);
@@ -77,8 +79,8 @@ function QueueAttachmentChip({
     <button
       type="button"
       className="pp-queue-att-chip"
-      title={`预览附件 ${artifact.name}`}
-      aria-label={`预览附件 ${artifact.name}`}
+      title={tr("预览附件 {name}", "Preview attachment {name}", { name: artifact.name })}
+      aria-label={tr("预览附件 {name}", "Preview attachment {name}", { name: artifact.name })}
       onClick={(event) => {
         event.stopPropagation();
         onOpenPreview?.(artifact);
@@ -102,6 +104,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
   onEditItem,
   onOpenPreview,
 }: ComposerQueueTrayProps) {
+  const { tr } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
@@ -140,7 +143,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
         className="pp-composer-queue-tray"
         data-multi={isMulti || undefined}
         data-collapsed={isMulti && collapsed ? "true" : undefined}
-        aria-label="待执行消息队列"
+        aria-label={tr("待执行消息队列", "Queued messages")}
         aria-live="polite"
       >
         {isMulti && (
@@ -152,12 +155,12 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
               onClick={() => setCollapsed((open) => !open)}
             >
               <QueueClockGlyph />
-              <span className="pp-queue-tray-title">排队中</span>
+              <span className="pp-queue-tray-title">{tr("排队中", "Queued")}</span>
               <span className="pp-queue-tray-count pp-mono">{items.length}</span>
               <span className="pp-queue-tray-hint">
                 {collapsed
-                  ? `下一条：${items[0]!.displaySummary}`
-                  : "本轮完成后依次执行"}
+                  ? tr("下一条：{summary}", "Next: {summary}", { summary: items[0]!.displaySummary })
+                  : tr("本轮完成后依次执行", "Will run in order after this turn completes")}
               </span>
             </button>
             <button
@@ -166,7 +169,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
               aria-expanded={!collapsed}
               onClick={() => setCollapsed((open) => !open)}
             >
-              <span>{collapsed ? "展开" : "收起"}</span>
+              <span>{collapsed ? tr("展开", "Expand") : tr("收起", "Collapse")}</span>
               <svg
                 className="pp-queue-tray-chev"
                 data-collapsed={collapsed || undefined}
@@ -221,12 +224,12 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                     ) : (
                       <span className="pp-queue-single-badge">
                         <QueueClockGlyph />
-                        <span>排队中</span>
+                        <span>{tr("排队中", "Queued")}</span>
                       </span>
                     )}
 
                     {interveningAgent && (
-                      <span className="pp-queue-item-mention" title={`指定由 ${interveningAgent.name} 处理`}>
+                      <span className="pp-queue-item-mention" title={tr("指定由 {name} 处理", "Assigned to {name}", { name: interveningAgent.name })}>
                         @{interveningAgent.name}
                       </span>
                     )}
@@ -247,8 +250,8 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                     )}
 
                     {fallbackNameCount > 0 && (
-                      <span className="pp-queue-att-fallback" title={item.attachmentNames.join("、")}>
-                        📎 {fallbackNameCount === 1 ? item.attachmentNames[0] : `${fallbackNameCount} 个附件`}
+                      <span className="pp-queue-att-fallback" title={item.attachmentNames.join(tr("、", ", "))}>
+                        📎 {fallbackNameCount === 1 ? item.attachmentNames[0] : tr("{count} 个附件", "{count} attachments", { count: fallbackNameCount })}
                       </span>
                     )}
 
@@ -256,7 +259,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                       type="button"
                       className="pp-queue-item-text-btn"
                       aria-expanded={isExpanded}
-                      title={isExpanded ? "点击收起" : item.displaySummary}
+                      title={isExpanded ? tr("点击收起", "Click to collapse") : item.displaySummary}
                       onClick={() => toggleRowExpanded(item.taskId)}
                     >
                       <span className="pp-queue-item-text">
@@ -268,7 +271,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                   <div className="pp-queue-item-actions">
                     {onPrioritize && (
                       <Tooltip
-                        content={isBusy ? "正在发送…" : "直接发送"}
+                        content={isBusy ? tr("正在发送…", "Sending…") : tr("直接发送", "Send now")}
                         placement="up"
                         renderAnchor={(props) => (
                           <button
@@ -276,7 +279,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                             type="button"
                             className="pp-queue-action-btn pp-queue-action-icon pp-queue-action-send"
                             disabled={isAnyBusy}
-                            aria-label={isBusy ? "正在发送" : "直接发送"}
+                            aria-label={isBusy ? tr("正在发送", "Sending") : tr("直接发送", "Send now")}
                             onClick={() => { void onPrioritize(item.taskId); }}
                           >
                             {isBusy ? (
@@ -316,7 +319,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
 
                     {item.canRestoreToComposer && onEditItem && (
                       <Tooltip
-                        content="撤回并放回输入框编辑"
+                        content={tr("撤回并放回输入框编辑", "Move back to input to edit")}
                         placement="up"
                         renderAnchor={(props) => (
                           <button
@@ -324,7 +327,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                             type="button"
                             className="pp-queue-action-btn pp-queue-action-icon"
                             disabled={isAnyBusy}
-                            aria-label="放回输入框编辑"
+                            aria-label={tr("放回输入框编辑", "Move back to input to edit")}
                             onClick={() => { void onEditItem(item); }}
                           >
                             <svg
@@ -347,7 +350,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
 
                     {onCancel && (
                       <Tooltip
-                        content="取消排队"
+                        content={tr("取消排队", "Remove from queue")}
                         placement="up"
                         renderAnchor={(props) => (
                           <button
@@ -355,7 +358,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                             type="button"
                             className="pp-queue-action-btn pp-queue-action-icon pp-queue-action-cancel"
                             disabled={isAnyBusy}
-                            aria-label="取消排队"
+                            aria-label={tr("取消排队", "Remove from queue")}
                             onClick={() => { void onCancel(item.taskId); }}
                           >
                             <svg

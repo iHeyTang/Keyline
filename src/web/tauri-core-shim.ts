@@ -1,4 +1,11 @@
 import { cloudBridge } from "./cloud-bridge";
+import {
+  applyLocaleSnapshot,
+  detectBrowserSystemLocale,
+  getLocaleSnapshot,
+  normalizeLocalePreference,
+  tr,
+} from "../shared/i18n";
 
 export function isTauri(): boolean {
   return false;
@@ -77,10 +84,10 @@ function openWebLink(url: string): void {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error("链接地址无效。");
+    throw new Error(tr("链接地址无效。", "Invalid link URL."));
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:" && parsed.protocol !== "mailto:") {
-    throw new Error("网页端仅支持打开 http/https/mailto 链接。");
+    throw new Error(tr("网页端仅支持打开 http/https/mailto 链接。", "The web app only supports opening http, https, or mailto links."));
   }
   window.open(parsed.toString(), "_blank", "noopener,noreferrer");
 }
@@ -196,13 +203,34 @@ const DIRECT_WORKSPACE_COMMAND_MAP: Record<string, string> = {
   agent_artifact_read: "artifact_read",
 };
 
-const DESKTOP_ONLY_ERROR = "该操作依赖本机桌面环境，请在电脑上的 Keyline 桌面客户端执行。";
+function getDesktopOnlyError(): string {
+  return tr(
+    "该操作依赖本机桌面环境，请在电脑上的 Keyline 桌面客户端执行。",
+    "This action requires the local desktop environment. Please perform it in the Keyline desktop app.",
+  );
+}
 
 export async function invoke<T = unknown>(
   cmd: string,
   args?: Record<string, unknown>,
 ): Promise<T> {
   const payload = args && typeof args === "object" ? args : {};
+
+  if (cmd === "locale_settings") {
+    return getLocaleSnapshot() as T;
+  }
+
+  if (cmd === "set_locale_preference") {
+    const preference = normalizeLocalePreference(payload.preference);
+    const systemLocale = detectBrowserSystemLocale();
+    const next = applyLocaleSnapshot({
+      preference,
+      systemLocale,
+      resolved: preference === "system" ? systemLocale : preference,
+    });
+    cloudBridge.emitEvent("locale-changed", next);
+    return next as T;
+  }
 
   if (cmd === "platform_capabilities") {
     return {
@@ -297,7 +325,7 @@ export async function invoke<T = unknown>(
 
   if (cmd === "agent_artifact_save" || cmd === "agent_artifact_open") {
     const id = typeof payload.id === "string" ? payload.id : "";
-    if (!id) throw new Error("产物标识无效。");
+    if (!id) throw new Error(tr("产物标识无效。", "Invalid artifact ID."));
     await downloadArtifactInBrowser(id);
     return undefined as T;
   }
@@ -320,7 +348,10 @@ export async function invoke<T = unknown>(
   }
 
   if (cmd === "agent_secret_approval_submit") {
-    throw new Error("机密信息仅允许在发起审批的本机桌面端安全录入，禁止跨设备提交。");
+    throw new Error(tr(
+      "机密信息仅允许在发起审批的本机桌面端安全录入，禁止跨设备提交。",
+      "Secrets can only be entered securely on the local desktop device that initiated the approval.",
+    ));
   }
 
   if (
@@ -339,7 +370,7 @@ export async function invoke<T = unknown>(
     || cmd === "agent_runtime_open_terminal_login"
     || cmd === "agent_project_wiki_import_files"
   ) {
-    throw new Error(DESKTOP_ONLY_ERROR);
+    throw new Error(getDesktopOnlyError());
   }
 
   if (

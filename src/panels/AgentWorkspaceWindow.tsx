@@ -35,14 +35,13 @@ import {
   type ExternalOriginScopeKind,
 } from "../shared/external-message-origin";
 import { reconcileValue } from "../shared/structural-share";
+import { getIntlLocale, tr as trNow, useI18n } from "../shared/i18n";
 import {
   computeStartsAtFromDraft,
   defaultScheduleDraftTiming,
   formatLocalDateInput,
   formatNextRunLabel,
-  SCHEDULE_CADENCE_LABELS,
   scheduleToDraftTiming,
-  WEEKDAY_LABELS,
   type ScheduleDraftTiming,
 } from "../shared/schedule-helpers";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
@@ -303,6 +302,7 @@ export function AgentWorkspaceWindow({
   draft: controlledDraft,
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
+  const { tr, locale } = useI18n();
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
@@ -1857,7 +1857,7 @@ export function AgentWorkspaceWindow({
               setCloudStatus(nextStatus);
               setSettingsPage("sync");
               setSection("settings");
-              showDotWhisper("Keyline 官方云 OAuth 登录成功");
+              showDotWhisper(trNow("Keyline 官方云 OAuth 登录成功", "Signed in to Keyline Cloud via OAuth"));
             }
           } catch (failure) {
             if (mounted) setError(errorText(failure));
@@ -1903,7 +1903,7 @@ export function AgentWorkspaceWindow({
             ...(p.project ? { projectId: p.project } : {}),
             ...(p.agent ? { ownerAgentId: p.agent } : {}),
             requestId: crypto.randomUUID(),
-            title: (p.title || text.split(/\r?\n/)[0] || "外部派发任务").slice(0, 80),
+            title: (p.title || text.split(/\r?\n/)[0] || trNow("外部派发任务", "External Task")).slice(0, 80),
             autoTitle: !p.title?.trim(),
             text,
           });
@@ -2144,8 +2144,8 @@ export function AgentWorkspaceWindow({
         enabled: s.enabled,
         bound: boundSet.has(s.id) || s.source === "builtin",
       }))
-      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, "zh-CN"));
-  }, [catalogSkills, primaryAgent?.skillIds]);
+      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, getIntlLocale()));
+  }, [catalogSkills, primaryAgent?.skillIds, locale]);
 
   const searchAgentWorkspaceFiles = useCallback(
     async (agentId: string | undefined, query: string): Promise<WorkspaceFileEntry[]> => {
@@ -2193,8 +2193,8 @@ export function AgentWorkspaceWindow({
         enabled: s.enabled,
         bound: boundSet.has(s.id) || s.source === "builtin",
       }))
-      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, "zh-CN"));
-  }, [catalogSkills, taskTargetAgent?.skillIds]);
+      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, getIntlLocale()));
+  }, [catalogSkills, taskTargetAgent?.skillIds, locale]);
 
   const handleSearchTaskWorkspaceFiles = useCallback(
     (query: string) => searchAgentWorkspaceFiles(taskTargetAgent?.id, query),
@@ -2208,7 +2208,7 @@ export function AgentWorkspaceWindow({
         if (canRestart) {
           await handleRestartChannel();
         } else {
-          showDotWhisper("当前对话已经是全新上下文啦");
+          showDotWhisper(tr("当前对话已经是全新上下文啦", "This conversation already has a fresh context"));
         }
         return;
       case "task":
@@ -2915,7 +2915,7 @@ export function AgentWorkspaceWindow({
       if (internal.kind === "agent") {
         const targetAgent = resolveAgentRef(bundle?.agents ?? [], internal.id);
         if (!targetAgent) {
-          setError(`未找到伙伴「${internal.id}」。`);
+          setError(tr("未找到伙伴「{id}」。", "Partner \"{id}\" not found.", { id: internal.id }));
           return;
         }
         setSection("chat");
@@ -3001,7 +3001,7 @@ export function AgentWorkspaceWindow({
           return;
         }
         const combinedBrief = internal.title && internal.brief && !internal.brief.includes(internal.title)
-          ? `${internal.title}：${internal.brief}`
+          ? tr("{title}：{brief}", "{title}: {brief}", { title: internal.title, brief: internal.brief })
           : (internal.brief || internal.title || "");
         openNewMicroToolTask({
           brief: combinedBrief,
@@ -3017,7 +3017,7 @@ export function AgentWorkspaceWindow({
         if (internal.taskId && !internal.prompt) {
           void handleDistillMatterPlaybook(
             internal.taskId,
-            internal.title ?? "常用流程",
+            internal.title ?? tr("常用流程", "Common Workflow"),
             internal.description ?? "",
             matchedAgent?.id ?? primaryAgent?.id,
           );
@@ -3335,9 +3335,9 @@ export function AgentWorkspaceWindow({
         };
       });
       if (priorState === "waiting") {
-        showDotWhisper("已自动解除搁置，继续推进");
+        showDotWhisper(tr("已自动解除搁置，继续推进", "Automatically unshelved and resumed"));
       } else if (priorState === "closed") {
-        showDotWhisper("已自动重新打开，继续推进");
+        showDotWhisper(tr("已自动重新打开，继续推进", "Automatically reopened and resumed"));
       }
       await loadBundle();
     } catch (failure) {
@@ -3523,16 +3523,16 @@ export function AgentWorkspaceWindow({
       });
       await loadBundle();
       if (disposition === "closed") {
-        showDotWhisper("任务已完成");
+        showDotWhisper(tr("任务已完成", "Task completed"));
       } else if (disposition === "waiting") {
-        showDotWhisper(priorState === "waiting" ? "已更新搁置条件" : "已移入「已搁置」");
+        showDotWhisper(priorState === "waiting" ? tr("已更新搁置条件", "Updated waiting condition") : tr("已移入「已搁置」", "Moved to On Hold"));
       } else if (disposition === "needs_action") {
         showDotWhisper(
           priorState === "waiting"
-            ? "已解除搁置，移回「待我处理」"
+            ? tr("已解除搁置，移回「待我处理」", "Unshelved and moved back to My Turn")
             : priorState === "closed"
-              ? "任务已重新打开"
-              : "已移回「待我处理」",
+              ? tr("任务已重新打开", "Task reopened")
+              : tr("已移回「待我处理」", "Moved back to My Turn"),
         );
       }
       if (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) {
@@ -3541,7 +3541,7 @@ export function AgentWorkspaceWindow({
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [bundle?.matters, dismissPetBubbles, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayByMatter, xrayMatterId]);
+  }, [bundle?.matters, dismissPetBubbles, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, tr, xrayByMatter, xrayMatterId]);
 
   const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
     try {
@@ -3554,12 +3554,12 @@ export function AgentWorkspaceWindow({
         dismissPetBubbles({ taskId: rootTaskId });
       }
       await loadBundle();
-      const targetName = providersById.get(runtimeProviderId)?.name ?? "备选引擎";
-      showDotWhisper(`已切换至 ${targetName} 重新推进`);
+      const targetName = providersById.get(runtimeProviderId)?.name ?? tr("备选引擎", "Fallback Runtime");
+      showDotWhisper(tr("已切换至 {name} 重新推进", "Switched to {name} and resumed", { name: targetName }));
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [dismissPetBubbles, loadBundle, providersById, showDotWhisper]);
+  }, [dismissPetBubbles, loadBundle, providersById, showDotWhisper, tr]);
 
   const pendingAbnormalExitRecovery = bundle?.abnormalExitRecovery ?? null;
   const abnormalExitRecoveryOpen = Boolean(
@@ -3593,14 +3593,14 @@ export function AgentWorkspaceWindow({
       if (result.failed.length === 0) {
         showDotWhisper(formatAbnormalExitResumeWhisper(result.resumedIds.length, result.skippedIds.length));
       } else if (result.resumedIds.length > 0) {
-        showDotWhisper(`已恢复 ${result.resumedIds.length} 个任务，另有 ${result.failed.length} 个失败`);
+        showDotWhisper(tr("已恢复 {resumed} 个任务，另有 {failed} 个失败", "Resumed {resumed} tasks ({failed} failed)", { resumed: result.resumedIds.length, failed: result.failed.length }));
       }
     } catch (failure) {
       setError(errorText(failure));
     } finally {
       setAbnormalExitRecoveryBusy(false);
     }
-  }, [abnormalExitRecoveryBusy, bundle?.abnormalExitRecovery, loadBundle, loadMatterXray, showDotWhisper, xrayMatterId]);
+  }, [abnormalExitRecoveryBusy, bundle?.abnormalExitRecovery, loadBundle, loadMatterXray, showDotWhisper, tr, xrayMatterId]);
 
   const handleDismissAbnormalExitRecovery = useCallback(async () => {
     const recovery = bundle?.abnormalExitRecovery;
@@ -3610,13 +3610,13 @@ export function AgentWorkspaceWindow({
       await workspaceRpc("abnormal_exit_recovery_dismiss", { recoveryId: recovery.recoveryId });
       setBundle((prev) => (prev ? { ...prev, abnormalExitRecovery: null } : prev));
       setAbnormalExitRecoveryFailures([]);
-      showDotWhisper("已暂存，可随时在对应任务中手动继续");
+      showDotWhisper(tr("已暂存，可随时在对应任务中手动继续", "Saved for later; resume manually from each task anytime"));
     } catch (failure) {
       setError(errorText(failure));
     } finally {
       setAbnormalExitRecoveryBusy(false);
     }
-  }, [abnormalExitRecoveryBusy, bundle?.abnormalExitRecovery, showDotWhisper]);
+  }, [abnormalExitRecoveryBusy, bundle?.abnormalExitRecovery, showDotWhisper, tr]);
 
   const handleInspectAbnormalExitItem = useCallback(async (item: AbnormalExitRecoveryItem) => {
     const recovery = bundle?.abnormalExitRecovery;
@@ -3650,25 +3650,29 @@ export function AgentWorkspaceWindow({
     try {
       const next = await workspaceRpc<UpdateStateSnapshot>("update_set_drain_mode", { enabled });
       setLiveUpdateState(next);
-      showDotWhisper(enabled ? "已开启空闲自动更新，当前任务结束后将自动切换" : "已取消等待自动更新");
+      showDotWhisper(
+        enabled
+          ? tr("已开启空闲自动更新，当前任务结束后将自动切换", "Auto-update when idle enabled; will switch after active tasks finish")
+          : tr("已取消等待自动更新", "Cancelled waiting for auto-update"),
+      );
     } catch (failure) {
       setError(errorText(failure));
     } finally {
       setUpdateBannerBusy(null);
     }
-  }, [showDotWhisper, updateBannerBusy]);
+  }, [showDotWhisper, tr, updateBannerBusy]);
 
   const handleApplyStagedUpdateNow = useCallback(async () => {
     if (updateBannerBusy) return;
     setUpdateBannerBusy("apply");
     try {
       await workspaceRpc("update_apply_now", { mode: "auto" });
-      showDotWhisper("正在平滑切换至新版本…");
+      showDotWhisper(tr("正在平滑切换至新版本…", "Switching smoothly to the new version…"));
     } catch (failure) {
       setError(errorText(failure));
       setUpdateBannerBusy(null);
     }
-  }, [showDotWhisper, updateBannerBusy]);
+  }, [showDotWhisper, tr, updateBannerBusy]);
 
   const handleDismissStagedUpdate = useCallback(async () => {
     if (updateBannerBusy) return;
@@ -3759,11 +3763,11 @@ export function AgentWorkspaceWindow({
       }
       setTasksRailRevealSeq((n) => n + 1);
       setSection("tasks");
-      showDotWhisper(`已发起「${project.name}」AI 初始化任务`);
+      showDotWhisper(tr("已发起「{name}」AI 初始化任务", "Started AI initialization task for \"{name}\"", { name: project.name }));
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, loadMatterXray, setSection, showDotWhisper]);
+  }, [loadBundle, loadMatterXray, setSection, showDotWhisper, tr]);
 
   const handleSaveProject = useCallback(async (
     input: TaskProjectInput,
@@ -3812,8 +3816,8 @@ export function AgentWorkspaceWindow({
             setSection("tasks");
             showDotWhisper(
               assignedExistingMatter
-                ? `已创建项目「${saved.name}」，移入任务并启动 AI 初始化`
-                : `已创建项目「${saved.name}」并启动 AI 初始化任务`,
+                ? tr("已创建项目「{name}」，移入任务并启动 AI 初始化", "Created project \"{name}\", moved task, and started AI initialization", { name: saved.name })
+                : tr("已创建项目「{name}」并启动 AI 初始化任务", "Created project \"{name}\" and started AI initialization", { name: saved.name }),
             );
             return;
           } catch (bootstrapErr) {
@@ -3836,23 +3840,23 @@ export function AgentWorkspaceWindow({
         }
         setSection("tasks");
         if (bootstrapFailure) {
-          setError(`项目「${saved.name}」已创建，但启动 AI 初始化失败：${bootstrapFailure}`);
+          setError(tr("项目「{name}」已创建，但启动 AI 初始化失败：{reason}", "Created project \"{name}\", but failed to start AI initialization: {reason}", { name: saved.name, reason: bootstrapFailure }));
         } else {
           showDotWhisper(
             assignedExistingMatter
-              ? `已创建项目「${saved.name}」并移入该任务`
-              : `已创建项目「${saved.name}」，已初始化 AGENTS.md`,
+              ? tr("已创建项目「{name}」并移入该任务", "Created project \"{name}\" and moved task", { name: saved.name })
+              : tr("已创建项目「{name}」，已初始化 AGENTS.md", "Created project \"{name}\" and initialized AGENTS.md", { name: saved.name }),
           );
         }
       } else {
         await loadBundle();
-        showDotWhisper(`已保存项目「${saved.name}」`);
+        showDotWhisper(tr("已保存项目「{name}」", "Saved project \"{name}\"", { name: saved.name }));
       }
     } catch (failure) {
       setError(errorText(failure));
       throw failure;
     }
-  }, [activeOrgId, loadBundle, loadMatterXray, projectModal, setSection, showDotWhisper]);
+  }, [activeOrgId, loadBundle, loadMatterXray, projectModal, setSection, showDotWhisper, tr]);
 
   const handleReorderProjects = useCallback((nextIds: string[]) => {
     const seq = ++projectReorderSeqRef.current;
@@ -3908,11 +3912,15 @@ export function AgentWorkspaceWindow({
         archived: nextArchived,
       });
       await loadBundle();
-      showDotWhisper(nextArchived ? `已归档项目「${project.name}」` : `已恢复项目「${project.name}」`);
+      showDotWhisper(
+        nextArchived
+          ? tr("已归档项目「{name}」", "Archived project \"{name}\"", { name: project.name })
+          : tr("已恢复项目「{name}」", "Restored project \"{name}\"", { name: project.name }),
+      );
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, showDotWhisper]);
+  }, [loadBundle, showDotWhisper, tr]);
 
   const handleDeleteProject = useCallback(async (project: TaskProject) => {
     try {
@@ -3925,12 +3933,12 @@ export function AgentWorkspaceWindow({
         setWikiRevealRequest(null);
       }
       await loadBundle();
-      showDotWhisper(`已删除项目「${project.name}」，原有任务与工具已保留`);
+      showDotWhisper(tr("已删除项目「{name}」，原有任务与工具已保留", "Deleted project \"{name}\"; existing tasks and tools were kept", { name: project.name }));
     } catch (failure) {
       setError(errorText(failure));
       throw failure;
     }
-  }, [loadBundle, showDotWhisper, taskProjectFilter]);
+  }, [loadBundle, showDotWhisper, taskProjectFilter, tr]);
 
   const handleRenameMatter = useCallback(async (matterId: string, nextTitle: string) => {
     const cleanTitle = nextTitle.trim();
@@ -3962,11 +3970,11 @@ export function AgentWorkspaceWindow({
         return changed ? next : prev;
       });
       await loadBundle(undefined, undefined, { silent: true });
-      showDotWhisper("已更新任务标题");
+      showDotWhisper(tr("已更新任务标题", "Task title updated"));
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, matters, showDotWhisper]);
+  }, [loadBundle, matters, showDotWhisper, tr]);
 
   const handleMoveMatterToProject = useCallback(async (matterId: string, projectId: string | null) => {
     const nextProjectId = normalizeTaskProjectId(projectId);
@@ -3986,11 +3994,15 @@ export function AgentWorkspaceWindow({
       const targetName = nextProjectId
         ? projects.find((p) => p.id === nextProjectId)?.name
         : undefined;
-      showDotWhisper(targetName ? `已移入项目「${targetName}」` : "已移至「未分类」");
+      showDotWhisper(
+        targetName
+          ? tr("已移入项目「{name}」", "Moved to project \"{name}\"", { name: targetName })
+          : tr("已移至「未分类」", "Moved to Unassigned"),
+      );
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, loadMatterXray, matters, projects, selectedTaskId, showDotWhisper, sidebarTaskId, xrayMatterId]);
+  }, [loadBundle, loadMatterXray, matters, projects, selectedTaskId, showDotWhisper, sidebarTaskId, tr, xrayMatterId]);
 
   const taskProjectDrag = useTaskProjectDrag({
     enabled: section === "tasks" && activeProjects.length > 0,
@@ -4103,7 +4115,7 @@ export function AgentWorkspaceWindow({
     projectId?: string;
   }) => {
     if (activeAgents.length === 0) {
-      showDotWhisper("请先添加一位伙伴，才能帮你制作小工具");
+      showDotWhisper(tr("请先添加一位伙伴，才能帮你制作小工具", "Add a Partner first so they can build a Micro-Tool for you"));
       return;
     }
     if (taskModalCloseTimerRef.current !== null) {
@@ -4141,12 +4153,14 @@ export function AgentWorkspaceWindow({
   };
 
   const openGeneralizeMicroToolTask = (tool: ToolRegistryRecord, sourceProject?: TaskProject) => {
-    const projectLabel = sourceProject?.name ? `项目「${sourceProject.name}」` : "原项目";
+    const projectLabel = sourceProject?.name
+      ? tr("项目「{name}」", "project \"{name}\"", { name: sourceProject.name })
+      : tr("原项目", "the original project");
     const brief = [
-      `请帮我把${projectLabel}专属工具「${tool.title}」改造为可复用的通用工具：`,
-      `1. 去掉里面只针对${projectLabel}写死的路径、名称或业务配置；`,
-      `2. 如果它适合在任意项目里使用（比如分支管理、文档检查），改为「所有项目复用」，按当前项目自动切换目录并各自保存独立数据；如果与项目无关，则改为「日常通用」；`,
-      `3. 改完后自动测试无误并原地更新。`,
+      tr("请帮我把{projectLabel}专属工具「{title}」改造为可复用的通用工具：", "Please refactor the Micro-Tool \"{title}\" from {projectLabel} into a reusable general tool:", { projectLabel, title: tool.title }),
+      tr("1. 去掉里面只针对{projectLabel}写死的路径、名称或业务配置；", "1. Remove any hardcoded paths, names, or business config specific to {projectLabel};", { projectLabel }),
+      tr("2. 如果它适合在任意项目里使用（比如分支管理、文档检查），改为「所有项目复用」，按当前项目自动切换目录并各自保存独立数据；如果与项目无关，则改为「日常通用」；", "2. If it works across any project (e.g., branch management, doc checks), change its scope to \"All Projects\" so it switches directories per project with isolated data; if project-independent, change it to \"General\";"),
+      tr("3. 改完后自动测试无误并原地更新。", "3. Run automated tests to verify and update the tool in place."),
     ].join("\n");
     const sourceContext = [
       `待改造工具：${tool.title} (${tool.id} / slug=${tool.slug})`,
@@ -4349,13 +4363,13 @@ export function AgentWorkspaceWindow({
     setPickingWatchDir(true);
     try {
       const picked = await invoke<string | null>("agent_pick_directory", {
-        title: "选择要自动监听的本地文件夹",
+        title: tr("选择要自动监听的本地文件夹", "Choose a local folder to watch automatically"),
       });
       if (picked && picked.trim()) {
         setWatchFolderPath(picked.trim());
         if (!watchTitle.trim()) {
           const base = picked.trim().split(/[\\/]/).filter(Boolean).pop();
-          if (base) setWatchTitle(`监听 ${base}`);
+          if (base) setWatchTitle(tr("监听 {base}", "Watch {base}", { base }));
         }
       }
     } catch (failure) {
@@ -4369,7 +4383,11 @@ export function AgentWorkspaceWindow({
     try {
       const res = await workspaceRpc<{ triggered: number }>("watcher_scan_now", { watcherId });
       await loadBundle();
-      showDotWhisper(res?.triggered ? `发现 ${res.triggered} 个新文件并已派发处理` : "当前目录没有待处理的新文件");
+      showDotWhisper(
+        res?.triggered
+          ? tr("发现 {count} 个新文件并已派发处理", "Found {count} new files and dispatched for processing", { count: res.triggered })
+          : tr("当前目录没有待处理的新文件", "No new files pending in this folder"),
+      );
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -4530,7 +4548,7 @@ export function AgentWorkspaceWindow({
       || submission.attachments[0]?.name
       || submission.contextRefs?.[0]?.label
       || activeSkills[0]?.name
-      || "新任务";
+      || tr("新任务", "New Task");
 
     const isMicroToolTask = taskModalIntent === "micro_tool";
     const isProjectBoundMicroTool = isMicroToolTask && taskProjectId === "__project_bound__";
@@ -4538,7 +4556,7 @@ export function AgentWorkspaceWindow({
       ? activeProjects.find((p) => p.id === taskProjectId)
       : undefined;
     const finalTitle = isMicroToolTask
-      ? `制作小工具：${deriveTaskTitleFromText(titleSource)}`
+      ? tr("制作小工具：{title}", "Build Micro-Tool: {title}", { title: deriveTaskTitleFromText(titleSource) })
       : deriveTaskTitleFromText(titleSource);
     const finalText = isMicroToolTask
       ? [
@@ -4781,7 +4799,7 @@ export function AgentWorkspaceWindow({
     setSubmittingGhWatcher(true);
     try {
       const repoClean = ghWatchRepo.trim();
-      const titleClean = ghWatchTitle.trim() || `监听 ${repoClean}`;
+      const titleClean = ghWatchTitle.trim() || tr("监听 {repo}", "Watch {repo}", { repo: repoClean });
       const labelFilter = ghWatchLabels.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
       const payload = {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
@@ -4842,7 +4860,7 @@ export function AgentWorkspaceWindow({
     () => (currentChannel && isExternalChannel(currentChannel)
       ? formatExternalChannelBadge(currentChannel, currentExternalLink)
       : null),
-    [currentChannel, currentExternalLink],
+    [currentChannel, currentExternalLink, locale],
   );
   const canManualSendToExternal = Boolean(
     currentExternalLink
@@ -4858,8 +4876,8 @@ export function AgentWorkspaceWindow({
     return matched?.endpoint.externalActorName?.trim()
       || matched?.endpoint.label?.trim()
       || primaryAgent?.name
-      || "机器人";
-  }, [bundle?.connectors, currentExternalLink, primaryAgent?.name]);
+      || tr("机器人", "Bot");
+  }, [bundle?.connectors, currentExternalLink, primaryAgent?.name, tr]);
 
   const handleRequestExternalSend = useCallback((payload: ExternalSendRequestPayload) => {
     setExternalSendError("");
@@ -4870,7 +4888,7 @@ export function AgentWorkspaceWindow({
     if (!pendingExternalSend || sendingExternalMessage) return;
     const trimmed = pendingExternalSend.text.trim();
     if (!trimmed) {
-      setExternalSendError("发送内容不能为空。");
+      setExternalSendError(tr("发送内容不能为空。", "Message content cannot be empty."));
       return;
     }
     setSendingExternalMessage(true);
@@ -4888,7 +4906,7 @@ export function AgentWorkspaceWindow({
     } finally {
       setSendingExternalMessage(false);
     }
-  }, [pendingExternalSend, sendingExternalMessage]);
+  }, [pendingExternalSend, sendingExternalMessage, tr]);
   const localTopicChannels = topicChannels;
 
   const directChatAgents = useMemo(() => {
@@ -5060,7 +5078,7 @@ export function AgentWorkspaceWindow({
       activeAsyncCommands: effectiveActiveAsyncCommands,
       pendingChatApprovalCount: totalPendingChatApprovals,
     }),
-    [effectiveActiveAsyncCommands, effectiveLiveRuns, totalPendingChatApprovals],
+    [effectiveActiveAsyncCommands, effectiveLiveRuns, locale, totalPendingChatApprovals],
   );
   const effectiveActiveRunCounts = useMemo(() => {
     const baseByAgent = bundle?.activeRunCounts.byAgent ?? {};
@@ -5152,7 +5170,7 @@ export function AgentWorkspaceWindow({
       const msg = messages[i]!;
       const isUser = msg.role === "user";
       const senderAgent = !isUser && msg.senderAgentId ? agentsById.get(msg.senderAgentId) : undefined;
-      const senderName = isUser ? "我" : (senderAgent?.name ?? primaryAgent?.name);
+      const senderName = isUser ? tr("我", "Me") : (senderAgent?.name ?? primaryAgent?.name);
       for (const art of msg.attachments ?? []) {
         if (!seen.has(art.id)) {
           seen.set(art.id, {
@@ -5182,7 +5200,7 @@ export function AgentWorkspaceWindow({
     return [...seen.values()].sort(
       (a, b) => (b.timestamp ?? b.artifact.createdAt) - (a.timestamp ?? a.artifact.createdAt),
     );
-  }, [bundle?.snapshot.messages, bundle?.snapshot.runs, agentsById, primaryAgent?.name]);
+  }, [bundle?.snapshot.messages, bundle?.snapshot.runs, agentsById, primaryAgent?.name, tr]);
   const channelArtifacts = useMemo(
     () => channelSharedArtifacts.map((item) => item.artifact),
     [channelSharedArtifacts],
@@ -5465,7 +5483,7 @@ export function AgentWorkspaceWindow({
   );
   const automationsNavActivity = useMemo(
     () => summarizeAutomationsNavActivity(matters),
-    [matters],
+    [locale, matters],
   );
 
   const openAutomationsNav = useCallback((opts?: {
@@ -5515,13 +5533,13 @@ export function AgentWorkspaceWindow({
       });
       await loadBundle();
       const targetName = targetProjectId
-        ? `项目「${projects.find((p) => p.id === targetProjectId)?.name ?? "目标项目"}」`
-        : "日常通用快捷指令";
-      showDotWhisper(`已将「${updated.title}」移至${targetName}`);
+        ? tr("项目「{name}」", "project \"{name}\"", { name: projects.find((p) => p.id === targetProjectId)?.name ?? tr("目标项目", "Target Project") })
+        : tr("日常通用快捷指令", "General Quick Actions");
+      showDotWhisper(tr("已将「{title}」移至{target}", "Moved \"{title}\" to {target}", { title: updated.title, target: targetName }));
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, projects, showDotWhisper]);
+  }, [loadBundle, projects, showDotWhisper, tr]);
 
   const openEditPlaybookDraft = useCallback((playbook: QuickAction) => {
     setPlaybookEditorDraft({
@@ -5568,7 +5586,7 @@ export function AgentWorkspaceWindow({
   );
   const starterPrompts = useMemo(
     () => starterPromptsFor(primaryAgent ?? secretaryAgent),
-    [primaryAgent, secretaryAgent],
+    [locale, primaryAgent, secretaryAgent],
   );
   const primaryAgentTarget = primaryAgent ?? secretaryAgent;
   const primaryAgentBusy = Boolean(
@@ -5782,15 +5800,15 @@ export function AgentWorkspaceWindow({
     >
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
-        <aside className="pp-sidebar" aria-label="Keyline 主导航">
+        <aside className="pp-sidebar" aria-label={tr("Keyline 主导航", "Keyline Main Navigation")}>
           <div className="pp-sidebar-traffic-drag" data-tauri-drag-region>
             {platformCaps.isDev && (
               <Tooltip
                 className="pp-sidebar-dev-anchor"
                 placement="down"
                 content={platformCaps.yieldingToRelease
-                  ? "Keyline Dev · 共存避让中（闪派热键、右键手势与剪贴板由正式版接管，数据目录独立隔离）"
-                  : "Keyline Dev · 独立运行中（独立数据目录 dev.keyline.launcher.dev，不影响正式版）"}
+                  ? tr("Keyline Dev · 共存避让中（闪派热键、右键手势与剪贴板由正式版接管，数据目录独立隔离）", "Keyline Dev · Yielding to Release (Quick Dispatch hotkeys, context gestures, and clipboard are handled by the release app; data directory is isolated)")
+                  : tr("Keyline Dev · 独立运行中（独立数据目录 dev.keyline.launcher.dev，不影响正式版）", "Keyline Dev · Standalone Mode (isolated data directory dev.keyline.launcher.dev; does not affect the release app)")}
                 renderAnchor={(tooltipProps) => (
                   <span
                     {...tooltipProps}
@@ -5802,7 +5820,7 @@ export function AgentWorkspaceWindow({
                     {platformCaps.yieldingToRelease && (
                       <>
                         <span className="pp-sidebar-dev-sep" aria-hidden="true" />
-                        <span className="pp-sidebar-dev-state">避让</span>
+                        <span className="pp-sidebar-dev-state">{tr("避让", "Yielding")}</span>
                       </>
                     )}
                   </span>
@@ -5829,21 +5847,21 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-sidebar-new-task-btn"
-            title={activeAgents.length === 0 ? "请先为当前组织添加第一位伙伴" : "新建顶层任务"}
+            title={activeAgents.length === 0 ? tr("请先为当前组织添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
             disabled={activeAgents.length === 0}
             onClick={() => openNewTaskModal()}
           >
             <span aria-hidden="true">+</span>
-            <span>新建任务</span>
+            <span>{tr("新建任务", "New Task")}</span>
           </button>
         </div>
 
-        <nav className="pp-sidebar-nav" aria-label="主功能导航">
+        <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
           <div className="pp-sidebar-nav-primary">
             <button
               type="button"
               className="pp-nav-item"
-              title={`全部任务总盘面 (${macShortcut}1)`}
+              title={tr("全部任务总盘面 ({shortcut}1)", "All Tasks Overview ({shortcut}1)", { shortcut: macShortcut })}
               aria-current={
                 !showFirstAgentOnboarding
                 && section === "tasks"
@@ -5855,7 +5873,7 @@ export function AgentWorkspaceWindow({
               onClick={openTasksNav}
             >
               <NavIcon kind="tasks" />
-              <span className="pp-nav-label">任务</span>
+              <span className="pp-nav-label">{tr("任务", "Tasks")}</span>
               {tasksNavBadge.total > 0 && (
                 <span className="pp-tab-badge" data-tone="warn">
                   {tasksNavBadge.total}
@@ -5867,14 +5885,14 @@ export function AgentWorkspaceWindow({
               type="button"
               className="pp-nav-item"
               title={partnersNavActivity.tooltipSuffix
-                ? `伙伴 · ${partnersNavActivity.tooltipSuffix} (${macShortcut}2)`
-                : `伙伴 (${macShortcut}2)`}
+                ? tr("伙伴 · {suffix} ({shortcut}2)", "Partners · {suffix} ({shortcut}2)", { suffix: partnersNavActivity.tooltipSuffix, shortcut: macShortcut })
+                : tr("伙伴 ({shortcut}2)", "Partners ({shortcut}2)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
               disabled={activeAgents.length === 0}
               onClick={() => setSection("chat")}
             >
               <NavIcon kind="chat" />
-              <span className="pp-nav-label">伙伴</span>
+              <span className="pp-nav-label">{tr("伙伴", "Partners")}</span>
               {partnersNavActivity.pendingApprovals > 0 ? (
                 <span className="pp-tab-badge" data-tone="warn">
                   {partnersNavActivity.pendingApprovals}
@@ -5891,7 +5909,7 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              title={`工具 (${macShortcut}3)`}
+              title={tr("工具 ({shortcut}3)", "Tools ({shortcut}3)", { shortcut: macShortcut })}
               aria-current={section === "tools" ? "page" : undefined}
               onClick={() => {
                 setXrayMatterId(null);
@@ -5901,21 +5919,21 @@ export function AgentWorkspaceWindow({
               }}
             >
               <NavIcon kind="tools" />
-              <span className="pp-nav-label">工具</span>
+              <span className="pp-nav-label">{tr("工具", "Tools")}</span>
             </button>
 
             <button
               type="button"
               className="pp-nav-item"
               title={automationsNavActivity.tooltipSuffix
-                ? `自动化 · ${automationsNavActivity.tooltipSuffix} (${macShortcut}4)`
-                : `自动化 (${macShortcut}4)`}
+                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
+                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
               disabled={activeAgents.length === 0}
               onClick={() => openAutomationsNav()}
             >
               <NavIcon kind="automations" />
-              <span className="pp-nav-label">自动化</span>
+              <span className="pp-nav-label">{tr("自动化", "Automations")}</span>
               {automationsNavActivity.attentionCount > 0 ? (
                 <span className="pp-tab-badge" data-tone="warn">
                   {automationsNavActivity.attentionCount}
@@ -5932,7 +5950,7 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              title={`模板广场 (${macShortcut}5)`}
+              title={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
               onClick={() => {
                 setXrayMatterId(null);
@@ -5942,20 +5960,20 @@ export function AgentWorkspaceWindow({
               }}
             >
               <NavIcon kind="marketplace" />
-              <span className="pp-nav-label">广场</span>
+              <span className="pp-nav-label">{tr("广场", "Marketplace")}</span>
             </button>
           </div>
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
-            <div className="pp-sidebar-projects" aria-label="项目空间">
+            <div className="pp-sidebar-projects" aria-label={tr("项目空间", "Project Spaces")}>
               <div className="pp-sidebar-section-head">
-                <span className="pp-sidebar-section-title">项目</span>
-                <Tooltip content="新建项目（隔离目录、AGENTS.md 与 Wiki）" placement="down" renderAnchor={(props) => (
+                <span className="pp-sidebar-section-title">{tr("项目", "Projects")}</span>
+                <Tooltip content={tr("新建项目（隔离目录、AGENTS.md 与 Wiki）", "New Project (isolated directory, AGENTS.md & Wiki)")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="pp-sidebar-section-add"
-                    aria-label="新建项目"
+                    aria-label={tr("新建项目", "New Project")}
                     onClick={() => setProjectModal({ mode: "create" })}
                   >
                     +
@@ -5970,7 +5988,7 @@ export function AgentWorkspaceWindow({
                   onClick={() => setProjectModal({ mode: "create" })}
                 >
                   <span aria-hidden="true">+</span>
-                  <span>新建项目空间</span>
+                  <span>{tr("新建项目空间", "New Project Space")}</span>
                 </button>
               ) : (
                 <div
@@ -6008,7 +6026,7 @@ export function AgentWorkspaceWindow({
                           type="button"
                           className="pp-nav-item pp-project-nav-item"
                           aria-current={isSelected ? "page" : undefined}
-                          aria-label={statusSummary ? `${proj.name}（${statusSummary}）` : undefined}
+                          aria-label={statusSummary ? tr("{name}（{status}）", "{name} ({status})", { name: proj.name, status: statusSummary }) : undefined}
                           title={projectTooltip}
                           draggable={false}
                           onDragStart={(e) => {
@@ -6028,12 +6046,12 @@ export function AgentWorkspaceWindow({
                           />
                           <span className="pp-nav-label">{proj.name}</span>
                         </button>
-                        <Tooltip content={`项目设置 · ${proj.name}`} placement="down" renderAnchor={(props) => (
+                        <Tooltip content={tr("项目设置 · {name}", "Project Settings · {name}", { name: proj.name })} placement="down" renderAnchor={(props) => (
                           <button
                             {...props}
                             type="button"
                             className="pp-project-nav-edit"
-                            aria-label={`编辑项目 ${proj.name}`}
+                            aria-label={tr("编辑项目 {name}", "Edit project {name}", { name: proj.name })}
                             onClick={(e) => {
                               e.stopPropagation();
                               setProjectModal({ mode: "edit", project: proj });
@@ -6073,7 +6091,7 @@ export function AgentWorkspaceWindow({
                     >
                       <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
                     </svg>
-                    <span>已归档 ({archivedProjects.length})</span>
+                    <span>{tr("已归档 ({count})", "Archived ({count})", { count: archivedProjects.length })}</span>
                   </button>
                   {archivedProjectsOpen && (
                     <div className="pp-sidebar-project-list">
@@ -6082,7 +6100,7 @@ export function AgentWorkspaceWindow({
                         const activity = projectNavActivity.get(proj.id);
                         const dotStatus = activity?.state ?? "idle";
                         const statusSummary = formatProjectNavStatusSummary(activity);
-                        const archivedTooltip = ["已归档", proj.name, statusSummary]
+                        const archivedTooltip = [tr("已归档", "Archived"), proj.name, statusSummary]
                           .filter(Boolean)
                           .join(" · ");
                         return (
@@ -6091,7 +6109,7 @@ export function AgentWorkspaceWindow({
                               type="button"
                               className="pp-nav-item pp-project-nav-item"
                               aria-current={isSelected ? "page" : undefined}
-                              aria-label={statusSummary ? `已归档 ${proj.name}（${statusSummary}）` : undefined}
+                              aria-label={statusSummary ? tr("已归档 {name}（{status}）", "Archived {name} ({status})", { name: proj.name, status: statusSummary }) : undefined}
                               title={archivedTooltip}
                               onClick={() => openProjectNav(proj.id)}
                             >
@@ -6102,12 +6120,12 @@ export function AgentWorkspaceWindow({
                               />
                               <span className="pp-nav-label">{proj.name}</span>
                             </button>
-                            <Tooltip content={`项目设置 · ${proj.name}`} placement="down" renderAnchor={(props) => (
+                            <Tooltip content={tr("项目设置 · {name}", "Project Settings · {name}", { name: proj.name })} placement="down" renderAnchor={(props) => (
                               <button
                                 {...props}
                                 type="button"
                                 className="pp-project-nav-edit"
-                                aria-label={`编辑项目 ${proj.name}`}
+                                aria-label={tr("编辑项目 {name}", "Edit project {name}", { name: proj.name })}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setProjectModal({ mode: "edit", project: proj });
@@ -6140,9 +6158,9 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
-          <div className="pp-sidebar-foot-utilities" role="group" aria-label="帮助与设置">
+          <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
             <Tooltip
-              content={`使用指南与快捷键 (${macShortcut}/)`}
+              content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
               placement="up"
               renderAnchor={(anchorProps) => (
                 <button
@@ -6160,16 +6178,16 @@ export function AgentWorkspaceWindow({
                     <path d="M13.5 3.6A1.6 1.6 0 0 0 11.9 2H8v11.5h3.9a1.6 1.6 0 0 1 1.6 1.2V3.6Z" />
                   </svg>
                   <span className="pp-foot-util-label">
-                    <span>指南</span>
+                    <span>{tr("指南", "Guide")}</span>
                     {!showFirstAgentOnboarding && activeAgents.length > 0 && !quickStartState.dismissed && !quickStartProgress.allDone && matters.length > 0 && (
-                      <span className="qs-sidebar-dot" aria-label={`快速上手 ${quickStartProgress.done}/${quickStartProgress.total}`} />
+                      <span className="qs-sidebar-dot" aria-label={tr("快速上手 {done}/{total}", "Quick Start {done}/{total}", { done: quickStartProgress.done, total: quickStartProgress.total })} />
                     )}
                   </span>
                 </button>
               )}
             />
             <Tooltip
-              content={`系统设置 (${macShortcut},)`}
+              content={tr("系统设置 ({shortcut},)", "Settings ({shortcut},)", { shortcut: macShortcut })}
               placement="up"
               renderAnchor={(anchorProps) => (
                 <button
@@ -6191,7 +6209,7 @@ export function AgentWorkspaceWindow({
                     <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
                     <circle cx="12" cy="12" r="3" />
                   </svg>
-                  <span className="pp-foot-util-label">设置</span>
+                  <span className="pp-foot-util-label">{tr("设置", "Settings")}</span>
                 </button>
               )}
             />
@@ -6416,17 +6434,17 @@ export function AgentWorkspaceWindow({
             {error ? (
               <>
                 <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)" }}>
-                  工作区未能完成连接
+                  {tr("工作区未能完成连接", "Could not connect to workspace")}
                 </div>
                 <div style={{ fontSize: 13, maxWidth: 420, lineHeight: 1.55 }}>
                   {error}
                 </div>
                 <Button variant="filled" onClick={() => { void loadBundle(); }}>
-                  重新连接
+                  {tr("重新连接", "Reconnect")}
                 </Button>
               </>
             ) : (
-              <div style={{ fontSize: 13 }}>正在加载工作区…</div>
+              <div style={{ fontSize: 13 }}>{tr("正在加载工作区…", "Loading workspace…")}</div>
             )}
           </div>
         )}
@@ -6435,7 +6453,7 @@ export function AgentWorkspaceWindow({
           <SettingsView
             page={settingsPage}
             onChangePage={setSettingsPage}
-            backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加伙伴" : undefined}
+            backLabel={needsFirstOrg ? tr("返回创建组织", "Back to Create Organization") : needsFirstAgent ? tr("返回添加伙伴", "Back to Add Partner") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
             onOpenShortcuts={() => {
               setPendingToolsShortcuts(true);
@@ -6614,26 +6632,26 @@ export function AgentWorkspaceWindow({
           })();
           const handleDotPartnerPoke = () => {
             if (liveChatScene === "thinking" || liveChatScene === "tooling" || liveChatScene === "responding") {
-              showDotWhisper("正在加紧处理中，稍等一下就好～");
+              showDotWhisper(tr("正在加紧处理中，稍等一下就好～", "Working on it right now, hang tight~"));
               return;
             }
             if (liveChatScene === "waiting") {
-              showDotWhisper("下方有待你确认的事项哦");
+              showDotWhisper(tr("下方有待你确认的事项哦", "There's something below waiting for your confirmation"));
               return;
             }
             if (liveChatScene === "completed") {
-              showDotWhisper("刚刚做完啦，快看看结果～");
+              showDotWhisper(tr("刚刚做完啦，快看看结果～", "All done! Take a look at the results~"));
               return;
             }
             if (liveChatScene === "failed") {
-              showDotWhisper("刚才卡了一下，可以再让我试试");
+              showDotWhisper(tr("刚才卡了一下，可以再让我试试", "Hit a snag just now—feel free to let me try again"));
               return;
             }
             const lines = [
-              "我在听，随时交代～",
-              "今天想一起推进哪件事？",
-              "双击我可以给我换身新装扮",
-              "复杂事项也可以直接派发后台任务",
+              tr("我在听，随时交代～", "I'm listening—just let me know~"),
+              tr("今天想一起推进哪件事？", "What shall we work on today?"),
+              tr("双击我可以给我换身新装扮", "Double-click me to customize my look"),
+              tr("复杂事项也可以直接派发后台任务", "You can also dispatch complex matters as background tasks"),
             ];
             const idx = dotPokeCountRef.current % lines.length;
             dotPokeCountRef.current += 1;
@@ -6646,12 +6664,12 @@ export function AgentWorkspaceWindow({
               <DeskHeader
                 leading={(
                   <Button variant="glass" onClick={() => setPartnerConfigMode(null)}>
-                    ← 返回对话
+                    {tr("← 返回对话", "← Back to Chat")}
                   </Button>
                 )}
                 title={partnerConfigMode.mode === "create"
-                  ? "新建伙伴"
-                  : `${editingPartner?.name ?? "伙伴"} · 配置`}
+                  ? tr("新建伙伴", "New Partner")
+                  : tr("{name} · 配置", "{name} · Settings", { name: editingPartner?.name ?? tr("伙伴", "Partner") })}
               />
             ) : (
             <DeskHeader
@@ -6659,14 +6677,14 @@ export function AgentWorkspaceWindow({
                 <DeskListSidebarToggle
                   open={partnerListRail.open}
                   onToggle={togglePartnerListRail}
-                  label="伙伴列表"
+                  label={tr("伙伴列表", "Partners")}
                 />
               )}
               title={currentExternalHeaderBadge
                 ? currentExternalHeaderBadge.cleanTitle
                 : currentChannel && isTopicChannel(currentChannel)
                   ? currentChannel.title
-                  : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
+                  : (primaryAgent?.name ?? currentChannel?.title ?? tr("对话", "Chat"))}
               badge={(primaryAgent && activePartnerExternalChannels.length > 0) ? (
                 <div className="pp-ext-switcher" ref={extSwitcherRef}>
                   <button
@@ -6688,7 +6706,7 @@ export function AgentWorkspaceWindow({
                         <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
                       </>
                     ) : (
-                      <span>{`本地对话 · ${activePartnerExternalChannels.length} 个外部会话`}</span>
+                      <span>{tr("本地对话 · {count} 个外部会话", "Local Chat · {count} external sessions", { count: activePartnerExternalChannels.length })}</span>
                     )}
                     <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="m3 4.5 3 3 3-3" />
@@ -6698,7 +6716,7 @@ export function AgentWorkspaceWindow({
                     <span className="pp-phase-pill">{primaryAgent.name}</span>
                   )}
                   {extSwitcherOpen && (
-                    <div className="pp-ext-switcher-menu" role="menu" aria-label={`${primaryAgent.name} 的全部会话`}>
+                    <div className="pp-ext-switcher-menu" role="menu" aria-label={tr("{name} 的全部会话", "All sessions with {name}", { name: primaryAgent.name })}>
                       <button
                         type="button"
                         role="menuitem"
@@ -6709,8 +6727,8 @@ export function AgentWorkspaceWindow({
                           void ensureDirectChannel(primaryAgent);
                         }}
                       >
-                        <span className="pp-ext-switcher-item-title">Keyline 本地主对话</span>
-                        <span className="pp-conv-scope-tag">本地</span>
+                        <span className="pp-ext-switcher-item-title">{tr("Keyline 本地主对话", "Keyline Local Main Chat")}</span>
+                        <span className="pp-conv-scope-tag">{tr("本地", "Local")}</span>
                       </button>
                       <div className="pp-ext-switcher-sep" role="separator" />
                       {activePartnerExternalChannels.map((ch) => {
@@ -6771,13 +6789,13 @@ export function AgentWorkspaceWindow({
               actions={(
                 <>
                   <div className="pp-header-more" ref={chatMenuRef}>
-                    <Tooltip content="更多操作" placement="down" renderAnchor={(props) => (
+                    <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
                       <button
                         {...props}
                         type="button"
                         className="pp-topbar-icon-btn"
                         data-active={chatMenuOpen || undefined}
-                        aria-label="更多操作"
+                        aria-label={tr("更多操作", "More actions")}
                         aria-haspopup="menu"
                         aria-expanded={chatMenuOpen}
                         onClick={() => setChatMenuOpen((open) => !open)}
@@ -6790,7 +6808,7 @@ export function AgentWorkspaceWindow({
                       </button>
                     )} />
                     {chatMenuOpen && (
-                      <div className="pp-header-menu" role="menu" aria-label="对话操作">
+                      <div className="pp-header-menu" role="menu" aria-label={tr("对话操作", "Conversation actions")}>
                         {primaryAgent && (
                           <>
                             <button
@@ -6813,8 +6831,8 @@ export function AgentWorkspaceWindow({
                                 </svg>
                               </span>
                               <span className="pp-header-menu-copy">
-                                <span className="pp-header-menu-title">伙伴配置</span>
-                                <span className="pp-header-menu-sub">引擎、形象、技能与外部连接</span>
+                                <span className="pp-header-menu-title">{tr("伙伴配置", "Partner Settings")}</span>
+                                <span className="pp-header-menu-sub">{tr("引擎、形象、技能与外部连接", "Runtime, appearance, skills & connections")}</span>
                               </span>
                             </button>
                             <button
@@ -6834,8 +6852,8 @@ export function AgentWorkspaceWindow({
                                 </svg>
                               </span>
                               <span className="pp-header-menu-copy">
-                                <span className="pp-header-menu-title">TA 记住的事</span>
-                                <span className="pp-header-menu-sub">查看、编辑或忘掉长期记忆</span>
+                                <span className="pp-header-menu-title">{tr("TA 记住的事", "Partner Memory")}</span>
+                                <span className="pp-header-menu-sub">{tr("查看、编辑或忘掉长期记忆", "View, edit, or forget long-term memories")}</span>
                               </span>
                             </button>
                             <div className="pp-header-menu-sep" role="separator" />
@@ -6858,8 +6876,8 @@ export function AgentWorkspaceWindow({
                             </svg>
                           </span>
                           <span className="pp-header-menu-copy">
-                            <span className="pp-header-menu-title">重新开始</span>
-                            <span className="pp-header-menu-sub">清空上下文，保留历史记录</span>
+                            <span className="pp-header-menu-title">{tr("重新开始", "Start Fresh")}</span>
+                            <span className="pp-header-menu-sub">{tr("清空上下文，保留历史记录", "Clear context while keeping chat history")}</span>
                           </span>
                           <span className="pp-header-menu-kbd">/new</span>
                         </button>
@@ -6879,8 +6897,8 @@ export function AgentWorkspaceWindow({
                 <ConversationSidebarToggle
                   open={docSidebarOpen}
                   attentionDot={partnerBrowserExt.hasAwaitingTakeover}
-                  ariaLabelOpen="打开工作区侧栏"
-                  ariaLabelClose="收起工作区侧栏"
+                  ariaLabelOpen={tr("打开工作区侧栏", "Open workspace sidebar")}
+                  ariaLabelClose={tr("收起工作区侧栏", "Close workspace sidebar")}
                   onToggle={() => setDocSidebarVisible(!docSidebarOpen)}
                 />
               )}
@@ -6956,7 +6974,7 @@ export function AgentWorkspaceWindow({
                 onResizeWidth={partnerListRail.setWidth}
                 onResetWidth={partnerListRail.resetWidth}
                 onResizingChange={handlePartnerRailResizingChange}
-                ariaLabel="伙伴与对话列表"
+                ariaLabel={tr("伙伴与对话列表", "Partners & Conversations")}
                 header={(
                   <label className="pp-chat-search">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
@@ -6967,13 +6985,13 @@ export function AgentWorkspaceWindow({
                       ref={convSearchRef}
                       type="text"
                       value={convQuery}
-                      aria-label="搜索伙伴或对话"
-                      placeholder={`搜索 (${macShortcut}K)`}
+                      aria-label={tr("搜索伙伴或对话", "Search partners or conversations")}
+                      placeholder={tr("搜索 ({shortcut}K)", "Search ({shortcut}K)", { shortcut: macShortcut })}
                       onChange={(e) => setConvQuery(e.target.value)}
                     />
                     {convQuery && (
-                      <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
-                        <button {...props} type="button" className="pp-chat-search-clear" aria-label="清空搜索"
+                      <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
+                        <button {...props} type="button" className="pp-chat-search-clear" aria-label={tr("清空搜索", "Clear search")}
                           onClick={() => setConvQuery("")}>
                           ×
                         </button>
@@ -7000,9 +7018,9 @@ export function AgentWorkspaceWindow({
                     <span className="pp-rail-matter-text">
                       {tasksNavBadge.total > 0
                         ? (activeMatterCount > 0
-                          ? `${tasksNavBadge.total} 项待处理 · ${activeMatterCount} 项推进中`
-                          : `${tasksNavBadge.total} 项待处理`)
-                        : `${activeMatterCount} 项任务推进中`}
+                          ? tr("{pending} 项待处理 · {active} 项推进中", "{pending} pending · {active} in progress", { pending: tasksNavBadge.total, active: activeMatterCount })
+                          : tr("{pending} 项待处理", "{pending} pending", { pending: tasksNavBadge.total }))
+                        : tr("{active} 项任务推进中", "{active} tasks in progress", { active: activeMatterCount })}
                     </span>
                     <span className="pp-mono">→</span>
                   </button>
@@ -7010,13 +7028,13 @@ export function AgentWorkspaceWindow({
               >
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
-                      <span>伙伴</span>
+                      <span>{tr("伙伴", "Partners")}</span>
                       <Button variant="text" size="small" onClick={openCreatePartner}>
-                        + 新建
+                        {tr("+ 新建", "+ New")}
                       </Button>
                     </div>
                     {directChatAgents.length === 0 ? (
-                      <div className="pp-empty-note" style={{ padding: "12px 8px" }}>未找到匹配的伙伴</div>
+                      <div className="pp-empty-note" style={{ padding: "12px 8px" }}>{tr("未找到匹配的伙伴", "No matching partners")}</div>
                     ) : (
                       <div
                         ref={partnerDrag.listRef}
@@ -7099,7 +7117,7 @@ export function AgentWorkspaceWindow({
                                       {rowLive.badgeKind === "approval" ? (
                                         <span
                                           className="pp-conv-approval-pill"
-                                          title={`${rowPendingCount} 项待审批`}
+                                          title={tr("{count} 项待审批", "{count} pending approvals", { count: rowPendingCount })}
                                         >
                                           {rowLive.badgeLabel}
                                         </span>
@@ -7108,10 +7126,10 @@ export function AgentWorkspaceWindow({
                                           className="pp-conv-live-pill"
                                           data-kind={rowLive.badgeKind}
                                           title={rowLive.badgeKind === "chat"
-                                            ? `${ag.name} 正在对话${rowLive.badgeLabel}`
+                                            ? tr("{name} 正在对话{badge}", "{name} in chat ({badge})", { name: ag.name, badge: rowLive.badgeLabel })
                                             : rowLive.badgeKind === "async"
-                                              ? `${ag.name} 有 ${rowLive.asyncCommandCount} 项后台命令执行中（完成后自动续跑）`
-                                              : `${ag.name} 有 ${rowLive.taskRunCount} 个后台任务推进中`}
+                                              ? tr("{name} 有 {count} 项后台命令执行中（完成后自动续跑）", "{name} has {count} background commands running (auto-resumes on finish)", { name: ag.name, count: rowLive.asyncCommandCount })
+                                              : tr("{name} 有 {count} 个后台任务推进中", "{name} has {count} background tasks in progress", { name: ag.name, count: rowLive.taskRunCount })}
                                         >
                                           <span className="pp-conv-live-dot" aria-hidden="true" />
                                           <span>{rowLive.badgeLabel}</span>
@@ -7119,14 +7137,16 @@ export function AgentWorkspaceWindow({
                                       ) : null}
                                     </span>
                                     <span className="pp-conv-sub">
-                                      {ag.description || ag.roleTitle || "伙伴"}
+                                      {ag.description || ag.roleTitle || tr("伙伴", "Partner")}
                                     </span>
                                   </span>
                                 </button>
                                 {agentExts.length > 0 && (
                                   <Tooltip
                                     className="pp-partner-ext-toggle-anchor"
-                                    content={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的 ${agentExts.length} 个${extPlatSummary}会话`}
+                                    content={isExtExpanded
+                                      ? tr("收起 {name} 的 {count} 个{platforms}会话", "Collapse {count} {platforms} sessions for {name}", { name: ag.name, count: agentExts.length, platforms: extPlatSummary })
+                                      : tr("展开 {name} 的 {count} 个{platforms}会话", "Expand {count} {platforms} sessions for {name}", { name: ag.name, count: agentExts.length, platforms: extPlatSummary })}
                                     placement="down"
                                     renderAnchor={(props) => (
                                       <button
@@ -7134,7 +7154,9 @@ export function AgentWorkspaceWindow({
                                         type="button"
                                         className="pp-partner-ext-toggle"
                                         data-expanded={isExtExpanded || undefined}
-                                        aria-label={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的外部会话`}
+                                        aria-label={isExtExpanded
+                                          ? tr("收起 {name} 的外部会话", "Collapse external sessions for {name}", { name: ag.name })
+                                          : tr("展开 {name} 的外部会话", "Expand external sessions for {name}", { name: ag.name })}
                                         aria-expanded={isExtExpanded}
                                         onClick={(e) => {
                                           e.stopPropagation();
@@ -7155,7 +7177,7 @@ export function AgentWorkspaceWindow({
                               </div>
 
                               {isExtExpanded && (
-                                <div className="pp-partner-ext-list" role="group" aria-label={`${ag.name} 的外部平台对话`}>
+                                <div className="pp-partner-ext-list" role="group" aria-label={tr("{name} 的外部平台对话", "External platform conversations for {name}", { name: ag.name })}>
                                   {agentExts.map((ch) => {
                                     const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
                                     const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
@@ -7187,8 +7209,8 @@ export function AgentWorkspaceWindow({
                                         </span>
                                         <span className="pp-partner-ext-title">{extInfo.cleanTitle}</span>
                                         {extPendingCount > 0 ? (
-                                          <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
-                                            {extPendingCount} 待批
+                                          <span className="pp-conv-approval-pill" title={tr("{count} 项待审批", "{count} pending approvals", { count: extPendingCount })}>
+                                            {tr("{count} 待批", "{count} pending", { count: extPendingCount })}
                                           </span>
                                         ) : extChatRun ? (
                                           <span className="pp-conv-live-pill" data-kind="chat">
@@ -7219,7 +7241,7 @@ export function AgentWorkspaceWindow({
                   {unassignedExternalChannels.length > 0 && (
                     <div className="pp-conv-group">
                       <div className="pp-rail-group-head">
-                        <span>其他外部对话</span>
+                        <span>{tr("其他外部对话", "Other External Chats")}</span>
                       </div>
                       {unassignedExternalChannels.map((ch) => {
                         const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
@@ -7249,8 +7271,8 @@ export function AgentWorkspaceWindow({
                                 <span className="pp-conv-top">
                                   <span className="pp-conv-name">{extInfo.cleanTitle}</span>
                                   {extPendingCount > 0 ? (
-                                    <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
-                                      {extPendingCount} 待批
+                                    <span className="pp-conv-approval-pill" title={tr("{count} 项待审批", "{count} pending approvals", { count: extPendingCount })}>
+                                      {tr("{count} 待批", "{count} pending", { count: extPendingCount })}
                                     </span>
                                   ) : extChatRun ? (
                                     <span className="pp-conv-live-pill" data-kind="chat">
@@ -7267,7 +7289,7 @@ export function AgentWorkspaceWindow({
                                     </span>
                                   )}
                                 </span>
-                                <span className="pp-conv-sub">{`${extInfo.channelScopeLabel} · 独立对话`}</span>
+                                <span className="pp-conv-sub">{tr("{scope} · 独立对话", "{scope} · Standalone Chat", { scope: extInfo.channelScopeLabel })}</span>
                               </span>
                             </button>
                           </div>
@@ -7279,7 +7301,7 @@ export function AgentWorkspaceWindow({
                   {localTopicChannels.length > 0 && (
                     <div className="pp-conv-group">
                       <div className="pp-rail-group-head">
-                        <span>历史独立对话</span>
+                        <span>{tr("历史独立对话", "Past Standalone Chats")}</span>
                       </div>
                       {localTopicChannels.map((ch) => {
                         const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
@@ -7313,8 +7335,8 @@ export function AgentWorkspaceWindow({
                                 <span className="pp-conv-top">
                                   <span className="pp-conv-name">{ch.title}</span>
                                   {topicPendingCount > 0 ? (
-                                    <span className="pp-conv-approval-pill" title={`${topicPendingCount} 项待审批`}>
-                                      {topicPendingCount} 待批
+                                    <span className="pp-conv-approval-pill" title={tr("{count} 项待审批", "{count} pending approvals", { count: topicPendingCount })}>
+                                      {tr("{count} 待批", "{count} pending", { count: topicPendingCount })}
                                     </span>
                                   ) : topicChatRun ? (
                                     <span className="pp-conv-live-pill" data-kind="chat">
@@ -7322,27 +7344,27 @@ export function AgentWorkspaceWindow({
                                       <span>{formatLiveChatPhaseLabel(topicChatRun.phase)}</span>
                                     </span>
                                   ) : topicHasAsync ? (
-                                    <span className="pp-conv-live-pill" data-kind="async" title="后台命令执行中（完成后自动唤醒）">
+                                    <span className="pp-conv-live-pill" data-kind="async" title={tr("后台命令执行中（完成后自动唤醒）", "Background command running (auto-wakes when done)")}>
                                       <span className="pp-conv-live-dot" aria-hidden="true" />
-                                      <span>后台执行中</span>
+                                      <span>{tr("后台执行中", "Running in background")}</span>
                                     </span>
                                   ) : null}
                                 </span>
                                 <span className="pp-conv-sub">
-                                  {chAgent ? `与 ${chAgent.name}` : "独立对话"}
+                                  {chAgent ? tr("与 {name}", "With {name}", { name: chAgent.name }) : tr("独立对话", "Standalone Chat")}
                                 </span>
                               </span>
                             </button>
                             <Tooltip
                               className="pp-conv-archive-anchor"
-                              content="关闭对话"
+                              content={tr("关闭对话", "Close conversation")}
                               placement="down"
                               renderAnchor={(props) => (
                                 <button
                                   {...props}
                                   type="button"
                                   className="pp-conv-archive-btn"
-                                  aria-label={`关闭对话 ${ch.title}`}
+                                  aria-label={tr("关闭对话 {title}", "Close conversation {title}", { title: ch.title })}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     void handleArchiveChannel(ch);
@@ -7373,7 +7395,7 @@ export function AgentWorkspaceWindow({
                 onPetDoubleClick={stagePartner ? () => {
                   setPartnerConfigMode({ mode: "edit", agentId: stagePartner.id });
                 } : undefined}
-                title={stagePartner ? `点击与 ${stagePartner.name} 互动 · 双击自定义形象` : undefined}
+                title={stagePartner ? tr("点击与 {name} 互动 · 双击自定义形象", "Click to interact with {name} · Double-click to customize avatar", { name: stagePartner.name }) : undefined}
               >
                 {({ renderHeroCompanion }) => (
                   <>
@@ -7381,7 +7403,7 @@ export function AgentWorkspaceWindow({
                       className="agent-history"
                       ref={chatScroll.streamRef}
                       role="region"
-                      aria-label="对话记录"
+                      aria-label={tr("对话记录", "Conversation history")}
                       tabIndex={0}
                       onScroll={chatScroll.handleScroll}
                     >
@@ -7391,7 +7413,7 @@ export function AgentWorkspaceWindow({
                         className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
                       >
                         {!bundle && !error ? (
-                          <AgentLoading label="正在连接工作区…" />
+                          <AgentLoading label={tr("正在连接工作区…", "Connecting to workspace…")} />
                         ) : !hasRuns ? (
                           <div className="agent-empty">
                             {renderHeroCompanion()}
@@ -7399,10 +7421,10 @@ export function AgentWorkspaceWindow({
                               <h2>
                                 {stageChannel && isTopicChannel(stageChannel)
                                   ? stageChannel.title
-                                  : (stagePrimaryAgent?.name ? `与 ${stagePrimaryAgent.name} 对话` : (stageChannel?.title ?? "你好，有什么可以帮你？"))}
+                                  : (stagePrimaryAgent?.name ? tr("与 {name} 对话", "Chat with {name}", { name: stagePrimaryAgent.name }) : (stageChannel?.title ?? tr("你好，有什么可以帮你？", "Hi, how can I help?")))}
                               </h2>
                               <p>
-                                {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || "直接提问或交代需求；需要多位伙伴协作时随时新建任务。"}
+                                {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
                               </p>
                               <div className="pp-starter-chips">
                                 {starterPrompts.map((prompt) => (
@@ -7577,12 +7599,12 @@ export function AgentWorkspaceWindow({
                       const copyKey = `legacy-secret-guide:${ap.id}`;
                       return (
                         <div key={copyKey} className="agent-turn pp-paperclip-turn">
-                          <div className="agent-reply pp-assistant-turn" aria-label={apAgent?.name ?? "伙伴"}>
-                            <article className="pp-assistant-msg" aria-label={apAgent?.name ?? "伙伴"}>
+                          <div className="agent-reply pp-assistant-turn" aria-label={apAgent?.name ?? tr("伙伴", "Partner")}>
+                            <article className="pp-assistant-msg" aria-label={apAgent?.name ?? tr("伙伴", "Partner")}>
                               <div className="pp-assistant-header">
                                 <PartnerAvatar agent={apAgent} size="xs" fallbackLabel="AI" />
-                                <strong className="pp-assistant-name">{apAgent?.name ?? "伙伴"}</strong>
-                                <span className="pp-handoff-kind-pill" data-tone="warn">配置指引</span>
+                                <strong className="pp-assistant-name">{apAgent?.name ?? tr("伙伴", "Partner")}</strong>
+                                <span className="pp-handoff-kind-pill" data-tone="warn">{tr("配置指引", "Setup Guide")}</span>
                               </div>
                               {ap.title && (
                                 <div className="pp-thread-item-title">{ap.title}</div>
@@ -7593,7 +7615,7 @@ export function AgentWorkspaceWindow({
                               <div className="pp-assistant-foot">
                                 <div className="pp-assistant-actions">
                                   <Tooltip
-                                    content={copiedMsgId === copyKey ? "已复制" : "复制"}
+                                    content={copiedMsgId === copyKey ? tr("已复制", "Copied") : tr("复制", "Copy")}
                                     placement="up"
                                     renderAnchor={(props) => (
                                       <button
@@ -7601,7 +7623,7 @@ export function AgentWorkspaceWindow({
                                         type="button"
                                         className="pp-msg-action-btn pp-msg-icon-btn"
                                         data-copied={copiedMsgId === copyKey || undefined}
-                                        aria-label={copiedMsgId === copyKey ? "已复制" : "复制"}
+                                        aria-label={copiedMsgId === copyKey ? tr("已复制", "Copied") : tr("复制", "Copy")}
                                         onClick={() => { void handleCopyMessage(copyKey, bodyMd); }}
                                       >
                                         <CopyActionIcon copied={copiedMsgId === copyKey} />
@@ -7631,19 +7653,23 @@ export function AgentWorkspaceWindow({
                     <span className="pp-ext-channel-banner-copy">
                       <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
                       <span className="pp-ext-channel-banner-text">
-                        仅本地续聊，不会发回{currentExternalHeaderBadge.platformLabel}
+                        {tr("仅本地续聊，不会发回{platform}", "Local follow-up only — won't post back to {platform}", { platform: currentExternalHeaderBadge.platformLabel })}
                       </span>
                       <Tooltip
                         placement="up"
                         delay="instant"
                         className="pp-ext-channel-banner-tip"
-                        content={`当前正在查看「${currentExternalHeaderBadge.platformLabel}${currentExternalHeaderBadge.scopeTag} · ${currentExternalHeaderBadge.cleanTitle}」同步记录；在此发送仅在 Keyline 本地续聊，不会直接发回${currentExternalHeaderBadge.platformLabel}。`}
+                        content={tr("当前正在查看「{platform}{scope} · {title}」同步记录；在此发送仅在 Keyline 本地续聊，不会直接发回{platform}。", "Viewing synced history from \"{platform}{scope} · {title}\". Messages sent here stay local in Keyline and won't be posted back to {platform}.", {
+                          platform: currentExternalHeaderBadge.platformLabel,
+                          scope: currentExternalHeaderBadge.scopeTag,
+                          title: currentExternalHeaderBadge.cleanTitle,
+                        })}
                         renderAnchor={(props) => (
                           <button
                             {...props}
                             type="button"
                             className="pp-ext-channel-banner-tip-btn"
-                            aria-label="查看外部会话说明"
+                            aria-label={tr("查看外部会话说明", "View external session details")}
                           >
                             <svg
                               width="13"
@@ -7670,7 +7696,7 @@ export function AgentWorkspaceWindow({
                         className="pp-text-link pp-ext-channel-banner-btn"
                         onClick={() => { void ensureDirectChannel(primaryAgent); }}
                       >
-                        回到本地主对话
+                        {tr("回到本地主对话", "Back to Local Main Chat")}
                       </button>
                     )}
                   </div>
@@ -7721,15 +7747,15 @@ export function AgentWorkspaceWindow({
               {cloudStatus && cloudStatus.remotePendingApprovals.length > 0 && (
                 <div className="pp-cloud-banner-stack">
                   {cloudStatus.remotePendingApprovals.slice(0, 2).map((ap) => (
-                    <div key={ap.approvalId} className="pp-cloud-banner is-approval" role="region" aria-label="异机待办审批">
+                    <div key={ap.approvalId} className="pp-cloud-banner is-approval" role="region" aria-label={tr("异机待办审批", "Remote device pending approval")}>
                       <div className="pp-cloud-banner-copy">
-                        <span className="pp-cloud-badge is-warm">异机审批 · {ap.requestDeviceName}</span>
+                        <span className="pp-cloud-badge is-warm">{tr("异机审批 · {device}", "Remote Approval · {device}", { device: ap.requestDeviceName })}</span>
                         <span className="pp-cloud-banner-title">{ap.title}</span>
                         {ap.summary && <span className="pp-cloud-banner-sub">{ap.summary}</span>}
                       </div>
                       <div className="pp-cloud-banner-actions">
                         {ap.actionKind === "secret_input" ? (
-                          <span className="pp-cloud-badge">需在发起设备安全录入</span>
+                          <span className="pp-cloud-badge">{tr("需在发起设备安全录入", "Requires secure entry on originating device")}</span>
                         ) : (
                           <>
                             <Button
@@ -7738,7 +7764,7 @@ export function AgentWorkspaceWindow({
                               disabled={resolvingRemoteApprovalId === ap.approvalId}
                               onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "approved", ap.options?.[0]?.id)}
                             >
-                              批准
+                              {tr("批准", "Approve")}
                             </Button>
                             <Button
                               variant="capsule"
@@ -7746,7 +7772,7 @@ export function AgentWorkspaceWindow({
                               disabled={resolvingRemoteApprovalId === ap.approvalId}
                               onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "rejected", "cancel")}
                             >
-                              拒绝
+                              {tr("拒绝", "Reject")}
                             </Button>
                           </>
                         )}
@@ -7762,22 +7788,23 @@ export function AgentWorkspaceWindow({
                     <div key={run.dispatchId} className="pp-cloud-banner is-remote-run" role="status">
                       <div className="pp-cloud-banner-copy">
                         <span className="pp-cloud-badge is-accent">
-                          远端工位 · {run.targetDeviceName}（{
-                            run.phase === "completed"
-                              ? "已完成"
+                          {tr("远端工位 · {device}（{status}）", "Remote Workstation · {device} ({status})", {
+                            device: run.targetDeviceName,
+                            status: run.phase === "completed"
+                              ? tr("已完成", "Completed")
                               : run.phase === "failed"
-                                ? "失败"
+                                ? tr("失败", "Failed")
                                 : run.phase === "stopped"
-                                  ? "已停止"
-                                  : "执行中…"
-                          }）
+                                  ? tr("已停止", "Stopped")
+                                  : tr("执行中…", "Running…"),
+                          })}
                         </span>
                         <span className="pp-cloud-banner-sub">
                           {run.error
                             ? run.error
                             : run.text
                               ? run.text.slice(-260)
-                              : (run.prompt ? `已派发：${run.prompt.slice(0, 100)}` : "等待工位响应…")}
+                              : (run.prompt ? tr("已派发：{prompt}", "Dispatched: {prompt}", { prompt: run.prompt.slice(0, 100) }) : tr("等待工位响应…", "Waiting for workstation response…"))}
                         </span>
                       </div>
                       {(run.phase === "dispatching" || run.phase === "started" || run.phase === "delta" || run.phase === "thinking" || run.phase === "tool") && (
@@ -7792,7 +7819,7 @@ export function AgentWorkspaceWindow({
                               });
                             }}
                           >
-                            停止
+                            {tr("停止", "Stop")}
                           </Button>
                         </div>
                       )}
@@ -7805,9 +7832,9 @@ export function AgentWorkspaceWindow({
                 <div className="pp-cloud-banner-stack">
                   <div className="pp-cloud-banner is-guardrail" role="alert">
                     <div className="pp-cloud-banner-copy">
-                      <span className="pp-cloud-badge is-warm">引擎一致性护栏</span>
+                      <span className="pp-cloud-badge is-warm">{tr("引擎一致性护栏", "Runtime Consistency Guardrail")}</span>
                       <span className="pp-cloud-banner-title">
-                        本机未就绪原装引擎「{primaryAgentEngineConsistency.primaryProviderName}」（已阻止静默降级）
+                        {tr("本机未就绪原装引擎「{provider}」（已阻止静默降级）", "Native runtime \"{provider}\" is unavailable locally (silent fallback blocked)", { provider: primaryAgentEngineConsistency.primaryProviderName })}
                       </span>
                       <span className="pp-cloud-banner-sub">{primaryAgentEngineConsistency.message}</span>
                     </div>
@@ -7818,7 +7845,7 @@ export function AgentWorkspaceWindow({
                           size="small"
                           onClick={() => setSelectedWorkstationDeviceId(primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceId)}
                         >
-                          切到「{primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceName}」原装执行
+                          {tr("切到「{device}」原装执行", "Run natively on \"{device}\"", { device: primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceName })}
                         </Button>
                       )}
                       {primaryAgentEngineConsistency.canInstallLocally && (
@@ -7827,7 +7854,7 @@ export function AgentWorkspaceWindow({
                           size="small"
                           onClick={() => runtimeInstallManager.openModal()}
                         >
-                          本机安装 / 登录
+                          {tr("本机安装 / 登录", "Install / Sign In Locally")}
                         </Button>
                       )}
                       {currentChannel && primaryAgentEngineConsistency.localAlternatives[0] && (
@@ -7840,7 +7867,7 @@ export function AgentWorkspaceWindow({
                             providerName: primaryAgentEngineConsistency.localAlternatives[0]!.name,
                           })}
                         >
-                          仅本次改用 {primaryAgentEngineConsistency.localAlternatives[0]!.name}
+                          {tr("仅本次改用 {name}", "Use {name} for this turn only", { name: primaryAgentEngineConsistency.localAlternatives[0]!.name })}
                         </Button>
                       )}
                     </div>
@@ -7849,11 +7876,11 @@ export function AgentWorkspaceWindow({
               )}
 
               {(onlinePeerWorkstations.length > 0 || selectedWorkstationDeviceId || activeSingleTurnOverride) && (
-                <div className="pp-cloud-workstation-bar" role="region" aria-label="执行工位选择">
+                <div className="pp-cloud-workstation-bar" role="region" aria-label={tr("执行工位选择", "Execution workstation selector")}>
                   <span className="pp-cloud-workstation-label">
                     {selectedWorkstationDeviceId
-                      ? `将在「${onlinePeerWorkstations.find((d) => d.deviceId === selectedWorkstationDeviceId)?.name ?? "远端工位"}」执行`
-                      : "工作台：本机"}
+                      ? tr("将在「{device}」执行", "Will run on \"{device}\"", { device: onlinePeerWorkstations.find((d) => d.deviceId === selectedWorkstationDeviceId)?.name ?? tr("远端工位", "Remote Workstation") })
+                      : tr("工作台：本机", "Workstation: Local")}
                   </span>
                   {onlinePeerWorkstations.length > 0 && (
                     <div className="pp-cloud-workstation-pills">
@@ -7862,7 +7889,7 @@ export function AgentWorkspaceWindow({
                         className={`pp-cloud-workstation-pill${!selectedWorkstationDeviceId ? " is-active" : ""}`}
                         onClick={() => setSelectedWorkstationDeviceId(null)}
                       >
-                        本机
+                        {tr("本机", "Local")}
                       </button>
                       {onlinePeerWorkstations.map((dev) => (
                         <button
@@ -7882,13 +7909,13 @@ export function AgentWorkspaceWindow({
                   )}
                   {activeSingleTurnOverride && !selectedWorkstationDeviceId && (
                     <span className="pp-cloud-override-pill">
-                      仅本次临时改用：{activeSingleTurnOverride.providerName}
+                      {tr("仅本次临时改用：{name}", "One-turn override: {name}", { name: activeSingleTurnOverride.providerName })}
                       <button
                         type="button"
                         className="pp-text-link"
                         onClick={() => setSingleTurnRuntimeOverride(null)}
                       >
-                        取消
+                        {tr("取消", "Cancel")}
                       </button>
                     </span>
                   )}
@@ -7924,12 +7951,15 @@ export function AgentWorkspaceWindow({
                 onOpenLink={openExternalLink}
                 onPreviewOpenChange={setChatComposerPreviewOpen}
                 showCommandButtons
-                label="消息"
+                label={tr("消息", "Message")}
                 placeholder={currentExternalHeaderBadge
-                  ? `就这段${currentExternalHeaderBadge.platformLabel}记录在本地问 ${primaryAgent?.name ?? "伙伴"}（不会发回${currentExternalHeaderBadge.platformLabel}）…`
+                  ? tr("就这段{platform}记录在本地问 {partner}（不会发回{platform}）…", "Ask {partner} locally about this {platform} thread (won't post back to {platform})…", {
+                      platform: currentExternalHeaderBadge.platformLabel,
+                      partner: primaryAgent?.name ?? tr("伙伴", "Partner"),
+                    })
                   : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
-                    ? `后台命令执行中，完成后自动唤醒 ${primaryAgent?.name ?? "伙伴"}；也可随时发送新消息…`
-                    : `给 ${primaryAgent?.name ?? "伙伴"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
+                    ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                    : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…", "Message {partner} — type / for commands, @ to mention partners & files…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
                 pending={sending}
                 available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
                 notice={error || undefined}
@@ -7939,11 +7969,11 @@ export function AgentWorkspaceWindow({
                 onOpenMessage={() => {}}
                 runActions={runningRun ? (
                   <Tooltip
-                    content={stopping ? "正在停止" : "停止"}
+                    content={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
                     placement="up"
                     renderAnchor={(props) => (
                       <Button {...props} variant="filled" iconOnly disabled={stopping}
-                        aria-label={stopping ? "正在停止" : "停止"}
+                        aria-label={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
                         onClick={() => { void handleStop(runningRun.id); }}>
                         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
                           <rect x="4" y="4" width="8" height="8" rx="1.5" />
@@ -7962,7 +7992,7 @@ export function AgentWorkspaceWindow({
               >
                 <ConversationSidebar
                   open={docSidebarOpen}
-                  contextLabel={primaryAgent?.name ?? currentChannel?.title ?? "工作区"}
+                  contextLabel={primaryAgent?.name ?? currentChannel?.title ?? tr("工作区", "Workspace")}
                   extensions={partnerSidebarExtensions}
                   activeExtensionId={workspaceSidebarTab}
                   onActiveExtensionChange={setWorkspaceSidebarTab}
@@ -7990,7 +8020,7 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-workspace-error-toast-close"
-              aria-label="关闭提示"
+              aria-label={tr("关闭提示", "Dismiss notice")}
               onClick={() => setError("")}
             >
               ×
@@ -8036,7 +8066,7 @@ export function AgentWorkspaceWindow({
           open
           className="pp-quick-task-modal"
           data-state={taskModalClosing ? "closing" : "open"}
-          title={taskModalIntent === "micro_tool" ? "新建小工具" : "新建任务"}
+          title={taskModalIntent === "micro_tool" ? tr("新建小工具", "New Micro-Tool") : tr("新建任务", "New Task")}
           onCancel={closeNewTaskModal}
           onPointerDown={(event) => {
             taskModalBackdropDownRef.current = event.target === event.currentTarget;
@@ -8062,15 +8092,15 @@ export function AgentWorkspaceWindow({
             onOpenLink={openExternalLink}
             showCommandButtons
             popoverPlacement="down"
-            submitLabel={submittingTask ? "派发中…" : (taskModalIntent === "micro_tool" ? "交给伙伴制作" : "派发任务")}
-            label={taskModalIntent === "micro_tool" ? "小工具需求" : "任务内容"}
+            submitLabel={submittingTask ? tr("派发中…", "Dispatching…") : (taskModalIntent === "micro_tool" ? tr("交给伙伴制作", "Assign to Partner") : tr("派发任务", "Dispatch Task"))}
+            label={taskModalIntent === "micro_tool" ? tr("小工具需求", "Micro-Tool Spec") : tr("任务内容", "Task Details")}
             placeholder={taskModalIntent === "micro_tool"
               ? (taskProjectId === "__project_bound__"
-                ? "描述你想做的小工具（可附样例文件或截图），伙伴完成后会自动出现在每个项目的「工具箱」，且各项目数据独立…"
+                ? tr("描述你想做的小工具（可附样例文件或截图），伙伴完成后会自动出现在每个项目的「工具箱」，且各项目数据独立…", "Describe the Micro-Tool you want (attach sample files or screenshots). Once built, it appears in every project's Toolbox with isolated data per project…")
                 : selectedTaskProject
-                  ? `描述你想为「${selectedTaskProject.name}」做的小工具（可附样例或截图），伙伴完成后会直接放进该项目的「工具箱」…`
-                  : "描述你想做的本地小工具（可附样例文件或截图），伙伴会开发、测试并直接放进「工具」…")
-              : "直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…"}
+                  ? tr("描述你想为「{project}」做的小工具（可附样例或截图），伙伴完成后会直接放进该项目的「工具箱」…", "Describe the Micro-Tool for \"{project}\" (attach samples or screenshots). Once built, it will be added directly to that project's Toolbox…", { project: selectedTaskProject.name })
+                  : tr("描述你想做的本地小工具（可附样例文件或截图），伙伴会开发、测试并直接放进「工具」…", "Describe the local Micro-Tool you want (attach samples or screenshots). Your Partner will build, test, and add it directly to Tools…"))
+              : tr("直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…", "Describe the task, background, or deliverables. Type / or @ to reference partners, files, and skills…")}
             pending={submittingTask}
             available={Boolean(bundle && activeAgents.length > 0 && !submittingTask)}
             showStop={false}
@@ -8084,12 +8114,12 @@ export function AgentWorkspaceWindow({
                     id="task-assignee"
                     className="pp-quick-task-chip"
                     variant="compact"
-                    aria-label="负责伙伴"
-                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动指派"}
+                    aria-label={tr("负责伙伴", "Assigned Partner")}
+                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : tr("自动指派", "Auto-assign")}
                     value={selectedTaskAssignee ? taskAssigneeId : ""}
                     onChange={(e) => setTaskAssigneeId(e.target.value)}
                   >
-                    <option value="">自动指派</option>
+                    <option value="">{tr("自动指派", "Auto-assign")}</option>
                     {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </CapsuleSelect>
                 )}
@@ -8098,17 +8128,17 @@ export function AgentWorkspaceWindow({
                     id="task-project"
                     className="pp-quick-task-chip"
                     variant="compact"
-                    aria-label={taskModalIntent === "micro_tool" ? "适用范围" : "所属项目"}
+                    aria-label={taskModalIntent === "micro_tool" ? tr("适用范围", "Scope") : tr("所属项目", "Project")}
                     selectedLabel={
                       taskModalIntent === "micro_tool" && taskProjectId === "__project_bound__"
-                        ? "所有项目复用"
+                        ? tr("所有项目复用", "All Projects")
                         : selectedTaskProject
-                          ? (taskModalIntent === "micro_tool" ? `仅「${selectedTaskProject.name}」` : selectedTaskProject.name)
+                          ? (taskModalIntent === "micro_tool" ? tr("仅「{name}」", "\"{name}\" only", { name: selectedTaskProject.name }) : selectedTaskProject.name)
                           : taskModalIntent === "micro_tool"
-                            ? "日常通用"
+                            ? tr("日常通用", "General")
                             : taskProjectId === "auto"
-                              ? "自动归类"
-                              : "未分类"
+                              ? tr("自动归类", "Auto-categorize")
+                              : tr("未分类", "Unassigned")
                     }
                     value={
                       taskModalIntent === "micro_tool" && taskProjectId === "__project_bound__"
@@ -8130,16 +8160,16 @@ export function AgentWorkspaceWindow({
                   >
                     {taskModalIntent === "micro_tool" ? (
                       <>
-                        <option value="">日常通用（不绑定项目）</option>
-                        <option value="__project_bound__">所有项目复用（各项目数据独立）</option>
+                        <option value="">{tr("日常通用（不绑定项目）", "General (not bound to a project)")}</option>
+                        <option value="__project_bound__">{tr("所有项目复用（各项目数据独立）", "All Projects (isolated data per project)")}</option>
                         {activeProjects.map((p) => (
-                          <option key={p.id} value={p.id}>仅「{p.name}」使用</option>
+                          <option key={p.id} value={p.id}>{tr("仅「{name}」使用", "\"{name}\" only", { name: p.name })}</option>
                         ))}
                       </>
                     ) : (
                       <>
-                        <option value="auto">自动归类</option>
-                        <option value="">未分类</option>
+                        <option value="auto">{tr("自动归类", "Auto-categorize")}</option>
+                        <option value="">{tr("未分类", "Unassigned")}</option>
                         {activeProjects.map((p) => (
                           <option key={p.id} value={p.id}>{p.name}</option>
                         ))}
@@ -8154,7 +8184,7 @@ export function AgentWorkspaceWindow({
                       partnerName={targetTaskAgent?.name}
                       partnerDefaultMode={targetTaskAgent?.executionSafetyMode}
                       sessionOverrideMode={newTaskSafetyOverride}
-                      scopeLabel="当前任务"
+                      scopeLabel={tr("当前任务", "This task")}
                       provider={targetTaskAgent ? providersById.get(targetTaskAgent.runtimeProviderId) : undefined}
                       disabled={submittingTask}
                       onSelectMode={(mode) => setNewTaskSafetyOverride(mode)}
@@ -8189,10 +8219,10 @@ export function AgentWorkspaceWindow({
             ?? (bundle?.connectors ?? []).find((c) => c.binding.id === schedNotifyBindingId)?.endpoint)
           : undefined;
         const platformShort = (platform: ConnectorPlatform) => (
-          platform === "feishu" ? "飞书"
-            : platform === "dingtalk" ? "钉钉"
-              : platform === "wechat" ? "微信"
-                : platform === "wecom" ? "企业微信"
+          platform === "feishu" ? tr("飞书", "Feishu")
+            : platform === "dingtalk" ? tr("钉钉", "DingTalk")
+              : platform === "wechat" ? tr("微信", "WeChat")
+                : platform === "wecom" ? tr("企业微信", "WeCom")
                   : platform === "slack" ? "Slack"
                     : platform === "telegram" ? "Telegram"
                       : platform === "github" ? "GitHub"
@@ -8201,6 +8231,22 @@ export function AgentWorkspaceWindow({
                             : platform.startsWith("ext:") ? platform.slice(4)
                               : platform
         );
+        const cadenceLabels: Record<TaskScheduleCadence, string> = {
+          once: tr("单次", "Once"),
+          hourly: tr("每小时", "Hourly"),
+          daily: tr("每天", "Daily"),
+          weekdays: tr("工作日", "Weekdays"),
+          weekly: tr("每周", "Weekly"),
+        };
+        const weekdayLabels = [
+          tr("周日", "Sun"),
+          tr("周一", "Mon"),
+          tr("周二", "Tue"),
+          tr("周三", "Wed"),
+          tr("周四", "Thu"),
+          tr("周五", "Fri"),
+          tr("周六", "Sat"),
+        ];
         const advancedCount = countScheduleAdvancedOptions({
           notifyConnectorBindingId: schedNotifyBindingId,
           onlyNotifyOnChange: schedOnlyOnChange,
@@ -8213,7 +8259,7 @@ export function AgentWorkspaceWindow({
           <Modal
             open
             className="pp-org-modal pp-auto-form-modal"
-            title={editingScheduleId ? "编辑定时执行" : "新建定时执行"}
+            title={editingScheduleId ? tr("编辑定时执行", "Edit Schedule") : tr("新建定时执行", "New Schedule")}
             onCancel={() => {
               setEditingScheduleId(null);
               setModal(null);
@@ -8229,7 +8275,7 @@ export function AgentWorkspaceWindow({
                     setModal(null);
                   }}
                 >
-                  取消
+                  {tr("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -8237,7 +8283,7 @@ export function AgentWorkspaceWindow({
                   disabled={!canSubmitSchedule}
                   onClick={() => { void submitScheduleForm(); }}
                 >
-                  {submittingSchedule ? "保存中…" : editingScheduleId ? "保存" : "创建"}
+                  {submittingSchedule ? tr("保存中…", "Saving…") : editingScheduleId ? tr("保存", "Save") : tr("创建", "Create")}
                 </button>
               </div>
             )}
@@ -8245,8 +8291,8 @@ export function AgentWorkspaceWindow({
             <form className="pp-org-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="sched-title">
-                  名称
-                  <span className="pp-onboard-optional">选填，留空自动生成</span>
+                  {tr("名称", "Name")}
+                  <span className="pp-onboard-optional">{tr("选填，留空自动生成", "Optional, auto-generated if empty")}</span>
                 </label>
                 <input
                   id="sched-title"
@@ -8254,38 +8300,38 @@ export function AgentWorkspaceWindow({
                   autoFocus
                   className="pp-onboard-input"
                   value={schedTitle}
-                  placeholder="例如：工作日晨报"
+                  placeholder={tr("例如：工作日晨报", "e.g. Weekday Morning Briefing")}
                   onChange={(e) => setSchedTitle(e.target.value)}
                 />
               </div>
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="sched-cadence">
-                  执行时间
+                  {tr("执行时间", "Schedule")}
                 </label>
                 <div className="pp-sched-timing-row">
                   <CapsuleSelect
                     id="sched-cadence"
                     className="pp-onboard-select pp-sched-cadence-select"
                     variant="compact"
-                    selectedLabel={SCHEDULE_CADENCE_LABELS[schedTiming.cadence]}
+                    selectedLabel={cadenceLabels[schedTiming.cadence]}
                     value={schedTiming.cadence}
                     onChange={(e) => setSchedTiming((prev) => ({
                       ...prev,
                       cadence: e.target.value as TaskScheduleCadence,
                     }))}
                   >
-                    <option value="daily">每天</option>
-                    <option value="weekdays">工作日</option>
-                    <option value="weekly">每周</option>
-                    <option value="hourly">每小时</option>
-                    <option value="once">单次</option>
+                    <option value="daily">{cadenceLabels.daily}</option>
+                    <option value="weekdays">{cadenceLabels.weekdays}</option>
+                    <option value="weekly">{cadenceLabels.weekly}</option>
+                    <option value="hourly">{cadenceLabels.hourly}</option>
+                    <option value="once">{cadenceLabels.once}</option>
                   </CapsuleSelect>
                   {schedTiming.cadence === "once" && (
                     <input
                       id="sched-date"
                       type="date"
-                      aria-label="执行日期"
+                      aria-label={tr("执行日期", "Run date")}
                       className="pp-onboard-input pp-sched-date-input"
                       value={schedTiming.dateStr}
                       onChange={(e) => setSchedTiming((prev) => ({ ...prev, dateStr: e.target.value }))}
@@ -8294,14 +8340,14 @@ export function AgentWorkspaceWindow({
                   <input
                     id="sched-time"
                     type="time"
-                    aria-label={schedTiming.cadence === "hourly" ? "每小时触发分钟" : "执行时间"}
+                    aria-label={schedTiming.cadence === "hourly" ? tr("每小时触发分钟", "Minute past each hour") : tr("执行时间", "Run time")}
                     className="pp-onboard-input pp-sched-time-input"
                     value={schedTiming.timeOfDay}
                     onChange={(e) => setSchedTiming((prev) => ({ ...prev, timeOfDay: e.target.value || "09:00" }))}
                   />
                 </div>
                 {schedTiming.cadence === "weekly" && (
-                  <div className="pp-sched-weekday-row" role="radiogroup" aria-label="选择每周执行日">
+                  <div className="pp-sched-weekday-row" role="radiogroup" aria-label={tr("选择每周执行日", "Select day of week")}>
                     {([1, 2, 3, 4, 5, 6, 0] as const).map((dayIdx) => (
                       <button
                         key={dayIdx}
@@ -8311,23 +8357,23 @@ export function AgentWorkspaceWindow({
                         className="pp-sched-weekday-pill"
                         onClick={() => setSchedTiming((prev) => ({ ...prev, weekday: dayIdx }))}
                       >
-                        {WEEKDAY_LABELS[dayIdx]}
+                        {weekdayLabels[dayIdx]}
                       </button>
                     ))}
                   </div>
                 )}
                 <span className="pp-sched-next-hint">
-                  下次执行：{formatNextRunLabel(previewNextAt)}
-                  {schedTiming.cadence === "hourly" ? " · 按所选分钟每小时运行" : ""}
+                  {tr("下次执行：{time}", "Next run: {time}", { time: formatNextRunLabel(previewNextAt) })}
+                  {schedTiming.cadence === "hourly" ? tr(" · 按所选分钟每小时运行", " · Runs every hour at the selected minute") : ""}
                 </span>
               </div>
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="sched-text">
-                  做什么
+                  {tr("做什么", "What to run")}
                   {selectedSchedTool && (
                     <span className="pp-auto-linked-chip">
-                      小工具：{selectedSchedTool.title}
+                      {tr("小工具：{title}", "Micro-Tool: {title}", { title: selectedSchedTool.title })}
                     </span>
                   )}
                 </label>
@@ -8338,8 +8384,8 @@ export function AgentWorkspaceWindow({
                   required={!schedToolId}
                   value={schedText}
                   placeholder={schedToolId
-                    ? "选填：补充需要伙伴进一步分析或整理的要求"
-                    : "例如：汇总昨日重要消息与代码进展，整理成简报"}
+                    ? tr("选填：补充需要伙伴进一步分析或整理的要求", "Optional: add extra instructions for your Partner to analyze or summarize")
+                    : tr("例如：汇总昨日重要消息与代码进展，整理成简报", "e.g. Summarize yesterday's key messages and code progress into a briefing")}
                   onChange={(e) => setSchedText(e.target.value)}
                 />
               </div>
@@ -8365,9 +8411,9 @@ export function AgentWorkspaceWindow({
                   >
                     <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
                   </svg>
-                  <span>更多设置</span>
+                  <span>{tr("更多设置", "More Settings")}</span>
                   {!schedShowMore && advancedCount > 0 && (
-                    <span className="pp-auto-advanced-badge">已设 {advancedCount} 项</span>
+                    <span className="pp-auto-advanced-badge">{tr("已设 {count} 项", "{count} configured", { count: advancedCount })}</span>
                   )}
                 </button>
 
@@ -8375,12 +8421,12 @@ export function AgentWorkspaceWindow({
                   <div className="pp-project-advanced-body">
                     <div className={activeProjects.length > 0 || selectedSchedProject ? "pp-auto-modal-grid" : undefined}>
                       <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="sched-agent">负责伙伴</label>
+                        <label className="pp-onboard-label" htmlFor="sched-agent">{tr("负责伙伴", "Assigned Partner")}</label>
                         <CapsuleSelect
                           id="sched-agent"
                           className="pp-onboard-select"
                           variant="compact"
-                          selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "自动指派"}
+                          selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : tr("自动指派", "Auto-assign")}
                           value={schedAgentId}
                           onChange={(e) => setSchedAgentId(e.target.value)}
                         >
@@ -8392,18 +8438,18 @@ export function AgentWorkspaceWindow({
 
                       {(activeProjects.length > 0 || selectedSchedProject) && (
                         <div className="pp-onboard-field">
-                          <label className="pp-onboard-label" htmlFor="sched-project">所属项目</label>
+                          <label className="pp-onboard-label" htmlFor="sched-project">{tr("所属项目", "Project")}</label>
                           <CapsuleSelect
                             id="sched-project"
                             className="pp-onboard-select"
                             variant="compact"
-                            selectedLabel={selectedSchedProject ? selectedSchedProject.name : "不归属项目"}
+                            selectedLabel={selectedSchedProject ? selectedSchedProject.name : tr("不归属项目", "No project")}
                             value={selectedSchedProject ? schedProjectId : ""}
                             onChange={(e) => setSchedProjectId(e.target.value)}
                           >
-                            <option value="">不归属项目</option>
+                            <option value="">{tr("不归属项目", "No project")}</option>
                             {projects.filter((p) => !p.archived || p.id === selectedSchedProject?.id).map((p) => (
-                              <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                              <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                             ))}
                           </CapsuleSelect>
                         </div>
@@ -8413,16 +8459,16 @@ export function AgentWorkspaceWindow({
                     {pushEndpoints.length > 0 && (
                       <div className={schedNotifyBindingId && selectedSchedEndpoint?.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
                         <div className="pp-onboard-field">
-                          <label className="pp-onboard-label" htmlFor="sched-connector">完成后推送</label>
+                          <label className="pp-onboard-label" htmlFor="sched-connector">{tr("完成后推送", "Notify on completion")}</label>
                           <CapsuleSelect
                             id="sched-connector"
                             className="pp-onboard-select"
                             variant="compact"
-                            selectedLabel={selectedSchedEndpoint ? `${platformShort(selectedSchedEndpoint.platform)} · ${selectedSchedEndpoint.label}` : "仅保留在工作台"}
+                            selectedLabel={selectedSchedEndpoint ? `${platformShort(selectedSchedEndpoint.platform)} · ${selectedSchedEndpoint.label}` : tr("仅保留在工作台", "Workspace only")}
                             value={selectedSchedEndpoint?.id ?? schedNotifyBindingId}
                             onChange={(e) => setSchedNotifyBindingId(e.target.value)}
                           >
-                            <option value="">仅保留在工作台</option>
+                            <option value="">{tr("仅保留在工作台", "Workspace only")}</option>
                             {pushEndpoints.map((ep) => (
                               <option key={ep.id} value={ep.id}>
                                 {platformShort(ep.platform)} · {ep.label}
@@ -8433,15 +8479,15 @@ export function AgentWorkspaceWindow({
                         {schedNotifyBindingId && selectedSchedEndpoint?.platform !== "webhook" && (
                           <div className="pp-onboard-field">
                             <label className="pp-onboard-label" htmlFor="sched-chat-id">
-                              指定群 / 会话 ID
-                              <span className="pp-onboard-optional">选填</span>
+                              {tr("指定群 / 会话 ID", "Target Group / Chat ID")}
+                              <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
                             </label>
                             <input
                               id="sched-chat-id"
                               type="text"
                               className="pp-onboard-input"
                               value={schedNotifyChatId}
-                              placeholder="留空发给最近会话"
+                              placeholder={tr("留空发给最近会话", "Leave blank to send to most recent chat")}
                               onChange={(e) => setSchedNotifyChatId(e.target.value)}
                             />
                           </div>
@@ -8451,12 +8497,12 @@ export function AgentWorkspaceWindow({
 
                     <div className="pp-auto-flat-switch">
                       <div className="pp-auto-flat-switch-copy">
-                        <span className="pp-auto-flat-switch-title">仅结果有变化时提醒</span>
-                        <span className="pp-auto-flat-switch-sub">与上次一致时自动静默，不打扰</span>
+                        <span className="pp-auto-flat-switch-title">{tr("仅结果有变化时提醒", "Notify only when results change")}</span>
+                        <span className="pp-auto-flat-switch-sub">{tr("与上次一致时自动静默，不打扰", "Stay silent when output matches the previous run")}</span>
                       </div>
                       <Switch
                         checked={schedOnlyOnChange}
-                        aria-label="仅结果有变化时提醒"
+                        aria-label={tr("仅结果有变化时提醒", "Notify only when results change")}
                         onChange={(e) => setSchedOnlyOnChange(e.target.checked)}
                       />
                     </div>
@@ -8464,7 +8510,7 @@ export function AgentWorkspaceWindow({
                     {selectedSchedTool && (
                       <div className="pp-auto-readonly-link">
                         <span className="pp-auto-readonly-link-copy">
-                          已挂接小工具：{selectedSchedTool.title}
+                          {tr("已挂接小工具：{title}", "Linked Micro-Tool: {title}", { title: selectedSchedTool.title })}
                         </span>
                         <button
                           type="button"
@@ -8475,7 +8521,7 @@ export function AgentWorkspaceWindow({
                             setSchedToolGateMode("always");
                           }}
                         >
-                          解除
+                          {tr("解除", "Unlink")}
                         </button>
                       </div>
                     )}
@@ -8508,10 +8554,10 @@ export function AgentWorkspaceWindow({
             ?? (bundle?.connectors ?? []).find((c) => c.binding.id === watchNotifyBindingId)?.endpoint)
           : undefined;
         const platformShort = (platform: ConnectorPlatform) => (
-          platform === "feishu" ? "飞书"
-            : platform === "dingtalk" ? "钉钉"
-              : platform === "wechat" ? "微信"
-                : platform === "wecom" ? "企业微信"
+          platform === "feishu" ? tr("飞书", "Feishu")
+            : platform === "dingtalk" ? tr("钉钉", "DingTalk")
+              : platform === "wechat" ? tr("微信", "WeChat")
+                : platform === "wecom" ? tr("企业微信", "WeCom")
                   : platform === "slack" ? "Slack"
                     : platform === "telegram" ? "Telegram"
                       : platform === "github" ? "GitHub"
@@ -8535,7 +8581,7 @@ export function AgentWorkspaceWindow({
           <Modal
             open
             className="pp-org-modal pp-auto-form-modal"
-            title={editingWatcherId ? "编辑文件夹触发" : "新建文件夹触发"}
+            title={editingWatcherId ? tr("编辑文件夹触发", "Edit Folder Watcher") : tr("新建文件夹触发", "New Folder Watcher")}
             onCancel={() => {
               setEditingWatcherId(null);
               setModal(null);
@@ -8551,7 +8597,7 @@ export function AgentWorkspaceWindow({
                     setModal(null);
                   }}
                 >
-                  取消
+                  {tr("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -8559,7 +8605,7 @@ export function AgentWorkspaceWindow({
                   disabled={!canSubmitWatcher}
                   onClick={() => { void submitWatcherForm(); }}
                 >
-                  {submittingWatcher ? "保存中…" : editingWatcherId ? "保存" : "开启"}
+                  {submittingWatcher ? tr("保存中…", "Saving…") : editingWatcherId ? tr("保存", "Save") : tr("开启", "Enable")}
                 </button>
               </div>
             )}
@@ -8567,8 +8613,8 @@ export function AgentWorkspaceWindow({
             <form className="pp-org-modal-form" onSubmit={(e) => { void submitWatcherForm(e); }}>
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="watch-folder">
-                  监听文件夹
-                  <span className="pp-onboard-optional">仅处理之后新增的文件</span>
+                  {tr("监听文件夹", "Watched Folder")}
+                  <span className="pp-onboard-optional">{tr("仅处理之后新增的文件", "Only processes files added after enabling")}</span>
                 </label>
                 <div className="pp-project-dir-row">
                   <input
@@ -8577,7 +8623,7 @@ export function AgentWorkspaceWindow({
                     required
                     className="pp-onboard-input"
                     value={watchFolderPath}
-                    placeholder="选择本地文件夹"
+                    placeholder={tr("选择本地文件夹", "Choose a local folder")}
                     onChange={(e) => setWatchFolderPath(e.target.value)}
                   />
                   <button
@@ -8586,25 +8632,36 @@ export function AgentWorkspaceWindow({
                     disabled={pickingWatchDir || submittingWatcher}
                     onClick={() => { void pickWatcherDirectory(); }}
                   >
-                    {pickingWatchDir ? "选择中…" : "选择目录"}
+                    {pickingWatchDir ? tr("选择中…", "Choosing…") : tr("选择目录", "Browse")}
                   </button>
                 </div>
               </div>
 
               <div className="pp-onboard-field">
-                <label className="pp-onboard-label">文件类型</label>
+                <label className="pp-onboard-label">{tr("文件类型", "File Types")}</label>
                 <div className="pp-ext-preset-row">
-                  {WATCHER_EXTENSION_PRESETS.map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      className="pp-vibe-idea-chip"
-                      data-active={normalizedExtKey === normalizeExtensionListKey(preset.value) || undefined}
-                      onClick={() => setWatchExtensionsText(preset.value)}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+                  {WATCHER_EXTENSION_PRESETS.map((preset) => {
+                    const presetLabel = preset.value === ""
+                      ? tr("全部文件", "All Files")
+                      : preset.value === ".pdf, .docx, .md, .txt"
+                        ? tr("PDF 文档", "Documents")
+                        : preset.value === ".png, .jpg, .jpeg, .webp"
+                          ? tr("图片", "Images")
+                          : preset.value === ".csv, .xlsx, .xls"
+                            ? tr("表格", "Spreadsheets")
+                            : preset.label;
+                    return (
+                      <button
+                        key={preset.value || "all"}
+                        type="button"
+                        className="pp-vibe-idea-chip"
+                        data-active={normalizedExtKey === normalizeExtensionListKey(preset.value) || undefined}
+                        onClick={() => setWatchExtensionsText(preset.value)}
+                      >
+                        {presetLabel}
+                      </button>
+                    );
+                  })}
                   {hasCustomExt && (
                     <button
                       type="button"
@@ -8612,7 +8669,7 @@ export function AgentWorkspaceWindow({
                       data-active="true"
                       onClick={() => setWatchShowMore(true)}
                     >
-                      自定义
+                      {tr("自定义", "Custom")}
                     </button>
                   )}
                 </div>
@@ -8620,10 +8677,10 @@ export function AgentWorkspaceWindow({
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="watch-prompt">
-                  有新文件时做什么
+                  {tr("有新文件时做什么", "Action on new files")}
                   {selectedWatchTool && (
                     <span className="pp-auto-linked-chip">
-                      小工具：{selectedWatchTool.title}
+                      {tr("小工具：{title}", "Micro-Tool: {title}", { title: selectedWatchTool.title })}
                     </span>
                   )}
                 </label>
@@ -8633,8 +8690,8 @@ export function AgentWorkspaceWindow({
                   rows={3}
                   value={watchPrompt}
                   placeholder={watchToolId
-                    ? "选填：补充需要伙伴进一步分析的要求"
-                    : "例如：提取发票金额、开票日期与抬头并整理成清单"}
+                    ? tr("选填：补充需要伙伴进一步分析的要求", "Optional: add extra instructions for your Partner to analyze")
+                    : tr("例如：提取发票金额、开票日期与抬头并整理成清单", "e.g. Extract invoice amount, date, and vendor into a summary list")}
                   onChange={(e) => setWatchPrompt(e.target.value)}
                 />
               </div>
@@ -8660,9 +8717,9 @@ export function AgentWorkspaceWindow({
                   >
                     <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
                   </svg>
-                  <span>更多设置</span>
+                  <span>{tr("更多设置", "More Settings")}</span>
                   {!watchShowMore && advancedCount > 0 && (
-                    <span className="pp-auto-advanced-badge">已设 {advancedCount} 项</span>
+                    <span className="pp-auto-advanced-badge">{tr("已设 {count} 项", "{count} configured", { count: advancedCount })}</span>
                   )}
                 </button>
 
@@ -8671,25 +8728,25 @@ export function AgentWorkspaceWindow({
                     <div className="pp-auto-modal-grid">
                       <div className="pp-onboard-field">
                         <label className="pp-onboard-label" htmlFor="watch-title">
-                          规则名称
-                          <span className="pp-onboard-optional">选填</span>
+                          {tr("规则名称", "Rule Name")}
+                          <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
                         </label>
                         <input
                           id="watch-title"
                           type="text"
                           className="pp-onboard-input"
                           value={watchTitle}
-                          placeholder="留空按文件夹自动命名"
+                          placeholder={tr("留空按文件夹自动命名", "Leave blank to name after folder")}
                           onChange={(e) => setWatchTitle(e.target.value)}
                         />
                       </div>
                       <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="watch-agent">负责伙伴</label>
+                        <label className="pp-onboard-label" htmlFor="watch-agent">{tr("负责伙伴", "Assigned Partner")}</label>
                         <CapsuleSelect
                           id="watch-agent"
                           className="pp-onboard-select"
                           variant="compact"
-                          selectedLabel={selectedWatchAgent ? selectedWatchAgent.name : "自动指派"}
+                          selectedLabel={selectedWatchAgent ? selectedWatchAgent.name : tr("自动指派", "Auto-assign")}
                           value={watchAgentId}
                           onChange={(e) => setWatchAgentId(e.target.value)}
                         >
@@ -8702,18 +8759,18 @@ export function AgentWorkspaceWindow({
 
                     {(activeProjects.length > 0 || selectedWatchProject) && (
                       <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="watch-project">所属项目</label>
+                        <label className="pp-onboard-label" htmlFor="watch-project">{tr("所属项目", "Project")}</label>
                         <CapsuleSelect
                           id="watch-project"
                           className="pp-onboard-select"
                           variant="compact"
-                          selectedLabel={selectedWatchProject ? selectedWatchProject.name : "不归属项目"}
+                          selectedLabel={selectedWatchProject ? selectedWatchProject.name : tr("不归属项目", "No project")}
                           value={selectedWatchProject ? watchProjectId : ""}
                           onChange={(e) => setWatchProjectId(e.target.value)}
                         >
-                          <option value="">不归属项目</option>
+                          <option value="">{tr("不归属项目", "No project")}</option>
                           {projects.filter((p) => !p.archived || p.id === selectedWatchProject?.id).map((p) => (
-                            <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                            <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                           ))}
                         </CapsuleSelect>
                       </div>
@@ -8722,29 +8779,29 @@ export function AgentWorkspaceWindow({
                     <div className="pp-auto-modal-grid">
                       <div className="pp-onboard-field">
                         <label className="pp-onboard-label" htmlFor="watch-exts">
-                          自定义文件后缀
-                          <span className="pp-onboard-optional">选填</span>
+                          {tr("自定义文件后缀", "Custom Extensions")}
+                          <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
                         </label>
                         <input
                           id="watch-exts"
                           type="text"
                           className="pp-onboard-input"
                           value={watchExtensionsText}
-                          placeholder="例如 .pdf, .csv, .png"
+                          placeholder={tr("例如 .pdf, .csv, .png", "e.g. .pdf, .csv, .png")}
                           onChange={(e) => setWatchExtensionsText(e.target.value)}
                         />
                       </div>
                       <div className="pp-onboard-field">
                         <label className="pp-onboard-label" htmlFor="watch-glob">
-                          文件名匹配
-                          <span className="pp-onboard-optional">选填</span>
+                          {tr("文件名匹配", "Filename Pattern")}
+                          <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
                         </label>
                         <input
                           id="watch-glob"
                           type="text"
                           className="pp-onboard-input"
                           value={watchGlobPattern}
-                          placeholder="例如 invoice-*.pdf"
+                          placeholder={tr("例如 invoice-*.pdf", "e.g. invoice-*.pdf")}
                           onChange={(e) => setWatchGlobPattern(e.target.value)}
                         />
                       </div>
@@ -8752,12 +8809,12 @@ export function AgentWorkspaceWindow({
 
                     <div className="pp-auto-flat-switch">
                       <div className="pp-auto-flat-switch-copy">
-                        <span className="pp-auto-flat-switch-title">包含子文件夹</span>
-                        <span className="pp-auto-flat-switch-sub">同时监听下一级子目录中的新文件</span>
+                        <span className="pp-auto-flat-switch-title">{tr("包含子文件夹", "Include Subfolders")}</span>
+                        <span className="pp-auto-flat-switch-sub">{tr("同时监听下一级子目录中的新文件", "Also watch new files in nested subdirectories")}</span>
                       </div>
                       <Switch
                         checked={watchRecursive}
-                        aria-label="包含子文件夹"
+                        aria-label={tr("包含子文件夹", "Include Subfolders")}
                         onChange={(e) => setWatchRecursive(e.target.checked)}
                       />
                     </div>
@@ -8765,16 +8822,16 @@ export function AgentWorkspaceWindow({
                     {pushEndpoints.length > 0 && (
                       <div className={watchNotifyBindingId && selectedWatchEndpoint?.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
                         <div className="pp-onboard-field">
-                          <label className="pp-onboard-label" htmlFor="watch-connector">完成后推送</label>
+                          <label className="pp-onboard-label" htmlFor="watch-connector">{tr("完成后推送", "Notify on completion")}</label>
                           <CapsuleSelect
                             id="watch-connector"
                             className="pp-onboard-select"
                             variant="compact"
-                            selectedLabel={selectedWatchEndpoint ? `${platformShort(selectedWatchEndpoint.platform)} · ${selectedWatchEndpoint.label}` : "仅保留在工作台"}
+                            selectedLabel={selectedWatchEndpoint ? `${platformShort(selectedWatchEndpoint.platform)} · ${selectedWatchEndpoint.label}` : tr("仅保留在工作台", "Workspace only")}
                             value={selectedWatchEndpoint?.id ?? watchNotifyBindingId}
                             onChange={(e) => setWatchNotifyBindingId(e.target.value)}
                           >
-                            <option value="">仅保留在工作台</option>
+                            <option value="">{tr("仅保留在工作台", "Workspace only")}</option>
                             {pushEndpoints.map((ep) => (
                               <option key={ep.id} value={ep.id}>
                                 {platformShort(ep.platform)} · {ep.label}
@@ -8785,15 +8842,15 @@ export function AgentWorkspaceWindow({
                         {watchNotifyBindingId && selectedWatchEndpoint?.platform !== "webhook" && (
                           <div className="pp-onboard-field">
                             <label className="pp-onboard-label" htmlFor="watch-chat-id">
-                              指定群 / 会话 ID
-                              <span className="pp-onboard-optional">选填</span>
+                              {tr("指定群 / 会话 ID", "Target Group / Chat ID")}
+                              <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
                             </label>
                             <input
                               id="watch-chat-id"
                               type="text"
                               className="pp-onboard-input"
                               value={watchNotifyChatId}
-                              placeholder="留空发给最近会话"
+                              placeholder={tr("留空发给最近会话", "Leave blank to send to most recent chat")}
                               onChange={(e) => setWatchNotifyChatId(e.target.value)}
                             />
                           </div>
@@ -8804,7 +8861,7 @@ export function AgentWorkspaceWindow({
                     {selectedWatchTool && (
                       <div className="pp-auto-readonly-link">
                         <span className="pp-auto-readonly-link-copy">
-                          已挂接小工具：{selectedWatchTool.title}
+                          {tr("已挂接小工具：{title}", "Linked Micro-Tool: {title}", { title: selectedWatchTool.title })}
                         </span>
                         <button
                           type="button"
@@ -8814,7 +8871,7 @@ export function AgentWorkspaceWindow({
                             setWatchToolGateMode("always");
                           }}
                         >
-                          解除
+                          {tr("解除", "Unlink")}
                         </button>
                       </div>
                     )}
@@ -8854,7 +8911,7 @@ export function AgentWorkspaceWindow({
           <Modal
             open
             className="pp-org-modal pp-auto-form-modal"
-            title={editingGhWatcherId ? "编辑 GitHub 仓库监听" : "新建 GitHub 仓库监听"}
+            title={editingGhWatcherId ? tr("编辑 GitHub 仓库监听", "Edit GitHub Repo Watcher") : tr("新建 GitHub 仓库监听", "New GitHub Repo Watcher")}
             onCancel={() => {
               setEditingGhWatcherId(null);
               setModal(null);
@@ -8870,7 +8927,7 @@ export function AgentWorkspaceWindow({
                     setModal(null);
                   }}
                 >
-                  取消
+                  {tr("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -8878,7 +8935,7 @@ export function AgentWorkspaceWindow({
                   disabled={!canSubmitGh}
                   onClick={() => { void submitGitHubWatcherForm(); }}
                 >
-                  {submittingGhWatcher ? "保存中…" : editingGhWatcherId ? "保存修改" : "开启监听"}
+                  {submittingGhWatcher ? tr("保存中…", "Saving…") : editingGhWatcherId ? tr("保存修改", "Save Changes") : tr("开启监听", "Start Watching")}
                 </button>
               </div>
             )}
@@ -8887,9 +8944,9 @@ export function AgentWorkspaceWindow({
               {ghEndpoints.length === 0 ? (
                 <div className="pp-set-card" style={{ padding: 16 }}>
                   <div className="pp-set-copy" style={{ gap: 6 }}>
-                    <span className="pp-set-label">尚未接入 GitHub 账号</span>
+                    <span className="pp-set-label">{tr("尚未接入 GitHub 账号", "No GitHub Account Connected")}</span>
                     <span className="pp-set-desc">
-                      请先在「设置 → 外部连接」接入至少 1 个 GitHub 账号（支持多账号与 gh CLI 一键导入），再来配置仓库监听。
+                      {tr("请先在「设置 → 外部连接」接入至少 1 个 GitHub 账号（支持多账号与 gh CLI 一键导入），再来配置仓库监听。", "Connect at least one GitHub account in Settings → Connections first (supports multiple accounts and one-click gh CLI import), then configure a repository watcher.")}
                     </span>
                     <div style={{ marginTop: 8 }}>
                       <Button
@@ -8902,7 +8959,7 @@ export function AgentWorkspaceWindow({
                           setSection("settings");
                         }}
                       >
-                        前往「外部连接」接入 GitHub →
+                        {tr("前往「外部连接」接入 GitHub →", "Go to Connections to connect GitHub →")}
                       </Button>
                     </div>
                   </div>
@@ -8911,34 +8968,34 @@ export function AgentWorkspaceWindow({
                 <>
                   <div className="pp-auto-modal-grid">
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="gh-watch-endpoint">GitHub 账号</label>
+                      <label className="pp-onboard-label" htmlFor="gh-watch-endpoint">{tr("GitHub 账号", "GitHub Account")}</label>
                       <CapsuleSelect
                         id="gh-watch-endpoint"
                         className="pp-onboard-select"
                         variant="compact"
-                        selectedLabel={selectedGhEp ? `${selectedGhEp.label}${selectedGhEp.config.githubLogin ? ` (@${selectedGhEp.config.githubLogin})` : ""}` : "选择账号"}
+                        selectedLabel={selectedGhEp ? `${selectedGhEp.label}${selectedGhEp.config.githubLogin ? ` (@${selectedGhEp.config.githubLogin})` : ""}` : tr("选择账号", "Select Account")}
                         value={ghWatchEndpointId}
                         onChange={(e) => setGhWatchEndpointId(e.target.value)}
                       >
                         {ghEndpoints.map((ep) => (
                           <option key={ep.id} value={ep.id}>
-                            {ep.label}{ep.config.githubLogin ? ` (@${ep.config.githubLogin})` : ""}{!ep.enabled ? "（已停用）" : ""}
+                            {ep.label}{ep.config.githubLogin ? ` (@${ep.config.githubLogin})` : ""}{!ep.enabled ? tr("（已停用）", " (Disabled)") : ""}
                           </option>
                         ))}
                       </CapsuleSelect>
                     </div>
 
                     <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="gh-watch-agent">负责伙伴</label>
+                      <label className="pp-onboard-label" htmlFor="gh-watch-agent">{tr("负责伙伴", "Assigned Partner")}</label>
                       <CapsuleSelect
                         id="gh-watch-agent"
                         className="pp-onboard-select"
                         variant="compact"
-                        selectedLabel={selectedGhAgent ? selectedGhAgent.name : "自动指派"}
+                        selectedLabel={selectedGhAgent ? selectedGhAgent.name : tr("自动指派", "Auto-assign")}
                         value={ghWatchAgentId}
                         onChange={(e) => setGhWatchAgentId(e.target.value)}
                       >
-                        <option value="">自动指派</option>
+                        <option value="">{tr("自动指派", "Auto-assign")}</option>
                         {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
                           <option key={a.id} value={a.id}>{a.name}</option>
                         ))}
@@ -8948,8 +9005,8 @@ export function AgentWorkspaceWindow({
 
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label" htmlFor="gh-watch-repo">
-                      目标仓库（owner/repo）
-                      {loadingGhRepos && <span className="pp-onboard-optional">加载仓库列表中…</span>}
+                      {tr("目标仓库（owner/repo）", "Target Repository (owner/repo)")}
+                      {loadingGhRepos && <span className="pp-onboard-optional">{tr("加载仓库列表中…", "Loading repositories…")}</span>}
                     </label>
                     <input
                       id="gh-watch-repo"
@@ -8957,7 +9014,7 @@ export function AgentWorkspaceWindow({
                       list="gh-watch-repo-datalist"
                       className="pp-onboard-input"
                       value={ghWatchRepo}
-                      placeholder="例如 octocat/hello-world 或直接选择下拉项"
+                      placeholder={tr("例如 octocat/hello-world 或直接选择下拉项", "e.g. octocat/hello-world or pick from dropdown")}
                       onChange={(e) => setGhWatchRepo(e.target.value)}
                     />
                     <datalist id="gh-watch-repo-datalist">
@@ -8970,13 +9027,13 @@ export function AgentWorkspaceWindow({
                   </div>
 
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">触发事件</label>
+                    <label className="pp-onboard-label">{tr("触发事件", "Trigger Events")}</label>
                     <div className="pp-set-pills">
                       {([
-                        ["issues_opened", "新 Issue"],
-                        ["issue_comments", "Issue 新评论"],
-                        ["pr_opened", "新 PR"],
-                        ["pr_comments", "PR 新评论"],
+                        ["issues_opened", tr("新 Issue", "New Issue")],
+                        ["issue_comments", tr("Issue 新评论", "Issue Comments")],
+                        ["pr_opened", tr("新 PR", "New PR")],
+                        ["pr_comments", tr("PR 新评论", "PR Comments")],
                       ] as const).map(([key, label]) => (
                         <button
                           key={key}
@@ -8992,12 +9049,12 @@ export function AgentWorkspaceWindow({
                   </div>
 
                   <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">回复方式</label>
+                    <label className="pp-onboard-label">{tr("回复方式", "Reply Mode")}</label>
                     <div className="pp-set-pills">
                       {([
-                        ["require_approval", "审批后回复 GitHub（推荐）"],
-                        ["auto_reply", "自动直接回复 GitHub"],
-                        ["notify_only", "仅分析并汇报（不发评论）"],
+                        ["require_approval", tr("审批后回复 GitHub（推荐）", "Approve before replying on GitHub (Recommended)")],
+                        ["auto_reply", tr("自动直接回复 GitHub", "Auto-reply directly on GitHub")],
+                        ["notify_only", tr("仅分析并汇报（不发评论）", "Analyze & report only (no GitHub comment)")],
                       ] as const).map(([key, label]) => (
                         <button
                           key={key}
@@ -9019,25 +9076,25 @@ export function AgentWorkspaceWindow({
                       aria-expanded={ghWatchAdvancedOpen}
                       onClick={() => setGhWatchAdvancedOpen((v) => !v)}
                     >
-                      <span>更多选项（标题 / 标签过滤 / 轮询间隔 / 附加要求）</span>
-                      <span>{ghWatchAdvancedOpen ? "收起" : "展开"}</span>
+                      <span>{tr("更多选项（标题 / 标签过滤 / 轮询间隔 / 附加要求）", "More Options (Title / Label Filter / Poll Interval / Extra Prompt)")}</span>
+                      <span>{ghWatchAdvancedOpen ? tr("收起", "Collapse") : tr("展开", "Expand")}</span>
                     </button>
                     {ghWatchAdvancedOpen && (
                       <div className="pp-auto-advanced-body">
                         <div className="pp-auto-modal-grid">
                           <div className="pp-onboard-field">
-                            <label className="pp-onboard-label" htmlFor="gh-watch-title">规则名称（选填）</label>
+                            <label className="pp-onboard-label" htmlFor="gh-watch-title">{tr("规则名称（选填）", "Rule Name (Optional)")}</label>
                             <input
                               id="gh-watch-title"
                               type="text"
                               className="pp-onboard-input"
                               value={ghWatchTitle}
-                              placeholder={ghWatchRepo ? `监听 ${ghWatchRepo}` : "自动按仓库名生成"}
+                              placeholder={ghWatchRepo ? tr("监听 {repo}", "Watch {repo}", { repo: ghWatchRepo }) : tr("自动按仓库名生成", "Auto-generated from repository name")}
                               onChange={(e) => setGhWatchTitle(e.target.value)}
                             />
                           </div>
                           <div className="pp-onboard-field">
-                            <label className="pp-onboard-label" htmlFor="gh-watch-poll">轮询间隔（秒）</label>
+                            <label className="pp-onboard-label" htmlFor="gh-watch-poll">{tr("轮询间隔（秒）", "Poll Interval (seconds)")}</label>
                             <input
                               id="gh-watch-poll"
                               type="number"
@@ -9052,26 +9109,26 @@ export function AgentWorkspaceWindow({
 
                         <div className="pp-onboard-field">
                           <label className="pp-onboard-label" htmlFor="gh-watch-labels">
-                            仅监听指定标签（逗号分隔，留空监听全部）
+                            {tr("仅监听指定标签（逗号分隔，留空监听全部）", "Watch only specific labels (comma-separated, leave blank for all)")}
                           </label>
                           <input
                             id="gh-watch-labels"
                             type="text"
                             className="pp-onboard-input"
                             value={ghWatchLabels}
-                            placeholder="例如 bug, help wanted"
+                            placeholder={tr("例如 bug, help wanted", "e.g. bug, help wanted")}
                             onChange={(e) => setGhWatchLabels(e.target.value)}
                           />
                         </div>
 
                         <div className="pp-onboard-field">
-                          <label className="pp-onboard-label" htmlFor="gh-watch-prompt">给伙伴的附加处理指令（选填）</label>
+                          <label className="pp-onboard-label" htmlFor="gh-watch-prompt">{tr("给伙伴的附加处理指令（选填）", "Extra instructions for Partner (Optional)")}</label>
                           <textarea
                             id="gh-watch-prompt"
                             className="pp-onboard-input"
                             rows={2}
                             value={ghWatchPrompt}
-                            placeholder="例如：优先定位报错模块、给出复现步骤确认问题，回答保持礼貌简洁。"
+                            placeholder={tr("例如：优先定位报错模块、给出复现步骤确认问题，回答保持礼貌简洁。", "e.g. Identify the failing module first, confirm reproduction steps, and keep replies polite and concise.")}
                             onChange={(e) => setGhWatchPrompt(e.target.value)}
                           />
                         </div>
@@ -9079,18 +9136,18 @@ export function AgentWorkspaceWindow({
                         <div className="pp-auto-modal-grid">
                           {(activeProjects.length > 0 || selectedGhProject) && (
                             <div className="pp-onboard-field">
-                              <label className="pp-onboard-label" htmlFor="gh-watch-project">所属项目</label>
+                              <label className="pp-onboard-label" htmlFor="gh-watch-project">{tr("所属项目", "Project")}</label>
                               <CapsuleSelect
                                 id="gh-watch-project"
                                 className="pp-onboard-select"
                                 variant="compact"
-                                selectedLabel={selectedGhProject ? selectedGhProject.name : "不归属项目"}
+                                selectedLabel={selectedGhProject ? selectedGhProject.name : tr("不归属项目", "No project")}
                                 value={selectedGhProject ? ghWatchProjectId : ""}
                                 onChange={(e) => setGhWatchProjectId(e.target.value)}
                               >
-                                <option value="">不归属项目</option>
+                                <option value="">{tr("不归属项目", "No project")}</option>
                                 {projects.filter((p) => !p.archived || p.id === selectedGhProject?.id).map((p) => (
-                                  <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                                  <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                                 ))}
                               </CapsuleSelect>
                             </div>
@@ -9098,16 +9155,16 @@ export function AgentWorkspaceWindow({
 
                           {pushEndpoints.length > 0 && (
                             <div className="pp-onboard-field">
-                              <label className="pp-onboard-label" htmlFor="gh-watch-notify">完成后推送</label>
+                              <label className="pp-onboard-label" htmlFor="gh-watch-notify">{tr("完成后推送", "Notify on completion")}</label>
                               <CapsuleSelect
                                 id="gh-watch-notify"
                                 className="pp-onboard-select"
                                 variant="compact"
-                                selectedLabel={selectedGhNotify ? selectedGhNotify.label : "仅保留在工作台"}
+                                selectedLabel={selectedGhNotify ? selectedGhNotify.label : tr("仅保留在工作台", "Workspace only")}
                                 value={ghWatchNotifyRef}
                                 onChange={(e) => setGhWatchNotifyRef(e.target.value)}
                               >
-                                <option value="">仅保留在工作台</option>
+                                <option value="">{tr("仅保留在工作台", "Workspace only")}</option>
                                 {pushEndpoints.map((ep) => (
                                   <option key={ep.id} value={ep.id}>{ep.label}</option>
                                 ))}
@@ -9118,14 +9175,14 @@ export function AgentWorkspaceWindow({
 
                         <div className="pp-auto-flat-switch">
                           <div className="pp-auto-flat-switch-copy">
-                            <span className="pp-auto-flat-switch-title">忽略本人账号发起的动态</span>
+                            <span className="pp-auto-flat-switch-title">{tr("忽略本人账号发起的动态", "Ignore activity from your own account")}</span>
                             <span className="pp-auto-flat-switch-sub">
-                              注：Keyline 自身发出的评论始终自动去重防循环；开启此项将额外忽略你在 GitHub 网页端亲自发的 Issue/评论
+                              {tr("注：Keyline 自身发出的评论始终自动去重防循环；开启此项将额外忽略你在 GitHub 网页端亲自发的 Issue/评论", "Note: Comments posted by Keyline are always deduplicated to prevent loops. Enabling this also ignores issues/comments you post yourself on GitHub.")}
                             </span>
                           </div>
                           <Switch
                             checked={ghWatchIgnoreSelf}
-                            aria-label="忽略本人账号发起的动态"
+                            aria-label={tr("忽略本人账号发起的动态", "Ignore activity from your own account")}
                             onChange={(e) => setGhWatchIgnoreSelf(e.target.checked)}
                           />
                         </div>
@@ -9285,8 +9342,8 @@ export function AgentWorkspaceWindow({
           const proj = saved.projectId ? projects.find((p) => p.id === saved.projectId) : undefined;
           showDotWhisper(
             proj
-              ? `项目指令已保存到「${proj.name} · 工具箱」`
-              : "快捷指令已保存，在对话 / 与闪派中均可调用",
+              ? tr("项目指令已保存到「{name} · 工具箱」", "Project Quick Action saved to \"{name} · Toolbox\"", { name: proj.name })
+              : tr("快捷指令已保存，在对话 / 与闪派中均可调用", "Quick Action saved — available in chat (/) and Quick Dispatch"),
           );
         }}
         onDeleted={() => { void loadBundle(); }}
@@ -9370,8 +9427,11 @@ export function AgentWorkspaceWindow({
         <Modal
           open
           className="agent-form-modal pp-ext-send-modal"
-          title={`发送到${pendingExternalSend.platformLabel}`}
-          description={`将以机器人「${pendingExternalSend.botLabel}」的身份发送到「${pendingExternalSend.chatTitle}」（不会显示为你个人账号发言）。`}
+          title={tr("发送到{platform}", "Send to {platform}", { platform: pendingExternalSend.platformLabel })}
+          description={tr("将以机器人「{bot}」的身份发送到「{chat}」（不会显示为你个人账号发言）。", "Will be sent as bot \"{bot}\" to \"{chat}\" (will not appear as your personal account).", {
+            bot: pendingExternalSend.botLabel,
+            chat: pendingExternalSend.chatTitle,
+          })}
           onCancel={() => {
             if (!sendingExternalMessage) {
               setPendingExternalSend(null);
@@ -9388,7 +9448,7 @@ export function AgentWorkspaceWindow({
                   setExternalSendError("");
                 }}
               >
-                取消
+                {tr("取消", "Cancel")}
               </Button>
               <Button
                 variant="filled"
@@ -9396,14 +9456,14 @@ export function AgentWorkspaceWindow({
                 disabled={sendingExternalMessage || !pendingExternalSend.text.trim()}
                 onClick={() => { void handleConfirmExternalSend(); }}
               >
-                {sendingExternalMessage ? "发送中…" : `确认发送到${pendingExternalSend.platformLabel}`}
+                {sendingExternalMessage ? tr("发送中…", "Sending…") : tr("确认发送到{platform}", "Confirm send to {platform}", { platform: pendingExternalSend.platformLabel })}
               </Button>
             </>
           )}
         >
           <div className="agent-modal-form">
             <div className="agent-modal-field">
-              <label htmlFor="pp-ext-send-text">发送内容（可在发送前微调）</label>
+              <label htmlFor="pp-ext-send-text">{tr("发送内容（可在发送前微调）", "Message content (editable before sending)")}</label>
               <textarea
                 id="pp-ext-send-text"
                 className="keyline-input agent-modal-textarea pp-ext-send-textarea"
@@ -9485,20 +9545,20 @@ export function AgentWorkspaceWindow({
         <ConfirmModal
           open
           destructive
-          title="删除任务"
+          title={tr("删除任务", "Delete Task")}
           busy={deletingMatter}
-          confirmLabel={deletingMatter ? "删除中…" : "确认删除"}
+          confirmLabel={deletingMatter ? tr("删除中…", "Deleting…") : tr("确认删除", "Delete")}
           onCancel={() => { if (!deletingMatter) setPendingDeleteMatter(null); }}
           onConfirm={() => { void handleConfirmDeleteMatter(); }}
         >
           <div className="pp-confirm-modal-body">
             <p className="pp-confirm-modal-title">
-              确定要删除任务「{pendingDeleteMatter.task.title}」吗？
+              {tr("确定要删除任务「{title}」吗？", "Delete task \"{title}\"?", { title: pendingDeleteMatter.task.title })}
             </p>
             <p className="pp-confirm-modal-desc">
               {isActiveMatterPhase(pendingDeleteMatter.matterPhase)
-                ? "该任务正在进行中，删除将自动停止运行，并一并移除关联子任务、审批记录与任务内文档。此操作不可恢复。"
-                : "关联的子任务、审批记录与任务内文档将一并移除，不会删除你本机外部目录中的文件。此操作不可恢复。"}
+                ? tr("该任务正在进行中，删除将自动停止运行，并一并移除关联子任务、审批记录与任务内文档。此操作不可恢复。", "This task is currently in progress. Deleting it will stop execution and remove all related subtasks, approval records, and in-task documents. This action cannot be undone.")
+                : tr("关联的子任务、审批记录与任务内文档将一并移除，不会删除你本机外部目录中的文件。此操作不可恢复。", "Related subtasks, approval records, and in-task documents will be removed. Local files outside Keyline will not be affected. This action cannot be undone.")}
             </p>
           </div>
         </ConfirmModal>
@@ -9519,7 +9579,7 @@ export function AgentWorkspaceWindow({
         }}
         onPublished={() => {
           setMarketplaceRefreshSeq((n) => n + 1);
-          showDotWhisper("模板已发布并生成分享链接");
+          showDotWhisper(tr("模板已发布并生成分享链接", "Template published and share link created"));
         }}
         onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
       />
@@ -9532,7 +9592,7 @@ export function AgentWorkspaceWindow({
         onInstalled={() => {
           setMarketplaceRefreshSeq((n) => n + 1);
           void loadBundle();
-          showDotWhisper("模板已安装并 Remix 到本地工作台");
+          showDotWhisper(tr("模板已安装并 Remix 到本地工作台", "Template installed and remixed into your local Workspace"));
         }}
         onJumpAfterInstall={({ section: dest, agentId, toolId }) => {
           if (dest === "chat") {
@@ -9583,7 +9643,11 @@ export function AgentWorkspaceWindow({
                   className="pp-project-dot-xs"
                   style={{ background: hoverProject.color }}
                 />
-                <span>{isAlreadyInProject ? `已在 ${hoverProject.name}` : `移入 ${hoverProject.name}`}</span>
+                <span>
+                  {isAlreadyInProject
+                    ? tr("已在 {name}", "Already in {name}", { name: hoverProject.name })
+                    : tr("移入 {name}", "Move to {name}", { name: hoverProject.name })}
+                </span>
               </span>
             )}
           </div>,

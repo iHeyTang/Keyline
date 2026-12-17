@@ -1,14 +1,37 @@
 import type { TaskSchedule, TaskScheduleCadence } from "../../packages/agent/protocol.ts";
+import { isEnglish, tr } from "./i18n.ts";
 
 export const SCHEDULE_CADENCE_LABELS: Record<TaskScheduleCadence, string> = {
-  once: "单次",
-  hourly: "每小时",
-  daily: "每天",
-  weekdays: "工作日",
-  weekly: "每周",
+  get once() { return tr("单次", "Once"); },
+  get hourly() { return tr("每小时", "Hourly"); },
+  get daily() { return tr("每天", "Daily"); },
+  get weekdays() { return tr("工作日", "Weekdays"); },
+  get weekly() { return tr("每周", "Weekly"); },
 };
 
-export const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+const WEEKDAY_LABELS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+const WEEKDAY_LABELS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+export function getWeekdayLabels(): readonly [string, string, string, string, string, string, string] {
+  return isEnglish() ? WEEKDAY_LABELS_EN : WEEKDAY_LABELS_ZH;
+}
+
+export const WEEKDAY_LABELS: readonly [string, string, string, string, string, string, string] = new Proxy(
+  WEEKDAY_LABELS_ZH as unknown as [string, string, string, string, string, string, string],
+  {
+    get(_target, prop) {
+      const active = getWeekdayLabels();
+      const val = Reflect.get(active, prop, active);
+      return typeof val === "function" ? val.bind(active) : val;
+    },
+    ownKeys() {
+      return Reflect.ownKeys(getWeekdayLabels());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      return Reflect.getOwnPropertyDescriptor(getWeekdayLabels(), prop);
+    },
+  },
+);
 
 export interface ScheduleDraftTiming {
   cadence: TaskScheduleCadence;
@@ -130,28 +153,46 @@ export function describeScheduleRule(schedule: Pick<TaskSchedule, "cadence" | "s
   const hhmm = formatLocalTimeInput(anchor);
   switch (schedule.cadence) {
     case "hourly":
-      return `每小时 :${pad2(anchor.getMinutes())}`;
+      return tr("每小时 :{min}", "Hourly at :{min}", { min: pad2(anchor.getMinutes()) });
     case "daily":
-      return `每天 ${hhmm}`;
+      return tr("每天 {time}", "Daily at {time}", { time: hhmm });
     case "weekdays":
-      return `工作日 ${hhmm}`;
-    case "weekly":
-      return `每${WEEKDAY_LABELS[anchor.getDay()] ?? "周一"} ${hhmm}`;
+      return tr("工作日 {time}", "Weekdays at {time}", { time: hhmm });
+    case "weekly": {
+      const dayLabel = WEEKDAY_LABELS[anchor.getDay()] ?? WEEKDAY_LABELS[1];
+      return tr("每{day} {time}", "Every {day} at {time}", { day: dayLabel, time: hhmm });
+    }
     case "once":
     default:
-      return `单次 ${anchor.getMonth() + 1}/${anchor.getDate()} ${hhmm}`;
+      return tr("单次 {month}/{day} {time}", "Once on {month}/{day} at {time}", {
+        month: anchor.getMonth() + 1,
+        day: anchor.getDate(),
+        time: hhmm,
+      });
   }
 }
 
 export function formatNextRunLabel(nextAt: number | undefined, now = new Date()): string {
-  if (!nextAt) return "未启用";
+  if (!nextAt) return tr("未启用", "Disabled");
   const target = new Date(nextAt);
   const hhmm = formatLocalTimeInput(target);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfTarget = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
   const dayDiff = Math.round((startOfTarget - startOfToday) / (24 * 60 * 60 * 1000));
-  if (dayDiff === 0) return `今天 ${hhmm}`;
-  if (dayDiff === 1) return `明天 ${hhmm}`;
-  if (dayDiff === 2) return `后天 ${hhmm}`;
-  return `${target.getMonth() + 1}/${target.getDate()} ${WEEKDAY_LABELS[target.getDay()]} ${hhmm}`;
+  if (dayDiff === 0) return tr("今天 {time}", "Today {time}", { time: hhmm });
+  if (dayDiff === 1) return tr("明天 {time}", "Tomorrow {time}", { time: hhmm });
+  if (dayDiff === 2) {
+    return tr("后天 {time}", "{weekday} {month}/{day} {time}", {
+      time: hhmm,
+      weekday: WEEKDAY_LABELS[target.getDay()],
+      month: target.getMonth() + 1,
+      day: target.getDate(),
+    });
+  }
+  return tr("{month}/{day} {weekday} {time}", "{weekday} {month}/{day} {time}", {
+    month: target.getMonth() + 1,
+    day: target.getDate(),
+    weekday: WEEKDAY_LABELS[target.getDay()],
+    time: hhmm,
+  });
 }

@@ -11,7 +11,12 @@ use crate::platform;
 const PREFIX: &str = "pinned-tool-";
 const SHOT_PREFIX: &str = "pinned-shot-";
 const MAX_LAUNCH_BYTES: usize = 24 * 1024 * 1024;
-const INVALID_LAUNCH: &str = "工具窗口的启动参数无效。";
+fn invalid_launch_error() -> &'static str {
+    crate::i18n::tr(
+        "工具窗口的启动参数无效。",
+        "Invalid launch parameters for the tool window.",
+    )
+}
 
 fn friendly(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -96,7 +101,7 @@ fn validate_launch(launch: &Value) -> Result<(String, String, f64, f64), String>
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"._-:".contains(&byte))
         })
-        .ok_or_else(|| INVALID_LAUNCH.to_owned())?
+        .ok_or_else(|| invalid_launch_error().to_owned())?
         .to_owned();
     let title = launch
         .get("title")
@@ -104,7 +109,7 @@ fn validate_launch(launch: &Value) -> Result<(String, String, f64, f64), String>
         .map(str::trim)
         .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
         .map(|t| t.chars().take(120).collect::<String>())
-        .unwrap_or_else(|| "Keyline 小工具".to_owned());
+        .unwrap_or_else(|| crate::i18n::tr("Keyline 小工具", "Keyline Micro-Tool").to_owned());
     let width = launch
         .get("width")
         .and_then(Value::as_f64)
@@ -237,7 +242,11 @@ pub(super) async fn open_or_toggle_tool_window(
     if boot.send(launch).await.is_err() {
         destroy(app, &label);
         let _ = pinned.destroy();
-        return Err("无法加载独立工具窗口。".into());
+        return Err(crate::i18n::tr(
+            "无法加载独立工具窗口。",
+            "Could not load the standalone tool window.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -256,14 +265,22 @@ pub(super) async fn open_pinned_tool(
             | super::DESKTOP_PET_WINDOW_LABEL
     ) && !is_pinned_label(window.label())
     {
-        return Err("当前窗口无法打开独立工具窗口。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无法打开独立工具窗口。",
+            "This window cannot open a standalone tool window.",
+        )
+        .into());
     }
     if serde_json::to_vec(&launch)
         .map_err(friendly)?
         .len()
         > MAX_LAUNCH_BYTES
     {
-        return Err("工具启动数据过大，无法打开独立窗口。".into());
+        return Err(crate::i18n::tr(
+            "工具启动数据过大，无法打开独立窗口。",
+            "Tool launch data is too large to open a standalone window.",
+        )
+        .into());
     }
     let (tool_id, title, width, height) = validate_launch(&launch)?;
     let always_on_top = launch
@@ -316,7 +333,11 @@ pub(super) async fn open_pinned_tool(
     if boot.send(launch).await.is_err() {
         destroy(app, &label);
         let _ = pinned.destroy();
-        return Err("无法加载独立工具窗口。".into());
+        return Err(crate::i18n::tr(
+            "无法加载独立工具窗口。",
+            "Could not load the standalone tool window.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -336,21 +357,33 @@ pub(super) async fn open_pinned_screenshot(
             | super::DESKTOP_PET_WINDOW_LABEL
     ) && !is_pinned_label(window.label())
     {
-        return Err("当前窗口无法创建屏幕贴图。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无法创建屏幕贴图。",
+            "This window cannot create a pinned screenshot.",
+        )
+        .into());
     }
     if serde_json::to_vec(&launch)
         .map_err(friendly)?
         .len()
         > MAX_LAUNCH_BYTES
     {
-        return Err("贴图数据过大，无法置顶显示。".into());
+        return Err(crate::i18n::tr(
+            "贴图数据过大，无法置顶显示。",
+            "Screenshot data is too large to pin.",
+        )
+        .into());
     }
     let has_image = launch
         .get("imageBase64")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
     if !has_image {
-        return Err("缺少有效的截图图像数据。".into());
+        return Err(crate::i18n::tr(
+            "缺少有效的截图图像数据。",
+            "Missing valid screenshot image data.",
+        )
+        .into());
     }
 
     let (width, height) = compute_pinned_shot_size(
@@ -397,7 +430,7 @@ pub(super) async fn open_pinned_screenshot(
         );
 
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
-        .title("屏幕贴图")
+        .title(crate::i18n::tr("屏幕贴图", "Pinned Screenshot"))
         .inner_size(width, height)
         .min_inner_size(80.0, 60.0)
         .visible(false)
@@ -433,7 +466,11 @@ pub(super) async fn open_pinned_screenshot(
     if boot.send(launch).await.is_err() {
         destroy(app, &label);
         let _ = pinned.destroy();
-        return Err("无法加载屏幕贴图窗口。".into());
+        return Err(crate::i18n::tr(
+            "无法加载屏幕贴图窗口。",
+            "Could not load the pinned screenshot window.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -451,7 +488,10 @@ async fn show_window(window: &WebviewWindow) -> Result<(), String> {
             let _ = send.try_send(result.map_err(friendly));
         })
         .map_err(friendly)?;
-    ready.recv().await.ok_or("无法显示独立工具窗口。")?
+    ready.recv().await.ok_or(crate::i18n::tr(
+        "无法显示独立工具窗口。",
+        "Could not show the standalone tool window.",
+    ))?
 }
 
 #[tauri::command]
@@ -468,7 +508,10 @@ pub(super) async fn set_pinned_always_on_top(
                 let mut windows = state.0.lock().map_err(friendly)?;
                 let entry = windows
                     .get_mut(target.label())
-                    .ok_or("此窗口不是独立工具窗口。")?;
+                    .ok_or(crate::i18n::tr(
+                        "此窗口不是独立工具窗口。",
+                        "This window is not a standalone tool window.",
+                    ))?;
                 #[cfg(not(target_os = "macos"))]
                 target.set_always_on_top(enabled).map_err(friendly)?;
                 entry.always_on_top = enabled;
@@ -480,7 +523,10 @@ pub(super) async fn set_pinned_always_on_top(
             let _ = send.try_send(update());
         })
         .map_err(friendly)?;
-    ready.recv().await.ok_or("无法更新窗口置顶状态。")?
+    ready.recv().await.ok_or(crate::i18n::tr(
+        "无法更新窗口置顶状态。",
+        "Could not update window always-on-top state.",
+    ))?
 }
 
 #[tauri::command]
@@ -492,11 +538,17 @@ pub(super) async fn take_pinned_tool(window: WebviewWindow) -> Result<Value, Str
         .map_err(friendly)?
         .get_mut(window.label())
         .and_then(|entry| entry.boot.take().map(|rx| (rx, entry.always_on_top)))
-        .ok_or("此工具窗口没有待加载的内容。")?;
-    let mut payload = boot
-        .recv()
-        .await
-        .ok_or_else(|| "无法加载独立工具窗口。".to_owned())?;
+        .ok_or(crate::i18n::tr(
+            "此工具窗口没有待加载的内容。",
+            "This tool window has no pending content to load.",
+        ))?;
+    let mut payload = boot.recv().await.ok_or_else(|| {
+        crate::i18n::tr(
+            "无法加载独立工具窗口。",
+            "Could not load the standalone tool window.",
+        )
+        .to_owned()
+    })?;
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("alwaysOnTop".into(), Value::Bool(always_on_top));
     }
@@ -510,10 +562,14 @@ pub(super) fn resize_pinned_screenshot(
     height: f64,
 ) -> Result<(), String> {
     if !is_pinned_shot_label(window.label()) {
-        return Err("仅屏幕贴图窗口支持缩放。".into());
+        return Err(crate::i18n::tr(
+            "仅屏幕贴图窗口支持缩放。",
+            "Only pinned screenshot windows can be resized.",
+        )
+        .into());
     }
     if !width.is_finite() || !height.is_finite() {
-        return Err("无效的缩放尺寸。".into());
+        return Err(crate::i18n::tr("无效的缩放尺寸。", "Invalid resize dimensions.").into());
     }
     let next_w = width.clamp(80.0, 1600.0).round();
     let next_h = height.clamp(60.0, 1100.0).round();
@@ -547,7 +603,11 @@ pub(super) fn close_pinned_tool(window: WebviewWindow) -> Result<(), String> {
         .map(|w| w.contains_key(window.label()))
         .unwrap_or(false);
     if !exists {
-        return Err("此窗口不是独立工具窗口。".into());
+        return Err(crate::i18n::tr(
+            "此窗口不是独立工具窗口。",
+            "This window is not a standalone tool window.",
+        )
+        .into());
     }
     window.close().map_err(friendly)
 }

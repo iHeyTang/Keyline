@@ -15,6 +15,7 @@ import {
 } from "../../packages/agent/a2ui.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
+import { useI18n } from "../shared/i18n";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { InlineA2UIToolWindow } from "./InlineA2UIToolWindow";
 import { KeylineA2UIRenderer, type A2UIResolvedActionState } from "./KeylineA2UIRenderer";
@@ -98,6 +99,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   turnAttachments,
   fallback,
 }: InlineA2UICardProps) {
+  const { tr } = useI18n();
   const interaction = useMatterReplyInteraction();
   const [dataModel, setDataModel] = useState<Record<string, unknown>>(() => ({ ...surface.dataModel }));
   const [sending, setSending] = useState(false);
@@ -180,12 +182,14 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         const ctx = resolveActionContext(spec.context, dm);
         const href = isSafeA2UIHref(ctx.href ?? ctx.url);
         if (!href) {
-          return { disabled: true, title: "链接地址无效", actionKind: "link" };
+          return { disabled: true, title: tr("链接地址无效", "Invalid link URL"), actionKind: "link" };
         }
         return {
           actionKind: "link",
           tooltip: {
-            heading: href.toLowerCase().startsWith("keyline://") ? "在 Keyline 内打开" : "打开外部链接",
+            heading: href.toLowerCase().startsWith("keyline://")
+              ? tr("在 Keyline 内打开", "Open in Keyline")
+              : tr("打开外部链接", "Open external link"),
             preview: formatA2UIActionPreview(href, { maxLines: 2, maxChars: 140 }),
             tone: "link",
           },
@@ -198,7 +202,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         return {
           actionKind: "copy",
           tooltip: {
-            heading: "复制到剪贴板",
+            heading: tr("复制到剪贴板", "Copy to clipboard"),
             preview: formatA2UIActionPreview(text, { maxLines: 3, maxChars: 140 }) || undefined,
             tone: "copy",
           },
@@ -208,7 +212,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         return {
           actionKind: "overview",
           tooltip: {
-            heading: "打开任务概览面板",
+            heading: tr("打开任务概览面板", "Open task overview panel"),
             tone: "link",
           },
         };
@@ -233,12 +237,18 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       const waitCurrent = Boolean(ctx.waitCurrent) && !isMatterClosed && !isMatterWaiting && !superseded && Boolean(interaction.onWaitMatter);
       const carryCount = ctx.carryAttachments === false ? 0 : (turnAttachments?.length ?? 0);
       const heading = closeCurrent
-        ? "收口当前任务并打开「新建任务」弹窗"
+        ? tr("收口当前任务并打开「新建任务」弹窗", "Complete current task and open \"New Task\" dialog")
         : waitCurrent
-          ? "搁置当前任务并打开「新建任务」弹窗"
+          ? tr("搁置当前任务并打开「新建任务」弹窗", "Shelve current task and open \"New Task\" dialog")
           : (carryCount > 0
-            ? `打开「新建任务」弹窗（已预填并带入 ${carryCount} 个附件）`
-            : "打开「新建任务」弹窗（已预填内容）");
+            ? tr(
+                "打开「新建任务」弹窗（已预填并带入 {count} 个附件）",
+                carryCount === 1
+                  ? "Open \"New Task\" dialog (prefilled with {count} attachment)"
+                  : "Open \"New Task\" dialog (prefilled with {count} attachments)",
+                { count: carryCount },
+              )
+            : tr("打开「新建任务」弹窗（已预填内容）", "Open \"New Task\" dialog (prefilled)"));
       const previewSource = rawText || rawTitle;
       return {
         actionKind: "new_task",
@@ -253,13 +263,18 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     // Close-matter action (only valid inside an open, latest Matter turn)
     if (isCloseMatterA2UIAction(name)) {
       if (!interaction.matterId) {
-        return { disabled: true, title: "仅可在任务会话中标记完成", actionKind: "close" };
+        return { disabled: true, title: tr("仅可在任务会话中标记完成", "Can only mark complete inside a task thread"), actionKind: "close" };
       }
       if (isMatterClosed) {
-        return { disabled: true, labelOverride: "已完成", title: "该任务已标记完成", actionKind: "close" };
+        return {
+          disabled: true,
+          labelOverride: tr("已完成", "Completed"),
+          title: tr("该任务已标记完成", "This task is already marked complete"),
+          actionKind: "close",
+        };
       }
       if (superseded) {
-        return { disabled: true, title: "已有新对话，历史轮次操作已锁定", actionKind: "close" };
+        return { disabled: true, title: tr("已有新对话，历史轮次操作已锁定", "Newer turns exist; actions from earlier turns are locked"), actionKind: "close" };
       }
       if (sending || interaction.busy || !interaction.onCloseMatter) {
         return { disabled: true, actionKind: "close" };
@@ -267,8 +282,8 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return {
         actionKind: "close",
         tooltip: {
-          heading: "标记当前任务为已完成",
-          preview: "不会发送新消息，仅收口当前任务状态",
+          heading: tr("标记当前任务为已完成", "Mark current task as completed"),
+          preview: tr("不会发送新消息，仅收口当前任务状态", "Updates task status only without sending a new message"),
           tone: "close",
         },
       };
@@ -277,16 +292,21 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     // Wait/shelve-matter action (only valid inside an open, non-shelved latest Matter turn)
     if (isWaitMatterA2UIAction(name)) {
       if (!interaction.matterId) {
-        return { disabled: true, title: "仅可在任务会话中搁置任务", actionKind: "wait" };
+        return { disabled: true, title: tr("仅可在任务会话中搁置任务", "Can only shelve inside a task thread"), actionKind: "wait" };
       }
       if (isMatterClosed) {
-        return { disabled: true, title: "该任务已标记完成", actionKind: "wait" };
+        return { disabled: true, title: tr("该任务已标记完成", "This task is already marked complete"), actionKind: "wait" };
       }
       if (isMatterWaiting) {
-        return { disabled: true, labelOverride: "已搁置", title: "该任务已搁置", actionKind: "wait" };
+        return {
+          disabled: true,
+          labelOverride: tr("已搁置", "Shelved"),
+          title: tr("该任务已搁置", "This task is already shelved"),
+          actionKind: "wait",
+        };
       }
       if (superseded) {
-        return { disabled: true, title: "已有新对话，历史轮次操作已锁定", actionKind: "wait" };
+        return { disabled: true, title: tr("已有新对话，历史轮次操作已锁定", "Newer turns exist; actions from earlier turns are locked"), actionKind: "wait" };
       }
       if (sending || interaction.busy || !interaction.onWaitMatter) {
         return { disabled: true, actionKind: "wait" };
@@ -298,10 +318,12 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return {
         actionKind: "wait",
         tooltip: {
-          heading: "移入「已搁置」",
+          heading: tr("移入「已搁置」", "Move to Shelved"),
           preview: rawReason
-            ? `直接搁置并备注：${formatA2UIActionPreview(rawReason, { maxLines: 2, maxChars: 120 })}`
-            : "直接移入「已搁置」，不占眼前待办",
+            ? tr("直接搁置并备注：{reason}", "Shelve directly with note: {reason}", {
+                reason: formatA2UIActionPreview(rawReason, { maxLines: 2, maxChars: 120 }),
+              })
+            : tr("直接移入「已搁置」，不占眼前待办", "Move directly to Shelved to keep your active list clear"),
           tone: "wait",
         },
       };
@@ -309,10 +331,10 @@ export const InlineA2UICard = memo(function InlineA2UICard({
 
     // Prompt-sending / prefill / other mutating actions lock once superseded by a newer turn or after closing
     if (superseded) {
-      return { disabled: true, title: "已有新对话，历史轮次操作已锁定" };
+      return { disabled: true, title: tr("已有新对话，历史轮次操作已锁定", "Newer turns exist; actions from earlier turns are locked") };
     }
     if (isMatterClosed) {
-      return { disabled: true, title: "该任务已标记完成" };
+      return { disabled: true, title: tr("该任务已标记完成", "This task is already marked complete") };
     }
     if (sending || interaction.busy) {
       return { disabled: true };
@@ -328,7 +350,9 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return {
         actionKind: "prefill",
         tooltip: {
-          heading: interaction.onPrefillPrompt ? "填入输入框（不会立即发送）" : "复制模板到剪贴板",
+          heading: interaction.onPrefillPrompt
+            ? tr("填入输入框（不会立即发送）", "Fill input box (won't send immediately)")
+            : tr("复制模板到剪贴板", "Copy template to clipboard"),
           preview: preview || undefined,
           tone: interaction.onPrefillPrompt ? "prefill" : "copy",
         },
@@ -341,7 +365,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         return {
           actionKind: "prefill",
           tooltip: {
-            heading: "填入输入框（不会立即发送）",
+            heading: tr("填入输入框（不会立即发送）", "Fill input box (won't send immediately)"),
             preview: preview || undefined,
             tone: "prefill",
           },
@@ -350,7 +374,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return {
         actionKind: "send",
         tooltip: {
-          heading: "点击后将直接发送给伙伴",
+          heading: tr("点击后将直接发送给伙伴", "Click to send directly to Partner"),
           preview: preview || undefined,
           tone: "send",
         },
@@ -363,7 +387,9 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return {
         actionKind: "link",
         tooltip: {
-          heading: fallbackHref.toLowerCase().startsWith("keyline://") ? "在 Keyline 内打开" : "打开外部链接",
+          heading: fallbackHref.toLowerCase().startsWith("keyline://")
+            ? tr("在 Keyline 内打开", "Open in Keyline")
+            : tr("打开外部链接", "Open external link"),
           preview: formatA2UIActionPreview(fallbackHref, { maxLines: 2, maxChars: 140 }),
           tone: "link",
         },
@@ -374,14 +400,14 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return {
         actionKind: "send",
         tooltip: {
-          heading: "点击后将直接发送给伙伴",
+          heading: tr("点击后将直接发送给伙伴", "Click to send directly to Partner"),
           preview: fallbackPreview,
           tone: "send",
         },
       };
     }
     return undefined;
-  }, [interaction, isMatterClosed, isMatterWaiting, sending, superseded, surface.surfaceId, turnAttachments]);
+  }, [interaction, isMatterClosed, isMatterWaiting, sending, superseded, surface.surfaceId, tr, turnAttachments]);
 
   const handleUserAction = useCallback((action: A2UIUserAction) => {
     const name = action.actionName.trim().toLowerCase();
@@ -425,8 +451,14 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         }
         flashFeedback(
           carriedAttachments.length > 0
-            ? `已带入 ${carriedAttachments.length} 个附件并打开「新建任务」`
-            : "已打开「新建任务」并预填内容",
+            ? tr(
+                "已带入 {count} 个附件并打开「新建任务」",
+                carriedAttachments.length === 1
+                  ? "Opened \"New Task\" with {count} attachment"
+                  : "Opened \"New Task\" with {count} attachments",
+                { count: carriedAttachments.length },
+              )
+            : tr("已打开「新建任务」并预填内容", "Opened \"New Task\" with prefilled content"),
           "ok",
         );
       };
@@ -469,7 +501,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       if (href) {
         onOpenLink(href);
       } else {
-        flashFeedback("链接地址无效或不被支持", "warn");
+        flashFeedback(tr("链接地址无效或不被支持", "Invalid or unsupported link URL"), "warn");
       }
       return;
     }
@@ -479,8 +511,8 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       const text = typeof raw === "string" ? raw : JSON.stringify(raw);
       if (text) {
         void navigator.clipboard.writeText(text).then(
-          () => flashFeedback("已复制到剪贴板", "ok"),
-          () => flashFeedback("复制失败", "warn"),
+          () => flashFeedback(tr("已复制到剪贴板", "Copied to clipboard"), "ok"),
+          () => flashFeedback(tr("复制失败", "Copy failed"), "warn"),
         );
       }
       return;
@@ -508,10 +540,10 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       void Promise.resolve(interaction.onCloseMatter())
         .then(() => {
           setClosedLocally(true);
-          flashFeedback("任务已标记完成", "ok");
+          flashFeedback(tr("任务已标记完成", "Task marked as completed"), "ok");
         })
         .catch(() => {
-          flashFeedback("操作失败，请稍后重试", "warn");
+          flashFeedback(tr("操作失败，请稍后重试", "Action failed, please try again later"), "warn");
         })
         .finally(() => {
           setSending(false);
@@ -528,10 +560,10 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       void Promise.resolve(interaction.onWaitMatter(rawReason ? { reason: rawReason } : undefined))
         .then(() => {
           setShelvedLocally(true);
-          flashFeedback("任务已移入「已搁置」", "ok");
+          flashFeedback(tr("任务已移入「已搁置」", "Task moved to Shelved"), "ok");
         })
         .catch(() => {
-          flashFeedback("操作失败，请稍后重试", "warn");
+          flashFeedback(tr("操作失败，请稍后重试", "Action failed, please try again later"), "warn");
         })
         .finally(() => {
           setSending(false);
@@ -545,11 +577,11 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       if (interaction.onPrefillPrompt) {
         const outcome = interaction.onPrefillPrompt(prompt);
         if (outcome === "appended") {
-          flashFeedback("已保留原草稿，并在末尾追加模板", "info");
+          flashFeedback(tr("已保留原草稿，并在末尾追加模板", "Kept your draft and appended the template at the end"), "info");
         }
       } else {
         void navigator.clipboard.writeText(prompt).then(
-          () => flashFeedback("已复制指令", "ok"),
+          () => flashFeedback(tr("已复制指令", "Prompt copied"), "ok"),
           () => {},
         );
       }
@@ -563,10 +595,10 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         setSending(true);
         void Promise.resolve(interaction.onSendPrompt(prompt))
           .then(() => {
-            flashFeedback("已发送继续指令", "ok");
+            flashFeedback(tr("已发送继续指令", "Follow-up sent"), "ok");
           })
           .catch(() => {
-            flashFeedback("发送失败，请稍后重试", "warn");
+            flashFeedback(tr("发送失败，请稍后重试", "Failed to send, please try again later"), "warn");
           })
           .finally(() => {
             setSending(false);
@@ -574,7 +606,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       } else if (interaction.onPrefillPrompt) {
         const outcome = interaction.onPrefillPrompt(prompt);
         if (outcome === "appended") {
-          flashFeedback("已保留原草稿，并在末尾追加模板", "info");
+          flashFeedback(tr("已保留原草稿，并在末尾追加模板", "Kept your draft and appended the template at the end"), "info");
         }
       }
       return;
@@ -590,10 +622,10 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     if (fallbackPrompt && interaction.onSendPrompt) {
       setSending(true);
       void Promise.resolve(interaction.onSendPrompt(fallbackPrompt))
-        .then(() => flashFeedback("已发送", "ok"))
+        .then(() => flashFeedback(tr("已发送", "Sent"), "ok"))
         .finally(() => setSending(false));
     }
-  }, [flashFeedback, interaction, isMatterClosed, isMatterWaiting, onOpenLink, sending, superseded, turnAttachments]);
+  }, [flashFeedback, interaction, isMatterClosed, isMatterWaiting, onOpenLink, sending, superseded, tr, turnAttachments]);
 
   return (
     <A2UIErrorBoundary resetKey={surfaceResetKey} contextLabel="InlineA2UICard" fallback={fallback}>

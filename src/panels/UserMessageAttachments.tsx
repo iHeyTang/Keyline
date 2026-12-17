@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useState } from "react";
+import { useI18n } from "../shared/i18n";
 import { artifactPosterUrl } from "./agent-image";
 import {
   FileTypeIcon,
@@ -23,6 +24,7 @@ function UserImageThumb({
   single: boolean;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
+  const { tr } = useI18n();
   const { url, stage, handleMediaError } = useArtifactMediaSource(artifact, true);
   const [loaded, setLoaded] = useState(false);
 
@@ -33,8 +35,8 @@ function UserImageThumb({
       data-single={single || undefined}
       data-loaded={loaded || undefined}
       data-failed={stage === "failed" || undefined}
-      title={`查看图片 ${artifact.name}`}
-      aria-label={`预览图片 ${artifact.name}`}
+      title={tr("查看图片 {name}", "View image {name}", { name: artifact.name })}
+      aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
       onClick={() => onOpenPreview(artifact)}
     >
       {url && stage !== "failed" ? (
@@ -52,7 +54,7 @@ function UserImageThumb({
           <span>{artifact.name}</span>
         </span>
       ) : (
-        <span className="pp-user-image-loading" role="status" aria-label="正在加载图片" />
+        <span className="pp-user-image-loading" role="status" aria-label={tr("正在加载图片", "Loading image")} />
       )}
       {stage !== "failed" && (
         <span className="pp-user-image-caption">{artifact.name}</span>
@@ -70,6 +72,7 @@ function UserVideoThumb({
   single: boolean;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
+  const { tr } = useI18n();
   const posterUrl = artifactPosterUrl(artifact);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -79,8 +82,8 @@ function UserVideoThumb({
       <button
         type="button"
         className="pp-user-file-chip"
-        title={`预览 ${artifact.name}`}
-        aria-label={`预览附件 ${artifact.name}`}
+        title={tr("预览 {name}", "Preview {name}", { name: artifact.name })}
+        aria-label={tr("预览附件 {name}", "Preview attachment {name}", { name: artifact.name })}
         onClick={() => onOpenPreview(artifact)}
       >
         <span className="pp-user-file-chip-icon" aria-hidden="true">
@@ -100,8 +103,8 @@ function UserVideoThumb({
       className="pp-user-image-thumb pp-user-video-thumb"
       data-single={single || undefined}
       data-loaded={loaded || undefined}
-      title={`查看视频 ${artifact.name}`}
-      aria-label={`预览视频 ${artifact.name}`}
+      title={tr("查看视频 {name}", "View video {name}", { name: artifact.name })}
+      aria-label={tr("预览视频 {name}", "Preview video {name}", { name: artifact.name })}
       onClick={() => onOpenPreview(artifact)}
     >
       <img
@@ -129,6 +132,7 @@ export function UserMessageAttachments({
   attachments: AgentArtifactFile[];
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
+  const { tr } = useI18n();
   if (!attachments.length) return null;
 
   const tauri = isTauri();
@@ -177,8 +181,8 @@ export function UserMessageAttachments({
                 key={file.id}
                 type="button"
                 className="pp-user-file-chip"
-                title={`预览 ${file.name}`}
-                aria-label={`预览附件 ${file.name}`}
+                title={tr("预览 {name}", "Preview {name}", { name: file.name })}
+                aria-label={tr("预览附件 {name}", "Preview attachment {name}", { name: file.name })}
                 onClick={() => onOpenPreview(file)}
               >
                 <span className="pp-user-file-chip-icon" aria-hidden="true">

@@ -24,6 +24,7 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import type { SettingsPageId } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
+import { useI18n } from "../shared/i18n";
 
 interface FulltextMessageHit {
   messageId: string;
@@ -152,6 +153,7 @@ export function CommandPaletteModal({
   onOpenCheatsheet?: () => void;
   onOpenQuickStart?: () => void;
 }) {
+  const { tr, locale } = useI18n();
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const [fulltext, setFulltext] = useState<FulltextSearchResult>({ messages: [], memories: [] });
@@ -219,109 +221,110 @@ export function CommandPaletteModal({
   const items = useMemo<CommandPaletteActionItem[]>(() => {
     const q = query.trim().toLowerCase();
     const out: CommandPaletteActionItem[] = [];
+    const quickCommandsGroup = tr("快捷操作", "Quick Commands");
 
     const quickCommands: CommandPaletteActionItem[] = [
       {
         id: "cmd:new-task",
-        group: "快捷操作",
-        title: "新建后台任务",
-        subtitle: "交办给最合适的伙伴在后台自动推进",
+        group: quickCommandsGroup,
+        title: tr("新建后台任务", "New Background Task"),
+        subtitle: tr("交办给最合适的伙伴在后台自动推进", "Assign to the best-fit Partner to run in the background"),
         keywords: ["task", "renwu", "新建", "任务", "派发"],
         onSelect: onNewTask,
       },
       ...(onNewProject
         ? [{
             id: "cmd:new-project",
-            group: "快捷操作",
-            title: "新建项目空间",
-            subtitle: "隔离业务目录、AGENTS.md 规范、Wiki 资料库与任务流",
-            keywords: ["project", "xiangmu", "wiki", "agents", "新建项目", "项目", "空间"],
+            group: quickCommandsGroup,
+            title: tr("新建项目空间", "New Project Workspace"),
+            subtitle: tr("隔离业务目录、AGENTS.md 规范、Wiki 资料库与任务流", "Isolate working folder, AGENTS.md guidelines, Wiki, and task streams"),
+            keywords: ["project", "xiangmu", "wiki", "agents", "workspace", "新建项目", "项目", "空间"],
             onSelect: onNewProject,
           }]
         : []),
       {
         id: "cmd:new-partner",
-        group: "快捷操作",
-        title: "一句话新建伙伴",
-        subtitle: "用自然语言自动装配人设、提示词与技能",
+        group: quickCommandsGroup,
+        title: tr("一句话新建伙伴", "Create Partner in One Sentence"),
+        subtitle: tr("用自然语言自动装配人设、提示词与技能", "Auto-configure persona, prompt, and Skills from natural language"),
         keywords: ["partner", "agent", "huoban", "新建伙伴", "智能体"],
         onSelect: onNewPartner,
       },
       {
         id: "cmd:new-playbook",
-        group: "快捷操作",
-        title: "新建快捷指令（手动一键 · AI）",
-        subtitle: "把常用提问存成 `/` 指令，在对话、右键与闪派里一键调用",
-        keywords: ["playbook", "workflow", "slash", "流程", "指令", "模板", "快捷指令"],
+        group: quickCommandsGroup,
+        title: tr("新建快捷指令（手动一键 · AI）", "New Quick Action (One-Click · AI)"),
+        subtitle: tr("把常用提问存成 `/` 指令，在对话、右键与闪派里一键调用", "Save frequent prompts as `/` commands for chat, Context Panel, and Quick Dispatch"),
+        keywords: ["playbook", "workflow", "slash", "quick action", "流程", "指令", "模板", "快捷指令"],
         onSelect: onNewPlaybook,
       },
       ...(onNewMicroTool
         ? [{
             id: "cmd:new-micro-tool",
-            group: "快捷操作",
-            title: "新建小工具（纯本地 · 0 Token）",
-            subtitle: "把固定规则加工做成离线小工具，零消耗秒出结果，人和伙伴都能用",
-            keywords: ["micro", "tool", "vibe", "小工具", "工具", "脚本"],
+            group: quickCommandsGroup,
+            title: tr("新建小工具（纯本地 · 0 Token）", "New Micro-Tool (Local · 0 Tokens)"),
+            subtitle: tr("把固定规则加工做成离线小工具，零消耗秒出结果，人和伙伴都能用", "Turn deterministic workflows into offline Micro-Tools with zero token cost for you and Partners"),
+            keywords: ["micro", "micro-tool", "tool", "vibe", "小工具", "工具", "脚本"],
             onSelect: onNewMicroTool,
           }]
         : []),
       {
         id: "cmd:new-schedule",
-        group: "快捷操作",
-        title: "新建自动化（定时 / 监听自动跑）",
-        subtitle: "无人值守按周期执行或监听新文件，支持先过小工具预筛省流",
-        keywords: ["schedule", "cron", "dingshi", "定时", "周期", "自动化"],
+        group: quickCommandsGroup,
+        title: tr("新建自动化（定时 / 监听自动跑）", "New Automation (Scheduled / Watcher)"),
+        subtitle: tr("无人值守按周期执行或监听新文件，支持先过小工具预筛省流", "Run unattended on schedules or watch new files, with optional Micro-Tool pre-filtering"),
+        keywords: ["schedule", "cron", "automation", "watcher", "dingshi", "定时", "周期", "自动化"],
         onSelect: onNewSchedule,
       },
       {
         id: "cmd:inbox",
-        group: "快捷操作",
-        title: "打开任务 · 待我处理",
-        subtitle: "集中处理待拍板审批、待验收交付与已看未处理事项",
+        group: quickCommandsGroup,
+        title: tr("打开任务 · 待我处理", "Open Tasks · Action Required"),
+        subtitle: tr("集中处理待拍板审批、待验收交付与已看未处理事项", "Handle Needs Decision approvals, Pending Review deliverables, and unresolved matters"),
         shortcut: `${modKey}1`,
-        keywords: ["inbox", "shoujianxiang", "收件箱", "任务", "待我处理", "审批", "待办"],
+        keywords: ["inbox", "shoujianxiang", "needs decision", "pending review", "收件箱", "任务", "待我处理", "审批", "待办"],
         onSelect: () => onNavigate("inbox"),
       },
       {
         id: "cmd:tasks",
-        group: "快捷操作",
-        title: "打开任务工作台",
-        subtitle: "查看推进中大盘、已搁置任务与项目视角",
-        keywords: ["tasks", "renwu", "任务列表", "推进中", "已搁置", "搁置", "等待中"],
+        group: quickCommandsGroup,
+        title: tr("打开任务工作台", "Open Tasks Workspace"),
+        subtitle: tr("查看推进中大盘、已搁置任务与项目视角", "View In Progress overview, paused tasks, and project views"),
+        keywords: ["tasks", "matters", "renwu", "workspace", "任务列表", "推进中", "已搁置", "搁置", "等待中"],
         onSelect: () => onNavigate("tasks"),
       },
       {
         id: "cmd:chat",
-        group: "快捷操作",
-        title: "切换到伙伴对话",
-        subtitle: "与数字伙伴一对一沟通或管理伙伴配置",
+        group: quickCommandsGroup,
+        title: tr("切换到伙伴对话", "Switch to Partner Chat"),
+        subtitle: tr("与数字伙伴一对一沟通或管理伙伴配置", "Chat 1-on-1 with digital Partners or manage Partner settings"),
         shortcut: `${modKey}2`,
         keywords: ["chat", "partner", "huoban", "对话", "伙伴"],
         onSelect: () => onNavigate("chat"),
       },
       {
         id: "cmd:tools",
-        group: "快捷操作",
-        title: "打开工具工作台",
-        subtitle: "直接使用 0-Token A2UI 小工具、导入 .ktool 或管理自建工具",
+        group: quickCommandsGroup,
+        title: tr("打开工具工作台", "Open Tools Workspace"),
+        subtitle: tr("直接使用 0-Token A2UI 小工具、导入 .ktool 或管理自建工具", "Use 0-Token A2UI Micro-Tools, import .ktool files, or manage custom tools"),
         shortcut: `${modKey}3`,
-        keywords: ["tool", "micro", "a2ui", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
+        keywords: ["tool", "tools", "micro", "micro-tool", "a2ui", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
         onSelect: () => onNavigate("tools"),
       },
       {
         id: "cmd:automations",
-        group: "快捷操作",
-        title: "打开自动化工作台",
-        subtitle: "查看定时执行、文件夹与 GitHub 监听规则及自动拉起的任务",
+        group: quickCommandsGroup,
+        title: tr("打开自动化工作台", "Open Automations Workspace"),
+        subtitle: tr("查看定时执行、文件夹与 GitHub 监听规则及自动拉起的任务", "View scheduled runs, folder & GitHub watchers, and auto-triggered tasks"),
         shortcut: `${modKey}4`,
-        keywords: ["automation", "schedule", "watcher", "cron", "zidonghua", "自动化", "定时", "监听"],
+        keywords: ["automation", "automations", "schedule", "watcher", "cron", "zidonghua", "自动化", "定时", "监听"],
         onSelect: () => onNavigate("automations"),
       },
       {
         id: "cmd:marketplace",
-        group: "快捷操作",
-        title: "打开模板广场与 Remix",
-        subtitle: "浏览官方与社区模板、导入 .kpack 或一键打包分享伙伴与工具",
+        group: quickCommandsGroup,
+        title: tr("打开模板广场与 Remix", "Open Marketplace & Remix"),
+        subtitle: tr("浏览官方与社区模板、导入 .kpack 或一键打包分享伙伴与工具", "Browse official & community templates, import .kpack, or package and share Partners & tools"),
         shortcut: `${modKey}5`,
         keywords: ["marketplace", "market", "template", "remix", "kpack", "share", "广场", "模板", "分享"],
         onSelect: () => onNavigate("marketplace"),
@@ -329,29 +332,31 @@ export function CommandPaletteModal({
       ...(onOpenOrgSwitcher
         ? [{
             id: "cmd:org-switch",
-            group: "快捷操作",
-            title: "切换组织工作区",
-            subtitle: organizations.length > 1 ? `当前共 ${organizations.length} 个组织` : "管理或新建组织工作区",
+            group: quickCommandsGroup,
+            title: tr("切换组织工作区", "Switch Organization Workspace"),
+            subtitle: organizations.length > 1
+              ? tr("当前共 {count} 个组织", "{count} organizations total", { count: organizations.length })
+              : tr("管理或新建组织工作区", "Manage or create organization workspaces"),
             shortcut: isMac ? "⌘⇧O" : "Ctrl+Shift+O",
-            keywords: ["org", "workspace", "zuzhi", "组织", "空间", "切换"],
+            keywords: ["org", "organization", "workspace", "zuzhi", "组织", "空间", "切换"],
             onSelect: onOpenOrgSwitcher,
           }]
         : []),
       ...(caps.screenshotOverlay
         ? [{
             id: "cmd:screenshot",
-            group: "快捷操作",
-            title: "发起全局框选截屏",
-            subtitle: "框选屏幕区域后直接悬浮提问或 OCR 提取",
+            group: quickCommandsGroup,
+            title: tr("发起全局框选截屏", "Capture Screen Region"),
+            subtitle: tr("框选屏幕区域后直接悬浮提问或 OCR 提取", "Select a screen region to ask in a floating overlay or run OCR"),
             keywords: ["screenshot", "capture", "jietu", "截屏", "截图", "ocr"],
             onSelect: () => { void invoke("trigger_screenshot_capture").catch(() => {}); },
           }]
         : []),
       {
         id: "cmd:embedded-browser",
-        group: "快捷操作",
-        title: "打开内置浏览器",
-        subtitle: "在对话流侧边栏中浏览网页，按任务与伙伴自动隔离页签",
+        group: quickCommandsGroup,
+        title: tr("打开内置浏览器", "Open Built-in Browser"),
+        subtitle: tr("在对话流侧边栏中浏览网页，按任务与伙伴自动隔离页签", "Browse the web in the chat sidebar with tabs isolated per task and Partner"),
         keywords: ["browser", "web", "tab", "浏览器", "内置浏览器", "网页", "页签", "接管"],
         onSelect: () => {
           if (onOpenBrowser) onOpenBrowser();
@@ -360,95 +365,103 @@ export function CommandPaletteModal({
       },
       {
         id: "cmd:browser-settings",
-        group: "快捷操作",
-        title: "浏览器设置",
-        subtitle: "统一配置默认搜索引擎、书签栏、常用网站、Chrome 导入与会话数据",
+        group: quickCommandsGroup,
+        title: tr("浏览器设置", "Browser Settings"),
+        subtitle: tr("统一配置默认搜索引擎、书签栏、常用网站、Chrome 导入与会话数据", "Configure default search engine, bookmarks bar, frequent sites, Chrome import, and session data"),
         keywords: ["browser", "chrome", "bookmark", "history", "search", "浏览器设置", "书签", "导入"],
         onSelect: () => onNavigate("settings", "browser"),
       },
       {
         id: "cmd:pet",
-        group: "快捷操作",
-        title: petOpen ? "隐藏桌面宠物" : "召唤桌面宠物",
-        subtitle: "悬浮在桌面的常驻进度与快捷入口",
-        keywords: ["pet", "mofli", "zhuochong", "桌宠"],
+        group: quickCommandsGroup,
+        title: petOpen ? tr("隐藏桌面宠物", "Hide Desktop Pet") : tr("召唤桌面宠物", "Summon Desktop Pet"),
+        subtitle: tr("悬浮在桌面的常驻进度与快捷入口", "Floating desktop companion for live progress and quick access"),
+        keywords: ["pet", "desktop pet", "mofli", "zhuochong", "桌宠"],
         onSelect: onTogglePet,
       },
       {
+        id: "cmd:general",
+        group: quickCommandsGroup,
+        title: tr("通用与界面语言", "General & Display Language"),
+        subtitle: tr("切换简体中文、English 或跟随系统语言，所有窗口即时生效", "Switch between Follow System, Simplified Chinese, and English across all windows"),
+        keywords: ["general", "language", "locale", "i18n", "english", "chinese", "yuyan", "tongyong", "语言", "中英文", "通用", "英文", "中文"],
+        onSelect: () => onNavigate("settings", "general"),
+      },
+      {
         id: "cmd:account",
-        group: "快捷操作",
-        title: "Keyline 账号与在线设备",
-        subtitle: "登录或管理统一的 Keyline 云账号、在线同事工位与跨设备审批",
+        group: quickCommandsGroup,
+        title: tr("Keyline 账号与在线设备", "Keyline Account & Online Devices"),
+        subtitle: tr("登录或管理统一的 Keyline 云账号、在线同事工位与跨设备审批", "Sign in or manage your Keyline cloud account, online workstations, and cross-device approvals"),
         keywords: ["account", "cloud", "login", "device", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "同事工位"],
         onSelect: () => onNavigate("settings", "account"),
       },
       {
         id: "cmd:runtimes",
-        group: "快捷操作",
-        title: "管理执行引擎（CLI / ACP）",
-        subtitle: "安装、登录或检测 Codex、Claude Code、Gemini CLI 等外部引擎",
-        keywords: ["runtime", "cli", "acp", "codex", "claude", "engine", "执行引擎", "引擎"],
+        group: quickCommandsGroup,
+        title: tr("管理执行引擎（CLI / ACP）", "Manage Runtimes (CLI / ACP)"),
+        subtitle: tr("安装、登录或检测 Codex、Claude Code、Gemini CLI 等外部引擎", "Install, sign in to, or detect Codex, Claude Code, Gemini CLI, and other external runtimes"),
+        keywords: ["runtime", "runtimes", "cli", "acp", "codex", "claude", "engine", "执行引擎", "引擎"],
         onSelect: () => onNavigate("settings", "runtimes"),
       },
       {
         id: "cmd:connections",
-        group: "快捷操作",
-        title: "管理外部连接（GitHub / 飞书 / 微信）",
-        subtitle: "在软件层统一接入或切换 GitHub、飞书、微信、企微、钉钉等外部连接",
-        keywords: ["connection", "connector", "github", "feishu", "wechat", "wecom", "dingtalk", "webhook", "外部连接", "渠道", "飞书", "微信"],
+        group: quickCommandsGroup,
+        title: tr("管理外部连接（GitHub / 飞书 / 微信）", "Manage Connections (GitHub / Feishu / WeChat)"),
+        subtitle: tr("在软件层统一接入或切换 GitHub、飞书、微信、企微、钉钉等外部连接", "Connect or switch GitHub, Feishu, WeChat, WeCom, DingTalk, and other external connections"),
+        keywords: ["connection", "connections", "connector", "github", "feishu", "wechat", "wecom", "dingtalk", "webhook", "外部连接", "渠道", "飞书", "微信"],
         onSelect: () => onNavigate("settings", "connections"),
       },
       {
         id: "cmd:notifications",
-        group: "快捷操作",
-        title: "配置通知与提醒",
-        subtitle: "管理系统横幅通知开关与测试通知",
-        keywords: ["notification", "tongzhi", "通知", "提醒"],
+        group: quickCommandsGroup,
+        title: tr("配置通知与提醒", "Notification & Alert Settings"),
+        subtitle: tr("管理系统横幅通知开关与测试通知", "Manage system banner notifications and send test alerts"),
+        keywords: ["notification", "notifications", "alert", "tongzhi", "通知", "提醒"],
         onSelect: () => onNavigate("settings", "notifications"),
       },
       {
         id: "cmd:permissions",
-        group: "快捷操作",
-        title: "管理系统权限",
-        subtitle: "统一查看麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权",
+        group: quickCommandsGroup,
+        title: tr("管理系统权限", "Manage System Permissions"),
+        subtitle: tr("统一查看麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权", "Review microphone, speech recognition, screen recording, accessibility, input monitoring, and notification permissions"),
         keywords: ["permission", "permissions", "privacy", "quanxian", "权限", "麦克风", "语音", "截屏", "辅助功能", "隐私"],
         onSelect: () => onNavigate("settings", "permissions"),
       },
       ...(onOpenCheatsheet
         ? [{
             id: "cmd:cheatsheet",
-            group: "快捷操作",
-            title: "使用指南 · 快捷键",
-            subtitle: "查看全局热键、手势、对话指令与工作台快捷键",
+            group: quickCommandsGroup,
+            title: tr("使用指南 · 快捷键", "Guide · Keyboard Shortcuts"),
+            subtitle: tr("查看全局热键、手势、对话指令与工作台快捷键", "View global hotkeys, gestures, chat commands, and workspace shortcuts"),
             shortcut: `${modKey}/`,
-            keywords: ["shortcut", "cheatsheet", "help", "kuaijiejian", "快捷键", "速查", "帮助", "手势", "指南"],
+            keywords: ["shortcut", "shortcuts", "hotkey", "cheatsheet", "help", "kuaijiejian", "快捷键", "速查", "帮助", "手势", "指南"],
             onSelect: onOpenCheatsheet,
           }]
         : []),
       ...(onOpenQuickStart
         ? [{
             id: "cmd:quickstart",
-            group: "快捷操作",
-            title: "使用指南 · 快速上手",
-            subtitle: "掌握浮窗闪派、框选截屏、右键随境与对话指令",
+            group: quickCommandsGroup,
+            title: tr("使用指南 · 快速上手", "Guide · Quick Start"),
+            subtitle: tr("掌握浮窗闪派、框选截屏、右键随境与对话指令", "Master Quick Dispatch Launcher, screen capture, Context Panel, and chat commands"),
             keywords: ["quickstart", "onboarding", "guide", "tutorial", "shangshou", "新手", "引导", "指南", "教程"],
             onSelect: onOpenQuickStart,
           }]
         : []),
       {
         id: "cmd:open-launcher",
-        group: "快捷操作",
-        title: "唤出浮窗闪派",
-        subtitle: "快速搜索本机应用/文件、零消耗速算或向伙伴快问",
-        keywords: ["launcher", "flash", "shanpai", "浮窗", "闪派", "启动器"],
+        group: quickCommandsGroup,
+        title: tr("唤出浮窗闪派", "Open Quick Dispatch Launcher"),
+        subtitle: tr("快速搜索本机应用/文件、零消耗速算或向伙伴快问", "Quickly search local apps/files, run zero-token utilities, or ask a Partner"),
+        keywords: ["launcher", "quick dispatch", "flash", "shanpai", "浮窗", "闪派", "启动器"],
         onSelect: () => { void invoke("trigger_launcher_open").catch(() => {}); },
       },
       {
         id: "cmd:settings",
-        group: "快捷操作",
-        title: "打开系统设置",
+        group: quickCommandsGroup,
+        title: tr("打开系统设置", "Open Settings"),
         shortcut: `${modKey},`,
-        keywords: ["settings", "shezhi", "设置", "引擎", "通知"],
+        keywords: ["settings", "preferences", "shezhi", "设置", "引擎", "通知"],
         onSelect: () => onNavigate("settings", "runtimes"),
       },
     ];
@@ -469,7 +482,7 @@ export function CommandPaletteModal({
     for (const { p } of matchedPlaybooks) {
       out.push({
         id: `pb:${p.id}`,
-        group: "快捷指令",
+        group: tr("快捷指令", "Quick Actions"),
         title: p.title,
         subtitle: p.description || p.promptTemplate?.slice(0, 64),
         badge: playbookSlashLabel(p),
@@ -487,7 +500,7 @@ export function CommandPaletteModal({
     for (const { a } of matchedAgents) {
       out.push({
         id: `agent:${a.id}`,
-        group: "伙伴",
+        group: tr("伙伴", "Partners"),
         title: a.name,
         subtitle: a.roleTitle || a.description,
         agent: a,
@@ -502,19 +515,19 @@ export function CommandPaletteModal({
     for (const m of matchedMatters) {
       out.push({
         id: `matter:${m.task.id}`,
-        group: "任务",
+        group: tr("任务", "Tasks"),
         title: m.task.title,
         subtitle: m.task.text.slice(0, 64),
         badge: m.matterPhase === "completed"
-          ? "已完成"
+          ? tr("已完成", "Completed")
           : m.matterPhase === "stopped"
-            ? "已停止"
+            ? tr("已停止", "Stopped")
             : m.matterPhase === "cancelled"
-              ? "已终止"
+              ? tr("已终止", "Cancelled")
               : m.matterPhase === "needs_boss"
-                ? "待确认"
+                ? tr("待确认", "Needs Decision")
                 : (m.matterPhase === "running" || m.matterPhase === "planning" || m.matterPhase === "finalizing")
-                  ? "进行中"
+                  ? tr("进行中", "In Progress")
                   : undefined,
         onSelect: () => onSelectMatter(m.task.id),
       });
@@ -529,10 +542,10 @@ export function CommandPaletteModal({
     for (const { doc } of matchedDocs) {
       out.push({
         id: `doc:${doc.id}`,
-        group: "文档与计划",
+        group: tr("文档与计划", "Docs & Plans"),
         title: doc.title,
-        subtitle: (doc.kind === "plan" ? "实施计划" : "交付文档"),
-        badge: doc.kind === "plan" ? "计划" : "文档",
+        subtitle: doc.kind === "plan" ? tr("实施计划", "Implementation Plan") : tr("交付文档", "Deliverable"),
+        badge: doc.kind === "plan" ? tr("计划", "Plan") : tr("文档", "Doc"),
         onSelect: () => onSelectDocument(doc),
       });
     }
@@ -544,10 +557,10 @@ export function CommandPaletteModal({
     for (const s of matchedSchedules) {
       out.push({
         id: `sched:${s.id}`,
-        group: "定时任务",
+        group: tr("定时任务", "Schedules"),
         title: s.title,
         subtitle: describeScheduleRule(s),
-        badge: s.enabled ? "已启用" : "已暂停",
+        badge: s.enabled ? tr("已启用", "Enabled") : tr("已暂停", "Paused"),
         onSelect: () => onSelectSchedule(s),
       });
     }
@@ -563,16 +576,16 @@ export function CommandPaletteModal({
     for (const tool of matchedTools) {
       out.push({
         id: `tool:${tool.id}`,
-        group: "0-Token 小工具",
+        group: tr("0-Token 小工具", "0-Token Micro-Tools"),
         title: tool.title,
         subtitle: tool.description || tool.slug,
         badge: tool.sourceKind === "builtin"
-          ? "A2UI 内置"
+          ? tr("A2UI 内置", "Built-in A2UI")
           : toolSupportsA2UIPanel(tool)
             ? "A2UI"
             : tool.sourceKind === "agent_authored"
-              ? "伙伴自产"
-              : "小工具",
+              ? tr("伙伴自产", "Partner-built")
+              : tr("小工具", "Micro-Tool"),
         onSelect: () => { onRunTool?.(tool); },
       });
     }
@@ -586,18 +599,20 @@ export function CommandPaletteModal({
       for (const proj of matchedProjects) {
         out.push({
           id: `proj:${proj.id}`,
-          group: "项目",
+          group: tr("项目", "Projects"),
           title: proj.name,
-          subtitle: proj.summary || proj.description || proj.defaultCwd || "进入项目任务盘面",
-          badge: proj.activeMatterCount ? `${proj.activeMatterCount} 进行中` : "项目",
+          subtitle: proj.summary || proj.description || proj.defaultCwd || tr("进入项目任务盘面", "Open project task board"),
+          badge: proj.activeMatterCount
+            ? tr("{count} 进行中", "{count} in progress", { count: proj.activeMatterCount })
+            : tr("项目", "Project"),
           onSelect: () => onSelectProject(proj.id),
         });
-        if (q && (q.includes("wiki") || q.includes("agent") || q.includes("资料") || q.includes("规范") || proj.name.toLowerCase().includes(q))) {
+        if (q && (q.includes("wiki") || q.includes("agent") || q.includes("docs") || q.includes("guide") || q.includes("资料") || q.includes("规范") || proj.name.toLowerCase().includes(q))) {
           out.push({
             id: `proj-wiki:${proj.id}`,
-            group: "项目",
-            title: `${proj.name} · 资料库（AGENTS.md & Wiki）`,
-            subtitle: "查看或编辑项目规范与文档型 Wiki",
+            group: tr("项目", "Projects"),
+            title: tr("{name} · 资料库（AGENTS.md & Wiki）", "{name} · Knowledge Base (AGENTS.md & Wiki)", { name: proj.name }),
+            subtitle: tr("查看或编辑项目规范与文档型 Wiki", "View or edit project guidelines and documentation Wiki"),
             badge: "Wiki",
             onSelect: () => onSelectProject(proj.id, { openWiki: true, wikiPath: "AGENTS.md" }),
           });
@@ -609,13 +624,13 @@ export function CommandPaletteModal({
     if (organizations.length > 1 && onSelectOrg) {
       for (const org of organizations) {
         if (org.id === activeOrgId) continue;
-        if (!matchesSimple(org.name, org.mission ?? "", ["组织", "org", "workspace", "切换"])) continue;
+        if (!matchesSimple(org.name, org.mission ?? "", ["组织", "org", "organization", "workspace", "switch", "切换"])) continue;
         out.push({
           id: `org:${org.id}`,
-          group: "切换组织",
-          title: `切换到「${org.name}」`,
+          group: tr("切换组织", "Switch Organization"),
+          title: tr("切换到「{name}」", "Switch to \"{name}\"", { name: org.name }),
           subtitle: org.mission || org.workspaceDir,
-          badge: "组织",
+          badge: tr("组织", "Org"),
           onSelect: () => onSelectOrg(org.id),
         });
       }
@@ -627,7 +642,7 @@ export function CommandPaletteModal({
         for (const hit of (fulltext.wiki ?? []).slice(0, 6)) {
           out.push({
             id: `ft-wiki:${hit.projectId}:${hit.relativePath}`,
-            group: "全文命中 · 项目 Wiki",
+            group: tr("全文命中 · 项目 Wiki", "Full-Text · Project Wiki"),
             title: `${hit.title}`,
             subtitle: `${hit.projectName} · ${hit.relativePath}${hit.snippet ? ` — ${hit.snippet}` : ""}`,
             badge: hit.relativePath === "AGENTS.md" ? "AGENTS.md" : "Wiki",
@@ -645,7 +660,7 @@ export function CommandPaletteModal({
         seenTaskIds.add(hit.taskId);
         out.push({
           id: `ft-task:${hit.taskId}`,
-          group: "全文命中 · 任务",
+          group: tr("全文命中 · 任务", "Full-Text · Tasks"),
           title: hit.title,
           subtitle: hit.snippet,
           onSelect: () => onSelectMatter(hit.taskId),
@@ -657,7 +672,7 @@ export function CommandPaletteModal({
         if (!docObj && !hit.rootTaskId) continue;
         out.push({
           id: `ft-doc:${hit.documentId}`,
-          group: "全文命中 · 文档",
+          group: tr("全文命中 · 文档", "Full-Text · Docs"),
           title: hit.title,
           subtitle: hit.snippet,
           badge: hit.kind.toUpperCase(),
@@ -672,9 +687,9 @@ export function CommandPaletteModal({
         const hitAgent = hit.agentId ? agentsById.get(hit.agentId) : undefined;
         out.push({
           id: `msg:${hit.messageId}`,
-          group: "历史对话",
+          group: tr("历史对话", "Chat History"),
           title: hit.snippet,
-          subtitle: `${hitAgent?.name || hit.channelTitle || "对话"} · ${hit.role === "user" ? "我的消息" : "伙伴回复"}`,
+          subtitle: `${hitAgent?.name || hit.channelTitle || tr("对话", "Chat")} · ${hit.role === "user" ? tr("我的消息", "My message") : tr("伙伴回复", "Partner reply")}`,
           agent: hitAgent,
           onSelect: () => {
             onSelectMessage?.({ messageId: hit.messageId, channelId: hit.channelId, agentId: hit.agentId });
@@ -683,16 +698,16 @@ export function CommandPaletteModal({
       }
       for (const mem of fulltext.memories.slice(0, 5)) {
         const scopeLabel = mem.scope === "global"
-          ? "全局记忆"
+          ? tr("全局记忆", "Global Memory")
           : mem.scope.startsWith("agent:")
-            ? (agentsById.get(mem.scope.slice(6))?.name ?? "伙伴记忆")
+            ? (agentsById.get(mem.scope.slice(6))?.name ?? tr("伙伴记忆", "Partner Memory"))
             : mem.scope;
         out.push({
           id: `mem:${mem.scope}:${mem.key}`,
-          group: "长期记忆",
+          group: tr("长期记忆", "Long-Term Memory"),
           title: mem.value,
           subtitle: `${scopeLabel} · ${mem.key}`,
-          badge: "记忆",
+          badge: tr("记忆", "Memory"),
           onSelect: () => {
             onSelectMemory?.({ scope: mem.scope, key: mem.key });
           },
@@ -727,6 +742,8 @@ export function CommandPaletteModal({
     tools,
     fulltext,
     petOpen,
+    tr,
+    locale,
     onSelectOrg,
     onOpenOrgSwitcher,
     onSelectAgent,
@@ -781,7 +798,7 @@ export function CommandPaletteModal({
         className="pp-cmd-palette-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="全局命令面板"
+        aria-label={tr("全局命令面板", "Global command palette")}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
@@ -809,8 +826,8 @@ export function CommandPaletteModal({
             type="text"
             className="pp-cmd-palette-input"
             value={query}
-            placeholder="搜索伙伴、任务、扩展小工具、/流程、历史对话或记忆…"
-            aria-label="全局搜索与命令"
+            placeholder={tr("搜索伙伴、任务、扩展小工具、/流程、历史对话或记忆…", "Search Partners, tasks, Micro-Tools, /actions, chat history, or memory…")}
+            aria-label={tr("全局搜索与命令", "Global search and commands")}
             onChange={(e) => setQuery(e.target.value)}
             onCompositionStart={ime.onCompositionStart}
             onCompositionEnd={ime.onCompositionEnd}
@@ -820,11 +837,15 @@ export function CommandPaletteModal({
 
         <div ref={listRef} className="pp-cmd-palette-list" role="listbox">
           {fulltextLoading && (
-            <div className="pp-cmd-palette-group" style={{ opacity: 0.72 }}>正在检索历史对话与长期记忆…</div>
+            <div className="pp-cmd-palette-group" style={{ opacity: 0.72 }}>
+              {tr("正在检索历史对话与长期记忆…", "Searching chat history and long-term memory…")}
+            </div>
           )}
           {items.length === 0 ? (
             <div className="pp-cmd-palette-empty">
-              {fulltextLoading ? "正在检索…" : "未找到匹配结果，换个关键词试试。"}
+              {fulltextLoading
+                ? tr("正在检索…", "Searching…")
+                : tr("未找到匹配结果，换个关键词试试。", "No matching results. Try a different keyword.")}
             </div>
           ) : (
             items.map((item, idx) => {
@@ -862,9 +883,9 @@ export function CommandPaletteModal({
         </div>
 
         <div className="pp-cmd-palette-footer">
-          <span>↑↓ 选择</span>
-          <span>↵ 执行</span>
-          <span>Esc 关闭</span>
+          <span>{tr("↑↓ 选择", "↑↓ Navigate")}</span>
+          <span>{tr("↵ 执行", "↵ Select")}</span>
+          <span>{tr("Esc 关闭", "Esc Close")}</span>
         </div>
       </div>
     </div>

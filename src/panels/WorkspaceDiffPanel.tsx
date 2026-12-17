@@ -19,18 +19,25 @@ import {
   reviewQueueStore,
   type ParsedDiffDisplayLine,
 } from "../shared/review-queue";
+import { useI18n, tr as globalTr } from "../shared/i18n";
 import "./review-queue.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
-const STATUS_META: Record<WorkspaceDiffFile["status"], { label: string; tone: string }> = {
-  added: { label: "新增", tone: "add" },
-  modified: { label: "修改", tone: "mod" },
-  deleted: { label: "删除", tone: "del" },
-  renamed: { label: "重命名", tone: "mod" },
-};
+function getStatusMeta(status: WorkspaceDiffFile["status"]): { label: string; tone: string } {
+  switch (status) {
+    case "added":
+      return { label: globalTr("新增", "Added"), tone: "add" };
+    case "modified":
+      return { label: globalTr("修改", "Modified"), tone: "mod" };
+    case "deleted":
+      return { label: globalTr("删除", "Deleted"), tone: "del" };
+    case "renamed":
+      return { label: globalTr("重命名", "Renamed"), tone: "mod" };
+  }
+}
 
 function shortDirLabel(dir?: string): string {
   if (!dir) return "";
@@ -41,10 +48,10 @@ function shortDirLabel(dir?: string): string {
 
 function formatUndoAge(ts: number): string {
   const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (sec < 60) return "刚刚";
+  if (sec < 60) return globalTr("刚刚", "Just now");
   const min = Math.round(sec / 60);
-  if (min < 60) return `${min} 分钟前`;
-  return `${Math.round(min / 60)} 小时前`;
+  if (min < 60) return globalTr("{min} 分钟前", "{min}m ago", { min });
+  return globalTr("{hours} 小时前", "{hours}h ago", { hours: Math.round(min / 60) });
 }
 
 export function WorkspaceDiffPanel({
@@ -68,6 +75,7 @@ export function WorkspaceDiffPanel({
   pluginActions?: readonly ResolvedContextActionContribution[];
   onTriggerPluginAction?: (action: ResolvedContextActionContribution, info: { workspacePath?: string; hasConflicts: boolean }) => void;
 }) {
+  const { tr, isEn } = useI18n();
   const [summary, setSummary] = useState<WorkspaceDiffSummary | null>(null);
   const [deliveryProfile, setDeliveryProfile] = useState<WorkspaceDeliveryProfile | null>(null);
   const [undoSnapshots, setUndoSnapshots] = useState<WorkspaceUndoSnapshot[]>([]);
@@ -149,8 +157,8 @@ export function WorkspaceDiffPanel({
   if (!isReviewable && !notice && !latestUndo && !hasDeliveryFollowup) return null;
 
   const isCodeRepo = deliveryProfile?.profileKind === "code_repo" || Boolean(summary?.isGitWorktree);
-  const panelTitle = deliveryProfile?.panelTitle || (isCodeRepo ? "草稿改动与交付" : "草稿变动与交付");
-  const applyButtonLabel = deliveryProfile?.applyButtonLabel || (isCodeRepo ? "应用到原目录" : "应用到原文件夹");
+  const panelTitle = deliveryProfile?.panelTitle || (isCodeRepo ? tr("草稿改动与交付", "Draft Changes & Delivery") : tr("草稿变动与交付", "Draft Changes & Delivery"));
+  const applyButtonLabel = deliveryProfile?.applyButtonLabel || (isCodeRepo ? tr("应用到原目录", "Apply to Source Directory") : tr("应用到原文件夹", "Apply to Source Folder"));
   const canOpenTerminal = Boolean(deliveryProfile?.capabilities.canOpenTerminal);
   const canCreatePr = Boolean(deliveryProfile?.capabilities.canCreatePr);
   const canCheckCi = Boolean(deliveryProfile?.capabilities.canCheckCi);
@@ -212,21 +220,40 @@ export function WorkspaceDiffPanel({
       if (res.conflicts && res.conflicts.length > 0) {
         setConflicts(res.conflicts);
         setConfirmMode("apply");
-        setError(`检测到目标目录中 ${res.conflicts.length} 个文件已有本地未提交修改或较新提交，已阻止直接覆盖。可改用「提交到新分支」或确认强制覆盖。`);
+        setError(tr(
+          "检测到目标目录中 {count} 个文件已有本地未提交修改或较新提交，已阻止直接覆盖。可改用「提交到新分支」或确认强制覆盖。",
+          "Detected local uncommitted changes or newer commits in {count} file(s) in the target directory. Direct overwrite was blocked. Commit to a new branch instead or confirm force overwrite.",
+          { count: res.conflicts.length },
+        ));
         return;
       }
       setConfirmMode(null);
       if (res.branchName) {
         setCommittedBranch(res.branchName);
         setPrTitle((prev) => prev || `feat: ${res.branchName}`);
-        setNotice(`已提交 ${res.appliedFiles.length} 个文件到新分支 ${res.branchName}${res.commitHash ? ` (${res.commitHash})` : ""}，原工作区零污染`);
+        setNotice(tr(
+          "已提交 {count} 个文件到新分支 {branch}{hash}，原工作区零污染",
+          "Committed {count} file(s) to new branch {branch}{hash}, keeping the original workspace clean",
+          {
+            count: res.appliedFiles.length,
+            branch: res.branchName,
+            hash: res.commitHash ? ` (${res.commitHash})` : "",
+          },
+        ));
       } else {
-        setNotice(`已将 ${res.appliedFiles.length} 个文件改动应用到 ${shortDirLabel(res.targetDir)}（已自动留存撤销快照）`);
+        setNotice(tr(
+          "已将 {count} 个文件改动应用到 {dir}（已自动留存撤销快照）",
+          "Applied changes from {count} file(s) to {dir} (undo snapshot saved automatically)",
+          {
+            count: res.appliedFiles.length,
+            dir: shortDirLabel(res.targetDir),
+          },
+        ));
       }
       await loadDiff();
       onApplied?.();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "应用改动失败。");
+      setError(typeof failure === "string" ? failure : tr("应用改动失败。", "Failed to apply changes."));
     } finally {
       setBusy(false);
     }
@@ -246,13 +273,21 @@ export function WorkspaceDiffPanel({
         snapshotId: snapshot.id,
       });
       const parts: string[] = [];
-      if (res.restoredFiles.length > 0) parts.push(`恢复 ${res.restoredFiles.length} 个原文件`);
-      if (res.removedFiles.length > 0) parts.push(`移除 ${res.removedFiles.length} 个新增文件`);
-      setNotice(`已撤销上次文件改动：${parts.join("，") || "目标目录已还原"}。`);
+      if (res.restoredFiles.length > 0) {
+        parts.push(tr("恢复 {count} 个原文件", "restored {count} original file(s)", { count: res.restoredFiles.length }));
+      }
+      if (res.removedFiles.length > 0) {
+        parts.push(tr("移除 {count} 个新增文件", "removed {count} added file(s)", { count: res.removedFiles.length }));
+      }
+      setNotice(tr(
+        "已撤销上次文件改动：{summary}。",
+        "Undid last file changes: {summary}.",
+        { summary: parts.join(tr("，", ", ")) || tr("目标目录已还原", "target directory restored") },
+      ));
       await loadDiff();
       onApplied?.();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "撤销文件改动失败。");
+      setError(typeof failure === "string" ? failure : tr("撤销文件改动失败。", "Failed to undo file changes."));
     } finally {
       setUndoBusy(false);
     }
@@ -271,9 +306,11 @@ export function WorkspaceDiffPanel({
       });
       setPrResult(res);
       setConfirmMode(null);
-      setNotice(res.alreadyExisted ? `该分支已有关联 PR：${res.prUrl}` : `已推送分支并创建 PR：${res.prUrl}`);
+      setNotice(res.alreadyExisted
+        ? tr("该分支已有关联 PR：{url}", "This branch already has an associated PR: {url}", { url: res.prUrl })
+        : tr("已推送分支并创建 PR：{url}", "Pushed branch and created PR: {url}", { url: res.prUrl }));
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "创建 PR 失败。");
+      setError(typeof failure === "string" ? failure : tr("创建 PR 失败。", "Failed to create PR."));
     } finally {
       setBusy(false);
     }
@@ -294,7 +331,7 @@ export function WorkspaceDiffPanel({
         setError(res.message);
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "检查 CI 状态失败。");
+      setError(typeof failure === "string" ? failure : tr("检查 CI 状态失败。", "Failed to check CI status."));
     } finally {
       setCiBusy(false);
     }
@@ -304,13 +341,24 @@ export function WorkspaceDiffPanel({
     if (!ciResult || ciResult.failedCount === 0) return;
     const failedNames = ciResult.checks.filter((c) => c.state === "fail").map((c) => c.name);
     const lines = [
-      `CI 检查出现 ${ciResult.failedCount} 项失败（${failedNames.join("、")}）${ciResult.prUrl ? `，PR：${ciResult.prUrl}` : ""}，请定位原因并修复：`,
+      tr(
+        "CI 检查出现 {count} 项失败（{names}）{pr}，请定位原因并修复：",
+        "{count} CI check(s) failed ({names}){pr}. Please investigate and fix:",
+        {
+          count: ciResult.failedCount,
+          names: failedNames.join(tr("、", ", ")),
+          pr: ciResult.prUrl ? tr("，PR：{url}", ", PR: {url}", { url: ciResult.prUrl }) : "",
+        },
+      ),
     ];
     if (ciResult.failureLogExcerpt) {
       lines.push("", "```text", ciResult.failureLogExcerpt, "```");
     }
     dispatchComposerTextInsert(lines.join("\n"));
-    setNotice("已将 CI 失败日志填入对话框，发送即可让伙伴排查修复。");
+    setNotice(tr(
+      "已将 CI 失败日志填入对话框，发送即可让伙伴排查修复。",
+      "Inserted the CI failure log into the composer. Send it so your Partner can investigate and fix it.",
+    ));
   };
 
   const handleDiscard = async () => {
@@ -320,11 +368,11 @@ export function WorkspaceDiffPanel({
     try {
       await workspaceRpc("matter_workspace_discard", { taskId });
       setConfirmMode(null);
-      setNotice("已放弃隔离工作区中的所有未应用改动。");
+      setNotice(tr("已放弃隔离工作区中的所有未应用改动。", "Discarded all unapplied changes in the isolated workspace."));
       await loadDiff();
       onApplied?.();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "放弃改动失败。");
+      setError(typeof failure === "string" ? failure : tr("放弃改动失败。", "Failed to discard changes."));
     } finally {
       setBusy(false);
     }
@@ -342,7 +390,7 @@ export function WorkspaceDiffPanel({
     const dir = summary?.workspacePath || deliveryProfile?.workspacePath || deliveryProfile?.targetDir;
     if (!dir) return;
     void invoke("agent_open_terminal_dir", { path: dir }).catch((failure) => {
-      setError(typeof failure === "string" ? failure : "无法打开系统终端。");
+      setError(typeof failure === "string" ? failure : tr("无法打开系统终端。", "Unable to open system terminal."));
     });
   };
 
@@ -366,7 +414,7 @@ export function WorkspaceDiffPanel({
   };
 
   const renderInteractiveDiff = (file: WorkspaceDiffFile) => {
-    const parsedLines = parseUnifiedDiffWithLines(file.diff || "（无文本差异预览）");
+    const parsedLines = parseUnifiedDiffWithLines(file.diff || tr("（无文本差异预览）", "(No text diff preview)"));
     return (
       <div className="pp-diff-code">
         {parsedLines.map((line) => {
@@ -398,8 +446,10 @@ export function WorkspaceDiffPanel({
                   <button
                     type="button"
                     className="pp-diff-add-note-btn"
-                    title="在此行添加修订批注（指哪改哪）"
-                    aria-label={`在 ${file.path}${lineNo ? ` 第 ${lineNo} 行` : ""} 添加批注`}
+                    title={tr("在此行添加修订批注（指哪改哪）", "Add revision note on this line")}
+                    aria-label={lineNo
+                      ? tr("在 {path} 第 {line} 行 添加批注", "Add note on {path} line {line}", { path: file.path, line: lineNo })
+                      : tr("在 {path} 添加批注", "Add note on {path}", { path: file.path })}
                     onClick={() => {
                       setAnnotatingTarget({ filePath: file.path, line });
                       setAnnotatingComment("");
@@ -415,12 +465,12 @@ export function WorkspaceDiffPanel({
 
               {matchingNotes.map((note) => (
                 <div key={note.id} className="pp-diff-inline-note">
-                  <span className="kl-review-kind-pill" data-kind="code_diff">待修订</span>
+                  <span className="kl-review-kind-pill" data-kind="code_diff">{tr("待修订", "Revision")}</span>
                   <span className="pp-diff-inline-note-text">{note.comment}</span>
                   <button
                     type="button"
                     className="kl-review-item-remove"
-                    aria-label="移除该行批注"
+                    aria-label={tr("移除该行批注", "Remove line note")}
                     onClick={() => reviewQueueStore.remove(note.id)}
                   >
                     ×
@@ -434,7 +484,11 @@ export function WorkspaceDiffPanel({
                     type="text"
                     className="kl-review-inline-input"
                     autoFocus
-                    placeholder={`对 ${file.path}${lineNo ? `:${lineNo}` : ""} 写修订意见（回车加入修订篮）…`}
+                    placeholder={tr(
+                      "对 {target} 写修订意见（回车加入修订篮）…",
+                      "Write a revision note for {target} (Enter to add to review queue)…",
+                      { target: `${file.path}${lineNo ? `:${lineNo}` : ""}` },
+                    )}
                     value={annotatingComment}
                     onChange={(e) => setAnnotatingComment(e.target.value)}
                     onKeyDown={(e) => {
@@ -456,7 +510,7 @@ export function WorkspaceDiffPanel({
                       setAnnotatingComment("");
                     }}
                   >
-                    取消
+                    {tr("取消", "Cancel")}
                   </Button>
                   <Button
                     variant="filled"
@@ -464,7 +518,7 @@ export function WorkspaceDiffPanel({
                     disabled={!annotatingComment.trim()}
                     onClick={commitInlineDiffComment}
                   >
-                    加入修订篮
+                    {tr("加入修订篮", "Add to Queue")}
                   </Button>
                 </div>
               )}
@@ -480,7 +534,7 @@ export function WorkspaceDiffPanel({
       className={className ? `pp-diff-panel ${className}` : "pp-diff-panel"}
       data-compact={compact || undefined}
       data-collapsed={isCollapsedBar || undefined}
-      aria-label="草稿变动与交付审阅"
+      aria-label={tr("草稿变动与交付审阅", "Draft Changes & Delivery Review")}
     >
       {isCollapsedBar && summary ? (
         <div className="pp-diff-collapsed-bar">
@@ -493,7 +547,7 @@ export function WorkspaceDiffPanel({
             <span className="pp-diff-chev" aria-hidden="true">›</span>
             <span className="pp-diff-title">{panelTitle}</span>
             <span className="pp-diff-stats">
-              <span>{summary.files.length} 个文件</span>
+              <span>{tr("{count} 个文件", summary.files.length === 1 ? "{count} file" : "{count} files", { count: summary.files.length })}</span>
               {summary.totalAdditions > 0 && <span className="pp-diff-stat-add">+{summary.totalAdditions}</span>}
               {summary.totalDeletions > 0 && <span className="pp-diff-stat-del">-{summary.totalDeletions}</span>}
             </span>
@@ -504,7 +558,7 @@ export function WorkspaceDiffPanel({
               className="pp-text-link"
               onClick={() => openPanel()}
             >
-              查看与批注 ▾
+              {tr("查看与批注 ▾", "Review & Annotate ▾")}
             </button>
             {summary.canApply && (
               <Button
@@ -525,7 +579,7 @@ export function WorkspaceDiffPanel({
               <span className="pp-diff-title">{panelTitle}</span>
               {summary && summary.files.length > 0 && (
                 <span className="pp-diff-stats">
-                  <span>{summary.files.length} 个文件</span>
+                  <span>{tr("{count} 个文件", summary.files.length === 1 ? "{count} file" : "{count} files", { count: summary.files.length })}</span>
                   {summary.totalAdditions > 0 && <span className="pp-diff-stat-add">+{summary.totalAdditions}</span>}
                   {summary.totalDeletions > 0 && <span className="pp-diff-stat-del">-{summary.totalDeletions}</span>}
                 </span>
@@ -555,15 +609,15 @@ export function WorkspaceDiffPanel({
                 <button
                   type="button"
                   className="pp-text-link"
-                  title="在系统终端中接管此工作目录"
+                  title={tr("在系统终端中接管此工作目录", "Open this working directory in system terminal")}
                   onClick={handleOpenTerminal}
                 >
-                  终端接管
+                  {tr("终端接管", "Open Terminal")}
                 </button>
               )}
               {isReviewable && (
                 <button type="button" className="pp-text-link" disabled={loading} onClick={() => { void loadDiff(); }}>
-                  {loading ? "刷新中…" : "刷新"}
+                  {loading ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
                 </button>
               )}
               {collapsible && isReviewable && (
@@ -576,12 +630,12 @@ export function WorkspaceDiffPanel({
                     setCollapsed(true);
                   }}
                 >
-                  收起 ▴
+                  {tr("收起 ▴", "Collapse ▴")}
                 </button>
               )}
               {!isReviewable && notice && (
                 <button type="button" className="pp-text-link" onClick={() => setNotice(null)}>
-                  关闭
+                  {tr("关闭", "Close")}
                 </button>
               )}
             </div>
@@ -593,7 +647,10 @@ export function WorkspaceDiffPanel({
           {latestUndo && (
             <div className="pp-diff-undo-bar">
               <span>
-                最近应用：{latestUndo.label}（{formatUndoAge(latestUndo.createdAt)}）
+                {tr("最近应用：{label}（{age}）", "Last applied: {label} ({age})", {
+                  label: latestUndo.label,
+                  age: formatUndoAge(latestUndo.createdAt),
+                })}
               </span>
               <Button
                 variant="capsule"
@@ -601,7 +658,7 @@ export function WorkspaceDiffPanel({
                 disabled={undoBusy || busy}
                 onClick={() => { void handleUndoLatest(latestUndo); }}
               >
-                {undoBusy ? "撤销中…" : "撤销本次文件改动"}
+                {undoBusy ? tr("撤销中…", "Undoing…") : tr("撤销本次文件改动", "Undo File Changes")}
               </Button>
             </div>
           )}
@@ -612,7 +669,7 @@ export function WorkspaceDiffPanel({
                 <span>
                   {prResult?.prUrl || deliveryProfile?.git?.prUrl ? (
                     <>
-                      已关联 PR：
+                      {tr("已关联 PR：", "Linked PR: ")}
                       <button
                         type="button"
                         className="pp-text-link"
@@ -621,11 +678,11 @@ export function WorkspaceDiffPanel({
                           if (url) void invoke("agent_runtime_open_url", { url }).catch(() => {});
                         }}
                       >
-                        {prResult?.prNumber ? `#${prResult.prNumber}` : (deliveryProfile?.git?.prNumber ? `#${deliveryProfile.git.prNumber}` : "在 GitHub 打开")}
+                        {prResult?.prNumber ? `#${prResult.prNumber}` : (deliveryProfile?.git?.prNumber ? `#${deliveryProfile.git.prNumber}` : tr("在 GitHub 打开", "Open on GitHub"))}
                       </button>
                     </>
                   ) : (
-                    <>当前分支：<code>{activePrBranch}</code></>
+                    <>{tr("当前分支：", "Current branch: ")}<code>{activePrBranch}</code></>
                   )}
                 </span>
                 <div className="pp-diff-confirm-btns">
@@ -636,7 +693,7 @@ export function WorkspaceDiffPanel({
                       disabled={busy}
                       onClick={() => setConfirmMode("pr")}
                     >
-                      一键创建 PR
+                      {tr("一键创建 PR", "Create PR")}
                     </Button>
                   )}
                   {canCheckCi && (prResult?.prUrl || deliveryProfile?.git?.prUrl || committedBranch) && (
@@ -646,7 +703,7 @@ export function WorkspaceDiffPanel({
                       disabled={ciBusy}
                       onClick={() => { void handleInspectCi(); }}
                     >
-                      {ciBusy ? "检查 CI…" : "查看 CI 检查"}
+                      {ciBusy ? tr("检查 CI…", "Checking CI…") : tr("查看 CI 检查", "View CI Checks")}
                     </Button>
                   )}
                   {ciResult && ciResult.failedCount > 0 && (
@@ -655,7 +712,7 @@ export function WorkspaceDiffPanel({
                       size="small"
                       onClick={handleSendCiFailureToPartner}
                     >
-                      把 CI 失败日志发给伙伴修复
+                      {tr("把 CI 失败日志发给伙伴修复", "Send CI Failure Log to Partner")}
                     </Button>
                   )}
                 </div>
@@ -664,7 +721,7 @@ export function WorkspaceDiffPanel({
               {confirmMode === "pr" && (
                 <div className="pp-diff-confirm-bar">
                   <span className="pp-diff-confirm-copy" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                    <span>PR 标题：</span>
+                    <span>{tr("PR 标题：", "PR title:")}</span>
                     <input
                       type="text"
                       className="pp-set-input"
@@ -676,10 +733,10 @@ export function WorkspaceDiffPanel({
                   </span>
                   <div className="pp-diff-confirm-btns">
                     <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
-                      取消
+                      {tr("取消", "Cancel")}
                     </Button>
                     <Button variant="filled" size="small" disabled={busy} onClick={() => { void handleCreatePr(); }}>
-                      {busy ? "推送并创建中…" : "推送分支并创建 PR"}
+                      {busy ? tr("推送并创建中…", "Pushing & creating…") : tr("推送分支并创建 PR", "Push Branch & Create PR")}
                     </Button>
                   </div>
                 </div>
@@ -704,7 +761,7 @@ export function WorkspaceDiffPanel({
                 {summary.files.map((file) => {
                   const isExpanded = expandedPaths.has(file.path);
                   const isChecked = selectedPaths.has(file.path);
-                  const meta = STATUS_META[file.status];
+                  const meta = getStatusMeta(file.status);
                   const fileNoteCount = queuedReviews.filter(
                     (item) => item.locator.kind === "code_diff" && item.locator.filePath === file.path,
                   ).length;
@@ -716,7 +773,7 @@ export function WorkspaceDiffPanel({
                             type="checkbox"
                             className="pp-diff-checkbox"
                             checked={isChecked}
-                            aria-label={`选择 ${file.path}`}
+                            aria-label={tr("选择 {path}", "Select {path}", { path: file.path })}
                             onChange={() => toggleSelect(file.path)}
                           />
                         )}
@@ -730,13 +787,20 @@ export function WorkspaceDiffPanel({
                           <span className="pp-diff-status-tag" data-tone={meta.tone}>{meta.label}</span>
                           <span className="pp-diff-file-path" title={file.path}>{file.path}</span>
                           {fileNoteCount > 0 && (
-                            <span className="kl-review-dock-count" title={`此文件有 ${fileNoteCount} 条待修订批注`}>
+                            <span
+                              className="kl-review-dock-count"
+                              title={tr(
+                                "此文件有 {count} 条待修订批注",
+                                fileNoteCount === 1 ? "{count} revision note on this file" : "{count} revision notes on this file",
+                                { count: fileNoteCount },
+                              )}
+                            >
                               {fileNoteCount}
                             </span>
                           )}
                           <span className="pp-diff-file-nums">
                             {file.binary ? (
-                              <span className="pp-diff-bin">二进制</span>
+                              <span className="pp-diff-bin">{tr("二进制", "Binary")}</span>
                             ) : (
                               <>
                                 {file.additions > 0 && <span className="pp-diff-stat-add">+{file.additions}</span>}
@@ -750,7 +814,13 @@ export function WorkspaceDiffPanel({
                         <div className="pp-diff-code-wrap">
                           {renderInteractiveDiff(file)}
                           {file.truncated && (
-                            <div className="pp-diff-truncated">内容较长已截断预览，可点击右上角「{revealInFileManagerLabel()}」查看完整文件。</div>
+                            <div className="pp-diff-truncated">
+                              {tr(
+                                "内容较长已截断预览，可点击右上角「{action}」查看完整文件。",
+                                "Preview truncated for length. Click \"{action}\" in the top-right to view the full file.",
+                                { action: revealInFileManagerLabel() },
+                              )}
+                            </div>
                           )}
                         </div>
                       )}
@@ -764,18 +834,26 @@ export function WorkspaceDiffPanel({
                   <div className="pp-diff-confirm-bar">
                     <span className="pp-diff-confirm-copy">
                       {conflicts.length > 0 ? (
-                        <>冲突文件：<code>{conflicts.slice(0, 4).join("、")}{conflicts.length > 4 ? ` 等 ${conflicts.length} 个` : ""}</code></>
+                        <>
+                          {tr("冲突文件：", "Conflicting files: ")}
+                          <code>
+                            {conflicts.slice(0, 4).join(tr("、", ", "))}
+                            {conflicts.length > 4 ? tr(" 等 {count} 个", " and {count} total", { count: conflicts.length }) : ""}
+                          </code>
+                        </>
+                      ) : isEn ? (
+                        <>Apply <strong>{selectedPaths.size}</strong> {selectedPaths.size === 1 ? "file" : "files"} to <code>{shortDirLabel(summary.targetDir)}</code>? (An undo snapshot will be saved automatically)</>
                       ) : (
                         <>确认将 <strong>{selectedPaths.size}</strong> 个文件应用到 <code>{shortDirLabel(summary.targetDir)}</code>？（应用前会自动留存撤销快照）</>
                       )}
                     </span>
                     <div className="pp-diff-confirm-btns">
                       <Button variant="text" size="small" disabled={busy} onClick={() => { setConflicts([]); setConfirmMode(null); }}>
-                        取消
+                        {tr("取消", "Cancel")}
                       </Button>
                       {isCodeRepo && conflicts.length > 0 && (
                         <Button variant="glass" size="small" disabled={busy} onClick={() => setConfirmMode("branch")}>
-                          改为提交到新分支
+                          {tr("改为提交到新分支", "Commit to New Branch Instead")}
                         </Button>
                       )}
                       <Button
@@ -785,14 +863,14 @@ export function WorkspaceDiffPanel({
                         disabled={busy}
                         onClick={() => { void handleApply({ force: conflicts.length > 0 }); }}
                       >
-                        {busy ? "应用中…" : conflicts.length > 0 ? "强制覆盖" : "确认应用"}
+                        {busy ? tr("应用中…", "Applying…") : conflicts.length > 0 ? tr("强制覆盖", "Force Overwrite") : tr("确认应用", "Confirm Apply")}
                       </Button>
                     </div>
                   </div>
                 ) : confirmMode === "branch" ? (
                   <div className="pp-diff-confirm-bar">
                     <span className="pp-diff-confirm-copy" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                      <span>新分支名：</span>
+                      <span>{tr("新分支名：", "New branch:")}</span>
                       <input
                         type="text"
                         className="pp-set-input pp-set-input-mono"
@@ -804,7 +882,7 @@ export function WorkspaceDiffPanel({
                     </span>
                     <div className="pp-diff-confirm-btns">
                       <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
-                        取消
+                        {tr("取消", "Cancel")}
                       </Button>
                       <Button
                         variant="filled"
@@ -812,19 +890,21 @@ export function WorkspaceDiffPanel({
                         disabled={busy || !branchName.trim()}
                         onClick={() => { void handleApply({ branchName: branchName.trim() }); }}
                       >
-                        {busy ? "提交中…" : "创建分支并提交"}
+                        {busy ? tr("提交中…", "Committing…") : tr("创建分支并提交", "Create Branch & Commit")}
                       </Button>
                     </div>
                   </div>
                 ) : confirmMode === "discard" ? (
                   <div className="pp-diff-confirm-bar">
-                    <span className="pp-diff-confirm-copy">确认放弃该草稿区中的所有未应用变动？此操作不可撤销。</span>
+                    <span className="pp-diff-confirm-copy">
+                      {tr("确认放弃该草稿区中的所有未应用变动？此操作不可撤销。", "Discard all unapplied changes in this draft workspace? This action cannot be undone.")}
+                    </span>
                     <div className="pp-diff-confirm-btns">
                       <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
-                        取消
+                        {tr("取消", "Cancel")}
                       </Button>
                       <Button variant="glass" size="small" data-destructive="" disabled={busy} onClick={() => { void handleDiscard(); }}>
-                        {busy ? "清理中…" : "确认放弃"}
+                        {busy ? tr("清理中…", "Discarding…") : tr("确认放弃", "Confirm Discard")}
                       </Button>
                     </div>
                   </div>
@@ -832,13 +912,17 @@ export function WorkspaceDiffPanel({
                   <div className="pp-diff-actions-row">
                     {summary.targetDir && (
                       <span className="pp-diff-target-hint" title={summary.targetDir}>
-                        目标：{shortDirLabel(summary.targetDir)} · 点击任意代码行右侧 + 可添加定点批注
+                        {tr(
+                          "目标：{dir} · 点击任意代码行右侧 + 可添加定点批注",
+                          "Target: {dir} · Click + next to any code line to add an inline note",
+                          { dir: shortDirLabel(summary.targetDir) },
+                        )}
                       </span>
                     )}
                     <div className="pp-diff-action-btns">
                       {summary.canDiscard && (
                         <Button variant="text" size="small" data-destructive="" onClick={() => setConfirmMode("discard")}>
-                          放弃改动
+                          {tr("放弃改动", "Discard Changes")}
                         </Button>
                       )}
                       {summary.canApply && isCodeRepo && (
@@ -851,7 +935,7 @@ export function WorkspaceDiffPanel({
                             setConfirmMode("branch");
                           }}
                         >
-                          提交到新分支
+                          {tr("提交到新分支", "Commit to New Branch")}
                         </Button>
                       )}
                       {summary.canApply && (

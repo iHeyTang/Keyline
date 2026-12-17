@@ -13,6 +13,7 @@ import {
   computeTurnDetailsPopoverPosition,
   type TurnDetailsPopoverPosition,
 } from "../shared/turn-details-presentation";
+import { useI18n } from "../shared/i18n";
 
 export interface TurnDetailsButtonProps {
   run?: Run;
@@ -47,6 +48,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
   provider,
   agent,
 }: TurnDetailsButtonProps) {
+  const { tr, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TurnDetailsPopoverPosition>({
     bottom: 64,
@@ -138,7 +140,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
       return buildTurnDetailsFromRun(run, { provider, agent });
     }
     return null;
-  }, [open, matterRun, run, provider, agent]);
+  }, [open, matterRun, run, provider, agent, locale]);
 
   if (!run && !matterRun) return null;
 
@@ -149,7 +151,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
   return (
     <>
       <Tooltip
-        content={open ? false : "本轮详情"}
+        content={open ? false : tr("本轮详情", "Turn details")}
         placement="up"
         renderAnchor={(tooltipProps) => (
           <button
@@ -158,7 +160,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
             type="button"
             className="pp-msg-action-btn pp-msg-icon-btn"
             data-active={open || undefined}
-            aria-label="本轮详情"
+            aria-label={tr("本轮详情", "Turn details")}
             aria-haspopup="dialog"
             aria-expanded={open}
             aria-controls={open ? popoverId : undefined}
@@ -175,7 +177,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
           id={popoverId}
           className="pp-turn-details-popover"
           role="dialog"
-          aria-label="本轮任务详情"
+          aria-label={tr("本轮任务详情", "Turn execution details")}
           data-placement={position.placement}
           style={{
             ...(position.top !== undefined ? { top: position.top } : {}),
@@ -185,7 +187,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
           }}
         >
           <div className="pp-turn-details-head">
-            <span className="pp-turn-details-title">本轮详情</span>
+            <span className="pp-turn-details-title">{tr("本轮详情", "Turn Details")}</span>
             <span className="pp-turn-details-status" data-tone={details.statusTone}>
               <span className="pp-turn-details-status-dot" aria-hidden="true" />
               <span>{details.statusLabel}</span>
@@ -194,7 +196,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
 
           <div className="pp-turn-details-section">
             <div className="pp-turn-details-row">
-              <span className="pp-turn-details-key">模型</span>
+              <span className="pp-turn-details-key">{tr("模型", "Model")}</span>
               <span
                 className="pp-turn-details-val pp-mono"
                 data-muted={details.modelIsFallback || undefined}
@@ -205,7 +207,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
             </div>
             {details.engineLabel && (
               <div className="pp-turn-details-row">
-                <span className="pp-turn-details-key">引擎</span>
+                <span className="pp-turn-details-key">{tr("引擎", "Runtime")}</span>
                 <span className="pp-turn-details-val" title={details.engineLabel}>
                   {details.engineLabel}
                 </span>
@@ -215,10 +217,10 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
 
           <div className="pp-turn-details-section" data-divided="">
             <div className="pp-turn-details-subhead">
-              <span>Token 用量</span>
+              <span>{tr("Token 用量", "Token Usage")}</span>
               {details.tokens.totalCompactLabel && (
                 <span className="pp-turn-details-total pp-mono">
-                  共 {details.tokens.totalCompactLabel}
+                  {tr("共 {total}", "Total {total}", { total: details.tokens.totalCompactLabel })}
                 </span>
               )}
             </div>
@@ -226,13 +228,13 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
               <>
                 <div className="pp-turn-details-token-grid">
                   <div className="pp-turn-details-token-card">
-                    <span className="pp-turn-details-token-label">输入</span>
+                    <span className="pp-turn-details-token-label">{tr("输入", "Input")}</span>
                     <span className="pp-turn-details-token-num pp-mono">
                       {details.tokens.inputLabel ?? "—"}
                     </span>
                   </div>
                   <div className="pp-turn-details-token-card">
-                    <span className="pp-turn-details-token-label">输出</span>
+                    <span className="pp-turn-details-token-label">{tr("输出", "Output")}</span>
                     <span className="pp-turn-details-token-num pp-mono">
                       {details.tokens.outputLabel ?? "—"}
                     </span>
@@ -240,7 +242,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
                 </div>
                 {details.tokens.cachedInputLabel && (
                   <div className="pp-turn-details-row">
-                    <span className="pp-turn-details-key">缓存命中</span>
+                    <span className="pp-turn-details-key">{tr("缓存命中", "Cache Read")}</span>
                     <span className="pp-turn-details-val pp-mono">
                       {details.tokens.cachedInputLabel}
                     </span>
@@ -248,7 +250,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
                 )}
                 {details.tokens.cacheWriteLabel && (
                   <div className="pp-turn-details-row">
-                    <span className="pp-turn-details-key">缓存写入</span>
+                    <span className="pp-turn-details-key">{tr("缓存写入", "Cache Write")}</span>
                     <span className="pp-turn-details-val pp-mono">
                       {details.tokens.cacheWriteLabel}
                     </span>
@@ -256,7 +258,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
                 )}
                 {details.tokens.reasoningLabel && (
                   <div className="pp-turn-details-row">
-                    <span className="pp-turn-details-key">推理思考</span>
+                    <span className="pp-turn-details-key">{tr("推理思考", "Reasoning")}</span>
                     <span className="pp-turn-details-val pp-mono">
                       {details.tokens.reasoningLabel}
                     </span>
@@ -264,7 +266,7 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
                 )}
                 {details.tokens.costLabel && (
                   <div className="pp-turn-details-row">
-                    <span className="pp-turn-details-key">预估费用</span>
+                    <span className="pp-turn-details-key">{tr("预估费用", "Est. Cost")}</span>
                     <span className="pp-turn-details-val pp-mono">
                       {details.tokens.costLabel}
                     </span>
@@ -275,13 +277,13 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
               <>
                 {details.tokens.costLabel && (
                   <div className="pp-turn-details-row">
-                    <span className="pp-turn-details-key">预估费用</span>
+                    <span className="pp-turn-details-key">{tr("预估费用", "Est. Cost")}</span>
                     <span className="pp-turn-details-val pp-mono">
                       {details.tokens.costLabel}
                     </span>
                   </div>
                 )}
-                <div className="pp-turn-details-empty">本次执行未上报 Token 用量</div>
+                <div className="pp-turn-details-empty">{tr("本次执行未上报 Token 用量", "No token usage reported for this run")}</div>
               </>
             )}
           </div>
@@ -290,19 +292,19 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
             <div className="pp-turn-details-section" data-divided="">
               {details.durationLabel && (
                 <div className="pp-turn-details-row">
-                  <span className="pp-turn-details-key">耗时</span>
+                  <span className="pp-turn-details-key">{tr("耗时", "Duration")}</span>
                   <span className="pp-turn-details-val pp-mono">{details.durationLabel}</span>
                 </div>
               )}
               {details.toolsSummary && (
                 <div className="pp-turn-details-row">
-                  <span className="pp-turn-details-key">工具调用</span>
+                  <span className="pp-turn-details-key">{tr("工具调用", "Tool Calls")}</span>
                   <span className="pp-turn-details-val pp-mono">{details.toolsSummary}</span>
                 </div>
               )}
               {details.finishedAtLabel && (
                 <div className="pp-turn-details-row">
-                  <span className="pp-turn-details-key">完成时间</span>
+                  <span className="pp-turn-details-key">{tr("完成时间", "Finished At")}</span>
                   <span className="pp-turn-details-val pp-mono">{details.finishedAtLabel}</span>
                 </div>
               )}

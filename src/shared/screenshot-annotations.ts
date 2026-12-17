@@ -1,9 +1,29 @@
+import { tr } from "./i18n.ts";
+
 export type AnnotationTool = "none" | "rect" | "arrow" | "mosaic";
 
 export const ANNOTATION_COLORS = [
-  { id: "red", value: "#ef4444", label: "红色" },
-  { id: "amber", value: "#f59e0b", label: "橙黄" },
-  { id: "blue", value: "#2563eb", label: "蓝色" },
+  {
+    id: "red" as const,
+    value: "#ef4444" as const,
+    get label(): string {
+      return tr("红色", "Red");
+    },
+  },
+  {
+    id: "amber" as const,
+    value: "#f59e0b" as const,
+    get label(): string {
+      return tr("橙黄", "Amber");
+    },
+  },
+  {
+    id: "blue" as const,
+    value: "#2563eb" as const,
+    get label(): string {
+      return tr("蓝色", "Blue");
+    },
+  },
 ] as const;
 
 export type AnnotationColor = (typeof ANNOTATION_COLORS)[number]["value"];
@@ -230,7 +250,7 @@ export function loadPngBase64Image(base64: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("无法加载截图内容。"));
+    img.onerror = () => reject(new Error(tr("无法加载截图内容。", "Failed to load screenshot image.")));
     img.src = base64.startsWith("data:") ? base64 : `data:image/png;base64,${base64}`;
   });
 }

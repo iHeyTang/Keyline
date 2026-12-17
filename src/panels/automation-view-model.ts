@@ -13,6 +13,7 @@ import type {
   TaskProject,
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
+import { getIntlLocale, isEnglish, tr } from "../shared/i18n.ts";
 import { resolveMatterInteractionState } from "../shared/matter-disposition.ts";
 import { describeScheduleRule } from "../shared/schedule-helpers.ts";
 
@@ -54,8 +55,18 @@ export function summarizeAutomationsNavActivity(
       ? "running"
       : "idle";
   const parts: string[] = [];
-  if (attentionCount > 0) parts.push(`${attentionCount} 项待处理`);
-  if (runningCount > 0) parts.push(`${runningCount} 项运行中`);
+  if (attentionCount > 0) {
+    parts.push(
+      tr(
+        "{count} 项待处理",
+        attentionCount === 1 ? "{count} needs attention" : "{count} need attention",
+        { count: attentionCount },
+      ),
+    );
+  }
+  if (runningCount > 0) {
+    parts.push(tr("{count} 项运行中", "{count} running", { count: runningCount }));
+  }
   return {
     status,
     runningCount,
@@ -98,32 +109,32 @@ export function parseAutomationRuleKey(
 
 export function formatAutomationRuleKindLabel(kind: AutomationRuleKind): string {
   switch (kind) {
-    case "schedule": return "定时执行";
-    case "watcher": return "文件夹监听";
-    case "github_watcher": return "GitHub 监听";
-    case "signal_flow": return "事件触发";
+    case "schedule": return tr("定时执行", "Scheduled");
+    case "watcher": return tr("文件夹监听", "Folder Watcher");
+    case "github_watcher": return tr("GitHub 监听", "GitHub Watcher");
+    case "signal_flow": return tr("事件触发", "Event Trigger");
   }
 }
 
 export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
   switch (kind) {
-    case "feishu_bitable": return "飞书多维表格";
-    case "connector_event": return "外部渠道消息";
-    case "micro_tool": return "小工具轮询";
-    case "github_repo": return "GitHub 仓库";
-    case "web_url": return "网页变更";
-    case "folder": return "本地目录";
-    case "webhook": return "Webhook 回调";
+    case "feishu_bitable": return tr("飞书多维表格", "Feishu Bitable");
+    case "connector_event": return tr("外部渠道消息", "Channel Message");
+    case "micro_tool": return tr("小工具轮询", "Micro-Tool Poll");
+    case "github_repo": return tr("GitHub 仓库", "GitHub Repo");
+    case "web_url": return tr("网页变更", "Webpage Change");
+    case "folder": return tr("本地目录", "Local Folder");
+    case "webhook": return tr("Webhook 回调", "Webhook");
   }
 }
 
 export function formatSignalTargetKindLabel(kind: SignalTargetConfig["kind"]): string {
   switch (kind) {
-    case "run_micro_tool": return "0-Token 小工具";
-    case "create_matter": return "新建任务";
-    case "wake_or_create_matter": return "续接/新建任务";
-    case "write_knowledge": return "写入知识库/记忆";
-    case "execute_action": return "触发外部动作";
+    case "run_micro_tool": return tr("0-Token 小工具", "0-Token Micro-Tool");
+    case "create_matter": return tr("新建任务", "Create Task");
+    case "wake_or_create_matter": return tr("续接/新建任务", "Resume / Create Task");
+    case "write_knowledge": return tr("写入知识库/记忆", "Write to Knowledge / Memory");
+    case "execute_action": return tr("触发外部动作", "Trigger External Action");
   }
 }
 
@@ -249,10 +260,18 @@ export function formatAutomationTriggerTime(timestampMs: number, nowMs = Date.no
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const dayDiff = Math.round((startOfToday - startOfDate) / 86_400_000);
-  if (dayDiff === 0) return `今天 ${hm}`;
-  if (dayDiff === 1) return `昨天 ${hm}`;
+  if (dayDiff === 0) return tr("今天 {hm}", "Today {hm}", { hm });
+  if (dayDiff === 1) return tr("昨天 {hm}", "Yesterday {hm}", { hm });
   if (date.getFullYear() === now.getFullYear()) {
+    if (isEnglish()) {
+      const monthDay = new Intl.DateTimeFormat(getIntlLocale(), { month: "short", day: "numeric" }).format(date);
+      return `${monthDay} ${hm}`;
+    }
     return `${date.getMonth() + 1}月${date.getDate()}日 ${hm}`;
+  }
+  if (isEnglish()) {
+    const fullDate = new Intl.DateTimeFormat(getIntlLocale(), { year: "numeric", month: "short", day: "numeric" }).format(date);
+    return `${fullDate} ${hm}`;
   }
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${hm}`;
 }
@@ -272,88 +291,121 @@ export type UnifiedAutomationRule =
   | { readonly kind: "github_watcher"; readonly id: string; readonly enabled: boolean; readonly githubWatcher: GitHubWatcher }
   | { readonly kind: "signal_flow"; readonly id: string; readonly enabled: boolean; readonly flow: SignalFlowRule };
 
-const BASE_STARTER_SCENARIOS: readonly AutomationStarterScenario[] = [
-  {
-    id: "feishu-bitable-flow",
-    kind: "signal_flow",
-    badge: "连线流",
-    title: "飞书表格自动接单并收尾回写",
-    description: "定时增量检测飞书多维表格中待排查记录，去重立项修复并在你拍板后回写状态",
-    prompt: "盯住飞书多维表格里状态为待排查的记录，自动建任务修复并在收尾时提 PR 并把状态改为待验证",
-  },
-  {
-    id: "morning-brief",
-    kind: "schedule",
-    badge: "定时执行",
-    title: "每日动态简报",
-    description: "每个工作日 9:00 汇总昨日重要动态并整理成简报",
-    prompt: "每个工作日早上 9:00 汇总昨日重要动态并整理成简报",
-  },
-  {
-    id: "invoice-watch",
-    kind: "watcher",
-    badge: "文件夹触发",
-    title: "新发票自动提取",
-    description: "下载文件夹出现新 PDF 发票时，自动提取金额与明细",
-    prompt: "监听下载文件夹出现新 PDF 发票时自动提取金额和明细",
-  },
-];
+function getBaseStarterScenarios(): AutomationStarterScenario[] {
+  return [
+    {
+      id: "feishu-bitable-flow",
+      kind: "signal_flow",
+      badge: tr("连线流", "Signal Flow"),
+      title: tr("飞书表格自动接单并收尾回写", "Auto-handle Feishu Bitable rows & sync status"),
+      description: tr(
+        "定时增量检测飞书多维表格中待排查记录，去重立项修复并在你拍板后回写状态",
+        "Poll Feishu Bitable for rows pending investigation, deduplicate and create tasks, and write back status after your approval",
+      ),
+      prompt: tr(
+        "盯住飞书多维表格里状态为待排查的记录，自动建任务修复并在收尾时提 PR 并把状态改为待验证",
+        "Watch Feishu Bitable for rows marked pending investigation, automatically create tasks to fix them, open a PR when done, and update the status to pending verification",
+      ),
+    },
+    {
+      id: "morning-brief",
+      kind: "schedule",
+      badge: tr("定时执行", "Scheduled"),
+      title: tr("每日动态简报", "Daily Digest"),
+      description: tr(
+        "每个工作日 9:00 汇总昨日重要动态并整理成简报",
+        "Summarize yesterday's key updates into a brief every weekday at 9:00",
+      ),
+      prompt: tr(
+        "每个工作日早上 9:00 汇总昨日重要动态并整理成简报",
+        "Every weekday at 9:00 AM, summarize yesterday's key updates into a brief",
+      ),
+    },
+    {
+      id: "invoice-watch",
+      kind: "watcher",
+      badge: tr("文件夹触发", "Folder Trigger"),
+      title: tr("新发票自动提取", "Auto-extract New Invoices"),
+      description: tr(
+        "下载文件夹出现新 PDF 发票时，自动提取金额与明细",
+        "Automatically extract amounts and line items when new PDF invoices arrive in Downloads",
+      ),
+      prompt: tr(
+        "监听下载文件夹出现新 PDF 发票时自动提取金额和明细",
+        "Watch the Downloads folder for new PDF invoices and automatically extract amounts and line items",
+      ),
+    },
+  ];
+}
 
 export function buildAutomationStarterScenarios(projectName?: string | null): readonly AutomationStarterScenario[] {
+  const baseScenarios = getBaseStarterScenarios();
   const cleanProject = typeof projectName === "string" ? projectName.trim() : "";
-  if (!cleanProject) return BASE_STARTER_SCENARIOS;
+  if (!cleanProject) return baseScenarios;
   return [
     {
       id: "project-weekly-digest",
       kind: "schedule",
-      badge: "定时执行",
-      title: "项目周报汇总",
-      description: `每周一 9:30 梳理「${cleanProject}」上周进展与下周重点`,
-      prompt: `每周一早上 9:30 梳理项目「${cleanProject}」上周工作进展并生成周报`,
+      badge: tr("定时执行", "Scheduled"),
+      title: tr("项目周报汇总", "Weekly Project Digest"),
+      description: tr(
+        "每周一 9:30 梳理「{project}」上周进展与下周重点",
+        'Every Monday at 9:30, summarize last week\'s progress and next week\'s priorities for "{project}"',
+        { project: cleanProject },
+      ),
+      prompt: tr(
+        "每周一早上 9:30 梳理项目「{project}」上周工作进展并生成周报",
+        'Every Monday at 9:30 AM, review last week\'s progress for project "{project}" and generate a weekly report',
+        { project: cleanProject },
+      ),
     },
-    BASE_STARTER_SCENARIOS[1]!,
-    BASE_STARTER_SCENARIOS[2]!,
+    baseScenarios[1]!,
+    baseScenarios[2]!,
   ];
 }
 
 export function formatWatcherFolderLabel(rawPath: string): string {
   const trimmed = rawPath.trim().replace(/[\\/]+$/, "");
-  if (!trimmed) return "指定文件夹";
+  if (!trimmed) return tr("指定文件夹", "Selected Folder");
   const lower = trimmed.toLowerCase();
-  if (lower === "~/downloads" || /\/downloads$/i.test(trimmed)) return "下载文件夹";
-  if (lower === "~/desktop" || /\/desktop$/i.test(trimmed)) return "桌面";
-  if (lower === "~/documents" || /\/documents$/i.test(trimmed)) return "文档文件夹";
-  if (lower === "~/pictures" || /\/pictures$/i.test(trimmed)) return "图片文件夹";
+  if (lower === "~/downloads" || /\/downloads$/i.test(trimmed)) return tr("下载文件夹", "Downloads");
+  if (lower === "~/desktop" || /\/desktop$/i.test(trimmed)) return tr("桌面", "Desktop");
+  if (lower === "~/documents" || /\/documents$/i.test(trimmed)) return tr("文档文件夹", "Documents");
+  if (lower === "~/pictures" || /\/pictures$/i.test(trimmed)) return tr("图片文件夹", "Pictures");
   const parts = trimmed.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] || trimmed;
 }
 
 export function formatWatcherExtensionsLabel(extensions: readonly string[] | undefined): string {
-  if (!extensions || extensions.length === 0) return "全部文件";
+  if (!extensions || extensions.length === 0) return tr("全部文件", "All Files");
   const cleaned = extensions
     .map((ext) => ext.trim().replace(/^\*\./, "").replace(/^\./, "").toUpperCase())
     .filter(Boolean);
-  if (cleaned.length === 0) return "全部文件";
+  if (cleaned.length === 0) return tr("全部文件", "All Files");
   if (cleaned.length <= 2) return cleaned.join(" / ");
-  return `${cleaned.slice(0, 2).join(" / ")} 等 ${cleaned.length} 类`;
+  return tr("{head} 等 {count} 类", "{head} +{more} more", {
+    head: cleaned.slice(0, 2).join(" / "),
+    count: cleaned.length,
+    more: cleaned.length - 2,
+  });
 }
 
 export function formatGitHubWatchEventsLabel(events?: readonly GitHubWatchEventType[]): string {
   const labels: Record<GitHubWatchEventType, string> = {
-    issues_opened: "新 Issue",
-    issue_comments: "Issue 评论",
-    pr_opened: "新 PR",
-    pr_comments: "PR 评论",
+    issues_opened: tr("新 Issue", "New Issues"),
+    issue_comments: tr("Issue 评论", "Issue Comments"),
+    pr_opened: tr("新 PR", "New PRs"),
+    pr_comments: tr("PR 评论", "PR Comments"),
   };
   const out = (events ?? []).map((e) => labels[e]).filter(Boolean);
-  return out.length ? out.join(" / ") : "Issue 动态";
+  return out.length ? out.join(" / ") : tr("Issue 动态", "Issue Activity");
 }
 
 export function formatGitHubReplyModeLabel(mode: GitHubWatchReplyMode): string {
   switch (mode) {
-    case "auto_reply": return "自动回复";
-    case "notify_only": return "仅分析提醒";
-    default: return "审批后回复";
+    case "auto_reply": return tr("自动回复", "Auto-reply");
+    case "notify_only": return tr("仅分析提醒", "Analyze & Notify Only");
+    default: return tr("审批后回复", "Reply After Approval");
   }
 }
 
@@ -405,21 +457,23 @@ export function sortUnifiedAutomationRules(
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
     const diff = ruleTime(b) - ruleTime(a);
     if (diff !== 0) return diff;
-    return ruleTitle(a).localeCompare(ruleTitle(b), "zh-CN");
+    return ruleTitle(a).localeCompare(ruleTitle(b), getIntlLocale());
   });
 }
 
 export function getUnifiedAutomationRuleTitle(rule: UnifiedAutomationRule): string {
   if (rule.kind === "signal_flow") {
-    return rule.flow.title.trim() || `${formatSignalSourceKindLabel(rule.flow.source.kind)}连线流`;
+    return rule.flow.title.trim() || tr("{source}连线流", "{source} Flow", {
+      source: formatSignalSourceKindLabel(rule.flow.source.kind),
+    });
   }
   if (rule.kind === "schedule") {
-    return rule.schedule.title.trim() || rule.schedule.text.trim() || "定时任务";
+    return rule.schedule.title.trim() || rule.schedule.text.trim() || tr("定时任务", "Scheduled Task");
   }
   if (rule.kind === "watcher") {
-    return rule.watcher.title.trim() || formatWatcherFolderLabel(rule.watcher.folderPath) || "文件夹监听";
+    return rule.watcher.title.trim() || formatWatcherFolderLabel(rule.watcher.folderPath) || tr("文件夹监听", "Folder Watcher");
   }
-  return rule.githubWatcher.title.trim() || rule.githubWatcher.repo.trim() || "GitHub 监听";
+  return rule.githubWatcher.title.trim() || rule.githubWatcher.repo.trim() || tr("GitHub 监听", "GitHub Watcher");
 }
 
 export function getUnifiedAutomationRuleProjectId(rule: UnifiedAutomationRule): string | undefined {
@@ -440,7 +494,7 @@ export function formatAutomationRuleRailSubtitle(rule: UnifiedAutomationRule): s
   } else {
     summary = `${rule.githubWatcher.repo} · ${formatGitHubWatchEventsLabel(rule.githubWatcher.events)}`;
   }
-  return rule.enabled ? summary : `${summary} · 已暂停`;
+  return rule.enabled ? summary : tr("{summary} · 已暂停", "{summary} · Paused", { summary });
 }
 
 export function filterUnifiedAutomationRules(params: {
@@ -545,7 +599,7 @@ export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "pro
     .replace(/\{\{\s*[^}]+\s*\}\}/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return fallback || "一键运行的常用指令";
+  return fallback || tr("一键运行的常用指令", "One-click Quick Action");
 }
 
 export type ShortcutCategory = "text" | "image" | "file" | "folder";
@@ -571,25 +625,25 @@ export function formatShortcutAcceptsLabel(
 ): string {
   switch (acceptsInput) {
     case "image":
-      return "图片";
+      return tr("图片", "Image");
     case "file":
-      return "文件";
+      return tr("文件", "File");
     case "folder":
-      return "文件夹";
+      return tr("文件夹", "Folder");
     case "text":
-      return "文本";
+      return tr("文本", "Text");
     case "none":
-      return "无需输入";
+      return tr("无需输入", "No Input");
     default:
-      return "任意内容";
+      return tr("任意内容", "Any Content");
   }
 }
 
 export const SHORTCUT_FILE_EXTENSION_PRESETS: readonly WatcherExtensionPreset[] = [
-  { label: "全部文件", value: "" },
-  { label: "文档", value: ".pdf, .docx, .doc, .md, .txt" },
-  { label: "表格", value: ".csv, .xlsx, .xls" },
-  { label: "代码", value: ".ts, .tsx, .js, .jsx, .py, .rs, .go, .java, .json, .yaml, .yml" },
+  { get label() { return tr("全部文件", "All Files"); }, value: "" },
+  { get label() { return tr("文档", "Documents"); }, value: ".pdf, .docx, .doc, .md, .txt" },
+  { get label() { return tr("表格", "Spreadsheets"); }, value: ".csv, .xlsx, .xls" },
+  { get label() { return tr("代码", "Code"); }, value: ".ts, .tsx, .js, .jsx, .py, .rs, .go, .java, .json, .yaml, .yml" },
 ] as const;
 
 export function parseShortcutExtensions(raw: string): string[] {
@@ -621,10 +675,10 @@ export interface WatcherExtensionPreset {
 }
 
 export const WATCHER_EXTENSION_PRESETS: readonly WatcherExtensionPreset[] = [
-  { label: "全部文件", value: "" },
-  { label: "PDF 文档", value: ".pdf, .docx, .md, .txt" },
-  { label: "图片", value: ".png, .jpg, .jpeg, .webp" },
-  { label: "表格", value: ".csv, .xlsx, .xls" },
+  { get label() { return tr("全部文件", "All Files"); }, value: "" },
+  { get label() { return tr("PDF 文档", "PDF & Docs"); }, value: ".pdf, .docx, .md, .txt" },
+  { get label() { return tr("图片", "Images"); }, value: ".png, .jpg, .jpeg, .webp" },
+  { get label() { return tr("表格", "Spreadsheets"); }, value: ".csv, .xlsx, .xls" },
 ] as const;
 
 export function normalizeExtensionListKey(raw: string): string {
@@ -652,7 +706,7 @@ export function deriveScheduleTitle(rawTitle: string, rawText: string, fallbackT
     const firstSentence = cleaned.split(/[。！？\n]/)[0]?.trim() || cleaned;
     return firstSentence.length > 24 ? `${firstSentence.slice(0, 24)}…` : firstSentence;
   }
-  if (fallbackToolTitle?.trim()) return `定时运行 ${fallbackToolTitle.trim()}`;
+  if (fallbackToolTitle?.trim()) return tr("定时运行 {title}", "Scheduled: {title}", { title: fallbackToolTitle.trim() });
   return "";
 }
 
@@ -660,7 +714,7 @@ export function deriveWatcherTitle(rawTitle: string, rawFolderPath: string): str
   const title = rawTitle.trim();
   if (title) return title;
   if (!rawFolderPath.trim()) return "";
-  return `监听 ${formatWatcherFolderLabel(rawFolderPath)}`;
+  return tr("监听 {folder}", "Watch {folder}", { folder: formatWatcherFolderLabel(rawFolderPath) });
 }
 
 export function countScheduleAdvancedOptions(opts: {

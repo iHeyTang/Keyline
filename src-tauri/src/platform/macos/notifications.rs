@@ -122,7 +122,13 @@ pub fn deliver_native_notification_verified(
             status: NativeNotificationDeliveryStatus::Failed,
             alert_style: "unknown",
             display_mirrored: false,
-            detail: Some("通知标识包含无效字符。".into()),
+            detail: Some(
+                crate::i18n::tr(
+                    "通知标识包含无效字符。",
+                    "Notification identifier contains invalid characters.",
+                )
+                .into(),
+            ),
         };
     };
     let Ok(c_title) = CString::new(title) else {
@@ -130,7 +136,13 @@ pub fn deliver_native_notification_verified(
             status: NativeNotificationDeliveryStatus::Failed,
             alert_style: "unknown",
             display_mirrored: false,
-            detail: Some("通知标题包含无效字符。".into()),
+            detail: Some(
+                crate::i18n::tr(
+                    "通知标题包含无效字符。",
+                    "Notification title contains invalid characters.",
+                )
+                .into(),
+            ),
         };
     };
     let c_subtitle = subtitle.and_then(|s| CString::new(s).ok());
@@ -139,7 +151,13 @@ pub fn deliver_native_notification_verified(
             status: NativeNotificationDeliveryStatus::Failed,
             alert_style: "unknown",
             display_mirrored: false,
-            detail: Some("通知正文包含无效字符。".into()),
+            detail: Some(
+                crate::i18n::tr(
+                    "通知正文包含无效字符。",
+                    "Notification body contains invalid characters.",
+                )
+                .into(),
+            ),
         };
     };
     let c_target = target_json.and_then(|s| CString::new(s).ok());

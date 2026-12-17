@@ -8,6 +8,10 @@
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
+#include <stdbool.h>
+
+extern bool keyline_is_english(void);
+#define KL_TR(zh, en) (keyline_is_english() ? (en) : (zh))
 
 typedef void (*KeylineCookieImportCallback)(
     void *ctx,
@@ -61,8 +65,10 @@ static int keyline_open_sqlite_copy(const char *db_path_utf8, sqlite3 **out_db, 
     }
     if (rc != SQLITE_OK || db == NULL) {
         NSString *msg = db != NULL
-            ? [NSString stringWithFormat:@"无法打开 SQLite 数据库：%s", sqlite3_errmsg(db)]
-            : @"无法打开 SQLite 数据库";
+            ? (keyline_is_english()
+                ? [NSString stringWithFormat:@"Failed to open SQLite database: %s", sqlite3_errmsg(db)]
+                : [NSString stringWithFormat:@"无法打开 SQLite 数据库：%s", sqlite3_errmsg(db)])
+            : KL_TR(@"无法打开 SQLite 数据库", @"Failed to open SQLite database");
         if (db != NULL) {
             sqlite3_close(db);
         }
@@ -91,12 +97,12 @@ static int keyline_serialize_json_out(id obj, char **out_json, char **out_error)
     NSError *err = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:&err];
     if (data == nil || err != nil) {
-        keyline_set_error(out_error, err.localizedDescription ?: @"JSON 序列化失败");
+        keyline_set_error(out_error, err.localizedDescription ?: KL_TR(@"JSON 序列化失败", @"JSON serialization failed"));
         return -1;
     }
     NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (str == nil) {
-        keyline_set_error(out_error, @"UTF-8 编码失败");
+        keyline_set_error(out_error, KL_TR(@"UTF-8 编码失败", @"UTF-8 encoding failed"));
         return -1;
     }
     if (out_json != NULL) {
@@ -127,7 +133,10 @@ int keyline_chrome_read_history_json(
         sqlite3_stmt *stmt = NULL;
         int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
         if (rc != SQLITE_OK) {
-            keyline_set_error(out_error, [NSString stringWithFormat:@"读取历史记录失败：%s", sqlite3_errmsg(db)]);
+            NSString *errMsg = keyline_is_english()
+                ? [NSString stringWithFormat:@"Failed to read history: %s", sqlite3_errmsg(db)]
+                : [NSString stringWithFormat:@"读取历史记录失败：%s", sqlite3_errmsg(db)];
+            keyline_set_error(out_error, errMsg);
             sqlite3_close(db);
             return -1;
         }
@@ -178,7 +187,10 @@ int keyline_chrome_read_top_sites_json(
         sqlite3_stmt *stmt = NULL;
         int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
         if (rc != SQLITE_OK) {
-            keyline_set_error(out_error, [NSString stringWithFormat:@"读取常用网站失败：%s", sqlite3_errmsg(db)]);
+            NSString *errMsg = keyline_is_english()
+                ? [NSString stringWithFormat:@"Failed to read top sites: %s", sqlite3_errmsg(db)]
+                : [NSString stringWithFormat:@"读取常用网站失败：%s", sqlite3_errmsg(db)];
+            keyline_set_error(out_error, errMsg);
             sqlite3_close(db);
             return -1;
         }
@@ -323,7 +335,9 @@ int keyline_chrome_read_favicons_json(
         if (sqlite3_prepare_v2(db, exactSql.UTF8String, -1, &exactStmt, NULL) != SQLITE_OK
             || sqlite3_prepare_v2(db, mappingPrefixSql.UTF8String, -1, &mappingPrefixStmt, NULL) != SQLITE_OK
             || sqlite3_prepare_v2(db, faviconUrlPrefixSql.UTF8String, -1, &faviconPrefixStmt, NULL) != SQLITE_OK) {
-            NSString *msg = [NSString stringWithFormat:@"读取 Favicons 数据库失败：%s", sqlite3_errmsg(db)];
+            NSString *msg = keyline_is_english()
+                ? [NSString stringWithFormat:@"Failed to read Favicons database: %s", sqlite3_errmsg(db)]
+                : [NSString stringWithFormat:@"读取 Favicons 数据库失败：%s", sqlite3_errmsg(db)];
             if (exactStmt != NULL) sqlite3_finalize(exactStmt);
             if (mappingPrefixStmt != NULL) sqlite3_finalize(mappingPrefixStmt);
             if (faviconPrefixStmt != NULL) sqlite3_finalize(faviconPrefixStmt);
@@ -513,7 +527,10 @@ int keyline_chrome_read_cookies_json(
         sqlite3_stmt *stmt = NULL;
         int rc = sqlite3_prepare_v2(db, sqlStr.UTF8String, -1, &stmt, NULL);
         if (rc != SQLITE_OK) {
-            keyline_set_error(out_error, [NSString stringWithFormat:@"读取 Cookies 失败：%s", sqlite3_errmsg(db)]);
+            NSString *errMsg = keyline_is_english()
+                ? [NSString stringWithFormat:@"Failed to read cookies: %s", sqlite3_errmsg(db)]
+                : [NSString stringWithFormat:@"读取 Cookies 失败：%s", sqlite3_errmsg(db)];
+            keyline_set_error(out_error, errMsg);
             sqlite3_close(db);
             return -1;
         }
@@ -906,7 +923,7 @@ void keyline_browser_import_cookies(
     NSError *parseErr = nil;
     id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:&parseErr];
     if (parseErr != nil || ![parsed isKindOfClass:[NSArray class]]) {
-        NSString *msg = parseErr.localizedDescription ?: @"Cookie JSON 解析失败";
+        NSString *msg = parseErr.localizedDescription ?: KL_TR(@"Cookie JSON 解析失败", @"Failed to parse cookie JSON");
         cb(ctx, NULL, msg.UTF8String);
         return;
     }
@@ -939,7 +956,7 @@ void keyline_browser_import_cookies(
     void (^runImport)(void) = ^{
         WKHTTPCookieStore *store = [WKWebsiteDataStore defaultDataStore].httpCookieStore;
         if (store == nil) {
-            cb(ctx, NULL, "无法访问内置浏览器 Cookie 存储");
+            cb(ctx, NULL, KL_TR("无法访问内置浏览器 Cookie 存储", "Unable to access built-in browser cookie store"));
             return;
         }
         keyline_inject_cookie_batches(store, validCookies, 0, importedCount, skipped, domainCount, ctx, cb);

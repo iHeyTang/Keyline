@@ -30,6 +30,7 @@ import {
 } from "./agent-image";
 import { getAgentToolPresentation } from "./agent-tool-presentation";
 import type { CliLogEntry } from "./PaperclipViews";
+import { useI18n } from "../shared/i18n";
 
 export function CopyActionIcon({ copied }: { copied: boolean }) {
   if (copied) {
@@ -202,6 +203,7 @@ function TraceStepImageThumb({
   onOpenArtifact(artifact: AgentArtifactFile): void;
   onOpenToolImage(target: ToolImageTarget): void;
 }) {
+  const { tr } = useI18n();
   const [loaded, setLoaded] = useState(false);
   const artifactMetaRef = useRef<AgentArtifactFile | null>(null);
 
@@ -244,8 +246,8 @@ function TraceStepImageThumb({
     if (toolTarget) {
       return readToolImageBlob(toolTarget, signal);
     }
-    throw new Error("无效的图片引用。");
-  }, [image.artifactId, isArtifact, toolTarget]);
+    throw new Error(tr("无效的图片引用。", "Invalid image reference."));
+  }, [image.artifactId, isArtifact, toolTarget, tr]);
 
   const { url, stage, handleMediaError } = useMediaStreamSource({
     sourceKey,
@@ -296,8 +298,10 @@ function TraceStepImageThumb({
       className="pp-trace-image-thumb"
       data-single={single || undefined}
       data-loaded={loaded || undefined}
-      title={image.path ? `查看图片 ${image.name} (${image.path})` : `查看图片 ${image.name}`}
-      aria-label={`放大预览图片 ${image.name}`}
+      title={image.path
+        ? tr("查看图片 {name} ({path})", "View image {name} ({path})", { name: image.name, path: image.path })
+        : tr("查看图片 {name}", "View image {name}", { name: image.name })}
+      aria-label={tr("放大预览图片 {name}", "Zoom image {name}", { name: image.name })}
       onClick={handleOpen}
     >
       {url ? (
@@ -310,7 +314,7 @@ function TraceStepImageThumb({
           onError={handleMediaError}
         />
       ) : (
-        <span className="pp-trace-image-loading" role="status" aria-label="正在加载图片" />
+        <span className="pp-trace-image-loading" role="status" aria-label={tr("正在加载图片", "Loading image")} />
       )}
       <span className="pp-trace-image-caption">{image.name}</span>
     </button>
@@ -330,6 +334,7 @@ function TraceStepItem({
   onOpenArtifact: (artifact: AgentArtifactFile) => void;
   onOpenToolImage: (target: ToolImageTarget) => void;
 }) {
+  const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [deferredRead, setDeferredRead] = useState<{ output: string } | { error: string } | undefined>();
   const readingDeferred = useRef(false);
@@ -376,7 +381,7 @@ function TraceStepItem({
                 className="pp-trace-more-btn"
                 onClick={() => setExpanded((prev) => !prev)}
               >
-                {expanded ? "收起" : "展开"}
+                {expanded ? tr("收起", "Collapse") : tr("展开", "Expand")}
               </button>
             )}
           </div>
@@ -495,10 +500,10 @@ function TraceStepItem({
       </span>
       {step.subtitle && <span className="pp-trace-row-sub">{step.subtitle}</span>}
       <span className="pp-trace-row-meta">
-        {step.status === "running" && <span className="pp-trace-state" data-tone="running">运行中</span>}
+        {step.status === "running" && <span className="pp-trace-state" data-tone="running">{tr("运行中", "Running")}</span>}
         {step.status === "failed" && (
           <span className="pp-trace-state" data-tone="failed">
-            {step.exitCode !== undefined ? `退出 ${step.exitCode}` : "失败"}
+            {step.exitCode !== undefined ? tr("退出 {code}", "Exit {code}", { code: step.exitCode }) : tr("失败", "Failed")}
           </span>
         )}
         {duration && step.status !== "running" && <span className="pp-trace-dur">{duration}</span>}
@@ -528,11 +533,11 @@ function TraceStepItem({
         detailNode = (
           <div className="pp-trace-output pp-trace-output-inline">
             <span>{deferredRead.error}</span>
-            <Button variant="text" size="small" onClick={() => setDeferredRead(undefined)}>重试</Button>
+            <Button variant="text" size="small" onClick={() => setDeferredRead(undefined)}>{tr("重试", "Retry")}</Button>
           </div>
         );
       } else {
-        detailNode = <div className="pp-trace-output pp-trace-muted">正在读取…</div>;
+        detailNode = <div className="pp-trace-output pp-trace-muted">{tr("正在读取…", "Loading…")}</div>;
       }
     } else if (step.kind === "command" || step.kind === "terminal") {
       detailNode = (
@@ -628,6 +633,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   onPreviewToolImage,
   approvals,
 }: RunExecutionTraceProps) {
+  const { tr, locale } = useI18n();
   const running = run.status === "running";
   const hasReply = hasVisibleReply ?? Boolean(finalReplyText?.trim());
   const [now, setNow] = useState(Date.now);
@@ -668,7 +674,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
 
   const trace = useMemo(
     () => buildRunExecutionTrace(run, cliLogs, finalReplyText, { disableLogStepFallback, approvals }),
-    [run, cliLogs, finalReplyText, disableLogStepFallback, approvals],
+    [run, cliLogs, finalReplyText, disableLogStepFallback, approvals, locale],
   );
 
   const hasActiveStep = useMemo(
@@ -764,7 +770,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const railNode = open && canExpand ? (
     <div className="pp-trace-rail">
       {visibleSteps.length > 0 && (
-        <ol className="pp-trace-list" role="list" aria-label="执行步骤">
+        <ol className="pp-trace-list" role="list" aria-label={tr("执行步骤", "Execution steps")}>
           {visibleSteps.map((step) => (
             <TraceStepItem
               key={step.id}
@@ -792,11 +798,13 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
               }
             }}
           >
-            {showRawLogs ? "收起原始日志" : `查看原始日志 (${trace.rawLogCount})`}
+            {showRawLogs
+              ? tr("收起原始日志", "Hide raw logs")
+              : tr("查看原始日志 ({count})", "View raw logs ({count})", { count: trace.rawLogCount })}
           </button>
           {showRawLogs && (
             cliLogs === undefined ? (
-              <div className="pp-trace-muted">正在读取…</div>
+              <div className="pp-trace-muted">{tr("正在读取…", "Loading…")}</div>
             ) : rawLogLines.length > 0 ? (
               <pre className="pp-trace-pre pp-trace-pre-muted">
                 {rawLogLines.map((l) => `[${l.stream}] ${stripAnsi(l.line)}`).join("\n")}
@@ -876,7 +884,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
             <span className="pp-trace-live-inline" role="status" aria-live="polite">
               <span className="pp-trace-dot" aria-hidden="true" />
               <span className="pp-trace-live-text">
-                {liveElapsedLabel ? `生成中 · ${liveElapsedLabel}` : "生成中…"}
+                {liveElapsedLabel
+                  ? tr("生成中 · {elapsed}", "Generating · {elapsed}", { elapsed: liveElapsedLabel })
+                  : tr("生成中…", "Generating…")}
               </span>
             </span>
           )}

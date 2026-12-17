@@ -19,56 +19,124 @@ import type {
   SecretInputTargetKind,
 } from "../../packages/agent/protocol.ts";
 
+import { isExternalChannel, isTopicChannel } from "../panels/chat-channel-model.ts";
+import { formatExternalChannelBadge, type ExternalOriginScopeKind } from "./external-message-origin.ts";
+import { tr } from "./i18n.ts";
+
 export interface ApprovalResolveExtra {
   rememberPreference?: boolean;
   preferenceText?: string;
 }
 
 export const DECISION_QUESTION_KIND_LABELS: Record<DecisionQuestionKind, string> = {
-  judgment: "判断题",
-  choice: "选择题",
-  input: "补充确认",
+  get judgment() {
+    return tr("判断题", "Yes/No");
+  },
+  get choice() {
+    return tr("选择题", "Multiple Choice");
+  },
+  get input() {
+    return tr("补充确认", "Input Needed");
+  },
 };
 
 export const DECISION_REVERSIBILITY_LABELS: Record<DecisionReversibility, string> = {
-  two_way: "可撤回",
-  one_way: "不可逆",
+  get two_way() {
+    return tr("可撤回", "Reversible");
+  },
+  get one_way() {
+    return tr("不可逆", "Irreversible");
+  },
 };
-import { isExternalChannel, isTopicChannel } from "../panels/chat-channel-model.ts";
-import { formatExternalChannelBadge, type ExternalOriginScopeKind } from "./external-message-origin.ts";
 
 export const APPROVAL_ACTION_KIND_LABELS: Record<ApprovalActionKind, string> = {
-  destructive_command: "命令执行确认",
-  outside_cwd_write: "工作区外写入",
-  system_change: "权限与系统变更",
-  extension_write: "扩展配置写入",
-  schedule_write: "定时任务变更",
-  owner_escalation: "事项拍板",
-  tool_publish: "工具发布审批",
-  plan_approval: "方案确认",
-  budget_override: "预算超限确认",
-  external_send: "外部发送确认",
-  cross_channel_history: "跨频道历史读取",
-  browser_takeover: "网页接管",
-  secret_input: "机密盲填",
-  capability_grant: "能力授权申请",
+  get destructive_command() {
+    return tr("命令执行确认", "Command Confirmation");
+  },
+  get outside_cwd_write() {
+    return tr("工作区外写入", "Write Outside Workspace");
+  },
+  get system_change() {
+    return tr("权限与系统变更", "Permissions & System Change");
+  },
+  get extension_write() {
+    return tr("扩展配置写入", "Extension Config Write");
+  },
+  get schedule_write() {
+    return tr("定时任务变更", "Scheduled Task Change");
+  },
+  get owner_escalation() {
+    return tr("事项拍板", "Matter Decision");
+  },
+  get tool_publish() {
+    return tr("工具发布审批", "Tool Publish Approval");
+  },
+  get plan_approval() {
+    return tr("方案确认", "Plan Approval");
+  },
+  get budget_override() {
+    return tr("预算超限确认", "Budget Override");
+  },
+  get external_send() {
+    return tr("外部发送确认", "External Send Approval");
+  },
+  get cross_channel_history() {
+    return tr("跨频道历史读取", "Cross-Channel History Access");
+  },
+  get browser_takeover() {
+    return tr("网页接管", "Browser Takeover");
+  },
+  get secret_input() {
+    return tr("机密盲填", "Secret Input");
+  },
+  get capability_grant() {
+    return tr("能力授权申请", "Capability Grant");
+  },
 };
 
 export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = {
-  destructive_command: "命令",
-  outside_cwd_write: "写入",
-  system_change: "权限",
-  extension_write: "扩展",
-  schedule_write: "定时",
-  owner_escalation: "拍板",
-  tool_publish: "工具",
-  plan_approval: "方案",
-  budget_override: "预算",
-  external_send: "外发",
-  cross_channel_history: "历史",
-  browser_takeover: "接管",
-  secret_input: "机密",
-  capability_grant: "授权",
+  get destructive_command() {
+    return tr("命令", "Command");
+  },
+  get outside_cwd_write() {
+    return tr("写入", "Write");
+  },
+  get system_change() {
+    return tr("权限", "Permission");
+  },
+  get extension_write() {
+    return tr("扩展", "Extension");
+  },
+  get schedule_write() {
+    return tr("定时", "Schedule");
+  },
+  get owner_escalation() {
+    return tr("拍板", "Decision");
+  },
+  get tool_publish() {
+    return tr("工具", "Tool");
+  },
+  get plan_approval() {
+    return tr("方案", "Plan");
+  },
+  get budget_override() {
+    return tr("预算", "Budget");
+  },
+  get external_send() {
+    return tr("外发", "Send");
+  },
+  get cross_channel_history() {
+    return tr("历史", "History");
+  },
+  get browser_takeover() {
+    return tr("接管", "Takeover");
+  },
+  get secret_input() {
+    return tr("机密", "Secret");
+  },
+  get capability_grant() {
+    return tr("授权", "Grant");
+  },
 };
 
 export interface ApprovalCapabilityGrantMeta {
@@ -117,7 +185,9 @@ export function formatOsCredentialStoreLabel(platform?: string): string {
     platform
     ?? (typeof navigator !== "undefined" ? navigator.platform : "")
   ).toLowerCase();
-  return hint.includes("mac") ? "系统钥匙串" : "系统凭据库";
+  return hint.includes("mac")
+    ? tr("系统钥匙串", "System Keychain")
+    : tr("系统凭据库", "System Credential Store");
 }
 
 export function getSecretInputCopy(
@@ -127,48 +197,58 @@ export function getSecretInputCopy(
   if (targetKind === "ephemeral_secret") {
     return {
       isEphemeral: true,
-      privacyBanner: "仅本次临时使用 · 输入内容绝不进入对话上下文、数据库或模型记忆，用完自动销毁",
-      targetRowLabel: "使用方式",
-      fieldsRowLabel: "输入字段",
-      submitLabel: "安全提交（仅本次使用）",
-      submittingLabel: "正在安全提交…",
-      cancelLabel: "暂不提供",
-      resolvedLabel: "已安全提交（仅本次使用）",
-      submitErrorFallback: "写入临时安全文件失败。",
-      savedToastLabel: "已安全提交（仅本次使用）",
+      privacyBanner: tr(
+        "仅本次临时使用 · 输入内容绝不进入对话上下文、数据库或模型记忆，用完自动销毁",
+        "One-time use only · Never enters chat context, database, or model memory; auto-deleted after use",
+      ),
+      targetRowLabel: tr("使用方式", "Usage"),
+      fieldsRowLabel: tr("输入字段", "Input Fields"),
+      submitLabel: tr("安全提交（仅本次使用）", "Submit Securely (One-Time)"),
+      submittingLabel: tr("正在安全提交…", "Submitting securely…"),
+      cancelLabel: tr("暂不提供", "Not Now"),
+      resolvedLabel: tr("已安全提交（仅本次使用）", "Submitted securely (one-time)"),
+      submitErrorFallback: tr("写入临时安全文件失败。", "Failed to write temporary secure file."),
+      savedToastLabel: tr("已安全提交（仅本次使用）", "Submitted securely (one-time)"),
     };
   }
   const osStore = formatOsCredentialStoreLabel(platform);
   if (targetKind === "keychain_generic") {
     return {
       isEphemeral: false,
-      privacyBanner: `本机${osStore}直存 · 输入内容绝不进入对话上下文、数据库或模型记忆`,
-      targetRowLabel: "写入目标",
-      fieldsRowLabel: "配置字段",
-      submitLabel: `安全保存至${osStore}`,
-      submittingLabel: "正在加密写入…",
-      cancelLabel: "暂不配置",
-      resolvedLabel: `已安全保存至${osStore}`,
-      submitErrorFallback: `写入${osStore}失败。`,
-      savedToastLabel: `已安全保存至${osStore}`,
+      privacyBanner: tr(
+        "本机{osStore}直存 · 输入内容绝不进入对话上下文、数据库或模型记忆",
+        "Stored directly in local {osStore} · Never enters chat context, database, or model memory",
+        { osStore },
+      ),
+      targetRowLabel: tr("写入目标", "Destination"),
+      fieldsRowLabel: tr("配置字段", "Fields"),
+      submitLabel: tr("安全保存至{osStore}", "Save Securely to {osStore}", { osStore }),
+      submittingLabel: tr("正在加密写入…", "Encrypting and saving…"),
+      cancelLabel: tr("暂不配置", "Not Now"),
+      resolvedLabel: tr("已安全保存至{osStore}", "Saved securely to {osStore}", { osStore }),
+      submitErrorFallback: tr("写入{osStore}失败。", "Failed to write to {osStore}.", { osStore }),
+      savedToastLabel: tr("已安全保存至{osStore}", "Saved securely to {osStore}", { osStore }),
     };
   }
   const resolvedLabel = targetKind === "tool_secret"
-    ? "已安全保存至工具密钥库"
+    ? tr("已安全保存至工具密钥库", "Saved securely to Tool Secret Vault")
     : targetKind === "mcp_secret"
-      ? "已安全保存至 MCP 密钥库"
-      : "已安全保存至连接器密钥库";
+      ? tr("已安全保存至 MCP 密钥库", "Saved securely to MCP Secret Vault")
+      : tr("已安全保存至连接器密钥库", "Saved securely to Connector Secret Vault");
   return {
     isEphemeral: false,
-    privacyBanner: "本机加密直存 · 输入内容绝不进入对话上下文、数据库或模型记忆",
-    targetRowLabel: "写入目标",
-    fieldsRowLabel: "配置字段",
-    submitLabel: "安全保存凭据",
-    submittingLabel: "正在加密保存…",
-    cancelLabel: "暂不配置",
+    privacyBanner: tr(
+      "本机加密直存 · 输入内容绝不进入对话上下文、数据库或模型记忆",
+      "Stored locally with encryption · Never enters chat context, database, or model memory",
+    ),
+    targetRowLabel: tr("写入目标", "Destination"),
+    fieldsRowLabel: tr("配置字段", "Fields"),
+    submitLabel: tr("安全保存凭据", "Save Credentials Securely"),
+    submittingLabel: tr("正在加密保存…", "Encrypting and saving…"),
+    cancelLabel: tr("暂不配置", "Not Now"),
     resolvedLabel,
-    submitErrorFallback: `写入${osStore}失败。`,
-    savedToastLabel: "已安全保存凭据",
+    submitErrorFallback: tr("写入{osStore}失败。", "Failed to write to {osStore}.", { osStore }),
+    savedToastLabel: tr("已安全保存凭据", "Credentials saved securely"),
   };
 }
 
@@ -359,21 +439,37 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
         ? rawTarget.purpose.trim()
         : undefined;
       const ttlLabel = ttlSeconds
-        ? (ttlSeconds >= 60 && ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} 分钟` : `${ttlSeconds} 秒`)
-        : "10 分钟";
+        ? (ttlSeconds >= 60 && ttlSeconds % 60 === 0
+          ? tr("{minutes} 分钟", "{minutes} min", { minutes: ttlSeconds / 60 })
+          : tr("{seconds} 秒", "{seconds} sec", { seconds: ttlSeconds }))
+        : tr("10 分钟", "10 min");
       const osStore = formatOsCredentialStoreLabel();
       const targetSummary = str("targetSummary")
         ?? (targetKind === "ephemeral_secret"
           ? (purpose
-            ? `临时安全文件 · ${purpose}（仅本次使用，${ttlLabel}后自动销毁）`
-            : `临时安全文件 · 仅本次任务可用（${ttlLabel}后自动销毁）`)
+            ? tr(
+                "临时安全文件 · {purpose}（仅本次使用，{ttl}后自动销毁）",
+                "Temporary secure file · {purpose} (one-time use, auto-deleted in {ttl})",
+                { purpose, ttl: ttlLabel },
+              )
+            : tr(
+                "临时安全文件 · 仅本次任务可用（{ttl}后自动销毁）",
+                "Temporary secure file · This task only (auto-deleted in {ttl})",
+                { ttl: ttlLabel },
+              ))
           : targetKind === "keychain_generic"
             ? `${osStore} · ${String(rawTarget?.service ?? "")} / ${String(rawTarget?.account ?? "")}`
             : targetKind === "tool_secret"
-              ? `Keyline 工具密钥库 · ${String(rawTarget?.toolTitle ?? rawTarget?.toolSlug ?? "")}`
+              ? tr("Keyline 工具密钥库 · {target}", "Keyline Tool Secret Vault · {target}", {
+                  target: String(rawTarget?.toolTitle ?? rawTarget?.toolSlug ?? ""),
+                })
               : targetKind === "mcp_secret"
-                ? `Keyline MCP 密钥库 · ${String(rawTarget?.serverName ?? rawTarget?.serverId ?? "")}`
-                : `Keyline 连接器密钥库 · ${String(rawTarget?.endpointLabel ?? rawTarget?.endpointId ?? "")}`);
+                ? tr("Keyline MCP 密钥库 · {target}", "Keyline MCP Secret Vault · {target}", {
+                    target: String(rawTarget?.serverName ?? rawTarget?.serverId ?? ""),
+                  })
+                : tr("Keyline 连接器密钥库 · {target}", "Keyline Connector Secret Vault · {target}", {
+                    target: String(rawTarget?.endpointLabel ?? rawTarget?.endpointId ?? ""),
+                  }));
       const actionUrl = normalizeApprovalExternalUrl(str("actionUrl"))
         ?? extractFirstApprovalExternalUrl(approval.summary);
       const actionLabel = str("actionLabel");
@@ -472,8 +568,8 @@ export function isRejectApprovalOption(opt: Pick<DecisionOption, "id" | "tone">)
 
 export function resolveApprovalOptions(
   approval: ApprovalRequest,
-  fallbackAcceptLabel = "允许本次",
-  fallbackRejectLabel = "拒绝",
+  fallbackAcceptLabel = tr("允许本次", "Allow Once"),
+  fallbackRejectLabel = tr("拒绝", "Deny"),
 ): DecisionOption[] {
   const meta = extractApprovalDetailSummary(approval);
   const baseOptions: DecisionOption[] = approval.options?.length
@@ -487,8 +583,11 @@ export function resolveApprovalOptions(
         ...baseOptions.filter((o) => !isRejectApprovalOption(o)),
         {
           id: "approve_and_auto_send",
-          label: "批准并以后自动发送",
-          description: "发送本次回复，并将该连接改为自动发送（后续不再审批）",
+          label: tr("批准并以后自动发送", "Approve & Auto-Send Future"),
+          description: tr(
+            "发送本次回复，并将该连接改为自动发送（后续不再审批）",
+            "Send this reply and switch this connection to auto-send (no future approvals needed)",
+          ),
           tone: "default",
         },
         ...baseOptions.filter((o) => isRejectApprovalOption(o)),
@@ -549,6 +648,16 @@ function basenameOfPath(rawPath: string): string {
 const LEGACY_MATTER_ESCALATION_PREFIX_RE =
   /^「[^」]+」\s*((?:跟进)?执行受阻，待你拍板|负责人排查失败，待你拍板|排查后仍有步骤被前置异常阻塞，待你拍板|在「([^」]+)」受阻，待你拍板)$/;
 
+function localizeLegacyEscalationTitle(title: string): string {
+  if (title === "执行受阻，待你拍板") return tr("执行受阻，待你拍板", "Execution blocked — needs decision");
+  if (title === "跟进执行受阻，待你拍板") return tr("跟进执行受阻，待你拍板", "Follow-up execution blocked — needs decision");
+  if (title === "负责人排查失败，待你拍板") return tr("负责人排查失败，待你拍板", "Owner investigation failed — needs decision");
+  if (title === "排查后仍有步骤被前置异常阻塞，待你拍板") {
+    return tr("排查后仍有步骤被前置异常阻塞，待你拍板", "Steps remain blocked by earlier errors — needs decision");
+  }
+  return title;
+}
+
 /**
  * Normalizes an approval title for display inside contexts where the enclosing task/source
  * title is already shown (e.g. a Matter thread's composer dock, Inbox with source chip, or
@@ -569,8 +678,14 @@ export function formatApprovalDisplayTitle(
       const rest = raw.slice(quotedPrefix.length).replace(/^[\s:：·—-]+/, "").trim();
       if (rest) {
         const subtaskMatch = rest.match(/^在「([^」]+)」受阻，待你拍板$/);
-        if (subtaskMatch) return `子步骤「${subtaskMatch[1]}」执行受阻，待你拍板`;
-        return rest;
+        if (subtaskMatch) {
+          return tr(
+            "子步骤「{step}」执行受阻，待你拍板",
+            'Substep "{step}" blocked — needs decision',
+            { step: subtaskMatch[1] },
+          );
+        }
+        return localizeLegacyEscalationTitle(rest);
       }
     }
   }
@@ -578,8 +693,14 @@ export function formatApprovalDisplayTitle(
   if (approval.actionKind === "owner_escalation") {
     const legacyMatch = raw.match(LEGACY_MATTER_ESCALATION_PREFIX_RE);
     if (legacyMatch) {
-      if (legacyMatch[2]) return `子步骤「${legacyMatch[2]}」执行受阻，待你拍板`;
-      return legacyMatch[1]!;
+      if (legacyMatch[2]) {
+        return tr(
+          "子步骤「{step}」执行受阻，待你拍板",
+          'Substep "{step}" blocked — needs decision',
+          { step: legacyMatch[2] },
+        );
+      }
+      return localizeLegacyEscalationTitle(legacyMatch[1]!);
     }
   }
 
@@ -596,8 +717,8 @@ export function formatApprovalTabLabel(
   tabLabel: string;
   tooltip: string;
 } {
-  const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? "操作审批";
-  const shortKind = APPROVAL_ACTION_SHORT_LABELS[approval.actionKind] ?? "审批";
+  const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? tr("操作审批", "Approval");
+  const shortKind = APPROVAL_ACTION_SHORT_LABELS[approval.actionKind] ?? tr("审批", "Approval");
   const displayTitle = formatApprovalDisplayTitle(approval, opts);
   const meta = extractApprovalDetailSummary(approval);
 
@@ -606,7 +727,13 @@ export function formatApprovalTabLabel(
     rawSnippet = unwrapShellCommand(meta.command);
   } else if (approval.actionKind === "outside_cwd_write" && meta.paths.length > 0) {
     rawSnippet = basenameOfPath(meta.paths[0]!);
-    if (meta.paths.length > 1) rawSnippet = `${rawSnippet} 等${meta.paths.length}项`;
+    if (meta.paths.length > 1) {
+      rawSnippet = tr("{first} 等{count}项", "{first} +{rest} more", {
+        first: rawSnippet,
+        count: meta.paths.length,
+        rest: meta.paths.length - 1,
+      });
+    }
   } else if (approval.actionKind === "browser_takeover") {
     if (meta.browserUrl) {
       try {
@@ -640,9 +767,10 @@ export function formatApprovalTabLabel(
     rawSnippet = displayTitle
       .replace(/^允许\s+\S+\s+(?:执行命令|写入文件|访问网络|执行操作)[：:]\s*/i, "")
       .replace(/^(?:命令执行确认|工作区外写入|外部发送确认|权限与系统变更)[：:]\s*/i, "")
+      .replace(/^Allow\s+\S+\s+to\s+(?:run command|write file|access network|perform action)[：:]\s*/i, "")
       .trim();
     if (approval.actionKind === "owner_escalation") {
-      rawSnippet = rawSnippet.replace(/[，,]\s*待你拍板$/, "").trim();
+      rawSnippet = rawSnippet.replace(/(?:[，,]\s*待你拍板|\s*[—-]\s*needs decision)$/i, "").trim();
     }
   }
 
@@ -737,13 +865,13 @@ export function resolveInboxItemSource(
 
   if (rootTaskId) {
     const matter = ctx.mattersById.get(rootTaskId) ?? item.matter;
-    const name = matter?.task.title?.trim() || "关联任务";
+    const name = matter?.task.title?.trim() || tr("关联任务", "Linked Task");
     return {
       kind: "task",
-      typeLabel: "任务",
+      typeLabel: tr("任务", "Task"),
       name,
-      fullLabel: `任务 · ${name}`,
-      actionLabel: "前往任务",
+      fullLabel: tr("任务 · {name}", "Task · {name}", { name }),
+      actionLabel: tr("前往任务", "Open Task"),
       target: {
         type: "task",
         rootTaskId,
@@ -760,14 +888,14 @@ export function resolveInboxItemSource(
 
   if (channel && isExternalChannel(channel)) {
     const ext = formatExternalChannelBadge(channel, ctx.externalChannelLinksById.get(channel.id));
-    const name = ext.cleanTitle || agent?.name || "外部会话";
+    const name = ext.cleanTitle || agent?.name || tr("外部会话", "External Chat");
     const fullLabel = name === ext.channelScopeLabel ? ext.channelScopeLabel : `${ext.channelScopeLabel} · ${name}`;
     return {
       kind: "external_chat",
       typeLabel: ext.channelScopeLabel,
       name,
       fullLabel,
-      actionLabel: "前往对话",
+      actionLabel: tr("前往对话", "Open Chat"),
       platformKey: ext.platformKey,
       scopeKind: ext.scopeKind,
       target: {
@@ -781,13 +909,13 @@ export function resolveInboxItemSource(
   }
 
   if (channel && isTopicChannel(channel)) {
-    const name = channel.title?.trim() || (agent ? `与 ${agent.name}` : "独立对话");
+    const name = channel.title?.trim() || (agent ? tr("与 {name}", "With {name}", { name: agent.name }) : tr("独立对话", "Topic Chat"));
     return {
       kind: "topic_chat",
-      typeLabel: "独立对话",
+      typeLabel: tr("独立对话", "Topic Chat"),
       name,
-      fullLabel: `独立对话 · ${name}`,
-      actionLabel: "前往对话",
+      fullLabel: tr("独立对话 · {name}", "Topic Chat · {name}", { name }),
+      actionLabel: tr("前往对话", "Open Chat"),
       target: {
         type: "channel",
         channelId: channel.id,
@@ -799,13 +927,13 @@ export function resolveInboxItemSource(
   }
 
   if (channel || agent) {
-    const name = agent?.name || channel?.title?.trim() || "伙伴对话";
+    const name = agent?.name || channel?.title?.trim() || tr("伙伴对话", "Partner Chat");
     return {
       kind: "partner_chat",
-      typeLabel: "伙伴对话",
+      typeLabel: tr("伙伴对话", "Partner Chat"),
       name,
-      fullLabel: `伙伴对话 · ${name}`,
-      actionLabel: "前往对话",
+      fullLabel: tr("伙伴对话 · {name}", "Partner Chat · {name}", { name }),
+      actionLabel: tr("前往对话", "Open Chat"),
       target: {
         type: "channel",
         ...(channel ? { channelId: channel.id } : (channelId ? { channelId } : {})),
@@ -818,10 +946,10 @@ export function resolveInboxItemSource(
 
   return {
     kind: "partner_chat",
-    typeLabel: "对话",
-    name: "伙伴对话",
-    fullLabel: "伙伴对话",
-    actionLabel: "前往对话",
+    typeLabel: tr("对话", "Chat"),
+    name: tr("伙伴对话", "Partner Chat"),
+    fullLabel: tr("伙伴对话", "Partner Chat"),
+    actionLabel: tr("前往对话", "Open Chat"),
     target: channelId
       ? {
           type: "channel",
@@ -871,14 +999,14 @@ export function formatInboxItemCompactLabel(
   if (item.kind === "decision" && item.approval) {
     return formatApprovalTabLabel(item.approval, opts).tabLabel;
   }
-  const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "").trim();
+  const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)[：:]\s*|^(?:Delivered|Review Plan):\s*/i, "").trim();
   const prefix = item.kind === "staged_action"
-    ? "待执行动作"
+    ? tr("待执行动作", "Staged Action")
     : item.kind === "plan_review"
-      ? "方案"
+      ? tr("方案", "Plan")
       : item.kind === "matter_completed"
-        ? "交付"
-        : "审批";
+        ? tr("交付", "Delivery")
+        : tr("审批", "Approval");
   return `${prefix} · ${truncateCompact(cleanTitle || prefix, 26)}`;
 }
 

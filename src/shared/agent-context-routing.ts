@@ -1,4 +1,5 @@
 import type { AgentContextResource, AgentProfile, Channel } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export interface ContextResourceSnapshot {
   appId?: string | null;
@@ -28,12 +29,12 @@ export interface MatchedContextAgent {
 }
 
 export const RESOURCE_LABELS: Record<AgentContextResource, string> = {
-  code: "代码 / JSON",
-  text: "文本",
-  image: "图片",
-  file: "文件",
-  folder: "文件夹",
-  url: "链接",
+  get code() { return tr("代码 / JSON", "Code / JSON"); },
+  get text() { return tr("文本", "Text"); },
+  get image() { return tr("图片", "Image"); },
+  get file() { return tr("文件", "File"); },
+  get folder() { return tr("文件夹", "Folder"); },
+  get url() { return tr("链接", "Link"); },
 };
 
 const CODE_APP_HINTS = [
@@ -127,15 +128,29 @@ export function detectContextResources(snapshot: ContextResourceSnapshot): Detec
   const labels = resources.map((r) => RESOURCE_LABELS[r]);
   const fileCount = snapshot.selectedFiles?.length ?? 0;
   const folderCount = snapshot.selectedFolders?.length ?? 0;
+  const extPart = fileExtensions.length ? ` (${fileExtensions.slice(0, 3).join(" ")})` : "";
   const summary = fileCount > 0 && folderCount > 0
-    ? `${fileCount} 个文件、${folderCount} 个文件夹`
+    ? tr(
+      "{fileCount} 个文件、{folderCount} 个文件夹",
+      "{fileCount} {fileWord}, {folderCount} {folderWord}",
+      {
+        fileCount,
+        folderCount,
+        fileWord: fileCount === 1 ? "file" : "files",
+        folderWord: folderCount === 1 ? "folder" : "folders",
+      },
+    )
     : folderCount > 0
-      ? (folderCount === 1 ? `文件夹：${snapshot.selectedFolders![0]!.name}` : `${folderCount} 个文件夹`)
+      ? (folderCount === 1
+        ? tr("文件夹：{name}", "Folder: {name}", { name: snapshot.selectedFolders![0]!.name })
+        : tr("{folderCount} 个文件夹", "{folderCount} folders", { folderCount }))
       : fileCount > 0
-        ? `${fileCount} 个文件${fileExtensions.length ? ` (${fileExtensions.slice(0, 3).join(" ")})` : ""}`
+        ? (fileCount === 1
+          ? tr("{fileCount} 个文件{extPart}", "1 file{extPart}", { fileCount, extPart })
+          : tr("{fileCount} 个文件{extPart}", "{fileCount} files{extPart}", { fileCount, extPart }))
         : labels.length
           ? labels.join(" · ")
-          : "选中内容";
+          : tr("选中内容", "Selected content");
   return { resources, fileExtensions, summary };
 }
 
@@ -173,14 +188,14 @@ export function matchContextAgents(
     const extHits = (rules?.extensions ?? []).filter((ext) => detected.fileExtensions.includes(ext.toLowerCase()));
     if (extHits.length > 0) {
       score += 60 + extHits.length * 10;
-      reasons.push(`匹配 ${extHits.slice(0, 2).join("/")}`);
+      reasons.push(tr("匹配 {exts}", "Matches {exts}", { exts: extHits.slice(0, 2).join("/") }));
     }
 
     // 2) Keyword match inside selected text
     const kwHits = (rules?.keywords ?? []).filter((kw) => kw && lowerText.includes(kw.toLowerCase()));
     if (kwHits.length > 0) {
       score += 35 + Math.min(20, kwHits.length * 8);
-      reasons.push(`命中规则「${kwHits[0]}」`);
+      reasons.push(tr("命中规则「{keyword}」", "Matches rule \"{keyword}\"", { keyword: kwHits[0] }));
     }
 
     // 3) Resource type match
@@ -194,18 +209,18 @@ export function matchContextAgents(
     if (matchedSpecific.length > 0) {
       score += 30 + matchedSpecific.length * 8;
       if (reasons.length === 0) {
-        reasons.push(`响应${matchedSpecific.map((r) => RESOURCE_LABELS[r]).join("/")}`);
+        reasons.push(tr("响应{types}", "Handles {types}", { types: matchedSpecific.map((r) => RESOURCE_LABELS[r]).join("/") }));
       }
     } else if (specificResources.length === 0 && detected.resources.includes("text") && declaredResources.includes("text")) {
       score += isGeneralist ? 26 : 16;
       if (reasons.length === 0) {
-        reasons.push("响应文本");
+        reasons.push(tr("响应文本", "Handles text"));
       }
     } else if (isGeneralist && (declaredResources.includes("text") || detected.resources.includes("folder"))) {
       // Keep coordinator/generalist available as a low-priority fallback
       score += 12;
       if (reasons.length === 0) {
-        reasons.push("通用处理");
+        reasons.push(tr("通用处理", "General support"));
       }
     }
 
@@ -222,7 +237,7 @@ export function matchContextAgents(
       agent,
       title: agent.name,
       subtitle: rules?.actionLabel || agent.roleTitle || agent.description,
-      reason: reasons[0] ?? "规则匹配",
+      reason: reasons[0] ?? tr("规则匹配", "Rule match"),
       promptText: renderTemplate(rules?.promptTemplate, text),
       score,
     });
@@ -236,13 +251,16 @@ export function matchContextAgents(
     if (ch.kind !== "team" || ch.archived) continue;
     const memberHit = ch.members?.some((m) => matchedIds.has(m.agentId));
     if (memberHit) {
+      const memberCount = ch.members?.length ?? 1;
       matches.push({
         kind: "channel",
         id: `ctx-channel:${ch.id}`,
         channel: ch,
-        title: `派给群聊「${ch.title}」`,
-        subtitle: `${ch.members?.length ?? 1} 位协作伙伴共同处理`,
-        reason: "协作群聊",
+        title: tr("派给群聊「{title}」", "Send to group \"{title}\"", { title: ch.title }),
+        subtitle: memberCount === 1
+          ? tr("{count} 位协作伙伴共同处理", "1 Partner collaborating", { count: memberCount })
+          : tr("{count} 位协作伙伴共同处理", "{count} Partners collaborating", { count: memberCount }),
+        reason: tr("协作群聊", "Group Chat"),
         promptText: text.trim() || undefined,
         score: 10,
       });

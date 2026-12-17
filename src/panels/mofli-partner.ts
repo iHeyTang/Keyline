@@ -37,6 +37,7 @@ import {
   type PartnerPaletteUsage,
 } from "../../packages/agent/mofli-appearance.ts";
 import type { CliLogEntry } from "./PaperclipViews";
+import { tr } from "../shared/i18n.ts";
 
 export {
   compilePartnerAppearance,
@@ -130,101 +131,138 @@ export interface MofliSkinOption {
   skin: Skin;
 }
 
-export const MOFLI_SKIN_OPTIONS: readonly MofliSkinOption[] = [
-  { id: doughSkin.id, label: "棉花糖", hint: "柔和圆润", skin: doughSkin },
-  { id: beanSkin.id, label: "豆豆", hint: "轻盈灵动", skin: beanSkin },
-  { id: stoneSkin.id, label: "鹅卵石", hint: "沉稳温厚", skin: stoneSkin },
-  { id: bloubSkin.id, label: "经典团", hint: "俐落经典", skin: bloubSkin },
+const SKIN_DEFS: readonly {
+  id: string;
+  zh: string;
+  en: string;
+  hintZh: string;
+  hintEn: string;
+  skin: Skin;
+}[] = [
+  { id: doughSkin.id, zh: "棉花糖", en: "Marshmallow", hintZh: "柔和圆润", hintEn: "Soft & rounded", skin: doughSkin },
+  { id: beanSkin.id, zh: "豆豆", en: "Bean", hintZh: "轻盈灵动", hintEn: "Light & nimble", skin: beanSkin },
+  { id: stoneSkin.id, zh: "鹅卵石", en: "Pebble", hintZh: "沉稳温厚", hintEn: "Calm & steady", skin: stoneSkin },
+  { id: bloubSkin.id, zh: "经典团", en: "Classic", hintZh: "俐落经典", hintEn: "Clean & classic", skin: bloubSkin },
 ];
+
+export const MOFLI_SKIN_OPTIONS: readonly MofliSkinOption[] = SKIN_DEFS.map((item) => ({
+  id: item.id,
+  get label() {
+    return tr(item.zh, item.en);
+  },
+  get hint() {
+    return tr(item.hintZh, item.hintEn);
+  },
+  skin: item.skin,
+}));
 
 const SKIN_BY_ID = new Map(MOFLI_SKIN_OPTIONS.map((item) => [item.id, item.skin]));
 
-const SHAPE_LABELS: Record<string, string> = {
-  cercle: "圆形",
-  galet: "鹅卵石",
-  squircle: "圆角方",
-  capsule: "胶囊",
-  triangle: "三角",
-  hexagone: "六边形",
-  nuage: "云朵",
-  goutte: "水滴",
-  "mofli-dough": "棉花糖底",
-  "mofli-bean": "豆豆底",
-  "mofli-stone": "石子底",
+const SHAPE_LABELS: Record<string, { zh: string; en: string }> = {
+  cercle: { zh: "圆形", en: "Circle" },
+  galet: { zh: "鹅卵石", en: "Pebble" },
+  squircle: { zh: "圆角方", en: "Squircle" },
+  capsule: { zh: "胶囊", en: "Capsule" },
+  triangle: { zh: "三角", en: "Triangle" },
+  hexagone: { zh: "六边形", en: "Hexagon" },
+  nuage: { zh: "云朵", en: "Cloud" },
+  goutte: { zh: "水滴", en: "Droplet" },
+  "mofli-dough": { zh: "棉花糖底", en: "Dough" },
+  "mofli-bean": { zh: "豆豆底", en: "Bean" },
+  "mofli-stone": { zh: "石子底", en: "Stone" },
 };
 
-export const MOFLI_SHAPE_OPTIONS = shapeOptions.map((item) => ({
-  id: item.id,
-  index: item.index,
-  label: SHAPE_LABELS[item.id] ?? item.name,
-}));
+export const MOFLI_SHAPE_OPTIONS = shapeOptions.map((item) => {
+  const pair = SHAPE_LABELS[item.id];
+  return {
+    id: item.id,
+    index: item.index,
+    get label() {
+      return pair ? tr(pair.zh, pair.en) : item.name;
+    },
+  };
+});
 
-const COLOR_LABELS: Record<string, string> = {
-  encre: "墨黑",
-  brun: "栗棕",
-  rouge: "朱红",
-  orange: "暖橙",
-  ambre: "琥珀",
-  vert: "森绿",
-  turquoise: "青黛",
-  bleu: "钴蓝",
-  violet: "紫罗兰",
-  rose: "柔粉",
-  gris: "雾灰",
-  creme: "奶白",
+const COLOR_LABELS: Record<string, { zh: string; en: string }> = {
+  encre: { zh: "墨黑", en: "Ink Black" },
+  brun: { zh: "栗棕", en: "Chestnut" },
+  rouge: { zh: "朱红", en: "Vermilion" },
+  orange: { zh: "暖橙", en: "Warm Orange" },
+  ambre: { zh: "琥珀", en: "Amber" },
+  vert: { zh: "森绿", en: "Forest Green" },
+  turquoise: { zh: "青黛", en: "Teal" },
+  bleu: { zh: "钴蓝", en: "Cobalt Blue" },
+  violet: { zh: "紫罗兰", en: "Violet" },
+  rose: { zh: "柔粉", en: "Soft Pink" },
+  gris: { zh: "雾灰", en: "Mist Gray" },
+  creme: { zh: "奶白", en: "Cream" },
 };
 
-export const MOFLI_COLOR_OPTIONS = colorOptions.map((item) => ({
-  id: item.id,
-  hex: item.hex,
-  label: COLOR_LABELS[item.id] ?? item.name,
-}));
+export const MOFLI_COLOR_OPTIONS = colorOptions.map((item) => {
+  const pair = COLOR_LABELS[item.id];
+  return {
+    id: item.id,
+    hex: item.hex,
+    get label() {
+      return pair ? tr(pair.zh, pair.en) : item.name;
+    },
+  };
+});
 
-const MATERIAL_LABELS: Record<BodyMaterial, string> = {
-  matte: "哑光",
-  fluffy: "毛绒",
-  felt: "毛毡",
-  velvet: "丝绒",
-  clay: "陶泥",
-  vinyl: "乙烯",
-  ceramic: "陶瓷",
-  paper: "纸感",
+const MATERIAL_LABELS: Record<BodyMaterial, { zh: string; en: string }> = {
+  matte: { zh: "哑光", en: "Matte" },
+  fluffy: { zh: "毛绒", en: "Fluffy" },
+  felt: { zh: "毛毡", en: "Felt" },
+  velvet: { zh: "丝绒", en: "Velvet" },
+  clay: { zh: "陶泥", en: "Clay" },
+  vinyl: { zh: "乙烯", en: "Vinyl" },
+  ceramic: { zh: "陶瓷", en: "Ceramic" },
+  paper: { zh: "纸感", en: "Paper" },
 };
 
 export const MOFLI_MATERIAL_OPTIONS: readonly { id: BodyMaterial; label: string }[] =
-  BODY_MATERIALS.map((id) => ({ id, label: MATERIAL_LABELS[id] }));
+  BODY_MATERIALS.map((id) => ({
+    id,
+    get label() {
+      const pair = MATERIAL_LABELS[id];
+      return tr(pair.zh, pair.en);
+    },
+  }));
 
-export const MOFLI_EYE_OPTIONS = [
-  { id: "solid", label: "实心眼" },
-  { id: "socket", label: "眼眶瞳孔" },
-] as const;
+export const MOFLI_EYE_OPTIONS: readonly { readonly id: "solid" | "socket"; readonly label: string }[] = [
+  { id: "solid", get label() { return tr("实心眼", "Solid"); } },
+  { id: "socket", get label() { return tr("眼眶瞳孔", "Pupils"); } },
+];
 
-export const MOFLI_TEMPERAMENT_OPTIONS = [
-  { id: "mellow", label: "柔和" },
-  { id: "spry", label: "灵动" },
-  { id: "steady", label: "沉稳" },
-  { id: "classic", label: "经典" },
-] as const;
+export const MOFLI_TEMPERAMENT_OPTIONS: readonly {
+  readonly id: "mellow" | "spry" | "steady" | "classic";
+  readonly label: string;
+}[] = [
+  { id: "mellow", get label() { return tr("柔和", "Mellow"); } },
+  { id: "spry", get label() { return tr("灵动", "Spry"); } },
+  { id: "steady", get label() { return tr("沉稳", "Steady"); } },
+  { id: "classic", get label() { return tr("经典", "Classic"); } },
+];
 
-const PRESET_LABELS: Record<string, string> = {
-  gentleman: "绅士",
-  scholar: "学者",
-  artist: "艺术家",
-  cool: "酷客",
-  royal: "皇冠",
-  sprout: "小芽",
-  angel: "光环",
-  "dapper-cat": "绅士猫",
-  bunny: "兔耳",
-  puppy: "垂耳犬",
-  wizard: "魔法师",
-  dj: "音乐 DJ",
-  imp: "小恶魔",
-  cherub: "小天使",
-  pirate: "海盗",
-  chef: "主厨",
-  baby: "奶团",
-  kitsune: "灵狐",
+const PRESET_LABELS: Record<string, { zh: string; en: string }> = {
+  gentleman: { zh: "绅士", en: "Gentleman" },
+  scholar: { zh: "学者", en: "Scholar" },
+  artist: { zh: "艺术家", en: "Artist" },
+  cool: { zh: "酷客", en: "Cool" },
+  royal: { zh: "皇冠", en: "Royal" },
+  sprout: { zh: "小芽", en: "Sprout" },
+  angel: { zh: "光环", en: "Halo" },
+  "dapper-cat": { zh: "绅士猫", en: "Dapper Cat" },
+  bunny: { zh: "兔耳", en: "Bunny" },
+  puppy: { zh: "垂耳犬", en: "Puppy" },
+  wizard: { zh: "魔法师", en: "Wizard" },
+  dj: { zh: "音乐 DJ", en: "DJ" },
+  imp: { zh: "小恶魔", en: "Imp" },
+  cherub: { zh: "小天使", en: "Cherub" },
+  pirate: { zh: "海盗", en: "Pirate" },
+  chef: { zh: "主厨", en: "Chef" },
+  baby: { zh: "奶团", en: "Baby" },
+  kitsune: { zh: "灵狐", en: "Kitsune" },
 };
 
 export interface MofliPresetOption {
@@ -233,72 +271,77 @@ export interface MofliPresetOption {
   config: PetConfig;
 }
 
-export const MOFLI_PRESET_OPTIONS: readonly MofliPresetOption[] = monochromePresets.map((preset) => ({
-  id: preset.id,
-  label: PRESET_LABELS[preset.id] ?? preset.name,
-  config: createMonochromePetConfig(preset),
-}));
+export const MOFLI_PRESET_OPTIONS: readonly MofliPresetOption[] = monochromePresets.map((preset) => {
+  const pair = PRESET_LABELS[preset.id];
+  return {
+    id: preset.id,
+    get label() {
+      return pair ? tr(pair.zh, pair.en) : preset.name;
+    },
+    config: createMonochromePetConfig(preset),
+  };
+});
 
 const PRESET_BY_ID = new Map(MOFLI_PRESET_OPTIONS.map((item) => [item.id, item]));
 
-const MOUNT_GROUP_ORDER: readonly { mount: string; label: string }[] = [
-  { mount: "head.crown", label: "帽子与头饰" },
-  { mount: "head.sides", label: "耳朵与羽翼" },
-  { mount: "head.eyes", label: "眼镜与眼罩" },
-  { mount: "head.lower.front", label: "围巾与领饰" },
-  { mount: "head.forehead", label: "额头饰物" },
-  { mount: "head.cheeks", label: "脸颊贴饰" },
-  { mount: "head.mouth", label: "嘴部饰品" },
-  { mount: "character.orbit", label: "环绕特效" },
+const MOUNT_GROUP_ORDER: readonly { mount: string; zh: string; en: string }[] = [
+  { mount: "head.crown", zh: "帽子与头饰", en: "Hats & Headwear" },
+  { mount: "head.sides", zh: "耳朵与羽翼", en: "Ears & Wings" },
+  { mount: "head.eyes", zh: "眼镜与眼罩", en: "Glasses & Masks" },
+  { mount: "head.lower.front", zh: "围巾与领饰", en: "Scarves & Collars" },
+  { mount: "head.forehead", zh: "额头饰物", en: "Forehead" },
+  { mount: "head.cheeks", zh: "脸颊贴饰", en: "Cheeks" },
+  { mount: "head.mouth", zh: "嘴部饰品", en: "Mouth" },
+  { mount: "character.orbit", zh: "环绕特效", en: "Orbit Effects" },
 ];
 
-const ACCESSORY_LABELS: Record<string, string> = {
-  hat: "礼帽",
-  beret: "贝雷帽",
-  crown: "王冠",
-  halo: "光环",
-  sprout: "发芽",
-  "witch-hat": "巫师帽",
-  beanie: "毛线帽",
-  cap: "鸭舌帽",
-  "chef-hat": "厨师帽",
-  "straw-hat": "草帽",
-  "headband-bow": "蝴蝶发带",
-  antenna: "天线",
-  "cat-ears": "猫耳",
-  "bunny-ears": "兔耳",
-  "bear-ears": "熊耳",
-  "floppy-ears": "垂耳",
-  "fox-ears": "狐耳",
-  "devil-horns": "小犄角",
-  "angel-wings": "天使翼",
-  headphones: "头戴耳机",
-  "forehead-star": "额间星",
-  "sleep-mask": "睡眠眼罩",
-  headband: "运动发带",
-  "square-glasses": "方框眼镜",
-  "round-glasses": "圆框眼镜",
-  sunglasses: "墨镜",
-  monocle: "单片眼镜",
-  "star-glasses": "星星眼镜",
-  "heart-glasses": "爱心眼镜",
-  "eye-patch": "单眼罩",
-  "cheek-blush": "腮红",
-  "band-aid": "创可贴",
-  whiskers: "胡须",
-  mustache: "八字胡",
-  pacifier: "奶嘴",
-  "leaf-whistle": "叶笛",
-  "face-mask": "口罩",
-  bow: "领结",
-  necktie: "领带",
-  scarf: "围巾",
-  "bell-collar": "铃铛项圈",
-  "cape-collar": "小披风",
-  "pearl-necklace": "珍珠项链",
-  "orbit-stars": "星光环绕",
-  "music-notes": "音符飘浮",
-  "orbit-hearts": "爱心环绕",
+const ACCESSORY_LABELS: Record<string, { zh: string; en: string }> = {
+  hat: { zh: "礼帽", en: "Top Hat" },
+  beret: { zh: "贝雷帽", en: "Beret" },
+  crown: { zh: "王冠", en: "Crown" },
+  halo: { zh: "光环", en: "Halo" },
+  sprout: { zh: "发芽", en: "Sprout" },
+  "witch-hat": { zh: "巫师帽", en: "Witch Hat" },
+  beanie: { zh: "毛线帽", en: "Beanie" },
+  cap: { zh: "鸭舌帽", en: "Cap" },
+  "chef-hat": { zh: "厨师帽", en: "Chef Hat" },
+  "straw-hat": { zh: "草帽", en: "Straw Hat" },
+  "headband-bow": { zh: "蝴蝶发带", en: "Bow Headband" },
+  antenna: { zh: "天线", en: "Antenna" },
+  "cat-ears": { zh: "猫耳", en: "Cat Ears" },
+  "bunny-ears": { zh: "兔耳", en: "Bunny Ears" },
+  "bear-ears": { zh: "熊耳", en: "Bear Ears" },
+  "floppy-ears": { zh: "垂耳", en: "Floppy Ears" },
+  "fox-ears": { zh: "狐耳", en: "Fox Ears" },
+  "devil-horns": { zh: "小犄角", en: "Devil Horns" },
+  "angel-wings": { zh: "天使翼", en: "Angel Wings" },
+  headphones: { zh: "头戴耳机", en: "Headphones" },
+  "forehead-star": { zh: "额间星", en: "Forehead Star" },
+  "sleep-mask": { zh: "睡眠眼罩", en: "Sleep Mask" },
+  headband: { zh: "运动发带", en: "Headband" },
+  "square-glasses": { zh: "方框眼镜", en: "Square Glasses" },
+  "round-glasses": { zh: "圆框眼镜", en: "Round Glasses" },
+  sunglasses: { zh: "墨镜", en: "Sunglasses" },
+  monocle: { zh: "单片眼镜", en: "Monocle" },
+  "star-glasses": { zh: "星星眼镜", en: "Star Glasses" },
+  "heart-glasses": { zh: "爱心眼镜", en: "Heart Glasses" },
+  "eye-patch": { zh: "单眼罩", en: "Eye Patch" },
+  "cheek-blush": { zh: "腮红", en: "Blush" },
+  "band-aid": { zh: "创可贴", en: "Band-Aid" },
+  whiskers: { zh: "胡须", en: "Whiskers" },
+  mustache: { zh: "八字胡", en: "Mustache" },
+  pacifier: { zh: "奶嘴", en: "Pacifier" },
+  "leaf-whistle": { zh: "叶笛", en: "Leaf Whistle" },
+  "face-mask": { zh: "口罩", en: "Face Mask" },
+  bow: { zh: "领结", en: "Bow Tie" },
+  necktie: { zh: "领带", en: "Necktie" },
+  scarf: { zh: "围巾", en: "Scarf" },
+  "bell-collar": { zh: "铃铛项圈", en: "Bell Collar" },
+  "cape-collar": { zh: "小披风", en: "Cape Collar" },
+  "pearl-necklace": { zh: "珍珠项链", en: "Pearl Necklace" },
+  "orbit-stars": { zh: "星光环绕", en: "Orbiting Stars" },
+  "music-notes": { zh: "音符飘浮", en: "Music Notes" },
+  "orbit-hearts": { zh: "爱心环绕", en: "Orbiting Hearts" },
 };
 
 export interface MofliAccessoryItem {
@@ -319,16 +362,23 @@ for (const entry of groveParts) {
 }
 
 export const MOFLI_ACCESSORY_GROUPS: readonly MofliAccessoryGroup[] = MOUNT_GROUP_ORDER
-  .map(({ mount, label }) => ({
+  .map(({ mount, zh, en }) => ({
     mount,
-    label,
+    get label() {
+      return tr(zh, en);
+    },
     items: groveParts
       .filter((entry) => entry.attachment.mount === mount)
-      .map((entry) => ({
-        id: entry.attachment.id,
-        label: ACCESSORY_LABELS[entry.attachment.id] ?? entry.name,
-        mount,
-      })),
+      .map((entry) => {
+        const pair = ACCESSORY_LABELS[entry.attachment.id];
+        return {
+          id: entry.attachment.id,
+          get label() {
+            return pair ? tr(pair.zh, pair.en) : entry.name;
+          },
+          mount,
+        };
+      }),
   }))
   .filter((group) => group.items.length > 0);
 
@@ -584,19 +634,21 @@ export function parseMofliStudioJson(
   rawText: string,
 ): { ok: true; config: PetConfig } | { ok: false; error: string } {
   const trimmed = rawText.trim();
-  if (!trimmed) return { ok: false, error: "请粘贴 Mofli Studio 导出的 JSON 配置。" };
+  if (!trimmed) {
+    return { ok: false, error: tr("请粘贴 Mofli Studio 导出的 JSON 配置。", "Paste the JSON config exported from Mofli Studio.") };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return { ok: false, error: "JSON 格式有误，请检查括号与引号。" };
+    return { ok: false, error: tr("JSON 格式有误，请检查括号与引号。", "Invalid JSON format. Check brackets and quotes.") };
   }
   try {
     const resolved = getMofliRegistry().resolve(parsed);
     return { ok: true, config: finalizeConfig(resolved.config) };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "未知错误";
-    return { ok: false, error: `配置校验未通过：${msg}` };
+    const msg = err instanceof Error ? err.message : tr("未知错误", "Unknown error");
+    return { ok: false, error: tr("配置校验未通过：{msg}", "Configuration validation failed: {msg}", { msg }) };
   }
 }
 
@@ -642,70 +694,70 @@ function pickStateIndices(ids: readonly string[]): readonly number[] {
 export const MOFLI_SCENE_CHOREOGRAPHY: Record<PartnerCompanionScene, CompanionSceneSpec> = {
   idle: {
     scene: "idle",
-    label: "待机",
+    get label() { return tr("待机", "Idle"); },
     activity: "idle",
     mood: "calm",
     stateIndices: pickStateIndices(["soft-breath", "curious-tilt"]),
   },
   loading: {
     scene: "loading",
-    label: "准备中",
+    get label() { return tr("准备中", "Preparing"); },
     activity: "working",
     mood: "curious",
     stateIndices: pickStateIndices(["boot-pulse", "radar-scan"]),
   },
   typing: {
     scene: "typing",
-    label: "聆听中",
+    get label() { return tr("聆听中", "Listening"); },
     activity: "idle",
     mood: "curious",
     stateIndices: pickStateIndices(["lean-listen", "follow-line", "eager-rock"]),
   },
   thinking: {
     scene: "thinking",
-    label: "思考中",
+    get label() { return tr("思考中", "Thinking"); },
     activity: "working",
     mood: "curious",
     stateIndices: pickStateIndices(["focus-pulse", "idea-rise", "ponder-tilt", "weigh-options"]),
   },
   tooling: {
     scene: "tooling",
-    label: "执行中",
+    get label() { return tr("执行中", "Working"); },
     activity: "working",
     mood: "curious",
     stateIndices: pickStateIndices(["work-pump", "inspect-sweep", "turn-crank", "carry-step"]),
   },
   responding: {
     scene: "responding",
-    label: "回复中",
+    get label() { return tr("回复中", "Replying"); },
     activity: "working",
     mood: "happy",
     stateIndices: pickStateIndices(["idea-rise", "talk-nod", "explain-sway", "confident-bob"]),
   },
   waiting: {
     scene: "waiting",
-    label: "等你确认",
+    get label() { return tr("等你确认", "Waiting on you"); },
     activity: "waiting",
     mood: "curious",
     stateIndices: pickStateIndices(["question-peek", "attention-bob", "patient-tilt"]),
   },
   completed: {
     scene: "completed",
-    label: "已完成",
+    get label() { return tr("已完成", "Completed"); },
     activity: "success",
     mood: "happy",
     stateIndices: pickStateIndices(["victory-hop", "happy-dance", "proud-bow"]),
   },
   failed: {
     scene: "failed",
-    label: "出错了",
+    get label() { return tr("出错了", "Error"); },
     activity: "idle",
     mood: "calm",
     stateIndices: pickStateIndices(["startled-recoil", "sorry-bow", "puzzled-shake"]),
   },
   interrupted: {
     scene: "interrupted",
-    label: "已暂停",
+    get label() { return tr("已暂停", "Paused"); },
     activity: "idle",
     mood: "calm",
     stateIndices: pickStateIndices(["sorry-bow", "brake-rock", "settle-down"]),
@@ -780,12 +832,12 @@ export const MOFLI_PREVIEW_ACTIONS: readonly {
   scene: PartnerCompanionScene;
   label: string;
 }[] = [
-  { scene: "idle", label: "待机" },
-  { scene: "typing", label: "聆听" },
-  { scene: "thinking", label: "思考" },
-  { scene: "tooling", label: "干活" },
-  { scene: "responding", label: "回复" },
-  { scene: "waiting", label: "等待" },
-  { scene: "completed", label: "庆祝" },
-  { scene: "failed", label: "抱歉" },
+  { scene: "idle", get label() { return tr("待机", "Idle"); } },
+  { scene: "typing", get label() { return tr("聆听", "Listen"); } },
+  { scene: "thinking", get label() { return tr("思考", "Think"); } },
+  { scene: "tooling", get label() { return tr("干活", "Work"); } },
+  { scene: "responding", get label() { return tr("回复", "Reply"); } },
+  { scene: "waiting", get label() { return tr("等待", "Wait"); } },
+  { scene: "completed", get label() { return tr("庆祝", "Celebrate"); } },
+  { scene: "failed", get label() { return tr("抱歉", "Sorry"); } },
 ];

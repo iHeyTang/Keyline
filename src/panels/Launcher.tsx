@@ -85,6 +85,7 @@ import {
   type SystemPermissionKind,
 } from "../shared/system-permissions";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { useI18n } from "../shared/i18n";
 import "./launcher.css";
 
 type DispatchMode = "task" | "peek" | "chat";
@@ -166,7 +167,12 @@ interface QuickPeekState {
   copied?: boolean;
 }
 
-const LAUNCHER_PEEK_TWEAK_CHIPS = ["更精简", "展开细节", "转成清单", "翻译成英文"] as const;
+const LAUNCHER_PEEK_TWEAK_CHIPS = [
+  { id: "concise", zh: "更精简", en: "More concise" },
+  { id: "details", zh: "展开细节", en: "Expand details" },
+  { id: "checklist", zh: "转成清单", en: "Turn into checklist" },
+  { id: "translate-en", zh: "翻译成英文", en: "Translate to English" },
+] as const;
 
 interface QuickChipSpec {
   id: string;
@@ -368,6 +374,9 @@ function droppedToAttachment(item: DroppedFilePayload): LauncherAttachment {
 }
 
 export function Launcher() {
+  const { tr } = useI18n();
+  const trRef = useRef(tr);
+  trRef.current = tr;
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<LauncherAttachment[]>([]);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
@@ -562,7 +571,7 @@ export function Launcher() {
             })
             .catch((err: unknown) => {
               if (!active) return;
-              setFeedback({ tone: "error", text: typeof err === "string" ? err : "无法读取拖入的文件。" });
+              setFeedback({ tone: "error", text: typeof err === "string" ? err : trRef.current("无法读取拖入的文件。", "Unable to read the dropped file.") });
             });
         }
       })
@@ -753,7 +762,7 @@ export function Launcher() {
         } else if (payload.type === "done" && typeof payload.text === "string") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || "未生成可用内容。" }
+            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || trRef.current("未生成可用内容。", "No usable content was generated.") }
             : prev));
         } else if (payload.type === "aborted") {
           activeStreamIdRef.current = null;
@@ -765,7 +774,7 @@ export function Launcher() {
         } else if (payload.type === "error") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "error", output: payload.error || "快答失败，请重试。" }
+            ? { ...prev, ...agentPatch, status: "error", output: payload.error || trRef.current("快答失败，请重试。", "Quick peek failed. Please try again.") }
             : prev));
         }
       }).then(keep),
@@ -857,7 +866,7 @@ export function Launcher() {
             id: `ag:${ag.id}`,
             title: ag.name,
             subtitle: ag.roleTitle || ag.description,
-            badge: p ? (p.preset?.toUpperCase() ?? "CLI") : "未绑定",
+            badge: p ? (p.preset?.toUpperCase() ?? "CLI") : tr("未绑定", "Unbound"),
             agent: ag,
             agentId: ag.id,
           },
@@ -870,13 +879,13 @@ export function Launcher() {
       results.unshift({
         kind: "auto",
         id: "auto:route",
-        title: "自动指派伙伴",
-        subtitle: "由系统按任务内容匹配最合适的负责人",
+        title: tr("自动指派伙伴", "Auto-assign partner"),
+        subtitle: tr("由系统按任务内容匹配最合适的负责人", "Automatically match the best partner for this task"),
         badge: "AUTO",
       });
     }
     return results;
-  }, [activeAgents, manualPickerOpen, mentionQuery, overview, providersById, selectedTarget.agentId]);
+  }, [activeAgents, manualPickerOpen, mentionQuery, overview, providersById, selectedTarget.agentId, tr]);
 
   const pickerOpen = (mentionQuery !== null || manualPickerOpen) && mentionOptions.length > 0;
 
@@ -1176,9 +1185,9 @@ export function Launcher() {
       try { await navigator.clipboard.writeText(copyText); } catch { /* ignore */ }
     }
     setInstantCopied(true);
-    setFeedback({ tone: "ok", text: `已复制：${copyText.slice(0, 48)}` });
+    setFeedback({ tone: "ok", text: tr("已复制：{text}", "Copied: {text}", { text: copyText.slice(0, 48) }) });
     window.setTimeout(() => setInstantCopied(false), 1400);
-  }, [instantLocalResult]);
+  }, [instantLocalResult, tr]);
 
   // Zero-typing chips for screenshot / image / dropped files
   const attachmentChips = useMemo<QuickChipSpec[]>(() => {
@@ -1187,18 +1196,18 @@ export function Launcher() {
     if (hasOnlyImages) {
       return [
         ...(enabledBuiltinIds.has("keyline.qr-code")
-          ? [{ id: "qr-decode", label: "识别二维码", actionId: "qr_decode", kind: "tool_qr_decode" as const }]
+          ? [{ id: "qr-decode", label: tr("识别二维码", "Scan QR code"), actionId: "qr_decode", kind: "tool_qr_decode" as const }]
           : []),
-        { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
-        { id: "translate-img", label: "翻译图文", actionId: "translate_image", kind: "peek" },
-        { id: "explain-img", label: "解释界面", actionId: "explain_image", kind: "peek" },
+        { id: "ocr", label: tr("提取文字", "Extract text"), actionId: "ocr_image", kind: "peek" },
+        { id: "translate-img", label: tr("翻译图文", "Translate image"), actionId: "translate_image", kind: "peek" },
+        { id: "explain-img", label: tr("解释界面", "Explain screen"), actionId: "explain_image", kind: "peek" },
       ];
     }
     return [
-      { id: "sum-file", label: "总结文件", actionId: "summarize_file", kind: "peek" },
-      { id: "explain-file", label: "解释问题", actionId: "explain_error", kind: "peek" },
+      { id: "sum-file", label: tr("总结文件", "Summarize file"), actionId: "summarize_file", kind: "peek" },
+      { id: "explain-file", label: tr("解释问题", "Explain issue"), actionId: "explain_error", kind: "peek" },
     ];
-  }, [attachments, enabledBuiltinIds, pendingPlaybookVars, quickPeek]);
+  }, [attachments, enabledBuiltinIds, pendingPlaybookVars, quickPeek, tr]);
 
   useEffect(() => {
     setMentionIdx(0);
@@ -1505,9 +1514,9 @@ export function Launcher() {
     try {
       await invoke("agent_workspace_open", { target });
     } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开指挥台。" });
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法打开指挥台。", "Unable to open Workspace.") });
     }
-  }, [abortQuickPeekStream]);
+  }, [abortQuickPeekStream, tr]);
 
   const dismiss = useCallback(() => {
     abortQuickPeekStream();
@@ -1538,9 +1547,9 @@ export function Launcher() {
         dismiss();
       }
     } catch {
-      setFeedback({ tone: "error", text: "无法打开小工具窗口。" });
+      setFeedback({ tone: "error", text: tr("无法打开小工具窗口。", "Unable to open micro-tool window.") });
     }
-  }, [dismiss, enabledBuiltinIds, instantLocalResult]);
+  }, [dismiss, enabledBuiltinIds, instantLocalResult, tr]);
 
   const resolveToolLaunchContext = useCallback((tool: ToolRegistryRecord) => {
     const mode = effectiveToolScopeMode(tool);
@@ -1569,9 +1578,9 @@ export function Launcher() {
       await openDesk({ toolId: tool.id });
       dismiss();
     } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开小工具。" });
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法打开小工具。", "Unable to open micro-tool.") });
     }
-  }, [dismiss, openDesk, resolveToolLaunchContext]);
+  }, [dismiss, openDesk, resolveToolLaunchContext, tr]);
 
   const popOutToolWindow = useCallback(async (tool: ToolRegistryRecord) => {
     try {
@@ -1587,9 +1596,9 @@ export function Launcher() {
       });
       dismiss();
     } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开独立工具窗口。" });
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法打开独立工具窗口。", "Unable to open standalone tool window.") });
     }
-  }, [dismiss, launchToolInCenter, resolveToolLaunchContext]);
+  }, [dismiss, launchToolInCenter, resolveToolLaunchContext, tr]);
 
   const pickMention = (opt: MentionOption) => {
     if (trailingMention) {
@@ -1627,9 +1636,9 @@ export function Launcher() {
     if (!agentId && !channelId) {
       agentId = defaultAgent?.id;
       channelId = undefined;
-      label = defaultAgent?.name ?? "伙伴";
+      label = defaultAgent?.name ?? tr("伙伴", "Partner");
     }
-    return { body, agentId, channelId, label: label ?? "伙伴", explicit };
+    return { body, agentId, channelId, label: label ?? tr("伙伴", "Partner"), explicit };
   };
 
   const runQuickPeek = useCallback(async (opts: {
@@ -1684,7 +1693,7 @@ export function Launcher() {
           ...(opts.agentId ?? prevPeek?.agentId ? { agentId: opts.agentId ?? prevPeek?.agentId } : {}),
           ...(prevPeek
             ? {
-                text: prevPeek.prompt || "请处理附带内容。",
+                text: prevPeek.prompt || tr("请处理附带内容。", "Please process the attached content."),
                 followUp: {
                   previousOutput: prevPeek.output,
                   instruction: opts.prompt,
@@ -1707,7 +1716,7 @@ export function Launcher() {
             ...(res?.agentId ? { agentId: res.agentId } : {}),
             ...(res?.agentName ? { agentName: res.agentName } : {}),
             status: "done",
-            output: res?.result?.trim() || prev.output || "未生成可用内容。",
+            output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable content was generated."),
             history: opts.isFollowUp
               ? [...nextHistory, { role: "user", content: opts.prompt }]
               : prev.history,
@@ -1721,11 +1730,11 @@ export function Launcher() {
             status: "error",
             output: typeof failure === "string"
               ? failure
-              : "快答失败，请检查伙伴绑定的本地 CLI / ACP 执行引擎是否已安装并完成登录。",
+              : tr("快答失败，请检查伙伴绑定的本地 CLI / ACP 执行引擎是否已安装并完成登录。", "Quick peek failed. Check that the partner's local CLI / ACP runtime is installed and signed in."),
           }
         : prev));
     }
-  }, [abortQuickPeekStream, attachments, quickPeek]);
+  }, [abortQuickPeekStream, attachments, quickPeek, tr]);
 
   const triggerAttachmentChip = useCallback(async (chip: QuickChipSpec) => {
     if (busy || attachments.length === 0) return;
@@ -1739,14 +1748,14 @@ export function Launcher() {
             mode: "decode",
             imageBase64: firstImg.base64,
             imageMime: firstImg.mime || "image/png",
-            imageName: firstImg.name || "截图.png",
+            imageName: firstImg.name || tr("截图.png", "screenshot.png"),
           },
         });
         setText("");
         setAttachments([]);
         dismiss();
       } catch {
-        setFeedback({ tone: "error", text: "无法打开二维码识别窗口。" });
+        setFeedback({ tone: "error", text: tr("无法打开二维码识别窗口。", "Unable to open QR scanner window.") });
       }
       return;
     }
@@ -1755,7 +1764,7 @@ export function Launcher() {
       actionId: chip.actionId,
       prompt: text.trim(),
     });
-  }, [attachments, busy, dismiss, runQuickPeek, text]);
+  }, [attachments, busy, dismiss, runQuickPeek, text, tr]);
 
   const dispatchPayload = useCallback(async (opts: {
     body: string;
@@ -1770,7 +1779,7 @@ export function Launcher() {
     if ((opts.targetMode === "peek" || quickPeek) && !opts.forceOpenDesk) {
       const isFollowUp = Boolean(quickPeek && quickPeek.status === "done" && opts.body);
       await runQuickPeek({
-        title: isFollowUp ? quickPeek!.title : "原地快答",
+        title: isFollowUp ? quickPeek!.title : tr("原地快答", "Quick Peek"),
         actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
         prompt: opts.body,
         ...(opts.explicit && opts.agentId ? { agentId: opts.agentId } : {}),
@@ -1820,9 +1829,9 @@ export function Launcher() {
         method: "matter_create",
         args: {
           requestId: crypto.randomUUID(),
-          title: opts.body.slice(0, 48) || (attachments[0] ? `处理：${attachments[0].name}` : "快捷任务"),
+          title: opts.body.slice(0, 48) || (attachments[0] ? tr("处理：{name}", "Process: {name}", { name: attachments[0].name }) : tr("快捷任务", "Quick Task")),
           autoTitle: true,
-          text: opts.body || "请处理附带的文件或图片内容并交付结论。",
+          text: opts.body || tr("请处理附带的文件或图片内容并交付结论。", "Please process the attached files or images and deliver the results."),
           ...(opts.projectId ? { projectId: opts.projectId } : {}),
           ...(opts.channelId ? { channelId: opts.channelId } : {}),
           ...(opts.explicit && opts.agentId ? { ownerAgentId: opts.agentId } : {}),
@@ -1837,8 +1846,8 @@ export function Launcher() {
       setFeedback({
         tone: "ok",
         text: opts.explicit
-          ? `已交由「${assignedName}」执行`
-          : `已自动指派「${assignedName}」执行`,
+          ? tr("已交由「{name}」执行", 'Assigned to "{name}"', { name: assignedName })
+          : tr("已自动指派「{name}」执行", 'Auto-assigned to "{name}"', { name: assignedName }),
       });
       setText("");
       setAttachments([]);
@@ -1846,11 +1855,11 @@ export function Launcher() {
         dismiss();
       }, 650);
     } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "派发失败，请重试。" });
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("派发失败，请重试。", "Dispatch failed. Please try again.") });
     } finally {
       setBusy(false);
     }
-  }, [attachments, dismiss, openDesk, overview?.agents, quickPeek, runQuickPeek]);
+  }, [attachments, dismiss, openDesk, overview?.agents, quickPeek, runQuickPeek, tr]);
 
   const executePlaybook = useCallback((playbook: QuickAction, trailingBody = "", forceOpenDesk = false) => {
     const template = playbook.promptTemplate ?? "";
@@ -1886,11 +1895,11 @@ export function Launcher() {
       agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
       channelId: pbAgent ? undefined : selectedTarget.channelId,
       ...(pbProject ? { projectId: pbProject.id } : {}),
-      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? "伙伴",
+      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? tr("伙伴", "Partner"),
       explicit: Boolean(pbAgent || selectedTarget.agentId),
       forceOpenDesk,
     });
-  }, [activeAgents, defaultAgent, dispatchPayload, mode, projectsById, selectedTarget]);
+  }, [activeAgents, defaultAgent, dispatchPayload, mode, projectsById, selectedTarget, tr]);
 
   const dispatch = async (forceOpenDesk = false) => {
     if (busy) return;
@@ -1928,9 +1937,18 @@ export function Launcher() {
   const handleContinuePeekInDesk = async () => {
     if (!quickPeek) return;
     const promptLine = quickPeek.prompt
-      ? `【我的提问】\n${quickPeek.prompt}\n\n`
+      ? `${tr("【我的提问】", "[My Question]")}\n${quickPeek.prompt}\n\n`
       : "";
-    const handoffText = `${promptLine}【闪派快答结果（${quickPeek.title}）】\n${quickPeek.output}\n\n请基于以上内容继续帮我深化或展开。`;
+    const handoffHeader = tr(
+      "【闪派快答结果（{title}）】",
+      "[Quick Dispatch Result ({title})]",
+      { title: quickPeek.title },
+    );
+    const handoffFooter = tr(
+      "请基于以上内容继续帮我深化或展开。",
+      "Please expand and build on the above.",
+    );
+    const handoffText = `${promptLine}${handoffHeader}\n${quickPeek.output}\n\n${handoffFooter}`;
     await openDesk({
       section: "chat",
       ...(selectedTarget.agentId ?? quickPeek.agentId ? { agentId: selectedTarget.agentId ?? quickPeek.agentId } : {}),
@@ -1960,15 +1978,15 @@ export function Launcher() {
 
   const handleDispatchPeekAsTask = async () => {
     if (!quickPeek || busy) return;
-    const promptLine = quickPeek.prompt ? `原始需求：${quickPeek.prompt}\n\n` : "";
-    const body = `${promptLine}【闪派快答草稿】\n${quickPeek.output}\n\n请基于以上内容作为正式后台任务继续推进并交付完整结果。`;
+    const promptLine = quickPeek.prompt ? `${tr("原始需求：", "Original request: ")}${quickPeek.prompt}\n\n` : "";
+    const body = `${promptLine}${tr("【闪派快答草稿】", "[Quick Dispatch Draft]")}\n${quickPeek.output}\n\n${tr("请基于以上内容作为正式后台任务继续推进并交付完整结果。", "Please continue this as a background task and deliver the complete result.")}`;
     const targetAgentId = selectedTarget.agentId ?? quickPeek.agentId;
     await dispatchPayload({
       body,
       targetMode: "task",
       agentId: targetAgentId,
       channelId: selectedTarget.channelId,
-      label: selectedTarget.label ?? quickPeek.agentName ?? "伙伴",
+      label: selectedTarget.label ?? quickPeek.agentName ?? tr("伙伴", "Partner"),
       explicit: Boolean(targetAgentId),
       forceOpenDesk: false,
     });
@@ -1986,7 +2004,7 @@ export function Launcher() {
         args: { orgId: nextOrg.id },
       });
       setSelectedTarget({});
-      setFeedback({ tone: "ok", text: `已切换组织：${nextOrg.name}` });
+      setFeedback({ tone: "ok", text: tr("已切换组织：{name}", "Switched organization: {name}", { name: nextOrg.name }) });
       await refreshOverview();
     } catch {
       // ignore
@@ -1998,14 +2016,14 @@ export function Launcher() {
     if (!pastedImg) return;
     event.preventDefault();
     if (!pastedImg.size) {
-      setFeedback({ tone: "error", text: "粘贴的图片为空。" });
+      setFeedback({ tone: "error", text: tr("粘贴的图片为空。", "The pasted image is empty.") });
       return;
     }
     void fileToAttachment(pastedImg, "paste").then((att) => {
       setAttachments((prev) => [...prev, att].slice(0, MAX_ATTACHMENTS));
       setFeedback(null);
     }).catch(() => {
-      setFeedback({ tone: "error", text: "无法读取粘贴的图片。" });
+      setFeedback({ tone: "error", text: tr("无法读取粘贴的图片。", "Unable to read the pasted image.") });
     });
   };
 
@@ -2032,7 +2050,7 @@ export function Launcher() {
         setFeedback(null);
       })
       .catch(() => {
-        setFeedback({ tone: "error", text: "无法读取拖入的文件。" });
+        setFeedback({ tone: "error", text: tr("无法读取拖入的文件。", "Unable to read the dropped file.") });
       });
   };
 
@@ -2054,7 +2072,7 @@ export function Launcher() {
       targetMode,
       agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
       channelId: pbAgent ? undefined : selectedTarget.channelId,
-      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? "伙伴",
+      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? tr("伙伴", "Partner"),
       explicit: Boolean(pbAgent || selectedTarget.agentId),
       forceOpenDesk: false,
     });
@@ -2068,7 +2086,7 @@ export function Launcher() {
         setText("");
         setLocalFiles([]);
       } catch (failure) {
-        setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法启动该应用。" });
+        setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法启动该应用。", "Unable to launch this app.") });
       }
       return;
     }
@@ -2082,7 +2100,11 @@ export function Launcher() {
           tone: "error",
           text: typeof failure === "string"
             ? failure
-            : (mod ? "无法在访达中定位该路径。" : "无法打开该本地文件。"),
+            : (mod
+                ? (mac
+                    ? tr("无法在访达中定位该路径。", "Unable to reveal this path in Finder.")
+                    : tr("无法在访达中定位该路径。", "Unable to reveal this path in Explorer."))
+                : tr("无法打开该本地文件。", "Unable to open this local file.")),
         });
       }
       return;
@@ -2105,7 +2127,7 @@ export function Launcher() {
         setText("");
         setLocalFiles([]);
       } catch (failure) {
-        setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法执行该系统动作。" });
+        setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法执行该系统动作。", "Unable to run this system action.") });
       }
       return;
     }
@@ -2302,18 +2324,22 @@ export function Launcher() {
     : null;
 
   const placeholder = quickPeek
-    ? "继续追问一句…"
+    ? tr("继续追问一句…", "Ask a follow-up...")
     : singleImageAttachment?.source === "screenshot"
-      ? "问这张截图，或按 Esc 直接粘贴…"
+      ? tr("问这张截图，或按 Esc 直接粘贴…", "Ask about this screenshot, or press Esc to paste...")
       : attachments.length > 0
-        ? "输入指令，或直接点击下方快捷处理…"
+        ? tr("输入指令，或直接点击下方快捷处理…", "Enter instructions, or pick a quick action below...")
         : selectedTarget.label
-          ? `给 ${selectedTarget.label} ${mode === "task" ? "交代任务" : mode === "peek" ? "原地快问" : "发消息"}…`
+          ? (mode === "task"
+              ? tr("给 {name} 交代任务…", "Assign a task to {name}...", { name: selectedTarget.label })
+              : mode === "peek"
+                ? tr("给 {name} 原地快问…", "Quick ask {name}...", { name: selectedTarget.label })
+                : tr("给 {name} 发消息…", "Message {name}...", { name: selectedTarget.label }))
           : mode === "peek"
-            ? "搜应用、文件或快速提问，输入 / 用常用流程…"
+            ? tr("搜应用、文件或快速提问，输入 / 用常用流程…", "Search apps, files, or ask quickly — type / for quick actions...")
             : mode === "task"
-              ? "搜应用、文件或交代任务，输入 @ 选伙伴、/ 用流程…"
-              : `搜应用、文件或给 ${displayAgent?.name ?? "伙伴"} 发消息…`;
+              ? tr("搜应用、文件或交代任务，输入 @ 选伙伴、/ 用流程…", "Search apps, files, or assign a task — @ partner, / quick action...")
+              : tr("搜应用、文件或给 {name} 发消息…", "Search apps, files, or message {name}...", { name: displayAgent?.name ?? tr("伙伴", "Partner") });
 
   return (
     <main
@@ -2327,7 +2353,7 @@ export function Launcher() {
     >
       {dragActive && (
         <div className="dispatch-drop-overlay" aria-hidden="true">
-          <span>松手添加到当前指令（支持图片与文件）</span>
+          <span>{tr("松手添加到当前指令（支持图片与文件）", "Drop to attach to this prompt (images & files)")}</span>
         </div>
       )}
 
@@ -2337,19 +2363,19 @@ export function Launcher() {
             <button
               type="button"
               className="dispatch-target-chip-main"
-              title="点击切换伙伴"
+              title={tr("点击切换伙伴", "Click to switch partner")}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setManualPickerOpen((v) => !v)}
             >
               <PartnerAvatar agent={selectedAgent} size="xs" fallbackLabel={selectedTarget.label.slice(0, 1)} />
               <span className="dispatch-target-chip-name">{selectedTarget.label}</span>
             </button>
-            <Tooltip content="恢复自动指派 (Backspace)" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("恢复自动指派 (Backspace)", "Reset to auto-assign (Backspace)")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="dispatch-target-chip-clear"
-                aria-label="清除指定伙伴"
+                aria-label={tr("清除指定伙伴", "Clear selected partner")}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setSelectedTarget({})}
               >
@@ -2360,14 +2386,14 @@ export function Launcher() {
             )} />
           </div>
         ) : (
-          <Tooltip content="当前自动指派伙伴 · 点击指定伙伴，或输入 @" placement="down" renderAnchor={(props) => (
+          <Tooltip content={tr("当前自动指派伙伴 · 点击指定伙伴，或输入 @", "Auto-assigning partner · Click to pick, or type @")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               key="avatar-auto"
               type="button"
               className="dispatch-partner-btn"
               data-active={manualPickerOpen || undefined}
-              aria-label="选择伙伴"
+              aria-label={tr("选择伙伴", "Select partner")}
               aria-haspopup="listbox"
               aria-expanded={manualPickerOpen}
               onMouseDown={(e) => e.preventDefault()}
@@ -2386,7 +2412,7 @@ export function Launcher() {
           ref={inputRef}
           className="dispatch-input"
           value={text}
-          aria-label="向伙伴交代任务、原地快问或发消息"
+          aria-label={tr("向伙伴交代任务、原地快问或发消息", "Assign a task, quick ask, or message a partner")}
           placeholder={placeholder}
           autoComplete="off"
           autoCapitalize="off"
@@ -2403,13 +2429,13 @@ export function Launcher() {
         />
 
         <div className="dispatch-input-actions">
-          <Tooltip content={voice.listening ? "点击停止语音输入" : "语音输入"} placement="down" renderAnchor={(props) => (
+          <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="dispatch-icon-btn"
               data-listening={voice.listening || undefined}
-              aria-label={voice.listening ? "停止语音输入" : "开始语音输入"}
+              aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("开始语音输入", "Start voice input")}
               aria-pressed={voice.listening}
               disabled={busy}
               onMouseDown={(e) => e.preventDefault()}
@@ -2423,12 +2449,12 @@ export function Launcher() {
           )} />
           <Tooltip
             content={isEmptyInput
-              ? "回车打开指挥台"
+              ? tr("回车打开指挥台", "Enter to open Workspace")
               : mode === "peek"
-                ? "回车原地快答（不切窗）"
+                ? tr("回车原地快答（不切窗）", "Enter for Quick Peek (stay in place)")
                 : mode === "task"
-                  ? `回车后台派单 · ${mac ? "⌘↵" : "Ctrl+↵"} 派单并打开`
-                  : "回车立即进入对话"}
+                  ? tr("回车后台派单 · {shortcut} 派单并打开", "Enter to dispatch task · {shortcut} dispatch & open", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })
+                  : tr("回车立即进入对话", "Enter to start chat")}
             placement="down"
             renderAnchor={(props) => (
               <button
@@ -2437,7 +2463,15 @@ export function Launcher() {
                 className="dispatch-send-btn"
                 data-ready={!isEmptyInput || undefined}
                 disabled={busy}
-                aria-label={isEmptyInput ? "打开指挥台" : mode === "task" ? "派发后台任务" : mode === "peek" ? "原地快答" : "发送消息"}
+                aria-label={
+                  isEmptyInput
+                    ? tr("打开指挥台", "Open Workspace")
+                    : mode === "task"
+                      ? tr("派发后台任务", "Dispatch background task")
+                      : mode === "peek"
+                        ? tr("原地快答", "Quick Peek")
+                        : tr("发送消息", "Send message")
+                }
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   if (voice.listening) voice.stop();
@@ -2479,7 +2513,9 @@ export function Launcher() {
                 color: "var(--keyline-accent, #6366f1)",
               }}
             >
-              {instantLocalResult.source === "clipboard" ? `剪贴板 · ${instantLocalResult.item.badge}` : `本地直算 · ${instantLocalResult.item.badge}`}
+              {instantLocalResult.source === "clipboard"
+                ? tr("剪贴板 · {badge}", "Clipboard · {badge}", { badge: instantLocalResult.item.badge })
+                : tr("本地直算 · {badge}", "Instant · {badge}", { badge: instantLocalResult.item.badge })}
             </span>
             {instantLocalResult.item.swatch && (
               <span
@@ -2515,7 +2551,7 @@ export function Launcher() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { void handleOpenInstantTool(); }}
               >
-                {instantLocalResult.item.kind === "json" ? "JSON 工具 ↗" : "生成二维码 ↗"}
+                {instantLocalResult.item.kind === "json" ? tr("JSON 工具 ↗", "JSON Tool ↗") : tr("生成二维码 ↗", "QR Code ↗")}
               </button>
             )}
             {instantLocalResult.item.copyText && (
@@ -2525,16 +2561,16 @@ export function Launcher() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { void handleCopyInstantResult(); }}
               >
-                {instantCopied ? "✓ 已复制" : (instantLocalResult.item.copyLabel || "复制结果")}
+                {instantCopied ? tr("✓ 已复制", "✓ Copied") : (instantLocalResult.item.copyLabel || tr("复制结果", "Copy result"))}
               </button>
             )}
             {instantLocalResult.source === "clipboard" && clipboardPreview && (
-              <Tooltip content="忽略此剪贴板预览" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("忽略此剪贴板预览", "Dismiss clipboard preview")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="dispatch-shot-rm"
-                  aria-label="忽略此剪贴板预览"
+                  aria-label={tr("忽略此剪贴板预览", "Dismiss clipboard preview")}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setDismissedClipboardSeq(clipboardPreview.sequence)}
                 >
@@ -2562,7 +2598,11 @@ export function Launcher() {
         >
           <div
             style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, flexShrink: 0 }}
-            title={`当前窗口已自动匹配项目「${matchedProjectQuickStrip.project.name}」（${matchedProjectQuickStrip.reason}）`}
+            title={tr(
+              "当前窗口已自动匹配项目「{name}」（{reason}）",
+              'Auto-matched project "{name}" for active window ({reason})',
+              { name: matchedProjectQuickStrip.project.name, reason: matchedProjectQuickStrip.reason },
+            )}
           >
             <span
               style={{
@@ -2601,7 +2641,11 @@ export function Launcher() {
                   requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
                 }}
               >
-                / {matchedProjectQuickStrip.playbookCount} 条指令
+                {tr(
+                  "/ {count} 条指令",
+                  matchedProjectQuickStrip.playbookCount === 1 ? "/ {count} action" : "/ {count} actions",
+                  { count: matchedProjectQuickStrip.playbookCount },
+                )}
               </button>
             )}
           </div>
@@ -2617,13 +2661,15 @@ export function Launcher() {
                 className="dispatch-shot-pill"
                 data-preview-active={previewAttachmentId === singleImageAttachment.id || undefined}
                 title={singleImageAttachment.source === "screenshot"
-                  ? "点击预览截图 · 截图已写入剪贴板 · 按 Backspace 移除"
-                  : `点击预览 ${singleImageAttachment.name} · 按 Backspace 移除`}
+                  ? tr("点击预览截图 · 截图已写入剪贴板 · 按 Backspace 移除", "Click to preview screenshot · Copied to clipboard · Backspace to remove")
+                  : tr("点击预览 {name} · 按 Backspace 移除", "Click to preview {name} · Backspace to remove", { name: singleImageAttachment.name })}
               >
                 <button
                   type="button"
                   className="dispatch-shot-preview-btn"
-                  aria-label={`预览${singleImageAttachment.source === "screenshot" ? "截图" : singleImageAttachment.name}`}
+                  aria-label={singleImageAttachment.source === "screenshot"
+                    ? tr("预览截图", "Preview screenshot")
+                    : tr("预览{name}", "Preview {name}", { name: singleImageAttachment.name })}
                   aria-pressed={previewAttachmentId === singleImageAttachment.id}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
@@ -2633,18 +2679,18 @@ export function Launcher() {
                   <span className="dispatch-shot-thumb">
                     {singleImageAttachment.previewUrl
                       ? <img src={singleImageAttachment.previewUrl} alt="" draggable={false} />
-                      : <span>图</span>}
+                      : <span>{tr("图", "IMG")}</span>}
                   </span>
                   <span className="dispatch-shot-label">
-                    {singleImageAttachment.source === "screenshot" ? "截图" : "图片"}
+                    {singleImageAttachment.source === "screenshot" ? tr("截图", "Screenshot") : tr("图片", "Image")}
                   </span>
                 </button>
-                <Tooltip content="移除图片 (Backspace)" placement="down" renderAnchor={(props) => (
+                <Tooltip content={tr("移除图片 (Backspace)", "Remove image (Backspace)")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="dispatch-shot-rm"
-                    aria-label="移除图片"
+                    aria-label={tr("移除图片", "Remove image")}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -2661,7 +2707,7 @@ export function Launcher() {
               {attachmentChips.length > 0 && (
                 <>
                   <span className="dispatch-shot-sep" aria-hidden="true" />
-                  <div className="dispatch-zero-chips is-inline" role="toolbar" aria-label="快捷直办">
+                  <div className="dispatch-zero-chips is-inline" role="toolbar" aria-label={tr("快捷直办", "Quick actions")}>
                     {attachmentChips.map((chip, idx) => (
                       <button
                         key={chip.id}
@@ -2680,12 +2726,12 @@ export function Launcher() {
               )}
 
               {isCleanScreenshotMode && (
-                <span className="dispatch-shot-copied" aria-hidden="true">已复制</span>
+                <span className="dispatch-shot-copied" aria-hidden="true">{tr("已复制", "Copied")}</span>
               )}
             </div>
           ) : (
             <>
-              <div className="dispatch-files-strip" role="list" aria-label="已附带文件">
+              <div className="dispatch-files-strip" role="list" aria-label={tr("已附带文件", "Attached files")}>
                 {attachments.map((att) => {
                   const attKind = detectArtifactPreviewKind({ name: att.name, mimeType: att.mime });
                   const isPreviewing = previewAttachmentId === att.id;
@@ -2699,8 +2745,8 @@ export function Launcher() {
                       <button
                         type="button"
                         className="dispatch-file-chip-main"
-                        title={`点击预览 ${att.name}`}
-                        aria-label={`预览 ${att.name}`}
+                        title={tr("点击预览 {name}", "Click to preview {name}", { name: att.name })}
+                        aria-label={tr("预览 {name}", "Preview {name}", { name: att.name })}
                         aria-pressed={isPreviewing}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
@@ -2717,12 +2763,12 @@ export function Launcher() {
                         <span className="dispatch-file-chip-name">{att.name}</span>
                         <span className="dispatch-file-chip-size">{formatBytesCompact(att.size)}</span>
                       </button>
-                      <Tooltip content="移除附件" placement="down" renderAnchor={(props) => (
+                      <Tooltip content={tr("移除附件", "Remove attachment")} placement="down" renderAnchor={(props) => (
                         <button
                           {...props}
                           type="button"
                           className="dispatch-file-chip-rm"
-                          aria-label={`移除 ${att.name}`}
+                          aria-label={tr("移除 {name}", "Remove {name}", { name: att.name })}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -2738,7 +2784,7 @@ export function Launcher() {
                 })}
               </div>
               {attachmentChips.length > 0 && (
-                <div className="dispatch-zero-chips" role="toolbar" aria-label="快捷直办">
+                <div className="dispatch-zero-chips" role="toolbar" aria-label={tr("快捷直办", "Quick actions")}>
                   {attachmentChips.map((chip, idx) => (
                     <button
                       key={chip.id}
@@ -2761,7 +2807,7 @@ export function Launcher() {
 
       {/* Inline Attachment Preview Drawer */}
       {previewAttachment && (
-        <section className="dispatch-attach-preview" aria-label={`预览附件 ${previewAttachment.name}`}>
+        <section className="dispatch-attach-preview" aria-label={tr("预览附件 {name}", "Preview attachment {name}", { name: previewAttachment.name })}>
           <DraftAttachmentPreview
             compact
             target={{
@@ -2802,7 +2848,7 @@ export function Launcher() {
                 requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
               }}
             >
-              取消 (Esc)
+              {tr("取消 (Esc)", "Cancel (Esc)")}
             </button>
           </div>
           <div className="dispatch-playbook-vars-fields">
@@ -2813,7 +2859,7 @@ export function Launcher() {
                   type="text"
                   autoFocus={idx === 0}
                   value={pendingPlaybookVars.values[v] ?? ""}
-                  placeholder={`输入 ${v}…`}
+                  placeholder={tr("输入 {name}…", "Enter {name}...", { name: v })}
                   onCompositionStart={launcherIme.onCompositionStart}
                   onCompositionEnd={launcherIme.onCompositionEnd}
                   onBlur={launcherIme.onBlur}
@@ -2836,7 +2882,7 @@ export function Launcher() {
           </div>
           <div className="dispatch-playbook-vars-foot">
             <button type="submit" className="dispatch-peek-primary-btn">
-              立即执行 ↵
+              {tr("立即执行 ↵", "Run now ↵")}
             </button>
           </div>
         </form>
@@ -2854,7 +2900,7 @@ export function Launcher() {
             {quickPeek.status === "running" && !quickPeek.output ? (
               <div className="dispatch-peek-loading" role="status">
                 <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
-                <span>正在思考…</span>
+                <span>{tr("正在思考…", "Thinking...")}</span>
               </div>
             ) : quickPeek.status === "error" ? (
               <div className="dispatch-peek-error">{quickPeek.output}</div>
@@ -2868,27 +2914,30 @@ export function Launcher() {
                   {quickPeek.status === "streaming" && <span className="dispatch-peek-cursor" aria-hidden="true" />}
                 </div>
                 {quickPeek.status === "done" && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }} role="group" aria-label="快捷微调">
-                    {LAUNCHER_PEEK_TWEAK_CHIPS.map((chip) => (
-                      <button
-                        key={chip}
-                        type="button"
-                        className="dispatch-peek-ghost-btn"
-                        style={{ fontSize: 11.5, padding: "2px 9px" }}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          void runQuickPeek({
-                            title: quickPeek.title,
-                            actionId: quickPeek.actionId,
-                            agentId: quickPeek.agentId,
-                            prompt: chip,
-                            isFollowUp: true,
-                          });
-                        }}
-                      >
-                        {chip}
-                      </button>
-                    ))}
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }} role="group" aria-label={tr("快捷微调", "Quick refine")}>
+                    {LAUNCHER_PEEK_TWEAK_CHIPS.map((chip) => {
+                      const chipLabel = tr(chip.zh, chip.en);
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          className="dispatch-peek-ghost-btn"
+                          style={{ fontSize: 11.5, padding: "2px 9px" }}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            void runQuickPeek({
+                              title: quickPeek.title,
+                              actionId: quickPeek.actionId,
+                              agentId: quickPeek.agentId,
+                              prompt: chipLabel,
+                              isFollowUp: true,
+                            });
+                          }}
+                        >
+                          {chipLabel}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </>
@@ -2905,34 +2954,36 @@ export function Launcher() {
           role="listbox"
           aria-label={
             renderedDrawer.kind === "partners"
-              ? "选择伙伴"
+              ? tr("选择伙伴", "Select partner")
               : renderedDrawer.kind === "playbooks"
-                ? "常用流程"
+                ? tr("常用流程", "Quick Actions")
                 : renderedDrawer.hasDesktopHits
-                  ? "本机直达与工具"
-                  : "匹配的小工具"
+                  ? tr("本机直达与工具", "Apps, files & micro-tools")
+                  : tr("匹配的小工具", "Matching micro-tools")
           }
         >
           <div className="dispatch-list-heading">
             <span>
               {renderedDrawer.kind === "partners"
-                ? "选择伙伴"
+                ? tr("选择伙伴", "Select Partner")
                 : renderedDrawer.kind === "playbooks"
-                  ? (matchedDesktopProject ? `快捷指令 · 已优先展示 ${matchedDesktopProject.project.name}` : "快捷指令")
+                  ? (matchedDesktopProject
+                      ? tr("快捷指令 · 已优先展示 {name}", "Quick Actions · Prioritizing {name}", { name: matchedDesktopProject.project.name })
+                      : tr("快捷指令", "Quick Actions"))
                   : renderedDrawer.hasDesktopHits
-                    ? "本机直达"
-                    : "小工具直达"}
+                    ? tr("本机直达", "Local Search")
+                    : tr("小工具直达", "Micro-Tools")}
             </span>
             <span className="dispatch-list-hint">
               {renderedDrawer.kind === "partners"
-                ? "↑↓ 选择 · ↵ 确认"
+                ? tr("↑↓ 选择 · ↵ 确认", "↑↓ Select · ↵ Confirm")
                 : renderedDrawer.kind === "playbooks"
-                  ? "↑↓ 选择 · ↵ 执行"
+                  ? tr("↑↓ 选择 · ↵ 执行", "↑↓ Select · ↵ Run")
                   : activeLocalEntry?.kind === "file"
-                    ? `↵ 打开 · ${mac ? "⌘↵" : "Ctrl+↵"} 定位`
+                    ? tr("↵ 打开 · {shortcut} 定位", "↵ Open · {shortcut} Reveal", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })
                     : renderedDrawer.strongPrimaryMatch && localIdx === 0
-                      ? "↵ 立即打开 · Tab 交给伙伴"
-                      : "↓ 选择 · ↵ 打开 · 默认 ↵ 交给伙伴"}
+                      ? tr("↵ 立即打开 · Tab 交给伙伴", "↵ Open · Tab Hand to Partner")
+                      : tr("↓ 选择 · ↵ 打开 · 默认 ↵ 交给伙伴", "↓ Select · ↵ Open · Default ↵ Hand to Partner")}
             </span>
           </div>
 
@@ -3041,7 +3092,7 @@ export function Launcher() {
                           {selected && entry.strong ? (
                             <kbd className="dispatch-kbd" aria-hidden="true">↵</kbd>
                           ) : (
-                            <span className="dispatch-list-badge">应用</span>
+                            <span className="dispatch-list-badge">{tr("应用", "App")}</span>
                           )}
                         </button>
                       );
@@ -3112,16 +3163,18 @@ export function Launcher() {
                           <button
                             type="button"
                             className="dispatch-tool-pin-btn"
-                            title={`${mac ? "在访达中显示" : "在资源管理器中定位"} (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                            title={mac
+                              ? tr("在访达中显示 (⌘↵)", "Reveal in Finder (⌘↵)")
+                              : tr("在资源管理器中定位 (Ctrl+↵)", "Reveal in Explorer (Ctrl+↵)")}
                             onClick={(e) => {
                               e.stopPropagation();
                               void executeLocalEntry(entry, true);
                             }}
                           >
-                            {mac ? "访达" : "定位"}
+                            {mac ? tr("访达", "Finder") : tr("定位", "Reveal")}
                           </button>
                           <span className="dispatch-list-badge">
-                            {entry.file.isDir ? "文件夹" : (extLabel || "文件")}
+                            {entry.file.isDir ? tr("文件夹", "Folder") : (extLabel || tr("文件", "File"))}
                           </span>
                         </div>
                       );
@@ -3153,21 +3206,25 @@ export function Launcher() {
                             <button
                               type="button"
                               className="dispatch-tool-pin-btn"
-                              title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                              title={tr("弹出置顶独立窗 ({shortcut})", "Pop out pinned window ({shortcut})", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void popOutToolWindow(tool);
                               }}
                             >
-                              独立窗
+                              {tr("独立窗", "Pop Out")}
                             </button>
                           )}
                           <span className="dispatch-list-badge">
                             {toolProj
                               ? toolProj.name
                               : effectiveToolScopeMode(tool) === "project_bound"
-                                ? (matchedDesktopProject ? matchedDesktopProject.project.name : "多项目复用")
-                                : (tool.sourceKind === "builtin" ? "内置工具" : tool.sourceKind === "agent_authored" ? "自定义工具" : "小工具")}
+                                ? (matchedDesktopProject ? matchedDesktopProject.project.name : tr("多项目复用", "Multi-project"))
+                                : (tool.sourceKind === "builtin"
+                                    ? tr("内置工具", "Built-in")
+                                    : tool.sourceKind === "agent_authored"
+                                      ? tr("自定义工具", "Custom")
+                                      : tr("小工具", "Micro-Tool"))}
                           </span>
                         </div>
                       );
@@ -3191,10 +3248,10 @@ export function Launcher() {
                         />
                         <span className="dispatch-list-copy">
                           <span className="dispatch-list-title">
-                            交给伙伴处理「{entry.query}」
+                            {tr("交给伙伴处理「{query}」", 'Ask partner about "{query}"', { query: entry.query })}
                           </span>
                           <span className="dispatch-list-sub">
-                            {displayAgent?.name ?? "自动指派"} · {mode === "task" ? "后台任务" : mode === "peek" ? "原地快答" : "立即对话"}
+                            {displayAgent?.name ?? tr("自动指派", "Auto-assign")} · {mode === "task" ? tr("后台任务", "Background Task") : mode === "peek" ? tr("原地快答", "Quick Peek") : tr("立即对话", "Chat Now")}
                           </span>
                         </span>
                         <kbd className="dispatch-kbd" aria-hidden="true">
@@ -3216,7 +3273,7 @@ export function Launcher() {
                 <>
                   <span className="dispatch-peek-status-label">
                     <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
-                    正在回答…
+                    {tr("正在回答…", "Answering...")}
                   </span>
                   <button
                     type="button"
@@ -3224,7 +3281,7 @@ export function Launcher() {
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={abortQuickPeekStream}
                   >
-                    停止
+                    {tr("停止", "Stop")}
                   </button>
                 </>
               ) : (
@@ -3252,7 +3309,7 @@ export function Launcher() {
                             </>
                           )}
                         </svg>
-                        <span>{quickPeek.copied ? "已复制" : "复制"}</span>
+                        <span>{quickPeek.copied ? tr("已复制", "Copied") : tr("复制", "Copy")}</span>
                       </button>
                       <button
                         type="button"
@@ -3260,21 +3317,21 @@ export function Launcher() {
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => { void handleDispatchPeekAsTask(); }}
                       >
-                        <span>转后台任务</span>
+                        <span>{tr("转后台任务", "Send to Task")}</span>
                       </button>
                     </>
                   )}
                   <button
                     type="button"
                     className="dispatch-peek-ghost-btn"
-                    title="返回 (Esc)"
+                    title={tr("返回 (Esc)", "Back (Esc)")}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       setQuickPeek(null);
                       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
                     }}
                   >
-                    返回
+                    {tr("返回", "Back")}
                   </button>
                 </>
               )}
@@ -3287,7 +3344,7 @@ export function Launcher() {
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => { void handleContinuePeekInDesk(); }}
                 >
-                  <span>继续深聊</span>
+                  <span>{tr("继续深聊", "Continue in Chat")}</span>
                   <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
                 </button>
               )}
@@ -3299,8 +3356,8 @@ export function Launcher() {
           <div
             className="dispatch-mode-tabs"
             role="tablist"
-            title="按 Tab 切换模式"
-            aria-label="派发方式（按 Tab 切换）"
+            title={tr("按 Tab 切换模式", "Press Tab to switch mode")}
+            aria-label={tr("派发方式（按 Tab 切换）", "Dispatch mode (Tab to switch)")}
             onMouseDown={(e) => e.preventDefault()}
           >
             <span className="dispatch-mode-thumb" data-mode={mode} aria-hidden="true" />
@@ -3311,7 +3368,7 @@ export function Launcher() {
               className="dispatch-mode-tab"
               onClick={() => setMode("task")}
             >
-              后台任务
+              {tr("后台任务", "Task")}
             </button>
             <button
               type="button"
@@ -3320,7 +3377,7 @@ export function Launcher() {
               className="dispatch-mode-tab"
               onClick={() => setMode("peek")}
             >
-              原地快答
+              {tr("原地快答", "Quick Peek")}
             </button>
             <button
               type="button"
@@ -3329,7 +3386,7 @@ export function Launcher() {
               className="dispatch-mode-tab"
               onClick={() => setMode("chat")}
             >
-              立即对话
+              {tr("立即对话", "Chat")}
             </button>
           </div>
           {feedback && (feedback.permissionKind || detectSystemPermissionFromMessage(feedback.text)) ? (
@@ -3358,7 +3415,7 @@ export function Launcher() {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => { void openDesk({ section: "chat" }); }}
             >
-              <span>尚未创建伙伴 · 点击前往引导 →</span>
+              <span>{tr("尚未创建伙伴 · 点击前往引导 →", "No partners yet · Start setup →")}</span>
             </button>
           )}
           {(overview?.organizations?.length ?? 0) > 1 && (() => {
@@ -3367,7 +3424,7 @@ export function Launcher() {
               <button
                 type="button"
                 className="dispatch-peek-ghost-btn"
-                title={`当前组织：${activeOrg.name}（点击切换下一个组织）`}
+                title={tr("当前组织：{name}（点击切换下一个组织）", "Current organization: {name} (click to switch)", { name: activeOrg.name })}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { void handleCycleOrganization(); }}
               >
@@ -3387,9 +3444,9 @@ export function Launcher() {
             >
               <span className="dispatch-live-dot" aria-hidden="true" />
               <span>
-                {pendingApprovals > 0 ? `${pendingApprovals} 待批` : ""}
+                {pendingApprovals > 0 ? tr("{count} 待批", "{count} pending", { count: pendingApprovals }) : ""}
                 {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
-                {activeRuns > 0 ? `${activeRuns} 运行中` : ""}
+                {activeRuns > 0 ? tr("{count} 运行中", "{count} running", { count: activeRuns }) : ""}
               </span>
             </button>
           )}
@@ -3399,7 +3456,7 @@ export function Launcher() {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => { void openDesk({ section: "chat" }); }}
           >
-            <span>指挥台</span>
+            <span>{tr("指挥台", "Workspace")}</span>
             <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
           </button>
         </div>

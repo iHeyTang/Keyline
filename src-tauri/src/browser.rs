@@ -142,7 +142,11 @@ extern "C" fn snapshot_trampoline(
         let bytes = unsafe { std::slice::from_raw_parts(png_bytes, len) }.to_vec();
         Ok(bytes)
     } else {
-        Err("内置浏览器未能生成截图。".into())
+        Err(crate::i18n::tr(
+            "内置浏览器未能生成截图。",
+            "The built-in browser failed to capture a screenshot.",
+        )
+        .into())
     };
     let _ = tx.try_send(outcome);
 }
@@ -316,26 +320,45 @@ pub(crate) fn is_url_safe(raw: &str) -> Result<Url, String> {
     if trimmed.is_empty() || trimmed == "about:blank" {
         return Url::parse("about:blank").map_err(|e| e.to_string());
     }
-    let parsed = Url::parse(trimmed).map_err(|_| format!("无效的网页地址：{trimmed}"))?;
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        if crate::i18n::is_en() {
+            format!("Invalid web address: {trimmed}")
+        } else {
+            format!("无效的网页地址：{trimmed}")
+        }
+    })?;
     match parsed.scheme() {
         "http" | "https" => Ok(parsed),
-        other => Err(format!(
-            "出于安全限制，Keyline 内置浏览器仅允许访问 http:// 或 https:// 页面（收到 {other}:）。"
-        )),
+        other => Err(if crate::i18n::is_en() {
+            format!(
+                "For security reasons, the Keyline built-in browser only allows http:// or https:// pages (received {other}:)."
+            )
+        } else {
+            format!(
+                "出于安全限制，Keyline 内置浏览器仅允许访问 http:// 或 https:// 页面（收到 {other}:）。"
+            )
+        }),
     }
 }
 
 pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Value, String> {
     if tab_id.trim().is_empty() {
-        return Err("缺少目标页签 ID（tabId）。".into());
+        return Err(crate::i18n::tr("缺少目标页签 ID（tabId）。", "Missing target tab ID (tabId).").into());
     }
 
     #[cfg(target_os = "macos")]
     {
         let _ = app;
-        let c_tab_id = CString::new(tab_id).map_err(|_| "页签 ID 包含无效字符。".to_owned())?;
-        let c_script =
-            CString::new(script).map_err(|_| "脚本内容包含无效的 NUL 字符。".to_owned())?;
+        let c_tab_id = CString::new(tab_id).map_err(|_| {
+            crate::i18n::tr("页签 ID 包含无效字符。", "Tab ID contains invalid characters.").to_owned()
+        })?;
+        let c_script = CString::new(script).map_err(|_| {
+            crate::i18n::tr(
+                "脚本内容包含无效的 NUL 字符。",
+                "Script content contains an invalid NUL character.",
+            )
+            .to_owned()
+        })?;
         let (tx, rx) = bounded::<Result<Value, String>>(1);
         let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
         unsafe {
@@ -344,8 +367,16 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
         let result = rx
             .recv_timeout(Duration::from_secs(10))
             .map_err(|err| match err {
-                RecvTimeoutError::Timeout => "内置浏览器脚本执行超时（10 秒）。".to_owned(),
-                RecvTimeoutError::Disconnected => "内置浏览器脚本执行通道已断开。".to_owned(),
+                RecvTimeoutError::Timeout => crate::i18n::tr(
+                    "内置浏览器脚本执行超时（10 秒）。",
+                    "Built-in browser script execution timed out (10s).",
+                )
+                .to_owned(),
+                RecvTimeoutError::Disconnected => crate::i18n::tr(
+                    "内置浏览器脚本执行通道已断开。",
+                    "Built-in browser script execution channel disconnected.",
+                )
+                .to_owned(),
             })??;
         Ok(json!({ "result": result }))
     }
@@ -358,19 +389,25 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, tab_id, script);
-        Err("当前平台暂未实现内嵌多页签 WebView 脚本执行。".into())
+        Err(crate::i18n::tr(
+            "当前平台暂未实现内嵌多页签 WebView 脚本执行。",
+            "Embedded multi-tab WebView script execution is not implemented on this platform.",
+        )
+        .into())
     }
 }
 
 pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, String> {
     if tab_id.trim().is_empty() {
-        return Err("缺少目标页签 ID（tabId）。".into());
+        return Err(crate::i18n::tr("缺少目标页签 ID（tabId）。", "Missing target tab ID (tabId).").into());
     }
 
     #[cfg(target_os = "macos")]
     {
         let _ = app;
-        let c_tab_id = CString::new(tab_id).map_err(|_| "页签 ID 包含无效字符。".to_owned())?;
+        let c_tab_id = CString::new(tab_id).map_err(|_| {
+            crate::i18n::tr("页签 ID 包含无效字符。", "Tab ID contains invalid characters.").to_owned()
+        })?;
         let (tx, rx) = bounded::<Result<Vec<u8>, String>>(1);
         let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
         unsafe {
@@ -379,8 +416,16 @@ pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, Str
         let bytes = rx
             .recv_timeout(Duration::from_secs(10))
             .map_err(|err| match err {
-                RecvTimeoutError::Timeout => "内置浏览器截图超时（10 秒）。".to_owned(),
-                RecvTimeoutError::Disconnected => "内置浏览器截图通道已断开。".to_owned(),
+                RecvTimeoutError::Timeout => crate::i18n::tr(
+                    "内置浏览器截图超时（10 秒）。",
+                    "Built-in browser screenshot timed out (10s).",
+                )
+                .to_owned(),
+                RecvTimeoutError::Disconnected => crate::i18n::tr(
+                    "内置浏览器截图通道已断开。",
+                    "Built-in browser screenshot channel disconnected.",
+                )
+                .to_owned(),
             })??;
         Ok(json!({
             "base64": STANDARD.encode(&bytes),
@@ -396,7 +441,11 @@ pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, Str
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, tab_id);
-        Err("当前平台暂未实现内嵌多页签 WebView 截图。".into())
+        Err(crate::i18n::tr(
+            "当前平台暂未实现内嵌多页签 WebView 截图。",
+            "Embedded multi-tab WebView screenshots are not implemented on this platform.",
+        )
+        .into())
     }
 }
 
@@ -459,7 +508,7 @@ pub(crate) fn tab_create(
     profile_id: Option<&str>,
 ) -> Result<Value, String> {
     if tab_id.trim().is_empty() {
-        return Err("缺少目标页签 ID（tabId）。".into());
+        return Err(crate::i18n::tr("缺少目标页签 ID（tabId）。", "Missing target tab ID (tabId).").into());
     }
     let parsed_url = is_url_safe(raw_url)?;
     let url_str = parsed_url.to_string();
@@ -468,15 +517,31 @@ pub(crate) fn tab_create(
     {
         let workspace = app
             .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
-            .ok_or_else(|| "Keyline 主工作台窗口未初始化。".to_owned())?;
-        let c_tab_id = CString::new(tab_id).map_err(|_| "页签 ID 包含无效字符。".to_owned())?;
-        let c_url = CString::new(url_str.as_str()).map_err(|_| "URL 包含无效字符。".to_owned())?;
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "Keyline 主工作台窗口未初始化。",
+                    "Keyline main Workspace window is not initialized.",
+                )
+                .to_owned()
+            })?;
+        let c_tab_id = CString::new(tab_id).map_err(|_| {
+            crate::i18n::tr("页签 ID 包含无效字符。", "Tab ID contains invalid characters.").to_owned()
+        })?;
+        let c_url = CString::new(url_str.as_str()).map_err(|_| {
+            crate::i18n::tr("URL 包含无效字符。", "URL contains invalid characters.").to_owned()
+        })?;
         let c_profile = profile_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(CString::new)
             .transpose()
-            .map_err(|_| "Profile ID 包含无效字符。".to_owned())?;
+            .map_err(|_| {
+                crate::i18n::tr(
+                    "Profile ID 包含无效字符。",
+                    "Profile ID contains invalid characters.",
+                )
+                .to_owned()
+            })?;
         let (tx, rx) = bounded::<Result<(), String>>(1);
         workspace
             .with_webview(move |wv| {
@@ -492,7 +557,13 @@ pub(crate) fn tab_create(
                 }
                 let _ = tx.try_send(Ok(()));
             })
-            .map_err(|e| format!("无法访问 Keyline 主窗口 WebView：{e}"))?;
+            .map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Unable to access Keyline main window WebView: {e}")
+                } else {
+                    format!("无法访问 Keyline 主窗口 WebView：{e}")
+                }
+            })?;
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
 
@@ -504,7 +575,11 @@ pub(crate) fn tab_create(
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, profile_id);
-        return Err("当前平台暂未实现内嵌多页签 WebView。".into());
+        return Err(crate::i18n::tr(
+            "当前平台暂未实现内嵌多页签 WebView。",
+            "Embedded multi-tab WebView is not implemented on this platform.",
+        )
+        .into());
     }
 
     if wait_for_settle && url_str != "about:blank" {
@@ -532,7 +607,7 @@ pub(crate) fn tab_navigate(
     wait_for_settle: bool,
 ) -> Result<Value, String> {
     if tab_id.trim().is_empty() {
-        return Err("缺少目标页签 ID（tabId）。".into());
+        return Err(crate::i18n::tr("缺少目标页签 ID（tabId）。", "Missing target tab ID (tabId).").into());
     }
     let normalized_url = if action == "url" {
         Some(is_url_safe(url.unwrap_or_default())?.to_string())
@@ -542,11 +617,24 @@ pub(crate) fn tab_navigate(
 
     #[cfg(target_os = "macos")]
     {
-        let c_tab_id = CString::new(tab_id).map_err(|_| "页签 ID 包含无效字符。".to_owned())?;
-        let c_action = CString::new(action).map_err(|_| "导航动作包含无效字符。".to_owned())?;
+        let c_tab_id = CString::new(tab_id).map_err(|_| {
+            crate::i18n::tr("页签 ID 包含无效字符。", "Tab ID contains invalid characters.").to_owned()
+        })?;
+        let c_action = CString::new(action).map_err(|_| {
+            crate::i18n::tr(
+                "导航动作包含无效字符。",
+                "Navigation action contains invalid characters.",
+            )
+            .to_owned()
+        })?;
         let c_url = normalized_url
             .as_deref()
-            .map(|u| CString::new(u).map_err(|_| "URL 包含无效字符。".to_owned()))
+            .map(|u| {
+                CString::new(u).map_err(|_| {
+                    crate::i18n::tr("URL 包含无效字符。", "URL contains invalid characters.")
+                        .to_owned()
+                })
+            })
             .transpose()?;
         unsafe {
             keyline_browser_navigate_tab(
@@ -570,7 +658,11 @@ pub(crate) fn tab_navigate(
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, action, normalized_url);
-        return Err("当前平台暂未实现内嵌多页签 WebView 导航。".into());
+        return Err(crate::i18n::tr(
+            "当前平台暂未实现内嵌多页签 WebView 导航。",
+            "Embedded multi-tab WebView navigation is not implemented on this platform.",
+        )
+        .into());
     }
 
     let fallback = normalized_url.as_deref().unwrap_or("");
@@ -638,7 +730,13 @@ pub(crate) fn reveal_tab(app: &AppHandle, payload: Value) -> Result<Value, Strin
         );
         let _ = tx.try_send(res);
     })
-    .map_err(|e| format!("无法唤起内置浏览器视图：{e}"))?;
+    .map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Unable to open the built-in browser view: {e}")
+        } else {
+            format!("无法唤起内置浏览器视图：{e}")
+        }
+    })?;
     let _ = rx.recv_timeout(Duration::from_secs(5));
     Ok(json!({ "ok": true }))
 }
@@ -676,7 +774,13 @@ pub(crate) fn browser_viewport_sync(
                     c_active.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
                 );
             })
-            .map_err(|e| format!("同步内嵌浏览器视口失败：{e}"))?;
+            .map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Failed to sync embedded browser viewport: {e}")
+                } else {
+                    format!("同步内嵌浏览器视口失败：{e}")
+                }
+            })?;
         Ok(())
     }
 
@@ -719,12 +823,28 @@ pub(crate) async fn browser_popup_bookmark_menu(
         tauri::async_runtime::spawn_blocking(move || {
             let workspace = app
                 .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
-                .ok_or_else(|| "Keyline 主工作台窗口未初始化。".to_owned())?;
+                .ok_or_else(|| {
+                    crate::i18n::tr(
+                        "Keyline 主工作台窗口未初始化。",
+                        "Keyline main Workspace window is not initialized.",
+                    )
+                    .to_owned()
+                })?;
             crate::browser_favicons::attach_menu_icon_paths(&app, &mut folder);
-            let serialized = serde_json::to_string(&folder)
-                .map_err(|e| format!("序列化书签菜单失败：{e}"))?;
-            let c_folder = CString::new(serialized)
-                .map_err(|_| "书签菜单数据包含非法字符。".to_owned())?;
+            let serialized = serde_json::to_string(&folder).map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Failed to serialize bookmark menu: {e}")
+                } else {
+                    format!("序列化书签菜单失败：{e}")
+                }
+            })?;
+            let c_folder = CString::new(serialized).map_err(|_| {
+                crate::i18n::tr(
+                    "书签菜单数据包含非法字符。",
+                    "Bookmark menu data contains invalid characters.",
+                )
+                .to_owned()
+            })?;
 
             let (tx, rx) = bounded::<Option<Value>>(1);
             workspace
@@ -741,7 +861,13 @@ pub(crate) async fn browser_popup_bookmark_menu(
                         );
                     }
                 })
-                .map_err(|err| format!("无法弹出书签菜单：{err}"))?;
+                .map_err(|err| {
+                    if crate::i18n::is_en() {
+                        format!("Unable to open bookmark menu: {err}")
+                    } else {
+                        format!("无法弹出书签菜单：{err}")
+                    }
+                })?;
 
             let selected = rx.recv().ok().flatten();
             let Some(val) = selected else {
@@ -766,7 +892,13 @@ pub(crate) async fn browser_popup_bookmark_menu(
             }))
         })
         .await
-        .map_err(|e| format!("弹出书签菜单失败：{e}"))?
+        .map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to open bookmark menu: {e}")
+            } else {
+                format!("弹出书签菜单失败：{e}")
+            }
+        })?
     }
 
     #[cfg(not(target_os = "macos"))]

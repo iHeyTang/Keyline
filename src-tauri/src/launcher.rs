@@ -123,6 +123,12 @@ struct CachedDesktopPetSettings(RwLock<Option<DesktopPetSettings>>);
 struct TrayStatusState {
     item: Option<MenuItem<tauri::Wry>>,
     coexistence_item: Option<MenuItem<tauri::Wry>>,
+    workspace_item: Option<MenuItem<tauri::Wry>>,
+    desktop_pet_item: Option<MenuItem<tauri::Wry>>,
+    open_item: Option<MenuItem<tauri::Wry>>,
+    capture_item: Option<MenuItem<tauri::Wry>>,
+    settings_item: Option<MenuItem<tauri::Wry>>,
+    quit_item: Option<MenuItem<tauri::Wry>>,
     urgent_count: usize,
     active_count: usize,
     pending_inbox_count: usize,
@@ -517,9 +523,15 @@ async fn desktop_notification_test(
         emit_desktop_pet_notification(
             &app,
             &id,
-            "Keyline 桌宠提醒已就绪",
-            Some("桌宠气泡提醒"),
-            "任务交付、待拍板审批与紧急消息将优先在这里弹出，点击可直达对应界面。",
+            crate::i18n::tr(
+                "Keyline 桌宠提醒已就绪",
+                "Keyline Desktop Pet Notifications Ready",
+            ),
+            Some(crate::i18n::tr("桌宠气泡提醒", "Desktop Pet Bubble")),
+            crate::i18n::tr(
+                "任务交付、待拍板审批与紧急消息将优先在这里弹出，点击可直达对应界面。",
+                "Task deliveries, decisions awaiting approval, and urgent messages will appear here first. Click to jump straight to the relevant view.",
+            ),
             Some(target),
         );
         return Ok(platform::NativeNotificationDeliveryReport {
@@ -533,22 +545,120 @@ async fn desktop_notification_test(
     tauri::async_runtime::spawn_blocking(move || {
         platform::deliver_native_notification_verified(
             &id,
-            "Keyline 通知已就绪",
-            Some("系统提醒"),
-            "任务交付或需要拍板时会通过这里第一时间通知你。",
+            crate::i18n::tr("Keyline 通知已就绪", "Keyline Notifications Ready"),
+            Some(crate::i18n::tr("系统提醒", "System Notification")),
+            crate::i18n::tr(
+                "任务交付或需要拍板时会通过这里第一时间通知你。",
+                "You will be notified here right away when tasks are delivered or need your decision.",
+            ),
             target_json.as_deref(),
         )
     })
     .await
-    .map_err(|_| "发送测试通知失败。".to_owned())
+    .map_err(|_| {
+        crate::i18n::tr("发送测试通知失败。", "Failed to send test notification.").to_owned()
+    })
 }
 
 fn coexistence_menu_label(yielding: bool) -> &'static str {
     if yielding {
-        "共存模式：正式版运行中（热键/随境/剪贴板已避让）"
+        crate::i18n::tr(
+            "共存模式：正式版运行中（热键/随境/剪贴板已避让）",
+            "Coexistence: Release Running (Hotkeys/Context/Clipboard Yielded)",
+        )
     } else {
-        "共存模式：独立运行中"
+        crate::i18n::tr("共存模式：独立运行中", "Coexistence: Running Standalone")
     }
+}
+
+fn format_tray_visuals_for(
+    is_en: bool,
+    is_dev: bool,
+    yielding: bool,
+    active_count: usize,
+    urgent_count: usize,
+    pending_inbox_count: usize,
+) -> (String, String, String) {
+    let app_name = if is_dev { "Keyline Dev" } else { "Keyline" };
+    let yield_suffix = if is_dev && yielding {
+        if is_en { " (Yielding)" } else { "（共存避让中）" }
+    } else {
+        ""
+    };
+    let (count_title, tooltip, menu_label) = if urgent_count > 0 {
+        let mut detail = if is_en {
+            format!("{urgent_count} pending decision")
+        } else {
+            format!("{urgent_count} 项待拍板")
+        };
+        if active_count > 0 {
+            if is_en {
+                detail.push_str(&format!(" · {active_count} in progress"));
+            } else {
+                detail.push_str(&format!(" · {active_count} 项推进中"));
+            }
+        }
+        (
+            format!(" · {urgent_count}"),
+            format!("{app_name} · {detail}{yield_suffix}"),
+            if is_en {
+                format!("Inbox: {detail}")
+            } else {
+                format!("收件箱：{detail}")
+            },
+        )
+    } else if active_count > 0 {
+        let mut detail = if is_en {
+            format!("{active_count} in progress")
+        } else {
+            format!("{active_count} 项推进中")
+        };
+        if pending_inbox_count > 0 {
+            if is_en {
+                detail.push_str(&format!(" · {pending_inbox_count} pending review"));
+            } else {
+                detail.push_str(&format!(" · {pending_inbox_count} 项待验收"));
+            }
+        }
+        (
+            format!(" {active_count}"),
+            format!("{app_name} · {detail}{yield_suffix}"),
+            if is_en {
+                format!("Tasks: {detail}")
+            } else {
+                format!("任务状态：{detail}")
+            },
+        )
+    } else if pending_inbox_count > 0 {
+        (
+            format!(" · {pending_inbox_count}"),
+            if is_en {
+                format!("{app_name} · {pending_inbox_count} pending review{yield_suffix}")
+            } else {
+                format!("{app_name} · {pending_inbox_count} 项待验收{yield_suffix}")
+            },
+            if is_en {
+                format!("Inbox: {pending_inbox_count} pending review")
+            } else {
+                format!("收件箱：{pending_inbox_count} 项待验收")
+            },
+        )
+    } else {
+        (
+            String::new(),
+            if is_en {
+                format!("{app_name} · Ready{yield_suffix}")
+            } else {
+                format!("{app_name} · 待命中{yield_suffix}")
+            },
+            if is_en {
+                "Status: All idle, ready".to_owned()
+            } else {
+                "状态：全部空闲，待命中".to_owned()
+            },
+        )
+    };
+    (count_title, tooltip, menu_label)
 }
 
 fn format_tray_visuals(
@@ -558,52 +668,33 @@ fn format_tray_visuals(
     urgent_count: usize,
     pending_inbox_count: usize,
 ) -> (String, String, String) {
-    let app_name = if is_dev { "Keyline Dev" } else { "Keyline" };
-    let yield_suffix = if is_dev && yielding {
-        "（共存避让中）"
-    } else {
-        ""
-    };
-    let (count_title, tooltip, menu_label) = if urgent_count > 0 {
-        let mut detail = format!("{urgent_count} 项待拍板");
-        if active_count > 0 {
-            detail.push_str(&format!(" · {active_count} 项推进中"));
-        }
-        (
-            format!(" · {urgent_count}"),
-            format!("{app_name} · {detail}{yield_suffix}"),
-            format!("收件箱：{detail}"),
-        )
-    } else if active_count > 0 {
-        let mut detail = format!("{active_count} 项推进中");
-        if pending_inbox_count > 0 {
-            detail.push_str(&format!(" · {pending_inbox_count} 项待验收"));
-        }
-        (
-            format!(" {active_count}"),
-            format!("{app_name} · {detail}{yield_suffix}"),
-            format!("任务状态：{detail}"),
-        )
-    } else if pending_inbox_count > 0 {
-        (
-            format!(" · {pending_inbox_count}"),
-            format!("{app_name} · {pending_inbox_count} 项待验收{yield_suffix}"),
-            format!("收件箱：{pending_inbox_count} 项待验收"),
-        )
-    } else {
-        (
-            String::new(),
-            format!("{app_name} · 待命中{yield_suffix}"),
-            "状态：全部空闲，待命中".to_owned(),
-        )
-    };
-    (count_title, tooltip, menu_label)
+    format_tray_visuals_for(
+        crate::i18n::is_en(),
+        is_dev,
+        yielding,
+        active_count,
+        urgent_count,
+        pending_inbox_count,
+    )
 }
 
 fn refresh_tray_visuals(app: &AppHandle) {
     let is_dev = crate::coexistence::is_dev_app(app);
     let yielding = is_dev && crate::coexistence::is_yielding();
-    let (active_count, urgent_count, pending_inbox_count, status_item, coexistence_item) = {
+    let app_label = if is_dev { "Keyline Dev" } else { "Keyline" };
+    let (
+        active_count,
+        urgent_count,
+        pending_inbox_count,
+        status_item,
+        coexistence_item,
+        workspace_item,
+        desktop_pet_item,
+        open_item,
+        capture_item,
+        settings_item,
+        quit_item,
+    ) = {
         let state = app.state::<TrayLiveMenu>();
         let guard = state.0.lock().unwrap();
         (
@@ -612,6 +703,12 @@ fn refresh_tray_visuals(app: &AppHandle) {
             guard.pending_inbox_count,
             guard.item.clone(),
             guard.coexistence_item.clone(),
+            guard.workspace_item.clone(),
+            guard.desktop_pet_item.clone(),
+            guard.open_item.clone(),
+            guard.capture_item.clone(),
+            guard.settings_item.clone(),
+            guard.quit_item.clone(),
         )
     };
     let (tray_title, tooltip, menu_label) = format_tray_visuals(
@@ -642,6 +739,74 @@ fn refresh_tray_visuals(app: &AppHandle) {
     if let Some(item) = coexistence_item {
         let _ = item.set_text(coexistence_menu_label(yielding));
     }
+    if let Some(item) = workspace_item {
+        let label = if crate::i18n::is_en() {
+            format!("Open {app_label} Workspace")
+        } else {
+            format!("打开 {app_label} 指挥台")
+        };
+        let _ = item.set_text(&label);
+    }
+    if let Some(item) = desktop_pet_item {
+        let _ = item.set_text(crate::i18n::tr("桌面宠物", "Desktop Pet"));
+    }
+    if let Some(item) = open_item {
+        let _ = item.set_text(crate::i18n::tr("唤出闪派指令框", "Open Quick Dispatch"));
+    }
+    if let Some(item) = capture_item {
+        let _ = item.set_text(crate::i18n::tr("全局框选截屏", "Capture Screen Region"));
+    }
+    if let Some(item) = settings_item {
+        let label = if crate::i18n::is_en() {
+            format!("{app_label} Settings…")
+        } else {
+            format!("{app_label} 设置…")
+        };
+        let _ = item.set_text(&label);
+    }
+    if let Some(item) = quit_item {
+        let label = if crate::i18n::is_en() {
+            format!("Quit {app_label}")
+        } else {
+            format!("退出 {app_label}")
+        };
+        let _ = item.set_text(&label);
+    }
+}
+
+pub(crate) fn refresh_localized_native_ui(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        refresh_tray_visuals(&handle);
+        if let Some(win) = handle.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL) {
+            let _ = win.set_title(workspace_window_title(&handle));
+        }
+        if let Some(win) = handle.get_webview_window(DESKTOP_PET_WINDOW_LABEL) {
+            let _ = win.set_title(crate::i18n::tr("Keyline 桌面宠物", "Keyline Desktop Pet"));
+        }
+        if let Some(win) = handle.get_webview_window("context") {
+            let _ = win.set_title(crate::i18n::tr("随境面板", "Context Panel"));
+        }
+        if let Some(win) = handle.get_webview_window(SCREENSHOT_WINDOW_LABEL) {
+            let _ = win.set_title(crate::i18n::tr("截屏", "Screenshot"));
+        }
+    });
+}
+
+#[tauri::command]
+fn locale_settings(app: AppHandle) -> crate::i18n::LocaleSnapshot {
+    crate::i18n::current_snapshot(&app)
+}
+
+#[tauri::command]
+fn set_locale_preference(
+    app: AppHandle,
+    preference: String,
+) -> Result<crate::i18n::LocaleSnapshot, String> {
+    let pref = crate::i18n::LocalePreference::parse(&preference);
+    let snapshot = crate::i18n::store_preference(&app, pref)?;
+    refresh_localized_native_ui(&app);
+    Ok(snapshot)
 }
 
 pub(crate) fn sync_coexistence_ui(app: &AppHandle, yielding: bool) {
@@ -782,11 +947,19 @@ fn store_desktop_pet_settings(
     settings.size = clamp_desktop_pet_size(settings.size);
     if let Some(mofli) = &settings.mofli {
         if !mofli.is_object() {
-            return Err("桌宠形象配置必须是有效对象。".into());
+            return Err(crate::i18n::tr(
+                "桌宠形象配置必须是有效对象。",
+                "Desktop Pet appearance config must be a valid object.",
+            )
+            .into());
         }
         let encoded = serde_json::to_string(mofli).map_err(|e| e.to_string())?;
         if encoded.len() > 64_000 {
-            return Err("桌宠形象配置体积超过 64 KB 上限。".into());
+            return Err(crate::i18n::tr(
+                "桌宠形象配置体积超过 64 KB 上限。",
+                "Desktop Pet appearance config exceeds the 64 KB limit.",
+            )
+            .into());
         }
     }
     let path = desktop_pet_settings_path(app)?;
@@ -926,7 +1099,11 @@ pub(crate) fn read_application_catalog<T>(
     match entries.as_ref() {
         Some(Ok(entries)) => Ok(read(entries)),
         Some(Err(error)) => Err(error.clone()),
-        None => Err("应用索引仍在加载，请重新加载列表。".into()),
+        None => Err(crate::i18n::tr(
+            "应用索引仍在加载，请重新加载列表。",
+            "Application index is still loading. Please reload the list.",
+        )
+        .into()),
     }
 }
 
@@ -966,7 +1143,7 @@ async fn system_colors(window: WebviewWindow) -> Option<platform::SystemColors> 
 fn copy_text(app: AppHandle, text: String) -> Result<(), String> {
     app.clipboard()
         .write_text(text)
-        .map_err(|_| "无法写入剪贴板。".into())
+        .map_err(|_| crate::i18n::tr("无法写入剪贴板。", "Could not write to clipboard.").into())
 }
 
 #[derive(Serialize)]
@@ -1052,7 +1229,10 @@ async fn context_image(window: WebviewWindow, id: String) -> Result<tauri::ipc::
         active_context(&window).and_then(|snapshot| snapshot.selected_image)
     }
     .filter(|image| image.id == id)
-    .ok_or("随境图片已不可用。")?;
+    .ok_or(crate::i18n::tr(
+        "随境图片已不可用。",
+        "The Context Panel image is no longer available.",
+    ))?;
     Ok(tauri::ipc::Response::new(image.bytes.to_vec()))
 }
 
@@ -1096,11 +1276,11 @@ async fn open_context_in_launcher(
     target: HandoffTarget,
 ) -> Result<(), String> {
     if window.label() != "context" {
-        return Err("随境面板当前未打开。".into());
+        return Err(crate::i18n::tr("随境面板当前未打开。", "Context Panel is not currently open.").into());
     }
     let data = serde_json::to_vec(&target).map_err(|error| error.to_string())?;
     if data.len() > target.byte_limit() {
-        return Err("移交内容超出大小限制。".into());
+        return Err(crate::i18n::tr("移交内容超出大小限制。", "Handoff content exceeds the size limit.").into());
     }
     let (send, mut result) = tauri::async_runtime::channel(1);
     let context = window.clone();
@@ -1109,7 +1289,10 @@ async fn open_context_in_launcher(
             let _ = send.try_send(handoff_context(&context, context_id, target));
         })
         .map_err(|error| error.to_string())?;
-    result.recv().await.ok_or("无法打开主面板。")?
+    result
+        .recv()
+        .await
+        .ok_or(crate::i18n::tr("无法打开主面板。", "Could not open the Launcher."))?
 }
 
 fn handoff_context(
@@ -1118,7 +1301,9 @@ fn handoff_context(
     target: HandoffTarget,
 ) -> Result<(), String> {
     let app = window.app_handle();
-    let launcher = app.get_webview_window("launcher").ok_or("找不到主面板。")?;
+    let launcher = app
+        .get_webview_window("launcher")
+        .ok_or(crate::i18n::tr("找不到主面板。", "Launcher window not found."))?;
     let visible = launcher.is_visible().map_err(|error| error.to_string())?;
     if app
         .state::<ClosingPanels>()
@@ -1127,7 +1312,7 @@ fn handoff_context(
         .unwrap()
         .contains_key("context")
     {
-        return Err("随境面板当前未打开。".into());
+        return Err(crate::i18n::tr("随境面板当前未打开。", "Context Panel is not currently open.").into());
     }
     let state = app.state::<ContextPanel>();
     let HandoffTarget::Agent {
@@ -1141,7 +1326,10 @@ fn handoff_context(
         let context = active
             .as_mut()
             .filter(|context| context.id == context_id && !context.handing_off)
-            .ok_or("随境内容已更新，请重新打开。")?;
+            .ok_or(crate::i18n::tr(
+                "随境内容已更新，请重新打开。",
+                "Context Panel content has changed. Please reopen it.",
+            ))?;
         if prompt_text.as_deref().is_none_or(|t| t.trim().is_empty())
             && context.snapshot.selected_image.is_none()
             && context.snapshot.selected_files.is_empty()
@@ -1152,7 +1340,11 @@ fn handoff_context(
                 .as_deref()
                 .is_none_or(|text| text.trim().is_empty())
         {
-            return Err("当前没有可交给 Agent 的选中内容。".into());
+            return Err(crate::i18n::tr(
+                "当前没有可交给 Agent 的选中内容。",
+                "There is no selected content to send to the Agent.",
+            )
+            .into());
         }
         context.handing_off = true;
         context.snapshot.clone()
@@ -1191,7 +1383,15 @@ fn handoff_context(
                     .map(|f| f.path.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                Some(format!("目标目录：\n{paths}\n\n"))
+                Some(if crate::i18n::is_en() {
+                    if snapshot.selected_folders.len() == 1 {
+                        format!("Target folder:\n{paths}\n\n")
+                    } else {
+                        format!("Target folders:\n{paths}\n\n")
+                    }
+                } else {
+                    format!("目标目录：\n{paths}\n\n")
+                })
             }
         })
         .unwrap_or_default();
@@ -1213,7 +1413,7 @@ fn handoff_context(
 #[tauri::command]
 fn dismiss_context(window: WebviewWindow) -> Result<(), String> {
     if window.label() != "context" {
-        return Err("随境面板当前未打开。".into());
+        return Err(crate::i18n::tr("随境面板当前未打开。", "Context Panel is not currently open.").into());
     }
     if window
         .state::<ContextPanel>()
@@ -1235,11 +1435,11 @@ async fn context_replace_selection(
     text: String,
 ) -> Result<bool, String> {
     if window.label() != "context" {
-        return Err("随境面板当前未打开。".into());
+        return Err(crate::i18n::tr("随境面板当前未打开。", "Context Panel is not currently open.").into());
     }
     app.clipboard()
         .write_text(text)
-        .map_err(|_| "无法写入剪贴板。".to_owned())?;
+        .map_err(|_| crate::i18n::tr("无法写入剪贴板。", "Could not write to clipboard.").to_owned())?;
     let (send, mut result) = tauri::async_runtime::channel(1);
     let target = window.clone();
     window
@@ -1250,7 +1450,7 @@ async fn context_replace_selection(
     result
         .recv()
         .await
-        .ok_or_else(|| "无法关闭随境面板。".to_owned())??;
+        .ok_or_else(|| crate::i18n::tr("无法关闭随境面板。", "Could not close Context Panel.").to_owned())??;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         Ok(tauri::async_runtime::spawn_blocking(|| {
@@ -1286,19 +1486,34 @@ async fn capture_region_png_with_bytes() -> Result<Option<(CapturedScreenshot, V
                     .args(["-i", "-x"])
                     .arg(&tmp_path)
                     .status()
-                    .map_err(|error| format!("无法启动系统截屏：{error}"))?;
+                    .map_err(|error| {
+                        if crate::i18n::is_en() {
+                            format!("Could not launch system screenshot: {error}")
+                        } else {
+                            format!("无法启动系统截屏：{error}")
+                        }
+                    })?;
                 if !status.success() || !tmp_path.exists() {
                     let _ = std::fs::remove_file(&tmp_path);
                     return Ok(None);
                 }
-                let bytes = std::fs::read(&tmp_path)
-                    .map_err(|error| format!("读取截屏图片失败：{error}"))?;
+                let bytes = std::fs::read(&tmp_path).map_err(|error| {
+                    if crate::i18n::is_en() {
+                        format!("Failed to read screenshot image: {error}")
+                    } else {
+                        format!("读取截屏图片失败：{error}")
+                    }
+                })?;
                 let _ = std::fs::remove_file(&tmp_path);
                 if bytes.is_empty() {
                     return Ok(None);
                 }
                 if bytes.len() > 16 * 1024 * 1024 {
-                    return Err("截屏图片超过 16 MB 限制，请框选更小区域。".into());
+                    return Err(crate::i18n::tr(
+                        "截屏图片超过 16 MB 限制，请框选更小区域。",
+                        "Screenshot exceeds the 16 MB limit. Please select a smaller area.",
+                    )
+                    .into());
                 }
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1316,11 +1531,17 @@ async fn capture_region_png_with_bytes() -> Result<Option<(CapturedScreenshot, V
             },
         )
         .await
-        .map_err(|_| "截屏任务异常中断。".to_owned())?
+        .map_err(|_| {
+            crate::i18n::tr("截屏任务异常中断。", "Screenshot task was interrupted.").to_owned()
+        })?
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Err("当前系统暂不支持交互式区域截屏。".into())
+        Err(crate::i18n::tr(
+            "当前系统暂不支持交互式区域截屏。",
+            "Interactive region screenshot is not supported on this operating system.",
+        )
+        .into())
     }
 }
 
@@ -1540,23 +1761,33 @@ async fn screenshot_overlay_copy_region(
     height: f64,
 ) -> Result<(), String> {
     if window.label() != SCREENSHOT_WINDOW_LABEL {
-        return Err("当前窗口无权写入截屏剪贴板。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权写入截屏剪贴板。",
+            "This window is not allowed to copy screenshots to the clipboard.",
+        )
+        .into());
     }
     {
         let state = window.state::<ScreenshotOverlayState>();
         let guard = state.0.lock().unwrap();
         let Some(session) = guard.as_ref() else {
-            return Err("当前没有进行中的截屏会话。".into());
+            return Err(crate::i18n::tr(
+                "当前没有进行中的截屏会话。",
+                "No active screenshot session.",
+            )
+            .into());
         };
         if session.id != session_id {
-            return Err("截屏会话已过期。".into());
+            return Err(crate::i18n::tr("截屏会话已过期。", "Screenshot session has expired.").into());
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
         platform::crop_screenshot_png(x, y, width, height, true, false).map(|_| ())
     })
     .await
-    .map_err(|_| "裁切并复制截图失败。".to_owned())?
+    .map_err(|_| {
+        crate::i18n::tr("裁切并复制截图失败。", "Failed to crop and copy screenshot.").to_owned()
+    })?
 }
 
 #[tauri::command]
@@ -1571,16 +1802,24 @@ async fn screenshot_overlay_crop(
 ) -> Result<ScreenshotCropResult, String> {
     use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
     if window.label() != SCREENSHOT_WINDOW_LABEL {
-        return Err("当前窗口无权裁切截屏画面。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权裁切截屏画面。",
+            "This window is not allowed to crop screenshots.",
+        )
+        .into());
     }
     {
         let state = window.state::<ScreenshotOverlayState>();
         let guard = state.0.lock().unwrap();
         let Some(session) = guard.as_ref() else {
-            return Err("当前没有进行中的截屏会话。".into());
+            return Err(crate::i18n::tr(
+                "当前没有进行中的截屏会话。",
+                "No active screenshot session.",
+            )
+            .into());
         };
         if session.id != session_id {
-            return Err("截屏会话已过期。".into());
+            return Err(crate::i18n::tr("截屏会话已过期。", "Screenshot session has expired.").into());
         }
     }
     let copy_flag = copy_to_clipboard.unwrap_or(false);
@@ -1588,7 +1827,9 @@ async fn screenshot_overlay_crop(
         platform::crop_screenshot_png(x, y, width, height, copy_flag, true)
     })
     .await
-    .map_err(|_| "裁切截屏任务异常中断。".to_owned())??;
+    .map_err(|_| {
+        crate::i18n::tr("裁切截屏任务异常中断。", "Screenshot crop task was interrupted.").to_owned()
+    })??;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1606,7 +1847,11 @@ fn screenshot_overlay_dismiss(
     restore_focus: Option<bool>,
 ) -> Result<(), String> {
     if window.label() != SCREENSHOT_WINDOW_LABEL {
-        return Err("当前窗口无权关闭截屏蒙层。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口无权关闭截屏蒙层。",
+            "This window is not allowed to dismiss the screenshot overlay.",
+        )
+        .into());
     }
     dismiss_screenshot_overlay_inner(&app, restore_focus.unwrap_or(true));
     Ok(())
@@ -1638,7 +1883,11 @@ fn voice_dictation_start(
             | AGENT_WORKSPACE_WINDOW_LABEL
             | DESKTOP_PET_WINDOW_LABEL
     ) {
-        return Err("当前窗口不支持语音输入。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口不支持语音输入。",
+            "Voice dictation is not supported in this window.",
+        )
+        .into());
     }
     platform::start_voice_dictation(&app, locale.as_deref())
 }
@@ -1652,7 +1901,11 @@ fn voice_dictation_stop(window: WebviewWindow) -> Result<(), String> {
             | AGENT_WORKSPACE_WINDOW_LABEL
             | DESKTOP_PET_WINDOW_LABEL
     ) {
-        return Err("当前窗口不支持语音输入。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口不支持语音输入。",
+            "Voice dictation is not supported in this window.",
+        )
+        .into());
     }
     platform::stop_voice_dictation();
     Ok(())
@@ -1661,7 +1914,7 @@ fn voice_dictation_stop(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Result<(), String> {
     if window.label() != "context" {
-        return Err("当前窗口不是随境面板。".into());
+        return Err(crate::i18n::tr("当前窗口不是随境面板。", "This window is not the Context Panel.").into());
     }
     let (send, mut receive) = tauri::async_runtime::channel(1);
     let detail = window.clone();
@@ -1669,7 +1922,7 @@ async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Resu
         .run_on_main_thread(move || {
             let focus = || -> Result<(), String> {
                 if !context_is_current(&detail, &context_id) {
-                    return Err("随境操作已关闭。".into());
+                    return Err(crate::i18n::tr("随境操作已关闭。", "Context Panel action has closed.").into());
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -1684,7 +1937,9 @@ async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Resu
     receive
         .recv()
         .await
-        .ok_or_else(|| "无法打开随境操作。".to_owned())?
+        .ok_or_else(|| {
+            crate::i18n::tr("无法打开随境操作。", "Could not open Context Panel action.").to_owned()
+        })?
 }
 
 fn context_is_current(window: &WebviewWindow, id: &str) -> bool {
@@ -1737,7 +1992,7 @@ fn set_context_panel_height(
     action_bounds: Option<[f64; 4]>,
 ) -> Result<(), String> {
     if window.label() != "context" {
-        return Err("随境面板当前未打开。".into());
+        return Err(crate::i18n::tr("随境面板当前未打开。", "Context Panel is not currently open.").into());
     }
     #[cfg(not(target_os = "macos"))]
     let _ = action_bounds;
@@ -2108,7 +2363,10 @@ async fn show_settings(app: AppHandle, page: Option<String>) -> Result<(), Strin
         result
             .recv()
             .await
-            .ok_or("Keyline 设置未能打开。")?
+            .ok_or(crate::i18n::tr(
+                "Keyline 设置未能打开。",
+                "Could not open Keyline Settings.",
+            ))?
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "macos"))]
@@ -2125,7 +2383,7 @@ fn workspace_window_title(app: &AppHandle) -> &'static str {
     if app.config().identifier == "dev.keyline.launcher.dev" {
         "Keyline Dev"
     } else {
-        "Keyline 指挥台"
+        crate::i18n::tr("Keyline 指挥台", "Keyline Workspace")
     }
 }
 
@@ -2202,7 +2460,10 @@ async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(
         result
             .recv()
             .await
-            .ok_or("工作台窗口未能打开。")?
+            .ok_or(crate::i18n::tr(
+                "工作台窗口未能打开。",
+                "Could not open the Workspace window.",
+            ))?
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "macos"))]
@@ -2225,7 +2486,7 @@ fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
 fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let (compact_w, compact_h) = desktop_pet_compact_size(load_desktop_pet_settings(app).size);
     let window = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
-        .title("Keyline 桌面宠物")
+        .title(crate::i18n::tr("Keyline 桌面宠物", "Keyline Desktop Pet"))
         .inner_size(compact_w, compact_h)
         .decorations(false)
         .resizable(false)
@@ -2313,7 +2574,10 @@ async fn desktop_pet_toggle(app: AppHandle) -> Result<bool, String> {
         result
             .recv()
             .await
-            .ok_or("桌面宠物窗口切换失败。")?
+            .ok_or(crate::i18n::tr(
+                "桌面宠物窗口切换失败。",
+                "Failed to toggle the Desktop Pet window.",
+            ))?
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "macos"))]
@@ -2339,7 +2603,10 @@ async fn desktop_pet_show(app: AppHandle) -> Result<(), String> {
         result
             .recv()
             .await
-            .ok_or("桌面宠物窗口未能打开。")?
+            .ok_or(crate::i18n::tr(
+                "桌面宠物窗口未能打开。",
+                "Could not open the Desktop Pet window.",
+            ))?
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "macos"))]
@@ -2547,7 +2814,11 @@ fn desktop_pet_resize(
     dry_run: Option<bool>,
 ) -> Result<DesktopPetResizeLayout, String> {
     if window.label() != DESKTOP_PET_WINDOW_LABEL {
-        return Err("只能在桌面宠物窗口调整大小。".into());
+        return Err(crate::i18n::tr(
+            "只能在桌面宠物窗口调整大小。",
+            "Resizing is only allowed in the Desktop Pet window.",
+        )
+        .into());
     }
     let (compact_w, compact_h) = desktop_pet_compact_size(
         load_desktop_pet_settings(window.app_handle()).size,
@@ -2754,7 +3025,11 @@ fn agent_workspace_set_always_on_top(
     always_on_top: bool,
 ) -> Result<(), String> {
     if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
-        return Err("只能在工作台窗口切换置顶。".into());
+        return Err(crate::i18n::tr(
+            "只能在工作台窗口切换置顶。",
+            "Always-on-top can only be toggled in the Workspace window.",
+        )
+        .into());
     }
     window
         .set_always_on_top(always_on_top)
@@ -2764,7 +3039,11 @@ fn agent_workspace_set_always_on_top(
 #[tauri::command]
 fn dismiss_settings(window: WebviewWindow) -> Result<(), String> {
     if !matches!(window.label(), "settings" | AGENT_WORKSPACE_WINDOW_LABEL) {
-        return Err("管理窗口当前未打开。".into());
+        return Err(crate::i18n::tr(
+            "管理窗口当前未打开。",
+            "Management window is not currently open.",
+        )
+        .into());
     }
     window.hide().map_err(|error| error.to_string())
 }
@@ -2785,13 +3064,17 @@ async fn close_launcher_on_main(window: &WebviewWindow) -> Result<(), String> {
     result
         .recv()
         .await
-        .ok_or_else(|| "无法关闭闪派框。".to_owned())?
+        .ok_or_else(|| crate::i18n::tr("无法关闭闪派框。", "Could not close Quick Dispatch.").to_owned())?
 }
 
 #[tauri::command]
 fn launch_app(id: usize, window: WebviewWindow, catalog: State<'_, Catalog>) -> Result<(), String> {
     if window.label() != "launcher" {
-        return Err("只能从闪派框启动应用。".into());
+        return Err(crate::i18n::tr(
+            "只能从闪派框启动应用。",
+            "Apps can only be launched from Quick Dispatch.",
+        )
+        .into());
     }
     let target = catalog
         .0
@@ -2801,7 +3084,10 @@ fn launch_app(id: usize, window: WebviewWindow, catalog: State<'_, Catalog>) -> 
         .and_then(|result| result.as_ref().ok())
         .and_then(|entries| entries.get(id))
         .map(|app| app.target.clone())
-        .ok_or("应用不在当前列表中。")?;
+        .ok_or(crate::i18n::tr(
+            "应用不在当前列表中。",
+            "Application is not in the current list.",
+        ))?;
     platform::open_app(&target)?;
     close_panel(&window, false).map_err(|error| error.to_string())
 }
@@ -2813,7 +3099,11 @@ async fn launcher_search_files(
     limit: Option<usize>,
 ) -> Result<Vec<platform::LocalFileHit>, String> {
     if window.label() != "launcher" {
-        return Err("只能在闪派框搜索本地文件。".into());
+        return Err(crate::i18n::tr(
+            "只能在闪派框搜索本地文件。",
+            "Local file search is only available in Quick Dispatch.",
+        )
+        .into());
     }
     let trimmed = query.trim().to_owned();
     if trimmed.is_empty() {
@@ -2822,7 +3112,7 @@ async fn launcher_search_files(
     let cap = limit.unwrap_or(6).clamp(1, 8);
     tauri::async_runtime::spawn_blocking(move || platform::search_local_files(&trimmed, cap))
         .await
-        .map_err(|_| "文件搜索任务中断。".to_owned())
+        .map_err(|_| crate::i18n::tr("文件搜索任务中断。", "File search task was interrupted.").to_owned())
 }
 
 #[tauri::command]
@@ -2832,15 +3122,23 @@ async fn launcher_open_path(
     reveal: Option<bool>,
 ) -> Result<(), String> {
     if window.label() != "launcher" {
-        return Err("只能在闪派框打开本地路径。".into());
+        return Err(crate::i18n::tr(
+            "只能在闪派框打开本地路径。",
+            "Opening local paths is only available in Quick Dispatch.",
+        )
+        .into());
     }
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("文件路径不能为空。".into());
+        return Err(crate::i18n::tr("文件路径不能为空。", "File path cannot be empty.").into());
     }
     let target = std::path::PathBuf::from(trimmed);
     if !target.exists() {
-        return Err("该文件或文件夹已不存在。".into());
+        return Err(crate::i18n::tr(
+            "该文件或文件夹已不存在。",
+            "The file or folder no longer exists.",
+        )
+        .into());
     }
     let should_reveal = reveal.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
@@ -2851,7 +3149,9 @@ async fn launcher_open_path(
         }
     })
     .await
-    .map_err(|_| "打开本地路径任务中断。".to_owned())??;
+    .map_err(|_| {
+        crate::i18n::tr("打开本地路径任务中断。", "Task to open local path was interrupted.").to_owned()
+    })??;
     close_launcher_on_main(&window).await
 }
 
@@ -2866,7 +3166,11 @@ async fn quick_search_local_files(
     limit: Option<usize>,
 ) -> Result<Vec<platform::LocalFileHit>, String> {
     if !is_tool_host_window(window.label()) {
-        return Err("当前窗口不支持本地文件速查。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口不支持本地文件速查。",
+            "Quick local file search is not supported in this window.",
+        )
+        .into());
     }
     let trimmed = query.trim().to_owned();
     if trimmed.is_empty() {
@@ -2875,7 +3179,7 @@ async fn quick_search_local_files(
     let cap = limit.unwrap_or(24).clamp(1, 40);
     tauri::async_runtime::spawn_blocking(move || platform::search_local_files(&trimmed, cap))
         .await
-        .map_err(|_| "文件搜索任务中断。".to_owned())
+        .map_err(|_| crate::i18n::tr("文件搜索任务中断。", "File search task was interrupted.").to_owned())
 }
 
 #[tauri::command]
@@ -2885,15 +3189,23 @@ async fn quick_open_local_path(
     reveal: Option<bool>,
 ) -> Result<(), String> {
     if !is_tool_host_window(window.label()) {
-        return Err("当前窗口不支持打开本地路径。".into());
+        return Err(crate::i18n::tr(
+            "当前窗口不支持打开本地路径。",
+            "Opening local paths is not supported in this window.",
+        )
+        .into());
     }
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("文件路径不能为空。".into());
+        return Err(crate::i18n::tr("文件路径不能为空。", "File path cannot be empty.").into());
     }
     let target = std::path::PathBuf::from(trimmed);
     if !target.exists() {
-        return Err("该文件或文件夹已不存在。".into());
+        return Err(crate::i18n::tr(
+            "该文件或文件夹已不存在。",
+            "The file or folder no longer exists.",
+        )
+        .into());
     }
     let should_reveal = reveal.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
@@ -2904,7 +3216,9 @@ async fn quick_open_local_path(
         }
     })
     .await
-    .map_err(|_| "打开本地路径任务中断。".to_owned())?
+    .map_err(|_| {
+        crate::i18n::tr("打开本地路径任务中断。", "Task to open local path was interrupted.").to_owned()
+    })?
 }
 
 #[tauri::command]
@@ -2917,18 +3231,32 @@ async fn sample_screen_color(app: AppHandle) -> Result<Option<String>, String> {
                 let _ = tx.send(res);
             });
         })
-        .map_err(|_| "无法在主线程唤起系统屏幕取色器。".to_owned())?;
+        .map_err(|_| {
+            crate::i18n::tr(
+                "无法在主线程唤起系统屏幕取色器。",
+                "Could not open the system screen color picker on the main thread.",
+            )
+            .to_owned()
+        })?;
         tauri::async_runtime::spawn_blocking(move || {
-            rx.recv()
-                .map_err(|_| "屏幕取色会话已中断。".to_owned())?
+            rx.recv().map_err(|_| {
+                crate::i18n::tr("屏幕取色会话已中断。", "Screen color picker session was interrupted.")
+                    .to_owned()
+            })?
         })
         .await
-        .map_err(|_| "屏幕取色任务中断。".to_owned())?
+        .map_err(|_| {
+            crate::i18n::tr("屏幕取色任务中断。", "Screen color picker task was interrupted.").to_owned()
+        })?
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
-        Err("当前系统暂不支持原生屏幕取色器，请直接输入 HEX 或 RGB 色值。".into())
+        Err(crate::i18n::tr(
+            "当前系统暂不支持原生屏幕取色器，请直接输入 HEX 或 RGB 色值。",
+            "Native screen color picker is not supported on this system. Please enter a HEX or RGB value directly.",
+        )
+        .into())
     }
 }
 
@@ -2939,7 +3267,11 @@ async fn launcher_run_system_action(
     action_id: String,
 ) -> Result<(), String> {
     if window.label() != "launcher" {
-        return Err("只能在闪派框执行系统动作。".into());
+        return Err(crate::i18n::tr(
+            "只能在闪派框执行系统动作。",
+            "System actions can only be run from Quick Dispatch.",
+        )
+        .into());
     }
     let action = action_id.trim().to_owned();
     match action.as_str() {
@@ -2954,10 +3286,17 @@ async fn launcher_run_system_action(
         "toggle_appearance" | "lock_screen" | "open_system_settings" | "open_trash" => {
             tauri::async_runtime::spawn_blocking(move || platform::run_system_action(&action))
                 .await
-                .map_err(|_| "系统动作执行中断。".to_owned())??;
+                .map_err(|_| {
+                    crate::i18n::tr("系统动作执行中断。", "System action execution was interrupted.")
+                        .to_owned()
+                })??;
             close_launcher_on_main(&window).await
         }
-        _ => Err(format!("不支持的系统动作：{action}")),
+        _ => Err(if crate::i18n::is_en() {
+            format!("Unsupported system action: {action}")
+        } else {
+            format!("不支持的系统动作：{action}")
+        }),
     }
 }
 
@@ -2969,7 +3308,7 @@ fn resize_launcher(
     animate: Option<bool>,
 ) -> Result<(), String> {
     if window.label() != "launcher" || !width.is_finite() || !height.is_finite() {
-        return Err("Keyline 窗口尺寸无效。".into());
+        return Err(crate::i18n::tr("Keyline 窗口尺寸无效。", "Invalid Keyline window dimensions.").into());
     }
     let launcher = window.clone();
     let should_animate = animate.unwrap_or(false);
@@ -2988,7 +3327,7 @@ pub(crate) fn request_global_clipboard(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let launch = serde_json::json!({
             "toolId": "keyline.clipboard-history",
-            "title": "剪贴板历史",
+            "title": crate::i18n::tr("剪贴板历史", "Clipboard History"),
             "width": 860,
             "height": 560,
             "initialInput": { "invokedFromGlobalShortcut": true }
@@ -3110,6 +3449,7 @@ pub fn run() {
         .manage(NotificationDedup::default())
         .manage(CachedNotificationSettings::default())
         .manage(CachedDesktopPetSettings::default())
+        .manage(crate::i18n::CachedLocalePreference::default())
         .manage(TrayLiveMenu::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedTools::default())
@@ -3158,6 +3498,8 @@ pub fn run() {
             },
         )
         .invoke_handler(tauri::generate_handler![
+            locale_settings,
+            set_locale_preference,
             app_catalog,
             desktop_material,
             system_colors,
@@ -3331,6 +3673,7 @@ pub fn run() {
             crate::browser_import::browser_chrome_import
         ])
         .setup(|app| {
+            crate::i18n::init(app.handle());
             let initial_yielding = crate::coexistence::initialize(app.handle());
             if let Err(error) = app
                 .state::<crate::session_lifecycle::SessionLifecycleState>()
@@ -3356,7 +3699,7 @@ pub fn run() {
 
             let context_size = context_size(CONTEXT_MENU_HEIGHT);
             let context_window = WebviewWindowBuilder::new(app, "context", WebviewUrl::default())
-                .title("随境面板")
+                .title(crate::i18n::tr("随境面板", "Context Panel"))
                 .inner_size(context_size.width, context_size.height)
                 .visible(false)
                 .focused(false)
@@ -3373,7 +3716,7 @@ pub fn run() {
 
             let screenshot_window =
                 WebviewWindowBuilder::new(app, SCREENSHOT_WINDOW_LABEL, WebviewUrl::default())
-                    .title("截屏")
+                    .title(crate::i18n::tr("截屏", "Screenshot"))
                     .inner_size(800.0, 600.0)
                     .visible(false)
                     .focused(false)
@@ -3391,7 +3734,7 @@ pub fn run() {
             let tray_status_item = MenuItem::with_id(
                 app,
                 "tray-status",
-                "状态：全部空闲，待命中",
+                crate::i18n::tr("状态：全部空闲，待命中", "Status: All idle, ready"),
                 true,
                 None::<&str>,
             )?;
@@ -3412,24 +3755,51 @@ pub fn run() {
             } else {
                 "Keyline"
             };
+            let workspace_label = if crate::i18n::is_en() {
+                format!("Open {app_label} Workspace")
+            } else {
+                format!("打开 {app_label} 指挥台")
+            };
             let workspace_item = MenuItem::with_id(
                 app,
                 AGENT_WORKSPACE_WINDOW_LABEL,
-                format!("打开 {app_label} 指挥台"),
+                workspace_label,
                 true,
                 None::<&str>,
             )?;
             let desktop_pet_item = MenuItem::with_id(
                 app,
                 DESKTOP_PET_WINDOW_LABEL,
-                "桌面宠物",
+                crate::i18n::tr("桌面宠物", "Desktop Pet"),
                 true,
                 None::<&str>,
             )?;
-            let open = MenuItem::with_id(app, "open", "唤出闪派指令框", true, None::<&str>)?;
-            let capture_item = MenuItem::with_id(app, "capture-region", "全局框选截屏", true, None::<&str>)?;
-            let settings = MenuItem::with_id(app, "settings", format!("{app_label} 设置…"), true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", format!("退出 {app_label}"), true, None::<&str>)?;
+            let open = MenuItem::with_id(
+                app,
+                "open",
+                crate::i18n::tr("唤出闪派指令框", "Open Quick Dispatch"),
+                true,
+                None::<&str>,
+            )?;
+            let capture_item = MenuItem::with_id(
+                app,
+                "capture-region",
+                crate::i18n::tr("全局框选截屏", "Capture Screen Region"),
+                true,
+                None::<&str>,
+            )?;
+            let settings_label = if crate::i18n::is_en() {
+                format!("{app_label} Settings…")
+            } else {
+                format!("{app_label} 设置…")
+            };
+            let settings = MenuItem::with_id(app, "settings", settings_label, true, None::<&str>)?;
+            let quit_label = if crate::i18n::is_en() {
+                format!("Quit {app_label}")
+            } else {
+                format!("退出 {app_label}")
+            };
+            let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
             let menu = if let Some(coexistence_item) = &tray_coexistence_item {
                 Menu::with_items(
                     app,
@@ -3465,6 +3835,12 @@ pub fn run() {
                 let mut guard = tray_state.0.lock().unwrap();
                 guard.item = Some(tray_status_item);
                 guard.coexistence_item = tray_coexistence_item;
+                guard.workspace_item = Some(workspace_item);
+                guard.desktop_pet_item = Some(desktop_pet_item);
+                guard.open_item = Some(open);
+                guard.capture_item = Some(capture_item);
+                guard.settings_item = Some(settings);
+                guard.quit_item = Some(quit);
             }
             #[cfg(target_os = "macos")]
             let icon = if development_app {
@@ -3477,10 +3853,15 @@ pub fn run() {
                 .default_window_icon()
                 .ok_or("app icon is missing")?
                 .clone();
+            let initial_tooltip = if crate::i18n::is_en() {
+                format!("{app_label} · Ready")
+            } else {
+                format!("{app_label} · 待命中")
+            };
             TrayIconBuilder::with_id(shortcut::TRAY_ID)
                 .icon(icon)
                 .icon_as_template(cfg!(target_os = "macos"))
-                .tooltip(format!("{app_label} · 待命中"))
+                .tooltip(initial_tooltip)
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => request_show(app),
@@ -3729,7 +4110,7 @@ pub fn run() {
 mod tests {
     use super::{
         clamp_desktop_pet_size, compute_pet_idle_resize_position, compute_pet_window_geometry,
-        desktop_pet_compact_size, format_tray_visuals, infer_pet_notification_meta,
+        desktop_pet_compact_size, format_tray_visuals_for, infer_pet_notification_meta,
         parse_deep_link_url, resolve_notification_route, should_show_workspace_on_launch,
         DesktopPetDismissPayload, DesktopPetSettings, NotificationRoute, DESKTOP_PET_DEFAULT_SIZE,
         DESKTOP_PET_MAX_SIZE, DESKTOP_PET_MIN_SIZE,
@@ -3779,23 +4160,34 @@ mod tests {
 
     #[test]
     fn distinguishes_dev_and_release_tray_tooltips_with_clean_titles() {
-        let (title, tooltip, _) = format_tray_visuals(false, false, 0, 0, 0);
+        let (title, tooltip, _) = format_tray_visuals_for(false, false, false, 0, 0, 0);
         assert_eq!(title, "");
         assert_eq!(tooltip, "Keyline · 待命中");
 
-        let (title, tooltip, _) = format_tray_visuals(true, false, 0, 0, 0);
+        let (title, tooltip, _) = format_tray_visuals_for(false, true, false, 0, 0, 0);
         assert_eq!(title, "");
         assert_eq!(tooltip, "Keyline Dev · 待命中");
 
-        let (title, tooltip, _) = format_tray_visuals(true, true, 2, 0, 0);
+        let (title, tooltip, _) = format_tray_visuals_for(false, true, true, 2, 0, 0);
         assert_eq!(title, " 2");
         assert!(tooltip.starts_with("Keyline Dev · 2 项推进中"));
         assert!(tooltip.contains("共存避让中"));
 
-        let (title, tooltip, _) = format_tray_visuals(true, true, 1, 3, 0);
+        let (title, tooltip, _) = format_tray_visuals_for(false, true, true, 1, 3, 0);
         assert_eq!(title, " · 3");
         assert!(tooltip.contains("Keyline Dev"));
         assert!(tooltip.contains("共存避让中"));
+
+        // Verify English localization output as well
+        let (en_title, en_tooltip, en_menu) = format_tray_visuals_for(true, false, false, 0, 0, 0);
+        assert_eq!(en_title, "");
+        assert_eq!(en_tooltip, "Keyline · Ready");
+        assert_eq!(en_menu, "Status: All idle, ready");
+
+        let (en_title, en_tooltip, en_menu) = format_tray_visuals_for(true, true, true, 1, 2, 0);
+        assert_eq!(en_title, " · 2");
+        assert_eq!(en_tooltip, "Keyline Dev · 2 pending decision · 1 in progress (Yielding)");
+        assert_eq!(en_menu, "Inbox: 2 pending decision · 1 in progress");
     }
 
     #[test]

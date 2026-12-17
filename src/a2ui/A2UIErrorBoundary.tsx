@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { subscribeLocale, tr } from "../shared/i18n";
 
 export interface A2UIErrorBoundaryProps {
   resetKey?: unknown;
@@ -22,6 +23,17 @@ export class A2UIErrorBoundary extends Component<A2UIErrorBoundaryProps, A2UIErr
     error: null,
     lastResetKey: this.props.resetKey,
   };
+  private unsubLocale?: () => void;
+
+  componentDidMount() {
+    this.unsubLocale = subscribeLocale(() => {
+      if (this.state.error) this.forceUpdate();
+    });
+  }
+
+  componentWillUnmount() {
+    this.unsubLocale?.();
+  }
 
   static getDerivedStateFromError(error: Error): Partial<A2UIErrorBoundaryState> {
     return { error };
@@ -63,8 +75,8 @@ export class A2UIErrorBoundary extends Component<A2UIErrorBoundaryProps, A2UIErr
     return (
       <div className="a2ui-callout" data-tone="warn" role="status">
         <div className="a2ui-callout-copy">
-          <div className="a2ui-callout-title">这段内容暂时无法正常显示</div>
-          <div>{error.message || "卡片格式不太兼容，不影响继续对话。"}</div>
+          <div className="a2ui-callout-title">{tr("这段内容暂时无法正常显示", "Unable to display this content")}</div>
+          <div>{error.message || tr("卡片格式不太兼容，不影响继续对话。", "This card format isn't fully compatible, but you can continue the conversation.")}</div>
         </div>
       </div>
     );

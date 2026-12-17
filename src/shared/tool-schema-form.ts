@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export type SchemaFieldKind =
   | "string"
   | "textarea"
@@ -134,32 +136,34 @@ export function coerceFormValues(
 
     if (!trimmed) {
       if (field.required) {
-        errors[field.name] = `请填写「${field.label}」`;
+        errors[field.name] = tr("请填写「{label}」", "Please enter {label}", { label: field.label });
       }
       continue;
     }
 
     if (field.kind === "string" || field.kind === "textarea" || field.kind === "select") {
       if (field.maxLength !== undefined && [...str].length > field.maxLength) {
-        errors[field.name] = `长度不能超过 ${field.maxLength} 字符`;
+        errors[field.name] = tr("长度不能超过 {max} 字符", "Must be at most {max} characters", { max: field.maxLength });
         continue;
       }
       if (field.enumValues && field.enumValues.length > 0 && !field.enumValues.includes(str)) {
-        errors[field.name] = `请从可选项中选择（${field.enumValues.join(" / ")}）`;
+        errors[field.name] = tr("请从可选项中选择（{options}）", "Please select a valid option ({options})", {
+          options: field.enumValues.join(" / "),
+        });
         continue;
       }
       result[field.name] = str;
     } else if (field.kind === "integer") {
       const parsed = Number(trimmed);
       if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
-        errors[field.name] = "请输入整数";
+        errors[field.name] = tr("请输入整数", "Please enter an integer");
         continue;
       }
       result[field.name] = parsed;
     } else if (field.kind === "number") {
       const parsed = Number(trimmed);
       if (!Number.isFinite(parsed)) {
-        errors[field.name] = "请输入有效数字";
+        errors[field.name] = tr("请输入有效数字", "Please enter a valid number");
         continue;
       }
       result[field.name] = parsed;
@@ -167,7 +171,7 @@ export function coerceFormValues(
       try {
         result[field.name] = JSON.parse(trimmed);
       } catch {
-        errors[field.name] = "请输入有效的 JSON";
+        errors[field.name] = tr("请输入有效的 JSON", "Please enter valid JSON");
       }
     }
   }

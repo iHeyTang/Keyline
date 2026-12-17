@@ -8,6 +8,7 @@ import { KeylineA2UIRenderer } from "../a2ui/KeylineA2UIRenderer";
 import {
   coerceFormValues, defaultFormValues, extractSchemaFields, formatToolOutput,
 } from "../shared/tool-schema-form";
+import { useI18n } from "../shared/i18n";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 
@@ -21,7 +22,7 @@ export interface ToolExecutionDisplayResult {
 
 export function ToolSchemaForm({
   schema,
-  submitLabel = "运行工具",
+  submitLabel,
   running = false,
   disabled = false,
   result,
@@ -38,6 +39,8 @@ export function ToolSchemaForm({
   onRun: (args: Record<string, unknown>) => Promise<void> | void;
   onOpenLink?: (url: string) => void;
 }) {
+  const { tr } = useI18n();
+  const effectiveSubmitLabel = submitLabel ?? tr("运行工具", "Run Tool");
   const fields = useMemo(() => extractSchemaFields(schema), [schema]);
   const schemaSignature = useMemo(() => JSON.stringify(schema ?? {}), [schema]);
   const [inputMode, setInputMode] = useState<"form" | "json">(fields.length > 0 ? "form" : "json");
@@ -75,11 +78,11 @@ export function ToolSchemaForm({
       try {
         parsed = JSON.parse(rawJson.trim() || "{}");
       } catch {
-        setJsonError("请输入合法的 JSON 对象。");
+        setJsonError(tr("请输入合法的 JSON 对象。", "Please enter a valid JSON object."));
         return;
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        setJsonError("参数根节点必须是 JSON 对象（{ ... }）。");
+        setJsonError(tr("参数根节点必须是 JSON 对象（{ ... }）。", "Root arguments must be a JSON object ({ ... })."));
         return;
       }
       setJsonError("");
@@ -129,12 +132,14 @@ export function ToolSchemaForm({
     <div className="pp-schema-form-wrap" onKeyDown={handleKeyDown}>
       <div className="pp-schema-form-head">
         <span className="pp-insp-heading" style={{ margin: 0 }}>
-          {fields.length > 0 ? `输入参数（${fields.length} 项）` : "输入参数（JSON）"}
+          {fields.length > 0
+            ? tr("输入参数（{count} 项）", "Parameters ({count})", { count: fields.length })
+            : tr("输入参数（JSON）", "Parameters (JSON)")}
         </span>
         {fields.length > 0 && (
-          <SegmentedCapsule aria-label="参数填写模式">
+          <SegmentedCapsule aria-label={tr("参数填写模式", "Parameter input mode")}>
             <Button variant="capsule" aria-pressed={inputMode === "form"} onClick={() => switchMode("form")}>
-              自动表单
+              {tr("自动表单", "Form")}
             </Button>
             <Button variant="capsule" aria-pressed={inputMode === "json"} onClick={() => switchMode("json")}>
               JSON
@@ -181,7 +186,7 @@ export function ToolSchemaForm({
                       {field.required && <span className="pp-schema-req">*</span>}
                     </label>
                     <span className="pp-mono pp-schema-type">
-                      {field.kind === "select" ? "枚举" : field.kind}
+                      {field.kind === "select" ? tr("枚举", "enum") : field.kind}
                     </span>
                   </div>
                   {field.description && <div className="pp-schema-desc">{field.description}</div>}
@@ -191,14 +196,14 @@ export function ToolSchemaForm({
                       id={fieldId}
                       variant="compact"
                       disabled={disabled || running}
-                      selectedLabel={String(val || (field.required ? field.enumValues[0] : "不指定（可选）"))}
+                      selectedLabel={String(val || (field.required ? field.enumValues[0] : tr("不指定（可选）", "None (optional)")))}
                       value={String(val ?? "")}
                       onChange={(e) => {
                         setValues((prev) => ({ ...prev, [field.name]: e.target.value }));
                         if (err) setFieldErrors((prev) => { const n = { ...prev }; delete n[field.name]; return n; });
                       }}
                     >
-                      {!field.required && <option value="">不指定（可选）</option>}
+                      {!field.required && <option value="">{tr("不指定（可选）", "None (optional)")}</option>}
                       {field.enumValues.map((opt) => (
                         <option key={opt} value={opt}>{opt}</option>
                       ))}
@@ -210,7 +215,7 @@ export function ToolSchemaForm({
                       rows={field.kind === "json" ? 4 : 3}
                       disabled={disabled || running}
                       value={String(val ?? "")}
-                      placeholder={field.placeholder ?? (field.kind === "json" ? '{ "key": "value" }' : `输入 ${field.label}…`)}
+                      placeholder={field.placeholder ?? (field.kind === "json" ? '{ "key": "value" }' : tr("输入 {label}…", "Enter {label}…", { label: field.label }))}
                       onChange={(e) => {
                         setValues((prev) => ({ ...prev, [field.name]: e.target.value }));
                         if (err) setFieldErrors((prev) => { const n = { ...prev }; delete n[field.name]; return n; });
@@ -223,7 +228,7 @@ export function ToolSchemaForm({
                       step={field.kind === "integer" ? "1" : "any"}
                       disabled={disabled || running}
                       value={String(val ?? "")}
-                      placeholder={field.placeholder ?? `输入 ${field.label}…`}
+                      placeholder={field.placeholder ?? tr("输入 {label}…", "Enter {label}…", { label: field.label })}
                       onChange={(e) => {
                         setValues((prev) => ({ ...prev, [field.name]: e.target.value }));
                         if (err) setFieldErrors((prev) => { const n = { ...prev }; delete n[field.name]; return n; });
@@ -242,7 +247,7 @@ export function ToolSchemaForm({
               rows={5}
               disabled={disabled || running}
               value={rawJson}
-              placeholder='{ "text": "示例输入" }'
+              placeholder={tr('{ "text": "示例输入" }', '{ "text": "example input" }')}
               onChange={(e) => {
                 setRawJson(e.target.value);
                 if (jsonError) setJsonError("");
@@ -258,7 +263,7 @@ export function ToolSchemaForm({
             className="pp-btn-primary"
             disabled={disabled || running}
           >
-            {running ? "正在执行…" : `${submitLabel} (${mac ? "⌘↵" : "Ctrl+↵"})`}
+            {running ? tr("正在执行…", "Running…") : `${effectiveSubmitLabel} (${mac ? "⌘↵" : "Ctrl+↵"})`}
           </button>
           {fields.length > 0 && inputMode === "form" && (
             <Button
@@ -270,7 +275,7 @@ export function ToolSchemaForm({
                 setFieldErrors({});
               }}
             >
-              重置参数
+              {tr("重置参数", "Reset")}
             </Button>
           )}
         </div>
@@ -279,7 +284,7 @@ export function ToolSchemaForm({
       {error && (
         <div className="pp-tool-result-card" data-tone="error" role="alert">
           <div className="pp-tool-result-head">
-            <span className="pp-tool-result-title">执行出错</span>
+            <span className="pp-tool-result-title">{tr("执行出错", "Execution Error")}</span>
           </div>
           <div className="pp-tool-result-error">{error}</div>
         </div>
@@ -290,14 +295,14 @@ export function ToolSchemaForm({
           <div className="pp-tool-result-head">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span className="pp-dot" data-state="ok" />
-              <span className="pp-tool-result-title">运行结果</span>
+              <span className="pp-tool-result-title">{tr("运行结果", "Output")}</span>
               {typeof result.durationMs === "number" && (
                 <span className="pp-mono pp-tool-duration">{result.durationMs} ms</span>
               )}
             </div>
             {formattedOutput && formattedOutput.text && (
               <Button variant="glass" size="small" onClick={() => { void handleCopyOutput(); }}>
-                {copied ? "已复制" : "复制结果"}
+                {copied ? tr("已复制", "Copied") : tr("复制结果", "Copy output")}
               </Button>
             )}
           </div>
@@ -316,7 +321,7 @@ export function ToolSchemaForm({
             <SandboxedHtmlFrame
               mode="interactive"
               html={result.viewHtml}
-              title="小工具视图预览"
+              title={tr("小工具视图预览", "Micro-Tool view preview")}
               style={{
                 width: "100%",
                 minHeight: 220,
@@ -332,12 +337,16 @@ export function ToolSchemaForm({
           {!inlineA2UISurface && formattedOutput && formattedOutput.kind !== "empty" ? (
             <pre className="pp-tool-output-pre">{formattedOutput.text}</pre>
           ) : !inlineA2UISurface && !result.viewHtml ? (
-            <div className="pp-empty-note" style={{ padding: "8px 0" }}>执行完成（无文本输出）。</div>
+            <div className="pp-empty-note" style={{ padding: "8px 0" }}>
+              {tr("执行完成（无文本输出）。", "Completed (no text output).")}
+            </div>
           ) : null}
 
           {result.artifacts && result.artifacts.length > 0 && (
             <div className="pp-tool-artifacts">
-              <div className="pp-insp-heading">生成产物（{result.artifacts.length}）</div>
+              <div className="pp-insp-heading">
+                {tr("生成产物（{count}）", "Artifacts ({count})", { count: result.artifacts.length })}
+              </div>
               <div className="agent-artifacts">
                 {result.artifacts.map((art) => (
                   <AgentArtifactCard
@@ -358,7 +367,7 @@ export function ToolSchemaForm({
           className="agent-form-modal"
           title={previewArtifact.name}
           onCancel={() => setPreviewArtifact(null)}
-          actions={<Button variant="filled" onClick={() => setPreviewArtifact(null)}>关闭</Button>}
+          actions={<Button variant="filled" onClick={() => setPreviewArtifact(null)}>{tr("关闭", "Close")}</Button>}
         >
           <AgentArtifactPreview artifact={previewArtifact} onOpenLink={onOpenLink ?? (() => {})} />
         </Modal>

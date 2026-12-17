@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { getIntlLocale, tr, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { UsageTrendChart } from "./UsageTrendChart";
 import {
@@ -111,14 +112,15 @@ function formatSharePercent(part: number, total: number): string {
 
 type UsageDistTab = "provider" | "agent" | "project";
 
-const USAGE_RANGE_OPTIONS: ReadonlyArray<{ days: UsageRangeDays; label: string }> = [
-  { days: 1, label: "近 24 小时" },
-  { days: 7, label: "近 7 天" },
-  { days: 30, label: "近 30 天" },
-  { days: 90, label: "近 90 天" },
+const USAGE_RANGE_OPTIONS: ReadonlyArray<{ days: UsageRangeDays; zh: string; en: string }> = [
+  { days: 1, zh: "近 24 小时", en: "Last 24h" },
+  { days: 7, zh: "近 7 天", en: "Last 7d" },
+  { days: 30, zh: "近 30 天", en: "Last 30d" },
+  { days: 90, zh: "近 90 天", en: "Last 90d" },
 ];
 
 export function UsageAnalyticsPreferences() {
+  const { tr } = useI18n();
   const [days, setDays] = useState<UsageRangeDays>(DEFAULT_USAGE_RANGE_DAYS);
   const [data, setData] = useState<UsageAnalyticsSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -134,11 +136,11 @@ export function UsageAnalyticsPreferences() {
       const res = await workspaceRpc<UsageAnalyticsSummary>("usage_analytics_summary", { days: nextDays });
       setData(res);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "读取用量统计失败。");
+      setError(typeof failure === "string" ? failure : tr("读取用量统计失败。", "Failed to load usage analytics."));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [tr]);
 
   useEffect(() => {
     void load(days);
@@ -202,12 +204,12 @@ export function UsageAnalyticsPreferences() {
               size="small"
               onClick={() => setDays(opt.days)}
             >
-              {opt.label}
+              {tr(opt.zh, opt.en)}
             </Button>
           ))}
         </div>
         <Button variant="text" size="small" disabled={loading} onClick={() => void load(days)}>
-          {loading ? "刷新中…" : "刷新"}
+          {loading ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
         </Button>
       </div>
 
@@ -215,32 +217,41 @@ export function UsageAnalyticsPreferences() {
 
       {data && (
         <>
-          <SettingsGroup title={data.days === 1 ? "总览（近 24 小时）" : `总览（近 ${data.days} 天）`}>
+          <SettingsGroup
+            title={data.days === 1
+              ? tr("总览（近 24 小时）", "Overview (Last 24h)")
+              : tr("总览（近 {days} 天）", "Overview (Last {days} days)", { days: data.days })}
+          >
             <div className={`usage-kpi-grid${hasRealCost ? " has-cost" : ""}`}>
               <div className="usage-kpi-item">
-                <span className="usage-kpi-label">累计 Token</span>
+                <span className="usage-kpi-label">{tr("累计 Token", "Total Tokens")}</span>
                 <span className="usage-kpi-value">{formatTokens(totalTokens)}</span>
                 <span className="usage-kpi-sub">
-                  入 {formatTokens(data.totals.inputTokens)} · 出 {formatTokens(data.totals.outputTokens)}
+                  {tr("入 {inTokens} · 出 {outTokens}", "In {inTokens} · Out {outTokens}", {
+                    inTokens: formatTokens(data.totals.inputTokens),
+                    outTokens: formatTokens(data.totals.outputTokens),
+                  })}
                 </span>
               </div>
               <div className="usage-kpi-item">
-                <span className="usage-kpi-label">模型调用次数</span>
+                <span className="usage-kpi-label">{tr("模型调用次数", "Model Runs")}</span>
                 <span className="usage-kpi-value">{data.totals.runs}</span>
                 <span className="usage-kpi-sub">
-                  {avgTokensPerRun > 0 ? `均次 ${formatTokens(avgTokensPerRun)} tokens` : "暂无调用"}
+                  {avgTokensPerRun > 0
+                    ? tr("均次 {tokens} tokens", "Avg {tokens} tokens/run", { tokens: formatTokens(avgTokensPerRun) })
+                    : tr("暂无调用", "No runs yet")}
                 </span>
               </div>
               <div className="usage-kpi-item">
-                <span className="usage-kpi-label">0-Token 小工具</span>
+                <span className="usage-kpi-label">{tr("0-Token 小工具", "0-Token Micro-Tools")}</span>
                 <span className="usage-kpi-value">{data.totals.zeroTokenToolRuns}</span>
-                <span className="usage-kpi-sub">本地直接运行，不耗额度</span>
+                <span className="usage-kpi-sub">{tr("本地直接运行，不耗额度", "Runs locally with zero token cost")}</span>
               </div>
               {hasRealCost && (
                 <div className="usage-kpi-item">
-                  <span className="usage-kpi-label">API 上报费用</span>
+                  <span className="usage-kpi-label">{tr("API 上报费用", "Reported API Cost")}</span>
                   <span className="usage-kpi-value">{formatCost(data.totals.estimatedCostUsd)}</span>
-                  <span className="usage-kpi-sub">仅含返回金额的引擎</span>
+                  <span className="usage-kpi-sub">{tr("仅含返回金额的引擎", "Runtimes reporting cost only")}</span>
                 </div>
               )}
             </div>
@@ -248,7 +259,7 @@ export function UsageAnalyticsPreferences() {
 
           {chartPoints.length > 0 && hasAnyChartActivity && (
             <SettingsGroup
-              title={isHourly ? "每小时趋势（近 24 小时）" : "每日趋势"}
+              title={isHourly ? tr("每小时趋势（近 24 小时）", "Hourly Trend (Last 24h)") : tr("每日趋势", "Daily Trend")}
               actions={
                 <div className="sync-inline-controls">
                   <Button
@@ -256,14 +267,14 @@ export function UsageAnalyticsPreferences() {
                     size="small"
                     onClick={() => setChartMetric("tokens")}
                   >
-                    按 Token
+                    {tr("按 Token", "By Tokens")}
                   </Button>
                   <Button
                     variant={chartMetric === "runs" ? "filled" : "text"}
                     size="small"
                     onClick={() => setChartMetric("runs")}
                   >
-                    按次数
+                    {tr("按次数", "By Runs")}
                   </Button>
                 </div>
               }
@@ -278,13 +289,13 @@ export function UsageAnalyticsPreferences() {
           )}
 
           <SettingsGroup
-            title="用量分布"
+            title={tr("用量分布", "Usage Breakdown")}
             actions={
               <div className="sync-inline-controls">
                 {([
-                  ["provider", "按引擎"],
-                  ["agent", "按伙伴"],
-                  ["project", "按项目"],
+                  ["provider", tr("按引擎", "By Runtime")],
+                  ["agent", tr("按伙伴", "By Partner")],
+                  ["project", tr("按项目", "By Project")],
                 ] as const).map(([id, label]) => (
                   <Button
                     key={id}
@@ -303,8 +314,8 @@ export function UsageAnalyticsPreferences() {
           >
             {visibleDistRows.length === 0 ? (
               <SettingsRow
-                label="暂无用量记录"
-                description="与伙伴对话或执行任务后，将自动按引擎、伙伴和项目汇总 Token 消耗。"
+                label={tr("暂无用量记录", "No usage recorded")}
+                description={tr("与伙伴对话或执行任务后，将自动按引擎、伙伴和项目汇总 Token 消耗。", "Token usage will be summarized automatically by runtime, partner, and project once you chat with Partners or run tasks.")}
               />
             ) : (
               <>
@@ -317,7 +328,10 @@ export function UsageAnalyticsPreferences() {
                         <div className="usage-dist-meta">
                           <span className="usage-dist-name">{row.name}</span>
                           <span className="usage-dist-sub">
-                            {row.runs} 次调用 · 占 {formatSharePercent(rowTokens, distTotalTokens)}
+                            {tr("{runs} 次调用 · 占 {share}", "{runs} runs · {share} share", {
+                              runs: row.runs,
+                              share: formatSharePercent(rowTokens, distTotalTokens),
+                            })}
                           </span>
                         </div>
                         <div className="usage-dist-val">
@@ -334,9 +348,11 @@ export function UsageAnalyticsPreferences() {
                   );
                 })}
                 {sortedDistRows.length > 6 && (
-                  <SettingsRow label={`共 ${sortedDistRows.length} 项`}>
+                  <SettingsRow label={tr("共 {count} 项", "{count} items total", { count: sortedDistRows.length })}>
                     <Button variant="text" size="small" onClick={() => setShowAllDist((v) => !v)}>
-                      {showAllDist ? "收起" : `展开其余 ${sortedDistRows.length - 6} 项`}
+                      {showAllDist
+                        ? tr("收起", "Show less")
+                        : tr("展开其余 {count} 项", "Show {count} more", { count: sortedDistRows.length - 6 })}
                     </Button>
                   </SettingsRow>
                 )}
@@ -375,6 +391,7 @@ interface BudgetRoutingStateResponse {
 }
 
 export function BudgetRoutingGuardrailSection() {
+  const { tr } = useI18n();
   const [state, setState] = useState<BudgetRoutingStateResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
@@ -405,7 +422,7 @@ export function BudgetRoutingGuardrailSection() {
     try {
       const updated = await workspaceRpc<BudgetRoutingStateResponse>("budget_routing_update", { policy: patch });
       setState(updated);
-      setNotice("设置已保存。");
+      setNotice(tr("设置已保存。", "Settings saved."));
     } finally {
       setSaving(false);
     }
@@ -415,29 +432,31 @@ export function BudgetRoutingGuardrailSection() {
   const { policy, spend } = state;
 
   const configuredLimits = [
-    policy.dailyBudgetUsd ? `日 $${policy.dailyBudgetUsd}` : "",
-    policy.weeklyBudgetUsd ? `周 $${policy.weeklyBudgetUsd}` : "",
-    policy.monthlyBudgetUsd ? `月 $${policy.monthlyBudgetUsd}` : "",
-    policy.automationDailyBudgetUsd ? `自动化日 $${policy.automationDailyBudgetUsd}` : "",
+    policy.dailyBudgetUsd ? tr("日 ${amount}", "Daily ${amount}", { amount: policy.dailyBudgetUsd }) : "",
+    policy.weeklyBudgetUsd ? tr("周 ${amount}", "Weekly ${amount}", { amount: policy.weeklyBudgetUsd }) : "",
+    policy.monthlyBudgetUsd ? tr("月 ${amount}", "Monthly ${amount}", { amount: policy.monthlyBudgetUsd }) : "",
+    policy.automationDailyBudgetUsd ? tr("自动化日 ${amount}", "Automations Daily ${amount}", { amount: policy.automationDailyBudgetUsd }) : "",
   ].filter(Boolean);
 
   const budgetSummary = configuredLimits.length > 0
-    ? `已设上限：${configuredLimits.join(" · ")}（仅对上报费用的 API 引擎生效）`
-    : "未设置美元上限 · 仅对上报费用的 API 按量引擎生效（订阅制 CLI 无需配置）";
+    ? tr("已设上限：{limits}（仅对上报费用的 API 引擎生效）", "Limits set: {limits} (applies only to API runtimes reporting cost)", {
+      limits: configuredLimits.join(" · "),
+    })
+    : tr("未设置美元上限 · 仅对上报费用的 API 按量引擎生效（订阅制 CLI 无需配置）", "No USD cap set · Applies only to pay-as-you-go API runtimes reporting cost (not needed for subscription CLIs)");
 
   const exceedActionLabel =
     policy.onExceedAction === "downgrade_model"
-      ? "自动降级至经济档模型"
+      ? tr("自动降级至经济档模型", "Auto-downgrade to economy model")
       : policy.onExceedAction === "block"
-        ? "硬拦截并中止运行"
-        : "弹窗等待我批准";
+        ? tr("硬拦截并中止运行", "Hard block and stop run")
+        : tr("弹窗等待我批准", "Prompt for my approval");
 
   return (
     <>
-      <SettingsGroup title="省流与路由">
+      <SettingsGroup title={tr("省流与路由", "Cost Saving & Routing")}>
         <SettingsRow
-          label="智能分层路由"
-          description="对短摘要、翻译、格式整理、日常巡检等简单任务，自动降级至经济模型（如 Flash / Haiku）节省额度。"
+          label={tr("智能分层路由", "Smart Tiered Routing")}
+          description={tr("对短摘要、翻译、格式整理、日常巡检等简单任务，自动降级至经济模型（如 Flash / Haiku）节省额度。", "Automatically routes simple tasks like short summaries, translations, formatting, and routine checks to economy models (e.g., Flash / Haiku) to save quota.")}
         >
           <SettingsSwitch
             checked={policy.tieredRoutingEnabled}
@@ -455,7 +474,7 @@ export function BudgetRoutingGuardrailSection() {
           onClick={() => setBudgetOpen((v) => !v)}
         >
           <div className="sync-disclosure-copy">
-            <span className="settings-row-label">API 费用预算上限（高级）</span>
+            <span className="settings-row-label">{tr("API 费用预算上限（高级）", "API Cost Budget Caps (Advanced)")}</span>
             <span className="settings-row-description">{budgetSummary}</span>
           </div>
           <svg
@@ -478,21 +497,33 @@ export function BudgetRoutingGuardrailSection() {
           <>
             {(spend.dailyUsd > 0 || spend.weeklyUsd > 0 || spend.monthlyUsd > 0) && (
               <SettingsRow
-                label="当前 API 费用累计"
-                description={`今日 ${formatCost(spend.dailyUsd)} · 近 7 天 ${formatCost(spend.weeklyUsd)} · 本月 ${formatCost(spend.monthlyUsd)} · 自动化今日 ${formatCost(spend.automationDailyUsd)}`}
+                label={tr("当前 API 费用累计", "Current API Spend")}
+                description={tr(
+                  "今日 {daily} · 近 7 天 {weekly} · 本月 {monthly} · 自动化今日 {autoDaily}",
+                  "Today {daily} · Last 7d {weekly} · This month {monthly} · Automations today {autoDaily}",
+                  {
+                    daily: formatCost(spend.dailyUsd),
+                    weekly: formatCost(spend.weeklyUsd),
+                    monthly: formatCost(spend.monthlyUsd),
+                    autoDaily: formatCost(spend.automationDailyUsd),
+                  },
+                )}
               >
                 <Button variant="text" size="small" disabled={saving} onClick={() => void loadBudget()}>
-                  刷新
+                  {tr("刷新", "Refresh")}
                 </Button>
               </SettingsRow>
             )}
-            <SettingsRow label="日 / 周 / 月预算上限（USD）" description="留空表示不限制。">
+            <SettingsRow
+              label={tr("日 / 周 / 月预算上限（USD）", "Daily / Weekly / Monthly Budget Caps (USD)")}
+              description={tr("留空表示不限制。", "Leave blank for no limit.")}
+            >
               <div className="sync-inline-controls">
                 <SettingsInput
                   type="number"
                   min="0"
                   step="0.5"
-                  placeholder="日限"
+                  placeholder={tr("日限", "Daily")}
                   value={dailyInput}
                   onChange={(e) => setDailyInput(e.target.value)}
                   className="usage-budget-input"
@@ -501,7 +532,7 @@ export function BudgetRoutingGuardrailSection() {
                   type="number"
                   min="0"
                   step="1"
-                  placeholder="周限"
+                  placeholder={tr("周限", "Weekly")}
                   value={weeklyInput}
                   onChange={(e) => setWeeklyInput(e.target.value)}
                   className="usage-budget-input"
@@ -510,7 +541,7 @@ export function BudgetRoutingGuardrailSection() {
                   type="number"
                   min="0"
                   step="5"
-                  placeholder="月限"
+                  placeholder={tr("月限", "Monthly")}
                   value={monthlyInput}
                   onChange={(e) => setMonthlyInput(e.target.value)}
                   className="usage-budget-input"
@@ -526,34 +557,37 @@ export function BudgetRoutingGuardrailSection() {
                     automationDailyBudgetUsd: autoDailyInput ? Number(autoDailyInput) : null,
                   })}
                 >
-                  保存
+                  {tr("保存", "Save")}
                 </Button>
               </div>
             </SettingsRow>
             <SettingsRow
-              label="自动化每日上限（USD）"
-              description="专门限制定时任务与监听器的每日费用，防止无人值守循环过度消耗。"
+              label={tr("自动化每日上限（USD）", "Automations Daily Cap (USD)")}
+              description={tr("专门限制定时任务与监听器的每日费用，防止无人值守循环过度消耗。", "Caps daily spend for scheduled tasks and watchers to prevent runaway unattended loops.")}
             >
               <SettingsInput
                 type="number"
                 min="0"
                 step="0.5"
-                placeholder="例如 2.0"
+                placeholder={tr("例如 2.0", "e.g. 2.0")}
                 value={autoDailyInput}
                 onChange={(e) => setAutoDailyInput(e.target.value)}
                 className="usage-budget-input"
               />
             </SettingsRow>
-            <SettingsRow label="超额处理方式" description="达到预算上限时的默认动作。">
+            <SettingsRow
+              label={tr("超额处理方式", "When Budget Exceeded")}
+              description={tr("达到预算上限时的默认动作。", "Default action when a budget cap is reached.")}
+            >
               <SettingsSelect
                 value={policy.onExceedAction}
                 selectedLabel={exceedActionLabel}
                 disabled={saving}
                 onChange={(e) => void savePatch({ onExceedAction: e.target.value })}
               >
-                <option value="ask_approval">弹窗等待我批准</option>
-                <option value="downgrade_model">自动降级至经济档模型</option>
-                <option value="block">硬拦截并中止运行</option>
+                <option value="ask_approval">{tr("弹窗等待我批准", "Prompt for my approval")}</option>
+                <option value="downgrade_model">{tr("自动降级至经济档模型", "Auto-downgrade to economy model")}</option>
+                <option value="block">{tr("硬拦截并中止运行", "Hard block and stop run")}</option>
               </SettingsSelect>
             </SettingsRow>
           </>
@@ -565,16 +599,26 @@ export function BudgetRoutingGuardrailSection() {
   );
 }
 
-const DEEPLINK_EXAMPLES = [
-  {
-    label: "通过链接派发新任务",
-    cmd: "keyline://task?text=整理本周接口变更并输出发布清单",
-  },
-  {
-    label: "通过链接运行指定快捷指令",
-    cmd: "keyline://run?playbook=daily-brief&param_topic=研发进展",
-  },
-];
+function getDeeplinkExamples(trFn: typeof tr) {
+  return [
+    {
+      id: "task",
+      label: trFn("通过链接派发新任务", "Dispatch a new task via link"),
+      cmd: trFn(
+        "keyline://task?text=整理本周接口变更并输出发布清单",
+        "keyline://task?text=Summarize this week's API changes and draft a release checklist",
+      ),
+    },
+    {
+      id: "run",
+      label: trFn("通过链接运行指定快捷指令", "Run a specific Quick Action via link"),
+      cmd: trFn(
+        "keyline://run?playbook=daily-brief&param_topic=研发进展",
+        "keyline://run?playbook=daily-brief&param_topic=Engineering Updates",
+      ),
+    },
+  ];
+}
 
 function formatBytesShort(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -582,24 +626,24 @@ function formatBytesShort(bytes: number): string {
   return `${bytes} B`;
 }
 
-function summarizeV2Counts(c: BackupV2Counts): string {
+function summarizeV2Counts(c: BackupV2Counts, trFn: typeof tr = tr): string {
   const automations = c.schedules + c.watchers + c.githubWatchers;
-  const items: Array<[number, string]> = [
-    [c.projects, "项目"],
-    [c.agents, "伙伴"],
-    [c.memories, "记忆"],
-    [c.wikiFiles, "文档"],
-    [c.microTools, "工具"],
-    [c.skills, "技能"],
-    [c.mcpServers, "MCP"],
-    [c.playbooks, "流程"],
-    [automations, "自动化"],
-    [c.connectors, "连接"],
-    [c.browserBookmarks, "书签"],
-    [c.encryptedSecrets, "凭据"],
+  const items: Array<[number, string, string]> = [
+    [c.projects, "项目", "projects"],
+    [c.agents, "伙伴", "partners"],
+    [c.memories, "记忆", "memories"],
+    [c.wikiFiles, "文档", "docs"],
+    [c.microTools, "工具", "tools"],
+    [c.skills, "技能", "skills"],
+    [c.mcpServers, "MCP", "MCP"],
+    [c.playbooks, "流程", "playbooks"],
+    [automations, "自动化", "automations"],
+    [c.connectors, "连接", "connections"],
+    [c.browserBookmarks, "书签", "bookmarks"],
+    [c.encryptedSecrets, "凭据", "secrets"],
   ];
-  const parts = items.filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);
-  return parts.length > 0 ? parts.join(" · ") : "空工作区";
+  const parts = items.filter(([n]) => n > 0).map(([n, zh, en]) => `${n} ${trFn(zh, en)}`);
+  return parts.length > 0 ? parts.join(" · ") : trFn("空工作区", "Empty workspace");
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
@@ -637,6 +681,7 @@ function readBrowserLibraryForBackup(): Record<string, unknown> | null {
 }
 
 export function BackupAndDeeplinkPreferences() {
+  const { tr } = useI18n();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -691,7 +736,7 @@ export function BackupAndDeeplinkPreferences() {
   const handleExportV2 = async () => {
     if (busy) return;
     if (exportPassphrase.trim() && exportPassphrase.trim().length < 6) {
-      setError("加密口令长度至少需要 6 个字符。");
+      setError(tr("加密口令长度至少需要 6 个字符。", "Encryption passphrase must be at least 6 characters."));
       return;
     }
     setBusy(true);
@@ -720,10 +765,21 @@ export function BackupAndDeeplinkPreferences() {
       URL.revokeObjectURL(url);
       setExportPassphrase("");
       setNotice(
-        `已导出完整归档 ${res.filename}（${formatBytesShort(res.sizeBytes)} · ${summarizeV2Counts(res.manifest.counts)}；${res.manifest.hasEncryptedSecrets ? "含 AES-256 加密凭据" : "已脱敏，不含密钥"}）。`,
+        tr(
+          "已导出完整归档 {filename}（{size} · {counts}；{secretStatus}）。",
+          "Exported full archive {filename} ({size} · {counts}; {secretStatus}).",
+          {
+            filename: res.filename,
+            size: formatBytesShort(res.sizeBytes),
+            counts: summarizeV2Counts(res.manifest.counts, tr),
+            secretStatus: res.manifest.hasEncryptedSecrets
+              ? tr("含 AES-256 加密凭据", "includes AES-256 encrypted secrets")
+              : tr("已脱敏，不含密钥", "redacted, no secrets included"),
+          },
+        ),
       );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出完整备份失败。");
+      setError(typeof failure === "string" ? failure : tr("导出完整备份失败。", "Failed to export full backup."));
     } finally {
       setBusy(false);
     }
@@ -745,7 +801,7 @@ export function BackupAndDeeplinkPreferences() {
     } catch (failure) {
       setPendingPayload(null);
       setPendingSummary(null);
-      setError(typeof failure === "string" ? failure : "备份文件校验失败。");
+      setError(typeof failure === "string" ? failure : tr("备份文件校验失败。", "Failed to verify backup file."));
     }
   };
 
@@ -773,10 +829,22 @@ export function BackupAndDeeplinkPreferences() {
       setPendingPayload(null);
       setPendingSummary(null);
       setRestorePassphrase("");
-      const warnText = res.warnings.length ? `（注意：${res.warnings.join("；")}）` : "";
-      setNotice(`恢复完成：新增 ${summarizeV2Counts(res.restored)}；跳过 ${res.skipped} 项。${warnText}`);
+      const warnText = res.warnings.length
+        ? tr("（注意：{warnings}）", " (Note: {warnings})", { warnings: res.warnings.join(tr("；", "; ")) })
+        : "";
+      setNotice(
+        tr(
+          "恢复完成：新增 {restored}；跳过 {skipped} 项。{warn}",
+          "Restore complete: added {restored}; skipped {skipped}.{warn}",
+          {
+            restored: summarizeV2Counts(res.restored, tr),
+            skipped: res.skipped,
+            warn: warnText,
+          },
+        ),
+      );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "恢复备份失败。");
+      setError(typeof failure === "string" ? failure : tr("恢复备份失败。", "Failed to restore backup."));
     } finally {
       setBusy(false);
     }
@@ -792,9 +860,15 @@ export function BackupAndDeeplinkPreferences() {
         { reason: "manual", includeToolData },
       );
       setSnapshots(res.snapshots);
-      setNotice(`已创建本地快照 ${res.snapshot.filename}（${formatBytesShort(res.snapshot.sizeBytes)}）。`);
+      setNotice(
+        tr(
+          "已创建本地快照 {filename}（{size}）。",
+          "Created local snapshot {filename} ({size}).",
+          { filename: res.snapshot.filename, size: formatBytesShort(res.snapshot.sizeBytes) },
+        ),
+      );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "创建本地快照失败。");
+      setError(typeof failure === "string" ? failure : tr("创建本地快照失败。", "Failed to create local snapshot."));
     } finally {
       setBusy(false);
     }
@@ -809,9 +883,15 @@ export function BackupAndDeeplinkPreferences() {
         "workspace_snapshot_restore",
         { snapshotId, conflictMode: restoreConflictMode },
       );
-      setNotice(`快照恢复完成：新增 ${summarizeV2Counts(res.restored)}（跳过 ${res.skipped} 项）。`);
+      setNotice(
+        tr(
+          "快照恢复完成：新增 {restored}（跳过 {skipped} 项）。",
+          "Snapshot restored: added {restored} (skipped {skipped}).",
+          { restored: summarizeV2Counts(res.restored, tr), skipped: res.skipped },
+        ),
+      );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "恢复快照失败。");
+      setError(typeof failure === "string" ? failure : tr("恢复快照失败。", "Failed to restore snapshot."));
     } finally {
       setBusy(false);
     }
@@ -833,7 +913,7 @@ export function BackupAndDeeplinkPreferences() {
       const next = await workspaceRpc<LocalSnapshotConfig>("workspace_sync_config_update", { config: patch });
       setSnapshotConfig(next);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "保存快照设置失败。");
+      setError(typeof failure === "string" ? failure : tr("保存快照设置失败。", "Failed to save snapshot settings."));
     }
   };
 
@@ -861,7 +941,7 @@ export function BackupAndDeeplinkPreferences() {
       });
       setUpdateCheckResult(res);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "检查版本更新失败。");
+      setError(typeof failure === "string" ? failure : tr("检查版本更新失败。", "Failed to check for updates."));
     } finally {
       setCheckingUpdate(false);
     }
@@ -889,9 +969,15 @@ export function BackupAndDeeplinkPreferences() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setNotice(`已导出排错日志包：${res.filename}（${(res.sizeBytes / 1024).toFixed(1)} KB）。`);
+      setNotice(
+        tr(
+          "已导出排错日志包：{filename}（{size} KB）。",
+          "Exported diagnostic bundle: {filename} ({size} KB).",
+          { filename: res.filename, size: (res.sizeBytes / 1024).toFixed(1) },
+        ),
+      );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出排错日志失败。");
+      setError(typeof failure === "string" ? failure : tr("导出排错日志失败。", "Failed to export diagnostic logs."));
     } finally {
       setBusy(false);
     }
@@ -901,42 +987,51 @@ export function BackupAndDeeplinkPreferences() {
 
   return (
     <section className="settings-page sync-page">
-      <SettingsGroup title="手动备份与恢复">
+      <SettingsGroup title={tr("手动备份与恢复", "Manual Backup & Restore")}>
         <SettingsRow
-          label="导出本地备份"
-          description="将项目、伙伴、记忆、文档、工具与设置打包成一个文件，方便离线留档或发给新电脑。"
+          label={tr("导出本地备份", "Export Local Backup")}
+          description={tr("将项目、伙伴、记忆、文档、工具与设置打包成一个文件，方便离线留档或发给新电脑。", "Packages projects, Partners, memories, docs, tools, and settings into a single file for offline archiving or transferring to another computer.")}
         >
           <div className="sync-inline-controls">
             <Button variant="text" size="small" onClick={() => setExportOptionsOpen((v) => !v)}>
-              {exportOptionsOpen ? "收起选项" : "更多选项"}
+              {exportOptionsOpen ? tr("收起选项", "Hide Options") : tr("更多选项", "More Options")}
             </Button>
             <Button variant="filled" size="small" disabled={busy} onClick={() => void handleExportV2()}>
-              {busy ? "导出中…" : "导出备份"}
+              {busy ? tr("导出中…", "Exporting…") : tr("导出备份", "Export Backup")}
             </Button>
           </div>
         </SettingsRow>
         {exportOptionsOpen && (
           <>
-            <SettingsRow label="一并备份小工具本地数据" description="附带不超过 10 MB 的小工具持久化数据。">
+            <SettingsRow
+              label={tr("一并备份小工具本地数据", "Include Micro-Tool local data")}
+              description={tr("附带不超过 10 MB 的小工具持久化数据。", "Includes persistent Micro-Tool data up to 10 MB.")}
+            >
               <SettingsSwitch checked={includeToolData} onChange={(e) => setIncludeToolData(e.target.checked)} />
             </SettingsRow>
-            <SettingsRow label="一并备份浏览器书签" description="包含内置浏览器的书签与常用站点。">
+            <SettingsRow
+              label={tr("一并备份浏览器书签", "Include browser bookmarks")}
+              description={tr("包含内置浏览器的书签与常用站点。", "Includes built-in browser bookmarks and favorite sites.")}
+            >
               <SettingsSwitch checked={includeBrowserLibrary} onChange={(e) => setIncludeBrowserLibrary(e.target.checked)} />
             </SettingsRow>
-            <SettingsRow label="备份加密密码（可选）" description="填写后将加密打包第三方连接密钥；留空则不包含任何密钥。">
+            <SettingsRow
+              label={tr("备份加密密码（可选）", "Backup encryption passphrase (optional)")}
+              description={tr("填写后将加密打包第三方连接密钥；留空则不包含任何密钥。", "Encrypts and includes third-party connection secrets when set; leave blank to omit all secrets.")}
+            >
               <SettingsInput
                 type="password"
                 value={exportPassphrase}
                 onChange={(e) => setExportPassphrase(e.target.value)}
-                placeholder="留空则不包含密钥"
+                placeholder={tr("留空则不包含密钥", "Leave blank to omit secrets")}
                 className="sync-input-medium"
               />
             </SettingsRow>
           </>
         )}
         <SettingsRow
-          label="导入备份恢复"
-          description="选择之前导出的 .keyline-backup（或旧版 .json）文件来还原数据。"
+          label={tr("导入备份恢复", "Import Backup to Restore")}
+          description={tr("选择之前导出的 .keyline-backup（或旧版 .json）文件来还原数据。", "Select a previously exported .keyline-backup (or legacy .json) file to restore data.")}
         >
           <input
             ref={fileInputRef}
@@ -955,37 +1050,45 @@ export function BackupAndDeeplinkPreferences() {
             disabled={busy}
             onClick={() => fileInputRef.current?.click()}
           >
-            选择备份文件…
+            {tr("选择备份文件…", "Choose Backup File…")}
           </Button>
         </SettingsRow>
         {pendingSummary && (
           <div style={{ padding: "10px 14px", borderTop: "1px solid var(--settings-separator)" }}>
             <div style={{ fontSize: 12.5, marginBottom: 8 }}>
-              已读取备份文件（导出于 {new Date(pendingSummary.exportedAt).toLocaleString()}）：
-              {summarizeV2Counts(pendingSummary.counts)}
+              {tr(
+                "已读取备份文件（导出于 {time}）：{counts}",
+                "Backup loaded (exported {time}): {counts}",
+                {
+                  time: new Date(pendingSummary.exportedAt).toLocaleString(getIntlLocale()),
+                  counts: summarizeV2Counts(pendingSummary.counts, tr),
+                },
+              )}
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginBottom: 8 }}>
               <SettingsSelect
                 value={restoreConflictMode}
-                selectedLabel={restoreConflictMode === "overwrite" ? "覆盖更新同名项" : "仅补充新增（保留本机已有）"}
+                selectedLabel={restoreConflictMode === "overwrite"
+                  ? tr("覆盖更新同名项", "Overwrite existing items")
+                  : tr("仅补充新增（保留本机已有）", "Add new only (keep local items)")}
                 onChange={(e) => setRestoreConflictMode(e.target.value === "overwrite" ? "overwrite" : "merge_new")}
               >
-                <option value="merge_new">仅补充新增（保留本机已有）</option>
-                <option value="overwrite">覆盖更新同名项</option>
+                <option value="merge_new">{tr("仅补充新增（保留本机已有）", "Add new only (keep local items)")}</option>
+                <option value="overwrite">{tr("覆盖更新同名项", "Overwrite existing items")}</option>
               </SettingsSelect>
               {pendingSummary.requiresPassphrase && (
                 <SettingsInput
                   type="password"
                   value={restorePassphrase}
                   onChange={(e) => setRestorePassphrase(e.target.value)}
-                  placeholder="备份密码（留空跳过密钥）"
+                  placeholder={tr("备份密码（留空跳过密钥）", "Backup passphrase (leave blank to skip secrets)")}
                   className="sync-input-medium"
                 />
               )}
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <Button variant="filled" size="small" disabled={busy} onClick={() => void handleConfirmRestore()}>
-                {busy ? "恢复中…" : "确认恢复"}
+                {busy ? tr("恢复中…", "Restoring…") : tr("确认恢复", "Confirm Restore")}
               </Button>
               <Button
                 variant="text"
@@ -996,7 +1099,7 @@ export function BackupAndDeeplinkPreferences() {
                   setPendingSummary(null);
                 }}
               >
-                取消
+                {tr("取消", "Cancel")}
               </Button>
             </div>
           </div>
@@ -1004,18 +1107,31 @@ export function BackupAndDeeplinkPreferences() {
       </SettingsGroup>
 
       <SettingsGroup
-        title="自动时光机"
+        title={tr("自动时光机", "Auto Time Machine")}
         actions={snapshots.length > 1 ? (
           <Button variant="text" size="small" onClick={() => setShowAllSnapshots((v) => !v)}>
-            {showAllSnapshots ? "收起历史" : `查看全部 ${snapshots.length} 份`}
+            {showAllSnapshots
+              ? tr("收起历史", "Hide History")
+              : tr("查看全部 {count} 份", "View all {count}", { count: snapshots.length })}
           </Button>
         ) : undefined}
       >
         <SettingsRow
-          label="每日自动留档"
+          label={tr("每日自动留档", "Daily Auto Snapshots")}
           description={snapshotConfig?.lastSnapshotAt
-            ? `每 ${snapshotConfig.autoSnapshotIntervalHours} 小时在本机留存 1 份（最多保留 ${snapshotConfig.autoSnapshotKeepCount} 份），误删随时可退回 · 上次：${new Date(snapshotConfig.lastSnapshotAt).toLocaleString()}`
-            : "每天自动在本机悄悄留存一份备份，手滑删错东西可以一键还原。"}
+            ? tr(
+              "每 {hours} 小时在本机留存 1 份（最多保留 {keep} 份），误删随时可退回 · 上次：{time}",
+              "Saves a local snapshot every {hours}h (up to {keep} kept) for quick rollback · Last: {time}",
+              {
+                hours: snapshotConfig.autoSnapshotIntervalHours,
+                keep: snapshotConfig.autoSnapshotKeepCount,
+                time: new Date(snapshotConfig.lastSnapshotAt).toLocaleString(getIntlLocale()),
+              },
+            )
+            : tr(
+              "每天自动在本机悄悄留存一份备份，手滑删错东西可以一键还原。",
+              "Automatically saves a quiet daily local snapshot so accidental deletions can be undone in one click.",
+            )}
         >
           <div className="sync-inline-controls">
             <SettingsSwitch
@@ -1023,40 +1139,42 @@ export function BackupAndDeeplinkPreferences() {
               onChange={(e) => void patchSnapshotConfig({ autoSnapshotEnabled: e.target.checked })}
             />
             <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleCreateSnapshot()}>
-              立即留档
+              {tr("立即留档", "Snapshot Now")}
             </Button>
           </div>
         </SettingsRow>
         {visibleSnapshots.map((snap) => (
           <SettingsRow
             key={snap.id}
-            label={new Date(snap.createdAt).toLocaleString()}
-            description={`${formatBytesShort(snap.sizeBytes)}${snap.counts ? ` · ${summarizeV2Counts(snap.counts)}` : ""}`}
+            label={new Date(snap.createdAt).toLocaleString(getIntlLocale())}
+            description={`${formatBytesShort(snap.sizeBytes)}${snap.counts ? ` · ${summarizeV2Counts(snap.counts, tr)}` : ""}`}
           >
             <div className="sync-inline-controls">
               <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRestoreSnapshot(snap.id)}>
-                恢复
+                {tr("恢复", "Restore")}
               </Button>
               <Button variant="text" size="small" disabled={busy} onClick={() => void handleDeleteSnapshot(snap.id)}>
-                删除
+                {tr("删除", "Delete")}
               </Button>
             </div>
           </SettingsRow>
         ))}
       </SettingsGroup>
 
-      <SettingsGroup title="问题排查与关于">
+      <SettingsGroup title={tr("问题排查与关于", "Diagnostics & About")}>
         <SettingsRow
-          label="导出排错日志"
-          description="遇到异常或卡顿时打包发给开发者排查，严格不含任何密码、聊天内容或项目源码。"
+          label={tr("导出排错日志", "Export Diagnostic Logs")}
+          description={tr("遇到异常或卡顿时打包发给开发者排查，严格不含任何密码、聊天内容或项目源码。", "Bundles logs for troubleshooting crashes or freezes. Strictly excludes passwords, chat contents, and project source code.")}
         >
           <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleExportDiagnostics()}>
-            导出日志包
+            {tr("导出日志包", "Export Logs")}
           </Button>
         </SettingsRow>
         <SettingsRow
-          label="当前版本"
-          description={`Keyline v${appVersion}${cliBridgeRunning ? " · 本地桥接已就绪" : ""}`}
+          label={tr("当前版本", "Current Version")}
+          description={cliBridgeRunning
+            ? tr("Keyline v{version} · 本地桥接已就绪", "Keyline v{version} · Local bridge ready", { version: appVersion })
+            : `Keyline v${appVersion}`}
         />
       </SettingsGroup>
 
@@ -1068,8 +1186,8 @@ export function BackupAndDeeplinkPreferences() {
           onClick={() => setDeveloperOpen((v) => !v)}
         >
           <div className="sync-disclosure-copy">
-            <span className="settings-row-label">开发者与高级选项</span>
-            <span className="settings-row-description">自定义更新源检查、Apple 快捷指令与外部软件唤起链接（keyline://）</span>
+            <span className="settings-row-label">{tr("开发者与高级选项", "Developer & Advanced Options")}</span>
+            <span className="settings-row-description">{tr("自定义更新源检查、Apple 快捷指令与外部软件唤起链接（keyline://）", "Custom update feed check, Apple Shortcuts, and external deep links (keyline://)")}</span>
           </div>
           <svg
             className={`sync-chevron${developerOpen ? " is-open" : ""}`}
@@ -1090,8 +1208,8 @@ export function BackupAndDeeplinkPreferences() {
         {developerOpen && (
           <>
             <SettingsRow
-              label="检查版本更新"
-              description="填入自建更新清单地址（latest.json）以手动检测新版本。"
+              label={tr("检查版本更新", "Check for Updates")}
+              description={tr("填入自建更新清单地址（latest.json）以手动检测新版本。", "Enter a custom update manifest URL (latest.json) to check for new versions manually.")}
             >
               <div className="sync-inline-controls">
                 <SettingsInput
@@ -1102,7 +1220,7 @@ export function BackupAndDeeplinkPreferences() {
                   className="sync-input-medium"
                 />
                 <Button variant="capsule" size="small" disabled={checkingUpdate} onClick={() => void handleCheckAppUpdate()}>
-                  {checkingUpdate ? "检查中…" : "检查更新"}
+                  {checkingUpdate ? tr("检查中…", "Checking…") : tr("检查更新", "Check Now")}
                 </Button>
               </div>
             </SettingsRow>
@@ -1118,7 +1236,7 @@ export function BackupAndDeeplinkPreferences() {
                         void invoke("agent_open_link", { url: updateCheckResult.downloadUrl }).catch(() => {});
                       }}
                     >
-                      下载 v{updateCheckResult.latestVersion}
+                      {tr("下载 v{version}", "Download v{version}", { version: updateCheckResult.latestVersion ?? "" })}
                     </Button>
                   )}
                 </div>
@@ -1129,10 +1247,10 @@ export function BackupAndDeeplinkPreferences() {
                 )}
               </div>
             )}
-            {DEEPLINK_EXAMPLES.map((item) => (
-              <SettingsRow key={item.label} label={item.label} description={item.cmd}>
+            {getDeeplinkExamples(tr).map((item) => (
+              <SettingsRow key={item.id} label={item.label} description={item.cmd}>
                 <Button variant="capsule" size="small" onClick={() => handleCopy(item.cmd)}>
-                  {copiedCmd === item.cmd ? "已复制" : "复制"}
+                  {copiedCmd === item.cmd ? tr("已复制", "Copied") : tr("复制", "Copy")}
                 </Button>
               </SettingsRow>
             ))}

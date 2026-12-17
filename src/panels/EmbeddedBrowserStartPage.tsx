@@ -25,6 +25,7 @@ import {
   type BrowserOmniboxSuggestion,
   type QuickSiteItem,
 } from "../shared/browser-library";
+import { useI18n, tr } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -46,13 +47,20 @@ const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettingsRecord = {
 };
 let cachedDesktopPetSettings: DesktopPetSettingsRecord = DEFAULT_DESKTOP_PET_SETTINGS;
 
-const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
-  login: "登录",
-  captcha: "验证码",
-  payment: "支付确认",
-  confirm_submit: "提交确认",
-  manual_step: "手动操作",
-};
+function getTakeoverReasonText(reason: BrowserTakeoverReason, t: typeof tr): string {
+  switch (reason) {
+    case "login":
+      return t("登录", "Sign In");
+    case "captcha":
+      return t("验证码", "Verification");
+    case "payment":
+      return t("支付确认", "Payment Confirmation");
+    case "confirm_submit":
+      return t("提交确认", "Confirm Submission");
+    case "manual_step":
+      return t("手动操作", "Manual Action");
+  }
+}
 
 const LOCAL_HOST_PORT_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
 const IPV4_HOST_RE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/;
@@ -69,9 +77,9 @@ function detectAddressIntent(raw: string): "empty" | "url" | "search" {
   return "search";
 }
 
-function displayTabTitle(tab: BrowserTabSnapshot): string {
+function displayTabTitle(tab: BrowserTabSnapshot, t: typeof tr = tr): string {
   if (tab.title && tab.title.trim()) return tab.title.trim();
-  if (isBlankBrowserUrl(tab.url)) return "新标签页";
+  if (isBlankBrowserUrl(tab.url)) return t("新标签页", "New Tab");
   return displayBrowserHost(tab.url) || tab.url;
 }
 
@@ -217,6 +225,7 @@ export function EmbeddedBrowserStartPage({
   onOpenGroupsDrawer,
   onOpenSettings,
 }: EmbeddedBrowserStartPageProps) {
+  const { tr: t } = useI18n();
   const ime = useImeCompositionGuard();
   const pageRef = useRef<HTMLDivElement | null>(null);
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>(
@@ -294,18 +303,18 @@ export function EmbeddedBrowserStartPage({
   const suggestions = useMemo<BrowserOmniboxSuggestion[]>(() => {
     if (!searchFocused || !draft.trim()) return [];
     return queryOmniboxSuggestions(draft, {
-      tabs: openNonBlankTabs.map((t) => ({
-        tabId: t.tabId,
-        url: t.url,
-        title: displayTabTitle(t),
-        ownerLabel: t.owner.kind === "agent" ? (t.owner.agentName || "伙伴") : "我的页签",
+      tabs: openNonBlankTabs.map((tab) => ({
+        tabId: tab.tabId,
+        url: tab.url,
+        title: displayTabTitle(tab, t),
+        ownerLabel: tab.owner.kind === "agent" ? (tab.owner.agentName || t("伙伴", "Partner")) : t("我的页签", "My Tabs"),
       })),
       bookmarks: library.bookmarks,
       quickSites: library.quickSites,
       history: library.history,
       limit: 6,
     });
-  }, [searchFocused, draft, openNonBlankTabs, library.bookmarks, library.quickSites, library.history]);
+  }, [searchFocused, draft, openNonBlankTabs, library.bookmarks, library.quickSites, library.history, t]);
 
   useEffect(() => {
     setSelectedSuggestionIdx(-1);
@@ -379,7 +388,7 @@ export function EmbeddedBrowserStartPage({
     if (ime.isComposing()) return;
     const res = addQuickSiteItem(addUrl, addLabel);
     if (!res.ok) {
-      setAddError(res.error ?? "请输入有效的网址");
+      setAddError(res.error ?? t("请输入有效的网址", "Please enter a valid URL"));
       return;
     }
     setAddUrl("");
@@ -410,8 +419,8 @@ export function EmbeddedBrowserStartPage({
               title={petName}
             />
           </div>
-          <h2 className="eb-start-title">Keyline 浏览器</h2>
-          <p className="eb-start-sub">共享登录态，按任务隔离你与伙伴的浏览页签</p>
+          <h2 className="eb-start-title">{t("Keyline 浏览器", "Keyline Browser")}</h2>
+          <p className="eb-start-sub">{t("共享登录态，按任务隔离你与伙伴的浏览页签", "Share sign-in sessions, with your and Partners' tabs isolated by Task")}</p>
 
           {(activeAgentTabs.length > 0 || awaitingTabs.length > 0) && (
             <div className="eb-start-live-pills">
@@ -423,7 +432,7 @@ export function EmbeddedBrowserStartPage({
                   onClick={() => onActivateTab(awaitingTabs[0].tabId)}
                 >
                   <span className="eb-start-live-dot" />
-                  <span>{awaitingTabs.length} 个页签等待接管</span>
+                  <span>{t("{count} 个页签等待接管", awaitingTabs.length === 1 ? "{count} tab awaiting takeover" : "{count} tabs awaiting takeover", { count: awaitingTabs.length })}</span>
                 </button>
               )}
               {activeAgentTabs.length > 0 && (
@@ -434,7 +443,7 @@ export function EmbeddedBrowserStartPage({
                   onClick={() => onActivateTab(activeAgentTabs[0].tabId)}
                 >
                   <span className="eb-start-live-dot" />
-                  <span>{activeAgentTabs.length} 个伙伴页签运行中</span>
+                  <span>{t("{count} 个伙伴页签运行中", activeAgentTabs.length === 1 ? "{count} Partner tab running" : "{count} Partner tabs running", { count: activeAgentTabs.length })}</span>
                 </button>
               )}
             </div>
@@ -461,7 +470,7 @@ export function EmbeddedBrowserStartPage({
               type="text"
               className="eb-start-input"
               value={draft}
-              placeholder="输入网址（如 github.com）、书签或历史关键词…"
+              placeholder={t("输入网址（如 github.com）、书签或历史关键词…", "Enter URL (e.g. github.com), bookmark, or history keyword…")}
               onFocus={() => setSearchFocused(true)}
               onCompositionStart={ime.onCompositionStart}
               onCompositionEnd={ime.onCompositionEnd}
@@ -478,7 +487,7 @@ export function EmbeddedBrowserStartPage({
               </span>
             ) : (
               <button type="submit" className="eb-start-go" disabled={busy}>
-                <span>{intent === "url" ? "访问" : "搜索"}</span>
+                <span>{intent === "url" ? t("访问", "Go") : t("搜索", "Search")}</span>
                 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M2.5 6h7M6.5 3l3 3-3 3" />
                 </svg>
@@ -487,7 +496,7 @@ export function EmbeddedBrowserStartPage({
           </form>
 
           {suggestions.length > 0 && (
-            <div className="eb-start-suggest-list" role="listbox" aria-label="匹配建议">
+            <div className="eb-start-suggest-list" role="listbox" aria-label={t("匹配建议", "Suggestions")}>
               {suggestions.map((item, idx) => (
                 <button
                   key={item.id}
@@ -515,9 +524,9 @@ export function EmbeddedBrowserStartPage({
         </div>
 
         {/* Safari-Style Favorites Tile Grid */}
-        <section className="eb-start-section" aria-label="常用网站">
+        <section className="eb-start-section" aria-label={t("常用网站", "Favorites")}>
           <div className="eb-start-section-head">
-            <span className="eb-start-section-label">常用网站</span>
+            <span className="eb-start-section-label">{t("常用网站", "Favorites")}</span>
             <div className="eb-start-section-actions">
               {onOpenSettings && (
                 <button
@@ -529,7 +538,7 @@ export function EmbeddedBrowserStartPage({
                     <circle cx="8" cy="8" r="2.2" />
                     <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
                   </svg>
-                  <span>{library.bookmarks.length === 0 && library.history.length === 0 ? "浏览器设置 / 导入 Chrome" : "浏览器设置"}</span>
+                  <span>{library.bookmarks.length === 0 && library.history.length === 0 ? t("浏览器设置 / 导入 Chrome", "Browser Settings / Import Chrome") : t("浏览器设置", "Browser Settings")}</span>
                 </button>
               )}
               {library.quickSitesCustomized && (
@@ -538,7 +547,7 @@ export function EmbeddedBrowserStartPage({
                   className="eb-start-section-action"
                   onClick={handleResetSites}
                 >
-                  恢复默认
+                  {t("恢复默认", "Reset Defaults")}
                 </button>
               )}
             </div>
@@ -552,7 +561,7 @@ export function EmbeddedBrowserStartPage({
                   <button
                     type="button"
                     className="eb-site-tile"
-                    title={`${site.label}\n${displayBrowserHost(site.url)}\n点击打开 · ⌘ 点击新建页签`}
+                    title={t("{label}\n{host}\n点击打开 · ⌘ 点击新建页签", "{label}\n{host}\nClick to open · ⌘-click for new tab", { label: site.label, host: displayBrowserHost(site.url) })}
                     onClick={(e) => handleSiteClick(e, site.url)}
                   >
                     <QuickSiteIconBadge site={site} colorIdx={colorIdx} />
@@ -561,8 +570,8 @@ export function EmbeddedBrowserStartPage({
                   <button
                     type="button"
                     className="eb-site-remove"
-                    title={`移除 ${site.label}`}
-                    aria-label={`移除快捷方式 ${site.label}`}
+                    title={t("移除 {label}", "Remove {label}", { label: site.label })}
+                    aria-label={t("移除快捷方式 {label}", "Remove shortcut {label}", { label: site.label })}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleRemoveSite(site.id);
@@ -581,7 +590,7 @@ export function EmbeddedBrowserStartPage({
                 type="button"
                 className="eb-site-tile eb-site-tile-add"
                 data-active={addingOpen ? "true" : undefined}
-                title="添加常用网站快捷方式"
+                title={t("添加常用网站快捷方式", "Add favorite site shortcut")}
                 onClick={() => {
                   setAddingOpen((v) => !v);
                   setAddError("");
@@ -592,7 +601,7 @@ export function EmbeddedBrowserStartPage({
                     <path d="M8 3.5v9M3.5 8h9" />
                   </svg>
                 </span>
-                <span className="eb-site-label">添加</span>
+                <span className="eb-site-label">{t("添加", "Add")}</span>
               </button>
             )}
           </div>
@@ -615,7 +624,7 @@ export function EmbeddedBrowserStartPage({
                   type="text"
                   className="eb-add-site-input"
                   value={addUrl}
-                  placeholder="网址，如 linear.app"
+                  placeholder={t("网址，如 linear.app", "URL, e.g. linear.app")}
                   onCompositionStart={ime.onCompositionStart}
                   onCompositionEnd={ime.onCompositionEnd}
                   onBlur={ime.onBlur}
@@ -633,7 +642,7 @@ export function EmbeddedBrowserStartPage({
                   type="text"
                   className="eb-add-site-input eb-add-site-name"
                   value={addLabel}
-                  placeholder="名称（可选）"
+                  placeholder={t("名称（可选）", "Name (optional)")}
                   onCompositionStart={ime.onCompositionStart}
                   onCompositionEnd={ime.onCompositionEnd}
                   onBlur={ime.onBlur}
@@ -654,7 +663,7 @@ export function EmbeddedBrowserStartPage({
                       setAddError("");
                     }}
                   >
-                    取消
+                    {t("取消", "Cancel")}
                   </button>
                   <button
                     type="submit"
@@ -662,7 +671,7 @@ export function EmbeddedBrowserStartPage({
                     data-tone="primary"
                     disabled={!addUrl.trim()}
                   >
-                    保存
+                    {t("保存", "Save")}
                   </button>
                 </div>
               </div>
@@ -673,9 +682,9 @@ export function EmbeddedBrowserStartPage({
 
         {/* Conditional Waiting Takeover Attention Card */}
         {awaitingTabs.length > 0 && (
-          <section className="eb-start-section" aria-label="等待接管">
+          <section className="eb-start-section" aria-label={t("等待接管", "Awaiting Takeover")}>
             <div className="eb-start-section-head">
-              <span className="eb-start-section-label">等待你接管</span>
+              <span className="eb-start-section-label">{t("等待你接管", "Waiting for Your Takeover")}</span>
             </div>
             <div className="eb-takeover-card-list">
               {awaitingTabs.slice(0, 3).map((tab) => (
@@ -687,13 +696,13 @@ export function EmbeddedBrowserStartPage({
                 >
                   <span className="eb-takeover-card-dot" aria-hidden="true" />
                   <span className="eb-takeover-card-copy">
-                    <span className="eb-takeover-card-title">{displayTabTitle(tab)}</span>
+                    <span className="eb-takeover-card-title">{displayTabTitle(tab, t)}</span>
                     <span className="eb-takeover-card-meta">
-                      {tab.owner.agentName || "伙伴"} · {tab.takeoverReason ? TAKEOVER_REASON_TEXT[tab.takeoverReason] : "等待操作"}
+                      {tab.owner.agentName || t("伙伴", "Partner")} · {tab.takeoverReason ? getTakeoverReasonText(tab.takeoverReason, t) : t("等待操作", "Action Required")}
                       {tab.takeoverSummary ? ` · ${tab.takeoverSummary}` : ""}
                     </span>
                   </span>
-                  <span className="eb-takeover-card-cta">去处理</span>
+                  <span className="eb-takeover-card-cta">{t("去处理", "Handle")}</span>
                 </button>
               ))}
             </div>
@@ -702,23 +711,23 @@ export function EmbeddedBrowserStartPage({
 
         {/* Conditional Active Open Tabs Card Grid */}
         {visibleOpenTabs.length > 0 && (
-          <section className="eb-start-section" aria-label="打开中的页签">
+          <section className="eb-start-section" aria-label={t("打开中的页签", "Open Tabs")}>
             <div className="eb-start-section-head">
-              <span className="eb-start-section-label">打开中的页签（{openNonBlankTabs.length}）</span>
+              <span className="eb-start-section-label">{t("打开中的页签（{count}）", "Open Tabs ({count})", { count: openNonBlankTabs.length })}</span>
               {onOpenGroupsDrawer && openNonBlankTabs.length > 0 && (
                 <button
                   type="button"
                   className="eb-start-section-action"
                   onClick={onOpenGroupsDrawer}
                 >
-                  按任务管理
+                  {t("按任务管理", "Manage by Task")}
                 </button>
               )}
             </div>
             <div className="eb-open-tabs-grid">
               {visibleOpenTabs.map((tab) => {
                 const isAgent = tab.owner.kind === "agent";
-                const agentInitial = (tab.owner.agentName || "伙").slice(0, 1);
+                const agentInitial = (tab.owner.agentName || t("伙", "P")).slice(0, 1);
                 const showDot = isAgent && (
                   tab.controlState === "agent"
                   || tab.controlState === "awaiting_human"
@@ -751,10 +760,10 @@ export function EmbeddedBrowserStartPage({
                       {showDot && <span className="eb-tab-state-dot" data-state={tab.controlState} />}
                     </span>
                     <span className="eb-open-tab-copy">
-                      <span className="eb-open-tab-title">{displayTabTitle(tab)}</span>
+                      <span className="eb-open-tab-title">{displayTabTitle(tab, t)}</span>
                       <span className="eb-open-tab-meta">
                         {isAgent
-                          ? `${tab.owner.taskTitle || "对话"} · ${tab.owner.agentName || "伙伴"}`
+                          ? `${tab.owner.taskTitle || t("对话", "Chat")} · ${tab.owner.agentName || t("伙伴", "Partner")}`
                           : displayBrowserHost(tab.url)}
                       </span>
                     </span>
@@ -770,25 +779,25 @@ export function EmbeddedBrowserStartPage({
 
         {/* Quiet macOS Keyboard Shortcut Footer (Wide / Fullscreen Mode) */}
         {!compact && (
-          <footer className="eb-start-shortcuts" aria-label="常用快捷键">
+          <footer className="eb-start-shortcuts" aria-label={t("常用快捷键", "Keyboard Shortcuts")}>
             <span className="eb-start-shortcut-item">
               <kbd className="eb-start-kbd">⌘L</kbd>
-              <span>地址栏</span>
+              <span>{t("地址栏", "Address Bar")}</span>
             </span>
             <span className="eb-start-shortcut-sep" aria-hidden="true" />
             <span className="eb-start-shortcut-item">
               <kbd className="eb-start-kbd">⌘T</kbd>
-              <span>新建页签</span>
+              <span>{t("新建页签", "New Tab")}</span>
             </span>
             <span className="eb-start-shortcut-sep" aria-hidden="true" />
             <span className="eb-start-shortcut-item">
               <kbd className="eb-start-kbd">⌘W</kbd>
-              <span>关闭页签</span>
+              <span>{t("关闭页签", "Close Tab")}</span>
             </span>
             <span className="eb-start-shortcut-sep" aria-hidden="true" />
             <span className="eb-start-shortcut-item">
               <kbd className="eb-start-kbd">⌘R</kbd>
-              <span>刷新</span>
+              <span>{t("刷新", "Reload")}</span>
             </span>
           </footer>
         )}

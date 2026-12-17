@@ -1,6 +1,7 @@
 import { useRef, type MouseEvent, type PointerEvent, type PropsWithChildren } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useI18n } from "../shared/i18n";
 import "./launcher-frame.css";
 
 interface ResizeDrag {
@@ -11,6 +12,7 @@ interface ResizeDrag {
 }
 
 export function LauncherFrame({ children }: PropsWithChildren) {
+  const { tr } = useI18n();
   const drag = useRef<ResizeDrag | null>(null);
   const latestSize = useRef<{ width: number; height: number } | null>(null);
   const animationFrame = useRef<number | null>(null);
@@ -64,7 +66,7 @@ export function LauncherFrame({ children }: PropsWithChildren) {
   return (
     <div className="launcher-frame" onMouseDown={moveWindow}>
       {children}
-      <div className="launcher-resize-grip" title="拖动调整窗口大小" aria-hidden="true"
+      <div className="launcher-resize-grip" title={tr("拖动调整窗口大小", "Drag to resize window")} aria-hidden="true"
         onPointerDown={beginResize} onPointerMove={updateResize}
         onPointerUp={finishResize}
         onLostPointerCapture={() => { drag.current = null; }} />

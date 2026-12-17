@@ -86,7 +86,7 @@ test("PartnerCardView avoids orphan tag rows and single-line truncated prefill b
   const snippetSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentSnippetCard.tsx"), "utf8");
   assert.doesNotMatch(snippetSrc, /agent-snippet-tags/);
   assert.doesNotMatch(snippetSrc, /预填对话：「/);
-  assert.match(snippetSrc, /<StreamCardPreview\s+label="将带入对话"/);
+  assert.match(snippetSrc, /<StreamCardPreview\s+label=(?:"将带入对话"|\{tr\("将带入对话",)/);
 
   const cardCss = fs.readFileSync(path.join(repoRoot, "src/shared/stream-card.css"), "utf8");
   assert.match(cardCss, /\.kl-sc-preview-text\s*\{[^}]*-webkit-line-clamp:\s*2/s);

@@ -18,17 +18,12 @@ import {
 } from "../shared/matter-group-members";
 import type { AgentDraft } from "./agent-draft";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { useI18n } from "../shared/i18n";
 
 interface DraftStoreLike {
   getSnapshot: () => AgentDraft;
   subscribe: (listener: () => void) => () => void;
 }
-
-const LIVE_STATE_LABEL: Record<MatterGroupMember["liveState"], string> = {
-  working: "工作中",
-  queued: "排队中",
-  idle: "",
-};
 
 const POPOVER_WIDTH = 304;
 const VIEWPORT_MARGIN = 10;
@@ -46,6 +41,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
   onMentionPartner: (agent: AgentProfile) => void;
   onStopTask?: (taskId: string) => void;
 }) {
+  const { tr } = useI18n();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -102,17 +98,37 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
   const firstActivePeer = roster.activePeerMembers[0];
   const hasAnyActive = roster.activeMembers.length > 0;
 
+  const extraActiveCount = roster.activePeerMembers.length - 1;
   const buttonLabel = firstActivePeer
-    ? `${firstActivePeer.agent.name} 工作中${roster.activePeerMembers.length > 1 ? ` +${roster.activePeerMembers.length - 1}` : ""}`
-    : `${roster.members.length} 位成员`;
+    ? (extraActiveCount > 0
+        ? tr("{name} 工作中 +{extra}", "{name} working +{extra}", {
+            name: firstActivePeer.agent.name,
+            extra: extraActiveCount,
+          })
+        : tr("{name} 工作中", "{name} working", { name: firstActivePeer.agent.name }))
+    : (roster.members.length === 1
+        ? tr("{count} 位成员", "{count} member", { count: roster.members.length })
+        : tr("{count} 位成员", "{count} members", { count: roster.members.length }));
 
   const tooltipText = roster.invitablePeers.length > 0
-    ? `当前任务成员（${roster.members.length} 位）· 点击查看或拉入其他伙伴`
-    : `当前任务成员（${roster.members.length} 位）· 点击 @ 指定成员发言`;
+    ? tr(
+        "当前任务成员（{count} 位）· 点击查看或拉入其他伙伴",
+        "Task members ({count}) · Click to view or invite other Partners",
+        { count: roster.members.length },
+      )
+    : tr(
+        "当前任务成员（{count} 位）· 点击 @ 指定成员发言",
+        "Task members ({count}) · Click to @mention a member",
+        { count: roster.members.length },
+      );
 
   const renderMemberRow = (member: MatterGroupMember) => {
     const isActive = member.liveState !== "idle";
-    const statusText = LIVE_STATE_LABEL[member.liveState];
+    const statusText = member.liveState === "working"
+      ? tr("工作中", "Working")
+      : member.liveState === "queued"
+        ? tr("排队中", "Queued")
+        : "";
     const scene = member.liveState === "working"
       ? "tooling"
       : member.liveState === "queued"
@@ -146,7 +162,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
               <span className="pp-matter-member-name">{member.agent.name}</span>
               {member.isOwner && (
                 <span className="pp-matter-member-role" data-tone="owner">
-                  负责人
+                  {tr("负责人", "Owner")}
                 </span>
               )}
             </div>
@@ -168,7 +184,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
                 onStopTask(member.activeTaskId!);
               }}
             >
-              停止
+              {tr("停止", "Stop")}
             </button>
           )}
           <button
@@ -180,7 +196,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
               onMentionPartner(member.agent);
             }}
           >
-            @发言
+            {tr("@发言", "@Mention")}
           </button>
         </div>
       </div>
@@ -242,15 +258,15 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
           ref={popoverRef}
           className="pp-matter-members-popover"
           role="dialog"
-          aria-label="任务群聊成员"
+          aria-label={tr("任务群聊成员", "Task chat members")}
           style={{ top: pos.top, left: pos.left, width: POPOVER_WIDTH }}
         >
           <div className="pp-matter-members-section">
             <div className="pp-matter-members-section-head">
-              <span>当前任务成员 ({roster.members.length})</span>
+              <span>{tr("当前任务成员 ({count})", "Task members ({count})", { count: roster.members.length })}</span>
               {roster.activeMembers.length > 0 && (
                 <span className="pp-matter-members-active-count">
-                  {roster.activeMembers.length} 位工作中
+                  {tr("{count} 位工作中", "{count} working", { count: roster.activeMembers.length })}
                 </span>
               )}
             </div>
@@ -264,7 +280,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
               <div className="pp-header-menu-sep" />
               <div className="pp-matter-members-section">
                 <div className="pp-matter-members-section-head">
-                  <span>拉其他伙伴加入</span>
+                  <span>{tr("拉其他伙伴加入", "Invite other Partners")}</span>
                 </div>
                 <div className="pp-matter-members-list">
                   {roster.invitablePeers.map((peer) => (
@@ -292,7 +308,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
                             onMentionPartner(peer);
                           }}
                         >
-                          拉入任务
+                          {tr("拉入任务", "Invite")}
                         </button>
                       </div>
                     </div>
@@ -319,6 +335,7 @@ export const MatterComposerRoutingStrip = memo(function MatterComposerRoutingStr
   ownerId?: string;
   ownerName?: string;
 }) {
+  useI18n();
   const draft = useSyncExternalStore(
     draftStore.subscribe,
     draftStore.getSnapshot,

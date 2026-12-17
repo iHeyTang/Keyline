@@ -99,17 +99,29 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     {
         builder.mode(0o700);
     }
-    builder
-        .create(dir)
-        .map_err(|e| format!("无法创建私有目录 {}: {e}", dir.display()))
+    builder.create(dir).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Could not create private directory {}: {e}", dir.display())
+        } else {
+            format!("无法创建私有目录 {}: {e}", dir.display())
+        }
+    })
 }
 
 /// Computes the deterministic SHA-256 hash of the bundled Agent runtime JS files.
 /// Must stay byte-for-byte consistent with `computeRuntimeHash` in `scripts/dev-macos.mjs`.
 pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String, String> {
     let runner_path = runtime_dir.join("agent-runner.mjs");
-    let runner_bytes = fs::read(&runner_path)
-        .map_err(|e| format!("无法读取 Agent 运行时 {}: {e}", runner_path.display()))?;
+    let runner_bytes = fs::read(&runner_path).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!(
+                "Could not read Agent runtime {}: {e}",
+                runner_path.display()
+            )
+        } else {
+            format!("无法读取 Agent 运行时 {}: {e}", runner_path.display())
+        }
+    })?;
     let bridge_path = runtime_dir.join("mcp-stdio-bridge.mjs");
     let bridge_bytes = fs::read(&bridge_path).unwrap_or_default();
 
@@ -130,18 +142,40 @@ pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String
 #[cfg(unix)]
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     ensure_private_dir(dst)?;
-    let entries = fs::read_dir(src)
-        .map_err(|e| format!("无法读取目录 {}: {e}", src.display()))?;
+    let entries = fs::read_dir(src).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Could not read directory {}: {e}", src.display())
+        } else {
+            format!("无法读取目录 {}: {e}", src.display())
+        }
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("遍历目录失败: {e}"))?;
-        let file_type = entry.file_type().map_err(|e| format!("读取文件类型失败: {e}"))?;
+        let entry = entry.map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to traverse directory: {e}")
+            } else {
+                format!("遍历目录失败: {e}")
+            }
+        })?;
+        let file_type = entry.file_type().map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to read file type: {e}")
+            } else {
+                format!("读取文件类型失败: {e}")
+            }
+        })?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
         if file_type.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else if file_type.is_file() {
-            fs::copy(&from, &to)
-                .map_err(|e| format!("复制文件 {} 失败: {e}", from.display()))?;
+            fs::copy(&from, &to).map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Failed to copy file {}: {e}", from.display())
+                } else {
+                    format!("复制文件 {} 失败: {e}", from.display())
+                }
+            })?;
         }
     }
     Ok(())
@@ -167,10 +201,23 @@ fn clone_or_copy_executable(src: &Path, dst: &Path) -> Result<(), String> {
             return Ok(());
         }
     }
-    fs::copy(src, dst)
-        .map_err(|e| format!("无法复制运行时二进制 {}: {e}", src.display()))?;
-    fs::set_permissions(dst, fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("无法设置可执行权限 {}: {e}", dst.display()))?;
+    fs::copy(src, dst).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Could not copy runtime binary {}: {e}", src.display())
+        } else {
+            format!("无法复制运行时二进制 {}: {e}", src.display())
+        }
+    })?;
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!(
+                "Could not set executable permissions on {}: {e}",
+                dst.display()
+            )
+        } else {
+            format!("无法设置可执行权限 {}: {e}", dst.display())
+        }
+    })?;
     Ok(())
 }
 
@@ -215,8 +262,16 @@ pub(crate) fn stage_runtime_into_dir(
     data_dir: &Path,
 ) -> Result<StagedRuntimePaths, String> {
     let runtime_hash = compute_runtime_hash_from_dir(runtime_src_dir)?;
-    let node_meta = fs::metadata(node_src)
-        .map_err(|e| format!("无法读取 keyline-node 元数据 {}: {e}", node_src.display()))?;
+    let node_meta = fs::metadata(node_src).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!(
+                "Could not read keyline-node metadata {}: {e}",
+                node_src.display()
+            )
+        } else {
+            format!("无法读取 keyline-node 元数据 {}: {e}", node_src.display())
+        }
+    })?;
     let expected_ready = format!("v1:{}:{}\n", runtime_hash, node_meta.len());
 
     let runtimes_root = data_dir.join("runtimes");
@@ -246,12 +301,23 @@ pub(crate) fn stage_runtime_into_dir(
             runtime_src_dir.join("agent-runner.mjs"),
             staging_dir.join("agent-runner.mjs"),
         )
-        .map_err(|e| format!("暂存 agent-runner.mjs 失败: {e}"))?;
+        .map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to stage agent-runner.mjs: {e}")
+            } else {
+                format!("暂存 agent-runner.mjs 失败: {e}")
+            }
+        })?;
 
         let bridge_src = runtime_src_dir.join("mcp-stdio-bridge.mjs");
         if bridge_src.is_file() {
-            fs::copy(&bridge_src, staging_dir.join("mcp-stdio-bridge.mjs"))
-                .map_err(|e| format!("暂存 mcp-stdio-bridge.mjs 失败: {e}"))?;
+            fs::copy(&bridge_src, staging_dir.join("mcp-stdio-bridge.mjs")).map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Failed to stage mcp-stdio-bridge.mjs: {e}")
+                } else {
+                    format!("暂存 mcp-stdio-bridge.mjs 失败: {e}")
+                }
+            })?;
         }
 
         let skills_src = runtime_src_dir.join("builtin-skills");
@@ -260,8 +326,13 @@ pub(crate) fn stage_runtime_into_dir(
         }
 
         clone_or_copy_executable(node_src, &staging_dir.join("keyline-node"))?;
-        fs::write(staging_dir.join(".ready"), &expected_ready)
-            .map_err(|e| format!("写入运行时就绪标记失败: {e}"))?;
+        fs::write(staging_dir.join(".ready"), &expected_ready).map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to write runtime ready marker: {e}")
+            } else {
+                format!("写入运行时就绪标记失败: {e}")
+            }
+        })?;
         Ok(())
     })();
 
@@ -276,7 +347,11 @@ pub(crate) fn stage_runtime_into_dir(
     if let Err(rename_err) = fs::rename(&staging_dir, &target_dir) {
         let _ = fs::remove_dir_all(&staging_dir);
         if !(ready_marker.is_file() && target_node.is_file() && target_runner.is_file()) {
-            return Err(format!("激活暂存运行时目录失败: {rename_err}"));
+            return Err(if crate::i18n::is_en() {
+                format!("Failed to activate staged runtime directory: {rename_err}")
+            } else {
+                format!("激活暂存运行时目录失败: {rename_err}")
+            });
         }
     }
 
@@ -293,12 +368,21 @@ pub(crate) fn stage_content_addressed_runtime(app: &AppHandle) -> Result<StagedR
     let runner_src = app
         .path()
         .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
-        .map_err(|_| "无法解析内置 Agent 运行时路径。".to_owned())?;
-    let runtime_src_dir = runner_src
-        .parent()
-        .ok_or_else(|| "无效的 Agent 运行时目录。".to_owned())?;
+        .map_err(|_| {
+            crate::i18n::tr(
+                "无法解析内置 Agent 运行时路径。",
+                "Could not resolve the bundled Agent runtime path.",
+            )
+            .to_owned()
+        })?;
+    let runtime_src_dir = runner_src.parent().ok_or_else(|| {
+        crate::i18n::tr("无效的 Agent 运行时目录。", "Invalid Agent runtime directory.").to_owned()
+    })?;
     let node_src = std::env::current_exe()
-        .map_err(|_| "无法定位当前可执行文件。".to_owned())?
+        .map_err(|_| {
+            crate::i18n::tr("无法定位当前可执行文件。", "Could not locate the current executable.")
+                .to_owned()
+        })?
         .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
 
     #[cfg(unix)]
@@ -306,7 +390,13 @@ pub(crate) fn stage_content_addressed_runtime(app: &AppHandle) -> Result<StagedR
         let data_dir = app
             .path()
             .app_data_dir()
-            .map_err(|_| "无法定位应用数据目录。".to_owned())?
+            .map_err(|_| {
+                crate::i18n::tr(
+                    "无法定位应用数据目录。",
+                    "Could not locate the application data directory.",
+                )
+                .to_owned()
+            })?
             .join("agent");
         ensure_private_dir(&data_dir)?;
         let data_dir = data_dir.canonicalize().unwrap_or(data_dir);
@@ -331,23 +421,46 @@ fn verify_macos_staged_bundle(
     expected_bundle_id: &str,
 ) -> Result<(), String> {
     if !staged.is_dir() {
-        return Err("暂存的应用包不存在或已被移除。".into());
+        return Err(crate::i18n::tr(
+            "暂存的应用包不存在或已被移除。",
+            "Staged application bundle does not exist or has been removed.",
+        )
+        .into());
     }
     if staged.extension().and_then(|e| e.to_str()) != Some("app")
         || target.extension().and_then(|e| e.to_str()) != Some("app")
     {
-        return Err("更新包路径不是有效的 .app 应用包。".into());
+        return Err(crate::i18n::tr(
+            "更新包路径不是有效的 .app 应用包。",
+            "Update path is not a valid .app bundle.",
+        )
+        .into());
     }
-    let staged_parent = staged.parent().ok_or("无效的暂存包父目录。")?;
-    let target_parent = target.parent().ok_or("无效的目标包父目录。")?;
-    let staged_parent_canon = staged_parent
-        .canonicalize()
-        .map_err(|_| "无法解析暂存包目录。".to_owned())?;
-    let target_parent_canon = target_parent
-        .canonicalize()
-        .map_err(|_| "无法解析目标安装目录。".to_owned())?;
+    let staged_parent = staged.parent().ok_or(crate::i18n::tr(
+        "无效的暂存包父目录。",
+        "Invalid staged bundle parent directory.",
+    ))?;
+    let target_parent = target.parent().ok_or(crate::i18n::tr(
+        "无效的目标包父目录。",
+        "Invalid target bundle parent directory.",
+    ))?;
+    let staged_parent_canon = staged_parent.canonicalize().map_err(|_| {
+        crate::i18n::tr("无法解析暂存包目录。", "Could not resolve staged bundle directory.")
+            .to_owned()
+    })?;
+    let target_parent_canon = target_parent.canonicalize().map_err(|_| {
+        crate::i18n::tr(
+            "无法解析目标安装目录。",
+            "Could not resolve target installation directory.",
+        )
+        .to_owned()
+    })?;
     if staged_parent_canon != target_parent_canon {
-        return Err("安全校验失败：暂存包必须与目标应用位于同一目录。".into());
+        return Err(crate::i18n::tr(
+            "安全校验失败：暂存包必须与目标应用位于同一目录。",
+            "Security check failed: staged bundle must be in the same directory as the target app.",
+        )
+        .into());
     }
 
     let info_plist = staged.join("Contents").join("Info.plist");
@@ -356,15 +469,31 @@ fn verify_macos_staged_bundle(
         .arg("Print CFBundleIdentifier")
         .arg(&info_plist)
         .output()
-        .map_err(|e| format!("无法读取暂存包标识: {e}"))?;
+        .map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Could not read staged bundle identifier: {e}")
+            } else {
+                format!("无法读取暂存包标识: {e}")
+            }
+        })?;
     if !plist_out.status.success() {
-        return Err("无法校验暂存包的 CFBundleIdentifier。".into());
+        return Err(crate::i18n::tr(
+            "无法校验暂存包的 CFBundleIdentifier。",
+            "Could not verify the staged bundle's CFBundleIdentifier.",
+        )
+        .into());
     }
     let actual_bundle_id = String::from_utf8_lossy(&plist_out.stdout).trim().to_owned();
     if actual_bundle_id != expected_bundle_id {
-        return Err(format!(
-            "安全校验失败：暂存包标识（{actual_bundle_id}）与当前应用（{expected_bundle_id}）不一致。"
-        ));
+        return Err(if crate::i18n::is_en() {
+            format!(
+                "Security check failed: staged bundle identifier ({actual_bundle_id}) does not match the current app ({expected_bundle_id})."
+            )
+        } else {
+            format!(
+                "安全校验失败：暂存包标识（{actual_bundle_id}）与当前应用（{expected_bundle_id}）不一致。"
+            )
+        });
     }
 
     let sign_ok = Command::new("/usr/bin/codesign")
@@ -376,7 +505,11 @@ fn verify_macos_staged_bundle(
         .status()
         .is_ok_and(|s| s.success());
     if !sign_ok {
-        return Err("安全校验失败：暂存应用包未通过 macOS 代码签名严格校验。".into());
+        return Err(crate::i18n::tr(
+            "安全校验失败：暂存应用包未通过 macOS 代码签名严格校验。",
+            "Security check failed: staged app bundle failed strict macOS code signature verification.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -406,16 +539,24 @@ fn spawn_macos_swap_helper(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("无法启动应用包替换助手: {e}"))
+    cmd.spawn().map(|_| ()).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Could not start the app bundle swap helper: {e}")
+        } else {
+            format!("无法启动应用包替换助手: {e}")
+        }
+    })
 }
 
 pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value, String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, args);
-        return Err("当前平台暂不支持自动应用暂存更新，请手动重启更新。".into());
+        return Err(crate::i18n::tr(
+            "当前平台暂不支持自动应用暂存更新，请手动重启更新。",
+            "Automatic staged updates are not yet supported on this platform. Please restart and update manually.",
+        )
+        .into());
     }
 
     #[cfg(target_os = "macos")]
@@ -423,21 +564,44 @@ pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value,
         let data_dir = app
             .path()
             .app_data_dir()
-            .map_err(|_| "无法定位应用数据目录。".to_owned())?
+            .map_err(|_| {
+                crate::i18n::tr(
+                    "无法定位应用数据目录。",
+                    "Could not locate the application data directory.",
+                )
+                .to_owned()
+            })?
             .join("agent");
         let manifest_path = data_dir.join(STAGED_UPDATE_FILENAME);
         let manifest: StagedUpdateManifest = if let Some(raw) = args.get("stagedUpdate") {
-            serde_json::from_value(raw.clone())
-                .map_err(|e| format!("暂存更新清单格式无效: {e}"))?
+            serde_json::from_value(raw.clone()).map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Invalid staged update manifest format: {e}")
+                } else {
+                    format!("暂存更新清单格式无效: {e}")
+                }
+            })?
         } else {
-            let raw = fs::read_to_string(&manifest_path)
-                .map_err(|_| "未找到暂存更新清单。".to_owned())?;
-            serde_json::from_str(&raw).map_err(|e| format!("暂存更新清单损坏: {e}"))?
+            let raw = fs::read_to_string(&manifest_path).map_err(|_| {
+                crate::i18n::tr("未找到暂存更新清单。", "Staged update manifest not found.")
+                    .to_owned()
+            })?;
+            serde_json::from_str(&raw).map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Staged update manifest is corrupted: {e}")
+                } else {
+                    format!("暂存更新清单损坏: {e}")
+                }
+            })?
         };
 
         let expected_bundle_id = app.config().identifier.as_str();
         if manifest.bundle_id != expected_bundle_id {
-            return Err("暂存更新清单的包标识与当前应用不匹配。".into());
+            return Err(crate::i18n::tr(
+                "暂存更新清单的包标识与当前应用不匹配。",
+                "Staged update manifest bundle identifier does not match the current app.",
+            )
+            .into());
         }
 
         let staged_path = PathBuf::from(&manifest.staged_bundle_path);
@@ -453,7 +617,10 @@ pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value,
             .and_then(Value::as_bool)
             .unwrap_or(!preserve_daemon);
 
-        let parent = target_path.parent().ok_or("无效的目标安装目录。")?;
+        let parent = target_path.parent().ok_or(crate::i18n::tr(
+            "无效的目标安装目录。",
+            "Invalid target installation directory.",
+        ))?;
         let backup_path = parent.join(format!(".Keyline.previous-{}.app", Uuid::new_v4().simple()));
 
         app.state::<crate::agent::AgentState>()
@@ -476,7 +643,13 @@ pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value,
                 thread::sleep(Duration::from_millis(80));
                 app_clone.exit(0);
             })
-            .map_err(|e| format!("无法调度应用平滑退出: {e}"))?;
+            .map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Could not schedule graceful app exit: {e}")
+                } else {
+                    format!("无法调度应用平滑退出: {e}")
+                }
+            })?;
 
         Ok(json!({
             "ok": true,

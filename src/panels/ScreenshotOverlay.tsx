@@ -50,6 +50,7 @@ import {
 } from "../shared/screenshot-annotations";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
+import { useI18n, tr as globalTr } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
 import "./screenshot-overlay.css";
 
@@ -107,13 +108,22 @@ interface QuickChip {
   kind: "peek";
 }
 
-const SHOT_PEEK_TWEAK_CHIPS = ["更精简", "提取待办", "翻译成中文", "翻译成英文"] as const;
+function getShotPeekTweakChips(): readonly string[] {
+  return [
+    globalTr("更精简", "More concise"),
+    globalTr("提取待办", "Extract action items"),
+    globalTr("翻译成中文", "Translate to Chinese"),
+    globalTr("翻译成英文", "Translate to English"),
+  ];
+}
 
-const SHOT_CHIPS: QuickChip[] = [
-  { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
-  { id: "translate", label: "翻译图文", actionId: "translate_image", kind: "peek" },
-  { id: "explain", label: "解释界面", actionId: "explain_image", kind: "peek" },
-];
+function getDefaultShotChips(): QuickChip[] {
+  return [
+    { id: "ocr", label: globalTr("提取文字", "Extract Text"), actionId: "ocr_image", kind: "peek" },
+    { id: "translate", label: globalTr("翻译图文", "Translate"), actionId: "translate_image", kind: "peek" },
+    { id: "explain", label: globalTr("解释界面", "Explain UI"), actionId: "explain_image", kind: "peek" },
+  ];
+}
 
 const HANDLES: HandleDir[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 const MIN_SELECTION = 8;
@@ -158,6 +168,7 @@ function resizeRect(
 }
 
 export function ScreenshotOverlay() {
+  const { tr, locale } = useI18n();
   const [session, setSession] = useState<ScreenshotSessionMeta | null>(null);
   const [quickActions, setQuickActions] = useState<QuickAction[] | undefined>(undefined);
   const [selection, setSelection] = useState<SelectionRect | null>(null);
@@ -272,7 +283,7 @@ export function ScreenshotOverlay() {
   }, []);
 
   const shotChips = useMemo<QuickChip[]>(() => {
-    if (!quickActions) return SHOT_CHIPS;
+    if (!quickActions) return getDefaultShotChips();
     const matched = selectInlineContextActions(["image"], "", {
       hasImage: true,
       playbooks: quickActions,
@@ -284,7 +295,7 @@ export function ScreenshotOverlay() {
       actionId: a.playbook?.id ?? a.id,
       kind: "peek" as const,
     }));
-  }, [quickActions]);
+  }, [quickActions, locale]);
 
   const loadSession = useCallback((meta: ScreenshotSessionMeta) => {
     abortQuickPeekStream();
@@ -352,17 +363,17 @@ export function ScreenshotOverlay() {
         } else if (payload.type === "done" && typeof payload.text === "string") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || "未生成可用内容。" }
+            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || globalTr("未生成可用内容。", "No usable content generated.") }
             : prev));
         } else if (payload.type === "aborted") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "done", output: prev.output || "已停止生成。" }
+            ? { ...prev, ...agentPatch, status: "done", output: prev.output || globalTr("已停止生成。", "Generation stopped.") }
             : prev));
         } else if (payload.type === "error") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "error", output: payload.error || "处理失败，请检查承接伙伴的执行引擎。" }
+            ? { ...prev, ...agentPatch, status: "error", output: payload.error || globalTr("处理失败，请检查承接伙伴的执行引擎。", "Processing failed. Please check the assigned Partner's runtime.") }
             : prev));
         }
       }),
@@ -544,17 +555,17 @@ export function ScreenshotOverlay() {
         });
       } else {
         const baked = await getFinalSelectionPng(true);
-        if (!baked) throw new Error("复制标注截图失败。");
+        if (!baked) throw new Error(tr("复制标注截图失败。", "Failed to copy annotated screenshot."));
       }
       dismissOverlay(true);
     } catch (failure) {
       setBusy(false);
       setStatusMsg({
         tone: "error",
-        text: typeof failure === "string" ? failure : "复制截图失败。",
+        text: typeof failure === "string" ? failure : tr("复制截图失败。", "Failed to copy screenshot."),
       });
     }
-  }, [annotations.length, busy, dismissOverlay, getFinalSelectionPng, selection, session]);
+  }, [annotations.length, busy, dismissOverlay, getFinalSelectionPng, selection, session, tr]);
 
   const copySelectionSilently = useCallback(async () => {
     if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return false;
@@ -601,10 +612,10 @@ export function ScreenshotOverlay() {
       setBusy(false);
       setStatusMsg({
         tone: "error",
-        text: typeof failure === "string" ? failure : "创建屏幕贴图失败。",
+        text: typeof failure === "string" ? failure : tr("创建屏幕贴图失败。", "Failed to pin screenshot to screen."),
       });
     }
-  }, [busy, dismissOverlay, getFinalSelectionPng, selection, session]);
+  }, [busy, dismissOverlay, getFinalSelectionPng, selection, session, tr]);
 
   const saveSelectionPng = useCallback(async () => {
     if (busy || !session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return;
@@ -621,17 +632,17 @@ export function ScreenshotOverlay() {
       });
       setBusy(false);
       if (saved) {
-        setStatusMsg({ tone: "ok", text: "已保存 PNG" });
+        setStatusMsg({ tone: "ok", text: tr("已保存 PNG", "Saved PNG") });
         window.setTimeout(() => dismissOverlay(true), 450);
       }
     } catch (failure) {
       setBusy(false);
       setStatusMsg({
         tone: "error",
-        text: typeof failure === "string" ? failure : "保存截图失败。",
+        text: typeof failure === "string" ? failure : tr("保存截图失败。", "Failed to save screenshot."),
       });
     }
-  }, [busy, dismissOverlay, getFinalSelectionPng, selection, session]);
+  }, [busy, dismissOverlay, getFinalSelectionPng, selection, session, tr]);
 
   const runQuickPeek = useCallback(async (opts: {
     title: string;
@@ -672,7 +683,7 @@ export function ScreenshotOverlay() {
           ...(prevPeek?.agentId ? { agentId: prevPeek.agentId } : {}),
           ...(prevPeek
             ? {
-                text: prevPeek.prompt || "请处理这张截图。",
+                text: prevPeek.prompt || tr("请处理这张截图。", "Please process this screenshot."),
                 followUp: {
                   previousOutput: prevPeek.output,
                   instruction: opts.prompt,
@@ -693,7 +704,7 @@ export function ScreenshotOverlay() {
             ...(res?.agentId ? { agentId: res.agentId } : {}),
             ...(res?.agentName ? { agentName: res.agentName } : {}),
             status: "done",
-            output: res?.result?.trim() || prev.output || "未生成可用内容。",
+            output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable content generated."),
             history: opts.isFollowUp
               ? [...nextHistory, { role: "user", content: opts.prompt }]
               : prev.history,
@@ -705,11 +716,11 @@ export function ScreenshotOverlay() {
         ? {
             ...prev,
             status: "error",
-            output: typeof failure === "string" ? failure : "快答失败，请检查承接伙伴的执行引擎配置。",
+            output: typeof failure === "string" ? failure : tr("快答失败，请检查承接伙伴的执行引擎配置。", "Quick answer failed. Please check the assigned Partner's runtime configuration."),
           }
         : prev));
     }
-  }, [abortQuickPeekStream, getFinalSelectionPng, quickPeek]);
+  }, [abortQuickPeekStream, getFinalSelectionPng, quickPeek, tr]);
 
   const handoffToDesk = useCallback(async () => {
     const cropped = await getFinalSelectionPng(false);
@@ -718,11 +729,13 @@ export function ScreenshotOverlay() {
     const typed = text.trim();
     const draft = quickPeek
       ? [
-          quickPeek.displayPrompt ? `问题：${quickPeek.displayPrompt}` : "",
-          quickPeek.output ? `初步结果：\n${quickPeek.output}` : "",
-          typed ? `进一步需求：${typed}` : "请基于这张截图和初步结果继续深入协助我。",
+          quickPeek.displayPrompt ? tr("问题：{prompt}", "Question: {prompt}", { prompt: quickPeek.displayPrompt }) : "",
+          quickPeek.output ? tr("初步结果：\n{output}", "Initial result:\n{output}", { output: quickPeek.output }) : "",
+          typed
+            ? tr("进一步需求：{typed}", "Follow-up request: {typed}", { typed })
+            : tr("请基于这张截图和初步结果继续深入协助我。", "Please continue helping me in depth based on this screenshot and the initial result."),
         ].filter(Boolean).join("\n\n")
-      : (typed || "请查看这张截图并协助处理。");
+      : (typed || tr("请查看这张截图并协助处理。", "Please review this screenshot and help handle it."));
     try {
       await invoke("agent_workspace_open", {
         target: {
@@ -743,10 +756,10 @@ export function ScreenshotOverlay() {
     } catch (failure) {
       setStatusMsg({
         tone: "error",
-        text: typeof failure === "string" ? failure : "打开指挥台失败。",
+        text: typeof failure === "string" ? failure : tr("打开指挥台失败。", "Failed to open Workspace."),
       });
     }
-  }, [abortQuickPeekStream, getFinalSelectionPng, dismissOverlay, quickPeek, text]);
+  }, [abortQuickPeekStream, getFinalSelectionPng, dismissOverlay, quickPeek, text, tr]);
 
   const dispatchShotAsTask = useCallback(async () => {
     const cropped = await getFinalSelectionPng(false);
@@ -756,17 +769,19 @@ export function ScreenshotOverlay() {
     const typed = text.trim();
     const body = quickPeek
       ? [
-          quickPeek.displayPrompt ? `问题：${quickPeek.displayPrompt}` : "",
-          quickPeek.output ? `初步结果：\n${quickPeek.output}` : "",
-          typed ? `进一步要求：${typed}` : "请基于这张截图与初步结果继续推进并交付完整结论。",
+          quickPeek.displayPrompt ? tr("问题：{prompt}", "Question: {prompt}", { prompt: quickPeek.displayPrompt }) : "",
+          quickPeek.output ? tr("初步结果：\n{output}", "Initial result:\n{output}", { output: quickPeek.output }) : "",
+          typed
+            ? tr("进一步要求：{typed}", "Follow-up requirements: {typed}", { typed })
+            : tr("请基于这张截图与初步结果继续推进并交付完整结论。", "Please continue based on this screenshot and initial result and deliver a complete conclusion."),
         ].filter(Boolean).join("\n\n")
-      : (typed || "请处理这张截图并交付完整结论。");
+      : (typed || tr("请处理这张截图并交付完整结论。", "Please process this screenshot and deliver a complete conclusion."));
     try {
       await invoke("agent_workspace_rpc", {
         method: "matter_create",
         args: {
           requestId: crypto.randomUUID(),
-          title: (typed || quickPeek?.displayPrompt || "处理截图").slice(0, 48),
+          title: (typed || quickPeek?.displayPrompt || tr("处理截图", "Process Screenshot")).slice(0, 48),
           autoTitle: true,
           text: body,
           ...(quickPeek?.agentId ? { ownerAgentId: quickPeek.agentId } : {}),
@@ -780,16 +795,16 @@ export function ScreenshotOverlay() {
           ],
         },
       });
-      setStatusMsg({ tone: "ok", text: "已派发为后台任务" });
+      setStatusMsg({ tone: "ok", text: tr("已派发为后台任务", "Dispatched as background task") });
       window.setTimeout(() => dismissOverlay(true), 600);
     } catch (failure) {
       setBusy(false);
       setStatusMsg({
         tone: "error",
-        text: typeof failure === "string" ? failure : "派发后台任务失败。",
+        text: typeof failure === "string" ? failure : tr("派发后台任务失败。", "Failed to dispatch background task."),
       });
     }
-  }, [abortQuickPeekStream, busy, getFinalSelectionPng, dismissOverlay, quickPeek, text]);
+  }, [abortQuickPeekStream, busy, getFinalSelectionPng, dismissOverlay, quickPeek, text, tr]);
 
   const triggerChip = useCallback(async (chip: QuickChip) => {
     if (busy) return;
@@ -1094,7 +1109,7 @@ export function ScreenshotOverlay() {
     }
     const isFollowUp = Boolean(quickPeek && quickPeek.status === "done");
     void runQuickPeek({
-      title: isFollowUp ? quickPeek!.title : "截屏闪派",
+      title: isFollowUp ? quickPeek!.title : tr("截屏闪派", "Screenshot Quick Dispatch"),
       actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
       prompt: trimmed,
       isFollowUp,
@@ -1112,7 +1127,7 @@ export function ScreenshotOverlay() {
       }
       const isFollowUp = Boolean(quickPeek && quickPeek.status === "done");
       void runQuickPeek({
-        title: isFollowUp ? quickPeek!.title : "截屏闪派",
+        title: isFollowUp ? quickPeek!.title : tr("截屏闪派", "Screenshot Quick Dispatch"),
         actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
         prompt: trimmed,
         isFollowUp,
@@ -1166,11 +1181,11 @@ export function ScreenshotOverlay() {
   }, [annotations, draftAnnotation]);
 
   const activeToolHint = useMemo(() => {
-    if (activeTool === "rect") return "框选标注 · Esc 退出";
-    if (activeTool === "arrow") return "箭头标注 · Esc 退出";
-    if (activeTool === "mosaic") return "马赛克打码 · 不泄露原图";
+    if (activeTool === "rect") return tr("框选标注 · Esc 退出", "Rectangle · Esc to exit");
+    if (activeTool === "arrow") return tr("箭头标注 · Esc 退出", "Arrow · Esc to exit");
+    if (activeTool === "mosaic") return tr("马赛克打码 · 不泄露原图", "Mosaic Blur · Original pixels erased");
     return null;
-  }, [activeTool]);
+  }, [activeTool, tr]);
 
   const sizeBadgePos = useMemo(() => {
     if (!selection) return { left: 0, top: 0 };
@@ -1215,7 +1230,11 @@ export function ScreenshotOverlay() {
         <>
           <div className="shot-initial-mask" aria-hidden="true" />
           <div className="shot-guide-pill" aria-hidden="true">
-            拖拽框选区域 · {mac ? "⌘A" : "Ctrl+A"} 全屏 · Esc 取消
+            {tr(
+              "拖拽框选区域 · {shortcut} 全屏 · Esc 取消",
+              "Drag to select area · {shortcut} Full screen · Esc to cancel",
+              { shortcut: mac ? "⌘A" : "Ctrl+A" },
+            )}
           </div>
         </>
       )}
@@ -1366,8 +1385,8 @@ export function ScreenshotOverlay() {
               value={text}
               placeholder={
                 quickPeek
-                  ? "继续追问或微调，如「翻成英文」「精简为 3 条」…"
-                  : "问这张截图…（直接回车复制截图）"
+                  ? tr("继续追问或微调，如「翻成英文」「精简为 3 条」…", "Ask a follow-up or tweak, e.g. \"Translate to English\", \"Summarize in 3 bullets\"…")
+                  : tr("问这张截图…（直接回车复制截图）", "Ask about this screenshot… (Press Enter to copy)")
               }
               onChange={(event) => {
                 setText(event.target.value);
@@ -1379,13 +1398,13 @@ export function ScreenshotOverlay() {
               onKeyDown={handleInputKeyDown}
             />
 
-            <Tooltip content={voice.listening ? "停止语音输入" : "语音输入"} placement="up" renderAnchor={(props) => (
+            <Tooltip content={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="shot-mic-btn"
                 data-active={voice.listening || undefined}
-                aria-label={voice.listening ? "停止语音输入" : "语音输入"}
+                aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => voice.toggle()}
               >
@@ -1397,13 +1416,13 @@ export function ScreenshotOverlay() {
               </button>
             )} />
 
-            <Tooltip content="发送提问 (↵)" placement="up" renderAnchor={(props) => (
+            <Tooltip content={tr("发送提问 (↵)", "Send question (↵)")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
                 type="submit"
                 className="shot-send-btn"
                 disabled={busy || !text.trim()}
-                aria-label="发送提问"
+                aria-label={tr("发送提问", "Send question")}
                 onMouseDown={(event) => event.preventDefault()}
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
@@ -1416,7 +1435,7 @@ export function ScreenshotOverlay() {
 
           {!quickPeek ? (
             <div className="shot-actions-row">
-              <div className="shot-chips" role="toolbar" aria-label="截图快捷动作">
+              <div className="shot-chips" role="toolbar" aria-label={tr("截图快捷动作", "Screenshot quick actions")}>
                 {shotChips.map((chip, idx) => (
                   <button
                     key={chip.id}
@@ -1433,15 +1452,15 @@ export function ScreenshotOverlay() {
               </div>
 
               <div className="shot-right-group">
-                <div className="shot-tool-group" role="group" aria-label="轻批注与隐私打码">
-                  <Tooltip content="框选重点 (R)" placement="up" renderAnchor={(props) => (
+                <div className="shot-tool-group" role="group" aria-label={tr("轻批注与隐私打码", "Quick annotations and privacy blur")}>
+                  <Tooltip content={tr("框选重点 (R)", "Highlight Rectangle (R)")} placement="up" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="shot-icon-btn"
                       data-active={activeTool === "rect" || undefined}
                       style={activeTool === "rect" ? { color: annotationColor } : undefined}
-                      aria-label="框选重点"
+                      aria-label={tr("框选重点", "Highlight Rectangle")}
                       aria-pressed={activeTool === "rect"}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => toggleAnnotationTool("rect")}
@@ -1452,14 +1471,14 @@ export function ScreenshotOverlay() {
                     </button>
                   )} />
 
-                  <Tooltip content="箭头标注 (A)" placement="up" renderAnchor={(props) => (
+                  <Tooltip content={tr("箭头标注 (A)", "Arrow Annotation (A)")} placement="up" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="shot-icon-btn"
                       data-active={activeTool === "arrow" || undefined}
                       style={activeTool === "arrow" ? { color: annotationColor } : undefined}
-                      aria-label="箭头标注"
+                      aria-label={tr("箭头标注", "Arrow Annotation")}
                       aria-pressed={activeTool === "arrow"}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => toggleAnnotationTool("arrow")}
@@ -1471,13 +1490,13 @@ export function ScreenshotOverlay() {
                     </button>
                   )} />
 
-                  <Tooltip content="马赛克打码 (M) · 复制与发给伙伴前彻底抹除原图" placement="up" renderAnchor={(props) => (
+                  <Tooltip content={tr("马赛克打码 (M) · 复制与发给伙伴前彻底抹除原图", "Mosaic Blur (M) · Permanently erases pixels before copying or sending to Partner")} placement="up" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="shot-icon-btn"
                       data-active={activeTool === "mosaic" || undefined}
-                      aria-label="马赛克打码"
+                      aria-label={tr("马赛克打码", "Mosaic Blur")}
                       aria-pressed={activeTool === "mosaic"}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => toggleAnnotationTool("mosaic")}
@@ -1493,7 +1512,9 @@ export function ScreenshotOverlay() {
                   )} />
 
                   <Tooltip
-                    content={annotations.length > 0 ? `撤销上一步标注 (${mac ? "⌘Z" : "Ctrl+Z"})` : "暂无可撤销标注"}
+                    content={annotations.length > 0
+                      ? tr("撤销上一步标注 ({shortcut})", "Undo last annotation ({shortcut})", { shortcut: mac ? "⌘Z" : "Ctrl+Z" })
+                      : tr("暂无可撤销标注", "No annotations to undo")}
                     placement="up"
                     renderAnchor={(props) => (
                       <button
@@ -1501,7 +1522,7 @@ export function ScreenshotOverlay() {
                         type="button"
                         className="shot-icon-btn"
                         disabled={annotations.length === 0}
-                        aria-label="撤销标注"
+                        aria-label={tr("撤销标注", "Undo annotation")}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={undoAnnotation}
                       >
@@ -1518,24 +1539,31 @@ export function ScreenshotOverlay() {
                       className="shot-color-popover"
                       data-placement={barLayout.colorPopoverPlacement}
                       role="radiogroup"
-                      aria-label="标注颜色"
+                      aria-label={tr("标注颜色", "Annotation color")}
                     >
-                      {ANNOTATION_COLORS.map((swatch) => (
-                        <button
-                          key={swatch.id}
-                          type="button"
-                          className="shot-color-swatch"
-                          data-selected={annotationColor === swatch.value || undefined}
-                          title={swatch.label}
-                          aria-label={swatch.label}
-                          aria-checked={annotationColor === swatch.value}
-                          role="radio"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => setAnnotationColor(swatch.value)}
-                        >
-                          <span className="shot-color-fill" style={{ background: swatch.value }} />
-                        </button>
-                      ))}
+                      {ANNOTATION_COLORS.map((swatch) => {
+                        const swatchLabel = swatch.id === "red"
+                          ? tr("红色", "Red")
+                          : swatch.id === "amber"
+                            ? tr("橙黄", "Amber")
+                            : tr("蓝色", "Blue");
+                        return (
+                          <button
+                            key={swatch.id}
+                            type="button"
+                            className="shot-color-swatch"
+                            data-selected={annotationColor === swatch.value || undefined}
+                            title={swatchLabel}
+                            aria-label={swatchLabel}
+                            aria-checked={annotationColor === swatch.value}
+                            role="radio"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => setAnnotationColor(swatch.value)}
+                          >
+                            <span className="shot-color-fill" style={{ background: swatch.value }} />
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1543,13 +1571,13 @@ export function ScreenshotOverlay() {
                 <span className="shot-sep" aria-hidden="true" />
 
                 <div className="shot-btn-pair">
-                  <Tooltip content="钉在屏幕置顶参考 (P)" placement="up" renderAnchor={(props) => (
+                  <Tooltip content={tr("钉在屏幕置顶参考 (P)", "Pin on Screen (P)")} placement="up" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="shot-icon-btn"
                       disabled={busy}
-                      aria-label="钉在屏幕"
+                      aria-label={tr("钉在屏幕", "Pin on screen")}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => { void pinSelectionToScreen(); }}
                     >
@@ -1560,13 +1588,13 @@ export function ScreenshotOverlay() {
                     </button>
                   )} />
 
-                  <Tooltip content={`保存为 PNG (${mac ? "⌘S" : "Ctrl+S"})`} placement="up" renderAnchor={(props) => (
+                  <Tooltip content={tr("保存为 PNG ({shortcut})", "Save as PNG ({shortcut})", { shortcut: mac ? "⌘S" : "Ctrl+S" })} placement="up" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="shot-icon-btn"
                       disabled={busy}
-                      aria-label="保存 PNG"
+                      aria-label={tr("保存 PNG", "Save PNG")}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => { void saveSelectionPng(); }}
                     >
@@ -1582,13 +1610,13 @@ export function ScreenshotOverlay() {
                 <span className="shot-sep" aria-hidden="true" />
 
                 <div className="shot-btn-pair">
-                  <Tooltip content="取消截屏 (Esc)" placement="up" renderAnchor={(props) => (
+                  <Tooltip content={tr("取消截屏 (Esc)", "Cancel screenshot (Esc)")} placement="up" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="shot-icon-btn"
                       data-kind="cancel"
-                      aria-label="取消截屏"
+                      aria-label={tr("取消截屏", "Cancel screenshot")}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => dismissOverlay(true)}
                     >
@@ -1598,14 +1626,14 @@ export function ScreenshotOverlay() {
                       </svg>
                     </button>
                   )} />
-                  <Tooltip content={`复制截图并完成 (↵ / ${mac ? "⌘C" : "Ctrl+C"})`} placement="up" renderAnchor={(props) => (
+                  <Tooltip content={tr("复制截图并完成 (↵ / {shortcut})", "Copy screenshot & finish (↵ / {shortcut})", { shortcut: mac ? "⌘C" : "Ctrl+C" })} placement="up" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="shot-icon-btn"
                       data-kind="confirm"
                       disabled={busy}
-                      aria-label="复制截图并完成"
+                      aria-label={tr("复制截图并完成", "Copy screenshot and finish")}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => { void copySelectionAndClose(); }}
                     >
@@ -1634,7 +1662,7 @@ export function ScreenshotOverlay() {
                   {quickPeek.status === "running" && !quickPeek.output ? (
                     <div className="shot-peek-loading" role="status">
                       <span className="shot-peek-dot" aria-hidden="true" />
-                      <span>正在分析截图…</span>
+                      <span>{tr("正在分析截图…", "Analyzing screenshot…")}</span>
                     </div>
                   ) : quickPeek.status === "error" ? (
                     <div className="shot-peek-error">{quickPeek.output}</div>
@@ -1648,8 +1676,8 @@ export function ScreenshotOverlay() {
                         {quickPeek.status === "streaming" && <span className="shot-peek-cursor" aria-hidden="true" />}
                       </div>
                       {quickPeek.status === "done" && (
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }} role="group" aria-label="快捷微调">
-                          {SHOT_PEEK_TWEAK_CHIPS.map((chip) => (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }} role="group" aria-label={tr("快捷微调", "Quick tweaks")}>
+                          {getShotPeekTweakChips().map((chip) => (
                             <button
                               key={chip}
                               type="button"
@@ -1689,7 +1717,7 @@ export function ScreenshotOverlay() {
                     }).catch(() => {});
                   }}
                 >
-                  {quickPeek.copied ? "已复制回答" : "复制回答"}
+                  {quickPeek.copied ? tr("已复制回答", "Copied Answer") : tr("复制回答", "Copy Answer")}
                 </button>
 
                 <button
@@ -1705,7 +1733,7 @@ export function ScreenshotOverlay() {
                     });
                   }}
                 >
-                  {quickPeek.copiedImage ? "已复制截图" : "复制截图"}
+                  {quickPeek.copiedImage ? tr("已复制截图", "Copied Image") : tr("复制截图", "Copy Image")}
                 </button>
 
                 <button
@@ -1715,7 +1743,7 @@ export function ScreenshotOverlay() {
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => { void pinSelectionToScreen(); }}
                 >
-                  钉在屏幕
+                  {tr("钉在屏幕", "Pin on Screen")}
                 </button>
 
                 <button
@@ -1725,7 +1753,7 @@ export function ScreenshotOverlay() {
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => { void dispatchShotAsTask(); }}
                 >
-                  + 后台任务
+                  {tr("+ 后台任务", "+ Background Task")}
                 </button>
 
                 <div className="shot-right-group">
@@ -1736,7 +1764,7 @@ export function ScreenshotOverlay() {
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => abortQuickPeekStream()}
                     >
-                      停止
+                      {tr("停止", "Stop")}
                     </button>
                   ) : (
                     <button
@@ -1748,18 +1776,18 @@ export function ScreenshotOverlay() {
                         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
                       }}
                     >
-                      返回
+                      {tr("返回", "Back")}
                     </button>
                   )}
 
                   <button
                     type="button"
                     className="shot-footer-primary"
-                    title={`转入指挥台深聊 (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                    title={tr("转入指挥台深聊 ({shortcut})", "Continue in Workspace ({shortcut})", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => { void handoffToDesk(); }}
                   >
-                    继续深聊 {mac ? "⌘↵" : "Ctrl+↵"}
+                    {tr("继续深聊", "Continue Chat")} {mac ? "⌘↵" : "Ctrl+↵"}
                   </button>
                 </div>
               </footer>

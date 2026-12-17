@@ -7,6 +7,7 @@ import type {
   MatterLedgerTurnDelta,
   MatterWorkingLedger,
 } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export type LedgerTone = "done" | "ready" | "busy" | "accent" | "warn" | "muted" | "error";
 
@@ -14,12 +15,36 @@ export const LEDGER_ITEM_STATUS_META: Record<
   MatterLedgerItemStatus,
   { label: string; shortLabel: string; tone: LedgerTone }
 > = {
-  done: { label: "已完成", shortLabel: "完成", tone: "done" },
-  partial: { label: "部分完成", shortLabel: "部分", tone: "warn" },
-  in_progress: { label: "进行中", shortLabel: "进行中", tone: "busy" },
-  todo: { label: "待开始", shortLabel: "待开始", tone: "muted" },
-  deferred: { label: "已暂缓", shortLabel: "暂缓", tone: "muted" },
-  blocked: { label: "已阻塞", shortLabel: "阻塞", tone: "error" },
+  done: {
+    get label() { return tr("已完成", "Done"); },
+    get shortLabel() { return tr("完成", "Done"); },
+    tone: "done",
+  },
+  partial: {
+    get label() { return tr("部分完成", "Partially Done"); },
+    get shortLabel() { return tr("部分", "Partial"); },
+    tone: "warn",
+  },
+  in_progress: {
+    get label() { return tr("进行中", "In Progress"); },
+    get shortLabel() { return tr("进行中", "In Progress"); },
+    tone: "busy",
+  },
+  todo: {
+    get label() { return tr("待开始", "To Do"); },
+    get shortLabel() { return tr("待开始", "To Do"); },
+    tone: "muted",
+  },
+  deferred: {
+    get label() { return tr("已暂缓", "Deferred"); },
+    get shortLabel() { return tr("暂缓", "Deferred"); },
+    tone: "muted",
+  },
+  blocked: {
+    get label() { return tr("已阻塞", "Blocked"); },
+    get shortLabel() { return tr("阻塞", "Blocked"); },
+    tone: "error",
+  },
 };
 
 export const LEDGER_ITEM_STATUS_ORDER: readonly MatterLedgerItemStatus[] = [
@@ -35,12 +60,12 @@ export const LEDGER_DELIVERABLE_STATUS_META: Record<
   MatterLedgerDeliverableStatus,
   { label: string; tone: LedgerTone }
 > = {
-  draft: { label: "草稿", tone: "warn" },
-  open: { label: "未合入", tone: "busy" },
-  merged: { label: "已合入", tone: "done" },
-  closed: { label: "已关闭", tone: "muted" },
-  ready: { label: "已生成", tone: "done" },
-  unknown: { label: "待核对", tone: "muted" },
+  draft: { get label() { return tr("草稿", "Draft"); }, tone: "warn" },
+  open: { get label() { return tr("未合入", "Open"); }, tone: "busy" },
+  merged: { get label() { return tr("已合入", "Merged"); }, tone: "done" },
+  closed: { get label() { return tr("已关闭", "Closed"); }, tone: "muted" },
+  ready: { get label() { return tr("已生成", "Ready"); }, tone: "done" },
+  unknown: { get label() { return tr("待核对", "Needs Check"); }, tone: "muted" },
 };
 
 export const LEDGER_DELIVERABLE_STATUS_ORDER: readonly MatterLedgerDeliverableStatus[] = [
@@ -56,9 +81,9 @@ export const LEDGER_DECISION_KIND_META: Record<
   MatterLedgerDecisionKind,
   { label: string; tone: LedgerTone }
 > = {
-  decided: { label: "拍板", tone: "accent" },
-  deferred: { label: "暂缓", tone: "warn" },
-  constraint: { label: "约定", tone: "muted" },
+  decided: { get label() { return tr("拍板", "Decided"); }, tone: "accent" },
+  deferred: { get label() { return tr("暂缓", "Deferred"); }, tone: "warn" },
+  constraint: { get label() { return tr("约定", "Constraint"); }, tone: "muted" },
 };
 
 export interface MatterLedgerPresentation {
@@ -153,22 +178,62 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
     : (totalItems > 0 && doneCount > 0 ? 100 : 0);
 
   const headerChipLabel = totalItems > 0
-    ? `进度 ${doneCount}/${totalItems}`
+    ? tr("进度 {done}/{total}", "Progress {done}/{total}", { done: doneCount, total: totalItems })
     : totalDeliverables > 0
-      ? `产出 ${totalDeliverables}`
+      ? (totalDeliverables === 1
+        ? tr("产出 {count}", "1 deliverable", { count: totalDeliverables })
+        : tr("产出 {count}", "{count} deliverables", { count: totalDeliverables }))
       : "";
 
   const globalParts: string[] = [];
-  if (totalItems > 0) globalParts.push(`共 ${totalItems} 项（${doneCount} 完成）`);
-  if (openDeliverableCount > 0) globalParts.push(`${openDeliverableCount} 个未合入产出`);
-  else if (totalDeliverables > 0) globalParts.push(`${totalDeliverables} 个产出`);
+  if (totalItems > 0) {
+    globalParts.push(
+      totalItems === 1
+        ? tr("共 {total} 项（{done} 完成）", "1 item ({done} done)", { total: totalItems, done: doneCount })
+        : tr("共 {total} 项（{done} 完成）", "{total} items ({done} done)", { total: totalItems, done: doneCount }),
+    );
+  }
+  if (openDeliverableCount > 0) {
+    globalParts.push(
+      openDeliverableCount === 1
+        ? tr("{count} 个未合入产出", "1 open deliverable", { count: openDeliverableCount })
+        : tr("{count} 个未合入产出", "{count} open deliverables", { count: openDeliverableCount }),
+    );
+  } else if (totalDeliverables > 0) {
+    globalParts.push(
+      totalDeliverables === 1
+        ? tr("{count} 个产出", "1 deliverable", { count: totalDeliverables })
+        : tr("{count} 个产出", "{count} deliverables", { count: totalDeliverables }),
+    );
+  }
   const compactGlobalLabel = globalParts.join(" · ");
 
   const openLoopParts: string[] = [];
-  if (openDeliverableCount > 0) openLoopParts.push(`${openDeliverableCount} 个外部产出尚未合入`);
-  if (blockedCount > 0) openLoopParts.push(`${blockedCount} 项阻塞`);
-  if (partialCount + inProgressCount > 0) openLoopParts.push(`${partialCount + inProgressCount} 项待补全`);
-  const openLoopWarning = openLoopParts.length > 0 ? `未闭环：${openLoopParts.join(" · ")}` : null;
+  if (openDeliverableCount > 0) {
+    openLoopParts.push(
+      openDeliverableCount === 1
+        ? tr("{count} 个外部产出尚未合入", "1 external deliverable not yet merged", { count: openDeliverableCount })
+        : tr("{count} 个外部产出尚未合入", "{count} external deliverables not yet merged", { count: openDeliverableCount }),
+    );
+  }
+  if (blockedCount > 0) {
+    openLoopParts.push(
+      blockedCount === 1
+        ? tr("{count} 项阻塞", "1 blocked", { count: blockedCount })
+        : tr("{count} 项阻塞", "{count} blocked", { count: blockedCount }),
+    );
+  }
+  if (partialCount + inProgressCount > 0) {
+    const pendingCount = partialCount + inProgressCount;
+    openLoopParts.push(
+      pendingCount === 1
+        ? tr("{count} 项待补全", "1 incomplete", { count: pendingCount })
+        : tr("{count} 项待补全", "{count} incomplete", { count: pendingCount }),
+    );
+  }
+  const openLoopWarning = openLoopParts.length > 0
+    ? tr("未闭环：{details}", "Open loops: {details}", { details: openLoopParts.join(" · ") })
+    : null;
 
   return {
     hasContent,
@@ -200,11 +265,23 @@ export function buildContinueItemPrompt(
   const linked = (item.deliverableIds ?? [])
     .map((id) => deliverablesById?.get(id)?.label)
     .filter((label): label is string => Boolean(label));
-  const delSuffix = linked.length > 0 ? `（关联产出：${linked.join("、")}）` : "";
+  const delSuffix = linked.length > 0
+    ? tr("（关联产出：{items}）", " (linked deliverables: {items})", {
+      items: linked.join(tr("、", ", ")),
+    })
+    : "";
   if (item.status === "deferred") {
-    return `现在解除暂缓，开始处理工作项「${item.title}」${delSuffix}：`;
+    return tr(
+      "现在解除暂缓，开始处理工作项「{title}」{delSuffix}：",
+      "Un-defer and start working on item \"{title}\"{delSuffix}:",
+      { title: item.title, delSuffix },
+    );
   }
-  return `围绕工作项「${item.title}」${delSuffix}继续推进：`;
+  return tr(
+    "围绕工作项「{title}」{delSuffix}继续推进：",
+    "Continue working on item \"{title}\"{delSuffix}:",
+    { title: item.title, delSuffix },
+  );
 }
 
 export function buildVerifyDeliverablesPrompt(deliverables: readonly MatterLedgerDeliverable[]): string {
@@ -213,12 +290,19 @@ export function buildVerifyDeliverablesPrompt(deliverables: readonly MatterLedge
     .slice(0, 10);
   const list = (targets.length > 0 ? targets : deliverables.slice(0, 10))
     .map((d) => d.label)
-    .join("、");
-  return `请核对以下外部产出的最新远端状态（草稿 / 待合入 / 已合入 / 已关闭），并调用 matter_ledger_update 同步更新任务进度：${list}。`;
+    .join(tr("、", ", "));
+  return tr(
+    "请核对以下外部产出的最新远端状态（草稿 / 待合入 / 已合入 / 已关闭），并调用 matter_ledger_update 同步更新任务进度：{list}。",
+    "Please verify the latest remote status (draft / open / merged / closed) for the following external deliverables and call matter_ledger_update to sync task progress: {list}.",
+    { list },
+  );
 }
 
 export function buildSyncLedgerPrompt(): string {
-  return "请基于本任务目前的全部对话与改动，梳理出完整的事项清单（区分已完成 / 部分完成 / 进行中 / 暂缓 / 阻塞）、所有关联的外部产出（MR/PR/分支/文档及其状态）以及已拍板或暂缓的决策，调用 matter_ledger_update 写入任务进度，并用一句简短确认回复即可。";
+  return tr(
+    "请基于本任务目前的全部对话与改动，梳理出完整的事项清单（区分已完成 / 部分完成 / 进行中 / 暂缓 / 阻塞）、所有关联的外部产出（MR/PR/分支/文档及其状态）以及已拍板或暂缓的决策，调用 matter_ledger_update 写入任务进度，并用一句简短确认回复即可。",
+    "Based on all conversation history and changes in this task so far, compile a complete checklist of items (categorized as done / partial / in_progress / deferred / blocked), all linked external deliverables (MR/PR/branch/doc and their status), and any decided or deferred decisions. Call matter_ledger_update to record task progress, and reply with a brief one-sentence confirmation.",
+  );
 }
 
 export type MatterOverviewTabId = "items" | "deliverables" | "subtasks" | "info";

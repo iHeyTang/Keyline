@@ -1,4 +1,5 @@
 import type { QuickAction, TaskProject, ToolRegistryRecord, ToolScopeMode } from "../../packages/agent/protocol.ts";
+import { tr } from "./i18n.ts";
 
 export interface ScopedProjectToolGroup {
   project: TaskProject;
@@ -49,31 +50,31 @@ export interface AppRulePreset {
 }
 
 export const APP_RULE_PRESETS: readonly AppRulePreset[] = [
-  { label: "飞书", tokens: ["飞书", "feishu", "lark", "com.electron.lark", "com.bytedance.lark"] },
-  { label: "微信", tokens: ["微信", "wechat", "com.tencent.xinwechat"] },
+  { get label() { return tr("飞书", "Feishu"); }, tokens: ["飞书", "feishu", "lark", "com.electron.lark", "com.bytedance.lark"] },
+  { get label() { return tr("微信", "WeChat"); }, tokens: ["微信", "wechat", "com.tencent.xinwechat"] },
   {
-    label: "浏览器",
+    get label() { return tr("浏览器", "Browser"); },
     tokens: [
       "浏览器", "browser", "chrome", "google chrome", "safari", "arc", "edge", "microsoft edge", "firefox", "brave", "dia",
       "com.google.chrome", "com.apple.safari", "company.thebrowser.browser", "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.browser",
     ],
   },
   {
-    label: "代码编辑器",
+    get label() { return tr("代码编辑器", "Code Editor"); },
     tokens: [
-      "代码编辑器", "编辑器", "cursor", "vscode", "visual studio code", "code", "xcode", "zed", "jetbrains", "intellij", "webstorm", "pycharm", "goland", "clion",
+      "代码编辑器", "编辑器", "code editor", "editor", "cursor", "vscode", "visual studio code", "code", "xcode", "zed", "jetbrains", "intellij", "webstorm", "pycharm", "goland", "clion",
       "com.todesktop.230313mzl4w4u92", "com.microsoft.vscode", "com.apple.dt.xcode", "dev.zed.zed", "com.jetbrains",
     ],
   },
   {
-    label: "终端",
+    get label() { return tr("终端", "Terminal"); },
     tokens: [
       "终端", "terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "wezterm",
       "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
     ],
   },
-  { label: "邮件", tokens: ["邮件", "mail", "outlook", "spark", "mimestream", "com.apple.mail", "com.microsoft.outlook"] },
-  { label: "钉钉", tokens: ["钉钉", "dingtalk", "com.alibaba.dingtalk"] },
+  { get label() { return tr("邮件", "Mail"); }, tokens: ["邮件", "mail", "outlook", "spark", "mimestream", "com.apple.mail", "com.microsoft.outlook"] },
+  { get label() { return tr("钉钉", "DingTalk"); }, tokens: ["钉钉", "dingtalk", "com.alibaba.dingtalk"] },
   { label: "Slack", tokens: ["slack", "com.tinyspeck.slackmacgap"] },
   { label: "Notion", tokens: ["notion", "notion.id"] },
 ];
@@ -271,7 +272,7 @@ export function matchProjectFromDesktopContext(
         const pathScore = 100 + Math.min(20, Math.floor(longestMatchLen / 10));
         if (pathScore > score) {
           score = pathScore;
-          reason = "目录命中";
+          reason = tr("目录命中", "Directory match");
         }
       }
     }
@@ -290,7 +291,7 @@ export function matchProjectFromDesktopContext(
         const urlScore = 85 + Math.min(12, Math.floor(bestUrlLen / 8));
         if (urlScore > score) {
           score = urlScore;
-          reason = "关联网址命中";
+          reason = tr("关联网址命中", "Linked URL match");
         }
       }
     }
@@ -309,7 +310,7 @@ export function matchProjectFromDesktopContext(
       for (const token of repoTokens) {
         if (urlSegments.includes(token)) {
           score = 65;
-          reason = "页面路径命中";
+          reason = tr("页面路径命中", "Page URL path match");
           break;
         }
       }
@@ -320,13 +321,13 @@ export function matchProjectFromDesktopContext(
       const dirBase = project.defaultCwd?.trim() ? pathBasename(project.defaultCwd) : "";
       if (dirBase && titles.some((t) => titleContainsProjectToken(t, dirBase))) {
         score = 54;
-        reason = "窗口标题命中";
+        reason = tr("窗口标题命中", "Window title match");
       } else if (project.name.trim() && titles.some((t) => titleContainsProjectToken(t, project.name))) {
         score = 50;
-        reason = "窗口标题命中";
+        reason = tr("窗口标题命中", "Window title match");
       } else if (project.slug?.trim() && titles.some((t) => titleContainsProjectToken(t, project.slug!))) {
         score = 46;
-        reason = "窗口标题命中";
+        reason = tr("窗口标题命中", "Window title match");
       }
     }
 

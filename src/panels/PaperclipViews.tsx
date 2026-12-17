@@ -79,6 +79,8 @@ import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { buildTaskRailFilterChips } from "./task-rail-filter-model";
 import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
+import { GeneralPreferences } from "../settings/GeneralPreferences";
+import { useI18n, tr, trFor, type ResolvedLocale } from "../shared/i18n";
 
 const AccountSettings = lazy(() =>
   import("../settings/AccountSettings").then(({ AccountSettings }) => ({ default: AccountSettings })),
@@ -111,6 +113,7 @@ const PluginsSettings = lazy(() =>
 );
 
 export type SettingsPageId =
+  | "general"
   | "account"
   | "runtimes"
   | "skills"
@@ -152,7 +155,7 @@ const RISKY_EXTENSION_IDS = new Set([
 
 function formatShortTime(ts: number): string {
   const diff = Date.now() - ts;
-  if (diff < 60_000) return "刚刚";
+  if (diff < 60_000) return tr("刚刚", "Just now");
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
   const d = new Date(ts);
@@ -183,7 +186,7 @@ export function agentTone(agent?: AgentProfile): string {
 }
 
 function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
-  if (!provider) return "未绑定引擎";
+  if (!provider) return tr("未绑定引擎", "No runtime bound");
   const ver = provider.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
   if (provider.preset === "codex") return ver ? `Codex ${ver}` : "Codex CLI";
   if (provider.preset === "claude") return ver ? `Claude ${ver}` : "Claude Code";
@@ -220,10 +223,11 @@ export function DecisionCard({
   onOpenMatter?: (rootTaskId: string) => void;
   onOpenLink?: (href: string) => void;
 }) {
+  const { tr, locale } = useI18n();
   const [note, setNote] = useState("");
   const [rememberPreference, setRememberPreference] = useState(false);
   const [busy, setBusy] = useState(false);
-  const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval]);
+  const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval, locale]);
   const [editingDraft, setEditingDraft] = useState(false);
   const [draftText, setDraftText] = useState(meta.initialDraftText);
 
@@ -235,11 +239,11 @@ export function DecisionCard({
     setBusy(false);
   }, [approval.id, meta.initialDraftText]);
 
-  const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? "操作审批";
+  const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? tr("操作审批", "Action Approval");
   const displayTitle = formatApprovalDisplayTitle(approval, { contextTitle });
   const options = useMemo(
-    () => resolveApprovalOptions(approval, "批准执行", "驳回"),
-    [approval],
+    () => resolveApprovalOptions(approval, tr("批准执行", "Approve"), tr("驳回", "Reject")),
+    [approval, tr],
   );
   const choiceListOptions = useMemo(
     () => (meta.shouldRenderChoiceList && !compact
@@ -309,7 +313,7 @@ export function DecisionCard({
               className="pp-text-link pp-decision-open-matter"
               onClick={() => onOpenMatter(approval.rootTaskId!)}
             >
-              查看任务 →
+              {tr("查看任务 →", "View Task →")}
             </button>
           )}
         </div>
@@ -321,7 +325,7 @@ export function DecisionCard({
 
       {meta.recommendation && (
         <div className="pp-decision-recommendation" data-keyline-selectable="">
-          <span className="pp-decision-rec-kicker">推荐建议</span>
+          <span className="pp-decision-rec-kicker">{tr("推荐建议", "Recommendation")}</span>
           <span className="pp-decision-rec-text">
             <ApprovalRichText text={meta.recommendation} onOpenLink={onOpenLink} />
           </span>
@@ -331,14 +335,14 @@ export function DecisionCard({
       {meta.isConnectorExternalSend && !compact ? (
         <div className="pp-decision-draft-box">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
-            <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 500 }}>即将发送的外部正文</span>
+            <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 500 }}>{tr("即将发送的外部正文", "Outgoing message body")}</span>
             <button
               type="button"
               className="pp-text-link"
               disabled={busy}
               onClick={() => setEditingDraft((v) => !v)}
             >
-              {editingDraft ? "完成编辑" : "编辑发送正文"}
+              {editingDraft ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
             </button>
           </div>
           {editingDraft ? (
@@ -377,7 +381,15 @@ export function DecisionCard({
 
           {!compact && approval.attempted && approval.attempted.length > 0 && (
             <details className="pp-decision-attempted" data-keyline-selectable="">
-              <summary>负责人已尝试 {approval.attempted.length} 次排查恢复</summary>
+              <summary>
+                {tr(
+                  "负责人已尝试 {count} 次排查恢复",
+                  approval.attempted.length === 1
+                    ? "Lead tried {count} recovery attempt"
+                    : "Lead tried {count} recovery attempts",
+                  { count: approval.attempted.length },
+                )}
+              </summary>
               <ul>
                 {approval.attempted.map((item, idx) => (
                   <li key={idx}><ApprovalRichText text={item} onOpenLink={onOpenLink} /></li>
@@ -393,7 +405,7 @@ export function DecisionCard({
                 className="pp-decision-note-input"
                 value={note}
                 disabled={busy}
-                placeholder="可选：补充说明或拒绝理由（会反馈给伙伴）…"
+                placeholder={tr("可选：补充说明或拒绝理由（会反馈给伙伴）…", "Optional: add a note or rejection reason (sent to the partner)…")}
                 onChange={(e) => setNote(e.target.value)}
               />
               {meta.canRememberPreference && (
@@ -404,14 +416,14 @@ export function DecisionCard({
                     disabled={busy}
                     onChange={(e) => setRememberPreference(e.target.checked)}
                   />
-                  <span>记住我的选择，以后同类情况默认按此处理</span>
+                  <span>{tr("记住我的选择，以后同类情况默认按此处理", "Remember my choice and apply it by default to similar cases")}</span>
                 </label>
               )}
             </>
           )}
 
           {choiceListOptions.length > 0 ? (
-            <div className="pp-decision-choice-list" role="group" aria-label="可选方案">
+            <div className="pp-decision-choice-list" role="group" aria-label={tr("可选方案", "Available options")}>
               {choiceListOptions.map((opt) => {
                 const isRec = opt.id === meta.recommendedOptionId;
                 const isReject = isRejectApprovalOption(opt);
@@ -426,8 +438,8 @@ export function DecisionCard({
                     onClick={() => { void triggerOption(opt); }}
                   >
                     <span className="pp-decision-choice-head">
-                      <span className="pp-decision-choice-label">{busy ? "提交中…" : opt.label}</span>
-                      {isRec && <span className="pp-decision-rec-pill">推荐</span>}
+                      <span className="pp-decision-choice-label">{busy ? tr("提交中…", "Submitting…") : opt.label}</span>
+                      {isRec && <span className="pp-decision-rec-pill">{tr("推荐", "Recommended")}</span>}
                     </span>
                     {opt.description && (
                       <span className="pp-decision-choice-desc">{opt.description}</span>
@@ -448,7 +460,11 @@ export function DecisionCard({
                     title={opt.description}
                     onClick={() => { void triggerOption(opt); }}
                   >
-                    {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
+                    {busy
+                      ? tr("提交中…", "Submitting…")
+                      : (opt.id === meta.recommendedOptionId
+                        ? tr("推荐 · {label}", "Recommended · {label}", { label: opt.label })
+                        : opt.label)}
                   </button>
                 ) : (
                   <Button
@@ -667,6 +683,7 @@ export const TasksView = memo(function TasksView({
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
   emptyGuide?: ReactNode;
 }) {
+  const { tr, locale } = useI18n();
   const [localShowAutomations, setLocalShowAutomations] = useState(showAutomations);
   const automationsActive = onShowAutomationsChange ? showAutomations : localShowAutomations;
   const setAutomationsActive = onShowAutomationsChange ?? setLocalShowAutomations;
@@ -1277,27 +1294,27 @@ export const TasksView = memo(function TasksView({
         key: formatAutomationRuleKey("schedule", s.id),
         id: s.id,
         kind: "schedule" as const,
-        title: s.title.trim() || s.text.trim() || "定时任务",
+        title: s.title.trim() || s.text.trim() || tr("定时任务", "Scheduled Task"),
         enabled: s.enabled,
-        runLabel: "立即运行",
+        runLabel: tr("立即运行", "Run Now"),
         ...(onRunScheduleNow ? { onRunNow: () => runScheduleInAutomation(s.id, { focusRule: true }) } : {}),
       })),
       ...filteredWatchers.map((w) => ({
         key: formatAutomationRuleKey("watcher", w.id),
         id: w.id,
         kind: "watcher" as const,
-        title: w.title.trim() || shortFolderTail(w.folderPath) || "文件夹监听",
+        title: w.title.trim() || shortFolderTail(w.folderPath) || tr("文件夹监听", "Folder Watcher"),
         enabled: w.enabled,
-        runLabel: "立即扫描",
+        runLabel: tr("立即扫描", "Scan Now"),
         ...(onScanWatcherNow ? { onRunNow: () => scanWatcherInAutomation(w.id) } : {}),
       })),
       ...filteredGitHubWatchers.map((gw) => ({
         key: formatAutomationRuleKey("github_watcher", gw.id),
         id: gw.id,
         kind: "github_watcher" as const,
-        title: gw.title.trim() || gw.repo.trim() || "GitHub 监听",
+        title: gw.title.trim() || gw.repo.trim() || tr("GitHub 监听", "GitHub Watcher"),
         enabled: gw.enabled,
-        runLabel: "立即检查",
+        runLabel: tr("立即检查", "Check Now"),
         ...(onPollGitHubWatcherNow ? { onRunNow: () => pollGitHubWatcherInAutomation(gw.id) } : {}),
       })),
     ];
@@ -1314,6 +1331,7 @@ export const TasksView = memo(function TasksView({
     runScheduleInAutomation,
     scanWatcherInAutomation,
     pollGitHubWatcherInAutomation,
+    tr,
   ]);
   const openTasksCount = scopedExternalPending.length + railPartition.activeOrdered.length;
   const totalVisibleTasks = openTasksCount + waitingMatters.length + closedMatters.length;
@@ -1464,18 +1482,26 @@ export const TasksView = memo(function TasksView({
       const hasRunningSubtask = Boolean(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
       if (state === "in_progress" && wakeAsync.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
         return wakeAsync.length === 1
-          ? `后台执行：${wakeAsync[0]!.label}（完成后自动续跑）`
-          : `后台执行 ${wakeAsync.length} 项命令（完成后自动续跑）`;
+          ? tr("后台执行：{label}（完成后自动续跑）", "Running in background: {label} (auto-resumes when done)", { label: wakeAsync[0]!.label })
+          : tr("后台执行 {count} 项命令（完成后自动续跑）", "Running {count} background commands (auto-resumes when done)", { count: wakeAsync.length });
       }
       if (state === "in_progress" && wakeWatches.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
         return wakeWatches.length === 1
-          ? `等待唤醒：${wakeWatches[0]!.label}（命中后自动续跑）`
-          : `等待唤醒 ${wakeWatches.length} 项监听（命中后自动续跑）`;
+          ? tr("等待唤醒：{label}（命中后自动续跑）", "Waiting to wake: {label} (auto-resumes on match)", { label: wakeWatches[0]!.label })
+          : tr("等待唤醒 {count} 项监听（命中后自动续跑）", "Waiting on {count} watches (auto-resumes on match)", { count: wakeWatches.length });
       }
       const bits: string[] = [];
       if (owner?.name) bits.push(owner.name);
       if (effectiveProjectFilter === "all" && matterProject) bits.push(matterProject.name);
-      if (state === "closed" && matter.artifactCount > 0) bits.push(`${matter.artifactCount} 产物`);
+      if (state === "closed" && matter.artifactCount > 0) {
+        bits.push(
+          tr(
+            "{count} 产物",
+            matter.artifactCount === 1 ? "{count} artifact" : "{count} artifacts",
+            { count: matter.artifactCount },
+          ),
+        );
+      }
       return bits.join(" · ") || getMatterCurrentStateLine(matter);
     })();
 
@@ -1536,7 +1562,7 @@ export const TasksView = memo(function TasksView({
                 ref={renameInputRef}
                 type="text"
                 className="pp-task-rail-rename-input"
-                aria-label="重命名任务"
+                aria-label={tr("重命名任务", "Rename task")}
                 data-no-task-drag="true"
                 maxLength={240}
                 value={renamingMatter.value}
@@ -1588,7 +1614,9 @@ export const TasksView = memo(function TasksView({
         >
           {canMoveProject && (
             <Tooltip
-              content={matterProject ? `移动到项目（当前：${matterProject.name}）` : "移动到项目"}
+              content={matterProject
+                ? tr("移动到项目（当前：{name}）", "Move to project (current: {name})", { name: matterProject.name })
+                : tr("移动到项目", "Move to project")}
               placement="down"
               renderAnchor={(props) => (
                 <button
@@ -1596,7 +1624,7 @@ export const TasksView = memo(function TasksView({
                   type="button"
                   className="pp-task-rail-icon-btn"
                   data-open={isMovePopoverOpen || undefined}
-                  aria-label={`将「${matter.task.title}」移动到项目`}
+                  aria-label={tr("将「{title}」移动到项目", "Move \"{title}\" to project", { title: matter.task.title })}
                   aria-haspopup="menu"
                   aria-expanded={isMovePopoverOpen}
                   disabled={Boolean(busyActionKey)}
@@ -1619,14 +1647,14 @@ export const TasksView = memo(function TasksView({
             />
           )}
           {canShelveMatter(state) && onSetMatterDisposition && (
-            <Tooltip content="搁置任务" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("搁置任务", "Shelve task")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-tone="warn"
                 data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "shelve") || undefined}
-                aria-label={`搁置任务 ${matter.task.title}`}
+                aria-label={tr("搁置任务 {title}", "Shelve task {title}", { title: matter.task.title })}
                 aria-haspopup="dialog"
                 aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "shelve"}
                 disabled={Boolean(busyActionKey)}
@@ -1643,14 +1671,14 @@ export const TasksView = memo(function TasksView({
             )} />
           )}
           {state === "waiting" && onSetMatterDisposition && (
-            <Tooltip content="恢复处理" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("恢复处理", "Resume task")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-tone="busy"
                 data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "resume") || undefined}
-                aria-label={`恢复处理 ${matter.task.title}`}
+                aria-label={tr("恢复处理 {title}", "Resume task {title}", { title: matter.task.title })}
                 aria-haspopup="dialog"
                 aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "resume"}
                 disabled={Boolean(busyActionKey)}
@@ -1666,14 +1694,14 @@ export const TasksView = memo(function TasksView({
             )} />
           )}
           {canMarkMatterComplete(state) && onSetMatterDisposition && (
-            <Tooltip content="标记完成" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("标记完成", "Mark complete")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-tone="ready"
                 data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "complete") || undefined}
-                aria-label={`标记完成 ${matter.task.title}`}
+                aria-label={tr("标记完成 {title}", "Mark complete {title}", { title: matter.task.title })}
                 aria-haspopup="dialog"
                 aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "complete"}
                 disabled={Boolean(busyActionKey)}
@@ -1689,13 +1717,13 @@ export const TasksView = memo(function TasksView({
             )} />
           )}
           {state === "closed" && onSetMatterDisposition && (
-            <Tooltip content="重新打开" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("重新打开", "Reopen")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "reopen") || undefined}
-                aria-label={`重新打开 ${matter.task.title}`}
+                aria-label={tr("重新打开 {title}", "Reopen {title}", { title: matter.task.title })}
                 aria-haspopup="dialog"
                 aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "reopen"}
                 disabled={Boolean(busyActionKey)}
@@ -1712,13 +1740,13 @@ export const TasksView = memo(function TasksView({
             )} />
           )}
           {onDeleteMatter && (
-            <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("删除任务", "Delete task")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-destructive="true"
-                aria-label={`删除任务 ${matter.task.title}`}
+                aria-label={tr("删除任务 {title}", "Delete task {title}", { title: matter.task.title })}
                 onClick={(e) => {
                   e.stopPropagation();
                   onDeleteMatter(matter);
@@ -1739,17 +1767,17 @@ export const TasksView = memo(function TasksView({
     <DeskListSidebarToggle
       open={taskListRail.open}
       onToggle={taskListRail.toggle}
-      label="任务列表"
+      label={tr("任务列表", "Task list")}
     />
   );
 
   const projectWikiHeaderButton = selectedProject ? (
     <Tooltip
       content={activeStage.kind === "wiki"
-        ? `关闭「${selectedProject.name}」资料库`
+        ? tr("关闭「{name}」资料库", "Close \"{name}\" Wiki", { name: selectedProject.name })
         : selectedProject.defaultCwd
-          ? `项目资料库 · ${shortFolderTail(selectedProject.defaultCwd)}`
-          : "项目资料库（AGENTS.md & Wiki）"}
+          ? tr("项目资料库 · {path}", "Project Wiki · {path}", { path: shortFolderTail(selectedProject.defaultCwd) })
+          : tr("项目资料库（AGENTS.md & Wiki）", "Project Wiki (AGENTS.md & Wiki)")}
       placement="down"
       renderAnchor={(props) => (
         <button
@@ -1782,7 +1810,7 @@ export const TasksView = memo(function TasksView({
             <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
             <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
           </svg>
-          <span className="pp-topbar-wiki-label">资料库</span>
+          <span className="pp-topbar-wiki-label">{tr("资料库", "Wiki")}</span>
         </button>
       )}
     />
@@ -1799,7 +1827,7 @@ export const TasksView = memo(function TasksView({
       activeFilterAgent,
       hideProjectChip: hideProjectFilterChrome,
     }),
-    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject],
+    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, locale],
   );
 
   return (
@@ -1807,7 +1835,7 @@ export const TasksView = memo(function TasksView({
       {activeStage.kind === "wiki" && (
         <DeskHeader
           leading={sidebarToggle}
-          title={`${activeStage.project.name} · 资料库`}
+          title={tr("{name} · 资料库", "{name} · Wiki", { name: activeStage.project.name })}
           badge={(
             <span className="pp-phase-pill">
               <span className="pp-project-dot-xs" style={{ background: activeStage.project.color }} aria-hidden="true" />
@@ -1823,10 +1851,14 @@ export const TasksView = memo(function TasksView({
           leading={sidebarToggle}
           title={
             automationStageView === "config"
-              ? (selectedProject ? `${selectedProject.name} · 自动化配置` : "自动化配置")
+              ? (selectedProject
+                ? tr("{name} · 自动化配置", "{name} · Automation Rules", { name: selectedProject.name })
+                : tr("自动化配置", "Automation Rules"))
               : focusedAutomationRuleTitle
                 ? focusedAutomationRuleTitle
-                : (selectedProject ? `${selectedProject.name} · 自动化` : "自动化")
+                : (selectedProject
+                  ? tr("{name} · 自动化", "{name} · Automations", { name: selectedProject.name })
+                  : tr("自动化", "Automations"))
           }
           badge={
             automationStageView === "tasks" && focusedAutomationRuleTitle && selectedProject ? (
@@ -1838,27 +1870,27 @@ export const TasksView = memo(function TasksView({
           }
           actions={(
             <div className="pp-header-action-group">
-              <SegmentedCapsule aria-label="自动化视图模式">
+              <SegmentedCapsule aria-label={tr("自动化视图模式", "Automation view mode")}>
                 <Button
                   variant="capsule"
                   aria-pressed={automationStageView === "tasks"}
                   onClick={() => setAutomationStageView("tasks")}
                 >
-                  运行任务
+                  {tr("运行任务", "Task Runs")}
                 </Button>
                 <Button
                   variant="capsule"
                   aria-pressed={automationStageView === "config"}
                   onClick={() => setAutomationStageView("config")}
                 >
-                  规则配置
+                  {tr("规则配置", "Rules")}
                 </Button>
               </SegmentedCapsule>
               {(onCreateWatcher || onCreateGitHubWatcher) ? (
                 <Menu
                   open={createAutoMenuOpen}
                   onOpenChange={setCreateAutoMenuOpen}
-                  label="新建自动化规则"
+                  label={tr("新建自动化规则", "New automation rule")}
                   placement="down"
                   align="end"
                   contentClassName="pp-auto-create-menu"
@@ -1866,26 +1898,26 @@ export const TasksView = memo(function TasksView({
                     {
                       actions: [
                         {
-                          title: "定时执行",
+                          title: tr("定时执行", "Scheduled Run"),
                           onSelect: () => onCreateSchedule(activeProjectIdForCreate),
                         },
                         ...(onCreateWatcher ? [{
-                          title: "文件夹有新文件时",
+                          title: tr("文件夹有新文件时", "When a new file arrives in a folder"),
                           onSelect: () => onCreateWatcher(activeProjectIdForCreate),
                         }] : []),
                         ...(onCreateGitHubWatcher ? [{
-                          title: "GitHub 仓库有新 Issue / PR 时",
+                          title: tr("GitHub 仓库有新 Issue / PR 时", "When a GitHub repo gets a new Issue / PR"),
                           onSelect: () => onCreateGitHubWatcher(activeProjectIdForCreate),
                         }] : []),
                       ],
                     },
                   ]}
                   renderAnchor={(props) => (
-                    <Button {...props} variant="glass">+ 新建</Button>
+                    <Button {...props} variant="glass">{tr("+ 新建", "+ New")}</Button>
                   )}
                 />
               ) : (
-                <Button variant="glass" onClick={() => onCreateSchedule(activeProjectIdForCreate)}>+ 新建</Button>
+                <Button variant="glass" onClick={() => onCreateSchedule(activeProjectIdForCreate)}>{tr("+ 新建", "+ New")}</Button>
               )}
               {projectWikiHeaderButton}
             </div>
@@ -1900,7 +1932,7 @@ export const TasksView = memo(function TasksView({
           badge={(
             <span className="pp-phase-pill" data-tone="warn">
               <span className="pp-dot" data-state="warn" />
-              <span>{activeStage.item.kind === "decision" ? "待拍板" : "待审方案"}</span>
+              <span>{activeStage.item.kind === "decision" ? tr("待拍板", "Needs Decision") : tr("待审方案", "Plan Review")}</span>
             </span>
           )}
           actions={projectWikiHeaderButton ?? undefined}
@@ -1910,7 +1942,7 @@ export const TasksView = memo(function TasksView({
       {activeStage.kind === "empty" && (
         <DeskHeader
           leading={sidebarToggle}
-          title={selectedProject ? selectedProject.name : "任务"}
+          title={selectedProject ? selectedProject.name : tr("任务", "Tasks")}
           actions={projectWikiHeaderButton ?? undefined}
         />
       )}
@@ -1925,7 +1957,7 @@ export const TasksView = memo(function TasksView({
           onResizeWidth={taskListRail.setWidth}
           onResetWidth={taskListRail.resetWidth}
           onResizingChange={taskListRail.setResizing}
-          ariaLabel="任务分组列表"
+          ariaLabel={tr("任务分组列表", "Grouped task list")}
           bodyLayout="split"
           header={(
             <div className="pp-task-rail-header">
@@ -1938,17 +1970,17 @@ export const TasksView = memo(function TasksView({
                   <input
                     type="text"
                     value={searchQuery}
-                    aria-label="搜索任务"
-                    placeholder="搜索任务…"
+                    aria-label={tr("搜索任务", "Search tasks")}
+                    placeholder={tr("搜索任务…", "Search tasks…")}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                   {searchQuery && (
-                    <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                    <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                       <button
                         {...props}
                         type="button"
                         className="pp-chat-search-clear"
-                        aria-label="清空搜索"
+                        aria-label={tr("清空搜索", "Clear search")}
                         onClick={() => setSearchQuery("")}
                       >
                         ×
@@ -1971,14 +2003,18 @@ export const TasksView = memo(function TasksView({
                 />
 
                 <Tooltip
-                  content={selectedProject ? `在「${selectedProject.name}」新建任务` : "新建任务"}
+                  content={selectedProject
+                    ? tr("在「{name}」新建任务", "New task in \"{name}\"", { name: selectedProject.name })
+                    : tr("新建任务", "New task")}
                   placement="down"
                   renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
-                      aria-label={selectedProject ? `在「${selectedProject.name}」新建任务` : "新建任务"}
+                      aria-label={selectedProject
+                        ? tr("在「{name}」新建任务", "New task in \"{name}\"", { name: selectedProject.name })
+                        : tr("新建任务", "New task")}
                       onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
                     >
                       <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
@@ -1990,7 +2026,7 @@ export const TasksView = memo(function TasksView({
               </div>
 
               {activeFilterChips.length > 0 && (
-                <div className="pp-task-rail-active-filters" aria-label="当前生效的筛选条件">
+                <div className="pp-task-rail-active-filters" aria-label={tr("当前生效的筛选条件", "Active filters")}>
                   {activeFilterChips.map((chip) => (
                     <span key={chip.id} className="pp-task-rail-filter-chip" title={chip.title}>
                       {chip.color && (
@@ -2004,7 +2040,7 @@ export const TasksView = memo(function TasksView({
                       <button
                         type="button"
                         className="pp-task-rail-filter-chip-clear"
-                        aria-label={`移除筛选 ${chip.label}`}
+                        aria-label={tr("移除筛选 {label}", "Remove filter {label}", { label: chip.label })}
                         onClick={() => {
                           if (chip.id === "project") {
                             setCurrentProjectFilter("all");
@@ -2023,13 +2059,13 @@ export const TasksView = memo(function TasksView({
               {selectedProject?.archived && onToggleProjectArchived && (
                 <div className="pp-task-rail-proj-note">
                   <span className="pp-project-dot-xs" style={{ background: selectedProject.color }} aria-hidden="true" />
-                  <span className="pp-task-rail-proj-note-text">已归档项目</span>
+                  <span className="pp-task-rail-proj-note-text">{tr("已归档项目", "Archived project")}</span>
                   <button
                     type="button"
                     className="pp-text-link"
                     onClick={() => { void onToggleProjectArchived(selectedProject); }}
                   >
-                    恢复
+                    {tr("恢复", "Restore")}
                   </button>
                 </div>
               )}
@@ -2042,12 +2078,16 @@ export const TasksView = memo(function TasksView({
             data-resizing={toolsSplitResizing || undefined}
             style={{ "--pp-task-rail-tools-max-height": `${toolsMaxHeight}px` } as CSSProperties}
           >
-            <div className="pp-task-rail-tasks-pane" role="region" aria-label={selectedProject ? `${selectedProject.name} 任务` : "任务"}>
+            <div
+              className="pp-task-rail-tasks-pane"
+              role="region"
+              aria-label={selectedProject ? tr("{name} 任务", "{name} tasks", { name: selectedProject.name }) : tr("任务", "Tasks")}
+            >
               {totalVisibleTasks === 0 ? (
                 <div className="pp-task-rail-empty">
                   {normalizedQuery || effectiveAgentFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
                     <>
-                      <span>没有匹配的任务</span>
+                      <span>{tr("没有匹配的任务", "No matching tasks")}</span>
                       <button
                         type="button"
                         className="pp-text-link"
@@ -2057,18 +2097,18 @@ export const TasksView = memo(function TasksView({
                           if (!hideProjectFilterChrome) setCurrentProjectFilter("all");
                         }}
                       >
-                        清空筛选
+                        {tr("清空筛选", "Clear filters")}
                       </button>
                     </>
                   ) : (
                     <>
-                      <span>还没有任务</span>
+                      <span>{tr("还没有任务", "No tasks yet")}</span>
                       <button
                         type="button"
                         className="pp-text-link"
                         onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
                       >
-                        + 新建任务
+                        {tr("+ 新建任务", "+ New Task")}
                       </button>
                     </>
                   )}
@@ -2113,7 +2153,7 @@ export const TasksView = memo(function TasksView({
                               </div>
                               <div className="pp-task-rail-sub">
                                 <span className="pp-task-rail-tag" data-tone="warn">
-                                  {item.kind === "decision" ? "待拍板" : "待审方案"}
+                                  {item.kind === "decision" ? tr("待拍板", "Needs Decision") : tr("待审方案", "Plan Review")}
                                 </span>
                                 <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
                               </div>
@@ -2132,7 +2172,7 @@ export const TasksView = memo(function TasksView({
                       data-separated={openTasksCount > 0 || undefined}
                     >
                       <DeskRailSectionHeader
-                        title="已搁置"
+                        title={tr("已搁置", "Shelved")}
                         count={waitingMatters.length}
                         collapsible
                         expanded={waitingGroupExpanded}
@@ -2155,7 +2195,7 @@ export const TasksView = memo(function TasksView({
                       data-separated={(openTasksCount > 0 && waitingMatters.length === 0) || undefined}
                     >
                       <DeskRailSectionHeader
-                        title="已完成"
+                        title={tr("已完成", "Completed")}
                         count={closedMatters.length}
                         collapsible
                         expanded={closedGroupExpanded}
@@ -2206,18 +2246,18 @@ export const TasksView = memo(function TasksView({
 
               const addMenuGroups = [
                 {
-                  label: "工具与指令",
+                  label: tr("工具与指令", "Tools & Quick Actions"),
                   actions: [
                     ...(onCreateMicroTool ? [{
-                      title: "让伙伴制作小工具",
+                      title: tr("让伙伴制作小工具", "Ask a Partner to Build a Micro-Tool"),
                       onSelect: () => onCreateMicroTool(selectedProject.id),
                     }] : []),
                     ...(onCreatePlaybook ? [{
-                      title: "新建项目快捷指令",
+                      title: tr("新建项目快捷指令", "New Project Quick Action"),
                       onSelect: () => onCreatePlaybook(selectedProject.id),
                     }] : []),
                     {
-                      title: "从日常工具移入或导入…",
+                      title: tr("从日常工具移入或导入…", "Move or Import from Daily Tools…"),
                       onSelect: () => {
                         if (onOpenProjectToolsMove) {
                           onOpenProjectToolsMove(selectedProject.id);
@@ -2227,28 +2267,28 @@ export const TasksView = memo(function TasksView({
                       },
                     },
                     ...(projectDisabledTools.length > 0 ? [{
-                      title: `查看已停用工具（${projectDisabledTools.length}）`,
+                      title: tr("查看已停用工具（{count}）", "View disabled tools ({count})", { count: projectDisabledTools.length }),
                       onSelect: () => openFullToolboxStage(projectDisabledTools[0]?.id),
                     }] : []),
                   ],
                 },
                 {
-                  label: "自动化规则",
+                  label: tr("自动化规则", "Automation Rules"),
                   actions: [
                     {
-                      title: "定时执行",
+                      title: tr("定时执行", "Scheduled Run"),
                       onSelect: () => onCreateSchedule(selectedProject.id),
                     },
                     ...(onCreateWatcher ? [{
-                      title: "文件夹有新文件时",
+                      title: tr("文件夹有新文件时", "When a new file arrives in a folder"),
                       onSelect: () => onCreateWatcher(selectedProject.id),
                     }] : []),
                     ...(onCreateGitHubWatcher ? [{
-                      title: "GitHub 仓库有新 Issue / PR 时",
+                      title: tr("GitHub 仓库有新 Issue / PR 时", "When a GitHub repo gets a new Issue / PR"),
                       onSelect: () => onCreateGitHubWatcher(selectedProject.id),
                     }] : []),
                     ...(projectRailAutomations.length > 0 ? [{
-                      title: `管理全部规则（${projectRailAutomations.length}）`,
+                      title: tr("管理全部规则（{count}）", "Manage all rules ({count})", { count: projectRailAutomations.length }),
                       onSelect: () => openProjectAutomations(undefined, "config"),
                     }] : []),
                   ],
@@ -2262,8 +2302,8 @@ export const TasksView = memo(function TasksView({
                       className="pp-task-rail-split-handle"
                       role="separator"
                       aria-orientation="horizontal"
-                      aria-label="拖拽调节任务和工具与自动化分区高度"
-                      title="拖拽调节分区高度，双击恢复默认"
+                      aria-label={tr("拖拽调节任务和工具与自动化分区高度", "Drag to resize tasks and tools & automations panes")}
+                      title={tr("拖拽调节分区高度，双击恢复默认", "Drag to resize panes; double-click to reset")}
                       data-dragging={toolsSplitResizing || undefined}
                       onPointerDown={handleToolsSplitPointerDown}
                       onPointerMove={handleToolsSplitPointerMove}
@@ -2280,11 +2320,11 @@ export const TasksView = memo(function TasksView({
                     className="pp-task-rail-tools-pane"
                     data-has-items={hasCapabilityRows || undefined}
                     role="region"
-                    aria-label={`${selectedProject.name} 工具与自动化`}
+                    aria-label={tr("{name} 工具与自动化", "{name} Tools & Automations", { name: selectedProject.name })}
                   >
                     <div className="pp-task-rail-tools-head">
                       <span className="pp-task-rail-tools-label">
-                        <span className="pp-task-rail-group-title">工具与自动化</span>
+                        <span className="pp-task-rail-group-title">{tr("工具与自动化", "Tools & Automations")}</span>
                         {totalCapabilityCount > 0 && (
                           <span className="pp-rail-section-count">{totalCapabilityCount}</span>
                         )}
@@ -2293,7 +2333,7 @@ export const TasksView = memo(function TasksView({
                       <Menu
                         open={projectCapMenuOpen}
                         onOpenChange={setProjectCapMenuOpen}
-                        label={`为「${selectedProject.name}」添加工具或自动化`}
+                        label={tr("为「{name}」添加工具或自动化", "Add tools or automations to \"{name}\"", { name: selectedProject.name })}
                         placement="up"
                         align="end"
                         contentClassName="pp-auto-create-menu"
@@ -2304,8 +2344,8 @@ export const TasksView = memo(function TasksView({
                             type="button"
                             className="pp-task-rail-tools-add-btn"
                             data-open={projectCapMenuOpen || undefined}
-                            title="添加工具、快捷指令或自动化"
-                            aria-label={`为「${selectedProject.name}」添加工具或自动化`}
+                            title={tr("添加工具、快捷指令或自动化", "Add tool, quick action, or automation")}
+                            aria-label={tr("为「{name}」添加工具或自动化", "Add tools or automations to \"{name}\"", { name: selectedProject.name })}
                           >
                             <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
                               <path d="M8 3.2v9.6M3.2 8h9.6" />
@@ -2333,8 +2373,10 @@ export const TasksView = memo(function TasksView({
                                 ariaPressed={activeStage.kind === "matter" ? isCompanionOpen : undefined}
                                 ariaCurrent={isStageActive ? "page" : undefined}
                                 title={activeStage.kind === "matter"
-                                  ? (isCompanionOpen ? `收起「${tool.title}」侧栏` : `在当前会话右侧并排打开「${tool.title}」`)
-                                  : `打开「${tool.title}」`}
+                                  ? (isCompanionOpen
+                                    ? tr("收起「{title}」侧栏", "Collapse \"{title}\" side panel", { title: tool.title })
+                                    : tr("在当前会话右侧并排打开「{title}」", "Open \"{title}\" alongside the current thread", { title: tool.title }))
+                                  : tr("打开「{title}」", "Open \"{title}\"", { title: tool.title })}
                                 icon={(
                                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
@@ -2360,12 +2402,12 @@ export const TasksView = memo(function TasksView({
                                   }
                                 }}
                                 hoverActions={!isStageActive ? (
-                                  <Tooltip content="打开完整页与工具设置" placement="up" delay="slow" renderAnchor={(props) => (
+                                  <Tooltip content={tr("打开完整页与工具设置", "Open full page & tool settings")} placement="up" delay="slow" renderAnchor={(props) => (
                                     <button
                                       {...props}
                                       type="button"
                                       className="pp-rail-action-btn"
-                                      aria-label={`配置 ${tool.title}`}
+                                      aria-label={tr("配置 {title}", "Configure {title}", { title: tool.title })}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         openFullToolboxStage(tool.id);
@@ -2391,9 +2433,15 @@ export const TasksView = memo(function TasksView({
                                 className="pp-task-rail-tool-row"
                                 active={shortcutsRowActive}
                                 ariaCurrent={shortcutsRowActive ? "page" : undefined}
-                                title={`查看「${selectedProject.name}」的 ${projectPlaybooks.length} 条项目快捷指令`}
+                                title={tr(
+                                  "查看「{name}」的 {count} 条项目快捷指令",
+                                  projectPlaybooks.length === 1
+                                    ? "View {count} project quick action in \"{name}\""
+                                    : "View {count} project quick actions in \"{name}\"",
+                                  { name: selectedProject.name, count: projectPlaybooks.length },
+                                )}
                                 icon={<span className="pp-task-rail-tool-slash">/</span>}
-                                label="快捷指令"
+                                label={tr("快捷指令", "Quick Actions")}
                                 trailing={(
                                   <span className="pp-rail-section-count">{projectPlaybooks.length}</span>
                                 )}
@@ -2421,7 +2469,14 @@ export const TasksView = memo(function TasksView({
                                 active={isAutoActive}
                                 muted={!rule.enabled}
                                 ariaCurrent={isAutoActive ? "page" : undefined}
-                                title={`${rule.title}（${rule.enabled ? "运行中" : "已暂停"} · 点击查看拉起的任务）`}
+                                title={tr(
+                                  "{title}（{status} · 点击查看拉起的任务）",
+                                  "{title} ({status} · Click to view triggered tasks)",
+                                  {
+                                    title: rule.title,
+                                    status: rule.enabled ? tr("运行中", "Active") : tr("已暂停", "Paused"),
+                                  },
+                                )}
                                 icon={rule.kind === "schedule" ? (
                                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
@@ -2481,7 +2536,11 @@ export const TasksView = memo(function TasksView({
 
       <section
         className="pp-tasks-md-stage"
-        aria-label={activeStage.kind === "wiki" ? "项目资料库" : activeStage.kind === "tools" ? "项目工具箱" : "任务详情区"}
+        aria-label={activeStage.kind === "wiki"
+          ? tr("项目资料库", "Project Wiki")
+          : activeStage.kind === "tools"
+            ? tr("项目工具箱", "Project Toolbox")
+            : tr("任务详情区", "Task details")}
       >
         {activeStage.kind === "wiki" ? (
           <ProjectWikiView
@@ -2531,7 +2590,7 @@ export const TasksView = memo(function TasksView({
             <div className="pp-scroll">
               <div className="pp-scroll-centered pp-wb-external-stage">
                 <div className="pp-wb-approval-origin-bar">
-                  <span>来源：{source.fullLabel}</span>
+                  <span>{tr("来源：{source}", "Source: {source}", { source: source.fullLabel })}</span>
                   {source.target && source.target.type !== "task" && onOpenChannel && (
                     <button
                       type="button"
@@ -2575,7 +2634,7 @@ export const TasksView = memo(function TasksView({
                           }
                         }}
                       >
-                        审阅方案 →
+                        {tr("审阅方案 →", "Review Plan →")}
                       </Button>
                     )}
                   </div>
@@ -2586,7 +2645,9 @@ export const TasksView = memo(function TasksView({
         })() : activeStage.kind === "automations" ? (
           automationDetailMatterId && renderMatterDetail ? (() => {
             const backLabel = focusedAutomationRuleTitle
-              ?? (selectedProject ? `${selectedProject.name} · 自动化` : "自动化");
+              ?? (selectedProject
+                ? tr("{name} · 自动化", "{name} · Automations", { name: selectedProject.name })
+                : tr("自动化", "Automations"));
             const detailIndex = triggeredAutomationMatters.findIndex((m) => m.task.id === automationDetailMatterId);
             const prevMatter = detailIndex > 0 ? triggeredAutomationMatters[detailIndex - 1] : undefined;
             const nextMatter = detailIndex >= 0 && detailIndex < triggeredAutomationMatters.length - 1
@@ -2595,7 +2656,7 @@ export const TasksView = memo(function TasksView({
             const automationDetailLeading = (
               <div className="pp-auto-detail-leading">
                 {sidebarToggle}
-                <Tooltip content={`返回「${backLabel}」任务列表 (Esc)`} placement="down" delay="slow" renderAnchor={(props) => (
+                <Tooltip content={tr("返回「{label}」任务列表 (Esc)", "Back to \"{label}\" tasks (Esc)", { label: backLabel })} placement="down" delay="slow" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
@@ -2609,13 +2670,13 @@ export const TasksView = memo(function TasksView({
                   </button>
                 )} />
                 {detailIndex >= 0 && triggeredAutomationMatters.length > 1 && (
-                  <div className="pp-queue-stepper" aria-label="自动化运行记录切换">
+                  <div className="pp-queue-stepper" aria-label={tr("自动化运行记录切换", "Switch automation runs")}>
                     <button
                       type="button"
                       className="pp-queue-stepper-btn"
                       disabled={!prevMatter}
-                      title="较新一次运行"
-                      aria-label="较新一次运行"
+                      title={tr("较新一次运行", "Newer run")}
+                      aria-label={tr("较新一次运行", "Newer run")}
                       onClick={() => { if (prevMatter) openAutomationMatterDetail(prevMatter.task.id); }}
                     >
                       ↑
@@ -2627,8 +2688,8 @@ export const TasksView = memo(function TasksView({
                       type="button"
                       className="pp-queue-stepper-btn"
                       disabled={!nextMatter}
-                      title="较早一次运行"
-                      aria-label="较早一次运行"
+                      title={tr("较早一次运行", "Older run")}
+                      aria-label={tr("较早一次运行", "Older run")}
                       onClick={() => { if (nextMatter) openAutomationMatterDetail(nextMatter.task.id); }}
                     >
                       ↓
@@ -2694,20 +2755,22 @@ export const TasksView = memo(function TasksView({
         ) : (
           <div className="pp-wb-empty-state">
             <div className="pp-wb-empty-title">
-              {normalizedQuery ? `没有找到包含「${searchQuery.trim()}」的任务` : "还没有任务"}
+              {normalizedQuery
+                ? tr("没有找到包含「{query}」的任务", "No tasks matching \"{query}\"", { query: searchQuery.trim() })
+                : tr("还没有任务", "No tasks yet")}
             </div>
             <p className="pp-wb-empty-desc">
               {normalizedQuery
-                ? "换个关键词试试，或清空筛选条件。"
-                : "新建后台任务或和伙伴沟通后，所有任务的进展与交付都会汇聚在这里。"}
+                ? tr("换个关键词试试，或清空筛选条件。", "Try another keyword or clear the filters.")
+                : tr("新建后台任务或和伙伴沟通后，所有任务的进展与交付都会汇聚在这里。", "Create a background task or chat with a partner — all progress and deliverables will appear here.")}
             </p>
             <div className="pp-wb-empty-actions">
               {normalizedQuery ? (
-                <Button variant="glass" size="small" onClick={() => setSearchQuery("")}>清空搜索</Button>
+                <Button variant="glass" size="small" onClick={() => setSearchQuery("")}>{tr("清空搜索", "Clear Search")}</Button>
               ) : (
                 <>
                   <Button variant="glass" size="small" onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}>
-                    + 新建任务
+                    {tr("+ 新建任务", "+ New Task")}
                   </Button>
                   {selectedProject && onBootstrapProject && activeAgents.length > 0 && (
                     <Button
@@ -2715,7 +2778,7 @@ export const TasksView = memo(function TasksView({
                       size="small"
                       onClick={() => { void onBootstrapProject(selectedProject); }}
                     >
-                      AI 自动初始化项目
+                      {tr("AI 自动初始化项目", "Auto-Initialize Project with AI")}
                     </Button>
                   )}
                   {selectedProject && (
@@ -2728,7 +2791,7 @@ export const TasksView = memo(function TasksView({
                         setWikiActive(true);
                       }}
                     >
-                      编辑 AGENTS.md / 资料库
+                      {tr("编辑 AGENTS.md / 资料库", "Edit AGENTS.md / Wiki")}
                     </Button>
                   )}
                 </>
@@ -2752,8 +2815,8 @@ export const TasksView = memo(function TasksView({
             open
             anchorEl={movePopover.anchorEl}
             align="end"
-            ariaLabel={`将「${moveMatter.task.title}」移动到项目`}
-            sectionTitle="移动到项目"
+            ariaLabel={tr("将「{title}」移动到项目", "Move \"{title}\" to project", { title: moveMatter.task.title })}
+            sectionTitle={tr("移动到项目", "Move to project")}
             currentProjectId={moveMatter.task.projectId ?? null}
             projects={projects}
             busy={Boolean(busyActionKey)}
@@ -2795,7 +2858,7 @@ export const TasksView = memo(function TasksView({
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
                 </svg>
-                <span className="pp-task-filter-label">重命名</span>
+                <span className="pp-task-filter-label">{tr("重命名", "Rename")}</span>
               </button>
             )}
             {canShelveCtx && onSetMatterDisposition && (
@@ -2814,7 +2877,7 @@ export const TasksView = memo(function TasksView({
                   <circle cx="8" cy="8" r="5.7" />
                   <path d="M8 5v3.1l2.1 1.2" />
                 </svg>
-                <span className="pp-task-filter-label">搁置任务</span>
+                <span className="pp-task-filter-label">{tr("搁置任务", "Shelve task")}</span>
               </button>
             )}
             {canShelveCtx && onRequestWaitMatter && (
@@ -2832,7 +2895,7 @@ export const TasksView = memo(function TasksView({
                   <path d="M3.2 4.8h9.6M3.2 8h6.2M3.2 11.2h4.2" />
                   <circle cx="11.6" cy="10.8" r="2.2" />
                 </svg>
-                <span className="pp-task-filter-label">设置搁置条件…</span>
+                <span className="pp-task-filter-label">{tr("设置搁置条件…", "Set shelve condition…")}</span>
               </button>
             )}
             {ctxState === "waiting" && onSetMatterDisposition && (
@@ -2850,7 +2913,7 @@ export const TasksView = memo(function TasksView({
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M5.5 3.6 12.2 8l-6.7 4.4V3.6Z" />
                 </svg>
-                <span className="pp-task-filter-label">恢复处理</span>
+                <span className="pp-task-filter-label">{tr("恢复处理", "Resume task")}</span>
               </button>
             )}
             {ctxState === "waiting" && onRequestWaitMatter && (
@@ -2868,7 +2931,7 @@ export const TasksView = memo(function TasksView({
                   <circle cx="8" cy="8" r="5.7" />
                   <path d="M8 5v3.1l2.1 1.2" />
                 </svg>
-                <span className="pp-task-filter-label">修改搁置条件</span>
+                <span className="pp-task-filter-label">{tr("修改搁置条件", "Edit shelve condition")}</span>
               </button>
             )}
             {canCloseCtx && onSetMatterDisposition && (
@@ -2886,7 +2949,7 @@ export const TasksView = memo(function TasksView({
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="m3.5 8.5 3 3 6-6.5" />
                 </svg>
-                <span className="pp-task-filter-label">标记完成</span>
+                <span className="pp-task-filter-label">{tr("标记完成", "Mark complete")}</span>
               </button>
             )}
             {ctxState === "closed" && onSetMatterDisposition && (
@@ -2905,7 +2968,7 @@ export const TasksView = memo(function TasksView({
                   <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11" />
                   <path d="M3.2 4.1v3.4h3.4" />
                 </svg>
-                <span className="pp-task-filter-label">重新打开</span>
+                <span className="pp-task-filter-label">{tr("重新打开", "Reopen")}</span>
               </button>
             )}
           </>
@@ -2929,15 +2992,15 @@ export const TasksView = memo(function TasksView({
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
             </svg>
-            <span className="pp-task-filter-label">删除任务</span>
+            <span className="pp-task-filter-label">{tr("删除任务", "Delete task")}</span>
           </button>
         ) : undefined;
         return (
           <TaskProjectPickerPopover
             open
             anchorPoint={{ x: contextMenu.x, y: contextMenu.y }}
-            ariaLabel={`任务操作：${ctxMatter.task.title}`}
-            sectionTitle="移动到项目"
+            ariaLabel={tr("任务操作：{title}", "Task actions: {title}", { title: ctxMatter.task.title })}
+            sectionTitle={tr("移动到项目", "Move to project")}
             currentProjectId={showMoveSection ? (ctxMatter.task.projectId ?? null) : null}
             projects={showMoveSection ? projects : []}
             busy={Boolean(busyActionKey)}
@@ -3021,6 +3084,7 @@ export function TeamOrgView({
   onOpenNewTask: (agentId: string) => void;
   onOpenMatterXray: (rootTaskId: string) => void;
 }) {
+  const { tr } = useI18n();
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -3058,24 +3122,24 @@ export function TeamOrgView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title="伙伴"
+        title={tr("伙伴", "Partners")}
         actions={(
           <Button variant="glass" onClick={() => onCreateAgent()}>
-            + 新建伙伴
+            {tr("+ 新建伙伴", "+ New Partner")}
           </Button>
         )}
       />
 
       <div className="pp-master-detail" data-inspector-open={selectedAgent ? "true" : "false"}>
-        <section className="pp-stage" aria-label="我的伙伴列表">
+        <section className="pp-stage" aria-label={tr("我的伙伴列表", "My partners list")}>
           <div className="pp-scroll">
             <div className="pp-scroll-centered">
               {agents.length === 0 ? (
                 <div className="pp-empty-note">
-                  还没有伙伴。点击右上角「+ 新建伙伴」添加。
+                  {tr("还没有伙伴。点击右上角「+ 新建伙伴」添加。", "No partners yet. Click \"+ New Partner\" in the top right to add one.")}
                 </div>
               ) : (
-                <div className="pp-section-card" role="listbox" aria-label="我的伙伴列表">
+                <div className="pp-section-card" role="listbox" aria-label={tr("我的伙伴列表", "My partners list")}>
                   {agents.map((a) => {
                     const p = providersById.get(a.runtimeProviderId);
                     const busy = (activeRunCounts.byAgent[a.id] ?? 0) > 0;
@@ -3106,14 +3170,14 @@ export function TeamOrgView({
                             <span className="pp-agent-row-name">{a.name}</span>
                           </div>
                           <div className="pp-agent-row-role">
-                            {a.description || a.roleTitle || "自定义伙伴"}
+                            {a.description || a.roleTitle || tr("自定义伙伴", "Custom Partner")}
                           </div>
                         </div>
                         {state !== "ready" && (
                           <div className="pp-agent-row-trail">
                             <span className="pp-agent-state-label" data-state={state}>
                               {busy && <span className="pp-dot" data-state="busy" />}
-                              <span>{busy ? "工作中" : "未就绪"}</span>
+                              <span>{busy ? tr("工作中", "Working") : tr("未就绪", "Not Ready")}</span>
                             </span>
                           </div>
                         )}
@@ -3124,7 +3188,7 @@ export function TeamOrgView({
               )}
               {agents.length === 1 && (
                 <div className="pp-empty-note" style={{ paddingTop: 20 }}>
-                  点开上方伙伴可自定义名字与人格，或点击右上角「+ 新建伙伴」组建你的专属协作团队。
+                  {tr("点开上方伙伴可自定义名字与人格，或点击右上角「+ 新建伙伴」组建你的专属协作团队。", "Click the partner above to customize their name and persona, or click \"+ New Partner\" in the top right to build your own team.")}
                 </div>
               )}
             </div>
@@ -3132,21 +3196,21 @@ export function TeamOrgView({
         </section>
 
         {selectedAgent && (
-          <aside className="pp-inspector-pane" aria-label="伙伴详情">
+          <aside className="pp-inspector-pane" aria-label={tr("伙伴详情", "Partner details")}>
             <div className="pp-insp-top">
               <div>
                 <h2 className="pp-insp-title">{selectedAgent.name}</h2>
                 <div className="pp-insp-sub">
                   {selectedAgent.roleTitle || runtimeShortLabel(selectedProvider)}
-                  {selectedState !== "ready" ? ` · ${selectedBusy ? "工作中" : "引擎未就绪"}` : ""}
+                  {selectedState !== "ready" ? ` · ${selectedBusy ? tr("工作中", "Working") : tr("引擎未就绪", "Runtime not ready")}` : ""}
                 </div>
               </div>
-              <Tooltip content="关闭详情" placement="down" renderAnchor={(props) => (
+              <Tooltip content={tr("关闭详情", "Close details")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-icon-close-btn"
-                  aria-label="关闭详情"
+                  aria-label={tr("关闭详情", "Close details")}
                   onClick={() => {
                     setSelectedAgentId("");
                     setConfirmDeleteId(null);
@@ -3158,29 +3222,29 @@ export function TeamOrgView({
             </div>
 
             <p className="pp-insp-desc">
-              {selectedAgent.description || selectedAgent.roleTitle || "自定义伙伴。"}
+              {selectedAgent.description || selectedAgent.roleTitle || tr("自定义伙伴。", "Custom partner.")}
             </p>
 
             <div className="pp-insp-actions">
               <button type="button" className="pp-btn-primary"
                 onClick={() => onOpenAgentChat(selectedAgent.id)}>
-                开始对话
+                {tr("开始对话", "Start Chat")}
               </button>
               <Button variant="glass" onClick={() => onOpenNewTask(selectedAgent.id)}>
-                派发任务
+                {tr("派发任务", "Assign Task")}
               </Button>
             </div>
 
             <div className="pp-insp-group">
               <div className="pp-insp-heading">
-                <span>参与的任务</span>
+                <span>{tr("参与的任务", "Involved Tasks")}</span>
                 {selectedAgentMatters.length > 0 && (
                   <span className="pp-mono">{selectedAgentMatters.length}</span>
                 )}
               </div>
               {selectedAgentMatters.length === 0 ? (
                 <div className="pp-row-sub" style={{ padding: "2px 0" }}>
-                  暂无负责中的任务
+                  {tr("暂无负责中的任务", "No assigned tasks yet")}
                 </div>
               ) : (
                 <div className="pp-xray-list">
@@ -3206,31 +3270,33 @@ export function TeamOrgView({
             </div>
 
             <div className="pp-insp-group">
-              <div className="pp-insp-heading">配置</div>
+              <div className="pp-insp-heading">{tr("配置", "Configuration")}</div>
               <div className="pp-kv-row">
-                <span className="pp-kv-key">引擎</span>
+                <span className="pp-kv-key">{tr("引擎", "Runtime")}</span>
                 <span className="pp-kv-val pp-mono">{runtimeShortLabel(selectedProvider)}</span>
               </div>
               {readAgentModelOverride(selectedAgent) && (
                 <div className="pp-kv-row">
-                  <span className="pp-kv-key">模型</span>
+                  <span className="pp-kv-key">{tr("模型", "Model")}</span>
                   <span className="pp-kv-val pp-mono">{readAgentModelOverride(selectedAgent)}</span>
                 </div>
               )}
               <div className="pp-kv-row">
-                <span className="pp-kv-key">记忆</span>
+                <span className="pp-kv-key">{tr("记忆", "Memory")}</span>
                 <span className="pp-kv-val">
                   {selectedAgent.memoryMode === "shared_global"
-                    ? "共享全局记忆"
+                    ? tr("共享全局记忆", "Shared global memory")
                     : selectedAgent.memoryMode === "private_only"
-                      ? "仅私有记忆"
-                      : "读全局 · 写私有"}
+                      ? tr("仅私有记忆", "Private memory only")
+                      : tr("读全局 · 写私有", "Read global · Write private")}
                 </span>
               </div>
               <div className="pp-kv-row">
-                <span className="pp-kv-key">工作区</span>
+                <span className="pp-kv-key">{tr("工作区", "Workspace")}</span>
                 <span className="pp-kv-val">
-                  {selectedAgent.workspacePolicy === "shared" ? "直接访问原目录" : "安全隔离"}
+                  {selectedAgent.workspacePolicy === "shared"
+                    ? tr("直接访问原目录", "Direct access to workspace")
+                    : tr("安全隔离", "Isolated sandbox")}
                 </span>
               </div>
             </div>
@@ -3238,22 +3304,22 @@ export function TeamOrgView({
             <div className="pp-insp-foot">
               {confirmDeleteId === selectedAgent.id ? (
                 <div className="pp-toolbar-inline">
-                  <span className="pp-row-sub">确认移除？</span>
+                  <span className="pp-row-sub">{tr("确认移除？", "Remove this partner?")}</span>
                   <div style={{ display: "flex", gap: 6 }}>
                     <Button variant="text" size="small" disabled={deleting}
                       onClick={() => setConfirmDeleteId(null)}>
-                      取消
+                      {tr("取消", "Cancel")}
                     </Button>
                     <Button variant="glass" size="small" data-destructive="" disabled={deleting}
                       onClick={() => { void handleConfirmDelete(selectedAgent.id); }}>
-                      {deleting ? "移除中…" : "确认"}
+                      {deleting ? tr("移除中…", "Removing…") : tr("确认", "Confirm")}
                     </Button>
                   </div>
                 </div>
               ) : (
                 <div className="pp-toolbar-inline">
                   <Button variant="glass" onClick={() => onEditAgent(selectedAgent)}>
-                    编辑设定…
+                    {tr("编辑设定…", "Edit Settings…")}
                   </Button>
                   {canDeleteSelected && (
                     <button
@@ -3262,7 +3328,7 @@ export function TeamOrgView({
                       data-destructive="true"
                       onClick={() => setConfirmDeleteId(selectedAgent.id)}
                     >
-                      移除
+                      {tr("移除", "Remove")}
                     </button>
                   )}
                 </div>
@@ -3285,48 +3351,57 @@ interface SettingsNavItem {
   summary: string;
 }
 
-const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem[] }[] = [
-  {
-    title: "账号",
-    items: [
-      { id: "account", label: "Keyline 账号", summary: "管理统一的 Keyline 云账号、已登录设备与同事工位，以及跨设备协作状态。" },
-    ],
-  },
-  {
-    title: "引擎与能力",
-    items: [
-      { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
-      { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
-      { id: "plugins", label: "能力插件", summary: "按需安装与管理 .kplugin 能力插件（交互终端、Worktree 环境与端口隔离、容器 / SSH 执行后端、外部连接器等）。" },
-      { id: "connections", label: "外部连接", summary: "在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。" },
-      { id: "browser", label: "浏览器", summary: "统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。" },
-    ],
-  },
-  {
-    title: "系统交互",
-    items: [
-      { id: "shortcuts", label: "快捷键", summary: "自定义浮窗闪派与截屏闪派的系统快捷键。" },
-      { id: "context", label: "闪派", summary: "统一管理右键、截屏、浮窗三种闪派形态、默认承接伙伴与展示内容。" },
-      { id: "notifications", label: "通知与提醒", summary: "管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。" },
-      { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。" },
-      { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },
-      { id: "security", label: "安全沙箱与审计", summary: "管理 macOS 内核级硬沙箱策略，并按风险级别检索与导出统一安全审计时间线。" },
-    ],
-  },
-  {
-    title: "数据与生态",
-    items: [
-      { id: "sync", label: "云同步", summary: "通过已登录的 Keyline 账号开启官方云同步，或使用 iCloud、坚果云、Dropbox、自建云盘在多台电脑间自动同步。" },
-      { id: "usage", label: "用量统计", summary: "按执行引擎、伙伴、项目与日期查看 Token 消耗与调用次数统计。" },
-      { id: "backup", label: "备份与恢复", summary: "手动导出或还原本地备份、管理自动时光机，以及在遇到问题时导出排错日志。" },
-    ],
-  },
-];
-
-const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((group) => group.items);
+function getSettingsGroups(locale: ResolvedLocale): readonly { title: string; items: readonly SettingsNavItem[] }[] {
+  const t = (zh: string, en: string) => trFor(locale, zh, en);
+  return [
+    {
+      title: t("通用与账号", "General & Account"),
+      items: [
+        { id: "general", label: t("通用", "General"), summary: t("管理界面语言与通用显示偏好。", "Manage display language and general interface preferences.") },
+        { id: "account", label: t("Keyline 账号", "Keyline Account"), summary: t("管理统一的 Keyline 云账号、已登录设备与同事工位，以及跨设备协作状态。", "Manage your unified Keyline Cloud account, signed-in devices, workstations, and cross-device collaboration.") },
+      ],
+    },
+    {
+      title: t("引擎与能力", "Runtimes & Capabilities"),
+      items: [
+        { id: "runtimes", label: t("执行引擎", "Runtimes"), summary: t("安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。", "Install, authenticate, and manage external CLI / ACP execution runtimes and custom commands.") },
+        { id: "skills", label: t("技能", "Skills"), summary: t("启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。", "Enable built-in skills or import custom SKILL.md packages to extend partner capabilities.") },
+        { id: "plugins", label: t("能力插件", "Plugins"), summary: t("按需安装与管理 .kplugin 能力插件（交互终端、Worktree 环境与端口隔离、容器 / SSH 执行后端、外部连接器等）。", "Install and manage .kplugin capability plugins (interactive terminal, worktree environments, container/SSH backends, external connectors, etc.).") },
+        { id: "connections", label: t("外部连接", "Connections"), summary: t("在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。", "Manage third-party accounts and bot connections such as GitHub, Feishu, and WeChat across multiple instances.") },
+        { id: "browser", label: t("浏览器", "Browser"), summary: t("统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。", "Manage the embedded browser's search engine, bookmarks bar, top sites, Chrome import, and session data.") },
+      ],
+    },
+    {
+      title: t("系统交互", "System & Interaction"),
+      items: [
+        { id: "shortcuts", label: t("快捷键", "Hotkeys"), summary: t("自定义浮窗闪派与截屏闪派的系统快捷键。", "Customize global hotkeys for Launcher Dispatch and Screenshot Dispatch.") },
+        { id: "context", label: t("闪派", "Quick Dispatch"), summary: t("统一管理右键、截屏、浮窗三种闪派形态、默认承接伙伴与展示内容。", "Configure Context Panel, Screenshot, and Launcher dispatch modes, default partner routing, and visible actions.") },
+        { id: "notifications", label: t("通知与提醒", "Notifications"), summary: t("管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。", "Manage system banner notifications and remote mobile approval fallback channels.") },
+        { id: "desktop-pet", label: t("桌面宠物", "Desktop Pet"), summary: t("管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。", "Manage the floating Keyline Desktop Pet visibility, launch behavior, and avatar.") },
+        { id: "permissions", label: t("系统权限", "System Permissions"), summary: t("统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。", "View and manage microphone, speech recognition, screen recording, accessibility, input monitoring, and notification permissions.") },
+        { id: "security", label: t("安全沙箱与审计", "Security & Audit"), summary: t("管理 macOS 内核级硬沙箱策略，并按风险级别检索与导出统一安全审计时间线。", "Configure macOS kernel-level sandbox policies and filter or export the unified security audit timeline.") },
+      ],
+    },
+    {
+      title: t("数据与生态", "Data & Ecosystem"),
+      items: [
+        { id: "sync", label: t("云同步", "Cloud Sync"), summary: t("通过已登录的 Keyline 账号开启官方云同步，或使用 iCloud、坚果云、Dropbox、自建云盘在多台电脑间自动同步。", "Enable official Keyline Cloud Sync or automatically sync across devices via iCloud, Nutstore, Dropbox, or WebDAV.") },
+        { id: "usage", label: t("用量统计", "Usage"), summary: t("按执行引擎、伙伴、项目与日期查看 Token 消耗与调用次数统计。", "Inspect token usage and invocation metrics by runtime, partner, project, and date.") },
+        { id: "backup", label: t("备份与恢复", "Backup & Restore"), summary: t("手动导出或还原本地备份、管理自动时光机，以及在遇到问题时导出排错日志。", "Export or restore local backups, manage automatic snapshots, and export diagnostic logs.") },
+      ],
+    },
+  ];
+}
 
 function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
   switch (kind) {
+    case "general":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.6" />
+          <path d="M2.6 8h10.8M8 2.4c1.55 1.5 2.4 3.45 2.4 5.6S9.55 12.1 8 13.6C6.45 12.1 5.6 10.15 5.6 8S6.45 3.9 8 2.4Z" />
+        </svg>
+      );
     case "account":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3465,23 +3540,26 @@ export function SettingsView({
   onRequestConnectorConnect?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: (kind?: string) => void;
 }) {
-  const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
-  const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
+  const { locale, tr } = useI18n();
+  const settingsGroups = useMemo(() => getSettingsGroups(locale), [locale]);
+  const allSettingsItems = useMemo(() => settingsGroups.flatMap((group) => group.items), [settingsGroups]);
+  const activePage: SettingsPageId = allSettingsItems.some((item) => item.id === page) ? page : "runtimes";
+  const activeMeta = allSettingsItems.find((item) => item.id === activePage) ?? allSettingsItems[0]!;
 
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title="设置"
+        title={tr("设置", "Settings")}
         leading={onBack ? (
           <Button variant="text" size="small" onClick={onBack}>
-            ← {backLabel || "返回"}
+            ← {backLabel || tr("返回", "Back")}
           </Button>
         ) : undefined}
       />
       <div className="pp-settings-layout">
-        <aside className="pp-settings-rail" aria-label="系统设置分类">
+        <aside className="pp-settings-rail" aria-label={tr("系统设置分类", "Settings categories")}>
           <nav className="pp-settings-rail-scroll">
-            {SETTINGS_GROUPS.map((group) => (
+            {settingsGroups.map((group) => (
               <div key={group.title} className="pp-settings-nav-group">
                 <div className="pp-settings-nav-title">{group.title}</div>
                 {group.items.map((item) => (
@@ -3507,14 +3585,15 @@ export function SettingsView({
               <header className="pp-settings-page-head">
                 <h2>{activeMeta.label}</h2>
               </header>
+              {activePage === "general" && <GeneralPreferences />}
               {activePage === "account" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在读取 Keyline 账号…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
                   <AccountSettings onOpenCloudSync={() => onChangePage("sync")} />
                 </Suspense>
               )}
               {activePage === "runtimes" && (
                 <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">正在读取执行引擎…</p>}>
+                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取执行引擎…", "Loading Runtimes…")}</p>}>
                     <AgentRuntimeSettings
                       pendingLoginRequest={pendingRuntimeLoginRequest}
                       onConsumePendingLogin={onConsumePendingRuntimeLogin}
@@ -3524,13 +3603,13 @@ export function SettingsView({
               )}
               {activePage === "skills" && (
                 <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">正在读取技能…</p>}>
+                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取技能…", "Loading Skills…")}</p>}>
                     <AgentSkills />
                   </Suspense>
                 </section>
               )}
               {activePage === "plugins" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在读取能力插件…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取能力插件…", "Loading Plugins…")}</p>}>
                   <PluginsSettings
                     onConnectPlatform={onRequestConnectorConnect}
                     onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
@@ -3538,7 +3617,7 @@ export function SettingsView({
                 </Suspense>
               )}
               {activePage === "connections" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在读取外部连接…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外部连接…", "Loading Connections…")}</p>}>
                   <ConnectionsSettings
                     onOpenNotifications={() => onChangePage("notifications")}
                     onOpenPlugins={() => onChangePage("plugins")}
@@ -3548,7 +3627,7 @@ export function SettingsView({
                 </Suspense>
               )}
               {activePage === "browser" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在读取浏览器设置…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取浏览器设置…", "Loading Browser Settings…")}</p>}>
                   <BrowserSettings />
                 </Suspense>
               )}
@@ -3569,29 +3648,29 @@ export function SettingsView({
               )}
               {activePage === "permissions" && <SystemPermissionsPreferences />}
               {activePage === "security" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在加载安全沙箱与审计日志…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载安全沙箱与审计日志…", "Loading Security Sandbox & Audit Logs…")}</p>}>
                   <SecurityAuditSettings />
                 </Suspense>
               )}
               {activePage === "desktop-pet" && (
                 <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">正在加载桌面宠物设定…</p>}>
+                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载桌面宠物设定…", "Loading Desktop Pet Settings…")}</p>}>
                     <DesktopPetSettings onOpenNotifications={() => onChangePage("notifications")} />
                   </Suspense>
                 </section>
               )}
               {activePage === "sync" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在读取云同步设置…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取云同步设置…", "Loading Cloud Sync Settings…")}</p>}>
                   <CloudSyncPreferences onOpenAccount={() => onChangePage("account")} />
                 </Suspense>
               )}
               {activePage === "usage" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在读取用量统计…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取用量统计…", "Loading Usage Analytics…")}</p>}>
                   <UsageAnalyticsPreferences />
                 </Suspense>
               )}
               {activePage === "backup" && (
-                <Suspense fallback={<p className="settings-note" role="status">正在读取备份与调用配置…</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取备份与调用配置…", "Loading Backup & Deep-link Settings…")}</p>}>
                   <BackupAndDeeplinkPreferences />
                 </Suspense>
               )}

@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export interface BuiltinContextToolTrigger {
   id: string;
   toolId: "keyline.json-viewer" | "keyline.qr-code" | "keyline.diff";
@@ -46,8 +48,11 @@ export function matchBuiltinContextToolTriggers(input: {
     out.push({
       id: "builtin:qr-decode",
       toolId: "keyline.qr-code",
-      label: "识别二维码",
-      title: "使用本地二维码工具离线识别图片中的二维码（0 Token）",
+      label: tr("识别二维码", "Scan QR Code"),
+      title: tr(
+        "使用本地二维码工具离线识别图片中的二维码（0 Token）",
+        "Decode QR codes in this image offline using the local QR tool (0 Token)",
+      ),
       kind: "qr_decode",
     });
   }
@@ -63,8 +68,11 @@ export function matchBuiltinContextToolTriggers(input: {
     out.push({
       id: "builtin:json-viewer",
       toolId: "keyline.json-viewer",
-      label: "JSON 格式化",
-      title: "在 JSON 工具中格式化、校验或树形查看（0 Token）",
+      label: tr("JSON 格式化", "Format JSON"),
+      title: tr(
+        "在 JSON 工具中格式化、校验或树形查看（0 Token）",
+        "Format, validate, or inspect in a tree view with the JSON tool (0 Token)",
+      ),
       kind: "json",
       initialInput: { text: trimmed },
     });
@@ -74,8 +82,11 @@ export function matchBuiltinContextToolTriggers(input: {
     out.push({
       id: "builtin:qr-generate",
       toolId: "keyline.qr-code",
-      label: "生成二维码",
-      title: "把当前链接生成本地二维码供手机扫码（0 Token）",
+      label: tr("生成二维码", "Generate QR Code"),
+      title: tr(
+        "把当前链接生成本地二维码供手机扫码（0 Token）",
+        "Generate a local QR code from this link to scan on mobile (0 Token)",
+      ),
       kind: "qr_generate",
       initialInput: { mode: "generate", text: trimmed },
     });
@@ -83,8 +94,11 @@ export function matchBuiltinContextToolTriggers(input: {
     out.push({
       id: "builtin:qr-generate",
       toolId: "keyline.qr-code",
-      label: "生成二维码",
-      title: "把当前文本生成本地二维码（0 Token）",
+      label: tr("生成二维码", "Generate QR Code"),
+      title: tr(
+        "把当前文本生成本地二维码（0 Token）",
+        "Generate a local QR code from this text (0 Token)",
+      ),
       kind: "qr_generate",
       initialInput: { mode: "generate", text: trimmed },
     });
@@ -94,8 +108,11 @@ export function matchBuiltinContextToolTriggers(input: {
     out.push({
       id: "builtin:diff",
       toolId: "keyline.diff",
-      label: "送去对比",
-      title: "将当前文本填入文本对比左侧作为基准（0 Token）",
+      label: tr("送去对比", "Send to Diff"),
+      title: tr(
+        "将当前文本填入文本对比左侧作为基准（0 Token）",
+        "Load this text into the left side of Text Diff as the baseline (0 Token)",
+      ),
       kind: "diff",
       initialInput: { before: rawText, after: "" },
     });

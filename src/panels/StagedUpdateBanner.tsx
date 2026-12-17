@@ -8,6 +8,7 @@ import {
   type StagedUpdateCardVisualState,
   type StagedUpdatePopoverPosition,
 } from "./staged-update-presentation";
+import { useI18n } from "../shared/i18n";
 import "./staged-update-banner.css";
 
 export {
@@ -63,6 +64,7 @@ export function StagedUpdateBanner({
   onApplyNow,
   onDismiss,
 }: StagedUpdateBannerProps) {
+  const { tr } = useI18n();
   const hasStagedUpdate = Boolean(updateState?.stagedUpdate);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<StagedUpdatePopoverPosition>({
@@ -162,7 +164,7 @@ export function StagedUpdateBanner({
 
   const info = describeStagedUpdateBanner(updateState);
   const hasTwoActions = info.showDrainButton || info.draining;
-  const stripLabelText = busyAction === "apply" ? "正在切换…" : info.stripLabel;
+  const stripLabelText = busyAction === "apply" ? tr("正在切换…", "Switching…") : info.stripLabel;
 
   return (
     <>
@@ -176,7 +178,11 @@ export function StagedUpdateBanner({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
-        aria-label={`${info.title}，${info.detail}，点击查看更新详情与操作`}
+        aria-label={tr(
+          "{title}，{detail}，点击查看更新详情与操作",
+          "{title}, {detail}. Click to view update details and actions",
+          { title: info.title, detail: info.detail },
+        )}
         title={open ? undefined : info.tooltip}
         onClick={() => setOpen((prev) => !prev)}
       >
@@ -255,10 +261,12 @@ export function StagedUpdateBanner({
               <div className="pp-update-popover-work-head">
                 <span>
                   {info.visualState === "ui_only"
-                    ? "后台运行中（热切不受影响）"
-                    : "当前进行中"}
+                    ? tr("后台运行中（热切不受影响）", "Running in background (unaffected by hot reload)")
+                    : tr("当前进行中", "Currently in progress")}
                 </span>
-                <span className="pp-update-popover-work-count">{info.activeItems.length} 项</span>
+                <span className="pp-update-popover-work-count">
+                  {tr("{count} 项", info.activeItems.length === 1 ? "{count} item" : "{count} items", { count: info.activeItems.length })}
+                </span>
               </div>
               <ul className="pp-update-popover-work-list">
                 {info.activeItems.map((item) => (
@@ -283,7 +291,7 @@ export function StagedUpdateBanner({
                 disabled={disabled}
                 onClick={() => onToggleDrain(true)}
               >
-                {busyAction === "drain" ? "设置中…" : info.drainLabel}
+                {busyAction === "drain" ? tr("设置中…", "Setting…") : info.drainLabel}
               </button>
             )}
             {info.draining && (
@@ -293,17 +301,17 @@ export function StagedUpdateBanner({
                 disabled={disabled}
                 onClick={() => onToggleDrain(false)}
               >
-                {busyAction === "drain" ? "取消中…" : info.drainLabel}
+                {busyAction === "drain" ? tr("取消中…", "Canceling…") : info.drainLabel}
               </button>
             )}
             <button
               type="button"
               className={`pp-update-btn ${hasTwoActions ? "pp-update-btn-secondary" : "pp-update-btn-primary"}`}
               disabled={disabled}
-              title="保存当前任务进度、保留后台运行中的长命令，并在重启后自动续跑"
+              title={tr("保存当前任务进度、保留后台运行中的长命令，并在重启后自动续跑", "Saves current task progress, keeps long-running background commands alive, and resumes automatically after restart")}
               onClick={onApplyNow}
             >
-              {busyAction === "apply" ? "切换中…" : info.applyLabel}
+              {busyAction === "apply" ? tr("切换中…", "Switching…") : info.applyLabel}
             </button>
           </div>
 
@@ -313,10 +321,10 @@ export function StagedUpdateBanner({
               type="button"
               className="pp-update-popover-dismiss"
               disabled={disabled}
-              title="暂时收起更新横条（已暂存的新包仍保留）"
+              title={tr("暂时收起更新横条（已暂存的新包仍保留）", "Temporarily hide the update banner (the staged update remains ready)")}
               onClick={onDismiss}
             >
-              {busyAction === "dismiss" ? "收起中…" : "稍后提醒"}
+              {busyAction === "dismiss" ? tr("收起中…", "Dismissing…") : tr("稍后提醒", "Remind Later")}
             </button>
           </div>
         </div>,

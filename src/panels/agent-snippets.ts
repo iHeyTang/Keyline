@@ -5,6 +5,7 @@ import type {
   MatterLedgerPatchInput,
 } from "../../packages/agent/protocol.ts";
 import { agentExternalUrl, isSafeAgentHref } from "./agent-links.ts";
+import { tr } from "../shared/i18n.ts";
 
 export type SnippetMetricTone = "neutral" | "accent" | "ready" | "warn" | "danger" | "muted";
 
@@ -437,7 +438,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     const rawActions = Array.isArray(rec.actions)
       ? rec.actions
       : rec.href
-        ? [{ label: rec.actionLabel ?? rec.cta ?? "前往查看", href: rec.href, tone: "primary" }]
+        ? [{ label: rec.actionLabel ?? rec.cta ?? tr("前往查看", "View"), href: rec.href, tone: "primary" }]
         : [];
     const actions: ActionSnippetButton[] = [];
     for (const entry of rawActions.slice(0, 6)) {
@@ -455,7 +456,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     }
     return {
       type: "action",
-      title: title || "快捷入口",
+      title: title || tr("快捷入口", "Quick Links"),
       ...(description ? { description } : {}),
       ...(badge ? { badge } : {}),
       actions,
@@ -507,7 +508,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     || rawType === "decision_list"
     || rawType === "checklist"
   ) {
-    const title = cleanString(rec.title ?? rec.name, 140) || "处置清单";
+    const title = cleanString(rec.title ?? rec.name, 140) || tr("处置清单", "Triage Checklist");
     const subtitle = cleanString(rec.subtitle ?? rec.description ?? rec.summary, 240);
     const rawItems = Array.isArray(rec.items) ? rec.items : [];
     if (rawItems.length === 0) return null;
@@ -561,7 +562,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
         groupIdSet.add(group);
         groups.push({
           id: group,
-          label: group === "default" ? "全部" : group,
+          label: group === "default" ? tr("全部", "All") : group,
           tone: inferGroupTone(group),
         });
       }
@@ -716,7 +717,7 @@ export function buildTriageLedgerPatch(
 
     const status: MatterLedgerItemStatus = groupMeta?.ledgerStatus ?? inferGroupLedgerStatus(groupLabel);
     const isSelected = selectedIds?.has(item.id) ?? false;
-    const summaryPrefix = `[${groupLabel}${isSelected ? " · 已选" : ""}]`;
+    const summaryPrefix = `[${groupLabel}${isSelected ? tr(" · 已选", " · Selected") : ""}]`;
     const summary = item.reason ? `${summaryPrefix} ${item.reason}` : summaryPrefix;
 
     let deliverableId = item.deliverableId;
@@ -734,7 +735,9 @@ export function buildTriageLedgerPatch(
             ...(item.scope ? { scope: item.scope } : {}),
             status: groupMeta?.deliverableStatus ?? "open",
             href: item.href,
-            note: `${groupLabel}${item.reason ? `：${item.reason.slice(0, 60)}` : ""}`,
+            note: item.reason
+              ? tr("{label}：{reason}", "{label}: {reason}", { label: groupLabel, reason: item.reason.slice(0, 60) })
+              : groupLabel,
             ...(item.ledgerItemId ? { itemIds: [item.ledgerItemId] } : {}),
           });
         }
@@ -752,8 +755,8 @@ export function buildTriageLedgerPatch(
 
     if (status === "deferred") {
       addDecisions.push({
-        title: `暂缓「${item.title.slice(0, 60)}」`,
-        detail: item.reason || `用户在处置清单中归类为「${groupLabel}」`,
+        title: tr("暂缓「{title}」", 'Deferred "{title}"', { title: item.title.slice(0, 60) }),
+        detail: item.reason || tr("用户在处置清单中归类为「{group}」", 'User categorized as "{group}" in triage checklist', { group: groupLabel }),
         kind: "deferred",
         ...(item.ledgerItemId ? { itemId: item.ledgerItemId } : {}),
       });
@@ -765,7 +768,10 @@ export function buildTriageLedgerPatch(
     ...(upsertItems.length > 0 ? { upsertItems } : {}),
     ...(upsertDeliverables.length > 0 ? { upsertDeliverables } : {}),
     ...(addDecisions.length > 0 ? { addDecisions } : {}),
-    deltaSummary: `${card.title}（${summaryParts.join(" · ")}）`,
+    deltaSummary: tr("{title}（{summary}）", "{title} ({summary})", {
+      title: card.title,
+      summary: summaryParts.join(" · "),
+    }),
   };
 }
 
@@ -792,12 +798,18 @@ export function buildTriageExecutionPrompt(
   }
 
   const header = card.actionPrompt?.trim()
-    || `请按我在「${card.title}」中确认的分类与勾选项执行后续处理，并在完成后同步更新任务进度：`;
+    || tr(
+      "请按我在「{title}」中确认的分类与勾选项执行后续处理，并在完成后同步更新任务进度：",
+      'Please execute the follow-up actions according to my confirmed categories and selections in "{title}", and update task progress when done:',
+      { title: card.title },
+    );
   const lines: string[] = [header];
 
   for (const [gid, list] of byGroup) {
     const label = groupById.get(gid)?.label ?? gid;
-    lines.push(`\n【${label}（${list.length} 项）】`);
+    lines.push(
+      `\n${tr("【{label}（{count} 项）】", list.length === 1 ? "[{label} ({count} item)]" : "[{label} ({count} items)]", { label, count: list.length })}`,
+    );
     for (const item of list) {
       const refSuffix = item.href
         ? ` (${item.linkLabel ? `${item.linkLabel}: ` : ""}${item.href})`
