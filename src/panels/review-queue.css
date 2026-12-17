@@ -1,0 +1,511 @@
+/* ============================================================================
+   Unified Review & Revision Queue ("指哪改哪") — Dock, Inline Diff, Selection & Browser Pickers
+   ============================================================================ */
+
+.kl-review-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, var(--keyline-surface-border, rgba(15, 23, 42, 0.1)));
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 4.5%, var(--keyline-surface-canvas, #ffffff));
+}
+
+.kl-review-dock-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.kl-review-dock-toggle {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kl-review-dock-chev {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--keyline-text-secondary);
+  transition: transform 130ms ease;
+}
+
+.kl-review-dock-chev[data-open] {
+  transform: rotate(90deg);
+}
+
+.kl-review-dock-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 16%, transparent);
+  color: var(--keyline-accent, #2563eb);
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.kl-review-dock-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kl-review-dock-link {
+  appearance: none;
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.kl-review-dock-link:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.kl-review-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 170px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.kl-review-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.08));
+  background: var(--keyline-surface-canvas, #ffffff);
+}
+
+.kl-review-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kl-review-kind-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 12%, transparent);
+  color: var(--keyline-accent, #2563eb);
+}
+
+.kl-review-kind-pill[data-kind="document"] {
+  background: color-mix(in srgb, #0ea5e9 13%, transparent);
+  color: #0284c7;
+}
+
+.kl-review-kind-pill[data-kind="wiki"] {
+  background: color-mix(in srgb, #10b981 13%, transparent);
+  color: #059669;
+}
+
+.kl-review-kind-pill[data-kind="web_element"] {
+  background: color-mix(in srgb, #8b5cf6 13%, transparent);
+  color: #7c3aed;
+}
+
+.kl-review-item-title {
+  font-family: var(--keyline-font-mono, monospace);
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-review-item-sub {
+  font-size: 10.5px;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-review-item-remove {
+  margin-left: auto;
+  flex: none;
+  appearance: none;
+  border: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.kl-review-item-remove:hover {
+  background: color-mix(in srgb, var(--keyline-text-primary) 8%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.kl-review-item-excerpt {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-review-item-comment {
+  appearance: none;
+  border: 0;
+  padding: 2px 0 0;
+  background: transparent;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-primary);
+  cursor: text;
+}
+
+.kl-review-item-comment:hover {
+  color: var(--keyline-accent, #2563eb);
+}
+
+.kl-review-inline-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--keyline-accent, #2563eb);
+  background: var(--keyline-surface-canvas, #ffffff);
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+/* Inline Diff Line Commenting */
+.pp-diff-line-row {
+  display: grid;
+  grid-template-columns: 32px 32px 20px minmax(0, 1fr);
+  align-items: stretch;
+  min-height: 19px;
+}
+
+.pp-diff-line-row[data-annotatable="true"]:hover {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 7%, transparent);
+}
+
+.pp-diff-line-row[data-has-note="true"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 10%, transparent);
+}
+
+.pp-diff-ln {
+  user-select: none;
+  padding: 0 5px;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--keyline-text-secondary);
+  opacity: 0.58;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-diff-add-note-btn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--keyline-accent, #2563eb);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 100ms ease, background 100ms ease;
+}
+
+.pp-diff-line-row[data-annotatable="true"]:hover .pp-diff-add-note-btn,
+.pp-diff-line-row[data-annotating="true"] .pp-diff-add-note-btn,
+.pp-diff-line-row[data-has-note="true"] .pp-diff-add-note-btn {
+  opacity: 1;
+}
+
+.pp-diff-add-note-btn:hover {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 16%, transparent);
+}
+
+.pp-diff-inline-composer,
+.pp-diff-inline-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 6px 68px;
+  border-top: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.08));
+  border-bottom: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.08));
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 5%, var(--keyline-surface-canvas, #ffffff));
+  font-family: var(--keyline-font-sans, inherit);
+  font-size: 12px;
+  white-space: normal;
+}
+
+.pp-diff-inline-composer input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.pp-diff-inline-note-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--keyline-text-primary);
+}
+
+/* Floating Selection Annotation Popover for Document & Project Wiki */
+.kl-sel-annot-wrap {
+  position: relative;
+}
+
+.kl-sel-popover {
+  position: fixed;
+  z-index: 1050;
+  transform: translate(-50%, calc(-100% - 8px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.14));
+  background: var(--keyline-surface-canvas, #ffffff);
+  color: var(--keyline-text-primary);
+  box-shadow: 0 12px 30px -8px rgba(15, 23, 42, 0.24);
+  min-width: 120px;
+  max-width: 340px;
+}
+
+.kl-sel-popover-trigger {
+  appearance: none;
+  border: 0;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--keyline-accent, #2563eb);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kl-sel-popover-trigger:hover {
+  filter: brightness(1.06);
+}
+
+.kl-sel-popover-quote {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+  border-left: 2px solid var(--keyline-accent, #2563eb);
+  padding-left: 6px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.kl-sel-popover-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Embedded Browser Design Mode Bar & Captured Element Card */
+.kl-browser-picker-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--keyline-accent, #2563eb) 25%, var(--keyline-surface-border));
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 8%, var(--keyline-surface-canvas));
+  font-size: 12px;
+  color: var(--keyline-text-primary);
+}
+
+.kl-browser-picked-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, var(--keyline-surface-border));
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 5%, var(--keyline-surface-canvas));
+}
+
+.kl-browser-picked-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.kl-browser-picked-selector {
+  font-family: var(--keyline-font-mono, monospace);
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-browser-picked-meta {
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.kl-browser-picked-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Inline Edit & Resend User Bubble */
+.pp-user-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(560px, 100%);
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--keyline-accent, #2563eb) 40%, var(--keyline-surface-border));
+  background: var(--keyline-surface-canvas, #ffffff);
+  box-shadow: 0 6px 20px -8px rgba(15, 23, 42, 0.14);
+}
+
+.pp-user-inline-edit-textarea {
+  width: 100%;
+  min-height: 64px;
+  max-height: 220px;
+  resize: vertical;
+  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.14));
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--keyline-surface-control, transparent);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans, inherit);
+  font-size: 13px;
+  line-height: 1.5;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.pp-user-inline-edit-textarea:focus {
+  border-color: var(--keyline-accent, #2563eb);
+}
+
+.pp-user-inline-edit-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-user-inline-edit-hint {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+/* Adaptive Delivery & Undo Snapshot Strip */
+.pp-diff-undo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.1));
+  background: color-mix(in srgb, var(--keyline-text-primary) 3%, transparent);
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-diff-ci-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.1));
+  background: color-mix(in srgb, var(--keyline-text-primary) 3%, transparent);
+  font-size: 12px;
+}
+
+.pp-diff-ci-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-diff-ci-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-diff-ci-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--keyline-surface-border);
+  background: var(--keyline-surface-canvas);
+}
+
+.pp-diff-ci-chip[data-state="fail"] {
+  border-color: color-mix(in srgb, var(--keyline-status-destructive, #dc2626) 40%, transparent);
+  color: var(--keyline-status-destructive, #dc2626);
+}
+
+.pp-diff-ci-chip[data-state="pass"] {
+  border-color: color-mix(in srgb, var(--keyline-status-success, #16a34a) 40%, transparent);
+  color: var(--keyline-status-success, #15803d);
+}

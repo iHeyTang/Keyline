@@ -5,6 +5,7 @@ import type {
   AgentProfile, MatterDocument, MatterDocumentKind, MatterDocumentRevision, MatterDocumentStatus,
 } from "../../packages/agent/protocol.ts";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
 import {
   StreamCard,
   StreamCardHeader,
@@ -570,9 +571,18 @@ export function DocumentSidebar({
             )}
           </div>
         ) : activeDoc ? (
-          <div className="pp-doc-reader">
+          <SelectionAnnotationRegion
+            className="pp-doc-reader"
+            buildLocator={(selectedText) => ({
+              kind: "document",
+              docId: activeDoc.id,
+              docTitle: activeDoc.title || "计划与文档",
+              revision: activeDoc.currentRevision,
+              selectedText,
+            })}
+          >
             <AgentMarkdown text={activeDoc.content || "_（文档内容为空，点击上方「编辑」开始撰写）_"} incomplete={false} onOpenLink={onOpenLink} />
-          </div>
+          </SelectionAnnotationRegion>
         ) : (
           <div className="pp-ws-empty">
             <div className="pp-ws-empty-title">暂无计划或文档</div>

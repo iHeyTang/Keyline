@@ -7347,6 +7347,29 @@ export function AgentWorkspaceWindow({
                                 requestId: crypto.randomUUID(),
                               });
                             }}
+                            canEditResend={
+                              !sending
+                              && !runningRun
+                              && !restarting
+                              && currentChannelApprovals.length === 0
+                              && run.status !== "running"
+                            }
+                            subsequentTurnCount={Math.max(0, allRuns.length - 1 - runIdx)}
+                            onEditResend={async (targetRun, nextText) => {
+                              if (sending || Boolean(runningRun) || restarting || !currentChannel) return;
+                              const trimmed = nextText.trim();
+                              if (!trimmed) return;
+                              await invoke("agent_workspace_rpc", {
+                                method: "channel_rewind_to_run",
+                                args: { channelId: currentChannel.id, runId: targetRun.id },
+                              });
+                              await loadBundle(currentChannel.id);
+                              await handleComposerSubmit({
+                                ...emptyAgentDraft(),
+                                text: trimmed,
+                                requestId: crypto.randomUUID(),
+                              });
+                            }}
                             onOpenAgentById={handleOpenAgentById}
                             onOpenLink={openExternalLink}
                             onCopyMessage={handleCopyMessage}

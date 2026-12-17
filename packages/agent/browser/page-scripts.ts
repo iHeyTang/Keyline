@@ -523,3 +523,254 @@ export function buildExtractPageContextScript(opts?: { maxTextChars?: number }):
   }
 })()`;
 }
+
+/**
+ * Interactive DOM Element Picker ("Design Mode / 指哪改哪") injected into the embedded browser.
+ * Highlights hovered elements with a non-intrusive blue frame + dimension badge; clicking captures
+ * CSS selector, outerHTML snippet, computed styles, and bounding box without navigating away.
+ */
+export function buildStartElementPickerScript(): string {
+  return `(() => {
+  try {
+    if (window.__keylineElementPicker && typeof window.__keylineElementPicker.cleanup === "function") {
+      window.__keylineElementPicker.cleanup(false);
+    }
+    window.__keylineElementPickerResult = null;
+
+    const OVERLAY_ID = "__keyline_dom_picker_overlay__";
+    const BOX_ID = "__keyline_dom_picker_box__";
+    const LABEL_ID = "__keyline_dom_picker_label__";
+
+    const box = document.createElement("div");
+    box.id = BOX_ID;
+    box.setAttribute("data-kl-picker", "1");
+    box.style.cssText = [
+      "position:fixed",
+      "pointer-events:none",
+      "z-index:2147483646",
+      "border:2px solid #2563eb",
+      "background:rgba(37,99,235,0.11)",
+      "border-radius:4px",
+      "box-sizing:border-box",
+      "transition:all 50ms ease-out",
+      "display:none",
+    ].join(";");
+
+    const label = document.createElement("div");
+    label.id = LABEL_ID;
+    label.setAttribute("data-kl-picker", "1");
+    label.style.cssText = [
+      "position:fixed",
+      "pointer-events:none",
+      "z-index:2147483647",
+      "padding:3px 7px",
+      "border-radius:6px",
+      "background:#1e293b",
+      "color:#f8fafc",
+      "font:600 11px/1.3 -apple-system,BlinkMacSystemFont,ui-monospace,SFMono-Regular,monospace",
+      "box-shadow:0 4px 12px rgba(15,23,42,0.28)",
+      "white-space:nowrap",
+      "max-width:320px",
+      "overflow:hidden",
+      "text-overflow:ellipsis",
+      "display:none",
+    ].join(";");
+
+    const root = document.documentElement || document.body;
+    root.appendChild(box);
+    root.appendChild(label);
+
+    const prevCursor = root.style.cursor;
+    root.style.cursor = "crosshair";
+
+    const isPickerEl = (el) => {
+      if (!el || el.nodeType !== 1) return true;
+      if (el.id === BOX_ID || el.id === LABEL_ID || el.id === OVERLAY_ID) return true;
+      if (el.getAttribute && el.getAttribute("data-kl-picker") === "1") return true;
+      return false;
+    };
+
+    const escapeIdent = (s) => {
+      if (typeof CSS !== "undefined" && CSS.escape) return CSS.escape(s);
+      return String(s).replace(/[^a-zA-Z0-9_-]/g, "\\\\$&");
+    };
+
+    const buildCssSelector = (el) => {
+      if (!el || el.nodeType !== 1) return "";
+      if (el.id) return "#" + escapeIdent(el.id);
+      const parts = [];
+      let cur = el;
+      for (let depth = 0; cur && cur.nodeType === 1 && depth < 5; depth += 1) {
+        const tag = cur.tagName.toLowerCase();
+        if (cur.id) {
+          parts.unshift("#" + escapeIdent(cur.id));
+          break;
+        }
+        const clsList = typeof cur.className === "string"
+          ? cur.className.trim().split(/\\s+/).filter((c) => c && !c.startsWith("hover:") && c.length <= 36).slice(0, 2)
+          : [];
+        let seg = tag + (clsList.length ? "." + clsList.map(escapeIdent).join(".") : "");
+        const parent = cur.parentElement;
+        if (parent) {
+          const same = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+          if (same.length > 1) {
+            const idx = same.indexOf(cur) + 1;
+            seg += ":nth-of-type(" + idx + ")";
+          }
+        }
+        parts.unshift(seg);
+        if (tag === "main" || tag === "article" || tag === "body") break;
+        cur = parent;
+      }
+      return parts.join(" > ");
+    };
+
+    const highlightTarget = (el) => {
+      if (!el || isPickerEl(el)) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 && rect.height < 1) return;
+      box.style.display = "block";
+      box.style.left = rect.left + "px";
+      box.style.top = rect.top + "px";
+      box.style.width = rect.width + "px";
+      box.style.height = rect.height + "px";
+
+      const tag = el.tagName.toLowerCase();
+      const idPart = el.id ? "#" + el.id : "";
+      const cls = typeof el.className === "string"
+        ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).map((c) => "." + c).join("")
+        : "";
+      label.textContent = tag + idPart + cls + " · " + Math.round(rect.width) + "×" + Math.round(rect.height);
+      label.style.display = "block";
+      const lblTop = rect.top >= 28 ? rect.top - 26 : Math.min(window.innerHeight - 28, rect.bottom + 6);
+      const lblLeft = Math.max(6, Math.min(window.innerWidth - 220, rect.left));
+      label.style.top = lblTop + "px";
+      label.style.left = lblLeft + "px";
+    };
+
+    const onMove = (ev) => {
+      const target = document.elementFromPoint(ev.clientX, ev.clientY);
+      if (target && !isPickerEl(target)) {
+        highlightTarget(target);
+      }
+    };
+
+    const cleanup = (markCancelled) => {
+      window.removeEventListener("mousemove", onMove, true);
+      window.removeEventListener("click", onClick, true);
+      window.removeEventListener("mousedown", onBlockMouse, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (box.parentNode) box.parentNode.removeChild(box);
+      if (label.parentNode) label.parentNode.removeChild(label);
+      root.style.cursor = prevCursor;
+      if (window.__keylineElementPicker) {
+        window.__keylineElementPicker.active = false;
+      }
+      if (markCancelled) {
+        window.__keylineElementPickerResult = { cancelled: true };
+      }
+    };
+
+    const onBlockMouse = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+
+    const onClick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      const target = document.elementFromPoint(ev.clientX, ev.clientY) || ev.target;
+      if (!target || isPickerEl(target)) {
+        cleanup(true);
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      const cs = window.getComputedStyle ? window.getComputedStyle(target) : null;
+      const computedStyles = {};
+      if (cs) {
+        const keys = ["display", "color", "backgroundColor", "fontSize", "fontWeight", "padding", "margin", "borderRadius", "gap"];
+        for (let i = 0; i < keys.length; i += 1) {
+          const k = keys[i];
+          const val = cs[k];
+          if (val && val !== "0px" && val !== "normal" && val !== "rgba(0, 0, 0, 0)") {
+            computedStyles[k] = String(val);
+          }
+        }
+      }
+      const rawHtml = String(target.outerHTML || "").replace(/\\s+/g, " ").trim().slice(0, 420);
+      const rawText = String(target.innerText || target.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+      const picked = {
+        url: String(window.location ? window.location.href : ""),
+        pageTitle: String(document.title || ""),
+        cssSelector: buildCssSelector(target),
+        tagName: target.tagName.toLowerCase(),
+        id: target.id ? String(target.id) : undefined,
+        className: typeof target.className === "string" && target.className.trim() ? target.className.trim().slice(0, 140) : undefined,
+        textPreview: rawText,
+        outerHtmlSnippet: rawHtml,
+        computedStyles,
+        rect: {
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
+      };
+      cleanup(false);
+      window.__keylineElementPickerResult = { picked };
+    };
+
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanup(true);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("mousedown", onBlockMouse, true);
+    window.addEventListener("click", onClick, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.__keylineElementPicker = { active: true, cleanup };
+    return JSON.stringify({ ok: true });
+  } catch (err) {
+    return JSON.stringify({ ok: false, error: err && err.message ? String(err.message) : String(err) });
+  }
+})()`;
+}
+
+export function buildPollElementPickerScript(): string {
+  return `(() => {
+  try {
+    const active = Boolean(window.__keylineElementPicker && window.__keylineElementPicker.active);
+    const result = window.__keylineElementPickerResult || null;
+    if (result) {
+      window.__keylineElementPickerResult = null;
+      return JSON.stringify({
+        active: false,
+        cancelled: Boolean(result.cancelled),
+        picked: result.picked || undefined,
+      });
+    }
+    return JSON.stringify({ active });
+  } catch (_) {
+    return JSON.stringify({ active: false });
+  }
+})()`;
+}
+
+export function buildStopElementPickerScript(): string {
+  return `(() => {
+  try {
+    if (window.__keylineElementPicker && typeof window.__keylineElementPicker.cleanup === "function") {
+      window.__keylineElementPicker.cleanup(false);
+    }
+    window.__keylineElementPickerResult = null;
+    return JSON.stringify({ ok: true });
+  } catch (_) {
+    return JSON.stringify({ ok: false });
+  }
+})()`;
+}

@@ -3,9 +3,12 @@ import {
   buildDiagnosticsHookScript,
   buildExtractPageContextScript,
   buildPageMetaScript,
+  buildPollElementPickerScript,
   buildReadDiagnosticsScript,
   buildScrollScript,
   buildSnapshotScript,
+  buildStartElementPickerScript,
+  buildStopElementPickerScript,
   buildTypeScript,
 } from "./page-scripts.ts";
 import {
@@ -13,6 +16,7 @@ import {
   type BrowserClickResult,
   type BrowserClickTarget,
   type BrowserDiagnosticsResult,
+  type BrowserElementPickerPollResult,
   type BrowserNavigateAction,
   type BrowserPageContextResult,
   type BrowserPageLocation,
@@ -199,6 +203,18 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
       buildExtractPageContextScript(opts),
       { url: "", title: "", selection: "", headings: [], mainText: "", errorCount: 0 },
     );
+  }
+
+  async startElementPicker(tabId: string): Promise<{ ok: boolean }> {
+    return this.evalJson<{ ok: boolean }>(tabId, buildStartElementPickerScript(), { ok: false });
+  }
+
+  async pollElementPicker(tabId: string): Promise<BrowserElementPickerPollResult> {
+    return this.evalJson<BrowserElementPickerPollResult>(tabId, buildPollElementPickerScript(), { active: false });
+  }
+
+  async stopElementPicker(tabId: string): Promise<{ ok: boolean }> {
+    return this.evalJson<{ ok: boolean }>(tabId, buildStopElementPickerScript(), { ok: false });
   }
 
   async closeTab(tabId: string): Promise<void> {

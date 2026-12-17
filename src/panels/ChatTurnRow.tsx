@@ -1,5 +1,5 @@
-import { memo, useMemo } from "react";
-import { Tooltip } from "../../packages/ui/index.js";
+import { memo, useMemo, useState } from "react";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
   MatterDocument,
@@ -82,6 +82,9 @@ export interface ChatTurnRowProps {
   isLatestRun?: boolean;
   canRecoverRun?: boolean;
   onRecoverRun?: (run: Run, originalUserText: string) => Promise<void> | void;
+  canEditResend?: boolean;
+  subsequentTurnCount?: number;
+  onEditResend?: (run: Run, nextText: string) => Promise<void> | void;
   onOpenAgentById: (agentId: string) => void;
   onOpenLink: (url: string) => void;
   onCopyMessage: (msgId: string, text: string) => void;
@@ -119,6 +122,9 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   isLatestRun = true,
   canRecoverRun = false,
   onRecoverRun,
+  canEditResend = false,
+  subsequentTurnCount = 0,
+  onEditResend,
   onOpenAgentById,
   onOpenLink,
   onCopyMessage,
@@ -129,6 +135,10 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   onOpenMatterInSidebar,
   onRequestExternalSend,
 }: ChatTurnRowProps) {
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [resendingEdit, setResendingEdit] = useState(false);
+
   const { prompts, visibleReplies, combinedReplyText } = useMemo(() => {
     const nextPrompts: Snapshot["messages"] = [];
     const nextVisibleReplies: Snapshot["messages"] = [];
@@ -230,6 +240,62 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                 cleanBody,
                 Boolean(msg.attachments?.length),
               );
+              if (editingMsgId === msg.id) {
+                return (
+                  <div className="pp-user-inline-edit">
+                    <textarea
+                      className="pp-user-inline-edit-textarea"
+                      value={editDraft}
+                      autoFocus
+                      disabled={resendingEdit}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && !resendingEdit) {
+                          e.preventDefault();
+                          setEditingMsgId(null);
+                        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && editDraft.trim() && onEditResend) {
+                          e.preventDefault();
+                          setResendingEdit(true);
+                          void Promise.resolve(onEditResend(run, editDraft.trim()))
+                            .then(() => setEditingMsgId(null))
+                            .finally(() => setResendingEdit(false));
+                        }
+                      }}
+                    />
+                    <div className="pp-user-inline-edit-foot">
+                      <span className="pp-user-inline-edit-hint">
+                        {subsequentTurnCount > 0
+                          ? `重发将移除本条及之后 ${subsequentTurnCount} 轮对话，避免旧上下文干扰`
+                          : "重发将替换本轮回复并重新生成（⌘Enter 发送）"}
+                      </span>
+                      <div style={{ display: "inline-flex", gap: 6 }}>
+                        <Button
+                          variant="text"
+                          size="small"
+                          disabled={resendingEdit}
+                          onClick={() => setEditingMsgId(null)}
+                        >
+                          取消
+                        </Button>
+                        <Button
+                          variant="filled"
+                          size="small"
+                          disabled={resendingEdit || !editDraft.trim()}
+                          onClick={() => {
+                            if (!onEditResend || !editDraft.trim()) return;
+                            setResendingEdit(true);
+                            void Promise.resolve(onEditResend(run, editDraft.trim()))
+                              .then(() => setEditingMsgId(null))
+                              .finally(() => setResendingEdit(false));
+                          }}
+                        >
+                          {resendingEdit ? "发送中…" : "重新发送"}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
               if (!displayBody.trim() && msg.attachments?.length) return null;
               return (
                 <div className="pp-chat-user-bubble">
@@ -248,8 +314,34 @@ export const ChatTurnRow = memo(function ChatTurnRow({
               );
             })()}
             <div className="pp-user-foot">
-              {cleanBody.trim() && (
+              {cleanBody.trim() && editingMsgId !== msg.id && (
                 <div className="pp-user-actions">
+                  {canEditResend && onEditResend && !originBadge && (
+                    <Tooltip
+                      content="编辑并重发"
+                      placement="up"
+                      renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-msg-action-btn pp-msg-icon-btn"
+                          aria-label="编辑并重发"
+                          onClick={() => {
+                            const body = stripLegacyAttachmentDisplayText(
+                              cleanBody,
+                              Boolean(msg.attachments?.length),
+                            );
+                            setEditDraft(body || cleanBody);
+                            setEditingMsgId(msg.id);
+                          }}
+                        >
+                          <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z" />
+                          </svg>
+                        </button>
+                      )}
+                    />
+                  )}
                   <Tooltip
                     content={copiedMsgId === msg.id ? "已复制" : "复制"}
                     placement="up"

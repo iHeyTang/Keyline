@@ -17,6 +17,7 @@ import {
   type BrowserClickResult,
   type BrowserClickTarget,
   type BrowserDiagnosticsResult,
+  type BrowserElementPickerPollResult,
   type BrowserNativeEvent,
   type BrowserNavigateAction,
   type BrowserPageContextResult,
@@ -863,6 +864,42 @@ export class ControlledBrowserManager {
       tabId: tab.tabId,
       markdownSnippet: snippetLines.join("\n"),
     };
+  }
+
+  async startElementPicker(params?: {
+    tabId?: string;
+    context?: BrowserActionContext;
+  }): Promise<{ ok: boolean; tabId: string }> {
+    const tab = this.resolveTargetTab(params?.tabId, params?.context ?? { actor: "human" });
+    if (!this.driver.startElementPicker) {
+      return { ok: false, tabId: tab.tabId };
+    }
+    const res = await this.driver.startElementPicker(tab.tabId);
+    return { ok: Boolean(res?.ok), tabId: tab.tabId };
+  }
+
+  async pollElementPicker(params?: {
+    tabId?: string;
+    context?: BrowserActionContext;
+  }): Promise<BrowserElementPickerPollResult & { tabId: string }> {
+    const tab = this.resolveTargetTab(params?.tabId, params?.context ?? { actor: "human" });
+    if (!this.driver.pollElementPicker) {
+      return { active: false, tabId: tab.tabId };
+    }
+    const res = await this.driver.pollElementPicker(tab.tabId);
+    return { ...res, tabId: tab.tabId };
+  }
+
+  async stopElementPicker(params?: {
+    tabId?: string;
+    context?: BrowserActionContext;
+  }): Promise<{ ok: boolean; tabId: string }> {
+    const tab = this.resolveTargetTab(params?.tabId, params?.context ?? { actor: "human" });
+    if (!this.driver.stopElementPicker) {
+      return { ok: false, tabId: tab.tabId };
+    }
+    const res = await this.driver.stopElementPicker(tab.tabId);
+    return { ok: Boolean(res?.ok), tabId: tab.tabId };
   }
 
   async click(params: BrowserClickTarget & {

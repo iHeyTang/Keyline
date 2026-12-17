@@ -123,6 +123,25 @@ export interface BrowserPageContextResult {
   errorCount: number;
 }
 
+export interface BrowserPickedElement {
+  url: string;
+  pageTitle: string;
+  cssSelector: string;
+  tagName: string;
+  id?: string;
+  className?: string;
+  textPreview: string;
+  outerHtmlSnippet: string;
+  computedStyles: Record<string, string>;
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+export interface BrowserElementPickerPollResult {
+  active: boolean;
+  cancelled?: boolean;
+  picked?: BrowserPickedElement;
+}
+
 export interface EmbeddedBrowserDriver {
   createTab(tabId: string, url: string, opts?: { waitForSettle?: boolean; profileId?: string }): Promise<BrowserPageLocation>;
   navigate(
@@ -139,6 +158,9 @@ export interface EmbeddedBrowserDriver {
   installDiagnosticsHook?(tabId: string): Promise<void>;
   readDiagnostics?(tabId: string, opts?: { includeWarnings?: boolean; limit?: number }): Promise<BrowserDiagnosticsResult>;
   extractPageContext?(tabId: string, opts?: { maxTextChars?: number }): Promise<BrowserPageContextResult>;
+  startElementPicker?(tabId: string): Promise<{ ok: boolean }>;
+  pollElementPicker?(tabId: string): Promise<BrowserElementPickerPollResult>;
+  stopElementPicker?(tabId: string): Promise<{ ok: boolean }>;
   closeTab(tabId: string): Promise<void>;
   closeAllTabs(): Promise<void>;
   revealTab(payload: BrowserTabRevealPayload): Promise<void>;

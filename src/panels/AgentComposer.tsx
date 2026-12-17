@@ -18,6 +18,7 @@ import {
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
+import { ReviewQueueDock } from "./ReviewQueueDock";
 import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, TaskProject, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
@@ -1712,6 +1713,36 @@ export const AgentComposer = memo(function AgentComposer({
         )}
 
         {statusBanner}
+
+        <ReviewQueueDock
+          disabled={pending}
+          onInsertPrompt={(formattedPrompt) => {
+            onDraftChange((current) => {
+              const prefix = current.text.trimEnd();
+              const nextText = prefix ? `${prefix}\n\n${formattedPrompt}\n` : `${formattedPrompt}\n`;
+              return { ...current, text: nextText, requestId: crypto.randomUUID() };
+            });
+            requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
+          }}
+          onSendPrompt={async (formattedPrompt) => {
+            if (pending) return;
+            if (voice.listening) voice.stop();
+            setError("");
+            const prefix = draft.text.trimEnd();
+            const nextText = prefix ? `${prefix}\n\n${formattedPrompt}` : formattedPrompt;
+            const submission: AgentDraft = {
+              ...draft,
+              text: nextText,
+              requestId: crypto.randomUUID(),
+            };
+            try {
+              await onSubmit(submission);
+            } catch (failure) {
+              setError(displayError(failure));
+              throw failure;
+            }
+          }}
+        />
 
         {recipient && (
           <div className="agent-composer-recipient" title={recipient}>
