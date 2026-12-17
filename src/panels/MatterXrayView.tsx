@@ -49,7 +49,9 @@ import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
 import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
 import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import { agentInternalLink } from "./agent-links";
@@ -426,6 +428,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   onStopTurn,
   onCancelAsyncCommand,
   onFetchAsyncCommandStatus,
+  onCancelWakeupWatch,
+  onCheckWakeupWatchNow,
+  onTriggerWakeupWatchNow,
   onStopTask,
   onRetryTask,
   onDeleteTask,
@@ -504,6 +509,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   onStopTurn?: (rootTaskId: string) => Promise<void> | void;
   onCancelAsyncCommand?: (jobId: string, rootTaskId: string) => Promise<void> | void;
   onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
+  onCancelWakeupWatch?: (watchId: string, rootTaskId: string) => Promise<void> | void;
+  onCheckWakeupWatchNow?: (watchId: string, rootTaskId: string) => Promise<WakeupWatchCheckNowResponse | null>;
+  onTriggerWakeupWatchNow?: (watchId: string, rootTaskId: string) => Promise<void> | void;
   onStopTask: (taskId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
   onDeleteTask?: (matter: MatterSummary) => void;
@@ -1853,7 +1861,9 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const activeAsyncCommands = xray?.activeAsyncCommands ?? matter.activeAsyncCommands ?? [];
   const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
-  const isActiveMatter = isActiveMatterPhase(matter.matterPhase) || hasWakeAsyncCommands;
+  const activeWakeupWatches = (xray?.activeWakeupWatches ?? matter.activeWakeupWatches ?? []).filter((w) => w.status === "active");
+  const hasActiveWakeupWatches = activeWakeupWatches.length > 0;
+  const isActiveMatter = isActiveMatterPhase(matter.matterPhase) || hasWakeAsyncCommands || hasActiveWakeupWatches;
   const rootTaskStatus = matter.task.status;
   const isRootActive = rootTaskStatus === "queued" || rootTaskStatus === "running";
   const isRootCompleted = rootTaskStatus === "completed";
@@ -3440,6 +3450,40 @@ export const MatterXrayView = memo(function MatterXrayView({
                 method: "async_command_status",
                 args: { jobId, tailChars: 4_000 },
               }))}
+          />
+        )}
+        {activeWakeupWatches.length > 0 && (
+          <ActiveWakeupWatchDock
+            className="pp-matter-async-dock"
+            watches={activeWakeupWatches}
+            partnerName={owner?.name}
+            onCancelWatch={async (watchId) => {
+              if (onCancelWakeupWatch) {
+                await onCancelWakeupWatch(watchId, matter.task.id);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "wakeup_watch_cancel", args: { watchId } });
+                onRefresh(matter.task.id);
+              }
+            }}
+            onCheckWatchNow={async (watchId) => {
+              if (onCheckWakeupWatchNow) {
+                return onCheckWakeupWatchNow(watchId, matter.task.id);
+              }
+              const res = await invoke<WakeupWatchCheckNowResponse | null>("agent_workspace_rpc", {
+                method: "wakeup_watch_check_now",
+                args: { watchId },
+              });
+              onRefresh(matter.task.id);
+              return res;
+            }}
+            onTriggerWatchNow={async (watchId) => {
+              if (onTriggerWakeupWatchNow) {
+                await onTriggerWakeupWatchNow(watchId, matter.task.id);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "wakeup_watch_trigger_now", args: { watchId } });
+                onRefresh(matter.task.id);
+              }
+            }}
           />
         )}
         {queueDock.queuedItems.length > 0 && (

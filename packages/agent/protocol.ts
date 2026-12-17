@@ -1767,6 +1767,103 @@ export interface ActiveAsyncCommandSummary {
   wakeNote?: string;
 }
 
+export type WakeupWatchKind =
+  | "command_poll"
+  | "http_poll"
+  | "tool_poll"
+  | "connector_event"
+  | "file_event"
+  | "webhook_signal"
+  | "timer"
+  | "matter_event";
+
+export type WakeupWatchStatus =
+  | "active"
+  | "triggered"
+  | "expired"
+  | "failed"
+  | "cancelled";
+
+export type WakeupMatchMode =
+  | "exit_zero"
+  | "exit_nonzero"
+  | "regex_match"
+  | "regex_not_match"
+  | "output_change"
+  | "status_ok"
+  | "json_equals"
+  | "on_non_empty"
+  | "on_change";
+
+export type WakeupTimeoutAction = "wake" | "expire";
+
+export interface WakeupWatchConfig {
+  command?: string;
+  cwd?: string;
+  probeTimeoutSec?: number;
+  url?: string;
+  method?: "GET" | "POST" | "HEAD";
+  headers?: Record<string, string>;
+  body?: string;
+  selector?: string;
+  extractMode?: "text" | "html" | "links" | "json";
+  toolId?: string;
+  toolInput?: Record<string, unknown>;
+  matchMode?: WakeupMatchMode;
+  matchPattern?: string;
+  matchFlags?: string;
+  platform?: string;
+  endpointId?: string;
+  externalChatId?: string;
+  chatTitleContains?: string;
+  senderMatch?: string;
+  textPattern?: string;
+  includeLocalBots?: boolean;
+  targetPath?: string;
+  fileEventMode?: "exists" | "modified" | "new_file";
+  extensions?: string[];
+  globPattern?: string;
+  signalToken?: string;
+  wakeAt?: number;
+  delaySec?: number;
+  waitForMatterIds?: string[];
+  waitMode?: "any" | "all";
+}
+
+export interface ActiveWakeupWatchSummary {
+  watchId: string;
+  groupId?: string;
+  kind: WakeupWatchKind;
+  status: WakeupWatchStatus;
+  label: string;
+  reason?: string;
+  agentId: string;
+  targetAgentId: string;
+  channelId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  intervalSec?: number;
+  maxTriggers: number;
+  triggerCount: number;
+  checkCount: number;
+  consecutiveErrors: number;
+  maxConsecutiveErrors: number;
+  lastCheckedAt?: number;
+  nextCheckAt?: number;
+  lastTriggeredAt?: number;
+  lastSummary?: string;
+  lastOutputPreview?: string;
+  lastError?: string;
+  expiresAt?: number;
+  onTimeout: WakeupTimeoutAction;
+  cancelGroupOnTrigger: boolean;
+  wakePrompt: string;
+  configSummary: string;
+  signalUrl?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Snapshot {
   channelId?: string;
   messages: ConversationMessage[];
@@ -1781,6 +1878,7 @@ export interface Snapshot {
   latestTopicReply?: { runId: string; taskId: string };
   anchorTopicId?: string;
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  activeWakeupWatches?: ActiveWakeupWatchSummary[];
 }
 
 export type MatterTitleSource = "auto_pending" | "auto" | "user" | "explicit";
@@ -1892,6 +1990,8 @@ export interface MatterSummary {
   subtasksPreview?: MatterSubtaskPreview[];
   /** Live runtime hint: currently running host background commands associated with this Matter. */
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  /** Live runtime hint: currently active durable async wakeup watches associated with this Matter. */
+  activeWakeupWatches?: ActiveWakeupWatchSummary[];
 }
 
 export interface MatterEdge {
@@ -1949,10 +2049,12 @@ export interface MatterXray {
   canSteerActiveTurn?: boolean;
   /** Live runtime hint: true when a lead turn (root matter / followup / recovery) is currently executing. */
   hasActiveLeadTurn?: boolean;
-  /** Live runtime hint: true while the software-level Overview Curator is curating this Matter's Overview. */
+  /** Live runtime hint: while the software-level Overview Curator is curating this Matter's Overview. */
   overviewCurating?: boolean;
   /** Live runtime hint: currently running host background commands associated with this Matter. */
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  /** Live runtime hint: currently active durable async wakeup watches associated with this Matter. */
+  activeWakeupWatches?: ActiveWakeupWatchSummary[];
 }
 
 export interface SystemAssistantSettings {

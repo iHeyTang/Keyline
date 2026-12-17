@@ -163,12 +163,14 @@ import {
   chatPhaseToAvatarScene,
   formatLiveChatPhaseLabel,
   reconcileEffectiveActiveAsyncCommands,
+  reconcileEffectiveActiveWakeupWatches,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
   resolvePartnerRowLiveStatus,
   summarizePartnersNavActivity,
 } from "./partner-sidebar-status";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import {
   evaluateLocalEngineConsistencyClient,
   pickOnlinePeerWorkstations,
@@ -176,6 +178,7 @@ import {
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
 import {
@@ -1077,7 +1080,10 @@ export function AgentWorkspaceWindow({
       const asyncSig = (snapshot.activeAsyncCommands ?? [])
         .map((c) => `${c.jobId}:${c.startedAt}:${c.wakeOnComplete ? 1 : 0}`)
         .join(",");
-      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}|ac:${asyncSig}`;
+      const watchSig = (snapshot.activeWakeupWatches ?? [])
+        .map((w) => `${w.watchId}:${w.status}:${w.checkCount}:${w.updatedAt}`)
+        .join(",");
+      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}|ac:${asyncSig}|aw:${watchSig}`;
     };
     const scheduleEventBundleSync = (minIntervalMs = 320) => {
       const now = Date.now();
@@ -2729,7 +2735,7 @@ export function AgentWorkspaceWindow({
         .join(",")
     : "";
   const activeTasksMatterSig = activeTasksMatterId
-    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.collaboratorIds ?? []).join(",")}|${(activeTasksMatter?.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}:${s.assigneeAgentId ?? ""}`).join(",")}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}|${activeMatterRunsSig}`
+    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.collaboratorIds ?? []).join(",")}|${(activeTasksMatter?.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}:${s.assigneeAgentId ?? ""}`).join(",")}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}|${(activeTasksMatter?.activeWakeupWatches ?? []).map((w) => `${w.watchId}:${w.checkCount}:${w.updatedAt}`).join(",")}|${activeMatterRunsSig}`
     : "";
 
   useEffect(() => {
@@ -3268,6 +3274,44 @@ export function AgentWorkspaceWindow({
       tailChars: 4_000,
     });
   }, []);
+
+  const handleCancelWakeupWatch = useCallback(async (watchId: string, rootTaskId?: string) => {
+    try {
+      await workspaceRpc("wakeup_watch_cancel", { watchId });
+      await loadBundle();
+      if (rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray]);
+
+  const handleCheckWakeupWatchNow = useCallback(async (watchId: string, rootTaskId?: string) => {
+    try {
+      const res = await workspaceRpc<WakeupWatchCheckNowResponse | null>("wakeup_watch_check_now", { watchId });
+      await loadBundle();
+      if (rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+      return res;
+    } catch (failure) {
+      setError(errorText(failure));
+      return null;
+    }
+  }, [loadBundle, loadMatterXray]);
+
+  const handleTriggerWakeupWatchNow = useCallback(async (watchId: string, rootTaskId?: string) => {
+    try {
+      await workspaceRpc("wakeup_watch_trigger_now", { watchId });
+      await loadBundle();
+      if (rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray]);
 
   const handleMarkMatterViewed = useCallback((rootTaskId: string) => {
     dismissPetBubbles({ taskId: rootTaskId });
@@ -4857,6 +4901,20 @@ export function AgentWorkspaceWindow({
       : []),
     [currentChannel, effectiveActiveAsyncCommands],
   );
+  const effectiveActiveWakeupWatches = useMemo(
+    () => reconcileEffectiveActiveWakeupWatches({
+      bundleWatches: bundle?.activeWakeupWatches,
+      snapshotChannelId: bundle?.snapshot.channelId ?? currentChannel?.id,
+      snapshotWatches: bundle?.snapshot.activeWakeupWatches,
+    }),
+    [bundle?.activeWakeupWatches, bundle?.snapshot.activeWakeupWatches, bundle?.snapshot.channelId, currentChannel?.id],
+  );
+  const currentChannelDirectWakeupWatches = useMemo(
+    () => (currentChannel
+      ? effectiveActiveWakeupWatches.filter((w) => !w.rootTaskId && w.channelId === currentChannel.id)
+      : []),
+    [currentChannel, effectiveActiveWakeupWatches],
+  );
   const effectiveLiveRuns = useMemo(
     () => reconcileEffectiveLiveRuns({
       liveRuns: bundle?.liveRuns,
@@ -5509,6 +5567,9 @@ export function AgentWorkspaceWindow({
         onStopTurn={handleStopMatterTurn}
         onCancelAsyncCommand={handleCancelAsyncCommand}
         onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
+        onCancelWakeupWatch={handleCancelWakeupWatch}
+        onCheckWakeupWatchNow={handleCheckWakeupWatchNow}
+        onTriggerWakeupWatchNow={handleTriggerWakeupWatchNow}
         onStopTask={(taskId) => (
           invoke("agent_task_stop", { taskId })
             .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
@@ -7455,6 +7516,18 @@ export function AgentWorkspaceWindow({
                     partnerName={primaryAgent?.name}
                     onCancelCommand={(jobId) => handleCancelAsyncCommand(jobId)}
                     onFetchStatus={handleFetchAsyncCommandStatus}
+                  />
+                </div>
+              )}
+
+              {currentChannelDirectWakeupWatches.length > 0 && (
+                <div className="pp-chat-async-dock-wrap">
+                  <ActiveWakeupWatchDock
+                    watches={currentChannelDirectWakeupWatches}
+                    partnerName={primaryAgent?.name}
+                    onCancelWatch={(watchId) => handleCancelWakeupWatch(watchId)}
+                    onCheckWatchNow={(watchId) => handleCheckWakeupWatchNow(watchId)}
+                    onTriggerWatchNow={(watchId) => handleTriggerWakeupWatchNow(watchId)}
                   />
                 </div>
               )}

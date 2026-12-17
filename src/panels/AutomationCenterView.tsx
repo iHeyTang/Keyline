@@ -413,6 +413,7 @@ export function AutomationCenterView({
       : undefined;
 
     const wakeAsync = (matter.activeAsyncCommands ?? []).filter((c) => c.wakeOnComplete);
+    const wakeWatches = (matter.activeWakeupWatches ?? []).filter((w) => w.status === "active");
     const hasRunningSubtask = Boolean(
       matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"),
     );
@@ -423,6 +424,11 @@ export function AutomationCenterView({
         return wakeAsync.length === 1
           ? `后台执行：${wakeAsync[0]!.label}（完成后自动续跑）`
           : `后台执行 ${wakeAsync.length} 项命令（完成后自动续跑）`;
+      }
+      if (state === "in_progress" && wakeWatches.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
+        return wakeWatches.length === 1
+          ? `等待唤醒：${wakeWatches[0]!.label}（命中后自动续跑）`
+          : `等待唤醒 ${wakeWatches.length} 项监听（命中后自动续跑）`;
       }
       const summary = matter.bossSummary?.trim();
       if (summary) return summary;

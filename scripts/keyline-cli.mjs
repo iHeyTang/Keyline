@@ -10,6 +10,7 @@
  *   node scripts/keyline-cli.mjs diagnostics [--out <file.zip>]
  *   node scripts/keyline-cli.mjs audit [--limit 20] [--json]
  *   node scripts/keyline-cli.mjs rpc <method> [--args '{"..."}'] [--json]
+ *   node scripts/keyline-cli.mjs wake <watchId> [--payload '{"..."}'] [--json]
  *   node scripts/keyline-cli.mjs run <playbook-slug> [--tool <slug>] [--param key=value]
  *   node scripts/keyline-cli.mjs open [tasks|chat|inbox|partners|automations|tools|settings] [--settings-page usage|backup]
  *
@@ -243,6 +244,35 @@ export async function runKeylineCli(argv) {
       args: { limit },
     });
     return { output: JSON.stringify(res.result, null, 2), data: res.result };
+  }
+
+  if (cmd === "wake") {
+    const watchId = positional[1]?.trim() || flags.get("watch") || "";
+    const token = flags.get("token") || "";
+    if (!watchId && !token) {
+      throw new Error('请提供要唤醒的监听 ID 或令牌，例如：keyline wake aw_xxxx --payload \'{"approved":true}\'');
+    }
+    let payload;
+    const rawPayload = flags.get("payload");
+    if (rawPayload !== undefined) {
+      try {
+        payload = JSON.parse(rawPayload);
+      } catch {
+        payload = rawPayload;
+      }
+    }
+    const res = await callCliBridge(requireBridge(), "/rpc", {
+      method: "wakeup_watch_signal",
+      args: {
+        ...(watchId ? { watchId } : {}),
+        ...(token ? { token } : {}),
+        ...(payload !== undefined ? { payload } : {}),
+      },
+    });
+    return {
+      output: asJson ? JSON.stringify(res.result, null, 2) : (res.result?.ok ? `已触发异步唤醒：${res.result.watch?.label || watchId || "ok"}` : `触发失败：${res.result?.error || "未知错误"}`),
+      data: res.result,
+    };
   }
 
   if (cmd === "task" && bridge && flags.get("print-url") !== "true") {

@@ -1,4 +1,10 @@
-import type { ActiveAsyncCommandSummary, LiveRunSummary, Run, RunPhase } from "../../packages/agent/protocol.ts";
+import type {
+  ActiveAsyncCommandSummary,
+  ActiveWakeupWatchSummary,
+  LiveRunSummary,
+  Run,
+  RunPhase,
+} from "../../packages/agent/protocol.ts";
 import type { PartnerCompanionScene } from "./mofli-partner";
 
 export function formatLiveChatPhaseLabel(phase?: RunPhase): string {
@@ -107,6 +113,40 @@ export function reconcileEffectiveActiveAsyncCommands(params: {
   }
 
   return out.sort((a, b) => a.startedAt - b.startedAt);
+}
+
+export function reconcileEffectiveActiveWakeupWatches(params: {
+  bundleWatches?: readonly ActiveWakeupWatchSummary[];
+  snapshotChannelId?: string;
+  snapshotWatches?: readonly ActiveWakeupWatchSummary[];
+}): ActiveWakeupWatchSummary[] {
+  const snapshotChannelId = params.snapshotChannelId;
+  const snapshotWatches = params.snapshotWatches;
+  const out: ActiveWakeupWatchSummary[] = [];
+  const seen = new Set<string>();
+
+  if (snapshotChannelId && snapshotWatches !== undefined) {
+    for (const w of snapshotWatches) {
+      if (w.status !== "active" || seen.has(w.watchId)) continue;
+      seen.add(w.watchId);
+      out.push(w);
+    }
+    for (const w of params.bundleWatches ?? []) {
+      if (w.status !== "active") continue;
+      if (w.channelId === snapshotChannelId) continue;
+      if (seen.has(w.watchId)) continue;
+      seen.add(w.watchId);
+      out.push(w);
+    }
+  } else {
+    for (const w of params.bundleWatches ?? []) {
+      if (w.status !== "active" || seen.has(w.watchId)) continue;
+      seen.add(w.watchId);
+      out.push(w);
+    }
+  }
+
+  return out.sort((a, b) => a.createdAt - b.createdAt);
 }
 
 export interface PartnerRowLiveStatus {

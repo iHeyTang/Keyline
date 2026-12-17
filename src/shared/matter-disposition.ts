@@ -44,6 +44,10 @@ export function hasActiveWakeAsyncCommands(matter: MatterSummary): boolean {
   return Boolean(matter.activeAsyncCommands?.some((c) => c.wakeOnComplete));
 }
 
+export function hasActiveWakeupWatches(matter: MatterSummary): boolean {
+  return Boolean(matter.activeWakeupWatches?.some((w) => w.status === "active"));
+}
+
 export function resolveMatterInteractionState(
   matter: MatterSummary,
   ctx?: MatterInteractionContext,
@@ -55,7 +59,12 @@ export function resolveMatterInteractionState(
   if (pendingApprovals > 0) {
     return "awaiting_approval";
   }
-  if (ctx?.hasActiveLeadTurn || ACTIVE_MATTER_PHASES.has(matter.matterPhase) || hasActiveWakeAsyncCommands(matter)) {
+  if (
+    ctx?.hasActiveLeadTurn
+    || ACTIVE_MATTER_PHASES.has(matter.matterPhase)
+    || hasActiveWakeAsyncCommands(matter)
+    || hasActiveWakeupWatches(matter)
+  ) {
     return "in_progress";
   }
   if (matter.disposition === "closed") {
@@ -325,6 +334,12 @@ export function getMatterCurrentStateLine(matter: MatterSummary): string {
       ? `正在后台执行命令：${wakeCmds[0]!.label}（完成后自动续跑）`
       : `正在后台执行 ${wakeCmds.length} 项命令（完成后自动续跑）`;
   }
+  if (hasActiveWakeupWatches(matter)) {
+    const watches = matter.activeWakeupWatches!.filter((w) => w.status === "active");
+    return watches.length === 1
+      ? `等待唤醒中：${watches[0]!.label}（命中后自动续跑）`
+      : `等待唤醒中（${watches.length} 项监听，命中后自动续跑）`;
+  }
   if (matter.matterPhase === "completed") return "本轮交付已完成，待你确认";
   if (matter.matterPhase === "stopped") return "已停止当前回复，可继续补充或重试";
   if (matter.matterPhase === "needs_boss") return "任务遇到阻塞，待你确认处理方式";
@@ -484,9 +499,16 @@ export function resolveMatterSidebarStatus(
       && matter.task.status !== "running"
       && !hasRunningSubtask
       && hasActiveWakeAsyncCommands(matter);
+    const waitingOnWakeupWatch = !ctx?.hasActiveLeadTurn
+      && matter.task.status !== "running"
+      && !hasRunningSubtask
+      && !waitingOnAsyncCommand
+      && hasActiveWakeupWatches(matter);
     const activeLabel = waitingOnAsyncCommand
       ? "后台执行中"
-      : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : "推进中");
+      : waitingOnWakeupWatch
+        ? "等待唤醒中"
+        : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : "推进中");
     return {
       iconKind,
       iconTone: "busy",

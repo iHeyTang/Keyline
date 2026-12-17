@@ -16,7 +16,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
-  type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
+  type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type PartnerCapabilityKey, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind, type UpdateStateSnapshot,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
@@ -223,6 +223,13 @@ import {
   buildAsyncCommandWakeupPrompt,
   type AsyncCommandJobSnapshot,
 } from "./async-command-manager.ts";
+import {
+  AsyncWakeupManager,
+  buildActiveWakeupWatchesContextNote,
+  buildWakeupWatchPrompt,
+  buildWakeupWatchTriggerLabel,
+  type AsyncWakeupEvent,
+} from "./async-wakeup-manager.ts";
 import {
   auditMemoryHealth,
   buildMatterTraceForDistill,
@@ -472,6 +479,7 @@ export class AgentEngine {
   private readonly a2uiSessions: MicroToolA2UISessionManager;
   private readonly browser: ControlledBrowserManager;
   readonly asyncCommands: AsyncCommandManager;
+  readonly asyncWakeups: AsyncWakeupManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   readonly connectorExtensions: ConnectorExtensionRegistry;
@@ -637,6 +645,49 @@ export class AgentEngine {
     this.store.setActiveAsyncCommandsResolver((rootTaskId) =>
       this.asyncCommands.listActiveSummaries({ rootTaskId }),
     );
+    this.asyncWakeups = new AsyncWakeupManager({
+      store: store.asyncWakeups,
+      onWakeup: (event) => {
+        this.handleAsyncWakeupTriggered(event);
+      },
+      onStateChanged: (channelId) => {
+        this.publish(this.snapshot(undefined, channelId));
+      },
+      onSilentExpire: (watch) => {
+        this.handleAsyncWakeupSilentExpire(watch);
+      },
+      runMicroTool: async (toolId, input, scope) => {
+        const res = await this.executeRegisteredTool({
+          toolId,
+          input,
+          actor: "agent",
+          projectId: scope.rootTaskId ? this.store.background.findTask(scope.rootTaskId)?.projectId : undefined,
+        });
+        return { outputText: formatMicroToolOutputText(res.output), rawOutput: res.output };
+      },
+      isMatterReady: (matterId) => {
+        const depTask = this.store.background.findTask(matterId);
+        if (!depTask) {
+          return { ready: true, title: matterId, summary: "已删除或完成" };
+        }
+        const ready = depTask.disposition === "needs_action"
+          || depTask.disposition === "closed"
+          || depTask.matterPhase === "completed"
+          || depTask.matterPhase === "cancelled";
+        return {
+          ready,
+          title: depTask.title,
+          summary: depTask.bossSummary || "已完成",
+        };
+      },
+      getSignalBaseUrl: () => {
+        const info = this.localCliServer?.getInfo();
+        return info?.running && info.port > 0 ? `http://127.0.0.1:${info.port}` : undefined;
+      },
+    });
+    this.store.setActiveWakeupWatchesResolver((rootTaskId) =>
+      this.asyncWakeups.listActiveSummaries({ rootTaskId }),
+    );
     this.orchestrator = new TeamOrchestrator(store, {
       onStateChange: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       scheduleTick: () => setImmediate(() => {
@@ -645,6 +696,10 @@ export class AgentEngine {
       isRunActive: (runId) => Boolean(this.activeByRunId(runId)),
       stopActiveRecoveries: (rootTaskId, reason, opts) => this.stopActiveRecoveries(rootTaskId, reason, opts),
       getActiveAsyncCommandsForMatter: (rootTaskId) => this.asyncCommands.listActiveForMatter(rootTaskId),
+      getActiveWakeupWatchesForMatter: (rootTaskId) => this.asyncWakeups.listActiveForMatter(rootTaskId),
+      onMatterCompletedForWatchers: (completedMatterId) => {
+        this.asyncWakeups.handleMatterCompleted(completedMatterId);
+      },
       onApprovalCreated: (approval) => {
         void this.connectors.notifyApprovalCreated(approval);
         if (this.cloudService?.isSignedIn()) {
@@ -742,6 +797,9 @@ export class AgentEngine {
         await host("connector.secret_delete", { key });
       },
       onTriggerPartnerTurn: (payload) => this.runConnectorTrigger(payload),
+      onInboundEventObserved: (obs) => {
+        this.asyncWakeups.handleConnectorEvent(obs);
+      },
       onJudgeGroupReply: async (request) => {
         const agent = this.store.workspace.getAgent(request.agentId);
         return judgeGroupReplyWithCompleter(
@@ -1048,6 +1106,8 @@ export class AgentEngine {
       microToolTestHostBridge: this.microToolTestHostBridge,
       asyncCommands: this.asyncCommands,
       onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
+      asyncWakeups: this.asyncWakeups,
+      onWakeupWatchChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onMatterDocumentWritten: (doc, meta) => {
@@ -1502,12 +1562,14 @@ export class AgentEngine {
       dataDir: store.dataDir,
       version: KEYLINE_APP_VERSION,
       handleRpc: (method, args) => this.handle(method, args),
+      onWakeSignal: (token, payload, meta) => this.asyncWakeups.handleWebhookSignal(token, payload, meta),
       onStatusSummary: () => ({
         organizations: this.store.workspace.listOrganizations().length,
         projects: this.store.workspace.listProjects().length,
         agents: this.store.workspace.listAgents().length,
         microTools: this.store.workspace.listTools().length,
         webWatchers: this.store.webWatchers.list().length,
+        activeWakeupWatches: this.asyncWakeups.listActiveSummaries().length,
         daemonMode: this.daemonMode,
         ...(this.runtimeHash ? { runtimeHash: this.runtimeHash } : {}),
         workStatus: this.getRuntimeWorkStatus(),
@@ -1522,6 +1584,7 @@ export class AgentEngine {
         this.folderWatchers.start();
         this.githubWatchers.start();
         this.webWatchers.start();
+        this.asyncWakeups.start();
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
           void this.localCliServer.start().catch(() => {});
         }
@@ -1835,6 +1898,7 @@ export class AgentEngine {
     const topicRun = snapshot.activeTopicRun;
     if (topicRun && active?.id === topicRun.id) topicRun.phase = active.phase;
     snapshot.activeAsyncCommands = this.asyncCommands.listActiveSummaries({ channelId });
+    snapshot.activeWakeupWatches = this.asyncWakeups.listActiveSummaries({ channelId });
     return snapshot;
   }
 
@@ -2434,6 +2498,7 @@ export class AgentEngine {
         return this.connectors.sendManualMessageToChannel({ channelId, text });
       }
       case "connector_system_wake": {
+        void this.asyncWakeups.tickDue();
         return this.connectors.onSystemWake().then(() => ({ ok: true }));
       }
       case "connector_channels_list": {
@@ -2983,6 +3048,7 @@ export class AgentEngine {
           activeRunCounts: this.activeCounts(),
           liveRuns: this.liveRunSummaries(),
           activeAsyncCommands: this.asyncCommands.listActiveSummaries(),
+          activeWakeupWatches: this.asyncWakeups.listActiveSummaries(),
           abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
           updateState: this.getUpdateStateSnapshot(),
           snapshot: hasActiveChannel
@@ -3577,11 +3643,13 @@ export class AgentEngine {
           if (rootId) {
             const matter = this.store.background.findTask(rootId);
             const remainingWake = this.asyncCommands.listActiveForMatter(rootId);
+            const remainingWatches = this.asyncWakeups.listActiveForMatter(rootId);
             if (
               matter
               && matter.taskKind === "matter"
               && !this.store.hasActiveMatterWork(rootId)
               && remainingWake.length === 0
+              && remainingWatches.length === 0
             ) {
               const now = Date.now();
               this.store.reconcileIdleMatter(rootId);
@@ -3598,6 +3666,57 @@ export class AgentEngine {
           this.publish(this.snapshot(undefined, job.channelId));
         }
         return result;
+      }
+      case "wakeup_watch_list": {
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : undefined;
+        const channelId = typeof args.channelId === "string" && args.channelId.trim()
+          ? args.channelId.trim()
+          : undefined;
+        const onlyActive = args.onlyActive !== false;
+        return this.asyncWakeups.listSummaries({
+          onlyActive,
+          ...(rootTaskId ? { rootTaskId } : {}),
+          ...(!rootTaskId && channelId ? { channelId } : {}),
+        });
+      }
+      case "wakeup_watch_check_now": {
+        const watchId = validation(args.watchId, "唤醒监听标识", 64);
+        return this.asyncWakeups.checkNow(watchId);
+      }
+      case "wakeup_watch_trigger_now": {
+        const watchId = validation(args.watchId, "唤醒监听标识", 64);
+        const note = typeof args.note === "string" && args.note.trim()
+          ? boundText(args.note.trim(), 240)
+          : undefined;
+        return this.asyncWakeups.triggerNow(watchId, note);
+      }
+      case "wakeup_watch_signal": {
+        const watchId = typeof args.watchId === "string" && args.watchId.trim() ? args.watchId.trim() : "";
+        const token = typeof args.token === "string" && args.token.trim() ? args.token.trim() : "";
+        if (token) {
+          return this.asyncWakeups.handleWebhookSignal(token, args.payload, { source: "cli:rpc" });
+        }
+        if (!watchId) {
+          throw new Error("请提供 watchId 或 token。");
+        }
+        return this.asyncWakeups.signalByWatchId(watchId, args.payload, { source: "cli:rpc" });
+      }
+      case "wakeup_watch_cancel": {
+        const watchId = validation(args.watchId, "唤醒监听标识", 64);
+        const reason = typeof args.reason === "string" && args.reason.trim()
+          ? boundText(args.reason.trim(), 200)
+          : "用户手动取消";
+        const cancelled = this.asyncWakeups.cancel(watchId, reason);
+        if (cancelled) {
+          const rootId = cancelled.rootTaskId ?? cancelled.taskId;
+          if (rootId) {
+            this.reconcileMatterAfterWakeupWatchRemoved(rootId, `已取消异步监听：${cancelled.label}`);
+          }
+          this.publish(this.snapshot(undefined, cancelled.channelId));
+        }
+        return { cancelled: Boolean(cancelled), watch: cancelled ?? null };
       }
       case "matter_create": {
         const requestId = typeof args.requestId === "string" && args.requestId.trim()
@@ -3872,6 +3991,7 @@ export class AgentEngine {
           const remainingWakeAsync = this.asyncCommands
             .listActiveForMatter(rootId)
             .filter((c) => !c.runId || !stoppedRunIdSet.has(c.runId));
+          const remainingWakeupWatches = this.asyncWakeups.listActiveForMatter(rootId);
           const hasOtherActiveWork = this.store.hasActiveMatterWork(rootId, [...stoppedTaskIds]);
 
           if (remainingApprovals.length > 0) {
@@ -3879,7 +3999,7 @@ export class AgentEngine {
               matterPhase: "needs_boss",
               disposition: "needs_action",
             });
-          } else if (hasOtherActiveWork || remainingWakeAsync.length > 0) {
+          } else if (hasOtherActiveWork || remainingWakeAsync.length > 0 || remainingWakeupWatches.length > 0) {
             const hasQueuedFollowup = this.store.listFollowupsForMatter(rootId, true)
               .some((f) => !stoppedTaskIds.has(f.id) && (f.status === "queued" || f.status === "running"));
             this.store.updateMatterMeta(rootId, {
@@ -3927,6 +4047,7 @@ export class AgentEngine {
         }
         for (const idToDelete of subtreeIds) {
           this.asyncCommands.cancelForMatter(idToDelete, "所属任务已删除");
+          this.asyncWakeups.cancelForMatter(idToDelete, "所属任务已删除");
           void this.host("ephemeral.secret_purge", { taskId: idToDelete, rootTaskId: idToDelete }).catch(() => {});
           this.prioritizedFollowupIds.delete(idToDelete);
           this.pendingOverviewRecurate.delete(idToDelete);
@@ -4046,6 +4167,7 @@ export class AgentEngine {
           });
         }
         if (disposition === "closed") {
+          this.asyncWakeups.cancelForMatter(rootId, "所属任务已标记完成");
           void this.host("ephemeral.secret_purge", { rootTaskId: rootId }).catch(() => {});
           this.orchestrator.wakeDependentMatters(rootId);
           this.scheduleProjectWikiSignalForTask(rootId, {
@@ -4330,6 +4452,9 @@ export class AgentEngine {
           if (this.asyncCommands.cancelForMatter(id, "用户已停止该事项") > 0) {
             changed = true;
           }
+          if (this.asyncWakeups.cancelForMatter(id, "用户已停止该事项") > 0) {
+            changed = true;
+          }
           void this.host("ephemeral.secret_purge", { taskId: id, rootTaskId: id }).catch(() => {});
           if (task.matterPhase !== "cancelled") {
             const stoppedAt = Date.now();
@@ -4346,7 +4471,8 @@ export class AgentEngine {
         } else if (changed && task.rootTaskId && task.rootTaskId !== task.id && !liveTaskIds.has(id)) {
           const parent = this.store.background.findTask(task.rootTaskId);
           const pending = this.store.workspace.listApprovals({ rootTaskId: task.rootTaskId, status: "pending", limit: 1 });
-          const activeWakeAsync = this.asyncCommands.listActiveForMatter(task.rootTaskId).length > 0;
+          const activeWakeAsync = this.asyncCommands.listActiveForMatter(task.rootTaskId).length > 0
+            || this.asyncWakeups.listActiveForMatter(task.rootTaskId).length > 0;
           if (
             parent
             && pending.length === 0
@@ -9034,6 +9160,7 @@ export class AgentEngine {
     }
     const changed = this.store.materializeSchedules(now);
     const woken = this.orchestrator.wakeDueWaitingMatters(now);
+    void this.asyncWakeups.tickDue(now).catch(() => {});
     if (changed || woken.length > 0) this.publish(this.snapshot());
 
     const runnable = this.orchestrator.selectRunnableTasks(this.activeCounts());
@@ -10626,6 +10753,11 @@ export class AgentEngine {
           hasAttachments: (task.attachmentIds?.length ?? 0) > 0,
         });
       })();
+      const activeWakeupWatchesNote = buildActiveWakeupWatchesContextNote(
+        rootTaskId
+          ? this.asyncWakeups.listActiveSummaries({ rootTaskId })
+          : this.asyncWakeups.listActiveSummaries({ channelId: channel.id }).filter((w) => !w.rootTaskId),
+      );
       const buildPerTurnContext = (targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord): string => {
         const capTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider)
           ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
@@ -10633,6 +10765,7 @@ export class AgentEngine {
         return [
           ...(followupTurnCue ? [followupTurnCue] : []),
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
+          ...(activeWakeupWatchesNote ? [activeWakeupWatchesNote] : []),
           ...(workingLedgerGuidance ? [workingLedgerGuidance] : []),
           ...(turnRelevantMemoryHint ? [turnRelevantMemoryHint] : []),
           ...explicitSkillBlocks,
@@ -11411,14 +11544,14 @@ export class AgentEngine {
             ? [
               "1. 【能力缺口优先拉同伴（开放接力，不绑死回传）】先看下方「当前可用伙伴列表」（含职衔、技能、外部 MCP 与已连通通道/已知群）。只要任务中某一步超出你的专长或工具/通道范围（如外部 IM 群通知/`@`人审批、专项代码/方案审查、测试验收、视觉设计、运维发布等），或用户点名了多位伙伴，严禁硬扛或让用户手工转述——直接调用 `team_handoff`（默认 `autoWake: true` 立刻拉对方进群接力）或 `team_plan_subtasks`（并行/依赖拆解）。跨伙伴首次交接默认以干净上下文（`contextMode: \"clean\"`）启动，仅带原始任务目标、共享文档/工作区、群聊公开摘要与交接简报，不夹带你的内部推理噪音；交回已参与过的伙伴时默认延续其自有上下文（`contextMode: \"continue\"`）。任何需要全新无污染视角的场景（包括交给同伴或交给自己重审），显式传 `contextMode: \"clean\"` 即可。调用 `team_handoff` 时默认**不要**强制锁死 `returnToAgentId`——把背景与目标交清楚，让接棒伙伴自主决定：办完如果整件事已可交付就直接由对方总结回复老板，若需继续转交第三位伙伴或需要你续办再由对方主动 `team_handoff`（仅当你确切还有尚未完成的本地后续工序必须亲自收尾时，才按需传入 `returnToAgentId: \"" + agentProfile.id + "\"`）；传球后简短告知并立即结束本轮。",
               "2. 【审改闭环在群内自动收敛】需要第三方客观检查/审查/挑刺时，优先调用 `team_handoff`（指定合适伙伴并设 `contextMode: \"clean\"` / `intent: \"review\"`）邀请对方以干净上下文进群核查并发言。若对方发现问题交回给你修改，你在自有上下文改完并验证后可再次 `team_handoff(..., contextMode: \"clean\")` 请对方确认，直到双方一致认可再交付用户。",
-              "3. 【分歧升级拍板，外部等待明确挂起】若与同伴往返讨论后仍存在关键分歧无法互相说服，或本轮协同接近跳数上限，立即调用 `boss_ask_decision` 并列呈现双方观点与推荐方案请老板拍板；若全部可自办步骤已完成、仅剩等待外部真人审批/回复，明确汇报触达对象与位置并在末尾推进卡中设置 `waitMatter`。平时可用 `team_subtask_recover`（`retry`/`skip`）处理异常子步骤，用 `team_list_agents` 查询伙伴实时状态。",
+              "3. 【分歧升级拍板，外部等待优先自主挂载异步唤醒】若与同伴往返讨论后仍存在关键分歧无法互相说服，或本轮协同接近跳数上限，立即调用 `boss_ask_decision` 并列呈现双方观点与推荐方案请老板拍板；若当前卡在外部审批、对方回复、接口/流水线状态或定时窗口，**不要直接收尾结束**，优先自主判断并调用 `wakeup_watch_create` 挂载合适的长周期异步唤醒监听（`connector_event` / `command_poll` / `http_poll` / `tool_poll` / `file_event` / `webhook_signal` / `timer` / `matter_event`，可同 `groupId` 组合），命中或超时后自动回到本任务唤醒续跑；**只有实在找不到任何可检测、可订阅或可定时复检的方式时**，才明确汇报触达对象与位置并在末尾推进卡中设置 `waitMatter`。平时可用 `team_subtask_recover`（`retry`/`skip`）处理异常子步骤，用 `team_list_agents` 查询伙伴实时状态。",
             ]
             : [
               "1. 凭自身能力高效推进并交付当前任务；",
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 发起无污染独立上下文复核（任务内为非阻塞可见复核轮次，调用后简短告知用户并结束本轮，由复核视角直接在对话流中发表结论）；",
             ]),
           `4. 重要计划或长篇逐项复核报告写入 \`matter_doc_write\`（如 docKey='plan' 或 'review.md'），避免再复制同名 \`.md\` 产物；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取；${taskProject ? "属于本项目跨任务长期复用的文档知识或正式文件（公开证书、规范 PDF、品牌素材、模板等），主动通过 `project_wiki_write`（文本传 `content`，二进制/文件传 `sourcePath` 或 `artifactId`）沉淀到项目资料库，勿仅停留在一次性任务产物中；" : ""}`,
-          `5. 【按受众区分回复方式${canTeam ? "（同伴交接 vs 面向老板）" : "（后台续跑 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）或启动后台异步命令等待自动续跑（`cmd_start`）：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令等待自动续跑（`cmd_start`）：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需 1~2 句简洁告知当前动作与去向，不要堆砌代码符号/编译命令，也不要附面向用户的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，需等外部审核/对方回复/稍后验收时可按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
+          `5. 【按受众区分回复方式${canTeam ? "（同伴交接/自动值守 vs 面向老板）" : "（后台续跑/自动值守 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）、启动后台异步命令（`async_command_start`）或挂载长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令（`async_command_start`）或挂载了长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需简洁告知当前状态、已挂载的自动唤醒/去向与后续计划，不要堆砌代码符号/编译命令，也不要附让用户手动搁置的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，确无可检测/可订阅方式需由用户稍后手动跟进时再按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectRosterLines.length > 0
             ? ["当前空间活跃项目/场景列表（仅在建议拆出新任务 `splitMatter.projectId` 时按需选用）：\n" + projectRosterLines.join("\n")]
@@ -11452,7 +11585,7 @@ export class AgentEngine {
         const relayChainText = formatMatterRelayChain(relayChain, agentProfile.id);
         const twoAudienceRule = hasAutoReturn
           ? `1. 【面向接棒伙伴输出】本步完成后系统会自动将结果交回「${autoReturnTargetName}」，请面向同伴给出精准、无损的事实与工程结论（问题定位、改动位置、实测结果或触达记录），无需输出面向用户的 \`\`\`a2ui 结尾推进卡；若执行中发现其实应先交给其他伙伴处理，你也可以主动调用 \`team_handoff\`。`
-          : `1. 【自主决策与双受众回复${canTeam ? "（不绑死回传）" : ""}】当前执行权在你手中，你有完整的下一步决策权：① **直接面向老板总结回复**：若你完成当前工作后，整件事已具备交付条件、或需要老板验收/拍板/处理，直接由你按面向老板的标准总结回复用户即可（无需为了形式再多交接一跳给前序伙伴复读）——一事一段、结论先行、自然人话讲清结论与影响，状态项用 \`KeyValue(layout:"list")\` 全宽列表，代码改动/文件路径/单测明细收进 \`Collapsible\`（或 \`<details>\`）折叠或写入 \`matter_doc_write\`，完成实质工作后末尾附 1 张精简 \`\`\`a2ui 结尾推进卡（按需带 \`closeMatter\` / \`waitMatter\`）；② **继续交接或后台续跑**：${canTeam ? "若后续还需要名录中其他伙伴的专长/通道，或确需交回交接链路中的前序伙伴继续处理，主动调用 `team_handoff` 交给对应伙伴（默认不锁死 `returnToAgentId`，把完整无损的工程细节写入 `team_handoff.summary` 或 `matter_doc_write`）；启动 `cmd_start` 后台命令待续跑时同样写入文档或简洁交代" : "若启动 `cmd_start` 后台命令等待自动续跑，长明细写入 `matter_doc_write`"}，群聊正文只需 1~2 句简洁说明当前动作与去向，不要堆砌代码符号和长命令，也不要发面向用户的 \`\`\`a2ui 结尾推进卡。`;
+          : `1. 【自主决策与双受众回复${canTeam ? "（不绑死回传）" : ""}】当前执行权在你手中，你有完整的下一步决策权：① **直接面向老板总结回复**：若你完成当前工作后，整件事已具备交付条件、或需要老板验收/拍板/处理（且无任何可挂起自动监测的外部等待），直接由你按面向老板的标准总结回复用户即可（无需为了形式再多交接一跳给前序伙伴复读）——一事一段、结论先行、自然人话讲清结论与影响，状态项用 \`KeyValue(layout:"list")\` 全宽列表，代码改动/文件路径/单测明细收进 \`Collapsible\`（或 \`<details>\`）折叠或写入 \`matter_doc_write\`，完成实质工作后末尾附 1 张精简 \`\`\`a2ui 结尾推进卡（按需带 \`closeMatter\` / \`waitMatter\`）；② **继续交接、后台命令或挂载长周期异步唤醒**：${canTeam ? "若后续还需要名录中其他伙伴的专长/通道，或确需交回交接链路中的前序伙伴继续处理，主动调用 `team_handoff` 交给对应伙伴（默认不锁死 `returnToAgentId`，把完整无损的工程细节写入 `team_handoff.summary` 或 `matter_doc_write`）；若卡在外部审批/回复/接口状态等长周期等待，优先调用 `wakeup_watch_create` 挂载合适的异步唤醒监听（或用 `async_command_start` 跑长耗时本地命令）" : "若卡在外部审批/回复/接口状态等长周期等待，优先调用 `wakeup_watch_create` 挂载异步唤醒监听；若启动 `async_command_start` 后台命令等待自动续跑，长明细写入 `matter_doc_write`"}，群聊正文只需简洁说明当前状态与自动续跑/去向，不要堆砌代码符号和长命令，也不要发让用户手动搁置的 \`\`\`a2ui 结尾推进卡。`;
         return [
           ...orgPrefix,
           ...projectPrefix,
@@ -13436,6 +13569,108 @@ export class AgentEngine {
     })();
   }
 
+  private reconcileMatterAfterWakeupWatchRemoved(rootId: string, bossSummary: string) {
+    const matter = this.store.background.findTask(rootId);
+    const remainingWake = this.asyncCommands.listActiveForMatter(rootId);
+    const remainingWatches = this.asyncWakeups.listActiveForMatter(rootId);
+    if (
+      matter
+      && matter.taskKind === "matter"
+      && !this.store.hasActiveMatterWork(rootId)
+      && remainingWake.length === 0
+      && remainingWatches.length === 0
+    ) {
+      const now = Date.now();
+      this.store.reconcileIdleMatter(rootId);
+      const after = this.store.background.findTask(rootId);
+      if (after && after.matterPhase !== "cancelled") {
+        this.store.updateMatterMeta(rootId, {
+          bossSummary: boundText(bossSummary, 140),
+          disposition: "needs_action",
+          lastDeliveredAt: now,
+        });
+      }
+    }
+  }
+
+  private handleAsyncWakeupSilentExpire(watch: ActiveWakeupWatchSummary) {
+    if (this.closed) return;
+    const rootId = watch.rootTaskId ?? watch.taskId;
+    if (rootId) {
+      this.reconcileMatterAfterWakeupWatchRemoved(
+        rootId,
+        `异步监听已到期结束：${watch.label}`,
+      );
+    }
+    this.publish(this.snapshot(undefined, watch.channelId));
+  }
+
+  private handleAsyncWakeupTriggered(event: AsyncWakeupEvent) {
+    if (this.closed) return;
+    const { watch } = event;
+    const wakeupPrompt = buildWakeupWatchPrompt(event);
+    const triggerLabel = buildWakeupWatchTriggerLabel(event);
+
+    const rootId = watch.rootTaskId ?? watch.taskId;
+    if (rootId) {
+      const matter = this.store.background.findTask(rootId);
+      if (!matter || matter.matterPhase === "cancelled" || matter.disposition === "closed") {
+        return;
+      }
+      try {
+        this.orchestrator.instructMatter(rootId, wakeupPrompt, [], {
+          assigneeAgentId: watch.targetAgentId || watch.agentId,
+          requestId: `async-wakeup:${watch.watchId}:${event.triggerSequence}:${event.triggeredAt}`,
+          titlePrefix: event.triggerReason === "timeout"
+            ? "监听超时唤醒"
+            : event.triggerReason === "error_threshold"
+              ? "监听异常唤醒"
+              : "异步唤醒续跑",
+          promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的长周期异步监听已触发，Keyline 已自动唤醒你继续推进：`,
+          bossSummary: triggerLabel,
+          triggerMeta: {
+            triggerKind: "async_wakeup_triggered",
+            triggerLabel,
+            wakeupWatchId: watch.watchId,
+            wakeupWatchKind: watch.kind,
+            wakeupWatchLabel: watch.label,
+            wakeupTriggerReason: event.triggerReason,
+          },
+        });
+      } catch {
+        // Non-fatal if Matter was deleted concurrently
+      }
+      return;
+    }
+
+    // Direct foreground chat wakeup: wait for any active foreground turn on this channel to finish,
+    // then immediately wake the partner in the same channel/session.
+    void (async () => {
+      if (this.foregroundRuns.has(watch.channelId)) {
+        const idle = await this.waitForForegroundIdle(watch.channelId, 300_000);
+        if (!idle || this.closed) return;
+      }
+      if (this.closed) return;
+      try {
+        this.send({
+          requestId: `async-wakeup-chat:${watch.watchId}:${event.triggerSequence}:${event.triggeredAt}`,
+          channelId: watch.channelId,
+          agentId: watch.targetAgentId || watch.agentId,
+          text: wakeupPrompt,
+          connection: {
+            provider: "compatible",
+            model: "external-runtime",
+            baseUrl: "",
+            apiKey: null,
+            primaryLanguage: "zh-CN",
+          },
+        });
+      } catch {
+        // Non-fatal if channel/agent became unavailable
+      }
+    })();
+  }
+
   private stagedUpdateFilePath(): string {
     return join(this.store.dataDir, "staged-update.json");
   }
@@ -14042,6 +14277,7 @@ export class AgentEngine {
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();
+    this.asyncWakeups.stop();
     if (this.syncStartupTimer) {
       clearTimeout(this.syncStartupTimer);
       this.syncStartupTimer = undefined;

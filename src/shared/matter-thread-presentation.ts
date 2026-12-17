@@ -394,7 +394,21 @@ function classifyBossInstruction(
     };
   }
 
-  // 4. Waiting auto-resume (dependency completed, scheduled reminder arrived, or host async command finished).
+  // 4. Waiting auto-resume (dependency completed, scheduled reminder arrived, async wakeup watch, or host async command finished).
+  if (triggerKind === "async_wakeup_triggered") {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    const reason = asTrimmedString(meta?.wakeupTriggerReason);
+    const isWarn = reason === "timeout" || reason === "error_threshold";
+    return {
+      kind: "system_notice",
+      icon: isWarn ? "alert" : "clock",
+      tone: isWarn ? "warn" : "accent",
+      label: triggerLabel || (isWarn ? "异步监听异常或超时，已自动唤醒处理" : "异步监听命中，已自动唤醒续跑"),
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
   if (triggerKind === "async_command_completed") {
     const triggerLabel = asTrimmedString(meta?.triggerLabel);
     const cmdStatus = asTrimmedString(meta?.asyncCommandStatus);

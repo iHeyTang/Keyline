@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   AbnormalExitRecoveryRecord,
   ActiveAsyncCommandSummary,
+  ActiveWakeupWatchSummary,
   ActivityFeedItem,
   AgentProfile,
   ApprovalRequest,
@@ -82,6 +83,7 @@ export interface WorkspaceBundle {
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  activeWakeupWatches?: ActiveWakeupWatchSummary[];
   abnormalExitRecovery?: AbnormalExitRecoveryRecord | null;
   updateState?: UpdateStateSnapshot | null;
   snapshot: Snapshot;
