@@ -695,6 +695,7 @@ export interface ProjectWikiSavedFile {
   size: number;
   updatedAt: number;
   wikiLink: string;
+  currentRevision?: number;
 }
 
 export interface ProjectWikiReferenceGroup {
@@ -734,6 +735,95 @@ export interface ProjectWikiTreeResult {
   legacyPinnedDocs: ProjectWikiLegacyPinnedDoc[];
 }
 
+export type WikiActorType =
+  | "user"
+  | "agent"
+  | "curator"
+  | "signal_flow"
+  | "external"
+  | "sync"
+  | "rollback"
+  | "gardening";
+
+export type WikiTrustLevel = 1 | 2 | 3;
+
+export type WikiFileChangeOp = "create" | "update" | "rename" | "delete";
+
+export type WikiWriteMode = "replace" | "upsert_section" | "append_bullets";
+
+export interface WikiMutationProvenance {
+  actorType: WikiActorType;
+  actorId?: string;
+  trustLevel?: WikiTrustLevel;
+  matterId?: string;
+  taskId?: string;
+  runId?: string;
+  approvalId?: string;
+  rollbackOfSeq?: number;
+  reason?: string;
+}
+
+export interface WikiFileChangeRecord {
+  id: string;
+  revisionId: string;
+  projectId: string;
+  seq: number;
+  relativePath: string;
+  oldPath?: string;
+  op: WikiFileChangeOp;
+  fileKind: ProjectWikiFileKind;
+  prevBlobHash?: string;
+  nextBlobHash?: string;
+  affectedHeadings: string[];
+  linesAdded: number;
+  linesRemoved: number;
+  byteSize: number;
+  createdAt: number;
+}
+
+export interface WikiRevisionRecord {
+  id: string;
+  projectId: string;
+  seq: number;
+  actorType: WikiActorType;
+  actorId?: string;
+  trustLevel: WikiTrustLevel;
+  matterId?: string;
+  taskId?: string;
+  runId?: string;
+  approvalId?: string;
+  rollbackOfSeq?: number;
+  reason: string;
+  createdAt: number;
+  changes: WikiFileChangeRecord[];
+}
+
+export interface WikiFileHeadRecord {
+  projectId: string;
+  relativePath: string;
+  latestSeq: number;
+  latestBlobHash?: string;
+  deleted: boolean;
+  trustLevel: WikiTrustLevel;
+  lockedHeadings: string[];
+  updatedAt: number;
+}
+
+export interface WikiTraceHit {
+  relativePath: string;
+  seq: number;
+  changeKind: "introduced" | "modified" | "removed";
+  actorType: WikiActorType;
+  actorId?: string;
+  trustLevel: WikiTrustLevel;
+  matterId?: string;
+  taskId?: string;
+  reason: string;
+  createdAt: number;
+  matchedHeading?: string;
+  excerpt: string;
+}
+
 export interface ProjectWikiDocument {
   projectId: string;
   rootKey: string;
@@ -745,6 +835,10 @@ export interface ProjectWikiDocument {
   readonly: boolean;
   updatedAt: number;
   size: number;
+  currentRevision?: number;
+  trustLevel?: WikiTrustLevel;
+  lockedHeadings?: string[];
+  revisionMeta?: WikiRevisionRecord;
 }
 
 export interface FulltextWikiHit {

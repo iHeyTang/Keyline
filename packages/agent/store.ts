@@ -7,6 +7,7 @@ import { SecurityAuditStore } from "./audit-store.ts";
 import { AsyncWakeupStore } from "./async-wakeup-manager.ts";
 import { SignalFlowStore } from "./signal-flow-store.ts";
 import { StagedActionStore } from "./staged-action-store.ts";
+import { ProjectWikiVersionStore } from "./project-wiki-versions.ts";
 import { WebWatcherStore } from "./web-watcher.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
@@ -366,6 +367,7 @@ export class AgentStore {
   readonly asyncWakeups: AsyncWakeupStore;
   readonly signalFlows: SignalFlowStore;
   readonly stagedActions: StagedActionStore;
+  readonly wikiVersions: ProjectWikiVersionStore;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
   private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
@@ -406,6 +408,7 @@ export class AgentStore {
     this.asyncWakeups = new AsyncWakeupStore(this.db);
     this.signalFlows = new SignalFlowStore(this.db);
     this.stagedActions = new StagedActionStore(this.db);
+    this.wikiVersions = new ProjectWikiVersionStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -505,6 +508,7 @@ export class AgentStore {
       this.asyncWakeups.initialize();
       this.signalFlows.initialize();
       this.stagedActions.initialize();
+      this.wikiVersions.initialize();
       const runsV2Columns: [string, string][] = [
         ["channel_id", "TEXT REFERENCES channels(id)"],
         ["agent_id", "TEXT REFERENCES agents(id)"],

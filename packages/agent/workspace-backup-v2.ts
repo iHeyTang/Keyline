@@ -1749,8 +1749,19 @@ async function restoreParsedWorkspaceBackupV2(
             }
             continue;
           }
-          mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-          writeFileSync(target, data, { mode: 0o600 });
+          try {
+            store.wikiVersions.recordSyncedFileBytes({
+              orgWorkspaceDir: orgWsDir,
+              project: targetProject,
+              relativePath: rel,
+              data,
+              sourceDeviceId: threeWay?.sourceDeviceId,
+              sourceDeviceName: threeWay?.sourceDeviceName ?? wikiConflictDeviceName,
+            });
+          } catch {
+            mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+            writeFileSync(target, data, { mode: 0o600 });
+          }
           if (threeWay) {
             threeWay.baselines[wikiLogicalKey] = remoteFileHash;
             threeWay.convergedLogicalKeys.add(wikiLogicalKey);
