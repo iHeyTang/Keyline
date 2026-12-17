@@ -288,7 +288,7 @@ export interface InstallKlpackOptions {
   selectedSkillIds?: string[];
   selectedAutomationKeys?: string[];
   partnerOverrides?: Record<string, KlpackPartnerOverride>;
-  source?: "cloud" | "builtin" | "file";
+  source?: "cloud" | "file";
   sourceSlug?: string;
   sourceAuthorName?: string;
 }
@@ -310,7 +310,7 @@ export interface InstallKlpackResult {
 
 export interface InstalledTemplateRecord {
   id: string;
-  source: "cloud" | "builtin" | "file";
+  source: "cloud" | "file";
   templateSlug: string;
   templateTitle: string;
   templateKind: KlpackTemplateKind;

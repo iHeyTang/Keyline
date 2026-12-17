@@ -6,10 +6,7 @@ import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { importMicroToolPackage } from "./micro-tool-runner.ts";
 import { AgentStore } from "./store.ts";
-import {
-  getBuiltinMarketplaceTemplate,
-  listBuiltinMarketplaceTemplates,
-} from "./template-builtin-catalog.ts";
+import { TemplateMarketplaceClient } from "./template-marketplace-client.ts";
 import {
   buildPackDraftPreflight,
   exportKlpackArchive,
@@ -200,8 +197,8 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.equal(remixRef?.authorName, "alice");
 });
 
-test("Built-in official starter catalog compiles cleanly and installs working 0-Token A2UI .kltool via AgentEngine RPC", async (t) => {
-  const dir = makeTempDir(t, "kl-market-builtin-");
+test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RPC installs offline .klpack archives cleanly", async (t) => {
+  const dir = makeTempDir(t, "kl-market-clean-");
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   t.after(() => {
@@ -210,48 +207,85 @@ test("Built-in official starter catalog compiles cleanly and installs working 0-
   });
   seedTestTeam(store.workspace);
 
-  const builtins = listBuiltinMarketplaceTemplates();
-  assert.ok(builtins.length >= 6);
+  const requestedUrls = [];
+  const fakeCloud = {
+    getServerUrl: () => "https://cloud.example.test",
+    isSignedIn: () => false,
+    getValidAccessToken: async () => "",
+    authenticatedJson: async () => {
+      throw new Error("not signed in");
+    },
+  };
 
-  for (const b of builtins) {
-    const entry = getBuiltinMarketplaceTemplate(b.slug);
-    assert.ok(entry, `Expected compiled builtin template ${b.slug}`);
-    const preview = inspectKlpackArchive(store, entry.archiveBuf);
-    assert.equal(preview.checksumVerified, true, `Checksum must verify for ${b.slug}`);
-  }
-
-  // Test AgentEngine RPC end-to-end with official A2UI tool template
-  const inspectRes = await engine.handle("marketplace_inspect_template", {
-    slug: "official-release-notes-tool",
+  // 1. Empty cloud catalog returns 0 items for both discover & official tabs (no local built-in seed cards)
+  const emptyClient = new TemplateMarketplaceClient(fakeCloud, async (url) => {
+    requestedUrls.push(String(url));
+    return new Response(JSON.stringify({ ok: true, items: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
   });
-  assert.equal(inspectRes.source, "builtin");
-  assert.equal(inspectRes.preview.checksumVerified, true);
-  assert.ok(inspectRes.preview.toolPreviews["release-notes-formatter"]);
 
-  const installRes = await engine.handle("marketplace_install_remix", {
-    slug: "official-release-notes-tool",
-    source: "builtin",
+  const discoverRes = await emptyClient.listCatalog({});
+  assert.equal(discoverRes.cloudReachable, true);
+  assert.deepEqual(discoverRes.items, []);
+  assert.equal(discoverRes.total, 0);
+
+  const officialRes = await emptyClient.listCatalog({ officialOnly: true });
+  assert.equal(officialRes.cloudReachable, true);
+  assert.deepEqual(officialRes.items, []);
+  assert.ok(
+    requestedUrls.some((u) => u.includes("/v1/marketplace/templates?") && u.includes("featured=1")),
+    "officialOnly must query cloud templates with featured=1",
+  );
+
+  // 2. Unreachable cloud returns 0 items and cloudReachable=false instead of injecting local seeds
+  const offlineClient = new TemplateMarketplaceClient(fakeCloud, async () => {
+    throw new Error("network down");
+  });
+  const offlineRes = await offlineClient.listCatalog({});
+  assert.equal(offlineRes.cloudReachable, false);
+  assert.deepEqual(offlineRes.items, []);
+  assert.equal(await offlineClient.getTemplateDetail("official-pr-review-kit"), null);
+  await assert.rejects(
+    () => offlineClient.downloadTemplateArchive("official-pr-review-kit"),
+    /未找到模板/,
+  );
+
+  // 3. Offline .klpack export -> inspect -> install still works end-to-end via AgentEngine RPC
+  const tool = createSampleCustomMicroTool(store, dir);
+  const exported = await engine.handle("marketplace_export_klpack", {
+    title: "本地微工具包",
+    summary: "离线导出的示例微工具",
+    category: "engineering",
+    tags: ["local"],
+    toolIds: [tool.id],
+  });
+
+  const targetDir = makeTempDir(t, "kl-market-rpc-target-");
+  const targetStore = new AgentStore(targetDir);
+  const targetEngine = new AgentEngine(targetStore, async () => ({}), () => {});
+  t.after(() => {
+    targetEngine.close();
+    targetStore.close();
+  });
+  seedTestTeam(targetStore.workspace);
+
+  const inspectRes = await targetEngine.handle("marketplace_inspect_template", {
+    archiveBase64: exported.archiveBase64,
+  });
+  assert.equal(inspectRes.source, "file");
+  assert.equal(inspectRes.preview.checksumVerified, true);
+  assert.ok(inspectRes.preview.toolPreviews["hello-calc"]);
+
+  const installRes = await targetEngine.handle("marketplace_install_remix", {
+    source: "file",
     archiveBase64: inspectRes.archiveBase64,
   });
   assert.equal(installRes.created.tools.length, 1);
-  assert.equal(installRes.created.tools[0].slug, "release-notes-formatter");
+  assert.equal(installRes.created.tools[0].slug, "hello-calc");
 
-  // Also verify full multi-asset official bundle (Partner + Playbooks + Skill) installs cleanly with zero warnings
-  const prInspect = await engine.handle("marketplace_inspect_template", {
-    slug: "official-pr-review-kit",
-  });
-  const prInstall = await engine.handle("marketplace_install_remix", {
-    slug: "official-pr-review-kit",
-    source: "builtin",
-    archiveBase64: prInspect.archiveBase64,
-  });
-  assert.equal(prInstall.warnings.length, 0);
-  assert.equal(prInstall.created.partners.length, 1);
-  assert.equal(prInstall.created.playbooks.length, 2);
-  assert.equal(prInstall.created.skills.length, 1);
-
-  const installedList = await engine.handle("marketplace_installed_list", {});
-  assert.equal(installedList.records.length, 2);
-  assert.equal(installedList.records[0].templateSlug, "official-pr-review-kit");
-  assert.equal(installedList.records[1].templateSlug, "official-release-notes-tool");
+  const installedList = await targetEngine.handle("marketplace_installed_list", {});
+  assert.equal(installedList.records.length, 1);
+  assert.equal(installedList.records[0].source, "file");
 });
