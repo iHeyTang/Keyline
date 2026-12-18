@@ -92,10 +92,12 @@ function MobileTraceDisclosure({
 export function MobileMatterDetail({
   taskId,
   store,
+  backLabel,
   onBack,
 }: {
   taskId: string;
   store: MobileWorkspaceStore;
+  backLabel: string;
   onBack: () => void;
 }) {
   const { tr } = useI18n();
@@ -286,7 +288,7 @@ export function MobileMatterDetail({
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
-            <span>{tr("任务", "Tasks")}</span>
+            <span>{backLabel}</span>
           </button>
         }
         title={matter?.task.title || tr("任务详情", "Task Details")}
