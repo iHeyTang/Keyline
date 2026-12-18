@@ -20,9 +20,10 @@ import { prepareExecutionWorkspace } from "./workspace-isolation.ts";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PARENT_WORKSPACE = resolve(REPO_ROOT, "..", "..", "..");
 
-function resolveSiblingPluginDir(name) {
+function resolveSiblingPluginDir(name, predicate) {
   const candidates = [
     join(resolve(REPO_ROOT, ".."), name),
+    join(resolve(REPO_ROOT, ".."), ".worktrees", "dev", name),
     join(PARENT_WORKSPACE, ".worktrees", "dev", name),
     join(PARENT_WORKSPACE, name),
   ];
@@ -31,7 +32,7 @@ function resolveSiblingPluginDir(name) {
     if (!existsSync(manifestPath)) continue;
     try {
       const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (parsed?.kind === "plugin") return dir;
+      if (parsed?.kind === "plugin" && (!predicate || predicate(dir, parsed))) return dir;
     } catch {
       // Ignore unreadable sibling manifest
     }
@@ -114,7 +115,10 @@ test("validateKeylinePluginManifest validates unified .kplugin connector manifes
 });
 
 test("Stage 1 end-to-end: Keyline-Worktree-Env isolates scope, keeps copied .env out of Diff, propagates ports, and runs teardown", async (t) => {
-  const pluginDir = resolveSiblingPluginDir("Keyline-Worktree-Env");
+  const pluginDir = resolveSiblingPluginDir(
+    "Keyline-Worktree-Env",
+    (_dir, manifest) => manifest.version !== "0.1.0",
+  );
   if (!pluginDir) {
     t.skip("Keyline-Worktree-Env (.kplugin) sibling repo not available in standalone checkout");
     return;
@@ -222,7 +226,10 @@ test("Stage 1 end-to-end: Keyline-Worktree-Env isolates scope, keeps copied .env
 });
 
 test("Stage 2 end-to-end: Keyline-Terminal bundles xterm.js safely, streams monotonic PTY data, survives restart, and exposes MCP agentTools", async (t) => {
-  const pluginDir = resolveSiblingPluginDir("Keyline-Terminal");
+  const pluginDir = resolveSiblingPluginDir(
+    "Keyline-Terminal",
+    (dir) => existsSync(join(dir, "ui", "vendor")),
+  );
   if (!pluginDir) {
     t.skip("Keyline-Terminal (.kplugin) sibling repo not available in standalone checkout");
     return;

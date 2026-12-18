@@ -387,7 +387,7 @@ test("frontend, A2UI, Overview panel, and Rust bridge wire scope-drift splitting
   assert.match(xraySrc, /handleSplitDriftToNewTask/);
   assert.match(xraySrc, /handleSplitLedgerItemToNewTask/);
   assert.match(xraySrc, /onOpenNewTask=\{onOpenNewTask \? handleOpenNewTaskFromMatter : undefined\}/);
-  assert.match(ledgerPanelSrc, /pp-ledger-drift-pill/);
+  assert.match(ledgerPanelSrc, /pp-ledger-drift-badge/);
   assert.match(ledgerPanelSrc, /pp-ledger-drift-card/);
   assert.match(ledgerPanelSrc, /dismissScopeDrift:\s*true/);
   assert.match(ledgerPanelSrc, /onSplitDrift/);

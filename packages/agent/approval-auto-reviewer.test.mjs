@@ -755,8 +755,7 @@ process.exit(0);
   });
   engine.handle("system_assistant_settings_update", { providerId: "rt:codex" });
 
-  // Override internal cliAdapter.run for deterministic, sub-second verification of partial stream abort
-  const origRun = engine.cliAdapter.run.bind(engine.cliAdapter);
+  // Override internal cliAdapter.run for deterministic, cross-platform verification of partial stream abort + fallback
   let callIdx = 0;
   engine.cliAdapter.run = async (req, emit) => {
     callIdx += 1;
@@ -772,7 +771,17 @@ process.exit(0);
       });
       return;
     }
-    return origRun(req, emit);
+    emit({
+      type: "completed",
+      finalText: JSON.stringify({
+        decision: "allow",
+        riskLevel: "low",
+        reason: "备用审查器正常放行。",
+        whatItDoes: "执行本地测试命令。",
+        impact: "仅限本地测试。",
+        checkFocus: "无。",
+      }),
+    });
   };
 
   const res = await engine.completeQuickExternalTextDetailed(
