@@ -42,7 +42,7 @@ function UpdateStateGlyph({
       </svg>
     );
   }
-  if (visualState === "ui_only") {
+  if (visualState === "ui_only" || visualState === "broker_safe") {
     return (
       <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M8.8 1.8 3.6 8.8h4l-.8 5.4 5.6-7.2h-4l.4-5.2Z" />
@@ -262,7 +262,9 @@ export function StagedUpdateBanner({
                 <span>
                   {info.visualState === "ui_only"
                     ? tr("后台运行中（热切不受影响）", "Running in background (unaffected by hot reload)")
-                    : tr("当前进行中", "Currently in progress")}
+                    : info.visualState === "broker_safe"
+                      ? tr("运行中（托管保活，更新不中断）", "Running (broker-protected across update)")
+                      : tr("当前进行中", "Currently in progress")}
                 </span>
                 <span className="pp-update-popover-work-count">
                   {tr("{count} 项", info.activeItems.length === 1 ? "{count} item" : "{count} items", { count: info.activeItems.length })}
@@ -277,6 +279,15 @@ export function StagedUpdateBanner({
                     <span className="pp-update-popover-work-title" title={item.title}>
                       {item.title}
                     </span>
+                    {item.metaLabel && (
+                      <span
+                        className="pp-update-popover-work-meta"
+                        data-approval={item.waitingApproval ? "true" : undefined}
+                        data-protected={item.brokerProtected ? "true" : undefined}
+                      >
+                        {item.metaLabel}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -287,7 +298,7 @@ export function StagedUpdateBanner({
             {info.showDrainButton && (
               <button
                 type="button"
-                className="pp-update-btn pp-update-btn-primary"
+                className={`pp-update-btn ${info.visualState === "broker_safe" ? "pp-update-btn-secondary" : "pp-update-btn-primary"}`}
                 disabled={disabled}
                 onClick={() => onToggleDrain(true)}
               >
@@ -306,9 +317,9 @@ export function StagedUpdateBanner({
             )}
             <button
               type="button"
-              className={`pp-update-btn ${hasTwoActions ? "pp-update-btn-secondary" : "pp-update-btn-primary"}`}
+              className={`pp-update-btn ${hasTwoActions && info.visualState !== "broker_safe" ? "pp-update-btn-secondary" : "pp-update-btn-primary"}`}
               disabled={disabled}
-              title={tr("保存当前任务进度、保留后台运行中的长命令，并在重启后自动续跑", "Saves current task progress, keeps long-running background commands alive, and resumes automatically after restart")}
+              title={info.applyTooltip}
               onClick={onApplyNow}
             >
               {busyAction === "apply" ? tr("切换中…", "Switching…") : info.applyLabel}

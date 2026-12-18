@@ -212,6 +212,88 @@ export class TeamOrchestrator {
     return true;
   }
 
+  getPendingApprovalTitleForRun(runId: string): string | undefined {
+    for (const [approvalId, waiter] of this.pendingApprovals.entries()) {
+      if (waiter.runId !== runId || waiter.detached) continue;
+      const ap = this.store.workspace.getApproval(approvalId);
+      if (ap && ap.status === "pending") return ap.title;
+    }
+    return undefined;
+  }
+
+  /**
+   * Detaches in-memory approval waiters for a broker-hosted run that is surviving a planned restart.
+   * Crucially, this leaves the SQLite approval rows in `pending` state so the new engine can reattach
+   * live waiters to the exact same cards and deliver the user's decision back to the still-running process.
+   */
+  detachRunApprovalsForRestart(runId: string): string[] {
+    if (!runId) return [];
+    const matched: Array<[string, { runId?: string; actionKind: ApprovalRequest["actionKind"]; detached?: boolean; resolve: (decision: ApprovalDecisionResult) => void }]> = [];
+    for (const entry of this.pendingApprovals.entries()) {
+      if (entry[1].runId === runId && !entry[1].detached) {
+        matched.push(entry);
+      }
+    }
+    const ids: string[] = [];
+    for (const [approvalId, waiter] of matched) {
+      ids.push(approvalId);
+      this.pendingApprovals.delete(approvalId);
+      waiter.resolve({ status: "rejected", detached: true, detachedForRestart: true });
+    }
+    return ids;
+  }
+
+  /**
+   * Re-attaches a live approval waiter to an existing SQLite approval row after a broker-backed restart.
+   * If the user already decided the approval before reattach completed, resolves immediately with that decision.
+   */
+  reattachApprovalWaiter(
+    approvalId: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<ApprovalDecisionResult> {
+    const existing = this.store.workspace.getApproval(approvalId);
+    if (!existing) {
+      return Promise.resolve({ status: "rejected", detached: true, note: "审批记录不存在。" });
+    }
+    if (existing.status !== "pending") {
+      return Promise.resolve({
+        status: existing.status === "approved" ? "approved" : "rejected",
+        ...(existing.chosenOptionId ? { chosenOptionId: existing.chosenOptionId } : {}),
+        ...(existing.decisionNote ? { note: existing.decisionNote } : {}),
+      });
+    }
+    return new Promise<ApprovalDecisionResult>((resolve) => {
+      const cleanup = () => {
+        this.pendingApprovals.delete(existing.id);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
+        try {
+          const expired = this.store.workspace.resolveApproval(existing.id, "expired", "运行已取消。");
+          this.callbacks.onApprovalResolved?.(expired, { source: "desktop" });
+        } catch { /* already decided */ }
+        this.callbacks.onStateChange(existing.channelId);
+        resolve({ status: "rejected", note: "运行已取消。" });
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pendingApprovals.set(existing.id, {
+        runId,
+        actionKind: existing.actionKind,
+        detached: false,
+        resolve: (decision) => {
+          cleanup();
+          resolve(decision);
+        },
+      });
+    });
+  }
+
   /**
    * Called when a runtime run finishes so pending approval waiters tied to that run never
    * masquerade as a live blocked run after the child process has already exited.

@@ -24,7 +24,7 @@ import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
   type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
-  type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
+  type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
@@ -750,6 +750,14 @@ export class AgentStore {
   private recover(options: AgentStoreOptions = {}) {
     const activePlannedCheckpoint = this.getPendingPlannedRestartCheckpoint();
     const isPlannedRestart = Boolean(activePlannedCheckpoint);
+    const protectedBrokerRunIds = new Set<string>(
+      (activePlannedCheckpoint?.detachedBrokerRuns ?? []).map((r) => r.runId),
+    );
+    const protectedBrokerTaskIds = new Set<string>(
+      (activePlannedCheckpoint?.detachedBrokerRuns ?? [])
+        .map((r) => r.backgroundTaskId)
+        .filter((id): id is string => Boolean(id)),
+    );
     const interruptedMessage = isPlannedRestart
       ? "Keyline 正在平滑更新重启，即将自动续跑。已有进展已保留。"
       : "上次运行因进程退出而中断。已有内容已保留。";
@@ -792,6 +800,7 @@ export class AgentStore {
       interruptedAt: number;
     }[] = [];
     for (const interrupted of running) {
+      if (protectedBrokerRunIds.has(interrupted.id)) continue;
       this.transaction(() => {
         const { id, text, attachments, assistantText } = interrupted;
         const message = interruptedMessage;
@@ -858,6 +867,8 @@ export class AgentStore {
     `).all() as unknown as { id: string; runId: string | null }[];
     const recoveredOrphanTasks: { taskId: string; runId: string | null; interruptedAt: number }[] = [];
     for (const orphan of orphanRunningTasks) {
+      if (protectedBrokerTaskIds.has(orphan.id)) continue;
+      if (orphan.runId && protectedBrokerRunIds.has(orphan.runId)) continue;
       this.transaction(() => {
         const at = Date.now();
         const message = interruptedMessage;
@@ -1145,14 +1156,230 @@ export class AgentStore {
     });
   }
 
+  collectInterruptedRunResumeBrief(
+    runId: string,
+    reason: "planned_restart" | "abnormal_exit" = "planned_restart",
+  ): InterruptedRunResumeBrief | null {
+    const runRow = this.db.prepare(`
+      SELECT r.id, r.updated_at AS updatedAt, r.workspace_path AS workspacePath,
+             r.external_session_id AS externalSessionId, a.text AS assistantText
+      FROM runs r LEFT JOIN messages a ON a.id = r.assistant_id
+      WHERE r.id = ?
+    `).get(runId) as {
+      id: string;
+      updatedAt: number;
+      workspacePath: string | null;
+      externalSessionId: string | null;
+      assistantText: string | null;
+    } | undefined;
+    if (!runRow) return null;
+
+    const toolRows = this.db.prepare(`
+      SELECT name, label, status, error
+      FROM tool_executions
+      WHERE run_id = ?
+      ORDER BY rowid ASC
+    `).all(runId) as unknown as {
+      name: string;
+      label: string | null;
+      status: string;
+      error: string | null;
+    }[];
+    const completedTools: InterruptedRunResumeBrief["completedTools"] = [];
+    const interruptedTools: InterruptedRunResumeBrief["interruptedTools"] = [];
+    for (const tool of toolRows) {
+      if (tool.status === "running" || tool.error === "执行结果未知。") {
+        interruptedTools.push({
+          name: tool.name,
+          ...(tool.label ? { label: boundText(tool.label, 160) } : {}),
+        });
+      } else {
+        completedTools.push({
+          name: tool.name,
+          ...(tool.label ? { label: boundText(tool.label, 160) } : {}),
+          status: tool.status,
+        });
+      }
+    }
+
+    const approvalRows = this.workspace.listApprovals({ limit: 100 })
+      .filter((ap) => ap.runId === runId && (ap.status === "pending" || ap.status === "expired"));
+    const expiredApprovals: InterruptedRunResumeBrief["expiredApprovals"] = [];
+    for (const ap of approvalRows) {
+      let command: string | undefined;
+      if (ap.detail && typeof ap.detail === "object") {
+        const rawCmd = (ap.detail as Record<string, unknown>).command;
+        if (typeof rawCmd === "string" && rawCmd.trim()) {
+          command = boundText(rawCmd.trim(), 200);
+        }
+      }
+      expiredApprovals.push({
+        title: boundText(ap.title, 200),
+        actionKind: ap.actionKind,
+        ...(command ? { command } : {}),
+      });
+    }
+
+    const thinkingRow = this.db.prepare(`
+      SELECT payload FROM events
+      WHERE run_id = ? AND kind = 'thinking_finished'
+      ORDER BY seq DESC LIMIT 1
+    `).get(runId) as { payload: string } | undefined;
+    let lastThinking: string | undefined;
+    if (thinkingRow?.payload) {
+      try {
+        const parsed = JSON.parse(thinkingRow.payload) as { detail?: unknown };
+        if (typeof parsed.detail === "string" && parsed.detail.trim()) {
+          lastThinking = boundText(parsed.detail.trim(), 600);
+        }
+      } catch { /* ignore */ }
+    }
+
+    const lastPartialText = runRow.assistantText?.trim()
+      ? boundText(runRow.assistantText.trim(), 800)
+      : undefined;
+
+    return {
+      runId: runRow.id,
+      interruptedAt: runRow.updatedAt || Date.now(),
+      reason,
+      completedTools: completedTools.slice(-24),
+      interruptedTools: interruptedTools.slice(-8),
+      expiredApprovals: expiredApprovals.slice(-8),
+      ...(lastThinking ? { lastThinking } : {}),
+      ...(lastPartialText ? { lastPartialText } : {}),
+      ...(runRow.workspacePath ? { workspacePath: runRow.workspacePath } : {}),
+      ...(runRow.externalSessionId ? { externalSessionId: runRow.externalSessionId } : {}),
+    };
+  }
+
+  collectLatestInterruptedResumeBriefForTask(
+    taskId: string,
+    reason: "planned_restart" | "abnormal_exit" = "planned_restart",
+  ): InterruptedRunResumeBrief | null {
+    const row = this.db.prepare(`
+      SELECT id FROM runs
+      WHERE background_task_id = ? AND status IN ('interrupted', 'running')
+      ORDER BY rowid DESC LIMIT 1
+    `).get(taskId) as { id: string } | undefined;
+    if (!row?.id) return null;
+    return this.collectInterruptedRunResumeBrief(row.id, reason);
+  }
+
+  markRunInterruptedForRecovery(runId: string, message = "Keyline 平滑重启后无法重新接管原进程，已自动转为断点续跑。"): void {
+    const row = this.db.prepare(`
+      SELECT r.id, r.background_task_id AS backgroundTaskId, r.topic_id AS topicId,
+             u.id AS userId, r.assistant_id AS assistantId, u.text, u.attachments, a.text AS assistantText
+      FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      WHERE r.id = ? AND r.status = 'running'
+    `).get(runId) as {
+      id: string;
+      backgroundTaskId: string | null;
+      topicId: string | null;
+      userId: string;
+      assistantId: string;
+      text: string;
+      attachments: string;
+      assistantText: string | null;
+    } | undefined;
+    if (!row) return;
+    this.invalidateRunCache(runId);
+    this.transaction(() => {
+      const at = Date.now();
+      this.db.prepare("UPDATE runs SET status = 'interrupted', error = ?, updated_at = ? WHERE id = ? AND status = 'running'")
+        .run(message, at, runId);
+      this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
+        .run("执行结果未知。", runId);
+      const pendingApprovals = this.workspace.listApprovals({ status: "pending", limit: 100 })
+        .filter((ap) => ap.runId === runId);
+      for (const ap of pendingApprovals) {
+        try {
+          this.workspace.resolveApproval(ap.id, "expired", "原运行已中断。", at);
+        } catch { /* ignore */ }
+      }
+      const tools = this.db.prepare("SELECT name, status, error FROM tool_executions WHERE run_id = ? ORDER BY rowid")
+        .all(runId) as unknown as { name: string; status: string; error: string | null }[];
+      const unresolved = [message, ...tools.flatMap(({ name, error }) => error ? [`${name}: ${error}`] : [])];
+      const artifacts = [...unpack<Artifact[]>(row.attachments), ...this.runArtifacts(runId)];
+      this.checkpoint(runId, "run", makeCheckpoint(row, row.text, row.assistantText ?? "", unresolved, artifacts,
+        tools.map(({ name, status }) => `${name}: ${status}`)));
+      this.event(runId, "interrupted", { error: message });
+      this.background.finishRun(runId, "interrupted", at, message);
+      if (row.backgroundTaskId) {
+        const bgTask = this.background.findTask(row.backgroundTaskId);
+        if (bgTask?.taskKind === "matter") {
+          this.background.updateMatterMeta(bgTask.id, {
+            matterPhase: "interrupted",
+            disposition: "needs_action",
+            lastDeliveredAt: at,
+            waitingMeta: null,
+            bossSummary: "正在平滑更新至新版本，即将自动续跑",
+          }, at);
+        }
+      }
+    });
+  }
+
+  getRunSubmissionMeta(runId: string): {
+    id: string;
+    userId: string;
+    assistantId: string;
+    channelId: string;
+    agentId: string;
+    topicId?: string;
+    backgroundTaskId?: string;
+    text: string;
+    artifacts: Artifact[];
+    at: number;
+  } | null {
+    const row = this.db.prepare(`
+      SELECT r.id, r.user_id AS userId, r.assistant_id AS assistantId,
+             r.channel_id AS channelId, r.agent_id AS agentId,
+             r.topic_id AS topicId, r.background_task_id AS backgroundTaskId,
+             r.created_at AS createdAt, u.text, u.attachments
+      FROM runs r JOIN messages u ON u.id = r.user_id
+      WHERE r.id = ?
+    `).get(runId) as {
+      id: string;
+      userId: string;
+      assistantId: string;
+      channelId: string | null;
+      agentId: string | null;
+      topicId: string | null;
+      backgroundTaskId: string | null;
+      createdAt: number;
+      text: string;
+      attachments: string;
+    } | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      userId: row.userId,
+      assistantId: row.assistantId,
+      channelId: row.channelId ?? DEFAULT_CHANNEL_ID,
+      agentId: row.agentId ?? DEFAULT_AGENT_ID,
+      ...(row.topicId ? { topicId: row.topicId } : {}),
+      ...(row.backgroundTaskId ? { backgroundTaskId: row.backgroundTaskId } : {}),
+      text: row.text,
+      artifacts: unpack<Artifact[]>(row.attachments),
+      at: row.createdAt,
+    };
+  }
+
   capturePlannedRestartCheckpoint(opts: {
     reason: PlannedRestartReason;
     autoResume: boolean;
     targetVersion?: string;
     targetRevision?: string;
     preservedAsyncCommandIds?: string[];
+    detachedBrokerRuns?: DetachedBrokerRunState[];
   }): PlannedRestartCheckpoint {
     const now = Date.now();
+    const detachedBrokerRuns = opts.detachedBrokerRuns ?? [];
+    const detachedRunIds = new Set(detachedBrokerRuns.map((r) => r.runId));
+    const detachedTaskIds = new Set(
+      detachedBrokerRuns.map((r) => r.backgroundTaskId).filter((id): id is string => Boolean(id)),
+    );
     const running = this.db.prepare(`
       SELECT r.id, r.channel_id AS channelId, r.agent_id AS agentId,
              r.background_task_id AS backgroundTaskId, r.background_only AS backgroundOnly,
@@ -1176,8 +1403,24 @@ export class AgentStore {
       ORDER BY rowid ASC
     `).all() as unknown as { id: string; runId: string | null }[];
 
+    const nonDetachedRunning = running.filter((r) => !detachedRunIds.has(r.id));
+    const nonDetachedTasks = runningTasks.filter(
+      (t) => !detachedTaskIds.has(t.id) && !(t.runId && detachedRunIds.has(t.runId)),
+    );
+
+    const resumeBriefByTaskId: Record<string, InterruptedRunResumeBrief> = {};
+    const resumeBriefByRunId: Record<string, InterruptedRunResumeBrief> = {};
+    for (const r of nonDetachedRunning) {
+      const brief = this.collectInterruptedRunResumeBrief(r.id, "planned_restart");
+      if (!brief) continue;
+      resumeBriefByRunId[r.id] = brief;
+      if (r.backgroundTaskId) {
+        resumeBriefByTaskId[r.backgroundTaskId] = brief;
+      }
+    }
+
     const items = this.buildAbnormalExitRecoveryItems(
-      running.map((r) => ({
+      nonDetachedRunning.map((r) => ({
         runId: r.id,
         channelId: r.channelId ?? DEFAULT_CHANNEL_ID,
         agentId: r.agentId ?? null,
@@ -1187,7 +1430,7 @@ export class AgentStore {
         userText: r.text,
         interruptedAt: now,
       })),
-      runningTasks.map((t) => ({
+      nonDetachedTasks.map((t) => ({
         taskId: t.id,
         runId: t.runId ?? null,
         interruptedAt: now,
@@ -1203,6 +1446,9 @@ export class AgentStore {
       ...(opts.targetRevision ? { targetRevision: opts.targetRevision } : {}),
       items,
       ...(opts.preservedAsyncCommandIds?.length ? { preservedAsyncCommandIds: [...opts.preservedAsyncCommandIds] } : {}),
+      ...(detachedBrokerRuns.length > 0 ? { detachedBrokerRuns } : {}),
+      ...(Object.keys(resumeBriefByTaskId).length > 0 ? { resumeBriefByTaskId } : {}),
+      ...(Object.keys(resumeBriefByRunId).length > 0 ? { resumeBriefByRunId } : {}),
     };
     this.savePlannedRestartCheckpoint(checkpoint);
     return checkpoint;

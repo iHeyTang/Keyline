@@ -49,11 +49,13 @@
   background: color-mix(in srgb, var(--keyline-accent, #2563eb) 9.5%, var(--pp-paper-bg, #ffffff));
 }
 
-.pp-update-strip[data-state="ui_only"] {
+.pp-update-strip[data-state="ui_only"],
+.pp-update-strip[data-state="broker_safe"] {
   box-shadow: 0 1px 2px rgb(0 0 0 / 4.5%), inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-status-success, #22c55e) 32%, transparent);
 }
 
-.pp-update-strip[data-state="ui_only"][data-open="true"] {
+.pp-update-strip[data-state="ui_only"][data-open="true"],
+.pp-update-strip[data-state="broker_safe"][data-open="true"] {
   box-shadow: 0 1px 4px rgb(0 0 0 / 7.5%), inset 0 0 0 1px color-mix(in srgb, var(--keyline-status-success, #22c55e) 42%, transparent);
 }
 
@@ -78,7 +80,8 @@
   color: var(--keyline-accent, #2563eb);
 }
 
-.pp-update-strip-icon[data-state="ui_only"] {
+.pp-update-strip-icon[data-state="ui_only"],
+.pp-update-strip-icon[data-state="broker_safe"] {
   color: var(--keyline-status-success, #22c55e);
 }
 
@@ -269,7 +272,8 @@
   color: var(--keyline-accent, #2563eb);
 }
 
-.pp-update-popover-icon[data-state="ui_only"] {
+.pp-update-popover-icon[data-state="ui_only"],
+.pp-update-popover-icon[data-state="broker_safe"] {
   background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent);
   color: var(--keyline-status-success, #22c55e);
 }
@@ -428,6 +432,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pp-update-popover-work-meta {
+  flex: none;
+  font-size: 10px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+}
+
+.pp-update-popover-work-meta[data-approval="true"] {
+  color: var(--keyline-status-warning, #d97706);
+  font-weight: 560;
+}
+
+.pp-update-popover-work-meta[data-protected="true"]:not([data-approval="true"]) {
+  color: var(--keyline-status-success, #16a34a);
 }
 
 .pp-update-popover-actions {

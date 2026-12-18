@@ -10,10 +10,10 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, buildInterruptedResumeTurnContext, errorMessage,
   type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
-  type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type BrokerMcpGrantSnapshot, type ChannelInput, type ChannelMemberInput,
+  type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult, type InterruptedRunResumeBrief,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type Organization, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
@@ -188,6 +188,7 @@ import {
   BUILTIN_CLI_PRESETS,
   CliProcessAdapter,
   KNOWN_LOCAL_PROVIDER_IDS,
+  type RuntimeBrokerDetachHook,
   type RuntimeInlineImage,
   type RuntimeSteerHandler,
   type RuntimeTimeoutControl,
@@ -198,6 +199,7 @@ import {
   probeLocalProvider,
   resolveExecutable,
 } from "./runtime-adapter.ts";
+import { RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import { DEFAULT_TASK_IDLE_TIMEOUT_MS } from "./workspace-store-mappers.ts";
 import {
   GEMINI_CLI_FALLBACK_MODELS,
@@ -238,6 +240,7 @@ import {
   type PersistedRuntimeQuotaState,
 } from "./runtime-quota.ts";
 import {
+  captureWorkspaceGitStatusSummary,
   cleanupLegacyManagedWorkspaceSkills, collectOutputArtifacts, ensureMatterSharedDir, inferMimeType, materializeArtifactToDir,
   prepareExecutionWorkspace, resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
@@ -510,6 +513,9 @@ interface ActiveRun {
   startedAt: number;
   stopRequested: boolean;
   interruptedByShutdown?: boolean;
+  detachedForRestart?: boolean;
+  brokerProtected?: boolean;
+  captureBrokerDetach?: () => DetachedBrokerRunState | null;
   backgroundTaskId?: string;
   rootTaskId?: string;
   delegatedTask?: boolean;
@@ -692,6 +698,10 @@ export class AgentEngine {
   private plannedRestartPrepared = false;
   private lastEmittedUpdateStateKey = "";
   private pendingPlannedResumeSummary: PlannedRestartResumeSummary | null = null;
+  private readonly brokerClient: RuntimeBrokerClient | null;
+  private brokerReadyPromise: Promise<RuntimeBrokerClient | null> | null = null;
+  private readonly pendingResumeBriefByTaskId = new Map<string, InterruptedRunResumeBrief>();
+  private readonly pendingResumeBriefByRequestId = new Map<string, InterruptedRunResumeBrief>();
 
   constructor(
     store: AgentStore,
@@ -702,6 +712,9 @@ export class AgentEngine {
       runtimeHash?: string;
       daemonMode?: boolean;
       plannedResumeDelayMs?: number;
+      enableRuntimeBroker?: boolean;
+      brokerIdleOrphanExitMs?: number;
+      brokerMcpReconnectGraceMs?: number;
     },
   ) {
     this.store = store;
@@ -724,6 +737,20 @@ export class AgentEngine {
     this.runtimeHash = options?.runtimeHash?.trim() || undefined;
     this.daemonMode = options?.daemonMode === true;
     this.plannedResumeDelayMs = Math.max(0, options?.plannedResumeDelayMs ?? 600);
+    const shouldEnableBroker = (
+      options?.enableRuntimeBroker ?? (this.daemonMode && process.platform !== "win32")
+    ) && process.env.KEYLINE_DISABLE_RUNTIME_BROKER !== "1";
+    this.brokerClient = shouldEnableBroker
+      ? new RuntimeBrokerClient({
+          dataDir: store.dataDir,
+          ...(options?.brokerIdleOrphanExitMs ? { idleOrphanExitMs: options.brokerIdleOrphanExitMs } : {}),
+          ...(options?.brokerMcpReconnectGraceMs ? { mcpReconnectGraceMs: options.brokerMcpReconnectGraceMs } : {}),
+          onDisconnected: () => {
+            this.mcp?.setExternalProxyUrl(null);
+            this.emitUpdateStateIfChanged();
+          },
+        })
+      : null;
     this.toolSecretStore = {
       get: async (slug, projectScope, key) => {
         const res = await host("tool.secret_get", {
@@ -2259,7 +2286,9 @@ export class AgentEngine {
         }
         void this.cloudService.init().catch(() => {});
         this.initAutoWorkspaceSync();
-        this.schedulePlannedRestartAutoResume(reattach.reattachedRunning + reattach.finalizedOnReattach);
+        void this.bootstrapRuntimeBrokerAndPlannedResume(
+          reattach.reattachedRunning + reattach.finalizedOnReattach,
+        );
       }
     });
   }
@@ -11974,7 +12003,11 @@ export class AgentEngine {
             continue;
           }
           try {
+            const brief = this.store.collectLatestInterruptedResumeBriefForTask(tid, "abnormal_exit");
             const retriedTaskId = this.store.retryBackgroundTask(tid);
+            if (brief) {
+              this.pendingResumeBriefByTaskId.set(retriedTaskId, brief);
+            }
             if (rootId && current.taskKind !== "recovery") {
               this.stopActiveRecoveries(rootId, "已从中断恢复重试该步骤，停止冗余排查", {
                 ...(retriedTaskId !== rootId ? { failedTaskId: retriedTaskId } : {}),
@@ -12035,9 +12068,14 @@ export class AgentEngine {
         }
         try {
           const runIdSeed = item.runIds[0] ?? randomUUID();
+          const resumeReqId = `abnormal-exit-resume:${pending.recoveryId}:${runIdSeed}`;
+          if (item.runIds[0]) {
+            const brief = this.store.collectInterruptedRunResumeBrief(item.runIds[0], "abnormal_exit");
+            if (brief) this.pendingResumeBriefByRequestId.set(resumeReqId, brief);
+          }
           const prompt = buildDirectChatInterruptedResumePrompt(item.originalUserText);
           this.send({
-            requestId: `abnormal-exit-resume:${pending.recoveryId}:${runIdSeed}`,
+            requestId: resumeReqId,
             text: prompt,
             attachments: [],
             connection: {
@@ -14432,11 +14470,18 @@ export class AgentEngine {
         }
       }
 
+      const worktreeKey = isIsolatedReviewTask
+        ? (backgroundTaskId ? `review:${backgroundTaskId}` : undefined)
+        : (rootTaskId
+          ? `matter:${rootTaskId}`
+          : (backgroundTaskId ? `task:${backgroundTaskId}` : undefined));
+
       const executionWorkspace = await prepareExecutionWorkspace({
         stateDir: orgStateDir,
         workspaceDir: orgWorkspaceDir,
         runId,
         sessionExchangeKey,
+        ...(worktreeKey ? { worktreeKey } : {}),
         policy,
         baseCwd,
         ...(boundWorkspacePath ? { boundWorkspacePath } : {}),
@@ -14491,8 +14536,8 @@ export class AgentEngine {
         if (oldestKey) this.workspaceSessions.delete(oldestKey);
       }
       workspaceCleanup = async () => {
-        if (executionWorkspace.persistentWorkspace) {
-          // Persistent user-bound or plugin-resolved workspace: keep live session, ports & badges intact across turns
+        if (executionWorkspace.persistentWorkspace || active.detachedForRestart || status === "interrupted") {
+          // Persistent workspace or interrupted/detached run: keep worktree intact for zero-loss resume
           return;
         }
         const pluginHasChanges = await this.plugins.runWorkspaceDiffHasChangesProvider({
@@ -14656,6 +14701,10 @@ export class AgentEngine {
         projectContextUrls: activeTaskProject?.contextUrls,
         explicitSkillIds,
       });
+
+      if (this.brokerClient) {
+        await this.ensureRuntimeBrokerReady().catch(() => null);
+      }
 
       const issued = await this.mcp.issueToken({
         runId,
@@ -15053,11 +15102,40 @@ export class AgentEngine {
           ? this.asyncWakeups.listActiveSummaries({ rootTaskId })
           : this.asyncWakeups.listActiveSummaries({ channelId: channel.id }).filter((w) => !w.rootTaskId),
       );
+      const pendingResumeBrief = (() => {
+        if (backgroundTaskId && this.pendingResumeBriefByTaskId.has(backgroundTaskId)) {
+          const found = this.pendingResumeBriefByTaskId.get(backgroundTaskId);
+          this.pendingResumeBriefByTaskId.delete(backgroundTaskId);
+          return found;
+        }
+        if (this.pendingResumeBriefByRequestId.has(request.requestId)) {
+          const found = this.pendingResumeBriefByRequestId.get(request.requestId);
+          this.pendingResumeBriefByRequestId.delete(request.requestId);
+          return found;
+        }
+        return undefined;
+      })();
+      const interruptedResumeWorkspaceStatus = pendingResumeBrief
+        ? await captureWorkspaceGitStatusSummary(executionWorkspace.cwd)
+        : undefined;
+      const interruptedResumeTurnCue = pendingResumeBrief
+        ? buildInterruptedResumeTurnContext(pendingResumeBrief, {
+            sessionResumed: Boolean(resumeSession),
+            workspaceStatusSummary: interruptedResumeWorkspaceStatus,
+          })
+        : undefined;
+      const interruptedResumeFallbackCue = pendingResumeBrief && resumeSession
+        ? buildInterruptedResumeTurnContext(pendingResumeBrief, {
+            sessionResumed: false,
+            workspaceStatusSummary: interruptedResumeWorkspaceStatus,
+          })
+        : undefined;
       const buildPerTurnContext = (targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord): string => {
         const capTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider)
           ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
           : undefined;
         return [
+          ...(interruptedResumeTurnCue ? [interruptedResumeTurnCue] : []),
           ...(followupTurnCue ? [followupTurnCue] : []),
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
           ...(activeWakeupWatchesNote ? [activeWakeupWatchesNote] : []),
@@ -15210,6 +15288,7 @@ export class AgentEngine {
               : []),
           ].filter(Boolean).join("\n\n"),
           ...(perTurnContext ? { turnContext: perTurnContext } : {}),
+          ...(interruptedResumeFallbackCue ? { resumeFallbackContext: interruptedResumeFallbackCue } : {}),
           attachments: submission.artifacts,
           ...(inlineImages.length > 0 ? { inlineImages } : {}),
           resumeSessionId: currentResumeSessionId,
@@ -15229,6 +15308,76 @@ export class AgentEngine {
           osSandbox: normalizeOsSandboxSettings(
             this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
           ),
+          ...(this.brokerClient?.isConnected() ? { brokerClient: this.brokerClient } : {}),
+          onBrokerDetachReady: (hook: RuntimeBrokerDetachHook | null) => {
+            active.brokerProtected = Boolean(hook);
+            active.captureBrokerDetach = hook
+              ? (): DetachedBrokerRunState | null => {
+                  // Detach in-memory approval waiters FIRST so pending permission RPCs stay open in the child process.
+                  this.orchestrator.detachRunApprovalsForRestart(runId);
+                  const adapterState = hook();
+                  if (!adapterState) return null;
+                  active.detachedForRestart = true;
+                  active.brokerProtected = false;
+                  const unlockedToolsets = [...(hotContext.unlockedToolsets ?? [])];
+                  const mcpGrant: BrokerMcpGrantSnapshot | undefined = mcpToken
+                    ? {
+                        token: mcpToken,
+                        runId,
+                        channelId: channel.id,
+                        agentId: currentAgent.id,
+                        ...(backgroundTaskId ? { taskId: backgroundTaskId } : {}),
+                        ...(rootTaskId ? { rootTaskId } : {}),
+                        role,
+                        taskDir: executionWorkspace.taskDir,
+                        inputsDir: executionWorkspace.inputsDir,
+                        outputsDir: executionWorkspace.outputsDir,
+                        cwd: executionWorkspace.cwd,
+                        ...(executionWorkspace.sharedDir ? { sharedDir: executionWorkspace.sharedDir } : {}),
+                        externalTrustScope: effectiveTrustScope,
+                        ...(unlockedToolsets.length > 0 ? { unlockedToolsets } : {}),
+                      }
+                    : undefined;
+                  return {
+                    runId,
+                    assistantId: submission.assistantId,
+                    channelId: channel.id,
+                    agentId: currentAgent.id,
+                    providerId: currentProvider.id,
+                    runtimeKind: currentProvider.kind,
+                    ...(backgroundTaskId ? { backgroundTaskId } : {}),
+                    ...(rootTaskId ? { rootTaskId } : {}),
+                    ...(submission.topicId ? { topicId: submission.topicId } : {}),
+                    startedAt: active.startedAt,
+                    phase: active.phase,
+                    thinkingOrdinal,
+                    ...(openThinkingOrdinal !== undefined ? { openThinkingOrdinal } : {}),
+                    partial,
+                    answer,
+                    toolNamesById: Object.fromEntries(toolNamesById.entries()),
+                    ...(externalUsage ? { externalUsage } : {}),
+                    cwd: executionWorkspace.cwd,
+                    ...(baseCwd ? { baseCwd } : {}),
+                    taskDir: executionWorkspace.taskDir,
+                    inputsDir: executionWorkspace.inputsDir,
+                    outputsDir: executionWorkspace.outputsDir,
+                    ...(executionWorkspace.sharedDir ? { sharedDir: executionWorkspace.sharedDir } : {}),
+                    usedWorktree: executionWorkspace.usedWorktree,
+                    ...(executionWorkspace.persistentWorkspace ? { persistentWorkspace: true } : {}),
+                    ...(earlyProjectId ? { projectId: earlyProjectId } : {}),
+                    ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
+                    ...(effectiveSafetyMode === "auto_approve" && this.pickQuickExternalRuntime() ? { aiAutoReviewEnabled: true } : {}),
+                    ...(isFreshContextTask ? { isFreshContextTask: true } : {}),
+                    ...(sessionTaskScope ? { sessionTaskScope } : {}),
+                    timeoutMs: channel.guardrails.taskTimeoutMs,
+                    idleTimeoutMs: channel.guardrails.taskIdleTimeoutMs ?? DEFAULT_TASK_IDLE_TIMEOUT_MS,
+                    ...(mcpGrant ? { mcpGrant } : {}),
+                    adapterState,
+                  };
+                }
+              : undefined;
+            this.emitUpdateStateIfChanged();
+          },
           onSteerReady: (steer) => {
             active.steer = steer ?? undefined;
             if (steer) publish();
@@ -15293,9 +15442,10 @@ export class AgentEngine {
                 ...perm.detail,
                 ...(detailOverrides ?? {}),
               }),
-            }, active.externalAbort!.signal);
+            }, active.externalAbort!.signal, perm.onApprovalCreated ? (ap) => perm.onApprovalCreated!(ap.id) : undefined);
           },
         }, (event) => {
+          if (active.detachedForRestart) return;
           switch (event.type) {
             case "session_bound":
               this.store.setRunExternalSession(runId, event.externalSessionId);
@@ -15311,6 +15461,14 @@ export class AgentEngine {
                   runtimeProviderId: currentProvider.id,
                   externalSessionId: event.externalSessionId,
                   cwd: executionWorkspace.cwd,
+                });
+              }
+              break;
+            case "session_resume_status":
+              if (!event.resumed) {
+                this.store.event(runId, "cli_log", {
+                  stream: "stderr",
+                  line: "[keyline] 原底层会话未能续接，已切换为新会话并自动注入断点进度与工作区变更摘要。",
                 });
               }
               break;
@@ -15409,6 +15567,9 @@ export class AgentEngine {
           this.runtimePool.release(currentProvider.id);
         }
 
+        if (active.detachedForRestart) {
+          break;
+        }
         closeOpenThinking();
 
         // Check mid-run seamless continuation when the owner approved a capability grant via `boss_request_capability`
@@ -15573,6 +15734,9 @@ export class AgentEngine {
         break;
       }
 
+      if (active.detachedForRestart) {
+        return;
+      }
       // Auto-collect any deliverable files placed in taskDir/outputs/
       collectOutputArtifacts(
         executionWorkspace.outputsDir,
@@ -15622,8 +15786,17 @@ export class AgentEngine {
       }
     } finally {
       active.steer = undefined;
+      active.brokerProtected = false;
+      active.captureBrokerDetach = undefined;
       clearTimeout(publishTimer);
       clearTimeout(deltaTimer);
+      if (active.detachedForRestart) {
+        // Broker-hosted process stays alive across engine restart: keep DB status='running',
+        // keep MCP token & pending approvals intact, and never tear down the workspace.
+        this.releaseForegroundRun(active.channelId, active);
+        this.backgroundRuns.delete(active.id);
+        return;
+      }
       if (mcpToken) this.mcp.revokeToken(mcpToken);
       this.browser.markRunCompleted(runId);
       try {
@@ -18277,28 +18450,41 @@ export class AgentEngine {
     }
 
     const activeItems: RuntimeWorkActiveItem[] = [];
+    let brokerProtectedRuns = 0;
     for (const run of this.foregroundRuns.values()) {
       const channel = (() => {
         try { return this.store.workspace.getChannel(run.channelId); } catch { return undefined; }
       })();
+      const waitingApprovalTitle = this.orchestrator.getPendingApprovalTitleForRun(run.id);
+      if (run.brokerProtected) brokerProtectedRuns += 1;
       activeItems.push({
         kind: "foreground_chat",
         id: run.id,
         title: channel?.title ? `对话：${channel.title}` : "进行中的对话回复",
+        startedAt: run.startedAt,
+        phase: run.phase,
+        ...(waitingApprovalTitle ? { waitingApprovalTitle } : {}),
+        ...(run.brokerProtected ? { brokerProtected: true } : {}),
       });
     }
 
     const seenMatterIds = new Set<string>();
     for (const run of this.backgroundRuns.values()) {
+      if (run.brokerProtected) brokerProtectedRuns += 1;
       const task = run.backgroundTaskId ? this.store.background.findTask(run.backgroundTaskId) : undefined;
       const rootId = task?.rootTaskId ?? task?.id ?? run.id;
       if (seenMatterIds.has(rootId)) continue;
       seenMatterIds.add(rootId);
       const rootTask = task?.rootTaskId ? this.store.background.findTask(task.rootTaskId) : task;
+      const waitingApprovalTitle = this.orchestrator.getPendingApprovalTitleForRun(run.id);
       activeItems.push({
         kind: "matter",
         id: rootId,
         title: boundText(rootTask?.title || task?.title || "后台任务", 80),
+        startedAt: run.startedAt,
+        phase: run.phase,
+        ...(waitingApprovalTitle ? { waitingApprovalTitle } : {}),
+        ...(run.brokerProtected ? { brokerProtected: true } : {}),
       });
     }
 
@@ -18308,6 +18494,8 @@ export class AgentEngine {
         kind: "async_command",
         id: job.jobId,
         title: `后台命令：${boundText(job.label, 64)}`,
+        ...(job.startedAt ? { startedAt: job.startedAt } : {}),
+        brokerProtected: true,
       });
     }
 
@@ -18349,6 +18537,7 @@ export class AgentEngine {
       ...(this.drainRequestedAt ? { drainRequestedAt: this.drainRequestedAt } : {}),
       ...(this.runtimeHash ? { runtimeHash: this.runtimeHash } : {}),
       daemonPid: process.pid,
+      ...(this.brokerClient ? { brokerActive: this.brokerClient.isConnected(), brokerProtectedRuns } : {}),
       stagedUpdate: this.stagedUpdate,
     };
   }
@@ -18381,6 +18570,8 @@ export class AgentEngine {
       acmd: snap.workStatus.runningAsyncCommands,
       br: snap.workStatus.activeBrowserTabs,
       bt: snap.workStatus.awaitingBrowserTakeovers,
+      bp: snap.workStatus.brokerProtectedRuns ?? 0,
+      wa: snap.workStatus.activeItems.filter((i) => Boolean(i.waitingApprovalTitle)).length,
       drain: snap.workStatus.drainMode,
       ready: snap.readyForDrainSwap,
     });
@@ -18552,10 +18743,26 @@ export class AgentEngine {
     checkpointId: string;
     interruptedCount: number;
     preservedAsyncCommandIds: string[];
+    detachedLiveRunIds: string[];
   } {
     const preservedAsyncCommandIds = opts.preserveAsyncCommands
       ? this.asyncCommands.prepareForRestart()
       : [];
+    const detachedBrokerRuns: DetachedBrokerRunState[] = [];
+    if (opts.preserveAsyncCommands && this.brokerClient?.isConnected()) {
+      for (const run of this.allActiveRuns()) {
+        if (!run.captureBrokerDetach) continue;
+        try {
+          const detached = run.captureBrokerDetach();
+          if (detached) {
+            detachedBrokerRuns.push(detached);
+          }
+        } catch {
+          // Fall back to standard interrupt-and-resume for this run.
+        }
+      }
+      this.brokerClient.prepareForRestartSync();
+    }
     void this.plugins.stopAll({ preserveDetachedSidecars: opts.preserveAsyncCommands });
     const checkpoint = this.store.capturePlannedRestartCheckpoint({
       reason: opts.reason,
@@ -18563,11 +18770,13 @@ export class AgentEngine {
       targetVersion: opts.targetVersion,
       targetRevision: opts.targetRevision,
       preservedAsyncCommandIds,
+      ...(detachedBrokerRuns.length > 0 ? { detachedBrokerRuns } : {}),
     });
     this.plannedRestartPrepared = true;
     this.drainMode = true;
     this.stopDrainTimer();
     for (const run of this.allActiveRuns()) {
+      if (run.detachedForRestart) continue;
       this.interruptRunForShutdown(run);
     }
     return {
@@ -18575,7 +18784,609 @@ export class AgentEngine {
       checkpointId: checkpoint.checkpointId,
       interruptedCount: checkpoint.items.length,
       preservedAsyncCommandIds,
+      detachedLiveRunIds: detachedBrokerRuns.map((r) => r.runId),
     };
+  }
+
+  private async ensureRuntimeBrokerReady(): Promise<RuntimeBrokerClient | null> {
+    if (!this.brokerClient || this.closed) return null;
+    if (this.brokerClient.isConnected() && this.brokerClient.getMcpProxyUrl()) {
+      const upstream = this.mcp.getUpstreamUrl() ?? await this.mcp.ensureStarted();
+      const proxyUrl = this.brokerClient.getMcpProxyUrl();
+      if (proxyUrl) this.mcp.setExternalProxyUrl(proxyUrl);
+      if (upstream) {
+        await this.brokerClient.registerMcpUpstream(upstream).catch(() => {});
+      }
+      return this.brokerClient;
+    }
+    if (this.brokerReadyPromise) return this.brokerReadyPromise;
+    this.brokerReadyPromise = (async () => {
+      const connected = await this.brokerClient!.ensureConnected().catch(() => false);
+      if (!connected || this.closed) return null;
+      const upstream = await this.mcp.ensureStarted();
+      const proxyUrl = await this.brokerClient!.registerMcpUpstream(upstream).catch(() => null);
+      if (proxyUrl) {
+        this.mcp.setExternalProxyUrl(proxyUrl);
+      }
+      this.emitUpdateStateIfChanged();
+      return this.brokerClient;
+    })().finally(() => {
+      this.brokerReadyPromise = null;
+    });
+    return this.brokerReadyPromise;
+  }
+
+  private async bootstrapRuntimeBrokerAndPlannedResume(reattachedAsyncCommandCount: number): Promise<void> {
+    if (this.closed) return;
+    const pending = this.store.getPendingPlannedRestartCheckpoint();
+    const detachedRuns = pending?.detachedBrokerRuns ?? [];
+    let reattachedLiveRunsCount = 0;
+    const fallbackItems: AbnormalExitRecoveryItem[] = [];
+
+    if (detachedRuns.length > 0 && this.brokerClient) {
+      const connected = await this.brokerClient.connectExistingOnly().catch(() => false);
+      if (connected && !this.closed) {
+        // Restore ALL saved MCP grants BEFORE registering upstream with Broker so any queued
+        // MCP HTTP requests from live child processes flush immediately with valid Bearer tokens.
+        for (const rec of detachedRuns) {
+          if (!rec.mcpGrant) continue;
+          try {
+            const agent = this.store.workspace.getAgent(rec.mcpGrant.agentId);
+            await this.mcp.restoreRunGrant({
+              token: rec.mcpGrant.token,
+              runId: rec.mcpGrant.runId,
+              channelId: rec.mcpGrant.channelId,
+              agentId: rec.mcpGrant.agentId,
+              ...(rec.mcpGrant.taskId ? { taskId: rec.mcpGrant.taskId } : {}),
+              ...(rec.mcpGrant.rootTaskId ? { rootTaskId: rec.mcpGrant.rootTaskId } : {}),
+              role: rec.mcpGrant.role,
+              agent,
+              taskDir: rec.mcpGrant.taskDir,
+              inputsDir: rec.mcpGrant.inputsDir,
+              outputsDir: rec.mcpGrant.outputsDir,
+              cwd: rec.mcpGrant.cwd,
+              ...(rec.mcpGrant.sharedDir ? { sharedDir: rec.mcpGrant.sharedDir } : {}),
+              externalTrustScope: rec.mcpGrant.externalTrustScope ?? "owner",
+              unlockedToolsets: new Set(rec.mcpGrant.unlockedToolsets as never[]),
+            });
+          } catch {
+            // Non-fatal: continue reattaching run
+          }
+        }
+        try {
+          const upstream = await this.mcp.ensureStarted();
+          const proxyUrl = await this.brokerClient.registerMcpUpstream(upstream);
+          if (proxyUrl) this.mcp.setExternalProxyUrl(proxyUrl);
+        } catch {
+          // Non-fatal
+        }
+
+        for (const rec of detachedRuns) {
+          const attached = await this.reattachDetachedBrokerRun(rec);
+          if (attached) {
+            reattachedLiveRunsCount += 1;
+          } else {
+            this.convertMissingBrokerRunToFallback(rec, fallbackItems);
+          }
+        }
+      } else {
+        for (const rec of detachedRuns) {
+          this.convertMissingBrokerRunToFallback(rec, fallbackItems);
+        }
+      }
+    } else if (detachedRuns.length > 0) {
+      for (const rec of detachedRuns) {
+        this.convertMissingBrokerRunToFallback(rec, fallbackItems);
+      }
+    } else if (this.brokerClient) {
+      // Only reconnect if a Runtime Broker is already running (avoid spawning an idle daemon before any AI run starts).
+      void this.brokerClient.connectExistingOnly().then(async (connected) => {
+        if (!connected || this.closed || !this.brokerClient) return;
+        const upstream = await this.mcp.ensureStarted();
+        const proxyUrl = await this.brokerClient.registerMcpUpstream(upstream).catch(() => null);
+        if (proxyUrl) this.mcp.setExternalProxyUrl(proxyUrl);
+        this.emitUpdateStateIfChanged();
+      }).catch(() => {});
+    }
+
+    if (reattachedLiveRunsCount > 0) {
+      this.publish(this.snapshot());
+    }
+    this.schedulePlannedRestartAutoResume(
+      reattachedAsyncCommandCount,
+      reattachedLiveRunsCount,
+      fallbackItems,
+    );
+  }
+
+  private convertMissingBrokerRunToFallback(
+    rec: DetachedBrokerRunState,
+    fallbackItems: AbnormalExitRecoveryItem[],
+  ): void {
+    this.store.markRunInterruptedForRecovery(rec.runId);
+    const brief = this.store.collectInterruptedRunResumeBrief(rec.runId, "planned_restart");
+    if (rec.backgroundTaskId) {
+      if (brief) this.pendingResumeBriefByTaskId.set(rec.backgroundTaskId, brief);
+      const task = this.store.background.findTask(rec.backgroundTaskId);
+      const rootId = rec.rootTaskId ?? task?.rootTaskId ?? rec.backgroundTaskId;
+      const root = this.store.background.findTask(rootId);
+      fallbackItems.push({
+        id: `matter:${rootId}`,
+        kind: "matter",
+        title: root?.title || task?.title || "后台任务",
+        detail: "平滑重启后原进程已退出，已转为断点自动续跑",
+        channelId: rec.channelId,
+        agentId: rec.agentId,
+        rootTaskId: rootId,
+        interruptedTaskIds: [rec.backgroundTaskId],
+        runIds: [rec.runId],
+        interruptedAt: Date.now(),
+      });
+    } else {
+      const sub = this.store.getRunSubmissionMeta(rec.runId);
+      fallbackItems.push({
+        id: `direct:${rec.channelId}:${rec.topicId ?? "main"}`,
+        kind: "direct_chat",
+        title: boundText(sub?.text || "进行中的对话", 80),
+        detail: "平滑重启后原进程已退出，已转为断点自动续跑",
+        channelId: rec.channelId,
+        agentId: rec.agentId,
+        ...(rec.topicId ? { topicId: rec.topicId } : {}),
+        runIds: [rec.runId],
+        originalUserText: sub?.text,
+        interruptedAt: Date.now(),
+      });
+    }
+  }
+
+  private async reattachDetachedBrokerRun(record: DetachedBrokerRunState): Promise<boolean> {
+    if (!this.brokerClient?.isConnected()) return false;
+    const procInfo = await this.brokerClient.inspectProcess(record.adapterState.brokerProcId).catch(() => null);
+    if (!procInfo) return false;
+    const submission = this.store.getRunSubmissionMeta(record.runId);
+    if (!submission) return false;
+    let agent: AgentProfile;
+    let provider: RuntimeProviderRecord;
+    try {
+      agent = this.store.workspace.getAgent(record.agentId);
+      provider = this.store.workspace.getProvider(record.providerId);
+    } catch {
+      return false;
+    }
+
+    const abort = new AbortController();
+    const active: ActiveRun = {
+      id: record.runId,
+      assistantId: record.assistantId,
+      channelId: record.channelId,
+      agentId: record.agentId,
+      phase: record.phase,
+      startedAt: record.startedAt,
+      stopRequested: false,
+      brokerProtected: procInfo.alive,
+      backgroundTaskId: record.backgroundTaskId,
+      rootTaskId: record.rootTaskId,
+      externalAbort: abort,
+      mcpToken: record.mcpGrant?.token,
+      inputsDir: record.inputsDir,
+    };
+    if (record.backgroundTaskId) {
+      this.backgroundRuns.set(active.id, active);
+    } else {
+      this.foregroundRuns.set(active.channelId, active);
+    }
+    this.workspaceSessions.set(record.runId, {
+      runId: record.runId,
+      taskId: record.backgroundTaskId,
+      rootTaskId: record.rootTaskId,
+      projectId: record.projectId,
+      channelId: record.channelId,
+      cwd: record.cwd,
+      baseCwd: record.baseCwd,
+      usedWorktree: record.usedWorktree,
+      backendId: LOCAL_EXECUTION_BACKEND_ID,
+      env: {},
+      metadata: {},
+      statusBadges: [],
+      updatedAt: Date.now(),
+    });
+
+    void this.runReattachedBrokerRun(active, record, submission, agent, provider);
+    return true;
+  }
+
+  private async runReattachedBrokerRun(
+    active: ActiveRun,
+    record: DetachedBrokerRunState,
+    submission: NonNullable<ReturnType<AgentStore["getRunSubmissionMeta"]>>,
+    agent: AgentProfile,
+    provider: RuntimeProviderRecord,
+  ): Promise<void> {
+    const runId = record.runId;
+    const channel = this.store.workspace.getChannel(record.channelId);
+    const backgroundTaskId = record.backgroundTaskId;
+    const resolvedRootTaskId = record.rootTaskId;
+    let status: Exclude<RunStatus, "running"> = "completed";
+    let failure: string | undefined;
+    let answer = record.answer || "";
+    let partial = record.partial || "";
+    let partialDirty = false;
+    let partialFtsPending = false;
+    let streamAssistantAnnounced = Boolean(partial);
+    let lastPublish = 0;
+    let publishTimer: NodeJS.Timeout | undefined;
+    let deltaTimer: NodeJS.Timeout | undefined;
+    let thinkingOrdinal = record.thinkingOrdinal || 1;
+    let openThinkingOrdinal = record.openThinkingOrdinal;
+    const toolNamesById = new Map<string, string>(Object.entries(record.toolNamesById ?? {}));
+    let externalUsage: RunUsage | undefined = record.externalUsage ? { ...record.externalUsage } : undefined;
+    const mcpToken = record.mcpGrant?.token;
+
+    const flushStreamingPartial = () => {
+      if (!partialDirty) return;
+      partialDirty = false;
+      this.store.saveAssistant(runId, record.assistantId, partial, { skipFts: true });
+      partialFtsPending = Boolean(partial);
+    };
+    const publish = () => {
+      clearTimeout(publishTimer);
+      publishTimer = undefined;
+      clearTimeout(deltaTimer);
+      deltaTimer = undefined;
+      flushStreamingPartial();
+      this.publish(this.snapshot(undefined, active.channelId));
+      lastPublish = Date.now();
+    };
+    const publishTextDelta = () => {
+      clearTimeout(deltaTimer);
+      deltaTimer = undefined;
+      if (!partialDirty) return;
+      flushStreamingPartial();
+      if (this.emitCustomEvent) {
+        this.emitCustomEvent("agent-delta", {
+          channelId: active.channelId,
+          runId,
+          assistantId: record.assistantId,
+          text: partial,
+        });
+        lastPublish = Date.now();
+      } else {
+        this.publish(this.snapshot(undefined, active.channelId));
+        lastPublish = Date.now();
+      }
+    };
+    const closeOpenThinking = (detail?: string) => {
+      if (openThinkingOrdinal === undefined) return;
+      const ord = openThinkingOrdinal;
+      openThinkingOrdinal = undefined;
+      if (detail && detail.trim()) {
+        this.store.thinkingEnd(runId, ord, boundText(detail.trim(), 1_600));
+      } else {
+        this.store.event(runId, "model_finished", { ordinal: ord });
+      }
+    };
+
+    try {
+      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      const mcpProxyUrl = this.brokerClient?.getMcpProxyUrl() ?? this.mcp.getUpstreamUrl() ?? "";
+      const mcpEndpoint = mcpToken && mcpProxyUrl
+        ? {
+            url: mcpProxyUrl,
+            token: mcpToken,
+            stdioBridgeCommand: process.execPath,
+            stdioBridgeArgs: [],
+            configFilePath: join(record.taskDir, "mcp.json"),
+          }
+        : undefined;
+
+      this.runtimePool.acquire(provider.id);
+      try {
+        await adapter.reattach!(
+          record.adapterState,
+          {
+            runId,
+            channelId: record.channelId,
+            taskId: backgroundTaskId,
+            agent,
+            provider,
+            cwd: record.cwd,
+            prompt: submission.text,
+            systemContext: "",
+            attachments: submission.artifacts,
+            ...(mcpEndpoint ? { mcpEndpoint } : {}),
+            taskDir: record.taskDir,
+            inputsDir: record.inputsDir,
+            outputsDir: record.outputsDir,
+            timeoutMs: record.timeoutMs,
+            ...(record.idleTimeoutMs ? { idleTimeoutMs: record.idleTimeoutMs } : {}),
+            signal: active.externalAbort!.signal,
+            ...(record.executionSafetyMode ? { executionSafetyMode: record.executionSafetyMode } : {}),
+            ...(record.aiAutoReviewEnabled ? { aiAutoReviewEnabled: true } : {}),
+            ...(this.brokerClient?.isConnected() ? { brokerClient: this.brokerClient } : {}),
+            onReattachApprovalWaiter: (approvalId) =>
+              this.orchestrator.reattachApprovalWaiter(approvalId, runId, active.externalAbort!.signal),
+            onBrokerDetachReady: (hook) => {
+              active.brokerProtected = Boolean(hook);
+              active.captureBrokerDetach = hook
+                ? (): DetachedBrokerRunState | null => {
+                    this.orchestrator.detachRunApprovalsForRestart(runId);
+                    const nextAdapterState = hook();
+                    if (!nextAdapterState) return null;
+                    active.detachedForRestart = true;
+                    active.brokerProtected = false;
+                    return {
+                      ...record,
+                      phase: active.phase,
+                      thinkingOrdinal,
+                      ...(openThinkingOrdinal !== undefined ? { openThinkingOrdinal } : {}),
+                      partial,
+                      answer,
+                      toolNamesById: Object.fromEntries(toolNamesById.entries()),
+                      ...(externalUsage ? { externalUsage } : {}),
+                      adapterState: nextAdapterState,
+                    };
+                  }
+                : undefined;
+              this.emitUpdateStateIfChanged();
+            },
+            onSteerReady: (steer) => {
+              active.steer = steer ?? undefined;
+              if (steer) publish();
+            },
+            onTimeoutControlReady: (control) => {
+              active.timeoutControl = control ?? undefined;
+            },
+            onPermissionRequest: async (perm) => {
+              const elicitationSessionScope = resolvedRootTaskId ? `matter:${resolvedRootTaskId}` : `channel:${channel.id}`;
+              const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
+                ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);
+              if (autoApproved) return autoApproved;
+              const rootMatterTitle = resolvedRootTaskId ? this.store.background.findTask(resolvedRootTaskId)?.title : undefined;
+              const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, submission.text);
+              const aiEval = await this.evaluateRuntimePermissionWithAi({
+                perm,
+                safetyMode: record.executionSafetyMode,
+                sessionScopeKey: elicitationSessionScope,
+                channelId: channel.id,
+                taskId: backgroundTaskId,
+                runId,
+                agent,
+                engineLabel: provider.name,
+                fallbackCwd: record.cwd,
+                ...(userIntent ? { userIntent } : {}),
+                signal: active.externalAbort!.signal,
+              });
+              if (aiEval.decision === "approved") return { status: "approved", chosenOptionId: "accept" };
+              if (aiEval.decision === "aborted") return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
+              const effectiveOptions = aiEval.optionsOverride ?? perm.options;
+              return this.orchestrator.requestApprovalDecision({
+                channelId: channel.id,
+                taskId: backgroundTaskId,
+                runId,
+                agentId: agent.id,
+                actionKind: perm.actionKind,
+                title: formatRuntimePermissionTitle(perm.title, {
+                  engineLabel: provider.name,
+                  command: typeof perm.detail.command === "string" ? perm.detail.command : undefined,
+                  fallback: "工具权限请求",
+                }),
+                ...(perm.summary ? { summary: boundText(perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
+                ...(effectiveOptions?.length ? { options: effectiveOptions } : {}),
+                detail: sanitizeRuntimePermissionDetail({
+                  source: "runtime_permission",
+                  runtimeProviderId: provider.id,
+                  runtimeName: provider.name,
+                  ...(provider.preset ? { runtimePreset: provider.preset } : {}),
+                  ...perm.detail,
+                  ...(aiEval.detailOverrides ?? {}),
+                }),
+              }, active.externalAbort!.signal, perm.onApprovalCreated ? (ap) => perm.onApprovalCreated!(ap.id) : undefined);
+            },
+          },
+          (event) => {
+            if (active.detachedForRestart) return;
+            switch (event.type) {
+              case "session_bound":
+                this.store.setRunExternalSession(runId, event.externalSessionId);
+                if (event.model) {
+                  externalUsage = mergeUsage(externalUsage, { model: event.model });
+                  if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+                }
+                if (!record.isFreshContextTask) {
+                  this.store.workspace.upsertSession({
+                    channelId: channel.id,
+                    agentId: agent.id,
+                    taskId: record.sessionTaskScope,
+                    runtimeProviderId: provider.id,
+                    externalSessionId: event.externalSessionId,
+                    cwd: record.cwd,
+                  });
+                }
+                break;
+              case "thinking":
+                if (partial.trim() && event.detail.trim() && boundText(partial.trim(), 1_600) === event.detail.trim()) {
+                  partial = "";
+                  partialDirty = false;
+                  partialFtsPending = false;
+                  streamAssistantAnnounced = false;
+                  this.store.saveAssistant(runId, record.assistantId, "", { skipFts: true });
+                }
+                if (openThinkingOrdinal !== undefined) {
+                  closeOpenThinking(event.detail);
+                } else {
+                  thinkingOrdinal += 1;
+                  this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
+                  this.store.thinkingEnd(runId, thinkingOrdinal, boundText(event.detail, 1_600));
+                }
+                publish();
+                break;
+              case "text_delta":
+                closeOpenThinking();
+                active.phase = "answer";
+                partial = boundText(partial + event.text, MAX_ANSWER_BYTES);
+                partialDirty = true;
+                if (!streamAssistantAnnounced) {
+                  streamAssistantAnnounced = true;
+                  publish();
+                } else if (Date.now() - lastPublish >= 60) {
+                  publishTextDelta();
+                } else {
+                  deltaTimer ??= setTimeout(publishTextDelta, 60);
+                }
+                break;
+              case "cli_log":
+                this.store.event(runId, "cli_log", { stream: event.stream, line: event.line });
+                break;
+              case "tool_start":
+                closeOpenThinking();
+                if (partial.trim()) {
+                  partial = "";
+                  partialDirty = false;
+                  partialFtsPending = false;
+                  streamAssistantAnnounced = false;
+                  this.store.saveAssistant(runId, record.assistantId, "", { skipFts: true });
+                }
+                toolNamesById.set(event.id, event.name);
+                active.phase = "tool";
+                this.store.toolStart(runId, event.id, event.name, event.label, event.input);
+                publish();
+                break;
+              case "tool_end": {
+                closeOpenThinking();
+                const toolName = event.name || toolNamesById.get(event.id) || "tool";
+                this.store.toolEnd(runId, event.id, toolName, event.error, event.output, {
+                  status: event.status,
+                  label: event.label,
+                  input: event.input,
+                });
+                publish();
+                break;
+              }
+              case "usage":
+                externalUsage = mergeUsage(externalUsage, event.usage);
+                if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+                break;
+              case "rate_limit":
+                this.runtimeQuota.recordStreamQuota(provider.id, event);
+                break;
+              case "completed":
+                closeOpenThinking();
+                answer = boundText(event.finalText, MAX_ANSWER_BYTES);
+                active.phase = "answer";
+                partialDirty = false;
+                partialFtsPending = false;
+                this.store.saveAssistant(runId, record.assistantId, answer);
+                status = "completed";
+                failure = undefined;
+                break;
+              case "failed":
+                closeOpenThinking();
+                if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+                  status = "interrupted";
+                  failure = this.shutdownInterruptedMessage();
+                } else if (active.stopRequested) {
+                  status = "stopped";
+                  failure = undefined;
+                } else {
+                  status = "failed";
+                  failure = event.error;
+                }
+                break;
+            }
+          },
+        );
+      } finally {
+        this.runtimePool.release(provider.id);
+      }
+
+      if (active.detachedForRestart) return;
+      closeOpenThinking();
+      collectOutputArtifacts(
+        record.outputsDir,
+        (file) => {
+          if (this.store.findMatchingRunOutputArtifactByFile(runId, file.name, file.filePath, file.size)) {
+            return null;
+          }
+          return this.store.putArtifactFromFile(runId, file.name, file.mimeType, file.filePath);
+        },
+        16,
+      );
+    } catch (error) {
+      if (active.detachedForRestart) return;
+      if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+        status = "interrupted";
+        failure = this.shutdownInterruptedMessage();
+      } else if (active.stopRequested) {
+        status = "stopped";
+        failure = undefined;
+      } else {
+        status = "failed";
+        failure = errorMessage(error);
+      }
+    } finally {
+      active.steer = undefined;
+      active.brokerProtected = false;
+      active.captureBrokerDetach = undefined;
+      clearTimeout(publishTimer);
+      clearTimeout(deltaTimer);
+      if (active.detachedForRestart) {
+        this.releaseForegroundRun(active.channelId, active);
+        this.backgroundRuns.delete(active.id);
+        return;
+      }
+      if (mcpToken) this.mcp.revokeToken(mcpToken);
+      this.browser.markRunCompleted(runId);
+      if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
+        status = "interrupted";
+        failure = this.shutdownInterruptedMessage();
+      } else if (active.stopRequested) {
+        status = "stopped";
+        failure = undefined;
+      }
+      const finalText = answer || partial;
+      if ((active.phase !== "answer" || partialDirty || partialFtsPending) && finalText) {
+        partialDirty = false;
+        partialFtsPending = false;
+        this.store.saveAssistant(runId, record.assistantId, finalText);
+      }
+      this.store.checkpoint(runId, "run", makeCheckpoint(
+        submission, submission.text, finalText, failure ? [failure] : [],
+        [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${provider.kind}: ${status}`]));
+      this.store.finish(runId, status, failure);
+      this.markWorkspaceSyncDirty();
+      try {
+        this.store.workspace.recordUsageLedger({
+          runId,
+          rootTaskId: resolvedRootTaskId,
+          agentId: agent.id,
+          providerId: provider.id,
+          inputTokens: externalUsage?.inputTokens ?? 0,
+          outputTokens: externalUsage?.outputTokens ?? 0,
+          estimatedCostUsd: externalUsage?.costUsd ?? 0,
+          durationMs: Math.max(0, Date.now() - record.startedAt),
+        });
+      } catch { /* non-fatal */ }
+      this.releaseForegroundRun(active.channelId, active);
+      this.backgroundRuns.delete(active.id);
+      this.workspaceSessions.delete(runId);
+      this.orchestrator.onRunEnded(runId, status);
+      if (backgroundTaskId) {
+        const latestTask = this.store.background.findTask(backgroundTaskId);
+        const isStaleSupersededRun = Boolean(
+          latestTask
+          && (
+            (latestTask.runId && latestTask.runId !== runId)
+            || (!latestTask.runId && latestTask.status === "queued")
+          ),
+        );
+        if (!isStaleSupersededRun) {
+          this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
+          this.handleAutomationTaskFinished(backgroundTaskId, status, finalText);
+        }
+      }
+      this.emitUpdateStateIfChanged();
+      this.publish(this.snapshot(undefined, active.channelId));
+    }
   }
 
   private async prepareHostExitForUpdate(
@@ -18610,15 +19421,20 @@ export class AgentEngine {
     };
   }
 
-  private schedulePlannedRestartAutoResume(reattachedAsyncCommandCount: number): void {
+  private schedulePlannedRestartAutoResume(
+    reattachedAsyncCommandCount: number,
+    reattachedLiveRunsCount = 0,
+    extraFallbackItems: readonly AbnormalExitRecoveryItem[] = [],
+  ): void {
     const pending = this.store.getPendingPlannedRestartCheckpoint();
     if (!pending) {
-      if (reattachedAsyncCommandCount > 0) {
+      if (reattachedAsyncCommandCount > 0 || reattachedLiveRunsCount > 0) {
         const summary: PlannedRestartResumeSummary = {
           checkpointId: randomUUID(),
           reason: "update_restart",
           resumedCount: 0,
           reattachedAsyncCommandCount,
+          ...(reattachedLiveRunsCount > 0 ? { reattachedLiveRunsCount } : {}),
           failedCount: 0,
           completedAt: Date.now(),
         };
@@ -18632,13 +19448,15 @@ export class AgentEngine {
       if (this.closed) return;
       const checkpoint = this.store.consumePlannedRestartCheckpoint(pending.checkpointId);
       if (!checkpoint) return;
-      if (!checkpoint.autoResume || checkpoint.items.length === 0) {
-        if (reattachedAsyncCommandCount > 0) {
+      const itemsToResume = [...checkpoint.items, ...extraFallbackItems];
+      if (!checkpoint.autoResume || itemsToResume.length === 0) {
+        if (reattachedAsyncCommandCount > 0 || reattachedLiveRunsCount > 0) {
           const summary: PlannedRestartResumeSummary = {
             checkpointId: checkpoint.checkpointId,
             reason: checkpoint.reason,
             resumedCount: 0,
             reattachedAsyncCommandCount,
+            ...(reattachedLiveRunsCount > 0 ? { reattachedLiveRunsCount } : {}),
             failedCount: 0,
             completedAt: Date.now(),
           };
@@ -18652,7 +19470,7 @@ export class AgentEngine {
       let hasRetriedBackground = false;
       const failedItems: AbnormalExitRecoveryItem[] = [];
 
-      for (const item of checkpoint.items) {
+      for (const item of itemsToResume) {
         if (item.kind === "matter") {
           const rootId = item.rootTaskId;
           const taskIds = item.interruptedTaskIds ?? [];
@@ -18673,7 +19491,14 @@ export class AgentEngine {
               continue;
             }
             try {
+              const brief = checkpoint.resumeBriefByTaskId?.[tid]
+                ?? this.pendingResumeBriefByTaskId.get(tid)
+                ?? this.store.collectLatestInterruptedResumeBriefForTask(tid, "planned_restart")
+                ?? undefined;
               const retriedTaskId = this.store.retryBackgroundTask(tid);
+              if (brief) {
+                this.pendingResumeBriefByTaskId.set(retriedTaskId, brief);
+              }
               if (rootId && current.taskKind !== "recovery") {
                 this.stopActiveRecoveries(rootId, "已从重启恢复重试该步骤，停止冗余排查", {
                   ...(retriedTaskId !== rootId ? { failedTaskId: retriedTaskId } : {}),
@@ -18732,9 +19557,16 @@ export class AgentEngine {
           }
           try {
             const runIdSeed = item.runIds[0] ?? randomUUID();
+            const resumeReqId = `planned-restart-resume:${checkpoint.checkpointId}:${runIdSeed}`;
+            const brief = (item.runIds[0] ? checkpoint.resumeBriefByRunId?.[item.runIds[0]] : undefined)
+              ?? (item.runIds[0] ? this.store.collectInterruptedRunResumeBrief(item.runIds[0], "planned_restart") : undefined)
+              ?? undefined;
+            if (brief) {
+              this.pendingResumeBriefByRequestId.set(resumeReqId, brief);
+            }
             const prompt = buildDirectChatPlannedRestartResumePrompt(item.originalUserText);
             this.send({
-              requestId: `planned-restart-resume:${checkpoint.checkpointId}:${runIdSeed}`,
+              requestId: resumeReqId,
               text: prompt,
               attachments: [],
               connection: {
@@ -18770,12 +19602,13 @@ export class AgentEngine {
       if (resumedCount > 0) {
         this.publish(this.snapshot());
       }
-      if (resumedCount > 0 || reattachedAsyncCommandCount > 0 || failedItems.length > 0) {
+      if (resumedCount > 0 || reattachedAsyncCommandCount > 0 || reattachedLiveRunsCount > 0 || failedItems.length > 0) {
         const summary: PlannedRestartResumeSummary = {
           checkpointId: checkpoint.checkpointId,
           reason: checkpoint.reason,
           resumedCount,
           reattachedAsyncCommandCount,
+          ...(reattachedLiveRunsCount > 0 ? { reattachedLiveRunsCount } : {}),
           failedCount: failedItems.length,
           completedAt: Date.now(),
         };
@@ -19059,10 +19892,20 @@ export class AgentEngine {
     this.runtimeLifecycle.shutdown();
     this.cliAdapter.dispose();
     this.acpAdapter.dispose();
+    if (this.brokerClient) {
+      if (opts?.preserveAsyncCommands === true || this.plannedRestartPrepared) {
+        this.brokerClient.disconnectForRestart();
+      } else {
+        void this.brokerClient.shutdownAll();
+      }
+    }
     void this.plugins.stopAll({ preserveDetachedSidecars: this.plannedRestartPrepared });
     this.connectors.close();
     this.orchestrator.close();
-    for (const run of this.allActiveRuns()) this.interruptRunForShutdown(run);
+    for (const run of this.allActiveRuns()) {
+      if (run.detachedForRestart) continue;
+      this.interruptRunForShutdown(run);
+    }
     for (const waiters of this.foregroundRunWaiters.values()) {
       for (const wake of waiters) wake();
     }

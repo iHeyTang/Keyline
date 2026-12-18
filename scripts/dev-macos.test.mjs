@@ -169,8 +169,62 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
   ]);
   assert.match(busyCopy.tooltip, /3e56058/);
   assert.match(busyCopy.tooltip, /生成季度报告/);
+  assert.equal(busyCopy.applyLabel, "中断并更新");
+  assert.equal(busyCopy.drainLabel, "空闲时更新");
   assert.equal(busyCopy.showDrainButton, true);
   assert.equal(busyCopy.draining, false);
+
+  const brokerSafeCopy = describeStagedUpdateBanner({
+    stagedUpdate: baseStaged,
+    workStatus: {
+      ...baseWork,
+      brokerActive: true,
+      brokerProtectedRuns: 1,
+      activeItems: [
+        {
+          kind: "matter",
+          id: "m-live",
+          title: "重构录屏架构",
+          startedAt: Date.now() - 20 * 60_000,
+          waitingApprovalTitle: "允许 Antigravity CLI: git commit",
+          brokerProtected: true,
+        },
+      ],
+    },
+    canApplyNow: true,
+    readyForDrainSwap: false,
+  });
+  assert.equal(brokerSafeCopy.visualState, "broker_safe");
+  assert.equal(brokerSafeCopy.tone, "success");
+  assert.equal(brokerSafeCopy.stripTag, "保活直切");
+  assert.equal(brokerSafeCopy.statusBadge, "进程保活中");
+  assert.equal(brokerSafeCopy.applyLabel, "无感更新重启");
+  assert.equal(brokerSafeCopy.drainLabel, "空闲时更新");
+  assert.equal(brokerSafeCopy.showDrainButton, true);
+  assert.equal(brokerSafeCopy.activeItems[0]?.brokerProtected, true);
+  assert.equal(brokerSafeCopy.activeItems[0]?.waitingApproval, true);
+  assert.match(brokerSafeCopy.activeItems[0]?.metaLabel ?? "", /待审批.*20分钟.*保活/);
+
+  const waitingApprovalBusyCopy = describeStagedUpdateBanner({
+    stagedUpdate: baseStaged,
+    workStatus: {
+      ...baseWork,
+      activeItems: [
+        {
+          kind: "matter",
+          id: "m-wait",
+          title: "执行构建测试",
+          startedAt: Date.now() - 5 * 60_000,
+          waitingApprovalTitle: "允许执行 cargo test",
+        },
+      ],
+    },
+    canApplyNow: true,
+    readyForDrainSwap: false,
+  });
+  assert.equal(waitingApprovalBusyCopy.visualState, "busy");
+  assert.equal(waitingApprovalBusyCopy.statusBadge, "1 项待审批");
+  assert.match(waitingApprovalBusyCopy.activeItems[0]?.metaLabel ?? "", /待审批.*5分钟/);
 
   const releaseCopy = describeStagedUpdateBanner({
     stagedUpdate: { ...baseStaged, source: "release_updater", version: "0.5.0" },
@@ -198,10 +252,19 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
   assert.equal(drainCopy.stripLabel, "待空闲更新");
   assert.equal(drainCopy.stripTag, "1 项");
   assert.equal(drainCopy.statusBadge, "等待 1 项");
-  assert.equal(drainCopy.applyLabel, "立即平滑重启");
+  assert.equal(drainCopy.applyLabel, "中断并更新");
   assert.equal(drainCopy.drainLabel, "取消等待");
   assert.equal(drainCopy.draining, true);
   assert.match(drainCopy.detail, /等待当前 1 项完成/);
+
+  const drainBrokerCopy = describeStagedUpdateBanner({
+    stagedUpdate: baseStaged,
+    workStatus: { ...baseWork, drainMode: true, brokerActive: true, brokerProtectedRuns: 1 },
+    canApplyNow: true,
+    readyForDrainSwap: false,
+  });
+  assert.equal(drainBrokerCopy.visualState, "draining");
+  assert.equal(drainBrokerCopy.applyLabel, "无感更新重启");
 
   const uiOnlyCopy = describeStagedUpdateBanner({
     stagedUpdate: { ...baseStaged, uiOnly: true },
@@ -246,6 +309,19 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
       completedAt: Date.now(),
     }),
     "Keyline 已更新完成：已自动续跑 2 项任务，已重新接管 1 条后台命令",
+  );
+
+  assert.equal(
+    formatPlannedRestartResumeWhisper({
+      checkpointId: "c2",
+      reason: "update_restart",
+      resumedCount: 0,
+      reattachedLiveRunsCount: 2,
+      reattachedAsyncCommandCount: 0,
+      failedCount: 0,
+      completedAt: Date.now(),
+    }),
+    "Keyline 已更新完成：已无感接管 2 项运行中任务",
   );
 });
 
