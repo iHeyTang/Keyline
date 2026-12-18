@@ -332,6 +332,23 @@ import {
   extractConciseAutoReviewUserIntent,
   reviewAutoApprovalWithCompleter,
 } from "./approval-auto-reviewer.ts";
+import {
+  ADAPTIVE_APPROVAL_POLICY_SETTING_KEY,
+  applyImmediateTightenFromAuditEvent,
+  applyImmediateTightenFromRejection,
+  buildAdaptiveApprovalEvidence,
+  checkAdaptivePolicyHardRedline,
+  curateAdaptiveApprovalPolicyWithCompleter,
+  defaultAdaptiveApprovalPolicyState,
+  normalizeAdaptiveApprovalPolicyState,
+  recordAdaptivePolicyHits,
+  selectRelevantAdaptivePolicies,
+  type AdaptiveApprovalLearningMode,
+  type AdaptiveApprovalPolicyEffect,
+  type AdaptiveApprovalPolicyScopeKind,
+  type AdaptiveApprovalPolicyState,
+  type AdaptiveApprovalPolicyStatus,
+} from "./approval-policy.ts";
 import type { AuditCategory, AuditOutcome, AuditRiskLevel, SecurityAuditFilter } from "./audit-store.ts";
 import {
   claimSyncExecutionOwner,
@@ -600,6 +617,11 @@ export class AgentEngine {
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private readonly sessionRuntimeCommandGrants = new Map<string, Set<string>>();
   private readonly aiAutoApproveCache = new Map<string, { expiresAt: number; reason: string; reviewerProvider: string; reviewerModel?: string }>();
+  private adaptivePolicyCurateTimer?: ReturnType<typeof setTimeout>;
+  private adaptivePolicyCurateController?: AbortController;
+  private adaptivePolicyCurating = false;
+  private adaptivePolicyPendingDecisions = 0;
+  private lastAdaptivePolicyCurateAt = 0;
   private readonly quickRuntimeHealth = new Map<string, { consecutiveFailures: number; cooldownUntil: number; reason?: string }>();
   private readonly runEphemeralSecretHandles = new Map<string, Set<string>>();
   private readonly curatingOverviewMatterIds = new Set<string>();
@@ -7160,6 +7182,183 @@ export class AgentEngine {
           grants: [],
         };
       }
+      case "adaptive_approval_policy_get": {
+        return this.serializeAdaptiveApprovalPolicyView();
+      }
+      case "adaptive_approval_policy_set_mode": {
+        const rawMode = typeof args.mode === "string" ? args.mode.trim() : "";
+        if (rawMode !== "tiered" && rawMode !== "suggest_only" && rawMode !== "off") {
+          throw new Error("无效的动态学习模式（可选 tiered / suggest_only / off）。");
+        }
+        const current = this.readAdaptiveApprovalPolicyState();
+        const next = this.saveAdaptiveApprovalPolicyState({
+          ...current,
+          mode: rawMode as AdaptiveApprovalLearningMode,
+        });
+        this.aiAutoApproveCache.clear();
+        this.store.audit.record({
+          category: "approval",
+          action: "adaptive_approval_policy_mode_update",
+          actorType: "user",
+          riskLevel: "low",
+          outcome: "allowed",
+          detail: { prevMode: current.mode, nextMode: next.mode },
+        });
+        return this.serializeAdaptiveApprovalPolicyView(next);
+      }
+      case "adaptive_approval_rule_update": {
+        const id = validation(args.id, "规则标识", 120).trim();
+        const current = this.readAdaptiveApprovalPolicyState();
+        const idx = current.rules.findIndex((r) => r.id === id);
+        if (idx < 0) throw new Error("未找到指定的动态审批规则。");
+        const prev = current.rules[idx]!;
+        const nextEffect: AdaptiveApprovalPolicyEffect =
+          args.effect === "prefer_allow" || args.effect === "require_ask"
+            ? args.effect
+            : prev.effect;
+        const nextStatus: AdaptiveApprovalPolicyStatus =
+          args.status === "active" || args.status === "suggested" || args.status === "paused"
+            ? args.status
+            : prev.status;
+        const nextScopeKind: AdaptiveApprovalPolicyScopeKind =
+          args.scopeKind === "global" || args.scopeKind === "project"
+            ? args.scopeKind
+            : prev.scopeKind;
+        const nextScenario = typeof args.scenario === "string" && args.scenario.trim().length >= 4
+          ? boundText(args.scenario.trim(), 260)
+          : prev.scenario;
+        if (nextEffect === "prefer_allow") {
+          const redline = checkAdaptivePolicyHardRedline({
+            scenario: nextScenario,
+            rationale: prev.rationale,
+            matchHints: prev.matchHints,
+          });
+          if (redline) throw new Error(redline);
+        }
+        const now = Date.now();
+        const updatedRule = {
+          ...prev,
+          scenario: nextScenario,
+          effect: nextEffect,
+          status: nextStatus,
+          scopeKind: nextScopeKind === "project" && (prev.projectId || prev.cwdPrefix) ? "project" as const : "global" as const,
+          ...(nextScopeKind === "global" ? { projectId: undefined, projectName: undefined, cwdPrefix: undefined } : {}),
+          source: nextStatus === "active" && prev.status === "suggested" ? "user_pinned" as const : prev.source,
+          updatedAt: now,
+          ...(nextEffect === "require_ask" || (nextStatus === "active" && prev.status === "suggested")
+            ? { expiresAt: undefined }
+            : {}),
+        };
+        const nextRules = [...current.rules];
+        nextRules[idx] = updatedRule;
+        const saved = this.saveAdaptiveApprovalPolicyState({ ...current, rules: nextRules });
+        this.aiAutoApproveCache.clear();
+        this.store.audit.record({
+          category: "approval",
+          action: "adaptive_approval_rule_update",
+          actorType: "user",
+          target: updatedRule.scenario,
+          riskLevel: updatedRule.effect === "prefer_allow" ? "low" : "medium",
+          outcome: "allowed",
+          detail: {
+            ruleId: updatedRule.id,
+            effect: updatedRule.effect,
+            status: updatedRule.status,
+            scopeKind: updatedRule.scopeKind,
+          },
+        });
+        return this.serializeAdaptiveApprovalPolicyView(saved);
+      }
+      case "adaptive_approval_rule_delete": {
+        const id = validation(args.id, "规则标识", 120).trim();
+        const current = this.readAdaptiveApprovalPolicyState();
+        const removed = current.rules.find((r) => r.id === id);
+        const nextRules = current.rules.filter((r) => r.id !== id);
+        const saved = this.saveAdaptiveApprovalPolicyState({ ...current, rules: nextRules });
+        if (removed) {
+          this.aiAutoApproveCache.clear();
+          this.store.audit.record({
+            category: "approval",
+            action: "adaptive_approval_rule_delete",
+            actorType: "user",
+            target: removed.scenario,
+            riskLevel: "low",
+            outcome: "allowed",
+            detail: { ruleId: removed.id, effect: removed.effect },
+          });
+        }
+        return {
+          removed: Boolean(removed),
+          ...this.serializeAdaptiveApprovalPolicyView(saved),
+        };
+      }
+      case "adaptive_approval_policy_clear": {
+        const current = this.readAdaptiveApprovalPolicyState();
+        const removedCount = current.rules.length;
+        const saved = this.saveAdaptiveApprovalPolicyState({
+          ...current,
+          rules: [],
+          lastCuratedSummary: undefined,
+        });
+        this.aiAutoApproveCache.clear();
+        if (removedCount > 0) {
+          this.store.audit.record({
+            category: "approval",
+            action: "adaptive_approval_policy_clear",
+            actorType: "user",
+            riskLevel: "low",
+            outcome: "allowed",
+            detail: { removedCount },
+          });
+        }
+        return {
+          removed: removedCount,
+          ...this.serializeAdaptiveApprovalPolicyView(saved),
+        };
+      }
+      case "adaptive_approval_tighten_from_audit": {
+        const auditEventId = validation(args.auditEventId, "审计事件标识", 120).trim();
+        const note = typeof args.note === "string" && args.note.trim() ? args.note.trim().slice(0, 200) : undefined;
+        const ev = this.store.audit.findById(auditEventId);
+        if (!ev) throw new Error("未找到对应的安全审计记录。");
+        const projMeta = this.resolveProjectMetaForApproval(
+          ev.projectId,
+          typeof ev.detail?.cwd === "string" ? ev.detail.cwd : undefined,
+        );
+        const current = this.readAdaptiveApprovalPolicyState();
+        const applied = applyImmediateTightenFromAuditEvent(current, {
+          event: ev,
+          projectName: projMeta.projectName,
+          note,
+        });
+        if (!applied.rule) {
+          throw new Error("该审计记录缺少可提取的操作特征，无法生成收敛规则。");
+        }
+        const saved = this.saveAdaptiveApprovalPolicyState(applied.state);
+        this.aiAutoApproveCache.clear();
+        this.store.audit.record({
+          category: "approval",
+          action: "adaptive_approval_rule_tighten",
+          actorType: "user",
+          ...(ev.projectId ? { projectId: ev.projectId } : {}),
+          target: applied.rule.scenario,
+          riskLevel: "medium",
+          outcome: "allowed",
+          detail: {
+            ruleId: applied.rule.id,
+            source: "audit_feedback",
+            fromAuditEventId: ev.id,
+            matchHints: applied.rule.matchHints,
+          },
+        });
+        return {
+          rule: applied.rule,
+          ...this.serializeAdaptiveApprovalPolicyView(saved),
+        };
+      }
+      case "adaptive_approval_policy_curate_now": {
+        return this.runAdaptiveApprovalPolicyCuration({ force: true });
+      }
       case "budget_routing_get": {
         const saved = this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY);
         const policy = normalizeBudgetRoutingPolicy(saved);
@@ -9125,9 +9324,30 @@ export class AgentEngine {
     const cacheKey = `${input.sessionScopeKey}\0${cwd}\0${input.perm.actionKind}\0${actionFingerprint}`;
     const cached = this.aiAutoApproveCache.get(cacheKey);
     const taskProjectId = input.taskId ? this.store.background.findTask(input.taskId)?.projectId : undefined;
+    const resolvedProj = this.resolveProjectMetaForApproval(taskProjectId, cwd);
+    const effectiveProjectId = resolvedProj.projectId;
     const targetPreview = boundText((command || actionFingerprint).replace(/\s+/g, " ").trim(), 240);
 
-    if (cached && cached.expiresAt > now) {
+    const adaptivePolicyState = this.readAdaptiveApprovalPolicyState();
+    const policyMatch = selectRelevantAdaptivePolicies(
+      adaptivePolicyState,
+      {
+        actionKind: input.perm.actionKind,
+        projectId: effectiveProjectId,
+        cwd,
+        command: command || undefined,
+        title: input.perm.title,
+        toolName,
+        networkHost,
+      },
+      { now },
+    );
+    const matchedPolicyIds = policyMatch.matchedRules.map((r) => r.id);
+    if (matchedPolicyIds.length > 0) {
+      this.saveAdaptiveApprovalPolicyState(recordAdaptivePolicyHits(adaptivePolicyState, matchedPolicyIds, now));
+    }
+
+    if (cached && cached.expiresAt > now && !policyMatch.hasTightenMatch) {
       this.store.event(input.runId, "cli_log", {
         stream: "stderr",
         line: boundText(`[auto-approve] AI 安全审查缓存放行：${cached.reason}`, 600),
@@ -9138,7 +9358,7 @@ export class AgentEngine {
         actorType: "system",
         actorId: input.agent.id,
         actorName: input.agent.name,
-        ...(taskProjectId ? { projectId: taskProjectId } : {}),
+        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),
         runId: input.runId,
         target: targetPreview,
@@ -9150,23 +9370,24 @@ export class AgentEngine {
           reason: cached.reason,
           reviewerProvider: cached.reviewerProvider,
           ...(cached.reviewerModel ? { reviewerModel: cached.reviewerModel } : {}),
+          ...(matchedPolicyIds.length > 0 ? { matchedAdaptivePolicyIds: matchedPolicyIds } : {}),
           cached: true,
         },
       });
       return { decision: "approved" };
     }
-    if (cached && cached.expiresAt <= now) {
+    if (cached && (cached.expiresAt <= now || policyMatch.hasTightenMatch)) {
       this.aiAutoApproveCache.delete(cacheKey);
     }
 
     const { candidates: quickCandidates, healthy: healthyQuickRuntimes } = this.getHealthyQuickExternalRuntimes(undefined, now);
     if (quickCandidates.length === 0) {
-      return staticAutoApproveDecision === "allow"
+      return staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch
         ? { decision: "approved" }
         : { decision: "ask" };
     }
     if (healthyQuickRuntimes.length === 0) {
-      if (staticAutoApproveDecision === "allow") {
+      if (staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch) {
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
           line: "[auto-approve] AI 安全审查冷却中，按本地安全基线即时放行",
@@ -9177,7 +9398,7 @@ export class AgentEngine {
           actorType: "system",
           actorId: input.agent.id,
           actorName: input.agent.name,
-          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           runId: input.runId,
           target: targetPreview,
@@ -9223,6 +9444,7 @@ export class AgentEngine {
           ...(toolName ? { toolName } : {}),
           ...(toolInput ? { toolInput } : {}),
           ...(typeof detail.upstreamSummary === "string" ? { upstreamSummary: detail.upstreamSummary } : {}),
+          ...(policyMatch.promptItems.length > 0 ? { adaptivePolicies: policyMatch.promptItems } : {}),
         },
         {
           signal: controller.signal,
@@ -9258,7 +9480,7 @@ export class AgentEngine {
           actorType: "system",
           actorId: input.agent.id,
           actorName: input.agent.name,
-          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           runId: input.runId,
           target: targetPreview,
@@ -9272,6 +9494,7 @@ export class AgentEngine {
             ...(review.explanation?.impact ? { impact: review.explanation.impact } : {}),
             reviewerProvider: pickedProviderName,
             ...(pickedModel ? { reviewerModel: pickedModel } : {}),
+            ...(matchedPolicyIds.length > 0 ? { matchedAdaptivePolicyIds: matchedPolicyIds } : {}),
             cached: false,
           },
         });
@@ -9286,7 +9509,7 @@ export class AgentEngine {
           actorType: "system",
           actorId: input.agent.id,
           actorName: input.agent.name,
-          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           runId: input.runId,
           target: targetPreview,
@@ -9300,6 +9523,7 @@ export class AgentEngine {
             ...(review.reason ? { reason: review.reason } : {}),
             reviewerProvider: pickedProviderName,
             ...(pickedModel ? { reviewerModel: pickedModel } : {}),
+            ...(matchedPolicyIds.length > 0 ? { matchedAdaptivePolicyIds: matchedPolicyIds } : {}),
           },
         });
         const detailOverrides: Record<string, unknown> = {
@@ -9340,6 +9564,7 @@ export class AgentEngine {
       if (
         (review.outcome === "unavailable" || review.outcome === "error")
         && staticAutoApproveDecision === "allow"
+        && !policyMatch.hasTightenMatch
       ) {
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
@@ -12452,6 +12677,279 @@ export class AgentEngine {
     }
   }
 
+  private readAdaptiveApprovalPolicyState(): AdaptiveApprovalPolicyState {
+    const raw = this.store.workspace.getWorkspaceSettingJson<unknown>(ADAPTIVE_APPROVAL_POLICY_SETTING_KEY);
+    return normalizeAdaptiveApprovalPolicyState(raw);
+  }
+
+  private saveAdaptiveApprovalPolicyState(state: AdaptiveApprovalPolicyState): AdaptiveApprovalPolicyState {
+    const normalized = normalizeAdaptiveApprovalPolicyState(state);
+    this.store.workspace.setWorkspaceSettingJson(ADAPTIVE_APPROVAL_POLICY_SETTING_KEY, normalized);
+    return normalized;
+  }
+
+  private serializeAdaptiveApprovalPolicyView(state = this.readAdaptiveApprovalPolicyState()) {
+    const now = Date.now();
+    let activeAllowCount = 0;
+    let activeTightenCount = 0;
+    let suggestedCount = 0;
+    let pausedCount = 0;
+    for (const rule of state.rules) {
+      const expired = rule.effect === "prefer_allow"
+        && rule.source === "auto_learned"
+        && typeof rule.expiresAt === "number"
+        && rule.expiresAt < now;
+      if (rule.status === "suggested") suggestedCount += 1;
+      else if (rule.status === "paused" || expired) pausedCount += 1;
+      else if (rule.effect === "require_ask") activeTightenCount += 1;
+      else activeAllowCount += 1;
+    }
+    return {
+      mode: state.mode,
+      rules: state.rules,
+      ...(state.lastCuratedAt !== undefined ? { lastCuratedAt: state.lastCuratedAt } : {}),
+      ...(state.lastCuratedDecisionAt !== undefined ? { lastCuratedDecisionAt: state.lastCuratedDecisionAt } : {}),
+      ...(state.lastCuratedSummary ? { lastCuratedSummary: state.lastCuratedSummary } : {}),
+      curating: this.adaptivePolicyCurating,
+      stats: {
+        activeAllowCount,
+        activeTightenCount,
+        suggestedCount,
+        pausedCount,
+      },
+    };
+  }
+
+  private resolveProjectMetaForApproval(
+    projectId?: string,
+    cwd?: string,
+  ): { projectId?: string; projectName?: string } {
+    const projects = this.store.workspace.listProjects(true);
+    if (projectId?.trim()) {
+      const found = projects.find((p) => p.id === projectId.trim());
+      if (found) return { projectId: found.id, projectName: found.name };
+      return { projectId: projectId.trim() };
+    }
+    const cleanCwd = cwd?.trim().replace(/\/+$/, "");
+    if (!cleanCwd) return {};
+    let best: { id: string; name: string; len: number } | undefined;
+    for (const proj of projects) {
+      const candidates = [
+        ...(proj.defaultCwd ? [proj.defaultCwd] : []),
+        ...(proj.referencePaths ?? []),
+      ];
+      for (const rawPath of candidates) {
+        const norm = rawPath.trim().replace(/\/+$/, "");
+        if (!norm || norm === "/") continue;
+        if (cleanCwd === norm || cleanCwd.startsWith(`${norm}/`)) {
+          if (!best || norm.length > best.len) {
+            best = { id: proj.id, name: proj.name, len: norm.length };
+          }
+        }
+      }
+    }
+    return best ? { projectId: best.id, projectName: best.name } : {};
+  }
+
+  private learnFromResolvedApproval(resolved: ApprovalRequest): void {
+    const state = this.readAdaptiveApprovalPolicyState();
+    if (state.mode === "off") return;
+    const detail = (resolved.detail ?? {}) as Record<string, unknown>;
+    if (detail.source !== "runtime_permission") return;
+
+    const taskProjectId = (resolved.rootTaskId || resolved.taskId)
+      ? this.store.background.findTask(resolved.rootTaskId || resolved.taskId!)?.projectId
+      : undefined;
+    const cwd = typeof detail.cwd === "string" ? detail.cwd : undefined;
+    const projMeta = this.resolveProjectMetaForApproval(taskProjectId, cwd);
+
+    if (resolved.status === "rejected") {
+      const applied = applyImmediateTightenFromRejection(state, {
+        approval: resolved,
+        projectId: projMeta.projectId,
+        projectName: projMeta.projectName,
+      });
+      if (applied.rule) {
+        this.saveAdaptiveApprovalPolicyState(applied.state);
+        this.aiAutoApproveCache.clear();
+        this.store.audit.record({
+          category: "approval",
+          action: "adaptive_approval_rule_tighten",
+          actorType: "system",
+          actorId: resolved.agentId,
+          ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
+          ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
+          ...(resolved.runId ? { runId: resolved.runId } : {}),
+          target: applied.rule.scenario,
+          riskLevel: "medium",
+          outcome: "allowed",
+          detail: {
+            ruleId: applied.rule.id,
+            source: "user_rejection",
+            approvalId: resolved.id,
+            matchHints: applied.rule.matchHints,
+          },
+        });
+      }
+      this.scheduleAdaptiveApprovalPolicyCuration({ urgent: true });
+      return;
+    }
+
+    if (resolved.status === "approved") {
+      this.adaptivePolicyPendingDecisions += 1;
+      const hasNote = Boolean(resolved.decisionNote?.trim());
+      this.scheduleAdaptiveApprovalPolicyCuration({ urgent: hasNote });
+    }
+  }
+
+  private scheduleAdaptiveApprovalPolicyCuration(opts?: { urgent?: boolean }): void {
+    if (this.closed) return;
+    const state = this.readAdaptiveApprovalPolicyState();
+    if (state.mode === "off") return;
+    const urgent = opts?.urgent === true;
+    if (!urgent && this.adaptivePolicyPendingDecisions < 3) return;
+
+    const now = Date.now();
+    const minCooldownMs = 2 * 60_000;
+    const cooldownRemaining = !urgent && this.lastAdaptivePolicyCurateAt > 0
+      ? Math.max(0, this.lastAdaptivePolicyCurateAt + minCooldownMs - now)
+      : 0;
+    const delayMs = Math.max(cooldownRemaining, urgent ? 4_000 : 25_000);
+
+    if (this.adaptivePolicyCurateTimer) {
+      if (!urgent) return;
+      clearTimeout(this.adaptivePolicyCurateTimer);
+    }
+    this.adaptivePolicyCurateTimer = setTimeout(() => {
+      this.adaptivePolicyCurateTimer = undefined;
+      void this.runAdaptiveApprovalPolicyCuration({ force: false });
+    }, delayMs);
+    this.adaptivePolicyCurateTimer.unref?.();
+  }
+
+  private async runAdaptiveApprovalPolicyCuration(opts?: { force?: boolean }) {
+    const current = this.readAdaptiveApprovalPolicyState();
+    if (this.closed || (current.mode === "off" && !opts?.force)) {
+      return {
+        ...this.serializeAdaptiveApprovalPolicyView(current),
+        addedCount: 0,
+        updatedCount: 0,
+        retiredCount: 0,
+        usedFallback: false,
+      };
+    }
+    if (this.adaptivePolicyCurating) {
+      return {
+        ...this.serializeAdaptiveApprovalPolicyView(current),
+        addedCount: 0,
+        updatedCount: 0,
+        retiredCount: 0,
+        usedFallback: false,
+      };
+    }
+
+    this.adaptivePolicyCurating = true;
+    this.lastAdaptivePolicyCurateAt = Date.now();
+    this.adaptivePolicyPendingDecisions = 0;
+
+    const controller = new AbortController();
+    this.adaptivePolicyCurateController = controller;
+    const curateTimeoutMs = 25_000;
+    const timer = setTimeout(() => controller.abort(), curateTimeoutMs);
+    timer.unref?.();
+
+    try {
+      const projects = this.store.workspace.listProjects(true);
+      const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+      const approvals = this.store.workspace.listApprovals({ limit: 100 });
+      const evidence = buildAdaptiveApprovalEvidence(approvals, {
+        resolveProject: (ap) => {
+          const tid = ap.rootTaskId || ap.taskId;
+          const pid = tid ? this.store.background.findTask(tid)?.projectId : undefined;
+          const cwd = typeof ap.detail?.cwd === "string" ? ap.detail.cwd : undefined;
+          return this.resolveProjectMetaForApproval(pid, cwd);
+        },
+      });
+      if (evidence.length === 0) {
+        const untouched = this.saveAdaptiveApprovalPolicyState({
+          ...current,
+          lastCuratedAt: Date.now(),
+          lastCuratedSummary: "近 7 天暂无可分析的运行时命令审批记录",
+        });
+        return {
+          ...this.serializeAdaptiveApprovalPolicyView(untouched),
+          addedCount: 0,
+          updatedCount: 0,
+          retiredCount: 0,
+          usedFallback: false,
+        };
+      }
+
+      const { healthy } = this.getHealthyQuickExternalRuntimes();
+      const completer = healthy.length > 0
+        ? async (sys: string, usr: string, sig?: AbortSignal) => {
+            const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, { timeoutMs: curateTimeoutMs });
+            return detailed.text;
+          }
+        : null;
+
+      const result = await curateAdaptiveApprovalPolicyWithCompleter(completer, {
+        state: current.mode === "off" ? { ...current, mode: "suggest_only" } : current,
+        evidence,
+        projectNameById,
+        signal: controller.signal,
+      });
+
+      if (this.closed) {
+        return {
+          ...this.serializeAdaptiveApprovalPolicyView(current),
+          addedCount: 0,
+          updatedCount: 0,
+          retiredCount: 0,
+          usedFallback: result.usedFallback,
+        };
+      }
+
+      const saved = this.saveAdaptiveApprovalPolicyState(
+        current.mode === "off"
+          ? { ...result.state, mode: "off" }
+          : result.state,
+      );
+      if (result.addedCount > 0 || result.updatedCount > 0 || result.retiredCount > 0) {
+        this.aiAutoApproveCache.clear();
+        this.store.audit.record({
+          category: "approval",
+          action: "adaptive_approval_policy_curate",
+          actorType: "system",
+          target: saved.lastCuratedSummary ?? "后台动态审批策略整理",
+          riskLevel: "low",
+          outcome: "allowed",
+          detail: {
+            addedCount: result.addedCount,
+            updatedCount: result.updatedCount,
+            retiredCount: result.retiredCount,
+            rejectedByRedlineCount: result.rejectedByRedlineCount,
+            usedFallback: result.usedFallback,
+            evidenceCount: evidence.length,
+          },
+        });
+      }
+      return {
+        ...this.serializeAdaptiveApprovalPolicyView(saved),
+        addedCount: result.addedCount,
+        updatedCount: result.updatedCount,
+        retiredCount: result.retiredCount,
+        usedFallback: result.usedFallback,
+      };
+    } finally {
+      clearTimeout(timer);
+      if (this.adaptivePolicyCurateController === controller) {
+        this.adaptivePolicyCurateController = undefined;
+      }
+      this.adaptivePolicyCurating = false;
+    }
+  }
+
   private resolveApprovalWithSideEffects(params: {
     approvalId: string;
     status: Exclude<ApprovalStatus, "pending">;
@@ -12527,6 +13025,7 @@ export class AgentEngine {
     }
     this.recordMcpElicitationApprovalSideEffect(resolved, source);
     this.recordRuntimeCommandApprovalSideEffect(resolved, source);
+    this.learnFromResolvedApproval(resolved);
     const scheduleDetachedChatResume = () => {
       if (hadLiveWaiter || resolved.rootTaskId) return;
       if (resolved.status !== "approved" || resolved.chosenOptionId === "cancel") return;
@@ -17668,6 +18167,13 @@ export class AgentEngine {
     for (const timer of this.wikiCurationTimers.values()) {
       clearTimeout(timer);
     }
+    if (this.adaptivePolicyCurateTimer) {
+      clearTimeout(this.adaptivePolicyCurateTimer);
+      this.adaptivePolicyCurateTimer = undefined;
+    }
+    this.adaptivePolicyCurateController?.abort();
+    this.adaptivePolicyCurateController = undefined;
+    this.adaptivePolicyCurating = false;
     this.wikiCurationTimers.clear();
     for (const controller of this.wikiCurationControllers.values()) {
       controller.abort();

@@ -62,6 +62,45 @@ interface RuntimeCommandGrantView {
   createdAt: number;
 }
 
+type AdaptiveApprovalLearningMode = "tiered" | "suggest_only" | "off";
+
+interface AdaptiveApprovalPolicyRuleView {
+  id: string;
+  scenario: string;
+  rationale?: string;
+  effect: "prefer_allow" | "require_ask";
+  riskTier: "low" | "medium";
+  scopeKind: "global" | "project";
+  projectId?: string;
+  projectName?: string;
+  cwdPrefix?: string;
+  actionKinds: string[];
+  matchHints: string[];
+  status: "active" | "suggested" | "paused";
+  source: "auto_learned" | "user_rejection" | "audit_feedback" | "user_pinned";
+  evidenceCount: number;
+  hitCount: number;
+  createdAt: number;
+  updatedAt: number;
+  lastMatchedAt?: number;
+  expiresAt?: number;
+}
+
+interface AdaptiveApprovalPolicyView {
+  mode: AdaptiveApprovalLearningMode;
+  rules: AdaptiveApprovalPolicyRuleView[];
+  lastCuratedAt?: number;
+  lastCuratedDecisionAt?: number;
+  lastCuratedSummary?: string;
+  curating: boolean;
+  stats: {
+    activeAllowCount: number;
+    activeTightenCount: number;
+    suggestedCount: number;
+    pausedCount: number;
+  };
+}
+
 type TrFn = ReturnType<typeof useI18n>["tr"];
 
 function getGrantActionKindLabel(kind: string, tr: TrFn): string {
@@ -134,9 +173,33 @@ const RISK_COLORS: Record<string, string> = {
   critical: "var(--keyline-status-error, #ef4444)",
 };
 
+function getAdaptiveRuleSourceLabel(source: AdaptiveApprovalPolicyRuleView["source"], tr: TrFn): string {
+  switch (source) {
+    case "user_rejection":
+      return tr("拒批即时收敛", "Learned from rejection");
+    case "audit_feedback":
+      return tr("审计反向收敛", "Tightened from audit");
+    case "user_pinned":
+      return tr("手动确认", "User confirmed");
+    default:
+      return tr("后台自动学习", "Auto-learned");
+  }
+}
+
+function getAdaptiveRuleScopeLabel(rule: AdaptiveApprovalPolicyRuleView, tr: TrFn): string {
+  if (rule.scopeKind === "global") return tr("全局", "Global");
+  if (rule.projectName) return tr("项目：{name}", "Project: {name}", { name: rule.projectName });
+  if (rule.cwdPrefix) {
+    const seg = rule.cwdPrefix.replace(/\/+$/, "").split("/").filter(Boolean).pop();
+    if (seg) return tr("目录：{name}", "Dir: {name}", { name: seg });
+  }
+  return tr("当前项目", "Project");
+}
+
 export function SecurityAuditSettings() {
   const { tr } = useI18n();
   const [sandbox, setSandbox] = useState<OsSandboxSettingsView | null>(null);
+  const [adaptivePolicy, setAdaptivePolicy] = useState<AdaptiveApprovalPolicyView | null>(null);
   const [mcpGrants, setMcpGrants] = useState<McpElicitationGrantView[]>([]);
   const [commandGrants, setCommandGrants] = useState<RuntimeCommandGrantView[]>([]);
   const [summary, setSummary] = useState<AuditSummary | null>(null);
@@ -145,6 +208,7 @@ export function SecurityAuditSettings() {
   const [riskFilter, setRiskFilter] = useState("");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const [curatingPolicy, setCuratingPolicy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -152,8 +216,9 @@ export function SecurityAuditSettings() {
     setBusy(true);
     setError("");
     try {
-      const [sb, grantsRes, cmdGrantsRes, sum, listRes] = await Promise.all([
+      const [sb, adaptiveRes, grantsRes, cmdGrantsRes, sum, listRes] = await Promise.all([
         workspaceRpc<OsSandboxSettingsView>("os_sandbox_settings_get"),
+        workspaceRpc<AdaptiveApprovalPolicyView>("adaptive_approval_policy_get").catch(() => null),
         workspaceRpc<{ grants: McpElicitationGrantView[] }>("mcp_elicitation_grants_list").catch(() => ({ grants: [] })),
         workspaceRpc<{ grants: RuntimeCommandGrantView[] }>("runtime_command_grants_list").catch(() => ({ grants: [] })),
         workspaceRpc<AuditSummary>("audit_trail_summary", { days: 30 }),
@@ -165,6 +230,7 @@ export function SecurityAuditSettings() {
         }),
       ]);
       setSandbox(sb);
+      setAdaptivePolicy(adaptiveRes);
       setMcpGrants(grantsRes.grants ?? []);
       setCommandGrants(cmdGrantsRes.grants ?? []);
       setSummary(sum);
@@ -324,6 +390,115 @@ export function SecurityAuditSettings() {
     }
   };
 
+  const handleSetAdaptiveMode = async (mode: AdaptiveApprovalLearningMode) => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await workspaceRpc<AdaptiveApprovalPolicyView>("adaptive_approval_policy_set_mode", { mode });
+      setAdaptivePolicy(next);
+      setNotice(tr("已更新「帮我批准」动态学习模式。", "Updated Adaptive \"Approve for Me\" learning mode."));
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("更新动态学习模式失败。", "Failed to update learning mode."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCurateAdaptiveNow = async () => {
+    setCuratingPolicy(true);
+    setError("");
+    try {
+      const next = await workspaceRpc<
+        AdaptiveApprovalPolicyView & { addedCount?: number; updatedCount?: number; retiredCount?: number }
+      >("adaptive_approval_policy_curate_now");
+      setAdaptivePolicy(next);
+      setNotice(
+        next.lastCuratedSummary
+          || tr(
+            "动态审批策略整理完成（新增 {added} 条、更新 {updated} 条）。",
+            "Adaptive approval curation finished ({added} added, {updated} updated).",
+            { added: next.addedCount ?? 0, updated: next.updatedCount ?? 0 },
+          ),
+      );
+      void loadAll();
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("整理近期审批历史失败。", "Failed to analyze recent approval history."));
+    } finally {
+      setCuratingPolicy(false);
+    }
+  };
+
+  const handleUpdateAdaptiveRule = async (
+    rule: AdaptiveApprovalPolicyRuleView,
+    patch: { status?: "active" | "suggested" | "paused"; effect?: "prefer_allow" | "require_ask" },
+  ) => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await workspaceRpc<AdaptiveApprovalPolicyView>("adaptive_approval_rule_update", {
+        id: rule.id,
+        ...patch,
+      });
+      setAdaptivePolicy(next);
+      setNotice(tr("已更新动态策略「{scenario}」。", "Updated adaptive policy \"{scenario}\".", { scenario: rule.scenario.slice(0, 36) }));
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("更新动态审批策略失败。", "Failed to update adaptive policy."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAdaptiveRule = async (rule: AdaptiveApprovalPolicyRuleView) => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await workspaceRpc<AdaptiveApprovalPolicyView>("adaptive_approval_rule_delete", { id: rule.id });
+      setAdaptivePolicy(next);
+      setNotice(tr("已删除动态策略。", "Deleted adaptive policy."));
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("删除动态审批策略失败。", "Failed to delete adaptive policy."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearAdaptivePolicies = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await workspaceRpc<AdaptiveApprovalPolicyView & { removed: number }>("adaptive_approval_policy_clear");
+      setAdaptivePolicy(next);
+      setNotice(tr("已清空 {count} 条动态审批策略。", "Cleared {count} adaptive approval policies.", { count: next.removed ?? 0 }));
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("清空动态审批策略失败。", "Failed to clear adaptive policies."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTightenFromAudit = async (ev: AuditEvent) => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await workspaceRpc<AdaptiveApprovalPolicyView & { rule?: AdaptiveApprovalPolicyRuleView }>(
+        "adaptive_approval_tighten_from_audit",
+        { auditEventId: ev.id },
+      );
+      setAdaptivePolicy(next);
+      setNotice(tr(
+        "已生成收敛规则：后续遇到同类操作将弹窗请确认。",
+        "Created tightening policy: similar operations will require your confirmation next time.",
+      ));
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("生成收敛规则失败。", "Failed to create tightening policy."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const suggestedRules = (adaptivePolicy?.rules ?? []).filter((r) => r.status === "suggested");
+  const managedRules = (adaptivePolicy?.rules ?? []).filter((r) => r.status !== "suggested");
+
   const intlLocale = getIntlLocale();
 
   return (
@@ -415,6 +590,158 @@ export function SecurityAuditSettings() {
               <option value="deny">{tr("完全断网 (离线隔离)", "Deny All Network (Offline Isolation)")}</option>
             </select>
           </SettingsRow>
+        </SettingsGroup>
+      )}
+
+      {adaptivePolicy && (
+        <SettingsGroup>
+          <SettingsHeading title={tr("帮我批准 · 动态学习策略", "Adaptive \"Approve for Me\" Policies")} />
+          <SettingsRow
+            label={tr("动态学习模式", "Adaptive Learning Mode")}
+            description={tr(
+              "在后台学习你的批准与拒绝习惯：低风险高频常规操作自动放宽，中风险边界先给建议等你确认，拒绝或审计标红则立即收敛；L0 安全红线永不可放宽。",
+              "Learns from your approvals and rejections in the background: low-risk routine actions relax automatically, medium-risk boundaries surface as suggestions, rejections/audit feedback tighten immediately, and L0 redlines are never relaxed.",
+            )}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <select
+                value={adaptivePolicy.mode}
+                disabled={busy || curatingPolicy}
+                onChange={(e) => void handleSetAdaptiveMode(e.target.value as AdaptiveApprovalLearningMode)}
+                style={{ fontSize: 12, padding: "4px 8px" }}
+              >
+                <option value="tiered">{tr("分层自动学习（推荐）", "Tiered Auto-Learn (Recommended)")}</option>
+                <option value="suggest_only">{tr("仅给建议（需确认）", "Suggestions Only")}</option>
+                <option value="off">{tr("关闭学习", "Off")}</option>
+              </select>
+              <Button
+                variant="capsule"
+                size="small"
+                disabled={busy || curatingPolicy}
+                onClick={() => void handleCurateAdaptiveNow()}
+              >
+                {curatingPolicy
+                  ? tr("分析中…", "Analyzing…")
+                  : tr("立即分析近期审批", "Analyze Recent Approvals")}
+              </Button>
+            </div>
+          </SettingsRow>
+
+          {(adaptivePolicy.rules.length > 0 || adaptivePolicy.lastCuratedSummary) && (
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, padding: "6px 14px" }}>
+              <span style={{ fontSize: 12, opacity: 0.72 }}>
+                {tr(
+                  "生效放宽 {allow} · 生效收敛 {tighten} · 待确认建议 {suggested}",
+                  "{allow} active relax · {tighten} active tighten · {suggested} pending suggestions",
+                  {
+                    allow: adaptivePolicy.stats.activeAllowCount,
+                    tighten: adaptivePolicy.stats.activeTightenCount,
+                    suggested: adaptivePolicy.stats.suggestedCount,
+                  },
+                )}
+                {adaptivePolicy.lastCuratedSummary ? ` · ${adaptivePolicy.lastCuratedSummary}` : ""}
+              </span>
+              {adaptivePolicy.rules.length > 0 && (
+                <Button variant="text" size="small" disabled={busy || curatingPolicy} onClick={() => void handleClearAdaptivePolicies()}>
+                  {tr("全部清空", "Clear All")}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {suggestedRules.map((rule) => (
+            <SettingsRow
+              key={rule.id}
+              label={`[${tr("待确认放宽建议", "Suggested Relax")} · ${getAdaptiveRuleScopeLabel(rule, tr)}] ${rule.scenario}`}
+              description={`${getAdaptiveRuleSourceLabel(rule.source, tr)} · ${tr("依据 {n} 次决策", "Evidence: {n}", { n: rule.evidenceCount })}${rule.rationale ? ` · ${rule.rationale}` : ""}${rule.matchHints.length > 0 ? ` · ${rule.matchHints.slice(0, 4).join(", ")}` : ""}`}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <Button
+                  variant="capsule"
+                  size="small"
+                  disabled={busy}
+                  onClick={() => void handleUpdateAdaptiveRule(rule, { status: "active", effect: "prefer_allow" })}
+                >
+                  {tr("采纳放行", "Adopt Allow")}
+                </Button>
+                <Button
+                  variant="capsule"
+                  size="small"
+                  disabled={busy}
+                  onClick={() => void handleUpdateAdaptiveRule(rule, { status: "active", effect: "require_ask" })}
+                >
+                  {tr("改为必弹窗", "Always Ask")}
+                </Button>
+                <Button
+                  variant="text"
+                  size="small"
+                  disabled={busy}
+                  onClick={() => void handleDeleteAdaptiveRule(rule)}
+                >
+                  {tr("忽略", "Dismiss")}
+                </Button>
+              </div>
+            </SettingsRow>
+          ))}
+
+          {managedRules.length === 0 && suggestedRules.length === 0 ? (
+            <SettingsRow
+              label={tr("暂未沉淀动态审批策略", "No adaptive approval policies yet")}
+              description={tr(
+                "日常使用「帮我批准」时，连续多次批准的常规操作会自动沉淀，拒绝或在下方审计日志点击「下次问我」会立刻生成收敛规则；也可点击上方「立即分析近期审批」从历史记录中提炼。",
+                "Routine actions approved consistently will be learned automatically; rejections or clicking Ask Next Time in the audit timeline below tighten immediately. You can also click Analyze Recent Approvals above.",
+              )}
+            />
+          ) : (
+            managedRules.map((rule) => {
+              const isAllow = rule.effect === "prefer_allow";
+              const isPaused = rule.status === "paused";
+              const badgeText = isPaused
+                ? tr("已暂停", "Paused")
+                : isAllow
+                  ? tr("优先放行", "Prefer Allow")
+                  : tr("必弹窗收敛", "Require Ask");
+              return (
+                <SettingsRow
+                  key={rule.id}
+                  label={`[${badgeText} · ${getAdaptiveRuleScopeLabel(rule, tr)}] ${rule.scenario}`}
+                  description={`${getAdaptiveRuleSourceLabel(rule.source, tr)} · ${tr("依据 {ev} 次 · 命中 {hits} 次", "{ev} decisions · {hits} hits", { ev: rule.evidenceCount, hits: rule.hitCount })}${rule.rationale ? ` · ${rule.rationale}` : ""}`}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                    <Button
+                      variant="capsule"
+                      size="small"
+                      disabled={busy}
+                      onClick={() => void handleUpdateAdaptiveRule(rule, {
+                        effect: isAllow ? "require_ask" : "prefer_allow",
+                        status: "active",
+                      })}
+                    >
+                      {isAllow ? tr("改为必弹窗", "Require Ask") : tr("改为放行", "Prefer Allow")}
+                    </Button>
+                    <Button
+                      variant="capsule"
+                      size="small"
+                      disabled={busy}
+                      onClick={() => void handleUpdateAdaptiveRule(rule, {
+                        status: isPaused ? "active" : "paused",
+                      })}
+                    >
+                      {isPaused ? tr("启用", "Resume") : tr("暂停", "Pause")}
+                    </Button>
+                    <Button
+                      variant="text"
+                      size="small"
+                      disabled={busy}
+                      onClick={() => void handleDeleteAdaptiveRule(rule)}
+                    >
+                      {tr("删除", "Delete")}
+                    </Button>
+                  </div>
+                </SettingsRow>
+              );
+            })
+          )}
         </SettingsGroup>
       )}
 
@@ -576,24 +903,41 @@ export function SecurityAuditSettings() {
             )}
           />
         ) : (
-          events.slice(0, 40).map((ev) => (
-            <SettingsRow
-              key={ev.id}
-              label={`${getCategoryLabel(ev.category, tr)} · ${ev.action}`}
-              description={`${new Date(ev.createdAt).toLocaleString(intlLocale)}${ev.target ? ` · ${ev.target}` : ""}${ev.actorName ? ` · ${ev.actorName}` : ""}`}
-            >
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 600,
-                  color: RISK_COLORS[ev.riskLevel] ?? "#64748b",
-                  textTransform: "uppercase",
-                }}
+          events.slice(0, 40).map((ev) => {
+            const canTighten = (ev.action === "auto_approve_ai_review" || ev.action === "auto_approve_fallback_allow")
+              && ev.outcome === "allowed"
+              && Boolean(ev.target);
+            return (
+              <SettingsRow
+                key={ev.id}
+                label={`${getCategoryLabel(ev.category, tr)} · ${ev.action}`}
+                description={`${new Date(ev.createdAt).toLocaleString(intlLocale)}${ev.target ? ` · ${ev.target}` : ""}${ev.actorName ? ` · ${ev.actorName}` : ""}`}
               >
-                {ev.riskLevel} · {ev.outcome}
-              </span>
-            </SettingsRow>
-          ))
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                  {canTighten && (
+                    <Button
+                      variant="capsule"
+                      size="small"
+                      disabled={busy}
+                      onClick={() => void handleTightenFromAudit(ev)}
+                    >
+                      {tr("下次问我", "Ask Next Time")}
+                    </Button>
+                  )}
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      color: RISK_COLORS[ev.riskLevel] ?? "#64748b",
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    {ev.riskLevel} · {ev.outcome}
+                  </span>
+                </div>
+              </SettingsRow>
+            );
+          })
         )}
       </SettingsGroup>
 
