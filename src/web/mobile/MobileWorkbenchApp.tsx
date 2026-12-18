@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useI18n } from "../../shared/i18n.ts";
 import { computeTasksNavBadgeSummary } from "../../shared/matter-disposition.ts";
 import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-status.ts";
@@ -12,7 +12,7 @@ import {
 import { MobileDevicesPage } from "./MobileDevicesPage.tsx";
 import { MobileMatterDetail } from "./MobileMatterDetail.tsx";
 import { MobileMeTab, type MobileMePage } from "./MobileMeTab.tsx";
-import { MobileNewTaskSheet } from "./MobileNewTaskSheet.tsx";
+import { MobileNewTaskPage } from "./MobileNewTaskPage.tsx";
 import { MobilePartnerChat } from "./MobilePartnerChat.tsx";
 import { MobilePartnersTab, type MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
@@ -23,7 +23,7 @@ import {
   MobileToastHost,
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
-import type { MobileRootTab } from "./mobile-helpers.ts";
+import { useMobileNavigation } from "./mobile-navigation.ts";
 import { useMobileWorkspace } from "./mobile-workspace-store.ts";
 import "./mobile.css";
 
@@ -37,14 +37,9 @@ export function MobileWorkbenchApp() {
   const { tr } = useI18n();
   const store = useMobileWorkspace();
   const installGuide = useMobilePwaInstallGuide();
-  const [activeTab, setActiveTab] = useState<MobileRootTab>("tasks");
-  const [activeMatterId, setActiveMatterId] = useState<string | null>(null);
-  const [mePage, setMePage] = useState<MobileMePage | null>(null);
-  const [activeChat, setActiveChat] = useState<MobileChatTarget | null>(null);
+  const navigation = useMobileNavigation(store.bridge.session?.user.id ?? "");
+  const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
   const [orgSheetOpen, setOrgSheetOpen] = useState(false);
-  const [newTaskSheetState, setNewTaskSheetState] = useState<{ open: boolean; projectId?: string }>({
-    open: false,
-  });
 
   // Track visualViewport height so iOS/Android soft keyboards smoothly resize the app container
   useEffect(() => {
@@ -92,36 +87,20 @@ export function MobileWorkbenchApp() {
     return summary.status === "running";
   }, [store.liveRuns, store.activeAsyncCommands, partnersApprovalBadge]);
 
-  const hasPushedPage = Boolean(activeMatterId || activeChat || mePage);
+  const hasPushedPage = pages.length > 0;
 
-  // Sync pushed state to documentElement so root tabs scroll natively (prevents iOS 26 PWA top blur)
-  // while pushed chat/matter pages lock cleanly to visualViewport for soft-keyboard composer tracking.
-  useEffect(() => {
+  // Let the root tab scroll with the document. Full-screen pages use the visual viewport.
+  useLayoutEffect(() => {
     document.documentElement.dataset.mobilePushed = hasPushedPage ? "true" : "false";
-    if (!hasPushedPage) {
-      window.scrollTo({ top: 0, behavior: "instant" });
-    }
+    if (!hasPushedPage) window.scrollTo({ top: rootScrollY, behavior: "instant" });
     return () => {
       delete document.documentElement.dataset.mobilePushed;
     };
-  }, [hasPushedPage]);
+  }, [activeTab, hasPushedPage, rootScrollY]);
 
-  const handleOpenMatter = useCallback((taskId: string) => {
-    setActiveChat(null);
-    setActiveMatterId(taskId);
-  }, []);
-
-  const handleOpenChat = useCallback((target: MobileChatTarget) => {
-    setActiveMatterId(null);
-    setActiveChat(target);
-  }, []);
-
-  const handleSelectTab = useCallback((tab: MobileRootTab) => {
-    setActiveTab(tab);
-    setMePage(null);
-    setActiveMatterId(null);
-    setActiveChat(null);
-  }, []);
+  const handleOpenMatter = (taskId: string) => navigation.pushPage({ kind: "matter", taskId });
+  const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
+  const handleOpenMePage = (kind: MobileMePage) => navigation.pushPage({ kind });
 
   const meAlertDot =
     store.bridge.wsStatus === "disconnected"
@@ -131,76 +110,93 @@ export function MobileWorkbenchApp() {
   return (
     <div className="m-app" data-mobile-pwa="true">
       <div className="m-stage">
-        {!hasPushedPage && (
-          <div className="m-root-body">
-            <MobileConnectionBanner
-              wsStatus={store.bridge.wsStatus}
-              onlineWorkstationCount={store.onlineWorkstations.length}
-              onReconnect={store.reconnect}
+        <div className="m-root-body" hidden={hasPushedPage}>
+          <MobileConnectionBanner
+            wsStatus={store.bridge.wsStatus}
+            onlineWorkstationCount={store.onlineWorkstations.length}
+            onReconnect={store.reconnect}
+          />
+
+          {activeTab === "tasks" && (
+            <MobileTasksTab
+              store={store}
+              onOpenMatter={handleOpenMatter}
+              onOpenNewTask={(projectId) => navigation.pushPage({ kind: "new-task", projectId })}
+              onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
             />
+          )}
 
-            {activeTab === "tasks" && (
-              <MobileTasksTab
-                store={store}
-                onOpenMatter={handleOpenMatter}
-                onOpenNewTask={(projectId) => setNewTaskSheetState({ open: true, projectId })}
-                onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
-              />
-            )}
+          {activeTab === "partners" && (
+            <MobilePartnersTab
+              store={store}
+              onOpenChat={handleOpenChat}
+              onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
+            />
+          )}
 
-            {activeTab === "partners" && (
-              <MobilePartnersTab
-                store={store}
-                onOpenChat={handleOpenChat}
-                onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
-              />
-            )}
+          {activeTab === "approvals" && (
+            <MobileApprovalsTab
+              store={store}
+              onOpenMatter={handleOpenMatter}
+            />
+          )}
 
-            {activeTab === "approvals" && (
-              <MobileApprovalsTab
-                store={store}
-                onOpenMatter={handleOpenMatter}
-              />
-            )}
+          {activeTab === "me" && (
+            <MobileMeTab
+              store={store}
+              installGuide={installGuide}
+              onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
+              onOpenPage={handleOpenMePage}
+            />
+          )}
+        </div>
 
-            {activeTab === "me" && (
-              <MobileMeTab
-                store={store}
-                installGuide={installGuide}
-                onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
-                onOpenPage={setMePage}
-              />
-            )}
-          </div>
-        )}
+        {pages.map((page, index) => {
+          const current = index === pages.length - 1;
+          const backLabel = pages[index - 1]?.kind === "chat"
+            ? tr("对话", "Chat")
+            : activeTab === "approvals" ? tr("审批", "Approvals") : tr("任务", "Tasks");
 
-        {mePage === "appearance" && <MobileAppearancePage onBack={() => setMePage(null)} />}
-        {mePage === "devices" && <MobileDevicesPage store={store} onBack={() => setMePage(null)} />}
-
-        {activeMatterId && (
-          <MobileMatterDetail
-            key={activeMatterId}
-            taskId={activeMatterId}
-            store={store}
-            onBack={() => setActiveMatterId(null)}
-          />
-        )}
-
-        {activeChat && (
-          <MobilePartnerChat
-            key={activeChat.channelId}
-            target={activeChat}
-            store={store}
-            onBack={() => setActiveChat(null)}
-            onOpenMatter={handleOpenMatter}
-          />
-        )}
+          return (
+            <div key={page.key} hidden={!current}>
+              {page.kind === "appearance" && <MobileAppearancePage onBack={navigation.goBack} />}
+              {page.kind === "devices" && <MobileDevicesPage store={store} onBack={navigation.goBack} />}
+              {page.kind === "matter" && (
+                <MobileMatterDetail
+                  taskId={page.taskId}
+                  store={store}
+                  backLabel={backLabel}
+                  onBack={navigation.goBack}
+                />
+              )}
+              {page.kind === "chat" && (
+                <MobilePartnerChat
+                  target={page.target}
+                  store={store}
+                  active={current}
+                  onBack={navigation.goBack}
+                  onOpenMatter={handleOpenMatter}
+                />
+              )}
+              {page.kind === "new-task" && (
+                <MobileNewTaskPage
+                  defaultProjectId={page.projectId}
+                  store={store}
+                  picker={current ? picker : null}
+                  onOpenPicker={navigation.openPicker}
+                  onBack={navigation.goBack}
+                  onCreated={(taskId) => navigation.finishNewTask(page.key, taskId)}
+                />
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {!hasPushedPage && (
         <MobileTabBar
           activeTab={activeTab}
-          onSelectTab={handleSelectTab}
+          onSelectTab={navigation.selectTab}
           tasksBadge={tasksBadge}
           partnersLive={partnersLive}
           partnersApprovalBadge={partnersApprovalBadge}
@@ -249,18 +245,6 @@ export function MobileWorkbenchApp() {
             })
         )}
       </MobileBottomSheet>
-
-      {/* New Task Bottom Sheet */}
-      <MobileNewTaskSheet
-        open={newTaskSheetState.open}
-        defaultProjectId={newTaskSheetState.projectId}
-        store={store}
-        onClose={() => setNewTaskSheetState({ open: false })}
-        onCreated={(taskId) => {
-          setActiveTab("tasks");
-          handleOpenMatter(taskId);
-        }}
-      />
 
       {/* PWA Add to Home Screen & 60s Handoff Sheet */}
       <MobileInstallSheet guide={installGuide} onToast={store.showToast} />

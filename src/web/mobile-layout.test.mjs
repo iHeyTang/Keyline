@@ -150,9 +150,11 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   const channelApprovalsIdx = partnerChatSrc.indexOf("channelApprovals.map((ap) =>");
   assert.ok(activeRunsIdx !== -1 && channelApprovalsIdx > activeRunsIdx, "pending chat approvals must render at the bottom of the stream");
 
-  // Pushed detail views are keyed by target ID so switching resets view & scroll cleanly
-  assert.match(mobileAppSrc, /<MobileMatterDetail[\s\S]*key=\{activeMatterId\}/);
-  assert.match(mobileAppSrc, /<MobilePartnerChat[\s\S]*key=\{activeChat\.channelId\}/);
+  // Each history entry owns its view so backing out reveals the same parent screen.
+  assert.match(mobileAppSrc, /pages\.map\(\(page, index\) =>/);
+  assert.match(mobileAppSrc, /<div key=\{page\.key\} hidden=\{!current\}>/);
+  assert.match(mobileAppSrc, /<MobileMatterDetail\s+taskId=\{page\.taskId\}/);
+  assert.match(mobileAppSrc, /<MobilePartnerChat\s+target=\{page\.target\}/);
 
   // Stream stage & inner wrapper ensure ResizeObserver tracks content growth and floats Latest pill above composer
   assert.match(mobileCss, /\.m-chat-stream-stage\s*\{[\s\S]*position:\s*relative;/);

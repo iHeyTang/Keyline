@@ -216,7 +216,6 @@ export function useMobileWorkspace() {
 
   const createMatter = useCallback(async (params: {
     text: string;
-    title?: string;
     ownerAgentId?: string;
     projectId?: string;
     attachments?: MobileUploadedAttachment[];
@@ -228,7 +227,6 @@ export function useMobileWorkspace() {
     }>("matter_create", {
       requestId: crypto.randomUUID(),
       text: params.text,
-      ...(params.title?.trim() ? { title: params.title.trim() } : {}),
       ...(params.ownerAgentId ? { ownerAgentId: params.ownerAgentId } : {}),
       ...(params.projectId ? { projectId: params.projectId } : {}),
       ...(activeOrgIdRef.current ? { orgId: activeOrgIdRef.current } : {}),

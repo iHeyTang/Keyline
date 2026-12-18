@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ConversationMessage,
   Run,
@@ -72,11 +72,13 @@ function RunTraceCollapsible({ run }: { run?: Run }) {
 export function MobilePartnerChat({
   target,
   store,
+  active,
   onBack,
   onOpenMatter,
 }: {
   target: MobileChatTarget;
   store: MobileWorkspaceStore;
+  active: boolean;
   onBack: () => void;
   onOpenMatter: (taskId: string) => void;
 }) {
@@ -107,14 +109,22 @@ export function MobilePartnerChat({
     }
   }, [store, target.channelId, tr]);
 
+  const hasOpened = useRef(false);
+  const wasActive = useRef(false);
   useEffect(() => {
-    setLoading(true);
-    setSnapshot(null);
-    setOptimisticMsgs([]);
-    void loadSnapshot(true);
-  }, [target.channelId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (active && !wasActive.current) {
+      if (hasOpened.current) {
+        cloudBridge.scheduleChannelSnapshotRefresh(target.channelId);
+      } else {
+        hasOpened.current = true;
+        void loadSnapshot(true);
+      }
+    }
+    wasActive.current = active;
+  }, [active, loadSnapshot, target.channelId]);
 
   useEffect(() => {
+    if (!active) return;
     const offAgent = cloudBridge.addEventListener("agent-event", (payload) => {
       if (!payload || typeof payload !== "object") return;
       const snap = payload as Snapshot;
@@ -134,7 +144,7 @@ export function MobilePartnerChat({
       offAgent();
       offWs();
     };
-  }, [target.channelId]);
+  }, [active, target.channelId]);
 
   const runsById = useMemo(() => {
     const map = new Map<string, Run>();
