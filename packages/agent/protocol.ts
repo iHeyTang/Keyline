@@ -429,12 +429,7 @@ export interface ToolRegistryRecord {
   description: string;
   sourceKind: ToolSourceKind;
   version: string;
-  /**
-   * Scope mode:
-   * - "global": everyday general-purpose tool (default)
-   * - "project": dedicated to one specific project (`projectId`)
-   * - "project_bound": reusable across all projects, with per-project isolated data & runtime `ctx.project`
-   */
+  /** Legacy wire fields. Installed tools are independent of projects. */
   scopeMode?: ToolScopeMode;
   projectId?: string;
   authorAgentId?: string;
@@ -478,6 +473,7 @@ export interface ToolRegistryInput {
   description?: string;
   sourceKind: ToolSourceKind;
   version?: string;
+  /** Old clients may send scope fields. The registry ignores them. */
   scopeMode?: ToolScopeMode;
   projectId?: string | null;
   authorAgentId?: string;

@@ -219,7 +219,7 @@ test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows
   assert.equal(stayFiles.nextOpen, true);
   assert.equal(stayFiles.nextExtensionId, "files");
 
-  // Open tools within same project preserves companion tool selection
+  // Switching tasks never carries over a previously opened tool.
   const sameProjectTools = resolveSidebarTransitionOnMatterSwitch({
     prevProjectId: "proj-a",
     nextProjectId: "proj-a",
@@ -227,8 +227,8 @@ test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows
     activeExtensionId: "tools",
   });
   assert.equal(sameProjectTools.nextOpen, true);
-  assert.equal(sameProjectTools.nextExtensionId, "tools");
-  assert.equal(sameProjectTools.resetCompanionTool, false);
+  assert.equal(sameProjectTools.nextExtensionId, "overview");
+  assert.equal(sameProjectTools.resetCompanionTool, true);
 
   // Open tools switching to a different project keeps sidebar open but resets stale companion tool
   const diffProjectTools = resolveSidebarTransitionOnMatterSwitch({

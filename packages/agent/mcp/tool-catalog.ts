@@ -249,7 +249,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             purpose: { type: "string", description: "Short purpose for ephemeral_secret." },
             ttlSeconds: { type: "integer", description: "Auto-wipe TTL for ephemeral_secret (60-1800, default 600)." },
             toolId: { type: "string" },
-            projectId: { type: "string" },
             service: { type: "string" },
             account: { type: "string" },
             mcpServerId: { type: "string" },
@@ -423,7 +422,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           input: { type: "object" },
           inputFilePath: { type: "string" },
           title: { type: "string" },
-          projectId: { type: "string" },
           height: { type: "integer" },
         },
         required: ["toolId"],
@@ -437,14 +435,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "keyline_list_tools",
-        description: "List Keyline 0-Token Micro-Tools allowed for this partner (defaults to global + current project; pass `includeAllProjects=true` or `projectId` to override).",
+        description: "List installed Keyline 0-Token Micro-Tools allowed for this partner.",
         inputSchema: {
           type: "object",
           properties: {
             query: { type: "string" },
             sourceKind: { type: "string", enum: ["builtin", "agent_authored", "community_package", "community_mcp"] },
-            projectId: { type: "string" },
-            includeAllProjects: { type: "boolean" },
             includeDisabled: { type: "boolean" },
           },
           additionalProperties: false,
@@ -462,7 +458,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           properties: {
             toolId: { type: "string" },
             input: { type: "object" },
-            projectId: { type: "string" },
           },
           required: ["toolId"],
           additionalProperties: false,
@@ -1932,7 +1927,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               },
               timeoutMs: { type: "integer" },
               waitForUpdateMs: { type: "integer" },
-              projectId: { type: "string" },
             },
             additionalProperties: false,
           },
@@ -1957,8 +1951,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                 items: { type: "string", enum: [...MICRO_TOOL_ALLOWED_PERMISSIONS].filter((p) => p !== "process:exec") },
               },
               code: { type: "string" },
-              scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Use global for general tools or project_bound for reusable project-context tools. project is for legacy tool configurations only." },
-              projectId: { type: "string" },
               showInLauncher: { type: "boolean", default: true },
             },
             required: ["slug", "title", "code"],
@@ -1979,8 +1971,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               archivePath: { type: "string" },
               archiveBase64: { type: "string" },
               sourceKind: { type: "string", enum: ["agent_authored", "community_package"] },
-              scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Use global for general tools or project_bound for reusable project-context tools. project is for legacy tool configurations only." },
-              projectId: { type: "string" },
               showInLauncher: { type: "boolean" },
               enableForSelf: { type: "boolean" },
             },
@@ -2010,15 +2000,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "keyline_manage_tool",
-          description: "Enable, disable, toggle Launcher visibility, change tool usage, or delete an installed micro-tool (delete requires owner approval).",
+          description: "Enable, disable, toggle Launcher visibility, or delete an installed micro-tool (delete requires owner approval).",
           inputSchema: {
             type: "object",
             properties: {
               toolId: { type: "string" },
-              action: { type: "string", enum: ["enable", "disable", "set_launcher", "set_project", "set_scope", "delete"] },
+              action: { type: "string", enum: ["enable", "disable", "set_launcher", "delete"] },
               showInLauncher: { type: "boolean" },
-              scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Use global for general tools or project_bound for reusable project-context tools. project is for legacy tool configurations only." },
-              projectId: { type: "string" },
               purgeData: { type: "boolean" },
             },
             required: ["toolId", "action"],

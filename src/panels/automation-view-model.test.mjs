@@ -447,7 +447,7 @@ test("automations is promoted to primary sidebar nav (Cmd+4) with dedicated work
 
   // Global task-rail footer button is removed while project-scoped Tools & Automations dock remains
   assert.doesNotMatch(viewsSrc, /footer=\{!selectedProject \?/);
-  assert.match(viewsSrc, /工具与自动化/);
+  assert.match(viewsSrc, /指令与自动化/);
   assert.match(viewsSrc, /if \(automationsActive && selectedProject\) return \{ kind: "automations" \};/);
 });
 

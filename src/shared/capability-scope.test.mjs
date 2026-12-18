@@ -1,18 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  countProjectToolboxItems,
   filterPlaybooksForProject,
-  filterToolsForProject,
   matchesAppAndUrlRules,
   matchProjectFromDesktopContext,
   partitionPlaybooksByScope,
-  partitionToolsByScope,
   selectPlaybooksForComposer,
   selectPlaybooksForFlash,
   selectToolsForContextPanel,
   selectToolsForLauncher,
-  selectToolsForProjectToolbox,
 } from "./capability-scope.ts";
 
 const PROJECT_SUPERUN = {
@@ -96,40 +92,7 @@ function makePlaybook(id, overrides = {}) {
   };
 }
 
-test("partitionToolsByScope separates global, active project, and archived project tools", () => {
-  const tools = [
-    makeTool("keyline.qr-code", { sourceKind: "builtin", projectId: "proj:superun" }), // builtins stay global
-    makeTool("tool:global-csv"),
-    makeTool("tool:superun-branches", { projectId: "proj:superun" }),
-    makeTool("tool:superun-disabled", { projectId: "proj:superun", enabled: false }),
-    makeTool("tool:keyline-release", { projectId: "proj:keyline" }),
-    makeTool("tool:old-campaign", { projectId: "proj:old" }),
-    makeTool("tool:orphan", { projectId: "proj:deleted" }),
-  ];
-
-  const parted = partitionToolsByScope(tools, PROJECTS);
-  assert.deepEqual(
-    parted.globalTools.map((t) => t.id),
-    ["keyline.qr-code", "tool:global-csv", "tool:orphan"],
-  );
-  assert.deepEqual(
-    parted.activeProjectTools.map((t) => t.id),
-    ["tool:superun-branches", "tool:superun-disabled", "tool:keyline-release"],
-  );
-  assert.deepEqual(parted.archivedProjectTools.map((t) => t.id), ["tool:old-campaign"]);
-  assert.deepEqual(parted.projectGroups.map((g) => g.project.id), ["proj:superun", "proj:keyline"]);
-  assert.deepEqual(filterToolsForProject(tools, "proj:superun").map((t) => t.id), [
-    "tool:superun-branches",
-    "tool:superun-disabled",
-  ]);
-});
-
-test("partitionPlaybooksByScope and countProjectToolboxItems accurately track global vs project counts", () => {
-  const tools = [
-    makeTool("tool:superun-branches", { projectId: "proj:superun", enabled: true }),
-    makeTool("tool:superun-off", { projectId: "proj:superun", enabled: false }),
-    makeTool("tool:global-clean"),
-  ];
+test("only quick actions are partitioned by project", () => {
   const playbooks = [
     makePlaybook("qa:translate", { isBuiltin: true, projectId: "proj:superun" }), // builtins stay global
     makePlaybook("qa:summary"),
@@ -142,16 +105,6 @@ test("partitionPlaybooksByScope and countProjectToolboxItems accurately track gl
   assert.deepEqual(parted.activeProjectPlaybooks.map((p) => p.id), ["qa:superun-pr"]);
   assert.deepEqual(parted.archivedProjectPlaybooks.map((p) => p.id), ["qa:old-report"]);
   assert.deepEqual(filterPlaybooksForProject(playbooks, "proj:superun").map((p) => p.id), ["qa:superun-pr"]);
-
-  const counts = countProjectToolboxItems(tools, playbooks, "proj:superun");
-  assert.deepEqual(counts, {
-    enabledTools: 1,
-    totalTools: 2,
-    dedicatedTools: 2,
-    sharedProjectTools: 0,
-    playbooks: 1,
-    total: 2,
-  });
 });
 
 test("selectPlaybooksForComposer prioritizes current project playbooks and hides other projects unless searching", () => {
@@ -187,13 +140,16 @@ test("selectPlaybooksForComposer prioritizes current project playbooks and hides
   );
 });
 
-test("Launcher and ContextPanel keep everyday surfaces clean while allowing search across active projects", () => {
+test("tool discovery ignores legacy project metadata and keeps visibility and app filters", () => {
   const tools = [
     makeTool("keyline.qr-code", { sourceKind: "builtin" }),
     makeTool("tool:global-csv"),
     makeTool("tool:superun-branches", { projectId: "proj:superun" }),
     makeTool("tool:superun-hidden", { projectId: "proj:superun", showInLauncher: false }),
     makeTool("tool:old-tool", { projectId: "proj:old" }),
+    makeTool("tool:old-shared", { scopeMode: "project_bound" }),
+    makeTool("tool:disabled", { enabled: false }),
+    makeTool("tool:mail", { contextRules: { apps: ["Mail"] } }),
   ];
   const playbooks = [
     makePlaybook("qa:translate", { isBuiltin: true }),
@@ -201,16 +157,11 @@ test("Launcher and ContextPanel keep everyday surfaces clean while allowing sear
     makePlaybook("qa:old-pr", { projectId: "proj:old" }),
   ];
 
-  // Launcher without query -> global only
-  assert.deepEqual(
-    selectToolsForLauncher(tools, PROJECTS, { query: "" }).map((t) => t.id),
-    ["keyline.qr-code", "tool:global-csv"],
-  );
-  // Launcher with query -> global + active project tools (still excluding showInLauncher=false and archived)
-  assert.deepEqual(
-    selectToolsForLauncher(tools, PROJECTS, { query: "superun" }).map((t) => t.id),
-    ["keyline.qr-code", "tool:global-csv", "tool:superun-branches"],
-  );
+  const visible = ["keyline.qr-code", "tool:global-csv", "tool:superun-branches", "tool:old-tool", "tool:old-shared"];
+  assert.deepEqual(selectToolsForLauncher(tools, { appName: "Notes" }).map(t => t.id), visible);
+  assert.deepEqual(selectToolsForLauncher(tools, { query: "mail", appName: "Notes" }).map(t => t.id), [...visible, "tool:mail"]);
+  assert.deepEqual(selectToolsForContextPanel(tools, { appName: "Notes" }).map(t => t.id),
+    [...visible.slice(0, 3), "tool:superun-hidden", ...visible.slice(3)]);
 
   // Flash / ContextPanel without query -> strictly global
   assert.deepEqual(
@@ -222,72 +173,6 @@ test("Launcher and ContextPanel keep everyday surfaces clean while allowing sear
     selectPlaybooksForFlash(playbooks, PROJECTS, { query: "superun" }).map((p) => p.id),
     ["qa:translate", "qa:superun-pr"],
   );
-  // ContextPanel micro-tools without matched project -> global only
-  assert.deepEqual(
-    selectToolsForContextPanel(tools, PROJECTS).map((t) => t.id),
-    ["keyline.qr-code", "tool:global-csv"],
-  );
-  // ContextPanel micro-tools with matched project -> matched project prioritized before global
-  assert.deepEqual(
-    selectToolsForContextPanel(tools, PROJECTS, { activeProjectId: "proj:superun" }).map((t) => t.id),
-    ["tool:superun-branches", "tool:superun-hidden", "keyline.qr-code", "tool:global-csv"],
-  );
-});
-
-test("project_bound tools appear in every project toolbox and surface when a project is matched", () => {
-  const tools = [
-    makeTool("tool:global-csv"),
-    makeTool("tool:git-board", { scopeMode: "project_bound" }),
-    makeTool("tool:superun-only", { scopeMode: "project", projectId: "proj:superun" }),
-  ];
-
-  const parted = partitionToolsByScope(tools, PROJECTS);
-  assert.deepEqual(parted.globalTools.map((t) => t.id), ["tool:global-csv"]);
-  assert.deepEqual(parted.sharedProjectTools.map((t) => t.id), ["tool:git-board"]);
-  assert.deepEqual(parted.activeProjectTools.map((t) => t.id), ["tool:superun-only"]);
-
-  const superunBox = selectToolsForProjectToolbox(tools, "proj:superun");
-  assert.deepEqual(superunBox.dedicatedTools.map((t) => t.id), ["tool:superun-only"]);
-  assert.deepEqual(superunBox.sharedProjectTools.map((t) => t.id), ["tool:git-board"]);
-
-  const keylineBox = selectToolsForProjectToolbox(tools, "proj:keyline");
-  assert.deepEqual(keylineBox.dedicatedTools.map((t) => t.id), []);
-  assert.deepEqual(keylineBox.sharedProjectTools.map((t) => t.id), ["tool:git-board"]);
-
-  // Launcher without active project or query keeps project_bound hidden
-  assert.deepEqual(
-    selectToolsForLauncher(tools, PROJECTS, { query: "" }).map((t) => t.id),
-    ["tool:global-csv"],
-  );
-  // Launcher with active project surfaces project_bound ahead of global
-  assert.deepEqual(
-    selectToolsForLauncher(tools, PROJECTS, { query: "", activeProjectId: "proj:keyline" }).map((t) => t.id),
-    ["tool:git-board", "tool:global-csv"],
-  );
-  // ContextPanel with matched project surfaces dedicated + project_bound ahead of global
-  assert.deepEqual(
-    selectToolsForContextPanel(tools, PROJECTS, { activeProjectId: "proj:superun" }).map((t) => t.id),
-    ["tool:git-board", "tool:superun-only", "tool:global-csv"],
-  );
-});
-
-test("toolbox entries can be added and removed independently of tool usage", () => {
-  const tools = [
-    makeTool("tool:csv"),
-    makeTool("tool:board", { scopeMode: "project_bound" }),
-    makeTool("tool:legacy", { scopeMode: "project", projectId: "proj:superun" }),
-  ];
-  const keylineBox = selectToolsForProjectToolbox(tools, "proj:keyline", {
-    "tool:csv": true,
-    "tool:board": false,
-    "tool:legacy": true,
-  });
-  assert.deepEqual(keylineBox.allTools.map((tool) => tool.id), ["tool:csv"]);
-  assert.deepEqual(
-    selectToolsForProjectToolbox(tools, "proj:superun").allTools.map((tool) => tool.id),
-    ["tool:legacy", "tool:board"],
-  );
-  assert.deepEqual(partitionToolsByScope(tools, PROJECTS).globalTools.map((tool) => tool.id), ["tool:csv"]);
 });
 
 test("matchProjectFromDesktopContext matches paths, contextUrls, repo URL segments, and window titles safely", () => {

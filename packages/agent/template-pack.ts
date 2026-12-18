@@ -1345,7 +1345,6 @@ export function exportKpackArchive(
       archivePath,
       permissions: [...(tool.permissions ?? [])],
       hasCustomView: Boolean(tool.hasCustomView),
-      ...(tool.scopeMode ? { scopeMode: tool.scopeMode } : {}),
     });
   }
 
@@ -2020,9 +2019,6 @@ export async function installKpackArchive(
     }
     try {
       const toolInput = importMicroToolArchive(toolBuf, rootToolsDir, "community_package");
-      if ((!existing || conflictMode === "rename_copy") && toolRef.scopeMode === "project_bound") {
-        toolInput.scopeMode = "project_bound";
-      }
       if (existing && conflictMode === "rename_copy") {
         const remixedSlug = uniqueSlug(`${toolInput.slug}-remix`, new Set(existingTools.keys()));
         toolInput.id = `tool:${remixedSlug}`;

@@ -517,9 +517,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   tools = [],
   companionToolRequest,
   onConsumeCompanionToolRequest,
-  onCompanionToolStateChange,
   onMountedMatterChange,
-  onOpenProjectTools,
   onOpenGlobalTools,
   onToolsChanged,
 }: {
@@ -609,15 +607,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   tools?: readonly ToolRegistryRecord[];
   companionToolRequest?: {
     toolId: string;
-    projectId?: string;
     initialInput?: Record<string, unknown>;
     toggle?: boolean;
     nonce: number;
   } | null;
   onConsumeCompanionToolRequest?: () => void;
-  onCompanionToolStateChange?: (state: { open: boolean; toolId: string | null }) => void;
   onMountedMatterChange?: (matterId: string | null) => void;
-  onOpenProjectTools?: (projectId: string, toolId?: string) => void;
   onOpenGlobalTools?: (toolId: string) => void;
   onToolsChanged?: () => void;
 }) {
@@ -817,7 +812,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const prevMatterIdRef = useRef<string | undefined>(matterId);
-  const prevProjectIdRef = useRef<string | null>(matterProjectId);
   const taskSidebarOpenRef = useRef(taskSidebar.open);
   taskSidebarOpenRef.current = taskSidebar.open;
   const taskSidebarExtRef = useRef(taskSidebar.activeExtensionId);
@@ -825,9 +819,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   useEffect(() => {
     if (prevMatterIdRef.current === matterId) return;
-    const prevProjId = prevProjectIdRef.current;
     prevMatterIdRef.current = matterId;
-    prevProjectIdRef.current = matterProjectId;
     setPreviewArtifact(null);
     setInfoBusyKey(null);
     setExpandedSubtaskId(null);
@@ -845,8 +837,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     setHeaderMoreOpen(false);
     setHeaderProjectPickerOpen(false);
     const transition = resolveSidebarTransitionOnMatterSwitch({
-      prevProjectId: prevProjId,
-      nextProjectId: matterProjectId,
       sidebarOpen: taskSidebarOpenRef.current,
       activeExtensionId: taskSidebarExtRef.current,
       explicitOpenExtension: browserRevealRequest
@@ -862,7 +852,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       setCompanionToolId(null);
       setCompanionToolHandoff(null);
     }
-  }, [matterId, matterProjectId, browserRevealRequest, initialDocumentId, companionToolRequest, taskSidebar.setFullscreen]);
+  }, [matterId, browserRevealRequest, initialDocumentId, companionToolRequest, taskSidebar.setFullscreen]);
 
   useEffect(() => {
     if (!taskSwitcherOpen) return;
@@ -1117,7 +1107,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     setCompanionToolId(toolId);
     const hasHandoff = Boolean(
       (handoff?.initialInput && Object.keys(handoff.initialInput).length > 0)
-      || handoff?.projectId,
     );
     setCompanionToolHandoff(hasHandoff ? { toolId, ...handoff } : null);
     if (handoff?.initialInput && Object.keys(handoff.initialInput).length > 0) {
@@ -1126,14 +1115,11 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, []);
 
   const taskToolsExt = useConversationToolsExtension({
-    project: matterProject,
-    projects,
     tools,
     selectedToolId: companionToolId,
     toolHandoff: companionToolHandoff,
     reloadNonce: companionToolReloadSeq,
     onSelectToolId: handleSelectCompanionTool,
-    onOpenProjectTools,
     onOpenGlobalTools,
     onToolsChanged,
     onOpenLink,
@@ -1162,11 +1148,10 @@ export const MatterXrayView = memo(function MatterXrayView({
       );
       setCompanionToolId(requestedTool.id);
       setCompanionToolHandoff(
-        hasInitialInput || companionToolRequest.projectId
+        hasInitialInput
           ? {
               toolId: requestedTool.id,
               ...(hasInitialInput ? { initialInput: companionToolRequest.initialInput } : {}),
-              ...(companionToolRequest.projectId ? { projectId: companionToolRequest.projectId } : {}),
               nonce: companionToolRequest.nonce,
             }
           : null,
@@ -1203,20 +1188,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       taskSidebar.setActiveExtensionId("overview");
     }
   }, [taskSidebar.activeExtensionId, taskSidebar.setActiveExtensionId, taskToolsExt.extension]);
-
-  const onCompanionToolStateChangeRef = useRef(onCompanionToolStateChange);
-  onCompanionToolStateChangeRef.current = onCompanionToolStateChange;
-  useEffect(() => {
-    const isOpen = Boolean(!embedded && taskSidebar.open && taskSidebar.activeExtensionId === "tools" && taskToolsExt.activeTool);
-    onCompanionToolStateChangeRef.current?.({
-      open: isOpen,
-      toolId: isOpen ? (taskToolsExt.activeTool?.id ?? null) : null,
-    });
-  }, [embedded, taskSidebar.open, taskSidebar.activeExtensionId, taskToolsExt.activeTool]);
-
-  useEffect(() => () => {
-    onCompanionToolStateChangeRef.current?.({ open: false, toolId: null });
-  }, []);
 
   const matterDocsForSidebar = useMemo(() => xray?.documents ?? [], [xray?.documents]);
   const taskFilesRefreshToken = matter

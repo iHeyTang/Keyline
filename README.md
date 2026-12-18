@@ -28,7 +28,7 @@ Keyline 是一个本地优先（Local-First）、多引擎驱动的桌面 AI 伙
 | 能力形态 | 定位 | 典型触发方式 |
 | --- | --- | --- |
 | **快捷指令（Shortcut / Playbook）** | 可复用的 AI 提问与参数化流程模板（全局或项目专属） | 对话 `/`、随境面板、浮窗闪派、`keyline://run` |
-| **小工具（A2UI Micro-Tool）** | 纯本地 0-Token 秒开交互面板与 `.ktool` v2 多文件插件包（支持 `global` / `project` / `project_bound` 作用域与独立 `ctx.secrets`） | 工具台、项目工具箱、对话伴随侧栏、独立置顶小窗 |
+| **小工具（A2UI Micro-Tool）** | 纯本地 0-Token 交互面板与 `.ktool` v2 多文件工具包，独立安装，按工具保存数据与密钥 | 工具台、浮窗闪派、对话内嵌与侧栏、独立置顶小窗 |
 | **自动化（Automation）** | 定时日程（Cron）、文件夹监听（Folder Watcher）、GitHub 仓库监听与两段式 0-Token 预筛门控 | 无人值守后台自动运行，命中条件才唤醒大模型 |
 | **技能（SKILL）** | 面向伙伴的长期方法论、规范文档与配套脚本（支持 SkillHub 与 Git 上游同步） | 按需自动加载或对话中 `$技能名` 显式点名 |
 

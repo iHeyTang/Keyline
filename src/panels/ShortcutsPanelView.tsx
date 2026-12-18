@@ -72,7 +72,7 @@ export interface ShortcutsPanelViewProps {
   projects?: readonly TaskProject[];
   agents: readonly AgentProfile[];
   query?: string;
-  /** When provided, renders scoped exclusively for this project's Toolbox. */
+  /** When provided, renders scoped exclusively for this project's quick actions. */
   scopeProject?: TaskProject | null;
   onCreatePlaybook?: () => void;
   onRunPlaybook?: (playbook: QuickAction) => void;
@@ -80,7 +80,7 @@ export interface ShortcutsPanelViewProps {
   onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
   onPlaybookToSchedule?: (playbook: QuickAction) => void;
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
-  onOpenProjectTools?: (projectId: string) => void;
+  onOpenProjectShortcuts?: (projectId: string) => void;
   onSharePlaybook?: (playbook: QuickAction) => void;
 }
 
@@ -96,7 +96,7 @@ export function ShortcutsPanelView({
   onDeletePlaybook,
   onPlaybookToSchedule,
   onMovePlaybookProject,
-  onOpenProjectTools,
+  onOpenProjectShortcuts,
   onSharePlaybook,
 }: ShortcutsPanelViewProps) {
   const { tr, isEn } = useI18n();
@@ -241,11 +241,11 @@ export function ShortcutsPanelView({
                   <button
                     type="button"
                     className="pp-shortcut-project-chip"
-                    title={onOpenProjectTools
-                      ? tr("归属项目：{name}（点击前往项目工具箱）", "Project: {name} (click to open project toolbox)", { name: pbProject.name })
+                    title={onOpenProjectShortcuts
+                      ? tr("归属项目：{name}（点击查看项目快捷指令）", "Project: {name} (click to open project quick actions)", { name: pbProject.name })
                       : tr("归属项目：{name}", "Project: {name}", { name: pbProject.name })}
                     onClick={() => {
-                      if (onOpenProjectTools) onOpenProjectTools(pbProject.id);
+                      if (onOpenProjectShortcuts) onOpenProjectShortcuts(pbProject.id);
                     }}
                   >
                     <span className="pp-project-dot-xs" style={{ background: pbProject.color }} aria-hidden="true" />

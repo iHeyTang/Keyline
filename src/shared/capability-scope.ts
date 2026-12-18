@@ -1,23 +1,9 @@
-import type { QuickAction, TaskProject, ToolRegistryRecord, ToolScopeMode } from "../../packages/agent/protocol.ts";
+import type { QuickAction, TaskProject, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
-
-export interface ScopedProjectToolGroup {
-  project: TaskProject;
-  tools: ToolRegistryRecord[];
-}
 
 export interface ScopedProjectPlaybookGroup {
   project: TaskProject;
   playbooks: QuickAction[];
-}
-
-export interface PartitionedToolsByScope {
-  globalTools: ToolRegistryRecord[];
-  /** Multi-project reusable tools (`scopeMode === "project_bound"`). */
-  sharedProjectTools: ToolRegistryRecord[];
-  activeProjectTools: ToolRegistryRecord[];
-  archivedProjectTools: ToolRegistryRecord[];
-  projectGroups: ScopedProjectToolGroup[];
 }
 
 export interface PartitionedPlaybooksByScope {
@@ -84,13 +70,6 @@ const GENERIC_PROJECT_TOKENS = new Set([
   "project", "projects", "repo", "repos", "code", "coderepo", "work", "app", "apps",
   "web", "src", "dist", "build", "docs", "doc", "test", "tests", "tmp", "temp", "main", "dev",
 ]);
-
-export function effectiveToolScopeMode(tool: Pick<ToolRegistryRecord, "sourceKind" | "scopeMode" | "projectId">): ToolScopeMode {
-  if (tool.sourceKind === "builtin") return "global";
-  if (tool.scopeMode === "project_bound") return "project_bound";
-  if (tool.projectId) return "project";
-  return "global";
-}
 
 function normalizePathForCompare(raw: string): string {
   const clean = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -341,101 +320,6 @@ export function matchProjectFromDesktopContext(
   return best;
 }
 
-export function partitionToolsByScope(
-  tools: readonly ToolRegistryRecord[],
-  projects: readonly TaskProject[],
-): PartitionedToolsByScope {
-  const projectsById = new Map(projects.map((p) => [p.id, p]));
-  const globalTools: ToolRegistryRecord[] = [];
-  const sharedProjectTools: ToolRegistryRecord[] = [];
-  const activeProjectTools: ToolRegistryRecord[] = [];
-  const archivedProjectTools: ToolRegistryRecord[] = [];
-  const byProject = new Map<string, ToolRegistryRecord[]>();
-
-  for (const tool of tools) {
-    const mode = effectiveToolScopeMode(tool);
-    if (mode === "project_bound") {
-      sharedProjectTools.push(tool);
-      continue;
-    }
-    const pid = mode === "project" ? tool.projectId : undefined;
-    const proj = pid ? projectsById.get(pid) : undefined;
-    if (!proj) {
-      globalTools.push(tool);
-      continue;
-    }
-    if (proj.archived) {
-      archivedProjectTools.push(tool);
-      continue;
-    }
-    activeProjectTools.push(tool);
-    const list = byProject.get(proj.id);
-    if (list) list.push(tool);
-    else byProject.set(proj.id, [tool]);
-  }
-
-  const projectGroups: ScopedProjectToolGroup[] = [];
-  for (const project of projects) {
-    if (project.archived) continue;
-    const list = byProject.get(project.id);
-    if (list && list.length > 0) {
-      projectGroups.push({ project, tools: list });
-    }
-  }
-
-  return {
-    globalTools,
-    sharedProjectTools,
-    activeProjectTools,
-    archivedProjectTools,
-    projectGroups,
-  };
-}
-
-/**
- * Returns tools dedicated exclusively to the given project (`scopeMode === "project"`).
- */
-export function filterToolsForProject(
-  tools: readonly ToolRegistryRecord[],
-  projectId: string,
-): ToolRegistryRecord[] {
-  return tools.filter((tool) => effectiveToolScopeMode(tool) === "project" && tool.projectId === projectId);
-}
-
-/**
- * Returns both project-dedicated tools and multi-project reusable (`project_bound`) tools
- * for a project's Toolbox.
- */
-export function selectToolsForProjectToolbox(
-  tools: readonly ToolRegistryRecord[],
-  projectId: string,
-  visibility: Readonly<Record<string, boolean>> = {},
-): {
-  dedicatedTools: ToolRegistryRecord[];
-  sharedProjectTools: ToolRegistryRecord[];
-  allTools: ToolRegistryRecord[];
-} {
-  const dedicatedTools: ToolRegistryRecord[] = [];
-  const sharedProjectTools: ToolRegistryRecord[] = [];
-  const addedGeneralTools: ToolRegistryRecord[] = [];
-  for (const tool of tools) {
-    if (visibility[tool.id] === false) continue;
-    const mode = effectiveToolScopeMode(tool);
-    if (mode === "project" && tool.projectId === projectId) {
-      dedicatedTools.push(tool);
-    } else if (mode === "project_bound") {
-      sharedProjectTools.push(tool);
-    } else if (mode === "global" && visibility[tool.id] === true) {
-      addedGeneralTools.push(tool);
-    }
-  }
-  return {
-    dedicatedTools,
-    sharedProjectTools,
-    allTools: [...dedicatedTools, ...sharedProjectTools, ...addedGeneralTools],
-  };
-}
-
 export function partitionPlaybooksByScope(
   playbooks: readonly QuickAction[],
   projects: readonly TaskProject[],
@@ -487,31 +371,6 @@ export function filterPlaybooksForProject(
   return playbooks.filter((pb) => !pb.isBuiltin && pb.projectId === projectId);
 }
 
-export function countProjectToolboxItems(
-  tools: readonly ToolRegistryRecord[],
-  playbooks: readonly QuickAction[],
-  projectId: string,
-): {
-  enabledTools: number;
-  totalTools: number;
-  dedicatedTools: number;
-  sharedProjectTools: number;
-  playbooks: number;
-  total: number;
-} {
-  const { dedicatedTools, sharedProjectTools, allTools } = selectToolsForProjectToolbox(tools, projectId);
-  const enabledTools = allTools.filter((t) => t.enabled).length;
-  const scopedPlaybooks = filterPlaybooksForProject(playbooks, projectId);
-  return {
-    enabledTools,
-    totalTools: allTools.length,
-    dedicatedTools: dedicatedTools.length,
-    sharedProjectTools: sharedProjectTools.length,
-    playbooks: scopedPlaybooks.length,
-    total: enabledTools + scopedPlaybooks.length,
-  };
-}
-
 /**
  * Selects and orders slash playbooks for the composer `/` and `+` pickers:
  * - Inside a project (`activeProjectId`): project playbooks appear first, followed by global playbooks;
@@ -552,63 +411,14 @@ export function selectPlaybooksForComposer(
   return [...currentProject, ...globalItems, ...otherActiveProjects];
 }
 
-/**
- * Selects enabled tools for Launcher (`闪派` floating bar):
- * - When `activeProjectId` is detected: matched project's dedicated tools + `project_bound` tools appear first,
- *   followed by global everyday tools.
- * - Without a matched project or search query: strictly global everyday tools so everyday launcher stays clean.
- * - With a search query: also surfaces `project_bound` tools and active (non-archived) project tools so any
- *   project tool like `superun 分支管理` is reachable in 1 second by typing its name.
- */
+type ToolSurfaceContext = Pick<DesktopContextSignals, "appName" | "appId" | "pageUrl">;
+
 export function selectToolsForLauncher(
   tools: readonly ToolRegistryRecord[],
-  projects: readonly TaskProject[],
-  options: {
-    query?: string;
-    activeProjectId?: string | null;
-    appName?: string | null;
-    appId?: string | null;
-    pageUrl?: string | null;
-  } = {},
+  options: ToolSurfaceContext & { query?: string } = {},
 ): ToolRegistryRecord[] {
-  const projectsById = new Map(projects.map((p) => [p.id, p]));
-  const hasQuery = Boolean(options.query?.trim());
-  const activePid = options.activeProjectId?.trim() || "";
-  const hasAppCtx = Boolean(options.appName || options.appId || options.pageUrl);
-
-  const matchedProject: ToolRegistryRecord[] = [];
-  const globalItems: ToolRegistryRecord[] = [];
-  const otherActiveProjects: ToolRegistryRecord[] = [];
-
-  for (const tool of tools) {
-    if (!tool.enabled || !tool.showInLauncher) continue;
-    if (!hasQuery && hasAppCtx && !matchesAppAndUrlRules(tool.contextRules, options)) {
-      continue;
-    }
-    const mode = effectiveToolScopeMode(tool);
-    if (mode === "project_bound") {
-      if (activePid) {
-        matchedProject.push(tool);
-      } else if (hasQuery) {
-        otherActiveProjects.push(tool);
-      }
-      continue;
-    }
-    const pid = mode === "project" ? tool.projectId : undefined;
-    const proj = pid ? projectsById.get(pid) : undefined;
-    if (!proj) {
-      globalItems.push(tool);
-      continue;
-    }
-    if (proj.archived) continue;
-    if (activePid && proj.id === activePid) {
-      matchedProject.push(tool);
-    } else if (hasQuery) {
-      otherActiveProjects.push(tool);
-    }
-  }
-
-  return [...matchedProject, ...globalItems, ...otherActiveProjects];
+  const candidates = selectToolsForContextPanel(tools, options.query?.trim() ? {} : options);
+  return candidates.filter((tool) => tool.showInLauncher);
 }
 
 /**
@@ -658,49 +468,10 @@ export function selectPlaybooksForFlash(
   return [...matchedProject, ...globalItems, ...otherActiveProjects];
 }
 
-/**
- * Selects enabled micro-tools eligible for ContextPanel matching.
- * Includes matched project's dedicated tools + `project_bound` tools when `activeProjectId` matches,
- * excludes other/archived projects, and respects optional App/URL contextRules.
- */
 export function selectToolsForContextPanel(
   tools: readonly ToolRegistryRecord[],
-  projects: readonly TaskProject[],
-  options: {
-    activeProjectId?: string | null;
-    appName?: string | null;
-    appId?: string | null;
-    pageUrl?: string | null;
-  } = {},
+  options: ToolSurfaceContext = {},
 ): ToolRegistryRecord[] {
-  const projectsById = new Map(projects.map((p) => [p.id, p]));
-  const activePid = options.activeProjectId?.trim() || "";
-  const hasAppCtx = Boolean(options.appName || options.appId || options.pageUrl);
-
-  const matchedProject: ToolRegistryRecord[] = [];
-  const globalItems: ToolRegistryRecord[] = [];
-
-  for (const tool of tools) {
-    if (!tool.enabled) continue;
-    if (hasAppCtx && !matchesAppAndUrlRules(tool.contextRules, options)) {
-      continue;
-    }
-    const mode = effectiveToolScopeMode(tool);
-    if (mode === "project_bound") {
-      if (activePid) matchedProject.push(tool);
-      continue;
-    }
-    const pid = mode === "project" ? tool.projectId : undefined;
-    const proj = pid ? projectsById.get(pid) : undefined;
-    if (!proj) {
-      globalItems.push(tool);
-      continue;
-    }
-    if (proj.archived) continue;
-    if (activePid && proj.id === activePid) {
-      matchedProject.push(tool);
-    }
-  }
-
-  return [...matchedProject, ...globalItems];
+  const hasContext = Boolean(options.appName || options.appId || options.pageUrl);
+  return tools.filter((tool) => tool.enabled && (!hasContext || matchesAppAndUrlRules(tool.contextRules, options)));
 }

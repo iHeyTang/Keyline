@@ -698,8 +698,8 @@ export function ProjectEditorModal({
                   {tr("关联网址", "Linked URLs")}
                   <span className="pp-onboard-optional">
                     {tr(
-                      "选填 · 打开这些网页时，闪派会自动优先推荐本项目的工具与指令",
-                      "Optional · Quick Dispatch prioritizes this project's Tools and Quick Actions when these pages are open",
+                      "选填 · 打开这些网页时，闪派会自动优先推荐本项目的快捷指令",
+                      "Optional · Quick Dispatch prioritizes this project's Quick Actions when these pages are open",
                     )}
                   </span>
                 </label>
@@ -917,8 +917,8 @@ export function ProjectEditorModal({
                   <span className="pp-org-danger-title">{tr("删除此项目", "Delete This Project")}</span>
                   <span className="pp-org-danger-sub">
                     {tr(
-                      "仅移除项目本身，名下任务、自动化、项目小工具与快捷指令将保留并解除关联",
-                      "Removes only the project itself; tasks, automations, project Micro-Tools, and Quick Actions are kept and unlinked",
+                      "仅移除项目本身，名下任务、自动化与快捷指令将保留并解除关联",
+                      "Removes only the project itself. Tasks, automations, and Quick Actions are kept and unlinked",
                     )}
                   </span>
                 </div>
@@ -990,13 +990,13 @@ export function ProjectEditorModal({
             {project.archived ? (
               <>
                 <li>{tr("项目会重新显示在左侧活跃项目列表中，并可再次用于新建任务归类。", "The project will reappear in the active projects list in the sidebar and can be assigned to new tasks again.")}</li>
-                <li>{tr("原有的历史任务、项目工具箱（小工具与快捷指令）、自动化规则与项目资料库保持不变并恢复可见。", "Existing tasks, the project toolbox (Micro-Tools and Quick Actions), automation rules, and the project knowledge base remain intact and become visible again.")}</li>
+                <li>{tr("原有的历史任务、项目快捷指令、自动化规则与项目资料库保持不变并恢复可见。", "Existing tasks, project Quick Actions, automation rules, and the project knowledge base remain intact and become visible again.")}</li>
               </>
             ) : (
               <>
                 <li>{tr("历史任务、对话记录与交付产物会完整保留，不会删除任何数据。", "Task history, conversations, and deliverables are fully preserved—no data will be deleted.")}</li>
                 <li>{tr("项目资料库（AGENTS.md 与 Wiki）及绑定的本地目录不受影响。", "The project knowledge base (AGENTS.md and Wiki) and linked local folder remain unaffected.")}</li>
-                <li>{tr("项目工具箱与快捷指令会从日常工作入口收起，恢复项目后可继续使用。", "The project Toolbox and Quick Actions are hidden from everyday entry points until the project is restored.")}</li>
+                <li>{tr("项目快捷指令会从日常工作入口收起，恢复项目后可继续使用。", "Project Quick Actions are hidden from everyday entry points until the project is restored.")}</li>
                 <li>{tr("已完成的归档项目任务默认不再显示在「全部任务」中，恢复后即重新可见。", 'Completed tasks in archived projects are hidden from "All Tasks" by default and reappear once restored.')}</li>
               </>
             )}
@@ -1061,8 +1061,8 @@ export function ProjectEditorModal({
               <li>
                 <strong>{tr("将会保留：", "Will be kept: ")}</strong>
                 {tr(
-                  "名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，项目小工具与快捷指令将保留并移至全局通用。",
-                  'Associated tasks, scheduled rules, and folder watchers will be unlinked and moved to "Uncategorized"; project Micro-Tools and Quick Actions will be kept and moved to global.',
+                  "名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，项目快捷指令将保留并移至全局通用。",
+                  'Associated tasks, scheduled rules, and folder watchers will be unlinked and moved to "Uncategorized". Project Quick Actions will be kept and moved to global.',
                 )}
               </li>
               <li>

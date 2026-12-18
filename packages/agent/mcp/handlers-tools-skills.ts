@@ -36,7 +36,6 @@ import {
   buildProjectWikiTree,
   ensureProjectWikiScaffold,
   readProjectWikiFile,
-  resolveProjectWikiRoot,
   searchProjectWikiDirect,
   writeProjectWikiFile,
 } from "../project-wiki.ts";
@@ -74,7 +73,7 @@ import {
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
-  type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
+  type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord,
 } from "../protocol.ts";
 import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
 import type { BrowserNavigateAction, BrowserScrollDirection } from "../browser/types.ts";
@@ -185,11 +184,6 @@ export async function handleToolsAndSkillsMcpTool(
           || rawSource === "community_package" || rawSource === "community_mcp" || rawSource === "plugin"
           ? rawSource : undefined;
         const includeDisabled = args.includeDisabled === true;
-        const includeAllProjects = args.includeAllProjects === true;
-        const requestedProjectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
-        const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
-          ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
-        const projectsById = new Map(ws.listProjects(true).map((p) => [p.id, p]));
         const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
         const sourcesRootDir = isOwner ? ensureToolSourcesRoot(ctx.store.dataDir) : undefined;
         const dataRootDir = isOwner ? join(ctx.store.dataDir, MICRO_TOOL_DATA_DIR_NAME) : undefined;
@@ -197,37 +191,16 @@ export async function handleToolsAndSkillsMcpTool(
           enabledOnly: !includeDisabled,
           ...(sourceKind ? { sourceKind } : {}),
           ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
-        }).filter((tool) => {
-          if (!allowAll && !allowedSet.has(tool.id) && !allowedSet.has(tool.slug)) return false;
-          const mode = tool.scopeMode ?? (tool.projectId ? "project" : "global");
-          if (requestedProjectId === "global") {
-            return mode === "global";
-          }
-          if (requestedProjectId) {
-            return mode === "project_bound" || tool.projectId === requestedProjectId;
-          }
-          if (includeAllProjects) return true;
-          if (mode === "global" || mode === "project_bound") return true;
-          if (!tool.projectId) return true;
-          const proj = projectsById.get(tool.projectId);
-          if (proj?.archived) return false;
-          return Boolean(grantProjectId && tool.projectId === grantProjectId);
-        });
+        }).filter((tool) => allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug));
         return {
           ...(sourcesRootDir ? { sourcesRootDir } : {}),
           ...(dataRootDir ? { dataRootDir } : {}),
-          ...(grantProjectId ? { currentProjectId: grantProjectId } : {}),
           tools: tools.map((tool) => {
-            const mode = tool.scopeMode ?? (tool.projectId ? "project" : "global");
-            const boundProject = tool.projectId ? projectsById.get(tool.projectId) : undefined;
             const existingSourceDir = isOwner && tool.sourceKind !== "builtin" && tool.sourceRef && existsSync(tool.sourceRef)
               ? tool.sourceRef
               : undefined;
-            const dataScopeProjectId = mode === "project_bound"
-              ? (requestedProjectId && requestedProjectId !== "global" ? requestedProjectId : grantProjectId)
-              : undefined;
             const resolvedDataDir = isOwner && tool.sourceKind !== "builtin" && dataRootDir
-              ? (() => { try { return resolveToolDataDir(dataRootDir, tool.slug, dataScopeProjectId); } catch { return undefined; } })()
+              ? (() => { try { return resolveToolDataDir(dataRootDir, tool.slug); } catch { return undefined; } })()
               : undefined;
             return {
               id: tool.id,
@@ -236,9 +209,6 @@ export async function handleToolsAndSkillsMcpTool(
               description: tool.description,
               sourceKind: tool.sourceKind,
               version: tool.version,
-              scopeMode: mode,
-              ...(tool.projectId ? { projectId: tool.projectId } : {}),
-              ...(boundProject ? { projectName: boundProject.name } : {}),
               enabled: tool.enabled,
               showInLauncher: tool.showInLauncher,
               hasCustomView: tool.hasCustomView,
@@ -431,13 +401,6 @@ export async function handleToolsAndSkillsMcpTool(
           fallbackMarkdown = `**${title || tool.title}**（Keyline 交互工具小窗，请在桌面端查看）`;
         }
 
-        const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
-          ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
-        const explicitProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
-        const effectiveProjectId = tool.scopeMode === "project_bound"
-          ? (explicitProjectId ?? grantProjectId)
-          : tool.projectId;
-
         let height: number | undefined;
         if (typeof args.height === "number" && Number.isFinite(args.height)) {
           height = Math.max(180, Math.min(640, Math.round(args.height)));
@@ -447,7 +410,6 @@ export async function handleToolsAndSkillsMcpTool(
           toolId: tool.id,
           ...(title ? { title } : {}),
           ...(subtitle ? { subtitle } : {}),
-          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
           input: rawInput,
           ...(fallbackMarkdown ? { fallbackMarkdown } : {}),
         });
@@ -458,7 +420,6 @@ export async function handleToolsAndSkillsMcpTool(
           embedId: saved.id,
           ...(saved.title ? { title: saved.title } : {}),
           ...(saved.subtitle ? { subtitle: saved.subtitle } : {}),
-          ...(saved.projectId ? { projectId: saved.projectId } : {}),
           ...(height !== undefined ? { height } : {}),
         });
 
@@ -488,29 +449,11 @@ export async function handleToolsAndSkillsMcpTool(
           ? args.input : {}) as Record<string, unknown>;
         if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
           try {
-            const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
-              ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
-            const explicitProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
-            const effectiveProjectId = tool.scopeMode === "project_bound"
-              ? (explicitProjectId ?? grantProjectId)
-              : tool.projectId;
-            const boundProject = effectiveProjectId ? ws.findProject(effectiveProjectId) : undefined;
-            const projectContext = boundProject
-              ? {
-                  id: boundProject.id,
-                  name: boundProject.name,
-                  ...(boundProject.slug ? { slug: boundProject.slug } : {}),
-                  ...(boundProject.defaultCwd ? { defaultCwd: boundProject.defaultCwd } : {}),
-                  wikiDir: resolveProjectWikiRoot(ctx.store.orgWorkspaceRoot(boundProject.orgId), boundProject).path,
-                  ...(boundProject.referencePaths?.length ? { referencePaths: [...boundProject.referencePaths] } : {}),
-                }
-              : undefined;
             const ran = await runMicroToolSandbox(tool, input, {
               actor: "agent",
               rootDataDir: join(ctx.store.dataDir, "micro-tools-data"),
               ...(ctx.callbacks.toolSecretStore ? { secretStore: ctx.callbacks.toolSecretStore } : {}),
               ...(ctx.callbacks.microToolHostBridge ? { hostApiBridge: ctx.callbacks.microToolHostBridge } : {}),
-              ...(projectContext ? { projectContext } : {}),
             });
             const artifacts = ran.artifacts.map((art) =>
               ctx.store.putArtifact(
@@ -608,21 +551,6 @@ export async function handleToolsAndSkillsMcpTool(
         const waitForUpdateMs = typeof args.waitForUpdateMs === "number" && Number.isFinite(args.waitForUpdateMs)
           ? Math.max(0, Math.min(Math.round(args.waitForUpdateMs), 10_000))
           : undefined;
-        const testProjectId = (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined)
-          ?? (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
-          ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
-        const testProject = testProjectId ? ws.findProject(testProjectId) : undefined;
-        const testProjectContext = testProject
-          ? {
-              id: testProject.id,
-              name: testProject.name,
-              ...(testProject.slug ? { slug: testProject.slug } : {}),
-              ...(testProject.defaultCwd ? { defaultCwd: testProject.defaultCwd } : {}),
-              wikiDir: resolveProjectWikiRoot(ctx.store.orgWorkspaceRoot(testProject.orgId), testProject).path,
-              ...(testProject.referencePaths?.length ? { referencePaths: [...testProject.referencePaths] } : {}),
-            }
-          : undefined;
-
         if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
           const resolvedDir = resolveGrantPath(grant, args.sourceDir);
           const mode = args.mode === "a2ui" || args.mode === "schema" || args.mode === "auto" ? args.mode : "auto";
@@ -633,7 +561,6 @@ export async function handleToolsAndSkillsMcpTool(
             testAction,
             timeoutMs,
             waitForUpdateMs,
-            ...(testProjectContext ? { projectContext: testProjectContext } : {}),
             ...(ctx.callbacks.microToolTestHostBridge ? { hostApiBridge: ctx.callbacks.microToolTestHostBridge } : {}),
           });
         }
@@ -662,7 +589,6 @@ export async function handleToolsAndSkillsMcpTool(
           testAction,
           timeoutMs,
           waitForUpdateMs,
-          ...(testProjectContext ? { projectContext: testProjectContext } : {}),
           ...(ctx.callbacks.microToolTestHostBridge ? { hostApiBridge: ctx.callbacks.microToolTestHostBridge } : {}),
         });
       }
@@ -729,12 +655,6 @@ export async function handleToolsAndSkillsMcpTool(
           authorAgentId: grant.agent.id,
           showInLauncher,
         });
-        if (args.projectId !== undefined) {
-          toolInput.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
-        }
-        if (typeof args.scopeMode === "string" && ["global", "project", "project_bound"].includes(args.scopeMode)) {
-          toolInput.scopeMode = args.scopeMode as ToolScopeMode;
-        }
         if (toolInput.id) ctx.callbacks.onToolChanged?.(toolInput.id);
         const saved = ws.upsertTool(toolInput);
         const latestAuthorAgent = ws.findAgent(grant.agentId) ?? grant.agent;
@@ -757,8 +677,6 @@ export async function handleToolsAndSkillsMcpTool(
             slug: saved.slug,
             title: saved.title,
             description: saved.description,
-            scopeMode: saved.scopeMode ?? (saved.projectId ? "project" : "global"),
-            ...(saved.projectId ? { projectId: saved.projectId } : {}),
             hasCustomView: saved.hasCustomView,
             showInLauncher: saved.showInLauncher,
             permissions: saved.permissions,
@@ -837,12 +755,6 @@ export async function handleToolsAndSkillsMcpTool(
         if (typeof args.showInLauncher === "boolean") {
           toolInput.showInLauncher = args.showInLauncher;
         }
-        if (args.projectId !== undefined) {
-          toolInput.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
-        }
-        if (typeof args.scopeMode === "string" && ["global", "project", "project_bound"].includes(args.scopeMode)) {
-          toolInput.scopeMode = args.scopeMode as ToolScopeMode;
-        }
         if (toolInput.id) ctx.callbacks.onToolChanged?.(toolInput.id);
         const saved = ws.upsertTool(toolInput);
 
@@ -870,8 +782,6 @@ export async function handleToolsAndSkillsMcpTool(
             description: saved.description,
             version: saved.version,
             sourceKind: saved.sourceKind,
-            scopeMode: saved.scopeMode ?? (saved.projectId ? "project" : "global"),
-            ...(saved.projectId ? { projectId: saved.projectId } : {}),
             hasCustomView: saved.hasCustomView,
             showInLauncher: saved.showInLauncher,
             permissions: saved.permissions,
@@ -949,46 +859,6 @@ export async function handleToolsAndSkillsMcpTool(
           return {
             updated: true,
             tool: { id: updated.id, slug: updated.slug, title: updated.title, enabled: updated.enabled, showInLauncher: updated.showInLauncher },
-          };
-        }
-        if (action === "set_project") {
-          const nextProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
-          ctx.callbacks.onToolChanged?.(existing.id);
-          const updated = ws.setToolProject(existing.id, nextProjectId);
-          ctx.callbacks.onMatterChanged?.(grant.channelId);
-          return {
-            updated: true,
-            tool: {
-              id: updated.id,
-              slug: updated.slug,
-              title: updated.title,
-              scopeMode: updated.scopeMode ?? (updated.projectId ? "project" : "global"),
-              ...(updated.projectId ? { projectId: updated.projectId } : {}),
-              enabled: updated.enabled,
-              showInLauncher: updated.showInLauncher,
-            },
-          };
-        }
-        if (action === "set_scope") {
-          const rawScope = typeof args.scopeMode === "string" ? args.scopeMode.trim() : "";
-          if (!["global", "project", "project_bound"].includes(rawScope)) {
-            throw new Error("action='set_scope' 时必须提供有效的 scopeMode（global | project | project_bound）。");
-          }
-          const nextProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
-          ctx.callbacks.onToolChanged?.(existing.id);
-          const updated = ws.setToolScope(existing.id, rawScope as ToolScopeMode, nextProjectId);
-          ctx.callbacks.onMatterChanged?.(grant.channelId);
-          return {
-            updated: true,
-            tool: {
-              id: updated.id,
-              slug: updated.slug,
-              title: updated.title,
-              scopeMode: updated.scopeMode ?? "global",
-              ...(updated.projectId ? { projectId: updated.projectId } : {}),
-              enabled: updated.enabled,
-              showInLauncher: updated.showInLauncher,
-            },
           };
         }
         if (action === "delete") {

@@ -16,7 +16,6 @@ export async function openPinnedToolWindow(options: {
   toolId: string;
   title?: string;
   initialInput?: Record<string, unknown>;
-  projectId?: string;
   alwaysOnTop?: boolean;
   width?: number;
   height?: number;
@@ -30,7 +29,6 @@ export async function openPinnedToolWindow(options: {
       width: options.width ?? builtin?.defaultWindowSize.width ?? 880,
       height: options.height ?? builtin?.defaultWindowSize.height ?? 620,
       initialInput: options.initialInput ?? {},
-      ...(options.projectId ? { projectId: options.projectId } : {}),
       ...(options.alwaysOnTop !== undefined ? { alwaysOnTop: options.alwaysOnTop } : {}),
     },
   });

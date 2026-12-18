@@ -204,7 +204,7 @@ export default async function run(input) {
 `, "utf8");
     const helperTool = await engine.handle("tool_import_package", { sourceDir: helperDir });
 
-    // 2. Register an A2UI ledger tool bound to project_bound with read permissions
+    // 2. A tool with read permissions can explicitly select the target of a query.
     const ledgerDir = join(dir, "ledger-panel");
     mkdirSync(ledgerDir, { recursive: true });
     writeFileSync(join(ledgerDir, "manifest.json"), JSON.stringify({
@@ -229,11 +229,12 @@ export async function onAction(action, _state, ctx) {
   if (action.actionName === "search_tasks") {
     const query = String(action.context?.query ?? "");
     const caps = await ctx.keyline.capabilities();
-    const scoped = await ctx.keyline.tasks.list({ query });
+    const projectId = action.context.projectId;
+    const scoped = await ctx.keyline.tasks.list({ query, projectId });
     const all = await ctx.keyline.tasks.list({ allProjects: true, query });
     const detail = scoped.tasks[0] ? await ctx.keyline.tasks.get(scoped.tasks[0].id) : null;
-    const wiki = await ctx.keyline.wiki.read("wiki/overview.md");
-    const wikiHits = await ctx.keyline.wiki.search("联调规范");
+    const wiki = await ctx.keyline.wiki.read({ relativePath: "wiki/overview.md", projectId });
+    const wikiHits = await ctx.keyline.wiki.search({ query: "联调规范", projectId });
     const mem = await ctx.keyline.memory.search("周四");
     const agents = await ctx.keyline.agents.list();
     return {
@@ -271,7 +272,6 @@ export async function onAction(action, _state, ctx) {
 `, "utf8");
     const ledgerTool = await engine.handle("tool_import_package", {
       sourceDir: ledgerDir,
-      scopeMode: "project_bound",
     });
 
     const initRes = await engine.handle("tool_a2ui_init", {
@@ -279,6 +279,7 @@ export async function onAction(action, _state, ctx) {
       projectId: projSuperun.id,
       input: {},
     });
+    assert.equal(ledgerTool.projectId, undefined);
     assert.ok(initRes.sessionId);
 
     // Search tasks scoped to superun project
@@ -288,7 +289,7 @@ export async function onAction(action, _state, ctx) {
         surfaceId: ledgerTool.slug,
         actionName: "search_tasks",
         sourceComponentId: "search_input",
-        context: { query: "飞书" },
+        context: { query: "飞书", projectId: projSuperun.id },
         dataModel: {},
       },
     });
@@ -319,6 +320,7 @@ export async function onAction(action, _state, ctx) {
     assert.equal(dm.mem.items[0].key, "release_day");
     assert.ok(dm.agentCount >= 1);
     assert.equal(dm.caps.readOnlyMode, false);
+    assert.ok(!dm.caps.project);
     assert.ok(dm.caps.methods.some((m) => m.method === "keyline.tasks.list"));
     assert.equal(dm.caps.methods.some((m) => m.method === "keyline.tasks.rename"), false);
 
@@ -375,7 +377,7 @@ export async function onAction(action, _state, ctx) {
 export default async function run(input, ctx) {
   const renamed = await ctx.keyline.tasks.rename(input.taskId, "superun 发版检查清单（已确认）");
   const disp = await ctx.keyline.tasks.setDisposition(input.taskId, "waiting", { reason: "等待灰度放量" });
-  const wiki = await ctx.keyline.wiki.write("wiki/ledger-sync.md", "# 台账同步日志\\n\\n已完成。");
+  const wiki = await ctx.keyline.wiki.write("wiki/ledger-sync.md", "# 台账同步日志\\n\\n已完成。", { projectId: input.projectId });
   const mem = await ctx.keyline.memory.update({ scope: "project:superun", key: "owner", value: "飞书事务助理" });
   const helper = await ctx.keyline.tools.run("helper-upper", { text: "superun" });
   let selfBlocked = false;
@@ -408,14 +410,11 @@ export default async function run(input, ctx) {
 `, "utf8");
     const writerTool = await engine.handle("tool_import_package", {
       sourceDir: writerDir,
-      projectId: projSuperun.id,
-      scopeMode: "project",
     });
 
     const runRes = await engine.handle("tool_run", {
       toolId: writerTool.id,
-      projectId: projSuperun.id,
-      input: { taskId: taskRelease.id },
+      input: { taskId: taskRelease.id, projectId: projSuperun.id },
     });
     assert.equal(runRes.output.renamed.title, "superun 发版检查清单（已确认）");
     assert.equal(runRes.output.disp.disposition, "waiting");
@@ -436,13 +435,12 @@ export default async function run(input, ctx) {
     const testRes = await engine.handle("micro_tool_test", {
       slug: "draft-host-test",
       title: "试跑主机测试",
-      projectId: projSuperun.id,
       permissions: ["keyline:tasks:read", "keyline:tasks:write"],
-      input: {},
+      input: { projectId: projSuperun.id },
       code: `
 export default async function run(_input, ctx) {
   const caps = await ctx.keyline.capabilities();
-  const listed = await ctx.keyline.tasks.list({});
+  const listed = await ctx.keyline.tasks.list({ projectId: _input.projectId });
   let writeBlockedMsg = "";
   try {
     await ctx.keyline.tasks.rename("${taskFeishu.id}", "试跑不应修改真实数据");

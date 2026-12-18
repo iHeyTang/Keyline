@@ -49,7 +49,6 @@ import "./agent-snippet.css";
 export interface InlineToolSidebarRequest {
   toolId: string;
   initialInput?: Record<string, unknown>;
-  projectId?: string;
 }
 
 export interface KeylineMarkdownWorkspaceState {

@@ -122,20 +122,20 @@ export function onAction(action, state, ctx) {
 
 - `ctx.toolId` / `ctx.slug` / `ctx.actor`（`"human" | "agent"`）/ `ctx.permissions`
 - `ctx.packageDir`：只读包目录（读取包内模板或静态资源）
-- `ctx.dataDir`：Keyline 托管的专属持久化数据目录（普通工具为 `{{micro_tool_data_dir}}/<slug>`；`project_bound` 多项目复用工具在具体项目下运行时自动隔离到 `{{micro_tool_data_dir}}/<slug>/projects/<projectKey>`），可自由读写文件 / SQLite
-- `ctx.project`：当小工具归属某个项目，或 `project_bound` 工具在某个项目下运行时存在（无项目上下文时为 `null`），包含 `{ id, name, slug?, defaultCwd?, wikiDir?, referencePaths? }`；声明 `fs:read` / `fs:write` 时沙箱自动放行项目目录读写
+- `ctx.dataDir` 是 Keyline 托管的数据目录 `{{micro_tool_data_dir}}/<slug>`，可读写文件和 SQLite。
+- 如需处理项目资料，用 `ctx.keyline.projects.list()` 获取选项，将用户选择的 ID 传入对应的资料或任务接口。
 - `ctx.storage`：**同步** KV 读写（亦兼容在 `async` 函数中 `await` 调用）：`ctx.storage.get(key, fallback)` / `set(key, val)` / `delete(key)` / `keys()` / `getAll()` / `clear()`（基于 `ctx.dataDir/_kv.json`，上限 8 MiB；可在同步 `init()` 中直接读取缓存）
 - `ctx.update(payload)`（仅 A2UI 会话可用）：从后台异步任务随时向已打开的面板推送增量或全量更新，支持 `{ rootId, components, dataModel?, effects? }`、`{ messages, effects? }`、或局部 `{ dataModel, effects? }` / `{ effects }`。宿主会自动按顺序在首帧之后派发，并自动对已加载的 `ctx.secrets` 明文脱敏。
-- `ctx.secrets`（需声明 `secrets` 权限；按工具 `slug` 严格隔离，`project_bound` 工具额外按当前项目隔离，由 Keyline 宿主代理读写本机系统钥匙串）：
+- `ctx.secrets`（需声明 `secrets` 权限；按工具 `slug` 严格隔离，由 Keyline 宿主代理读写本机系统钥匙串）：
   - `await ctx.secrets.has(key)` -> `boolean`
   - `await ctx.secrets.get(key)` -> `string | null`（读取的机密值会被宿主自动追踪并在输出/错误中脱敏，防止意外回流到界面或模型上下文）
   - `await ctx.secrets.keys()` -> `string[]`（已配置键名列表，不含值）
   - `await ctx.secrets.delete(key)` -> `boolean`
   - 写入密钥由用户通过 A2UI `prompt_secret` effect 或伙伴调用 `boss_request_secret` 在 Keyline 桌面端原生密码框中直接完成，工具脚本不直接写明文密钥。
 - `ctx.exec(target, args = [], opts = {})`（需 `process:exec` 且 `target` 已声明于 `exec.scripts` 或 `exec.commands`）：
-  - `opts`: `{ stdin?: string, cwd?: "data" | "package" | "project" | "<dataDir内相对路径>", timeoutMs?: number }`（`cwd: "project"` 仅在绑定有工作目录的项目工具中可用）
+  - `opts` 支持 `{ stdin?: string, cwd?: "data" | "package" | "<dataDir内相对路径>", timeoutMs?: number }`。
   - 返回：`{ exitCode, stdout, stderr, timedOut, durationMs }`
-  - 子进程默认 `cwd` 为托管数据目录，自动注入环境变量：`KEYLINE_TOOL_ID`、`KEYLINE_TOOL_SLUG`、`KEYLINE_TOOL_DIR`、`KEYLINE_TOOL_DATA_DIR`（项目工具额外注入 `KEYLINE_PROJECT_ID`、`KEYLINE_PROJECT_NAME`、`KEYLINE_PROJECT_CWD`、`KEYLINE_PROJECT_WIKI_DIR`）。
+  - 子进程默认在托管数据目录运行，可读取 `KEYLINE_TOOL_ID`、`KEYLINE_TOOL_SLUG`、`KEYLINE_TOOL_DIR` 和 `KEYLINE_TOOL_DATA_DIR`。
 - `ctx.clipboard.writeText(text)`（仅单次 `run` 且声明 `clipboard:write`；A2UI 面板请使用 `copy_text` effect）。
 
 ## 4. Keyline 本体 Host SDK（`ctx.keyline`）
@@ -146,7 +146,7 @@ export function onAction(action, state, ctx) {
   - `await ctx.keyline.capabilities()` -> `{ permissions, readOnlyMode, project, methods }`
 - **任务与收件箱**：
   - `keyline:tasks:read`：
-    - `await ctx.keyline.tasks.list({ projectId?, allProjects?, phase?, query?, limit? })` -> `{ projectId, total, tasks: [{ id, title, status, phase, disposition, interactionState, projectId, projectName, ownerAgentId, ownerAgentName, bossSummary, pendingDecisionCount, artifactCount, subtaskCount, progressDone, progressTotal, createdAt, updatedAt, finishedAt, link }] }`（项目工具不传 `projectId` 且未设 `allProjects: true` 时，自动收口在当前 `ctx.project.id`）
+    - `await ctx.keyline.tasks.list({ projectId?, allProjects?, phase?, query?, limit? })` -> `{ projectId, total, tasks: [{ id, title, status, phase, disposition, interactionState, projectId, projectName, ownerAgentId, ownerAgentName, bossSummary, pendingDecisionCount, artifactCount, subtaskCount, progressDone, progressTotal, createdAt, updatedAt, finishedAt, link }] }`
     - `await ctx.keyline.tasks.get(taskId)` -> 任务完整摘要、子任务、交付物、关联文档（含 `link`）、产物（含 `previewLink`）与工作账本
     - `await ctx.keyline.tasks.inbox({ includeResolved? })` / `await ctx.keyline.tasks.activity({ limit? })`
   - `keyline:tasks:write`（仅更新已有任务；新建任务请用 `open_new_task` effect 拉起原生弹窗，免写权限）：
@@ -157,18 +157,18 @@ export function onAction(action, state, ctx) {
     - `await ctx.keyline.tasks.patchLedger(taskId, patch)` / `await ctx.keyline.tasks.markViewed(taskId)`
 - **项目、Wiki、文档与产物**：
   - `keyline:projects:read`：
-    - `await ctx.keyline.projects.list({ includeArchived? })` / `await ctx.keyline.projects.get(projectId?)`
-    - `await ctx.keyline.wiki.tree(projectId?)` / `await ctx.keyline.wiki.read({ projectId?, rootKey?, relativePath })` / `await ctx.keyline.wiki.search({ projectId?, query, limit? })`
+    - `await ctx.keyline.projects.list({ includeArchived? })` / `await ctx.keyline.projects.get(projectId)`
+    - `await ctx.keyline.wiki.tree(projectId)` / `await ctx.keyline.wiki.read({ projectId, rootKey?, relativePath })` / `await ctx.keyline.wiki.search({ projectId?, query, limit? })`
     - `await ctx.keyline.docs.list({ rootTaskId?, kind?, status?, limit? })` / `await ctx.keyline.docs.get(id)` / `await ctx.keyline.docs.revisions(documentId)`
     - `await ctx.keyline.artifacts.list(taskId)` / `await ctx.keyline.artifacts.get(id)` / `await ctx.keyline.artifacts.read(id, { offset?, length?, encoding? })`
   - `keyline:projects:write`：
-    - `await ctx.keyline.wiki.write(relativePath, content, { projectId? })` / `await ctx.keyline.wiki.mkdir(relativePath, { projectId? })`
+    - `await ctx.keyline.wiki.write(relativePath, content, { projectId })` / `await ctx.keyline.wiki.mkdir(relativePath, { projectId })`
     - `await ctx.keyline.docs.upsert({ id?, rootTaskId?, title, kind?, format?, content, status?, summary? })` / `await ctx.keyline.docs.setStatus(documentId, status, note?)`
 - **全工作台与统一记忆**：
   - `keyline:workspace:read`：
     - `await ctx.keyline.search(queryOrOpts)`
     - `await ctx.keyline.agents.list({ includeArchived? })` / `await ctx.keyline.agents.get(agentId)`
-    - `await ctx.keyline.tools.list({ enabledOnly?, query?, projectId? })` / `await ctx.keyline.skills.list()` / `await ctx.keyline.quickActions.list()`
+    - `await ctx.keyline.tools.list({ enabledOnly?, query? })` / `await ctx.keyline.skills.list()` / `await ctx.keyline.quickActions.list()`
     - `await ctx.keyline.memory.list({ scope?, limit? })` / `await ctx.keyline.memory.search({ query, scope?, limit? })`
   - `keyline:memory:write`：
     - `await ctx.keyline.memory.update({ scope, key, value })` / `await ctx.keyline.memory.delete({ scope, key })`
@@ -192,7 +192,7 @@ export function onAction(action, state, ctx) {
     - `await ctx.keyline.github.{ issueCreate, issueComment }`
     - `await ctx.keyline.apple.{ calendarCreate, remindersCreate }`
 - **跨工具组合调用**：
-  - `keyline:tools:call`：`await ctx.keyline.tools.run(toolId, input, { projectId? })`
+  - `keyline:tools:call`：`await ctx.keyline.tools.run(toolId, input)`
 
 ### 常见交互模式：在面板中按标题搜索并关联 Keyline 任务
 1. 在 `manifest.json` 声明 `["storage", "keyline:tasks:read"]`。

@@ -1,30 +1,22 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type {
-  TaskProject,
   ToolDataInfo,
   ToolRegistryRecord,
-  ToolScopeMode,
 } from "../../packages/agent/protocol.ts";
 import { Button, Modal, Switch } from "../../packages/ui/index.js";
-import { effectiveToolScopeMode } from "../shared/capability-scope";
 import { useI18n } from "../shared/i18n";
 import { formatBytesCompact } from "./MicroToolModals";
 
 export interface ToolSettingsModalProps {
   open: boolean;
   tool: ToolRegistryRecord | null;
-  projects: readonly TaskProject[];
-  currentProject?: TaskProject;
   dataInfo: ToolDataInfo | null;
-  dataScopeLabel?: string;
   busy: boolean;
   pinned?: boolean;
   onClose: () => void;
   onTogglePinned?: () => void;
   onToggleEnabled: (enabled: boolean) => Promise<void> | void;
   onToggleLauncher: (visible: boolean) => Promise<void> | void;
-  onSetScope?: (scopeMode: Exclude<ToolScopeMode, "project">) => Promise<void> | void;
-  onGeneralize?: (project: TaskProject) => void;
   onRevealSource?: () => Promise<void> | void;
   onRevealData?: () => Promise<void> | void;
   onClearData?: () => Promise<void> | void;
@@ -32,36 +24,16 @@ export interface ToolSettingsModalProps {
   onRequestDelete?: () => void;
 }
 
-const SCOPE_HINTS: Record<ToolScopeMode, { zh: string; en: string }> = {
-  project: {
-    zh: "此工具继续使用原先的项目上下文和数据。",
-    en: "This tool continues to use its original project context and data.",
-  },
-  project_bound: {
-    zh: "共享同一个工具，运行时使用当前项目，各项目的数据独立保存。",
-    en: "Use the same tool with the current project, with separate data for each project.",
-  },
-  global: {
-    zh: "适用于日常操作，使用工具自己的数据。",
-    en: "Use this tool for everyday tasks with its own data.",
-  },
-};
-
 export function ToolSettingsModal({
   open,
   tool,
-  projects,
-  currentProject,
   dataInfo,
-  dataScopeLabel,
   busy,
   pinned,
   onClose,
   onTogglePinned,
   onToggleEnabled,
   onToggleLauncher,
-  onSetScope,
-  onGeneralize,
   onRevealSource,
   onRevealData,
   onClearData,
@@ -75,19 +47,9 @@ export function ToolSettingsModal({
     setConfirmClearData(false);
   }, [open, tool?.id]);
 
-  const activeProjects = useMemo(
-    () => projects.filter((p) => !p.archived),
-    [projects],
-  );
-
   if (!open || !tool) return null;
 
   const isBuiltin = tool.sourceKind === "builtin";
-  const scopeMode = effectiveToolScopeMode(tool);
-  const canEditScope = !isBuiltin && scopeMode !== "project" && Boolean(onSetScope);
-  const selectedProjectId = tool.projectId ?? "";
-  const boundProject = activeProjects.find((p) => p.id === selectedProjectId)
-    ?? (currentProject && currentProject.id === selectedProjectId ? currentProject : undefined);
   const hasData = Boolean(dataInfo && dataInfo.fileCount > 0);
   const dataSummary = hasData
     ? tr("{count} 文件 · {size}", dataInfo!.fileCount === 1 ? "{count} file · {size}" : "{count} files · {size}", {
@@ -101,7 +63,7 @@ export function ToolSettingsModal({
       open
       className="agent-form-modal tool-settings-modal"
       title={tr("「{title}」设置", '"{title}" Settings', { title: tool.title })}
-      description={tool.description || (isBuiltin ? tr("管理此内置工具的显示与启停状态。", "Manage visibility and enabled status for this built-in tool.") : tr("管理此工具的开关、适用范围与本地数据。", "Manage toggles, scope, and local data for this tool."))}
+      description={tool.description || (isBuiltin ? tr("管理此内置工具的显示与启停状态。", "Manage visibility and enabled status for this built-in tool.") : tr("管理工具开关与本地数据。", "Manage tool settings and local data."))}
       onCancel={() => { if (!busy) onClose(); }}
       actions={(
         <div className="tool-settings-footer">
@@ -161,7 +123,7 @@ export function ToolSettingsModal({
               <label className="tool-settings-row" data-disabled={(!tool.enabled) || undefined}>
                 <span className="tool-settings-row-copy">
                   <span className="tool-settings-row-label">{tr("置顶到列表顶部", "Pin to Top")}</span>
-                  <span className="tool-settings-row-desc">{tr("固定在日常工具列表最上方", "Keep pinned at the top of your General tools list")}</span>
+                  <span className="tool-settings-row-desc">{tr("固定在工具列表最上方", "Pin to the top of your tools list")}</span>
                 </span>
                 <Switch
                   checked={Boolean(pinned)}
@@ -173,69 +135,10 @@ export function ToolSettingsModal({
           </div>
         </section>
 
-        {(canEditScope || scopeMode === "project") && (
-          <section className="tool-settings-section">
-            <div className="tool-settings-section-head">
-              <span className="tool-settings-section-title">{tr("使用方式", "Usage")}</span>
-            </div>
-            <div className="tool-settings-card">
-              <div className="tool-settings-scope-block">
-                {canEditScope && (
-                  <div className="tool-settings-scope-tabs" role="radiogroup" aria-label={tr("工具使用方式", "Tool usage")}>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={scopeMode === "project_bound"}
-                      className="tool-settings-scope-tab"
-                      data-active={scopeMode === "project_bound" || undefined}
-                      disabled={busy}
-                      onClick={() => { void onSetScope?.("project_bound"); }}
-                    >
-                      {tr("按项目使用", "Use with Projects")}
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={scopeMode === "global"}
-                      className="tool-settings-scope-tab"
-                      data-active={scopeMode === "global" || undefined}
-                      disabled={busy}
-                      onClick={() => { void onSetScope?.("global"); }}
-                    >
-                      {tr("日常通用", "General")}
-                    </button>
-                  </div>
-                )}
-                <p className="tool-settings-scope-hint">{tr(SCOPE_HINTS[scopeMode].zh, SCOPE_HINTS[scopeMode].en)}</p>
-              </div>
-
-              {scopeMode === "project" && boundProject && onGeneralize && (
-                <div className="tool-settings-row">
-                  <span className="tool-settings-row-copy">
-                    <span className="tool-settings-row-label">{tr("复用改造", "Make Reusable")}</span>
-                    <span className="tool-settings-row-desc">{tr("移除硬编码路径，改造成通用小工具", "Remove hardcoded paths and convert into a reusable Micro-Tool")}</span>
-                  </span>
-                  <Button
-                    variant="glass"
-                    size="small"
-                    disabled={busy}
-                    onClick={() => {
-                      onClose();
-                      onGeneralize(boundProject);
-                    }}
-                  >
-                    {tr("让伙伴改造…", "Ask Partner to Refactor…")}
-                  </Button>
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-
         {!isBuiltin && (
           <section className="tool-settings-section">
             <div className="tool-settings-section-head">
-              <span className="tool-settings-section-title">{dataScopeLabel || tr("本地数据与文件", "Local Data & Files")}</span>
+              <span className="tool-settings-section-title">{tr("本地数据与文件", "Local Data & Files")}</span>
               <span className="tool-settings-section-meta">{dataSummary}</span>
             </div>
             <div className="tool-settings-card">

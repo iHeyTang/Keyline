@@ -22,7 +22,7 @@ async function callMcpTool(url, token, name, args = {}) {
   return JSON.parse(json.result.content[0].text);
 }
 
-test("project-scoped tools & shortcuts persist projectId, reject builtin moves, and unlink safely on project delete", (t) => {
+test("legacy scope fields cannot bind tools and project quick actions still work", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-proj-scope-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new AgentStore(dir);
@@ -36,7 +36,7 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
   const projA = engine.handle("project_upsert", { orgId: org.id, name: "superun", color: "#2563eb" });
   const projB = engine.handle("project_upsert", { orgId: org.id, name: "Keyline", color: "#16a34a" });
 
-  // Create global vs project tools
+  // Old client inputs must not create associations.
   const globalTool = engine.handle("tool_upsert", {
     slug: "csv-cleaner",
     title: "CSV 清洗",
@@ -50,23 +50,19 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
     sourceKind: "agent_authored",
     projectId: projA.id,
   });
-  assert.equal(superunTool.projectId, projA.id);
+  assert.equal(superunTool.projectId, undefined);
+  assert.equal(superunTool.scopeMode, "global");
+  for (const op of ["tool_set_project", "tool_set_scope"]) {
+    assert.throws(() => engine.handle(op, { id: superunTool.id, scopeMode: "project", projectId: projB.id }), /不支持设置项目归属/);
+  }
+  // A registry row created by an earlier version is visible without touching the installed package.
+  store.db.prepare("UPDATE tool_registry SET scope_mode = 'project', project_id = ? WHERE id = ?")
+    .run(projA.id, superunTool.id);
+  const loaded = store.workspace.getTool(superunTool.id);
+  assert.equal(loaded.projectId, undefined);
+  assert.equal(loaded.scopeMode, "global");
+  assert.deepEqual(engine.handle("tools_list", { projectId: projB.id }), engine.handle("tools_list", {}));
 
-  // The retired clipboard tool cannot be moved to a project
-  assert.throws(
-    () => engine.handle("tool_set_project", { id: "keyline.clipboard-history", projectId: projA.id }),
-    /(?:找不到|未找到).*工具/,
-  );
-
-  // Move tool between projects and back to global
-  const movedToB = engine.handle("tool_set_project", { id: superunTool.id, projectId: projB.id });
-  assert.equal(movedToB.projectId, projB.id);
-  assert.deepEqual(
-    engine.handle("tools_list", { projectId: projB.id }).map((item) => item.id),
-    [superunTool.id],
-  );
-  const movedBackToA = engine.handle("tool_set_project", { id: superunTool.id, projectId: projA.id });
-  assert.equal(movedBackToA.projectId, projA.id);
 
   // Project-scoped quick actions
   const globalQa = engine.handle("quick_action_upsert", {
@@ -96,10 +92,10 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
   assert.equal(qaMovedB.projectId, projB.id);
   engine.handle("quick_action_set_project", { id: superunQa.id, projectId: projA.id });
 
-  // Deleting projA unlinks tools & quick actions back to global without deleting them
+  // Deleting projA only unlinks quick actions
   const delRes = engine.handle("project_delete", { projectId: projA.id });
   assert.equal(delRes.deleted, true);
-  assert.equal(delRes.unlinkedTools, 1);
+  assert.equal(delRes.unlinkedTools, 0);
   assert.equal(delRes.unlinkedQuickActions, 1);
 
   const preservedTool = store.workspace.findTool(superunTool.id);
@@ -111,7 +107,7 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
   assert.equal(preservedQa.projectId, undefined);
 });
 
-test("project-scoped micro-tools receive ctx.project, KEYLINE_PROJECT_* env vars, and exec cwd:'project'", async (t) => {
+test("package imports cannot grant filesystem context or inject project variables", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-proj-ctx-"));
   const repoDir = join(dir, "superun-repo");
   mkdirSync(repoDir, { recursive: true });
@@ -164,17 +160,12 @@ test("project-scoped micro-tools receive ctx.project, KEYLINE_PROJECT_* env vars
   writeFileSync(
     join(pkgSrc, "command.mjs"),
     [
-      `import { readFileSync } from "node:fs";`,
-      `import { join } from "node:path";`,
       `export default async function run(_input, ctx) {`,
-      `  const readme = readFileSync(join(ctx.project.defaultCwd, "README.md"), "utf8").trim();`,
-      `  const execRes = await ctx.exec("scripts/where.mjs", [], { cwd: "project" });`,
+      `  const execRes = await ctx.exec("scripts/where.mjs", []);`,
       `  return {`,
       `    output: {`,
-      `      projectId: ctx.project.id,`,
-      `      projectName: ctx.project.name,`,
+      `      projectId: ctx.project?.id ?? null,`,
       `      envProjId: process.env.KEYLINE_PROJECT_ID,`,
-      `      readme,`,
       `      execExit: execRes.exitCode,`,
       `      execInfo: JSON.parse(execRes.stdout.trim()),`,
       `    },`,
@@ -188,25 +179,23 @@ test("project-scoped micro-tools receive ctx.project, KEYLINE_PROJECT_* env vars
     sourceDir: pkgSrc,
     projectId: proj.id,
   });
-  assert.equal(imported.projectId, proj.id);
+  assert.equal(imported.projectId, undefined);
 
   const ran = await engine.handle("tool_run", {
     toolId: imported.id,
     input: {},
+    projectId: proj.id,
     actor: "human",
   });
-  const expectedRealRepo = realpathSync(repoDir);
-  assert.equal(ran.output.projectId, proj.id);
-  assert.equal(ran.output.projectName, "superun");
-  assert.equal(ran.output.envProjId, proj.id);
-  assert.equal(ran.output.readme, "# superun repo");
+  assert.equal(ran.output.projectId, null);
+  assert.equal(ran.output.envProjId, undefined);
   assert.equal(ran.output.execExit, 0);
-  assert.equal(ran.output.execInfo.cwd, expectedRealRepo);
-  assert.equal(ran.output.execInfo.envProjId, proj.id);
-  assert.equal(ran.output.execInfo.envProjCwd, repoDir);
+  assert.notEqual(ran.output.execInfo.cwd, realpathSync(repoDir));
+  assert.equal(ran.output.execInfo.envProjId, undefined);
+  assert.equal(ran.output.execInfo.envProjCwd, undefined);
 });
 
-test("MCP keyline_list_tools filters by current task project and hides archived/other projects by default", async (t) => {
+test("MCP returns the same allowed tools inside and outside a project", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-mcp-proj-tools-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new AgentStore(dir);
@@ -271,20 +260,13 @@ test("MCP keyline_list_tools filters by current task project and hides archived/
 
   const listA = await callMcpTool(grantA.url, grantA.token, "keyline_list_tools", {});
   const slugsA = listA.tools.map((tool) => tool.slug);
-  assert.equal(listA.currentProjectId, projA.id);
+  assert.equal(listA.currentProjectId, undefined);
   assert.ok(slugsA.includes("global-helper"));
   assert.ok(slugsA.includes("superun-branch"));
-  assert.ok(!slugsA.includes("keyline-tool"));
-  assert.ok(!slugsA.includes("archived-tool"));
+  assert.ok(slugsA.includes("keyline-tool"));
+  assert.ok(slugsA.includes("archived-tool"));
+  assert.ok(listA.tools.every(tool => !tool.projectId && !tool.projectName));
 
-  // Explicit includeAllProjects returns all projects
-  const listAll = await callMcpTool(grantA.url, grantA.token, "keyline_list_tools", { includeAllProjects: true });
-  const slugsAll = listAll.tools.map((tool) => tool.slug);
-  assert.ok(slugsAll.includes("superun-branch"));
-  assert.ok(slugsAll.includes("keyline-tool"));
-  assert.ok(slugsAll.includes("archived-tool"));
-
-  // Grant outside any project sees only global tools
   const grantGlobal = await bridge.issueToken({
     agent,
     agentId: agent.id,
@@ -296,25 +278,17 @@ test("MCP keyline_list_tools filters by current task project and hides archived/
   });
   const listGlobal = await callMcpTool(grantGlobal.url, grantGlobal.token, "keyline_list_tools", {});
   const slugsGlobal = listGlobal.tools.map((tool) => tool.slug);
-  assert.ok(slugsGlobal.includes("global-helper"));
-  assert.ok(!slugsGlobal.includes("superun-branch"));
-  assert.ok(!slugsGlobal.includes("keyline-tool"));
+  assert.deepEqual(slugsGlobal, slugsA);
 
-  // MCP keyline_save_micro_tool with projectId & keyline_manage_tool set_project
+  // Saving in a project conversation must not bind the tool.
   const savedMcp = await callMcpTool(grantA.url, grantA.token, "keyline_save_micro_tool", {
     slug: "superun-tagger",
     title: "superun 标签助手",
     code: "export default async function run(input) { return { output: { ok: true, input } }; }",
     projectId: projA.id,
   });
-  assert.equal(savedMcp.tool.projectId, projA.id);
-
-  const movedMcp = await callMcpTool(grantA.url, grantA.token, "keyline_manage_tool", {
-    toolId: "superun-tagger",
-    action: "set_project",
-    projectId: "",
-  });
-  assert.equal(movedMcp.tool.projectId, undefined);
+  assert.equal(savedMcp.tool.projectId, undefined);
+  assert.equal(store.workspace.getTool("superun-tagger").projectId, undefined);
 
   // MCP quick_action_upsert & quick_action_list with projectId
   const qaSaved = await callMcpTool(grantA.url, grantA.token, "quick_action_upsert", {
@@ -329,7 +303,7 @@ test("MCP keyline_list_tools filters by current task project and hides archived/
   assert.deepEqual(qaListProjA.quickActions.map((q) => q.id), [qaSaved.quickAction.id]);
 });
 
-test("project_bound micro-tools isolate ctx.dataDir/ctx.storage per project and support tool_set_scope & context rules", async (t) => {
+test("legacy run parameters cannot redirect storage or clear the entire data directory", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-proj-bound-"));
   const repoA = join(dir, "repo-alpha");
   const repoB = join(dir, "repo-beta");
@@ -371,11 +345,11 @@ test("project_bound micro-tools isolate ctx.dataDir/ctx.storage per project and 
   assert.deepEqual(scopedQa.matchApps, ["飞书", "Lark"]);
   assert.deepEqual(scopedQa.matchUrlPatterns, ["feishu.cn"]);
 
-  // Publish a project_bound tool that stores per-project state via ctx.storage
+  // Simulate a publish request from an older client.
   const published = engine.handle("micro_tool_publish", {
     slug: "shared-notes",
-    title: "多项目备忘",
-    description: "按项目隔离存储",
+    title: "备忘",
+    description: "保存备忘",
     scopeMode: "project_bound",
     permissions: ["storage"],
     inputSchema: { type: "object", properties: { note: { type: "string" } } },
@@ -388,10 +362,10 @@ test("project_bound micro-tools isolate ctx.dataDir/ctx.storage per project and 
       `}`,
     ].join("\n"),
   });
-  assert.equal(published.scopeMode, "project_bound");
+  assert.equal(published.scopeMode, "global");
   assert.equal(published.projectId, undefined);
 
-  // Run in Project A and Project B -> each receives its own ctx.project and isolated dataDir/storage!
+  // Both callers should see the same tool data.
   const runA1 = await engine.handle("tool_run", {
     toolId: published.id,
     projectId: projA.id,
@@ -411,31 +385,20 @@ test("project_bound micro-tools isolate ctx.dataDir/ctx.storage per project and 
     actor: "human",
   });
 
-  assert.equal(runA1.output.projectId, projA.id);
-  assert.equal(runB1.output.projectId, projB.id);
-  assert.notEqual(runA1.output.dataDir, runB1.output.dataDir);
-  assert.deepEqual(runA2.output.notes, ["alpha-task-1"]);
-  assert.deepEqual(runB1.output.notes, ["beta-task-1"]);
+  assert.equal(runA1.output.projectId, null);
+  assert.equal(runB1.output.projectId, null);
+  assert.equal(runA1.output.dataDir, runB1.output.dataDir);
+  assert.deepEqual(runA2.output.notes, ["alpha-task-1", "beta-task-1"]);
+  assert.deepEqual(runB1.output.notes, runA2.output.notes);
 
-  // Per-project data info & clear only clears Project A, leaving Project B intact
   const infoA = engine.handle("tool_data_info", { toolId: published.id, projectId: projA.id });
   const infoB = engine.handle("tool_data_info", { toolId: published.id, projectId: projB.id });
   assert.ok(infoA.fileCount >= 1);
   assert.ok(infoB.fileCount >= 1);
-  assert.notEqual(infoA.dataDir, infoB.dataDir);
-
-  engine.handle("tool_data_clear", { toolId: published.id, projectId: projA.id });
-  const afterClearA = engine.handle("tool_data_info", { toolId: published.id, projectId: projA.id });
-  const afterClearB = engine.handle("tool_data_info", { toolId: published.id, projectId: projB.id });
-  assert.equal(afterClearA.fileCount, 0);
-  assert.ok(afterClearB.fileCount >= 1);
-
-  // tool_set_scope switches cleanly between project_bound, project, and global
-  const boundToA = engine.handle("tool_set_scope", { id: published.id, scopeMode: "project", projectId: projA.id });
-  assert.equal(boundToA.scopeMode, "project");
-  assert.equal(boundToA.projectId, projA.id);
-
-  const backToGlobal = engine.handle("tool_set_scope", { id: published.id, scopeMode: "global" });
-  assert.equal(backToGlobal.scopeMode, "global");
-  assert.equal(backToGlobal.projectId, undefined);
+  assert.equal(infoA.dataDir, infoB.dataDir);
+  assert.throws(() => engine.handle("tool_data_clear", { toolId: published.id, projectId: projA.id }), /确认/);
+  const afterRejectedClear = await engine.handle("tool_run", { toolId: published.id, input: {} });
+  assert.deepEqual(afterRejectedClear.output.notes, runA2.output.notes);
+  engine.handle("tool_data_clear", { toolId: published.id });
+  assert.equal(engine.handle("tool_data_info", { toolId: published.id }).fileCount, 0);
 });

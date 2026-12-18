@@ -43,7 +43,6 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { reconcileValue } from "../shared/structural-share";
 import {
-  effectiveToolScopeMode,
   filterPlaybooksForProject,
   matchProjectFromDesktopContext,
   selectPlaybooksForFlash,
@@ -939,16 +938,15 @@ export function Launcher() {
 
   const playbooksDrawerOpen = Boolean(slashMatch && playbookMatches.length > 0 && !slashMatch.trailing);
 
-  // Match Dual-Use Micro-Tools when user types a short tool keyword (prioritizing matched desktop project tools)
+  // Match installed tools by keyword and usage.
   const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
     if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || selectedTarget.agentId || selectedTarget.channelId || attachments.length > 0) {
       return [];
     }
     const q = text.trim().toLowerCase();
     if (!q || q.startsWith("@") || q.startsWith("/") || q.length > 36) return [];
-    const candidates = selectToolsForLauncher(overview?.tools ?? [], overview?.projects ?? [], {
+    const candidates = selectToolsForLauncher(overview?.tools ?? [], {
       query: q,
-      activeProjectId: activeDesktopProjectId,
       appName: frontmostCtx?.appName,
       appId: frontmostCtx?.appId,
       pageUrl: frontmostCtx?.pageUrl,
@@ -959,22 +957,19 @@ export function Launcher() {
       const slug = tool.slug.toLowerCase();
       const id = tool.id.toLowerCase();
       const desc = tool.description.toLowerCase();
-      const projName = (tool.projectId ? projectsById.get(tool.projectId)?.name ?? "" : "").toLowerCase();
       const keywords = [...(tool.keywords ?? []), ...(findBuiltinTool(tool.id)?.keywords ?? [])].map((k) => k.toLowerCase());
       let rank = Infinity;
       if (title === q || slug === q || keywords.includes(q)) rank = 0;
-      else if (title.startsWith(q) || slug.startsWith(q) || projName.startsWith(q) || keywords.some((k) => k.startsWith(q))) rank = 1;
-      else if (title.includes(q) || slug.includes(q) || id.includes(q) || (projName && projName.includes(q)) || keywords.some((k) => k.includes(q))) rank = 2;
+      else if (title.startsWith(q) || slug.startsWith(q) || keywords.some((k) => k.startsWith(q))) rank = 1;
+      else if (title.includes(q) || slug.includes(q) || id.includes(q) || keywords.some((k) => k.includes(q))) rank = 2;
       else if (q.length >= 2 && desc.includes(q)) rank = 3;
       if (rank < Infinity) scored.push({ tool, rank });
     }
     scored.sort((a, b) => {
-      const aHit = activeDesktopProjectId && (a.tool.projectId === activeDesktopProjectId || effectiveToolScopeMode(a.tool) === "project_bound") ? 0 : 1;
-      const bHit = activeDesktopProjectId && (b.tool.projectId === activeDesktopProjectId || effectiveToolScopeMode(b.tool) === "project_bound") ? 0 : 1;
-      return a.rank - b.rank || aHit - bHit || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount);
+      return a.rank - b.rank || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount);
     });
     return scored.slice(0, 4).map((item) => item.tool);
-  }, [activeDesktopProjectId, frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools, overview?.projects, projectsById]);
+  }, [frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools]);
 
   const jsonTriggerTool = useMemo(() => findToolForTrigger(overview?.tools, "json"), [overview?.tools]);
   const qrGenTriggerTool = useMemo(
@@ -1026,7 +1021,7 @@ export function Launcher() {
     text,
   ]);
 
-  // Contextual strip when Launcher opens from a matched desktop project that has its own tools or shortcuts
+  // Show shortcuts for the matched desktop project.
   const matchedProjectQuickStrip = useMemo(() => {
     if (
       !matchedDesktopProject
@@ -1041,19 +1036,14 @@ export function Launcher() {
       return null;
     }
     const project = matchedDesktopProject.project;
-    const tools = (overview?.tools ?? [])
-      .filter((t) => t.enabled && t.showInLauncher && t.sourceKind !== "builtin")
-      .filter((t) => t.projectId === project.id || effectiveToolScopeMode(t) === "project_bound")
-      .slice(0, 3);
     const projectPlaybookCount = filterPlaybooksForProject(
       (overview?.quickActions ?? []).filter((qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false),
       project.id,
     ).length;
-    if (tools.length === 0 && projectPlaybookCount === 0) return null;
+    if (projectPlaybookCount === 0) return null;
     return {
       project,
       reason: matchedDesktopProject.reason,
-      tools,
       playbookCount: projectPlaybookCount,
     };
   }, [
@@ -1061,7 +1051,6 @@ export function Launcher() {
     instantLocalResult,
     matchedDesktopProject,
     overview?.quickActions,
-    overview?.tools,
     pendingPlaybookVars,
     pickerOpen,
     playbooksDrawerOpen,
@@ -1555,26 +1544,12 @@ export function Launcher() {
     }
   }, [dismiss, instantLocalResult, jsonTriggerTool, qrGenTriggerTool, tr]);
 
-  const resolveToolLaunchContext = useCallback((tool: ToolRegistryRecord) => {
-    const mode = effectiveToolScopeMode(tool);
-    const projectId = mode === "project_bound"
-      ? (matchedDesktopProject?.project.id ?? undefined)
-      : (tool.projectId ?? undefined);
-    const proj = projectId ? projectsById.get(projectId) : undefined;
-    return {
-      projectId,
-      title: proj ? `${proj.name} · ${tool.title}` : tool.title,
-    };
-  }, [matchedDesktopProject?.project.id, projectsById]);
-
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
     try {
-      const { projectId, title } = resolveToolLaunchContext(tool);
-      if (toolSupportsA2UIPanel(tool) && (effectiveToolScopeMode(tool) !== "project_bound" || projectId)) {
+      if (toolSupportsA2UIPanel(tool)) {
         await openPinnedToolWindow({
           toolId: tool.id,
-          title,
-          ...(projectId ? { projectId } : {}),
+          title: tool.title,
         });
         dismiss();
         return;
@@ -1584,7 +1559,7 @@ export function Launcher() {
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法打开小工具。", "Unable to open micro-tool.") });
     }
-  }, [dismiss, openDesk, resolveToolLaunchContext, tr]);
+  }, [dismiss, openDesk, tr]);
 
   const popOutToolWindow = useCallback(async (tool: ToolRegistryRecord) => {
     try {
@@ -1592,21 +1567,15 @@ export function Launcher() {
         await launchToolInCenter(tool);
         return;
       }
-      const { projectId, title } = resolveToolLaunchContext(tool);
-      if (!projectId && effectiveToolScopeMode(tool) === "project_bound") {
-        await launchToolInCenter(tool);
-        return;
-      }
       await openPinnedToolWindow({
         toolId: tool.id,
-        title,
-        ...(projectId ? { projectId } : {}),
+        title: tool.title,
       });
       dismiss();
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法打开独立工具窗口。", "Unable to open standalone tool window.") });
     }
-  }, [dismiss, launchToolInCenter, resolveToolLaunchContext, tr]);
+  }, [dismiss, launchToolInCenter, tr]);
 
   const pickMention = (opt: MentionOption) => {
     if (trailingMention) {
@@ -2591,7 +2560,7 @@ export function Launcher() {
         </div>
       )}
 
-      {/* Matched Desktop Project Quick Strip (surfaces project tools & shortcuts without cluttering everyday use) */}
+      {/* Matched Desktop Project Quick Actions */}
       {matchedProjectQuickStrip && (
         <div
           style={{
@@ -2628,17 +2597,6 @@ export function Launcher() {
             </span>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden" }}>
-            {matchedProjectQuickStrip.tools.map((tool) => (
-              <button
-                key={tool.id}
-                type="button"
-                className="dispatch-zero-chip"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { void launchToolInCenter(tool); }}
-              >
-                {tool.title} ↗
-              </button>
-            ))}
             {matchedProjectQuickStrip.playbookCount > 0 && (
               <button
                 type="button"
@@ -3190,7 +3148,6 @@ export function Launcher() {
                     }
                     if (entry.kind === "tool") {
                       const tool = entry.tool;
-                      const toolProj = tool.projectId ? projectsById.get(tool.projectId) : undefined;
                       return (
                         <div
                           key={entry.id}
@@ -3208,7 +3165,7 @@ export function Launcher() {
                           <span className="dispatch-list-copy">
                             <span className="dispatch-list-title">{tool.title}</span>
                             <span className="dispatch-list-sub">
-                              {toolProj ? `${toolProj.name} · ` : ""}{tool.description || tool.slug}
+                              {tool.description || tool.slug}
                             </span>
                           </span>
                           {toolSupportsA2UIPanel(tool) && (
@@ -3225,15 +3182,11 @@ export function Launcher() {
                             </button>
                           )}
                           <span className="dispatch-list-badge">
-                            {toolProj
-                              ? toolProj.name
-                              : effectiveToolScopeMode(tool) === "project_bound"
-                                ? (matchedDesktopProject ? matchedDesktopProject.project.name : tr("多项目复用", "Multi-project"))
-                                : (tool.sourceKind === "builtin"
-                                    ? tr("内置工具", "Built-in")
-                                    : tool.sourceKind === "agent_authored"
-                                      ? tr("自定义工具", "Custom")
-                                      : tr("小工具", "Micro-Tool"))}
+                            {tool.sourceKind === "builtin"
+                              ? tr("内置工具", "Built-in")
+                              : tool.sourceKind === "agent_authored"
+                                ? tr("自定义工具", "Custom")
+                                : tr("小工具", "Micro-Tool")}
                           </span>
                         </div>
                       );

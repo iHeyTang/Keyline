@@ -215,7 +215,6 @@ export interface PluginMicroToolContribution {
   description: string;
   entry: string;
   ui?: "a2ui" | "schema" | "webview";
-  scopeMode?: "global" | "project_bound";
   keywords?: string[];
   triggers?: MicroToolTriggerIntent[];
   permissions?: string[];
