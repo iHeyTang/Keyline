@@ -81,20 +81,22 @@ test("partitionDeskHeaderActions orders primary/plugin/context groups and folds 
   const pluginDescriptors = buildPluginDeskHeaderActionDescriptors(
     [
       {
-        pluginSlug: "worktree-env",
-        pluginName: "Worktree Env",
-        actionId: "restart",
-        label: "重启服务",
-        slot: "desk.header",
-        priority: 10,
-      },
-      {
         pluginSlug: "terminal",
         pluginName: "Terminal",
         actionId: "open",
         label: "打开终端",
         slot: "desk.header",
-        priority: 50,
+        rpcMethod: "terminal.open",
+        tone: "default",
+      },
+      {
+        pluginSlug: "worktree-env",
+        pluginName: "Worktree Env",
+        actionId: "restart",
+        label: "重启服务",
+        slot: "desk.header",
+        rpcMethod: "env.restart",
+        tone: "default",
       },
     ],
     (act) => { triggered.push(act.actionId); },

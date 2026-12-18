@@ -75,8 +75,7 @@ export function buildPluginDeskHeaderActionDescriptors(
   return actions.map((act, index) => ({
     id: `plugin:${act.pluginSlug}:${act.actionId}`,
     group: "plugin",
-    // Higher plugin priority sorts first within the plugin group
-    priority: 1000 - (act.priority ?? 0) * 10 + index,
+    priority: index,
     collapsible: true,
     visibility: "always",
     label: act.label,
