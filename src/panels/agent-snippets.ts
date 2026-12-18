@@ -799,8 +799,8 @@ export function buildTriageExecutionPrompt(
 
   const header = card.actionPrompt?.trim()
     || tr(
-      "请按我在「{title}」中确认的分类与勾选项执行后续处理，并在完成后同步更新任务进度：",
-      'Please execute the follow-up actions according to my confirmed categories and selections in "{title}", and update task progress when done:',
+      "请按我在「{title}」中确认的分类与勾选项执行后续处理，并在完成后同步更新任务概览：",
+      'Please execute the follow-up actions according to my confirmed categories and selections in "{title}", and update the task overview when done:',
       { title: card.title },
     );
   const lines: string[] = [header];

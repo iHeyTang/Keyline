@@ -539,7 +539,7 @@ export function DesktopPetWindow() {
             ? i18nTr("{name} 已完成子任务", "{name} completed a subtask", { name: partnerName })
             : i18nTr("{name} 已回复", "{name} replied", { name: partnerName });
           const detail = excerpt || (taskId
-            ? i18nTr("点击查看任务进度 →", "Click to view task progress →")
+            ? i18nTr("点击查看任务 →", "Click to view task →")
             : i18nTr("点击查看回复 →", "Click to view reply →"));
           pushRecentCompletion({
             id: `run:${run.id}`,
@@ -2400,7 +2400,12 @@ export function DesktopPetWindow() {
                             <span>
                               {linkedLive ? phaseLabel(linkedLive.phase) : phase}
                               {owner ? ` · ${owner.name}` : ""}
-                              {matter.progressTotal > 0 ? ` · ${matter.progressDone}/${matter.progressTotal}` : ""}
+                              {matter.progressTotal > 1
+                                ? ` · ${tr("子任务 {done}/{total}", "Subtasks {done}/{total}", {
+                                    done: matter.progressDone,
+                                    total: matter.progressTotal,
+                                  })}`
+                                : ""}
                             </span>
                           </div>
                         </button>

@@ -180,7 +180,7 @@ export function usePartnerTasksExtension({
           <div className="pp-partner-task-preview-meta">
             <span>{tr("负责人：{name}", "Owner: {name}", { name: owner?.name ?? tr("自动指派", "Auto-assign") })}</span>
             {matter.progressTotal > 1 && (
-              <span>{tr("进度：{done}/{total}", "Progress: {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}</span>
+              <span>{tr("子任务：{done}/{total}", "Subtasks: {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}</span>
             )}
             {matter.artifactCount > 0 && (
               <span>{tr("产物：{count} 项", "Artifacts: {count}", { count: matter.artifactCount })}</span>
@@ -264,7 +264,10 @@ export function usePartnerTasksExtension({
                 metaParts.push(sidebarStatus.statusLabel);
               }
               if (matter.progressTotal > 1) {
-                metaParts.push(`${matter.progressDone}/${matter.progressTotal}`);
+                metaParts.push(tr("子任务 {done}/{total}", "Subtasks {done}/{total}", {
+                  done: matter.progressDone,
+                  total: matter.progressTotal,
+                }));
               }
               if (role === "participant" && owner) {
                 metaParts.push(tr("由 {name} 负责", "Owned by {name}", { name: owner.name }));

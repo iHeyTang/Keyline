@@ -107,15 +107,18 @@ test("formatWaitingSummary formats dependency auto-resume, snooze time, and note
   assert.match(text, /等接口确认/);
 });
 
-test("thread stops cleanly at the agent reply without host handoff footer or in-stream progress bar", () => {
+test("thread stops cleanly at the agent reply without host handoff footer or duplicate progress bars", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const repoRoot = path.resolve(here, "../..");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const ledgerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterLedgerPanel.tsx"), "utf8");
   const mdSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentMarkdown.tsx"), "utf8");
   assert.equal(xraySrc.includes("pp-handoff-stream-card"), false, "host bottom handoff card is removed from chat thread");
   assert.equal(xraySrc.includes("MatterTurnLedgerDeltaBadge"), false, "async in-stream progress bar is removed from chat thread");
+  assert.equal(xraySrc.includes("MatterLedgerContextStrip"), false, "duplicate pinned context strip above chat thread is removed");
+  assert.equal(ledgerSrc.includes("pp-overview-progress-bar"), false, "fake percentage progress bar is removed from overview panel");
   assert.equal(xraySrc.includes("MatterReplyInteractionProvider"), true, "thread wraps replies in MatterReplyInteractionProvider for inline A2UI & cards");
-  assert.equal(xraySrc.includes("ledgerStats.headerChipLabel"), true, "top header still shows live progress badge");
+  assert.equal(xraySrc.includes("ledgerStats.headerChipLabel"), true, "top header shows actionable open-loop / scope-drift chip when needed");
   assert.equal(mdSrc.includes("InlineA2UICard"), true, "AgentMarkdown renders inline ```a2ui agent receipts");
 });
 

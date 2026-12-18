@@ -129,7 +129,6 @@ import { selectMatterPendingApprovals, type ApprovalResolveExtra } from "../shar
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
-  MatterLedgerContextStrip,
   MatterLedgerOverviewBoard,
 } from "./MatterLedgerPanel";
 import {
@@ -1800,9 +1799,6 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const owner = agentsById.get(matter.ownerAgentId);
   const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
-  const pct = matter.progressTotal > 0
-    ? Math.round((matter.progressDone / matter.progressTotal) * 100)
-    : (matter.matterPhase === "completed" ? 100 : 0);
   const collaborators = matter.collaboratorIds
     .map((id) => agentsById.get(id))
     .filter((a): a is AgentProfile => Boolean(a));
@@ -2506,12 +2502,15 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   };
 
-  const handleOpenLedgerOverview = () => {
-    const preferredTab: MatterOverviewTabId = ledgerStats.totalItems > 0
-      ? "items"
-      : ledgerStats.totalDeliverables > 0
-        ? "deliverables"
-        : defaultOverviewTab;
+  const handleOpenLedgerOverview = (targetTab?: MatterOverviewTabId) => {
+    const preferredTab: MatterOverviewTabId = targetTab
+      ?? (ledgerStats.headerChipLabel
+        ? ledgerStats.headerChipTab
+        : ledgerStats.totalItems > 0
+          ? "items"
+          : ledgerStats.totalDeliverables > 0
+            ? "deliverables"
+            : defaultOverviewTab);
     openOverviewOnTab(preferredTab);
   };
 
@@ -2582,21 +2581,6 @@ export const MatterXrayView = memo(function MatterXrayView({
         : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
-      <MatterLedgerContextStrip
-        ledger={workingLedger}
-        overviewOpen={!embedded && taskSidebar.open && taskSidebar.activeExtensionId === "overview"}
-        onOpenDeliverable={handleOpenLedgerDeliverable}
-        onOpenOverviewTab={embedded
-          ? (onOpenFullPage ? () => onOpenFullPage(matter.task.id) : undefined)
-          : (tab) => {
-              const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
-              if (isOverviewOpen && effectiveOverviewTab === tab) {
-                taskSidebar.setOpen(false);
-              } else {
-                openOverviewOnTab(tab);
-              }
-            }}
-      />
       <div className="pp-task-thread-viewport">
         <div
           ref={setThreadStreamRef}
@@ -4131,7 +4115,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                           const isCurrent = item.matter.task.id === matter.task.id;
                           const metaParts: string[] = [itemSidebarStatus.statusLabel];
                           if (item.matter.progressTotal > 1) {
-                            metaParts.push(`${item.matter.progressDone}/${item.matter.progressTotal}`);
+                            metaParts.push(tr("子任务 {done}/{total}", "Subtasks {done}/{total}", {
+                              done: item.matter.progressDone,
+                              total: item.matter.progressTotal,
+                            }));
                           }
                           if (item.role === "participant" && itemOwner) {
                             metaParts.push(tr("由 {name} 负责", "Led by {name}", { name: itemOwner.name }));
@@ -4379,7 +4366,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskOverviewExtension: ConversationSidebarExtension = {
     id: "overview",
     label: tr("概览", "Overview"),
-    badge: subtaskProgress.overviewBadgeCount ?? (ledgerStats.unfinishedCount > 0 ? ledgerStats.unfinishedCount : undefined),
+    badge: subtaskProgress.overviewBadgeCount ?? (ledgerStats.openLoopCount > 0 ? ledgerStats.openLoopCount : undefined),
     renderHeaderActions: ({ usesExternalHeader }) => (
       <Tooltip content={tr("刷新任务信息", "Refresh task details")} placement="down" renderAnchor={(props) => (
         <button
@@ -4407,9 +4394,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             subtaskCount={subtasks.length}
             subtaskCountLabel={subtaskProgress.overviewCountLabel}
             hasRunningSubtask={hasRunningSubtask}
-            matterProgressLabel={matter.progressTotal > 1 ? `${matter.progressDone}/${matter.progressTotal} (${pct}%)` : undefined}
-            matterProgressPct={matter.progressTotal > 1 ? pct : undefined}
-            matterProgressTone={phaseMeta.tone === "ready" ? "done" : phaseMeta.tone === "warn" || phaseMeta.tone === "muted" ? phaseMeta.tone : "busy"}
             busy={ledgerBusy || instructing}
             curating={Boolean(xray?.overviewCurating || matter?.overviewCurating || ledgerBusy)}
             curateError={ledgerError}
@@ -4775,31 +4759,51 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                 />
               )}
-              {ledgerStats.headerChipLabel && (
-                <Tooltip
-                  content={isOverviewOpen ? tr("收起右侧任务概览", "Collapse task overview") : tr("展开右侧任务概览", "Open task overview")}
-                  placement="down"
-                  renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-header-subtasks-btn"
-                      data-active={isOverviewOpen || undefined}
-                      aria-expanded={isOverviewOpen}
-                      onClick={() => {
-                        if (isOverviewOpen && effectiveOverviewTab !== "subtasks") {
-                          taskSidebar.setOpen(false);
-                        } else {
-                          handleOpenLedgerOverview();
-                        }
-                      }}
-                    >
-                      <span>{ledgerStats.headerChipLabel}</span>
-                      <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
-                    </button>
-                  )}
-                />
-              )}
+              {ledgerStats.headerChipLabel && (() => {
+                const chipTargetTab = ledgerStats.headerChipTab;
+                const isChipTabActive = isOverviewOpen && effectiveOverviewTab === chipTargetTab;
+                const chipTooltip = workingLedger?.scopeDrift
+                  ? tr(
+                      "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
+                      "Detected scope drift for \"{title}\": {reason}\nClick to view split suggestion in Overview",
+                      { title: workingLedger.scopeDrift.suggestedTitle, reason: workingLedger.scopeDrift.reason },
+                    )
+                  : [
+                      ...(ledgerStats.openLoopWarning ? [ledgerStats.openLoopWarning] : []),
+                      isChipTabActive
+                        ? tr("点击收起右侧任务概览", "Click to collapse task overview")
+                        : tr("点击展开右侧任务概览", "Click to open task overview"),
+                    ].join("\n");
+                return (
+                  <Tooltip
+                    content={chipTooltip}
+                    placement="down"
+                    renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-header-subtasks-btn"
+                        data-active={isChipTabActive || undefined}
+                        data-tone={ledgerStats.headerChipTone ?? undefined}
+                        aria-expanded={isChipTabActive}
+                        onClick={() => {
+                          if (isChipTabActive) {
+                            taskSidebar.setOpen(false);
+                          } else {
+                            handleOpenLedgerOverview(chipTargetTab);
+                          }
+                        }}
+                      >
+                        {(ledgerStats.headerChipTone === "warn" || ledgerStats.headerChipTone === "error" || ledgerStats.headerChipTone === "busy") && (
+                          <span className="pp-ledger-dot" data-tone={ledgerStats.headerChipTone} aria-hidden="true" />
+                        )}
+                        <span>{ledgerStats.headerChipLabel}</span>
+                        <span className="pp-header-subtasks-chev" data-open={isChipTabActive || undefined} aria-hidden="true">›</span>
+                      </button>
+                    )}
+                  />
+                );
+              })()}
             </>
           );
         })()}

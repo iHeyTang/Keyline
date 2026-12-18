@@ -522,13 +522,10 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             </div>
           )}
 
-          {/* Inline Top-Level Matter Progress Cards Spawned by Secretary Triage */}
+          {/* Inline Top-Level Matter Status Cards Spawned by Secretary Triage */}
           {runMatters.map((matter) => {
             const owner = agentsById.get(matter.ownerAgentId);
             const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
-            const pct = matter.progressTotal > 0
-              ? Math.round((matter.progressDone / matter.progressTotal) * 100)
-              : (matter.matterPhase === "completed" ? 100 : 0);
             return (
               <StreamCard
                 key={matter.task.id}
@@ -601,11 +598,15 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   </StreamCardBody>
                 )}
                 <div className="pp-matter-progress-line">
-                  <div className="pp-progress-bar">
-                    <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
-                  </div>
-                  <span className="pp-mono">{matter.progressDone}/{matter.progressTotal}</span>
-                  <span className="kl-sc-nav-hint">{tr("查看进度 →", "View progress →")}</span>
+                  {matter.progressTotal > 1 && (
+                    <span className="pp-mono">
+                      {tr("子任务 {done}/{total}", "Subtasks {done}/{total}", {
+                        done: matter.progressDone,
+                        total: matter.progressTotal,
+                      })}
+                    </span>
+                  )}
+                  <span className="kl-sc-nav-hint">{tr("查看任务 →", "Open task →")}</span>
                 </div>
               </StreamCard>
             );

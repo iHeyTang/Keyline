@@ -1622,7 +1622,7 @@ function TriageCardView({
                 className="agent-triage-synced-pill"
                 onClick={() => interaction.onOpenLedger?.()}
               >
-                {tr("✓ 已同步进度", "✓ Synced to Progress")}
+                {tr("✓ 已同步概览", "✓ Synced to Overview")}
               </button>
             ) : (
               <StreamCardAction
@@ -1634,8 +1634,8 @@ function TriageCardView({
                 {syncState === "syncing"
                   ? tr("同步中…", "Syncing…")
                   : syncState === "error"
-                    ? tr("重试同步进度", "Retry Progress Sync")
-                    : tr("同步到进度", "Sync to Progress")}
+                    ? tr("重试同步概览", "Retry Overview Sync")
+                    : tr("同步到概览", "Sync to Overview")}
               </StreamCardAction>
             )}
           </div>

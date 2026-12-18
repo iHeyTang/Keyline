@@ -100,9 +100,12 @@ export interface MatterLedgerPresentation {
   openDeliverableCount: number;
   draftDeliverableCount: number;
   decisionCount: number;
+  hasScopeDrift: boolean;
+  openLoopCount: number;
   activeFocusItem?: MatterLedgerItem;
-  progressPct: number;
   headerChipLabel: string;
+  headerChipTone: LedgerTone | null;
+  headerChipTab: MatterOverviewTabId;
   compactGlobalLabel: string;
   openLoopWarning: string | null;
   deltaByTaskId: Map<string, MatterLedgerTurnDelta>;
@@ -125,8 +128,11 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
       openDeliverableCount: 0,
       draftDeliverableCount: 0,
       decisionCount: 0,
-      progressPct: 0,
+      hasScopeDrift: false,
+      openLoopCount: 0,
       headerChipLabel: "",
+      headerChipTone: null,
+      headerChipTab: "info",
       compactGlobalLabel: "",
       openLoopWarning: null,
       deltaByTaskId,
@@ -168,22 +174,42 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
   const decisionCount = ledger.decisions.length;
   const unfinishedCount = partialCount + inProgressCount + todoCount + blockedCount;
   const hasContent = totalItems > 0 || totalDeliverables > 0;
+  const hasScopeDrift = Boolean(ledger.scopeDrift);
+  const openLoopCount = unfinishedCount + openDeliverableCount;
   const activeFocusItem = ledger.activeFocusItemId
     ? ledger.items.find((it) => it.id === ledger.activeFocusItemId)
     : undefined;
 
-  const effectiveDenominator = Math.max(0, totalItems - deferredCount);
-  const progressPct = effectiveDenominator > 0
-    ? Math.round(((doneCount + partialCount * 0.5) / effectiveDenominator) * 100)
-    : (totalItems > 0 && doneCount > 0 ? 100 : 0);
-
-  const headerChipLabel = totalItems > 0
-    ? tr("进度 {done}/{total}", "Progress {done}/{total}", { done: doneCount, total: totalItems })
+  let headerChipLabel = "";
+  let headerChipTone: LedgerTone | null = null;
+  let headerChipTab: MatterOverviewTabId = totalItems > 0
+    ? "items"
     : totalDeliverables > 0
-      ? (totalDeliverables === 1
-        ? tr("产出 {count}", "1 deliverable", { count: totalDeliverables })
-        : tr("产出 {count}", "{count} deliverables", { count: totalDeliverables }))
-      : "";
+      ? "deliverables"
+      : "info";
+
+  if (hasScopeDrift) {
+    headerChipLabel = tr("偏离主线 · 可拆分", "Scope Drift · Split");
+    headerChipTone = "warn";
+    headerChipTab = "items";
+  } else if (blockedCount > 0) {
+    headerChipLabel = openDeliverableCount > 0
+      ? tr("{blocked} 阻塞 · {open} 未合入", "{blocked} blocked · {open} unmerged", {
+          blocked: blockedCount,
+          open: openDeliverableCount,
+        })
+      : tr("{count} 项阻塞", "{count} blocked", { count: blockedCount });
+    headerChipTone = "error";
+    headerChipTab = "items";
+  } else if (openDeliverableCount > 0) {
+    headerChipLabel = tr("{count} 个未合入", "{count} unmerged", { count: openDeliverableCount });
+    headerChipTone = "busy";
+    headerChipTab = "deliverables";
+  } else if (unfinishedCount > 0) {
+    headerChipLabel = tr("待办 {count}", "{count} to do", { count: unfinishedCount });
+    headerChipTone = "muted";
+    headerChipTab = "items";
+  }
 
   const globalParts: string[] = [];
   if (totalItems > 0) {
@@ -231,6 +257,13 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
         : tr("{count} 项待补全", "{count} incomplete", { count: pendingCount }),
     );
   }
+  if (todoCount > 0) {
+    openLoopParts.push(
+      todoCount === 1
+        ? tr("{count} 项待开始", "1 to do", { count: todoCount })
+        : tr("{count} 项待开始", "{count} to do", { count: todoCount }),
+    );
+  }
   const openLoopWarning = openLoopParts.length > 0
     ? tr("未闭环：{details}", "Open loops: {details}", { details: openLoopParts.join(" · ") })
     : null;
@@ -249,9 +282,12 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
     openDeliverableCount,
     draftDeliverableCount,
     decisionCount,
+    hasScopeDrift,
+    openLoopCount,
     ...(activeFocusItem ? { activeFocusItem } : {}),
-    progressPct,
     headerChipLabel,
+    headerChipTone,
+    headerChipTab,
     compactGlobalLabel,
     openLoopWarning,
     deltaByTaskId,
@@ -292,16 +328,16 @@ export function buildVerifyDeliverablesPrompt(deliverables: readonly MatterLedge
     .map((d) => d.label)
     .join(tr("、", ", "));
   return tr(
-    "请核对以下外部产出的最新远端状态（草稿 / 待合入 / 已合入 / 已关闭），并调用 matter_ledger_update 同步更新任务进度：{list}。",
-    "Please verify the latest remote status (draft / open / merged / closed) for the following external deliverables and call matter_ledger_update to sync task progress: {list}.",
+    "请核对以下外部产出的最新远端状态（草稿 / 待合入 / 已合入 / 已关闭），并调用 matter_ledger_update 同步更新任务概览：{list}。",
+    "Please verify the latest remote status (draft / open / merged / closed) for the following external deliverables and call matter_ledger_update to sync the task overview: {list}.",
     { list },
   );
 }
 
 export function buildSyncLedgerPrompt(): string {
   return tr(
-    "请基于本任务目前的全部对话与改动，梳理出完整的事项清单（区分已完成 / 部分完成 / 进行中 / 暂缓 / 阻塞）、所有关联的外部产出（MR/PR/分支/文档及其状态）以及已拍板或暂缓的决策，调用 matter_ledger_update 写入任务进度，并用一句简短确认回复即可。",
-    "Based on all conversation history and changes in this task so far, compile a complete checklist of items (categorized as done / partial / in_progress / deferred / blocked), all linked external deliverables (MR/PR/branch/doc and their status), and any decided or deferred decisions. Call matter_ledger_update to record task progress, and reply with a brief one-sentence confirmation.",
+    "请基于本任务目前的全部对话与改动，梳理出完整的事项清单（区分已完成 / 部分完成 / 进行中 / 暂缓 / 阻塞）、所有关联的外部产出（MR/PR/分支/文档及其状态）以及已拍板或暂缓的决策，调用 matter_ledger_update 写入任务概览，并用一句简短确认回复即可。",
+    "Based on all conversation history and changes in this task so far, compile a complete checklist of items (categorized as done / partial / in_progress / deferred / blocked), all linked external deliverables (MR/PR/branch/doc and their status), and any decided or deferred decisions. Call matter_ledger_update to update the task overview, and reply with a brief one-sentence confirmation.",
   );
 }
 

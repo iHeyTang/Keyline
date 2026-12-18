@@ -75,150 +75,6 @@ function DeliverableStatusChip({
   );
 }
 
-export interface MatterLedgerContextStripProps {
-  ledger?: MatterWorkingLedger;
-  overviewOpen?: boolean;
-  onOpenDeliverable: (deliverable: MatterLedgerDeliverable) => void;
-  onOpenOverviewTab?: (tab: MatterOverviewTabId) => void;
-}
-
-/**
- * Calm single-line pinned progress strip above the conversation stream.
- * Gives instant peripheral visibility into active focus, cumulative progress,
- * and key external deliverables; clicking opens the right Overview sidebar directly.
- */
-export function MatterLedgerContextStrip({
-  ledger,
-  overviewOpen = false,
-  onOpenDeliverable,
-  onOpenOverviewTab,
-}: MatterLedgerContextStripProps) {
-  const { tr, locale } = useI18n();
-  const stats = useMemo(() => summarizeLedgerPresentation(ledger), [ledger, locale]);
-
-  const orderedDeliverables = useMemo(() => {
-    if (!ledger?.deliverables.length) return [];
-    const active = ledger.deliverables.filter((d) => d.status === "open" || d.status === "draft");
-    const rest = ledger.deliverables.filter((d) => d.status !== "open" && d.status !== "draft");
-    return [...active, ...rest];
-  }, [ledger?.deliverables]);
-
-  if (!ledger || (!stats.hasContent && !ledger.scopeDrift)) return null;
-
-  const visibleDeliverables = orderedDeliverables.slice(0, 3);
-  const overflowDeliverables = Math.max(0, orderedDeliverables.length - visibleDeliverables.length);
-  const focusItem = stats.activeFocusItem;
-  const primaryTab: MatterOverviewTabId = (stats.totalItems > 0 || Boolean(ledger.scopeDrift)) ? "items" : "deliverables";
-
-  return (
-    <section className="pp-ledger-strip" aria-label={tr("任务全局态势条", "Task overview progress bar")}>
-      <div className="pp-ledger-strip-bar">
-        <Tooltip
-          content={overviewOpen ? tr("在右侧概览查看详情", "View details in the Overview sidebar") : tr("点击打开右侧概览", "Click to open Overview sidebar")}
-          placement="down"
-          delay="slow"
-          renderAnchor={(props) => (
-            <button
-              {...props}
-              type="button"
-              className="pp-ledger-strip-toggle"
-              aria-label={tr("在右侧概览查看任务进度", "View task progress in Overview sidebar")}
-              disabled={!onOpenOverviewTab}
-              onClick={() => onOpenOverviewTab?.(primaryTab)}
-            >
-              <span className="pp-ledger-strip-focus">
-                <LedgerStatusIndicator
-                  tone={focusItem ? LEDGER_ITEM_STATUS_META[focusItem.status].tone : (stats.unfinishedCount > 0 ? "busy" : "done")}
-                />
-                <span className="pp-ledger-strip-focus-title">
-                  {focusItem ? tr("聚焦：{title}", "Focus: {title}", { title: focusItem.title }) : tr("任务进度", "Task Progress")}
-                </span>
-              </span>
-
-              {stats.totalItems > 0 && (
-                <span className="pp-ledger-strip-counts">
-                  <span className="pp-ledger-count-pill" data-tone={stats.doneCount === stats.totalItems ? "done" : "muted"}>
-                    {tr("{done}/{total} 完成", "{done}/{total} done", { done: stats.doneCount, total: stats.totalItems })}
-                  </span>
-                  {stats.partialCount > 0 && (
-                    <span className="pp-ledger-count-pill" data-tone="warn">
-                      {tr("{count} 部分", "{count} partial", { count: stats.partialCount })}
-                    </span>
-                  )}
-                  {stats.blockedCount > 0 && (
-                    <span className="pp-ledger-count-pill" data-tone="error">
-                      {tr("{count} 阻塞", "{count} blocked", { count: stats.blockedCount })}
-                    </span>
-                  )}
-                  {stats.deferredCount > 0 && (
-                    <span className="pp-ledger-count-pill" data-tone="muted">
-                      {tr("{count} 暂缓", "{count} deferred", { count: stats.deferredCount })}
-                    </span>
-                  )}
-                </span>
-              )}
-              {onOpenOverviewTab && (
-                <span className="pp-ledger-strip-arrow" aria-hidden="true">›</span>
-              )}
-            </button>
-          )}
-        />
-
-        {ledger.scopeDrift && onOpenOverviewTab && (
-          <Tooltip
-            content={tr(
-              "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
-              "Detected scope drift for \"{title}\": {reason}\nClick to view split suggestion in Overview",
-              { title: ledger.scopeDrift.suggestedTitle, reason: ledger.scopeDrift.reason },
-            )}
-            placement="down"
-            renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-ledger-drift-pill"
-                onClick={() => onOpenOverviewTab("items")}
-              >
-                <span className="pp-ledger-dot" data-tone="warn" aria-hidden="true" />
-                <span>{tr("偏离主线 · 可拆分", "Scope Drift · Split")}</span>
-              </button>
-            )}
-          />
-        )}
-
-        {visibleDeliverables.length > 0 && (
-          <div className="pp-ledger-strip-deliverables" aria-label={tr("累计外部产出", "External deliverables")}>
-            {visibleDeliverables.map((del) => (
-              <DeliverableStatusChip
-                key={del.id}
-                deliverable={del}
-                onOpenDeliverable={onOpenDeliverable}
-              />
-            ))}
-            {overflowDeliverables > 0 && onOpenOverviewTab && (
-              <Tooltip
-                content={tr("在右侧概览查看全部 {count} 项产出", "View all {count} deliverables in Overview", { count: orderedDeliverables.length })}
-                placement="down"
-                renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-ledger-strip-btn"
-                    aria-label={tr("查看其余 {count} 项产出", "View {count} more deliverables", { count: overflowDeliverables })}
-                    onClick={() => onOpenOverviewTab("deliverables")}
-                  >
-                    +{overflowDeliverables}
-                  </button>
-                )}
-              />
-            )}
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
-
 export interface MatterLedgerOverviewBoardProps {
   matterKey?: string;
   ledger?: MatterWorkingLedger;
@@ -227,9 +83,6 @@ export interface MatterLedgerOverviewBoardProps {
   subtaskCount: number;
   subtaskCountLabel?: string;
   hasRunningSubtask?: boolean;
-  matterProgressLabel?: string;
-  matterProgressPct?: number;
-  matterProgressTone?: "done" | "ready" | "busy" | "warn" | "muted";
   renderSubtasks: () => ReactNode;
   renderTaskInfo: () => ReactNode;
   busy?: boolean;
@@ -249,7 +102,7 @@ export interface MatterLedgerOverviewBoardProps {
 
 /**
  * Clean tabbed Matter Overview panel for the right sidebar:
- * Compact top progress header + secondary segmented tabs (事项 / 产出 / 子任务 / 信息).
+ * Goal summary & open-loop status header + secondary segmented tabs (事项 / 产出 / 子任务 / 信息).
  */
 export function MatterLedgerOverviewBoard({
   matterKey,
@@ -259,9 +112,6 @@ export function MatterLedgerOverviewBoard({
   subtaskCount,
   subtaskCountLabel,
   hasRunningSubtask = false,
-  matterProgressLabel,
-  matterProgressPct,
-  matterProgressTone = "busy",
   renderSubtasks,
   renderTaskInfo,
   busy = false,
@@ -338,24 +188,16 @@ export function MatterLedgerOverviewBoard({
     setAddingItem(false);
   };
 
-  const showProgressHeader = stats.totalItems > 0
-    || Boolean(stats.openLoopWarning)
-    || Boolean(ledger?.goalSummary)
-    || Boolean(matterProgressLabel)
-    || curating
-    || Boolean(curateError);
   const curatorLabel = ledger?.curatedBy
     ? (ledger.curatedBy.model
         ? `${ledger.curatedBy.providerName ? `${ledger.curatedBy.providerName} · ` : ""}${ledger.curatedBy.model}`
         : (ledger.curatedBy.providerName || tr("系统辅助模型", "System Assistant Model")))
     : null;
-  const barPct = stats.totalItems > 0 ? stats.progressPct : (matterProgressPct ?? 0);
-  const barTone = stats.totalItems > 0
-    ? (stats.blockedCount > 0 ? "warn" : (stats.doneCount === stats.totalItems ? "done" : "busy"))
-    : matterProgressTone;
-  const headerMetricText = stats.totalItems > 0
-    ? `${stats.doneCount}/${stats.totalItems} (${stats.progressPct}%)`
-    : (matterProgressLabel || "");
+  const showSummaryHeader = Boolean(ledger?.goalSummary)
+    || Boolean(stats.openLoopWarning)
+    || Boolean(curatorLabel)
+    || curating
+    || Boolean(curateError);
 
   const tabs: Array<{
     id: MatterOverviewTabId;
@@ -439,27 +281,13 @@ export function MatterLedgerOverviewBoard({
 
   return (
     <div className="pp-overview-shell">
-      {showProgressHeader && (
-        <div className="pp-overview-progress-head">
+      {showSummaryHeader && (
+        <div className="pp-overview-summary-head">
           {ledger?.goalSummary && (
             <p className="pp-overview-goal-summary">{ledger.goalSummary}</p>
           )}
-          {(stats.totalItems > 0 || matterProgressLabel) && (
-            <div className="pp-overview-progress-row">
-              <div className="pp-progress-bar pp-overview-progress-bar">
-                <div
-                  className="pp-progress-fill"
-                  data-tone={barTone}
-                  style={{ width: `${barPct}%` }}
-                />
-              </div>
-              {headerMetricText && (
-                <span className="pp-mono pp-overview-progress-metric">{headerMetricText}</span>
-              )}
-            </div>
-          )}
           {(curating || stats.openLoopWarning || curatorLabel) && (
-            <div className="pp-overview-progress-meta">
+            <div className="pp-overview-summary-meta">
               {curating ? (
                 <span className="pp-overview-curating-note">
                   <span className="pp-overview-curating-dot" aria-hidden="true" />
