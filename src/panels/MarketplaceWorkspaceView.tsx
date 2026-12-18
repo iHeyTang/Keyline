@@ -17,6 +17,7 @@ import { copyTextToClipboard } from "../shared/clipboard-text";
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import { DeskHeader } from "./DeskHeader";
 import { arrayBufferToBase64 } from "./MicroToolModals";
+import { resolvePluginVersionState } from "./plugin-version-state";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import type { TemplateShareInitialSelection } from "./TemplateShareModal";
 import "./marketplace.css";
@@ -146,6 +147,7 @@ export function MarketplaceWorkspaceView({
   const [mineItems, setMineItems] = useState<MarketplaceCatalogItem[]>([]);
   const [installedRecords, setInstalledRecords] = useState<InstalledTemplateRecord[]>([]);
   const [availableUpdates, setAvailableUpdates] = useState<SpaceTemplateUpdateAvailable[]>([]);
+  const [installedPluginsBySlug, setInstalledPluginsBySlug] = useState<Record<string, string>>({});
   const [detachedSpaceIds, setDetachedSpaceIds] = useState<Set<string>>(() => new Set());
   const [cloudReachable, setCloudReachable] = useState(true);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
@@ -162,6 +164,16 @@ export function MarketplaceWorkspaceView({
     setLoading(true);
     setActionError(null);
     try {
+      const pluginsPromise = workspaceRpc<Array<{ slug: string; version: string }>>("plugins_list")
+        .then((list) => {
+          const map: Record<string, string> = {};
+          for (const p of Array.isArray(list) ? list : []) {
+            if (p?.slug && p?.version) map[p.slug] = p.version;
+          }
+          setInstalledPluginsBySlug(map);
+        })
+        .catch(() => {});
+
       if (tab === "discover" || tab === "official") {
         const res = await workspaceRpc<MarketplaceCatalogListResult>("marketplace_catalog_list", {
           q: query.trim() || undefined,
@@ -207,6 +219,7 @@ export function MarketplaceWorkspaceView({
           }
         }
       }
+      await pluginsPromise;
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -518,6 +531,10 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-grid">
               {catalog.map((item) => {
                 const chips = summarizeCountsChips(item.counts, tr);
+                const localPluginVer = item.kind === "plugin" ? installedPluginsBySlug[item.slug] : undefined;
+                const pluginVersionState = item.kind === "plugin"
+                  ? resolvePluginVersionState(item.version, localPluginVer)
+                  : "not_installed";
                 return (
                   <article key={`${item.source}:${item.slug}`} className="kl-market-card">
                     <div className="kl-market-card-head">
@@ -538,6 +555,17 @@ export function MarketplaceWorkspaceView({
                           </span>
                           {item.official && (
                             <span className="kl-market-badge" data-tone="official">{tr("官方精选", "Official")}</span>
+                          )}
+                          {pluginVersionState === "upgrade" && (
+                            <span className="kl-market-badge" data-tone="warn">{tr("有更新", "Update")}</span>
+                          )}
+                          {pluginVersionState === "up_to_date" && (
+                            <span className="kl-market-badge" data-tone="official">{tr("已是最新", "Up to Date")}</span>
+                          )}
+                          {pluginVersionState === "local_newer" && (
+                            <span className="kl-market-badge">
+                              {tr("本地 v{version}", "Local v{version}", { version: localPluginVer ?? "" })}
+                            </span>
                           )}
                           <span>@{item.authorName}</span>
                           <span>v{item.version}</span>
@@ -593,10 +621,20 @@ export function MarketplaceWorkspaceView({
                         </Button>
                         <Button
                           size="small"
-                          variant="filled"
+                          variant={
+                            item.kind === "plugin" && (pluginVersionState === "up_to_date" || pluginVersionState === "local_newer")
+                              ? "glass"
+                              : "filled"
+                          }
                           onClick={() => onOpenInspect({ slug: item.slug })}
                         >
-                          {item.kind === "plugin" ? tr("查看 & 安装", "Inspect & Install") : tr("查看 & Remix", "Inspect & Remix")}
+                          {item.kind === "plugin"
+                            ? pluginVersionState === "upgrade"
+                              ? tr("查看 & 更新", "Inspect & Update")
+                              : (pluginVersionState === "up_to_date" || pluginVersionState === "local_newer")
+                                ? tr("查看详情", "View Details")
+                                : tr("查看 & 安装", "Inspect & Install")
+                            : tr("查看 & Remix", "Inspect & Remix")}
                         </Button>
                       </div>
                     </div>
@@ -675,6 +713,10 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-grid">
               {spaceItems.map((item) => {
                 const chips = summarizeCountsChips(item.counts, tr);
+                const localPluginVer = item.kind === "plugin" ? installedPluginsBySlug[item.slug] : undefined;
+                const pluginVersionState = item.kind === "plugin"
+                  ? resolvePluginVersionState(item.version, localPluginVer)
+                  : "not_installed";
                 return (
                   <article key={`space:${item.id}`} className="kl-market-card">
                     <div className="kl-market-card-head">
@@ -695,6 +737,17 @@ export function MarketplaceWorkspaceView({
                           </span>
                           {item.spacePinned && (
                             <span className="kl-market-badge" data-tone="official">{tr("空间置顶", "Pinned")}</span>
+                          )}
+                          {pluginVersionState === "upgrade" && (
+                            <span className="kl-market-badge" data-tone="warn">{tr("有更新", "Update")}</span>
+                          )}
+                          {pluginVersionState === "up_to_date" && (
+                            <span className="kl-market-badge" data-tone="official">{tr("已是最新", "Up to Date")}</span>
+                          )}
+                          {pluginVersionState === "local_newer" && (
+                            <span className="kl-market-badge">
+                              {tr("本地 v{version}", "Local v{version}", { version: localPluginVer ?? "" })}
+                            </span>
                           )}
                           <span>@{item.updatedByName || item.authorName}</span>
                           <span>v{item.version}</span>
@@ -762,7 +815,11 @@ export function MarketplaceWorkspaceView({
                         </Button>
                         <Button
                           size="small"
-                          variant="filled"
+                          variant={
+                            item.kind === "plugin" && (pluginVersionState === "up_to_date" || pluginVersionState === "local_newer")
+                              ? "glass"
+                              : "filled"
+                          }
                           onClick={() =>
                             onOpenInspect({
                               slug: item.slug,
@@ -771,7 +828,13 @@ export function MarketplaceWorkspaceView({
                             })
                           }
                         >
-                          {item.kind === "plugin" ? tr("查看 & 安装", "Inspect & Install") : tr("查看 & 安装", "Inspect & Install")}
+                          {item.kind === "plugin"
+                            ? pluginVersionState === "upgrade"
+                              ? tr("查看 & 更新", "Inspect & Update")
+                              : (pluginVersionState === "up_to_date" || pluginVersionState === "local_newer")
+                                ? tr("查看详情", "View Details")
+                                : tr("查看 & 安装", "Inspect & Install")
+                            : tr("查看 & 安装", "Inspect & Install")}
                         </Button>
                       </div>
                     </div>
