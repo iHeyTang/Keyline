@@ -9,8 +9,10 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import {
   CLI_INSTALL_MAX_LOG_LINES,
@@ -890,8 +892,18 @@ interface PersistedProjectBindingsFile {
 export interface KeylinePluginImportSource {
   archiveBase64?: string;
   archiveBuffer?: Buffer;
+  archivePath?: string;
   directoryPath?: string;
   enable?: boolean;
+}
+
+function resolveLocalPluginPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return resolve(homedir(), trimmed.slice(2));
+  }
+  return resolve(trimmed);
 }
 
 export interface KeylinePluginRegistryOptions {
@@ -1651,9 +1663,26 @@ export class KeylinePluginRegistry {
     let format: "kplugin-zip-v1" | "directory";
     let entries: ZipReadEntry[];
 
-    if (source.archiveBuffer || source.archiveBase64) {
-      const buf = source.archiveBuffer
-        ?? Buffer.from(source.archiveBase64!.replace(/^data:[^;]+;base64,/, "").trim(), "base64");
+    if (source.archiveBuffer || source.archiveBase64 || source.archivePath?.trim()) {
+      let buf: Buffer;
+      if (source.archiveBuffer) {
+        buf = source.archiveBuffer;
+      } else if (source.archiveBase64) {
+        buf = Buffer.from(source.archiveBase64.replace(/^data:[^;]+;base64,/, "").trim(), "base64");
+      } else {
+        const targetFile = resolveLocalPluginPath(source.archivePath!);
+        if (!existsSync(targetFile)) {
+          throw new Error(`找不到指定的 .kplugin 插件包文件：${targetFile}`);
+        }
+        const stat = statSync(targetFile);
+        if (!stat.isFile()) {
+          throw new Error(`指定路径不是有效的 .kplugin 文件：${targetFile}`);
+        }
+        if (stat.size <= 0 || stat.size > MAX_PACKAGE_BYTES) {
+          throw new Error(`.kplugin 文件为空或超出 ${Math.round(MAX_PACKAGE_BYTES / (1024 * 1024))} MiB 大小限制。`);
+        }
+        buf = readFileSync(targetFile);
+      }
       if (!isZipBuffer(buf)) {
         throw new Error("导入的文件不是有效的 .kplugin (ZIP) 插件包。");
       }
@@ -1664,14 +1693,14 @@ export class KeylinePluginRegistry {
         maxSingleFileBytes: MAX_SINGLE_FILE_BYTES,
       });
     } else if (source.directoryPath?.trim()) {
-      const targetDir = resolve(source.directoryPath.trim());
-      if (!existsSync(targetDir) || !lstatSync(targetDir).isDirectory()) {
+      const targetDir = resolveLocalPluginPath(source.directoryPath);
+      if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
         throw new Error(`指定的插件目录不存在：${targetDir}`);
       }
       format = "directory";
       entries = collectPluginDirectoryEntries(targetDir);
     } else {
-      throw new Error("请提供 .kplugin 压缩包或本地插件目录路径。");
+      throw new Error("请提供 .kplugin 压缩包路径/内容或本地插件目录路径。");
     }
 
     for (const entry of entries) {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   buildSkillMarkdown,
@@ -1251,6 +1251,100 @@ export class AgentEngine {
       listPluginAgentTools: () => this.plugins.listPluginAgentTools(),
       callPluginAgentTool: (pluginSlug, toolName, args, context) =>
         this.plugins.callPluginAgentTool(pluginSlug, toolName, args, context),
+      onListPlugins: () => this.plugins.listPlugins(),
+      onInspectPlugin: (source) => this.plugins.inspectImport(source),
+      onInstallPlugin: async (source) => {
+        const saved = await this.plugins.importPlugin(source);
+        this.plugins.invalidateWorkspaceContextCache();
+        this.publish(this.snapshot());
+        return saved;
+      },
+      onTogglePlugin: async (slug, enabled) => {
+        const updated = await this.plugins.togglePlugin(slug, enabled);
+        this.plugins.invalidateWorkspaceContextCache();
+        this.publish(this.snapshot());
+        return updated;
+      },
+      onUninstallPlugin: async (slug, opts) => {
+        const res = await this.plugins.uninstallPlugin(slug, opts);
+        this.plugins.invalidateWorkspaceContextCache();
+        this.publish(this.snapshot());
+        return res;
+      },
+      onInspectPack: async (params) => {
+        await this.cloudService.init().catch(() => {});
+        if (params.archivePath?.trim()) {
+          const { path: resolvedPath, data } = readLocalArchiveFile(params.archivePath, ".kpack 模板包文件", 48 * 1024 * 1024);
+          return {
+            source: "file" as const,
+            archivePath: resolvedPath,
+            preview: inspectKpackArchive(this.store, data, this.plugins),
+          };
+        }
+        if (params.archiveBase64?.trim()) {
+          const b64 = validation(params.archiveBase64, ".kpack 模板包内容", 48 * 1024 * 1024);
+          return {
+            source: "file" as const,
+            preview: inspectKpackArchive(this.store, Buffer.from(b64, "base64"), this.plugins),
+          };
+        }
+        const slug = validation(params.slug, "模板标识", 128).trim();
+        const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
+        return {
+          source: downloaded.source,
+          preview: inspectKpackArchive(this.store, downloaded.archiveBuf, this.plugins),
+        };
+      },
+      onInstallPack: async (params) => {
+        await this.cloudService.init().catch(() => {});
+        let archiveBuf: Buffer;
+        let source: "cloud" | "file" = "file";
+        let sourceSlug = params.slug?.trim() || undefined;
+        let sourceAuthorName: string | undefined;
+        if (params.archivePath?.trim()) {
+          archiveBuf = readLocalArchiveFile(params.archivePath, ".kpack 模板包文件", 48 * 1024 * 1024).data;
+          source = "file";
+        } else if (params.archiveBase64?.trim()) {
+          const b64 = validation(params.archiveBase64, ".kpack 模板包内容", 48 * 1024 * 1024);
+          archiveBuf = Buffer.from(b64, "base64");
+          source = "file";
+        } else {
+          const slug = validation(params.slug, "模板标识", 128).trim();
+          const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
+          archiveBuf = downloaded.archiveBuf;
+          source = downloaded.source;
+          sourceSlug = slug;
+          sourceAuthorName = downloaded.detail?.authorName || undefined;
+        }
+        const installed = await installKpackArchive(
+          this.store,
+          archiveBuf,
+          {
+            conflictMode: params.conflictMode ?? "rename_copy",
+            selectedPartnerKeys: params.selectedPartnerKeys,
+            selectedPlaybookKeys: params.selectedPlaybookKeys,
+            selectedToolSlugs: params.selectedToolSlugs,
+            selectedSkillIds: params.selectedSkillIds,
+            selectedAutomationKeys: params.selectedAutomationKeys,
+            selectedPluginSlugs: params.selectedPluginSlugs,
+            source,
+            sourceSlug,
+            sourceAuthorName,
+          },
+          this.plugins,
+        );
+        for (const t of installed.created.tools) {
+          this.a2uiSessions.closeSessionsForTool(t.id);
+        }
+        if (installed.created.plugins.length > 0) {
+          this.plugins.invalidateWorkspaceContextCache();
+        }
+        if (source === "cloud" && sourceSlug) {
+          void this.marketplaceClient.recordCloudInstall(sourceSlug);
+        }
+        this.publish(this.snapshot());
+        return installed;
+      },
       asyncCommands: this.asyncCommands,
       resolveWorkspaceEnv: (runId) => this.workspaceSessions.get(runId)?.env,
       onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
@@ -2749,8 +2843,11 @@ export class AgentEngine {
           ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
             ? { archiveBase64: args.archiveBase64.trim() }
             : {}),
+          ...(typeof args.archivePath === "string" && args.archivePath.trim()
+            ? { archivePath: validation(args.archivePath, ".kplugin 文件路径", 1024).trim() }
+            : {}),
           ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
-            ? { directoryPath: args.directoryPath.trim() }
+            ? { directoryPath: validation(args.directoryPath, "插件目录路径", 1024).trim() }
             : {}),
         });
       }
@@ -2759,11 +2856,15 @@ export class AgentEngine {
           ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
             ? { archiveBase64: args.archiveBase64.trim() }
             : {}),
+          ...(typeof args.archivePath === "string" && args.archivePath.trim()
+            ? { archivePath: validation(args.archivePath, ".kplugin 文件路径", 1024).trim() }
+            : {}),
           ...(typeof args.directoryPath === "string" && args.directoryPath.trim()
-            ? { directoryPath: args.directoryPath.trim() }
+            ? { directoryPath: validation(args.directoryPath, "插件目录路径", 1024).trim() }
             : {}),
           ...(typeof args.enable === "boolean" ? { enable: args.enable } : {}),
         }).then((saved) => {
+          this.plugins.invalidateWorkspaceContextCache();
           this.publish(this.snapshot());
           return saved;
         });
@@ -2771,6 +2872,7 @@ export class AgentEngine {
       case "plugin_toggle": {
         const slug = validation(args.slug, "插件标识", 80);
         return this.plugins.togglePlugin(slug, Boolean(args.enabled)).then((updated) => {
+          this.plugins.invalidateWorkspaceContextCache();
           this.publish(this.snapshot());
           return updated;
         });
@@ -2778,6 +2880,7 @@ export class AgentEngine {
       case "plugin_uninstall": {
         const slug = validation(args.slug, "插件标识", 80);
         return this.plugins.uninstallPlugin(slug, { purgeData: args.purgeData === true }).then((res) => {
+          this.plugins.invalidateWorkspaceContextCache();
           this.publish(this.snapshot());
           return res;
         });
@@ -4202,7 +4305,11 @@ export class AgentEngine {
         const existingTools = this.store.workspace.listTools();
         if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
           const sourceDir = validation(args.sourceDir, "小工具文件夹路径", 1024).trim();
-          return inspectMicroToolImport({ kind: "directory", sourceDir }, existingTools);
+          return inspectMicroToolImport({ kind: "directory", sourceDir: expandLocalUserPath(sourceDir) }, existingTools);
+        }
+        if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+          const { data } = readLocalArchiveFile(args.archivePath, ".ktool 工具包文件", 32 * 1024 * 1024);
+          return inspectMicroToolImport({ kind: "archive", data }, existingTools);
         }
         if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
           const b64 = validation(args.archiveBase64, ".ktool 工具包内容", 48 * 1024 * 1024);
@@ -4213,10 +4320,10 @@ export class AgentEngine {
           const rawJson = validation(args.rawJson, ".ktool 工具包内容", 32 * 1024 * 1024);
           return inspectMicroToolImport({ kind: "archive", data: Buffer.from(rawJson, "utf8") }, existingTools);
         }
-        throw new Error("请提供要预览的 .ktool 包内容或本地工具文件夹路径。");
+        throw new Error("请提供要预览的 .ktool 文件路径/内容或本地工具文件夹路径。");
       }
       case "tool_import_package": {
-        const sourceDir = validation(args.sourceDir, "小工具文件夹路径", 1024).trim();
+        const sourceDir = expandLocalUserPath(validation(args.sourceDir, "小工具文件夹路径", 1024).trim());
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
         const input = importMicroToolPackage(sourceDir, rootToolsDir, "community_package");
         if (args.projectId !== undefined) {
@@ -4233,7 +4340,9 @@ export class AgentEngine {
       case "tool_import_ktool": {
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
         let payload: Buffer | string;
-        if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+        if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+          payload = readLocalArchiveFile(args.archivePath, ".ktool 工具包文件", 32 * 1024 * 1024).data;
+        } else if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
           const b64 = validation(args.archiveBase64, ".ktool 工具包内容", 48 * 1024 * 1024);
           payload = Buffer.from(b64, "base64");
         } else {
@@ -6810,6 +6919,16 @@ export class AgentEngine {
       case "marketplace_inspect_template": {
         return (async () => {
           await this.cloudService.init().catch(() => {});
+          if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+            const { path: resolvedPath, data } = readLocalArchiveFile(args.archivePath, ".kpack 模板包文件", 48 * 1024 * 1024);
+            const preview = inspectKpackArchive(this.store, data, this.plugins);
+            return {
+              source: "file" as const,
+              archivePath: resolvedPath,
+              preview,
+              ...(args.includeBase64 === true ? { archiveBase64: data.toString("base64") } : {}),
+            };
+          }
           if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
             const b64 = validation(args.archiveBase64, "模板或插件文件内容", 48 * 1024 * 1024);
             const preview = inspectKpackArchive(this.store, Buffer.from(b64, "base64"), this.plugins);
@@ -6849,7 +6968,10 @@ export class AgentEngine {
           let sourceSlug = typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined;
           let sourceAuthorName = typeof args.authorName === "string" && args.authorName.trim() ? args.authorName.trim() : undefined;
 
-          if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+          if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+            archiveBuf = readLocalArchiveFile(args.archivePath, ".kpack 模板包文件", 48 * 1024 * 1024).data;
+            source = "file";
+          } else if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
             const b64 = validation(args.archiveBase64, "模板或插件文件内容", 48 * 1024 * 1024);
             archiveBuf = Buffer.from(b64, "base64");
           } else {
@@ -6883,6 +7005,9 @@ export class AgentEngine {
 
           for (const t of installed.created.tools) {
             this.a2uiSessions.closeSessionsForTool(t.id);
+          }
+          if (installed.created.plugins.length > 0) {
+            this.plugins.invalidateWorkspaceContextCache();
           }
           if (source === "cloud" && sourceSlug) {
             void this.marketplaceClient.recordCloudInstall(sourceSlug);
@@ -17591,4 +17716,33 @@ export class AgentEngine {
     this.foregroundRunWaiters.clear();
     void this.mcp.close();
   }
+}
+
+function expandLocalUserPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return resolve(homedir(), trimmed.slice(2));
+  }
+  return resolve(trimmed);
+}
+
+function readLocalArchiveFile(
+  rawPath: unknown,
+  label: string,
+  maxBytes: number,
+): { path: string; data: Buffer } {
+  const pathText = validation(rawPath, `${label}路径`, 1024).trim();
+  const resolvedPath = expandLocalUserPath(pathText);
+  if (!existsSync(resolvedPath)) {
+    throw new Error(`找不到指定的${label}：${resolvedPath}`);
+  }
+  const stat = statSync(resolvedPath);
+  if (!stat.isFile()) {
+    throw new Error(`指定路径不是有效的${label}：${resolvedPath}`);
+  }
+  if (stat.size <= 0 || stat.size > maxBytes) {
+    throw new Error(`${label}为空或超出 ${Math.round(maxBytes / (1024 * 1024))} MiB 大小限制。`);
+  }
+  return { path: resolvedPath, data: readFileSync(resolvedPath) };
 }

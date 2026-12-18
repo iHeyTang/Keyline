@@ -101,6 +101,16 @@ import type {
   IndependentVerifyRequest,
   IndependentVerifyResult,
 } from "../independent-verify.ts";
+import type {
+  KeylinePluginImportPreview,
+  KeylinePluginRecord,
+} from "../plugins/types.ts";
+import type { KeylinePluginImportSource } from "../plugins/plugin-registry.ts";
+import type {
+  InstallKpackResult,
+  KpackConflictMode,
+  KpackInstallPreview,
+} from "../template-pack.ts";
 import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
@@ -525,6 +535,28 @@ export interface McpBridgeCallbacks {
     message: string;
   }>;
   onMcpServerDelete?: (id: string) => Promise<{ deleted: boolean }>;
+  onListPlugins?: () => KeylinePluginRecord[];
+  onInspectPlugin?: (source: KeylinePluginImportSource) => KeylinePluginImportPreview;
+  onInstallPlugin?: (source: KeylinePluginImportSource) => Promise<KeylinePluginRecord>;
+  onTogglePlugin?: (slug: string, enabled: boolean) => Promise<KeylinePluginRecord>;
+  onUninstallPlugin?: (slug: string, opts?: { purgeData?: boolean }) => Promise<{ removed: boolean }>;
+  onInspectPack?: (params: {
+    archivePath?: string;
+    archiveBase64?: string;
+    slug?: string;
+  }) => Promise<{ source: "cloud" | "file"; archivePath?: string; preview: KpackInstallPreview }>;
+  onInstallPack?: (params: {
+    archivePath?: string;
+    archiveBase64?: string;
+    slug?: string;
+    conflictMode?: KpackConflictMode;
+    selectedPartnerKeys?: string[];
+    selectedPlaybookKeys?: string[];
+    selectedToolSlugs?: string[];
+    selectedSkillIds?: string[];
+    selectedAutomationKeys?: string[];
+    selectedPluginSlugs?: string[];
+  }) => Promise<InstallKpackResult>;
   onToolsetUnlocked?: (event: {
     runId: string;
     channelId: string;
@@ -568,6 +600,9 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "keyline_list_tools",
   "keyline_render_tool",
   "keyline_inspect_tool_package",
+  "keyline_list_plugins",
+  "keyline_inspect_plugin",
+  "keyline_inspect_pack",
   "schedule_list",
   "watcher_list",
   "quick_action_list",
