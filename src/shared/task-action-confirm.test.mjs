@@ -57,10 +57,10 @@ test("task rail hover actions, header status bar actions, and project move picke
 
   // Task detail header bar and compact overflow menu route disposition changes through TaskActionConfirmPopover
   assert.match(xraySrc, /<TaskActionConfirmPopover\b/);
-  assert.match(xraySrc, /openActionConfirm\("shelve",\s*e\.currentTarget\)/);
-  assert.match(xraySrc, /openActionConfirm\("resume",\s*e\.currentTarget\)/);
-  assert.match(xraySrc, /openActionConfirm\("reopen",\s*e\.currentTarget\)/);
-  assert.match(xraySrc, /openActionConfirm\("complete",\s*e\.currentTarget\)/);
+  assert.match(xraySrc, /openActionConfirm\("shelve",\s*(?:e\.currentTarget|anchorEl \?\? headerMoreBtnRef\.current)\)/);
+  assert.match(xraySrc, /openActionConfirm\("resume",\s*(?:e\.currentTarget|anchorEl \?\? headerMoreBtnRef\.current)\)/);
+  assert.match(xraySrc, /openActionConfirm\("reopen",\s*(?:e\.currentTarget|anchorEl \?\? headerMoreBtnRef\.current)\)/);
+  assert.match(xraySrc, /openActionConfirm\("complete",\s*(?:e\.currentTarget|anchorEl \?\? headerMoreBtnRef\.current)\)/);
 
   // Project move popover confirms before applying project change
   assert.match(pickerSrc, /const \[pendingTarget,\s*setPendingTarget\]/);
