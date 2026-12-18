@@ -117,6 +117,7 @@ test("thread stops cleanly at the agent reply without host handoff footer or dup
   assert.equal(xraySrc.includes("MatterTurnLedgerDeltaBadge"), false, "async in-stream progress bar is removed from chat thread");
   assert.equal(xraySrc.includes("MatterLedgerContextStrip"), false, "duplicate pinned context strip above chat thread is removed");
   assert.equal(ledgerSrc.includes("pp-overview-progress-bar"), false, "fake percentage progress bar is removed from overview panel");
+  assert.equal(ledgerSrc.includes("pp-overview-tabs"), false, "nested secondary tabs are removed from minimalist single-page overview");
   assert.equal(xraySrc.includes("MatterReplyInteractionProvider"), true, "thread wraps replies in MatterReplyInteractionProvider for inline A2UI & cards");
   assert.equal(xraySrc.includes("ledgerStats.headerChipLabel"), true, "top header shows actionable open-loop / scope-drift chip when needed");
   assert.equal(mdSrc.includes("InlineA2UICard"), true, "AgentMarkdown renders inline ```a2ui agent receipts");

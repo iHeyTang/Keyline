@@ -132,9 +132,8 @@ import {
   MatterLedgerOverviewBoard,
 } from "./MatterLedgerPanel";
 import {
-  resolveDefaultOverviewTab,
   summarizeLedgerPresentation,
-  type MatterOverviewTabId,
+  type MatterOverviewSectionId,
 } from "../shared/matter-ledger-presentation";
 import { useI18n, tr, getIntlLocale } from "../shared/i18n";
 
@@ -765,7 +764,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [switcherRoleFilter, setSwitcherRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
-  const [overviewTab, setOverviewTab] = useState<MatterOverviewTabId | null>(null);
+  const [overviewFocus, setOverviewFocus] = useState<{ section: MatterOverviewSectionId; seq: number } | null>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [threadReceiptsData, setThreadReceiptsData] = useState<{
     matterId: string;
@@ -1602,7 +1601,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   useEffect(() => {
     setRetryEnginePickerOpen(false);
-    setOverviewTab(null);
+    setOverviewFocus(null);
     setLedgerError(null);
   }, [matterId, matter?.disposition, matter?.matterPhase]);
 
@@ -2064,28 +2063,21 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
   const subtaskProgress = summarizeMatterSubtasks(subtasks);
   const hasRunningSubtask = subtaskProgress.running > 0;
-  const defaultOverviewTab = resolveDefaultOverviewTab({
-    itemCount: ledgerStats.totalItems,
-    unfinishedItemCount: ledgerStats.unfinishedCount,
-    deliverableCount: ledgerStats.totalDeliverables,
-    openDeliverableCount: ledgerStats.openDeliverableCount,
-    subtaskCount: subtasks.length,
-    decisionCount: ledgerStats.decisionCount,
-  });
-  const effectiveOverviewTab: MatterOverviewTabId = overviewTab ?? defaultOverviewTab;
-  const openOverviewOnTab = (tab?: MatterOverviewTabId) => {
-    if (tab) setOverviewTab(tab);
+  const openOverviewOnSection = (section?: MatterOverviewSectionId) => {
+    if (section) {
+      setOverviewFocus((prev) => ({ section, seq: (prev?.seq ?? 0) + 1 }));
+    }
     if (!embedded) {
       taskSidebar.openExtension("overview");
     }
   };
   const handleToggleSubtasksOverview = () => {
     const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
-    if (isOverviewOpen && effectiveOverviewTab === "subtasks") {
+    if (isOverviewOpen && overviewFocus?.section === "subtasks") {
       taskSidebar.setOpen(false);
       return;
     }
-    openOverviewOnTab("subtasks");
+    openOverviewOnSection("subtasks");
   };
   const hasRunningTurn = Object.values(runsByTask).some((r) => r.status === "running");
   const isStoppingRoot = stoppingTaskId === matter.task.id;
@@ -2502,16 +2494,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   };
 
-  const handleOpenLedgerOverview = (targetTab?: MatterOverviewTabId) => {
-    const preferredTab: MatterOverviewTabId = targetTab
-      ?? (ledgerStats.headerChipLabel
-        ? ledgerStats.headerChipTab
-        : ledgerStats.totalItems > 0
-          ? "items"
-          : ledgerStats.totalDeliverables > 0
-            ? "deliverables"
-            : defaultOverviewTab);
-    openOverviewOnTab(preferredTab);
+  const handleOpenLedgerOverview = (targetSection?: MatterOverviewSectionId) => {
+    openOverviewOnSection(targetSection ?? ledgerStats.headerChipSection);
   };
 
   const handleOpenNewTaskFromMatter = useCallback((prefill: MatterNewTaskPrefill) => {
@@ -4363,10 +4347,21 @@ export const MatterXrayView = memo(function MatterXrayView({
     );
   }
 
+  const overviewTaskInfoSummary = (() => {
+    const parts: string[] = [];
+    const ownerName = owner?.name ?? matter.ownerAgentId;
+    if (ownerName) parts.push(ownerName);
+    const currentProj = matter.task.projectId
+      ? projects.find((p) => p.id === matter.task.projectId)
+      : undefined;
+    if (currentProj?.name) parts.push(currentProj.name);
+    return parts.join(" · ");
+  })();
+
   const taskOverviewExtension: ConversationSidebarExtension = {
     id: "overview",
     label: tr("概览", "Overview"),
-    badge: subtaskProgress.overviewBadgeCount ?? (ledgerStats.openLoopCount > 0 ? ledgerStats.openLoopCount : undefined),
+    badge: subtaskProgress.overviewBadgeCount ?? ledgerStats.overviewBadgeCount,
     renderHeaderActions: ({ usesExternalHeader }) => (
       <Tooltip content={tr("刷新任务信息", "Refresh task details")} placement="down" renderAnchor={(props) => (
         <button
@@ -4389,11 +4384,11 @@ export const MatterXrayView = memo(function MatterXrayView({
           <MatterLedgerOverviewBoard
             matterKey={matter.task.id}
             ledger={workingLedger}
-            activeTab={effectiveOverviewTab}
-            onSelectTab={setOverviewTab}
+            focusSection={overviewFocus}
             subtaskCount={subtasks.length}
             subtaskCountLabel={subtaskProgress.overviewCountLabel}
             hasRunningSubtask={hasRunningSubtask}
+            taskInfoSummary={overviewTaskInfoSummary}
             busy={ledgerBusy || instructing}
             curating={Boolean(xray?.overviewCurating || matter?.overviewCurating || ledgerBusy)}
             curateError={ledgerError}
@@ -4760,8 +4755,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 />
               )}
               {ledgerStats.headerChipLabel && (() => {
-                const chipTargetTab = ledgerStats.headerChipTab;
-                const isChipTabActive = isOverviewOpen && effectiveOverviewTab === chipTargetTab;
+                const chipTargetSection = ledgerStats.headerChipSection;
                 const chipTooltip = workingLedger?.scopeDrift
                   ? tr(
                       "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
@@ -4770,7 +4764,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     )
                   : [
                       ...(ledgerStats.openLoopWarning ? [ledgerStats.openLoopWarning] : []),
-                      isChipTabActive
+                      isOverviewOpen
                         ? tr("点击收起右侧任务概览", "Click to collapse task overview")
                         : tr("点击展开右侧任务概览", "Click to open task overview"),
                     ].join("\n");
@@ -4783,14 +4777,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                         {...props}
                         type="button"
                         className="pp-header-subtasks-btn"
-                        data-active={isChipTabActive || undefined}
+                        data-active={isOverviewOpen || undefined}
                         data-tone={ledgerStats.headerChipTone ?? undefined}
-                        aria-expanded={isChipTabActive}
+                        aria-expanded={isOverviewOpen}
                         onClick={() => {
-                          if (isChipTabActive) {
+                          if (isOverviewOpen) {
                             taskSidebar.setOpen(false);
                           } else {
-                            handleOpenLedgerOverview(chipTargetTab);
+                            handleOpenLedgerOverview(chipTargetSection);
                           }
                         }}
                       >
@@ -4798,7 +4792,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           <span className="pp-ledger-dot" data-tone={ledgerStats.headerChipTone} aria-hidden="true" />
                         )}
                         <span>{ledgerStats.headerChipLabel}</span>
-                        <span className="pp-header-subtasks-chev" data-open={isChipTabActive || undefined} aria-hidden="true">›</span>
+                        <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
                       </button>
                     )}
                   />

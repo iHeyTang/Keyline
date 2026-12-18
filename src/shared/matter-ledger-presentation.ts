@@ -86,6 +86,35 @@ export const LEDGER_DECISION_KIND_META: Record<
   constraint: { get label() { return tr("约定", "Constraint"); }, tone: "muted" },
 };
 
+const EXTERNAL_HTTP_RE = /^https?:\/\//i;
+const LOCAL_KEYLINE_DOC_OR_ART_RE = /^keyline:\/\/(?:doc|artifact)\//i;
+
+/**
+ * Filter out local Keyline docs/artifacts (managed by the dedicated "Files" tab)
+ * and local Git commits / local-only branch names (managed by Git / Worktree),
+ * keeping only real external deliverables/links (MR/PR or external https:// links).
+ */
+export function isExternalLedgerDeliverable(
+  del: Pick<MatterLedgerDeliverable, "id" | "kind" | "href">,
+): boolean {
+  const href = del.href?.trim();
+  if (href && LOCAL_KEYLINE_DOC_OR_ART_RE.test(href)) return false;
+  if (del.id && (del.id.startsWith("doc:") || del.id.startsWith("art:"))) return false;
+  if (del.kind === "commit") return false;
+  if (del.kind === "branch" && (!href || !EXTERNAL_HTTP_RE.test(href))) return false;
+  if ((del.kind === "doc" || del.kind === "artifact") && (!href || !EXTERNAL_HTTP_RE.test(href))) {
+    return false;
+  }
+  return true;
+}
+
+export function isOpenMergeDeliverable(
+  del: Pick<MatterLedgerDeliverable, "kind" | "status">,
+): boolean {
+  return (del.kind === "mr" || del.kind === "pr")
+    && (del.status === "open" || del.status === "draft");
+}
+
 export interface MatterLedgerPresentation {
   hasContent: boolean;
   totalItems: number;
@@ -96,16 +125,18 @@ export interface MatterLedgerPresentation {
   deferredCount: number;
   blockedCount: number;
   unfinishedCount: number;
+  externalDeliverables: MatterLedgerDeliverable[];
   totalDeliverables: number;
   openDeliverableCount: number;
   draftDeliverableCount: number;
   decisionCount: number;
   hasScopeDrift: boolean;
   openLoopCount: number;
+  overviewBadgeCount: number | undefined;
   activeFocusItem?: MatterLedgerItem;
   headerChipLabel: string;
   headerChipTone: LedgerTone | null;
-  headerChipTab: MatterOverviewTabId;
+  headerChipSection: MatterOverviewSectionId;
   compactGlobalLabel: string;
   openLoopWarning: string | null;
   deltaByTaskId: Map<string, MatterLedgerTurnDelta>;
@@ -124,15 +155,17 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
       deferredCount: 0,
       blockedCount: 0,
       unfinishedCount: 0,
+      externalDeliverables: [],
       totalDeliverables: 0,
       openDeliverableCount: 0,
       draftDeliverableCount: 0,
       decisionCount: 0,
       hasScopeDrift: false,
       openLoopCount: 0,
+      overviewBadgeCount: undefined,
       headerChipLabel: "",
       headerChipTone: null,
-      headerChipTab: "info",
+      headerChipSection: "info",
       compactGlobalLabel: "",
       openLoopWarning: null,
       deltaByTaskId,
@@ -154,13 +187,12 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
     else if (item.status === "blocked") blockedCount += 1;
   }
 
+  const externalDeliverables = ledger.deliverables.filter((del) => isExternalLedgerDeliverable(del));
   let openDeliverableCount = 0;
   let draftDeliverableCount = 0;
-  for (const del of ledger.deliverables) {
-    if (del.status === "draft") {
-      draftDeliverableCount += 1;
-      openDeliverableCount += 1;
-    } else if (del.status === "open") {
+  for (const del of externalDeliverables) {
+    if (isOpenMergeDeliverable(del)) {
+      if (del.status === "draft") draftDeliverableCount += 1;
       openDeliverableCount += 1;
     }
   }
@@ -170,28 +202,31 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
   }
 
   const totalItems = ledger.items.length;
-  const totalDeliverables = ledger.deliverables.length;
+  const totalDeliverables = externalDeliverables.length;
   const decisionCount = ledger.decisions.length;
   const unfinishedCount = partialCount + inProgressCount + todoCount + blockedCount;
   const hasContent = totalItems > 0 || totalDeliverables > 0;
   const hasScopeDrift = Boolean(ledger.scopeDrift);
   const openLoopCount = unfinishedCount + openDeliverableCount;
+  const overviewBadgeCount = unfinishedCount > 0
+    ? unfinishedCount
+    : (openDeliverableCount > 0 ? openDeliverableCount : undefined);
   const activeFocusItem = ledger.activeFocusItemId
     ? ledger.items.find((it) => it.id === ledger.activeFocusItemId)
     : undefined;
 
   let headerChipLabel = "";
   let headerChipTone: LedgerTone | null = null;
-  let headerChipTab: MatterOverviewTabId = totalItems > 0
+  let headerChipSection: MatterOverviewSectionId = totalItems > 0
     ? "items"
     : totalDeliverables > 0
-      ? "deliverables"
+      ? "links"
       : "info";
 
   if (hasScopeDrift) {
     headerChipLabel = tr("偏离主线 · 可拆分", "Scope Drift · Split");
     headerChipTone = "warn";
-    headerChipTab = "items";
+    headerChipSection = "items";
   } else if (blockedCount > 0) {
     headerChipLabel = openDeliverableCount > 0
       ? tr("{blocked} 阻塞 · {open} 未合入", "{blocked} blocked · {open} unmerged", {
@@ -200,15 +235,15 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
         })
       : tr("{count} 项阻塞", "{count} blocked", { count: blockedCount });
     headerChipTone = "error";
-    headerChipTab = "items";
+    headerChipSection = "items";
   } else if (openDeliverableCount > 0) {
     headerChipLabel = tr("{count} 个未合入", "{count} unmerged", { count: openDeliverableCount });
     headerChipTone = "busy";
-    headerChipTab = "deliverables";
+    headerChipSection = "links";
   } else if (unfinishedCount > 0) {
     headerChipLabel = tr("待办 {count}", "{count} to do", { count: unfinishedCount });
     headerChipTone = "muted";
-    headerChipTab = "items";
+    headerChipSection = "items";
   }
 
   const globalParts: string[] = [];
@@ -222,26 +257,19 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
   if (openDeliverableCount > 0) {
     globalParts.push(
       openDeliverableCount === 1
-        ? tr("{count} 个未合入产出", "1 open deliverable", { count: openDeliverableCount })
-        : tr("{count} 个未合入产出", "{count} open deliverables", { count: openDeliverableCount }),
+        ? tr("{count} 个未合入 MR/PR", "1 unmerged MR/PR", { count: openDeliverableCount })
+        : tr("{count} 个未合入 MR/PR", "{count} unmerged MRs/PRs", { count: openDeliverableCount }),
     );
   } else if (totalDeliverables > 0) {
     globalParts.push(
       totalDeliverables === 1
-        ? tr("{count} 个产出", "1 deliverable", { count: totalDeliverables })
-        : tr("{count} 个产出", "{count} deliverables", { count: totalDeliverables }),
+        ? tr("{count} 个外部链接", "1 external link", { count: totalDeliverables })
+        : tr("{count} 个外部链接", "{count} external links", { count: totalDeliverables }),
     );
   }
   const compactGlobalLabel = globalParts.join(" · ");
 
   const openLoopParts: string[] = [];
-  if (openDeliverableCount > 0) {
-    openLoopParts.push(
-      openDeliverableCount === 1
-        ? tr("{count} 个外部产出尚未合入", "1 external deliverable not yet merged", { count: openDeliverableCount })
-        : tr("{count} 个外部产出尚未合入", "{count} external deliverables not yet merged", { count: openDeliverableCount }),
-    );
-  }
   if (blockedCount > 0) {
     openLoopParts.push(
       blockedCount === 1
@@ -249,23 +277,23 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
         : tr("{count} 项阻塞", "{count} blocked", { count: blockedCount }),
     );
   }
-  if (partialCount + inProgressCount > 0) {
-    const pendingCount = partialCount + inProgressCount;
+  if (openDeliverableCount > 0) {
     openLoopParts.push(
-      pendingCount === 1
-        ? tr("{count} 项待补全", "1 incomplete", { count: pendingCount })
-        : tr("{count} 项待补全", "{count} incomplete", { count: pendingCount }),
+      openDeliverableCount === 1
+        ? tr("{count} 个未合入", "1 unmerged", { count: openDeliverableCount })
+        : tr("{count} 个未合入", "{count} unmerged", { count: openDeliverableCount }),
     );
   }
-  if (todoCount > 0) {
+  const nonBlockedOpen = partialCount + inProgressCount + todoCount;
+  if (nonBlockedOpen > 0) {
     openLoopParts.push(
-      todoCount === 1
-        ? tr("{count} 项待开始", "1 to do", { count: todoCount })
-        : tr("{count} 项待开始", "{count} to do", { count: todoCount }),
+      nonBlockedOpen === 1
+        ? tr("{count} 项待办", "1 to do", { count: nonBlockedOpen })
+        : tr("{count} 项待办", "{count} to do", { count: nonBlockedOpen }),
     );
   }
   const openLoopWarning = openLoopParts.length > 0
-    ? tr("未闭环：{details}", "Open loops: {details}", { details: openLoopParts.join(" · ") })
+    ? openLoopParts.join(" · ")
     : null;
 
   return {
@@ -278,16 +306,18 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
     deferredCount,
     blockedCount,
     unfinishedCount,
+    externalDeliverables,
     totalDeliverables,
     openDeliverableCount,
     draftDeliverableCount,
     decisionCount,
     hasScopeDrift,
     openLoopCount,
+    overviewBadgeCount,
     ...(activeFocusItem ? { activeFocusItem } : {}),
     headerChipLabel,
     headerChipTone,
-    headerChipTab,
+    headerChipSection,
     compactGlobalLabel,
     openLoopWarning,
     deltaByTaskId,
@@ -341,24 +371,4 @@ export function buildSyncLedgerPrompt(): string {
   );
 }
 
-export type MatterOverviewTabId = "items" | "deliverables" | "subtasks" | "info";
-
-/**
- * Pick the most helpful default secondary tab inside the Matter Overview sidebar
- * so the user lands immediately on actionable content instead of an empty tab.
- */
-export function resolveDefaultOverviewTab(params: {
-  itemCount: number;
-  unfinishedItemCount: number;
-  deliverableCount: number;
-  openDeliverableCount: number;
-  subtaskCount: number;
-  decisionCount?: number;
-}): MatterOverviewTabId {
-  if (params.unfinishedItemCount > 0) return "items";
-  if (params.itemCount === 0 && params.openDeliverableCount > 0) return "deliverables";
-  if (params.itemCount > 0) return "items";
-  if (params.deliverableCount > 0) return "deliverables";
-  if (params.subtaskCount > 0) return "subtasks";
-  return "info";
-}
+export type MatterOverviewSectionId = "items" | "links" | "subtasks" | "info";

@@ -6,11 +6,12 @@ import {
   buildContinueItemPrompt,
   buildSyncLedgerPrompt,
   buildVerifyDeliverablesPrompt,
-  resolveDefaultOverviewTab,
+  isExternalLedgerDeliverable,
+  isOpenMergeDeliverable,
   summarizeLedgerPresentation,
 } from "./matter-ledger-presentation.ts";
 
-test("summarizeLedgerPresentation computes accurate open-loop signals, counts, warning, and turn delta map", () => {
+test("summarizeLedgerPresentation dedupes local docs/artifacts/commits and computes accurate open-loop signals", () => {
   const ledger = {
     version: 3,
     activeFocusItemId: "item-2",
@@ -22,9 +23,13 @@ test("summarizeLedgerPresentation computes accurate open-loop signals, counts, w
       { id: "item-5", title: "5. 内购", status: "deferred", sourceTaskId: "t1", updatedAt: 10, source: "agent" },
     ],
     deliverables: [
+      { id: "doc:local-1", kind: "doc", label: "交互重构设计方案", status: "draft", href: "keyline://doc/local-1", updatedAt: 20, source: "auto" },
+      { id: "art:local-2", kind: "artifact", label: "设计附件.png", status: "ready", href: "keyline://artifact/local-2", updatedAt: 20, source: "auto" },
+      { id: "del-commit", kind: "commit", label: "iOS 关联原型提交 5e94d32", status: "ready", updatedAt: 20, source: "auto" },
       { id: "d1", kind: "mr", label: "Glow !2613", status: "open", updatedAt: 10, source: "agent" },
       { id: "d2", kind: "mr", label: "iOS 草稿 !30", status: "draft", updatedAt: 20, source: "agent" },
       { id: "d3", kind: "mr", label: "iOS !28", status: "open", updatedAt: 10, source: "agent" },
+      { id: "d4", kind: "link", label: "飞书验收单", status: "draft", href: "https://feishu.example.com/docx/123", updatedAt: 20, source: "agent" },
     ],
     decisions: [
       { id: "dec-1", title: "暂缓 4/5 项", kind: "deferred", recordedAt: 10, source: "agent" },
@@ -42,23 +47,44 @@ test("summarizeLedgerPresentation computes accurate open-loop signals, counts, w
   assert.equal(stats.partialCount, 1);
   assert.equal(stats.deferredCount, 2);
   assert.equal(stats.unfinishedCount, 1);
+  // Local doc, local artifact, and local commit are filtered out; 3 MRs + 1 external web link remain
+  assert.equal(stats.totalDeliverables, 4);
+  assert.deepEqual(stats.externalDeliverables.map((d) => d.id), ["d1", "d2", "d3", "d4"]);
+  // Only MR/PR count toward openDeliverableCount ("未合入"), never draft docs or web links
   assert.equal(stats.openDeliverableCount, 3);
-  assert.equal(stats.openLoopCount, 4);
+  assert.equal(stats.overviewBadgeCount, 1);
   assert.equal(stats.activeFocusItem?.id, "item-2");
   assert.equal(stats.headerChipLabel, "3 个未合入");
   assert.equal(stats.headerChipTone, "busy");
-  assert.equal(stats.headerChipTab, "deliverables");
+  assert.equal(stats.headerChipSection, "links");
   assert.equal("progressPct" in stats, false);
-  assert.match(stats.openLoopWarning ?? "", /3 个外部产出尚未合入/);
-  assert.match(stats.openLoopWarning ?? "", /1 项待补全/);
+  assert.match(stats.openLoopWarning ?? "", /3 个未合入/);
+  assert.match(stats.openLoopWarning ?? "", /1 项待办/);
   assert.equal(stats.deltaByTaskId.get("t2")?.summary, "推进「2. AI 隐私」· 新增 iOS 草稿 !30");
 
-  const delMap = new Map(ledger.deliverables.map((d) => [d.id, d]));
+  const delMap = new Map(stats.externalDeliverables.map((d) => [d.id, d]));
   assert.match(buildContinueItemPrompt(ledger.items[1], delMap), /2\. AI 隐私/);
   assert.match(buildContinueItemPrompt(ledger.items[1], delMap), /iOS 草稿 !30/);
   assert.match(buildContinueItemPrompt(ledger.items[3], delMap), /解除暂缓/);
-  assert.match(buildVerifyDeliverablesPrompt(ledger.deliverables), /Glow !2613/);
+  assert.match(buildVerifyDeliverablesPrompt(stats.externalDeliverables), /Glow !2613/);
   assert.match(buildSyncLedgerPrompt(), /matter_ledger_update/);
+});
+
+test("isExternalLedgerDeliverable and isOpenMergeDeliverable separate local artifacts from external links", () => {
+  assert.equal(isExternalLedgerDeliverable({ id: "doc:1", kind: "doc", href: "keyline://doc/1" }), false);
+  assert.equal(isExternalLedgerDeliverable({ id: "art:1", kind: "artifact", href: "keyline://artifact/1" }), false);
+  assert.equal(isExternalLedgerDeliverable({ id: "c1", kind: "commit" }), false);
+  assert.equal(isExternalLedgerDeliverable({ id: "b1", kind: "branch" }), false);
+  assert.equal(isExternalLedgerDeliverable({ id: "d1", kind: "doc" }), false);
+  assert.equal(isExternalLedgerDeliverable({ id: "d2", kind: "doc", href: "https://docs.example.com/spec" }), true);
+  assert.equal(isExternalLedgerDeliverable({ id: "m1", kind: "mr" }), true);
+  assert.equal(isExternalLedgerDeliverable({ id: "p1", kind: "pr", href: "https://github.com/org/repo/pull/12" }), true);
+
+  assert.equal(isOpenMergeDeliverable({ kind: "mr", status: "open" }), true);
+  assert.equal(isOpenMergeDeliverable({ kind: "pr", status: "draft" }), true);
+  assert.equal(isOpenMergeDeliverable({ kind: "mr", status: "merged" }), false);
+  assert.equal(isOpenMergeDeliverable({ kind: "doc", status: "draft" }), false);
+  assert.equal(isOpenMergeDeliverable({ kind: "link", status: "open" }), false);
 });
 
 test("summarizeLedgerPresentation prioritizes scope drift, blocked items, open deliverables, todo items, and stays quiet when fully closed", () => {
@@ -70,12 +96,14 @@ test("summarizeLedgerPresentation prioritizes scope drift, blocked items, open d
     ],
     deliverables: [
       { id: "d1", kind: "pr", label: "#101", status: "merged", updatedAt: 10, source: "agent" },
+      { id: "doc:draft-1", kind: "doc", label: "本地草稿", status: "draft", href: "keyline://doc/draft-1", updatedAt: 10, source: "auto" },
     ],
     decisions: [],
     turnDeltas: [],
     updatedAt: 10,
   });
   assert.equal(closedLedger.openLoopCount, 0);
+  assert.equal(closedLedger.overviewBadgeCount, undefined);
   assert.equal(closedLedger.headerChipLabel, "");
   assert.equal(closedLedger.headerChipTone, null);
   assert.equal(closedLedger.openLoopWarning, null);
@@ -93,8 +121,9 @@ test("summarizeLedgerPresentation prioritizes scope drift, blocked items, open d
   });
   assert.equal(todoOnly.headerChipLabel, "待办 1");
   assert.equal(todoOnly.headerChipTone, "muted");
-  assert.equal(todoOnly.headerChipTab, "items");
-  assert.match(todoOnly.openLoopWarning ?? "", /1 项待开始/);
+  assert.equal(todoOnly.headerChipSection, "items");
+  assert.equal(todoOnly.overviewBadgeCount, 1);
+  assert.match(todoOnly.openLoopWarning ?? "", /1 项待办/);
 
   const blockedWithOpenDel = summarizeLedgerPresentation({
     version: 2,
@@ -110,7 +139,7 @@ test("summarizeLedgerPresentation prioritizes scope drift, blocked items, open d
   });
   assert.equal(blockedWithOpenDel.headerChipLabel, "1 阻塞 · 1 未合入");
   assert.equal(blockedWithOpenDel.headerChipTone, "error");
-  assert.equal(blockedWithOpenDel.headerChipTab, "items");
+  assert.equal(blockedWithOpenDel.headerChipSection, "items");
 
   const withScopeDrift = summarizeLedgerPresentation({
     version: 3,
@@ -132,52 +161,14 @@ test("summarizeLedgerPresentation prioritizes scope drift, blocked items, open d
   assert.equal(withScopeDrift.hasScopeDrift, true);
   assert.equal(withScopeDrift.headerChipLabel, "偏离主线 · 可拆分");
   assert.equal(withScopeDrift.headerChipTone, "warn");
-  assert.equal(withScopeDrift.headerChipTab, "items");
+  assert.equal(withScopeDrift.headerChipSection, "items");
 });
 
-test("summarizeLedgerPresentation handles empty or missing ledger cleanly", () => {
+test("summarizeLedgerPresentation handles empty, missing, or decisions-only ledgers cleanly", () => {
   const empty = summarizeLedgerPresentation(undefined);
   assert.equal(empty.hasContent, false);
   assert.equal(empty.headerChipLabel, "");
   assert.equal(empty.openLoopWarning, null);
-});
-
-test("resolveDefaultOverviewTab lands on the most actionable secondary tab", () => {
-  assert.equal(resolveDefaultOverviewTab({
-    itemCount: 1,
-    unfinishedItemCount: 1,
-    deliverableCount: 12,
-    openDeliverableCount: 5,
-    subtaskCount: 2,
-    decisionCount: 0,
-  }), "items");
-
-  assert.equal(resolveDefaultOverviewTab({
-    itemCount: 0,
-    unfinishedItemCount: 0,
-    deliverableCount: 12,
-    openDeliverableCount: 5,
-    subtaskCount: 0,
-    decisionCount: 0,
-  }), "deliverables");
-
-  assert.equal(resolveDefaultOverviewTab({
-    itemCount: 0,
-    unfinishedItemCount: 0,
-    deliverableCount: 0,
-    openDeliverableCount: 0,
-    subtaskCount: 3,
-    decisionCount: 0,
-  }), "subtasks");
-
-  assert.equal(resolveDefaultOverviewTab({
-    itemCount: 0,
-    unfinishedItemCount: 0,
-    deliverableCount: 0,
-    openDeliverableCount: 0,
-    subtaskCount: 0,
-    decisionCount: 6,
-  }), "info");
 
   const decisionsOnly = summarizeLedgerPresentation({
     version: 1,
