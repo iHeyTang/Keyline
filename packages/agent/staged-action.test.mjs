@@ -169,3 +169,42 @@ test("StagedActionExecutor: partial failure keeps Matter open and supports inlin
   assert.equal(retry.ok, true);
   assert.equal(stagedStore.get(a2.id)?.status, "executed");
 });
+
+test("StagedActionStore: supports per-item cancel and selective cancelMany without affecting executed or unselected actions", () => {
+  const db = new DatabaseSync(":memory:");
+  const stagedStore = new StagedActionStore(db);
+  stagedStore.initialize();
+
+  const p1 = stagedStore.create({
+    matterId: "m_stack",
+    actionType: "project_wiki_write",
+    title: "提案 1",
+    params: { projectId: "p1", relativePath: "wiki/runbook.md", content: "# 1" },
+  });
+  const p2 = stagedStore.create({
+    matterId: "m_stack",
+    actionType: "project_wiki_write",
+    title: "提案 2",
+    params: { projectId: "p1", relativePath: "wiki/runbook.md", content: "# 2" },
+  });
+  const p3 = stagedStore.create({
+    matterId: "m_stack",
+    actionType: "project_wiki_write",
+    title: "提案 3",
+    params: { projectId: "p1", relativePath: "wiki/runbook.md", content: "# 3" },
+  });
+
+  // Mark p1 executed, reject only p2, keep p3 staged
+  stagedStore.setStatus(p1.id, "executed", { result: { ok: true } });
+  const cancelled = stagedStore.cancel(p2.id);
+  assert.equal(cancelled?.status, "cancelled");
+  assert.equal(stagedStore.get(p1.id)?.status, "executed");
+  assert.equal(stagedStore.get(p3.id)?.status, "staged");
+
+  // cancelMany ignores already-executed and already-cancelled items, cancelling only p3
+  const count = stagedStore.cancelMany([p1.id, p2.id, p3.id]);
+  assert.equal(count, 1);
+  assert.equal(stagedStore.get(p1.id)?.status, "executed");
+  assert.equal(stagedStore.get(p2.id)?.status, "cancelled");
+  assert.equal(stagedStore.get(p3.id)?.status, "cancelled");
+});
