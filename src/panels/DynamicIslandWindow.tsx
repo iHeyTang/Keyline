@@ -101,6 +101,9 @@ const DEFAULT_METRICS: IslandScreenMetrics = {
   scale: 2,
 };
 
+const PASSIVE_HOVER_SELECTOR =
+  "button:not(:disabled), a[href], [role='button']:not([aria-disabled='true']), .di-approval-main";
+
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
@@ -477,9 +480,54 @@ export function DynamicIslandWindow() {
   const lastBundleFetchRef = useRef(0);
   const lastStageSigRef = useRef("");
   const lastHitRectSigRef = useRef("");
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const expandedBoxRef = useRef<HTMLDivElement | null>(null);
+  const passivePointerRef = useRef<{ inside: boolean; x: number; y: number }>({ inside: false, x: -1, y: -1 });
+  const passiveHoverElRef = useRef<HTMLElement | null>(null);
+  const passiveHoverRafRef = useRef<number>(0);
+  const lastPointerCursorRef = useRef<boolean>(false);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryAttemptsRef = useRef(0);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+
+  const syncPointerCursor = useCallback((interactive: boolean) => {
+    if (lastPointerCursorRef.current === interactive) return;
+    lastPointerCursorRef.current = interactive;
+    if (isTauri()) {
+      void invoke("dynamic_island_set_pointer_cursor", { interactive }).catch(() => {});
+    }
+  }, []);
+
+  const setPassiveHoverElement = useCallback((next: HTMLElement | null) => {
+    if (passiveHoverElRef.current === next) return;
+    passiveHoverElRef.current?.removeAttribute("data-passive-hover");
+    if (next) next.setAttribute("data-passive-hover", "true");
+    passiveHoverElRef.current = next;
+  }, []);
+
+  const syncPassiveHover = useCallback(() => {
+    const pt = passivePointerRef.current;
+    if (!pt.inside || pt.x < 0 || pt.y < 0 || !visibleRef.current) {
+      setPassiveHoverElement(null);
+      syncPointerCursor(false);
+      return;
+    }
+    const hit = document.elementFromPoint(pt.x, pt.y) as HTMLElement | null;
+    const shell = shellRef.current;
+    const interactive = hit?.closest<HTMLElement>(PASSIVE_HOVER_SELECTOR) ?? null;
+    const scoped = interactive && shell && shell.contains(interactive) ? interactive : null;
+    setPassiveHoverElement(scoped);
+    syncPointerCursor(Boolean(scoped));
+  }, [setPassiveHoverElement, syncPointerCursor]);
+
+  const schedulePassiveHoverSync = useCallback(() => {
+    if (passiveHoverRafRef.current !== 0) return;
+    passiveHoverRafRef.current = window.requestAnimationFrame(() => {
+      passiveHoverRafRef.current = 0;
+      if (mountedRef.current) syncPassiveHover();
+    });
+  }, [syncPassiveHover]);
 
   const showToast = useCallback((text: string, durationMs = 2000) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -552,7 +600,11 @@ export function DynamicIslandWindow() {
           return nextMap;
         });
       }
-    } catch { /* ignore */ } finally {
+      return true;
+    } catch (err) {
+      console.warn("[DynamicIsland] loadBundle failed:", err);
+      return false;
+    } finally {
       bundleInFlightRef.current = false;
       if (bundlePendingRef.current && mountedRef.current && visibleRef.current && !document.hidden) {
         bundlePendingRef.current = false;
@@ -569,10 +621,14 @@ export function DynamicIslandWindow() {
         workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
         workspaceRpc<RuntimeQuotaSnapshot[]>("runtime_quota_status", { force }),
       ]);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) return true;
       if (Array.isArray(providerList)) setProviders(providerList);
       if (Array.isArray(quotaList)) setQuotas(quotaList);
-    } catch { /* ignore */ }
+      return true;
+    } catch (err) {
+      console.warn("[DynamicIsland] loadQuotas failed:", err);
+      return false;
+    }
   }, []);
 
   const loadPluginSnapshot = useCallback(async (refreshPlugins = false) => {
@@ -581,10 +637,42 @@ export function DynamicIslandWindow() {
         refreshPlugins ? "plugin_island_refresh" : "plugin_island_snapshot",
         {},
       );
-      if (!mountedRef.current || !snap) return;
+      if (!mountedRef.current || !snap) return true;
       setPluginSnap(snap);
-    } catch { /* ignore */ }
+      return true;
+    } catch (err) {
+      console.warn("[DynamicIsland] loadPluginSnapshot failed:", err);
+      return false;
+    }
   }, []);
+
+  const hydrateAllWithRetry = useCallback((refreshPlugins = true) => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    void Promise.all([
+      loadBundle(),
+      loadQuotas(false),
+      loadPluginSnapshot(refreshPlugins),
+    ]).then(([okBundle, okQuotas, okPlugins]) => {
+      if (!mountedRef.current) return;
+      if (okBundle && okQuotas && okPlugins) {
+        retryAttemptsRef.current = 0;
+        return;
+      }
+      if (retryAttemptsRef.current < 5 && visibleRef.current) {
+        retryAttemptsRef.current += 1;
+        const delayMs = Math.min(8_000, 1_500 * retryAttemptsRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          if (mountedRef.current && visibleRef.current) {
+            hydrateAllWithRetry(true);
+          }
+        }, delayMs);
+      }
+    });
+  }, [loadBundle, loadPluginSnapshot, loadQuotas]);
 
   const scheduleBundleSync = useCallback((immediate = false, minIntervalMs = 450) => {
     if (!visibleRef.current || document.hidden) return;
@@ -715,10 +803,9 @@ export function DynamicIslandWindow() {
   // Initial load + Tauri event subscriptions
   useEffect(() => {
     mountedRef.current = true;
+    retryAttemptsRef.current = 0;
     void loadSettingsAndMetrics();
-    void loadBundle();
-    void loadQuotas(false);
-    void loadPluginSnapshot(true);
+    hydrateAllWithRetry(true);
 
     const unlisteners: UnlistenFn[] = [];
     if (isTauri()) {
@@ -739,13 +826,15 @@ export function DynamicIslandWindow() {
           const vis = Boolean(event.payload?.visible);
           visibleRef.current = vis;
           if (vis) {
+            retryAttemptsRef.current = 0;
             void loadSettingsAndMetrics();
-            void loadBundle();
-            void loadQuotas(false);
-            void loadPluginSnapshot(true);
+            hydrateAllWithRetry(true);
           } else {
             clearHoverTimers();
             hoveredRef.current = false;
+            passivePointerRef.current = { inside: false, x: -1, y: -1 };
+            setPassiveHoverElement(null);
+            syncPointerCursor(false);
             setExpanded(false);
             setPinned(false);
             setEditMode(false);
@@ -753,7 +842,29 @@ export function DynamicIslandWindow() {
         }),
         listen<{ inside: boolean }>("dynamic-island-hover", (event) => {
           if (!mountedRef.current || !event.payload) return;
-          handleHoverPresence(Boolean(event.payload.inside));
+          const inside = Boolean(event.payload.inside);
+          if (!inside) {
+            passivePointerRef.current = { inside: false, x: -1, y: -1 };
+            setPassiveHoverElement(null);
+            syncPointerCursor(false);
+          }
+          handleHoverPresence(inside);
+        }),
+        listen<{ inside: boolean; x: number; y: number }>("dynamic-island-pointer", (event) => {
+          if (!mountedRef.current || !event.payload) return;
+          const inside = Boolean(event.payload.inside);
+          if (!inside) {
+            passivePointerRef.current = { inside: false, x: -1, y: -1 };
+            setPassiveHoverElement(null);
+            syncPointerCursor(false);
+            return;
+          }
+          passivePointerRef.current = {
+            inside: true,
+            x: Number(event.payload.x),
+            y: Number(event.payload.y),
+          };
+          schedulePassiveHoverSync();
         }),
         listen("dynamic-island-click-expand", () => {
           if (!mountedRef.current || expandedRef.current) return;
@@ -817,21 +928,35 @@ export function DynamicIslandWindow() {
       window.clearInterval(periodicRefresh);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
+      if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+      if (passiveHoverRafRef.current !== 0) {
+        window.cancelAnimationFrame(passiveHoverRafRef.current);
+        passiveHoverRafRef.current = 0;
+      }
+      setPassiveHoverElement(null);
+      syncPointerCursor(false);
       unlisteners.forEach((fn) => fn());
     };
-  }, [clearHoverTimers, handleAgentSnapshot, handleHoverPresence, loadBundle, loadPluginSnapshot, loadQuotas, loadSettingsAndMetrics, scheduleBundleSync]);
+  }, [clearHoverTimers, handleAgentSnapshot, handleHoverPresence, hydrateAllWithRetry, loadBundle, loadPluginSnapshot, loadQuotas, loadSettingsAndMetrics, scheduleBundleSync, schedulePassiveHoverSync, setPassiveHoverElement, syncPointerCursor]);
 
   // Defer background refresh until AFTER the 360ms spring animation settles so zero frame drops occur!
   useEffect(() => {
+    schedulePassiveHoverSync();
     if (!expanded) return;
+    const hoverSettleTimer = window.setTimeout(() => {
+      if (mountedRef.current) schedulePassiveHoverSync();
+    }, 380);
     const timer = window.setTimeout(() => {
       if (!mountedRef.current || !expandedRef.current) return;
       void loadBundle();
       void loadQuotas(false);
       void loadPluginSnapshot(true);
     }, 420);
-    return () => window.clearTimeout(timer);
-  }, [expanded, loadBundle, loadPluginSnapshot, loadQuotas]);
+    return () => {
+      window.clearTimeout(hoverSettleTimer);
+      window.clearTimeout(timer);
+    };
+  }, [editMode, expanded, loadBundle, loadPluginSnapshot, loadQuotas, schedulePassiveHoverSync]);
 
   // Auto-prune expired system alerts
   useEffect(() => {
@@ -1307,7 +1432,7 @@ export function DynamicIslandWindow() {
         <button
           type="button"
           className="di-capsule-btn"
-          onClick={() => openWorkspaceTarget({ section: "partners" })}
+          onClick={() => openWorkspaceTarget({ section: "chat" })}
         >
           {tr("伙伴列表", "Partners")}
         </button>
@@ -1546,6 +1671,7 @@ export function DynamicIslandWindow() {
       data-has-notch={metrics.hasNotch ? "true" : "false"}
     >
       <div
+        ref={shellRef}
         className="di-shell"
         data-mode={windowMode}
         data-tone={peekAlert?.tone ?? globalDotTone}
@@ -1684,6 +1810,18 @@ export function DynamicIslandWindow() {
                   </button>
                   <button
                     type="button"
+                    className="di-hdr-btn di-hdr-icon-btn"
+                    aria-label={tr("灵动岛设置", "Dynamic Island Settings")}
+                    title={tr("灵动岛设置", "Dynamic Island Settings")}
+                    onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "dynamic-island" })}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="8" cy="8" r="2.2" />
+                      <path d="M8 2.2v1.4m0 8.8v1.4M2.2 8h1.4m8.8 0h1.4M3.9 3.9l1 1m6.2 6.2 1 1M12.1 3.9l-1 1m-6.2 6.2-1 1" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
                     className="di-hdr-btn"
                     onClick={() => {
                       clearHoverTimers();
@@ -1702,9 +1840,18 @@ export function DynamicIslandWindow() {
               {editMode && (
                 <div className="di-edit-banner">
                   <span>{tr("拖动卡片可调换位置，支持切半宽/全宽、隐藏及固定到收起态左右翼", "Drag cards to reorder, toggle width/visibility, or pin to compact wings")}</span>
-                  <button type="button" className="di-mini-btn" onClick={handleResetLayout}>
-                    {tr("重置默认", "Reset")}
-                  </button>
+                  <div className="di-edit-banner-actions">
+                    <button
+                      type="button"
+                      className="di-mini-btn"
+                      onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "dynamic-island" })}
+                    >
+                      {tr("完整设置", "Settings")}
+                    </button>
+                    <button type="button" className="di-mini-btn" onClick={handleResetLayout}>
+                      {tr("重置默认", "Reset")}
+                    </button>
+                  </div>
                 </div>
               )}
 

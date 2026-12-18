@@ -1122,6 +1122,9 @@ pub(crate) fn refresh_localized_native_ui(app: &AppHandle) {
         if let Some(win) = handle.get_webview_window(DESKTOP_PET_WINDOW_LABEL) {
             let _ = win.set_title(crate::i18n::tr("Keyline 桌面宠物", "Keyline Desktop Pet"));
         }
+        if let Some(win) = handle.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+            let _ = win.set_title(crate::i18n::tr("Keyline 灵动岛", "Keyline Dynamic Island"));
+        }
         if let Some(win) = handle.get_webview_window("context") {
             let _ = win.set_title(crate::i18n::tr("随境面板", "Context Panel"));
         }
@@ -3195,6 +3198,7 @@ fn show_dynamic_island_window(app: &AppHandle) -> tauri::Result<()> {
 
 fn hide_dynamic_island_window(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+        let _ = platform::set_dynamic_island_pointer_cursor(&window, false);
         window.hide()?;
     }
     emit_dynamic_island_state(app, false);
@@ -3340,6 +3344,18 @@ fn dynamic_island_set_hit_rect(
         return Ok(());
     }
     platform::set_dynamic_island_hit_rect(&window, x, y, width, height, expanded)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dynamic_island_set_pointer_cursor(
+    window: WebviewWindow,
+    interactive: bool,
+) -> Result<(), String> {
+    if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
+        return Ok(());
+    }
+    platform::set_dynamic_island_pointer_cursor(&window, interactive)
         .map_err(|e| e.to_string())
 }
 
@@ -4297,6 +4313,7 @@ pub fn run() {
             dynamic_island_metrics,
             dynamic_island_resize,
             dynamic_island_set_hit_rect,
+            dynamic_island_set_pointer_cursor,
             dynamic_island_open_launcher,
             desktop_notify,
             desktop_notification_settings,

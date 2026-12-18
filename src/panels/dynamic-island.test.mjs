@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 import {
   ISLAND_BUILTIN_KEYS,
@@ -245,4 +246,23 @@ test("resolveIslandStageGeometry keeps fixed stage dimensions across modes, matc
   });
   assert.ok(collapsedNotch.width >= 310);
   assert.equal(collapsedNotch.height, 37);
+});
+
+test("DynamicIslandWindow and CSS support passive hover without window focus and expose direct settings entry", () => {
+  const tsx = fs.readFileSync(new URL("./DynamicIslandWindow.tsx", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("./dynamic-island.css", import.meta.url), "utf8");
+
+  assert.match(tsx, /"dynamic-island-pointer"/);
+  assert.match(tsx, /"dynamic_island_set_pointer_cursor"/);
+  assert.match(tsx, /data-passive-hover/);
+  assert.match(tsx, /settingsPage:\s*"dynamic-island"/);
+  assert.doesNotMatch(tsx, /section:\s*"partners"/);
+
+  // Every :hover rule in dynamic-island.css must also respond to [data-passive-hover="true"]
+  const bareHoverMatches = [...css.matchAll(/:hover\b/g)].filter((m) => {
+    const idx = m.index ?? 0;
+    const around = css.slice(Math.max(0, idx - 12), idx + 40);
+    return !around.includes(":is(:hover, [data-passive-hover=\"true\"])");
+  });
+  assert.deepEqual(bareHoverMatches, [], "Found bare :hover selector without passive hover pairing");
 });

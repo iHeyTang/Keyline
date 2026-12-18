@@ -1469,6 +1469,11 @@ impl Client {
                 "agent-runtime-error",
                 worker_err,
             );
+            let _ = self.app.emit_to(
+                crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+                "agent-runtime-error",
+                worker_err,
+            );
         }
     }
 
@@ -2085,13 +2090,18 @@ impl ScheduleDefinition {
     }
 }
 
-fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
-    if !matches!(
-        window.label(),
+fn is_allowed_launcher_window(label: &str) -> bool {
+    matches!(
+        label,
         "launcher"
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
-    ) {
+            | crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL
+    )
+}
+
+fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
+    if !is_allowed_launcher_window(window.label()) {
         return Err(crate::i18n::tr(
             "请在主面板或工作台使用 Agent。",
             "Please use Agent from the Launcher or Workspace.",
@@ -2641,23 +2651,18 @@ fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<V
     (images, files, folders)
 }
 
-#[tauri::command]
-pub(crate) async fn agent_workspace_rpc(
-    window: WebviewWindow,
-    method: String,
-    args: Option<Value>,
-) -> Reply {
-    let label = window.label();
-    let allowed_window = matches!(
+fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
+    matches!(
         label,
         "launcher"
             | "settings"
             | crate::launcher::SCREENSHOT_WINDOW_LABEL
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
+            | crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL
     ) || (label == "context"
         && matches!(
-            method.as_str(),
+            method,
             "channels_list"
                 | "agents_list"
                 | "organizations_list"
@@ -2671,7 +2676,7 @@ pub(crate) async fn agent_workspace_rpc(
         ))
         || (crate::launcher::pinned::is_pinned_label(label)
             && matches!(
-                method.as_str(),
+                method,
                 "tools_list"
                     | "tool_run"
                     | "tool_embed_get"
@@ -2684,7 +2689,17 @@ pub(crate) async fn agent_workspace_rpc(
                     | "tool_data_info"
                     | "plugin_micro_tool_html"
                     | "plugin_rpc"
-            ));
+            ))
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_rpc(
+    window: WebviewWindow,
+    method: String,
+    args: Option<Value>,
+) -> Reply {
+    let label = window.label();
+    let allowed_window = is_allowed_workspace_rpc_window(label, method.as_str());
     if !allowed_window {
         return Err(crate::i18n::tr(
             "当前窗口无权调用工作台接口。",
@@ -7088,5 +7103,28 @@ mod tests {
                 .expect("legacy .doc blob should convert cleanly via textutil");
             assert!(html.contains("旧版文档预览"));
         }
+    }
+
+    #[test]
+    fn dynamic_island_window_allowed_for_workspace_rpc_and_launcher_commands() {
+        let island = crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL;
+        assert!(is_allowed_launcher_window(island));
+        for method in [
+            "channel_workspace_bundle",
+            "runtime_providers_list",
+            "runtime_quota_status",
+            "plugin_island_snapshot",
+            "plugin_island_refresh",
+            "plugin_island_action",
+            "plugin_island_widget_html",
+            "approval_resolve",
+        ] {
+            assert!(
+                is_allowed_workspace_rpc_window(island, method),
+                "dynamic-island must be allowed to invoke {method}"
+            );
+        }
+        assert!(!is_allowed_workspace_rpc_window("unknown-window", "channel_workspace_bundle"));
+        assert!(!is_allowed_launcher_window("unknown-window"));
     }
 }
