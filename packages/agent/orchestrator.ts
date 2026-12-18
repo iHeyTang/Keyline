@@ -888,8 +888,8 @@ export class TeamOrchestrator {
    * Zero-hop parallel fan-out when the user explicitly @mentions 2+ partners in a Matter
    * (either in the initial `matter_create` prompt or in a follow-up `matter_instruct`).
    * Launches independent concurrent `subtask` turns for every mentioned partner without
-   * waiting for the lead owner to decompose steps first, and returns control cleanly
-   * once all mentioned partners finish (without spawning an extra synthesis turn).
+   * waiting for the lead owner to decompose steps first; once all mentioned partners finish,
+   * `syncMatterAfterSubtaskProgress` automatically triggers a lead-owner final synthesis turn.
    */
   dispatchDirectMentionFanout(params: {
     rootTaskId: string;
@@ -953,7 +953,7 @@ export class TeamOrchestrator {
         displayBody,
         ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
         ...(peerLabels
-          ? [`【并行协同说明】同批被点名的伙伴还有：${peerLabels}，他们正在与你同步并行作答。请专注从你自身的岗位专长与项目资料库出发，独立给出清晰、有深度的判断、风险提示或方案；无需代替同伴发言，也无需对已同批点名的同伴重复调用 \`team_plan_subtasks\` 或 \`team_handoff\`。`]
+          ? [`【并行协同说明】同批被点名的伙伴还有：${peerLabels}，他们正在与你同步并行作答。请专注从你自身的岗位专长与项目资料库出发，独立给出清晰、有深度的判断、风险提示或方案；无需代替同伴发言，也无需对已同批点名的同伴重复调用 \`team_plan_subtasks\` 或 \`team_handoff\`。全部伙伴回复完成后，系统会自动由任务负责人汇总最终结论。`]
           : []),
         `---`,
         ...(!params.isInitialMatterCreate ? [`原始任务要求：\n${boundText(matter.text, 2_000)}`] : []),
@@ -1809,44 +1809,88 @@ export class TeamOrchestrator {
     ) {
       this.cancelOrStopRecoveries(rootTaskId, "全部子步骤已完成，取消冗余排查");
       const waveState = this.getMatterRelayWaveState(rootTaskId);
+      const waveBossMail = waveState.waveId !== rootTaskId
+        ? this.store.workspace.listMail({ rootTaskId, limit: 200 }).find((m) => m.id === waveState.waveId)
+        : undefined;
+      const waveFanoutTaskIds = waveBossMail?.metadata?.directMentionFanout === true
+        && Array.isArray(waveBossMail.metadata.fanoutTaskIds)
+        ? new Set(
+          waveBossMail.metadata.fanoutTaskIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+        )
+        : undefined;
       const plannedSubtasks = subtasks.filter((s) => {
         const reqId = this.store.background.getTaskRequestId(s.id);
-        return !isRelayTaskRequestId(reqId) && !isDirectMentionFanoutRequestId(reqId);
+        if (isRelayTaskRequestId(reqId)) return false;
+        // For non-fanout follow-up waves, never accidentally pull prior waves' @multi-mention fanout tasks.
+        if (waveState.waveId !== rootTaskId && !waveFanoutTaskIds && isDirectMentionFanoutRequestId(reqId)) {
+          return false;
+        }
+        return true;
       });
-      const wavePlannedSubtasks = plannedSubtasks.filter((s) => s.createdAt >= waveState.waveStartedAt - 1_000);
+      const wavePlannedSubtasks = waveFanoutTaskIds && waveFanoutTaskIds.size > 0
+        ? plannedSubtasks.filter((s) => {
+          if (waveFanoutTaskIds.has(s.id)) return true;
+          const reqId = this.store.background.getTaskRequestId(s.id);
+          return !isDirectMentionFanoutRequestId(reqId) && s.createdAt >= waveState.waveStartedAt;
+        })
+        : plannedSubtasks.filter((s) => s.createdAt >= waveState.waveStartedAt - 1_000);
       const synthesisSubtasks = wavePlannedSubtasks.length > 0 ? wavePlannedSubtasks : plannedSubtasks;
+      const isFanoutWave = synthesisSubtasks.length > 0
+        && synthesisSubtasks.every((s) => isDirectMentionFanoutRequestId(this.store.background.getTaskRequestId(s.id)));
       const finalizeRequestId = waveState.waveId === rootTaskId
         ? `finalize:${rootTaskId}`
         : `finalize:${rootTaskId}:${waveState.waveId}`;
       const alreadyFinalized = this.store.background.hasTaskByRequestId(finalizeRequestId);
-      const owner = updated.assigneeAgentId ? this.store.workspace.findAgent(updated.assigneeAgentId) : undefined;
-      const ownerProvider = owner?.runtimeProviderId
+      const ownerId = updated.ownerAgentId ?? updated.assigneeAgentId;
+      const owner = ownerId ? this.store.workspace.findAgent(ownerId) : undefined;
+      const ownerPrimaryProvider = owner?.runtimeProviderId
         ? this.store.workspace.findProvider(owner.runtimeProviderId)
         : undefined;
+      const ownerHasAvailableProvider = Boolean(
+        ownerPrimaryProvider?.available
+        || owner?.fallbackRuntimeProviderIds?.some((id) => this.store.workspace.findProvider(id)?.available),
+      );
 
       if (
         synthesisSubtasks.length > 0
         && owner
-        && ownerProvider?.available
+        && ownerHasAvailableProvider
         && !alreadyFinalized
         && updated.matterPhase !== "finalizing"
         && updated.matterPhase !== "completed"
       ) {
+        const digestLimit = isFanoutWave ? 1_400 : 900;
         const subtaskDigest = synthesisSubtasks.map((sub, idx) => {
           const assignee = sub.assigneeAgentId ? this.store.workspace.findAgent(sub.assigneeAgentId) : undefined;
-          const resultSummary = sub.result?.text?.trim() ? boundText(sub.result.text.trim(), 900) : "已完成（无额外文本摘要）";
-          return `${idx + 1}. 「${sub.title}」（负责人：${assignee?.name ?? sub.assigneeAgentId ?? "伙伴"}）\n${resultSummary}`;
+          const resultSummary = sub.result?.text?.trim()
+            ? boundText(sub.result.text.trim(), digestLimit)
+            : "已完成（无额外文本摘要）";
+          return isFanoutWave
+            ? `${idx + 1}. 伙伴「${assignee?.name ?? sub.assigneeAgentId ?? "伙伴"}」（${sub.title}）\n${resultSummary}`
+            : `${idx + 1}. 「${sub.title}」（负责人：${assignee?.name ?? sub.assigneeAgentId ?? "伙伴"}）\n${resultSummary}`;
         }).join("\n\n");
-        const synthesisPrompt = [
-          `你负责的事项「${updated.title}」的全部 ${synthesisSubtasks.length} 项子步骤均已完成，现在进入最终收官汇总阶段（finalizing）。`,
-          `原始需求：\n${updated.text}`,
-          `各子步骤成果汇总：\n${subtaskDigest}`,
-          `请检查共享工作区中的交付物，整合全部子步骤成果，为用户输出一份结构清晰、可直接落地的最终完整交付报告（如有产物文件请明确指出路径）。`,
-        ].join("\n\n");
+        const fanoutQuestion = waveBossMail?.body?.trim() || updated.text;
+        const synthesisPrompt = isFanoutWave
+          ? [
+            `你在事项「${updated.title}」中牵头统筹。用户同时点名了 ${synthesisSubtasks.length} 位伙伴并行作答，目前全部伙伴已发表完毕，现在进入最终汇总阶段（finalizing）。`,
+            ...(waveBossMail
+              ? [`原始任务背景：\n${boundText(updated.text, 1_500)}`, `本轮用户追问：\n${fanoutQuestion}`]
+              : [`用户原始问题：\n${fanoutQuestion}`]),
+            `各伙伴并行回复汇总：\n${subtaskDigest}`,
+            `请你作为本任务的牵头负责人，为用户输出一份简洁清晰的最终总结：\n1. 提炼各方共识与核心结论；\n2. 明确标出关键分歧、风险点或权衡取舍（不要机械复述每位伙伴的全文）；\n3. 给出你推荐的下一步落地建议或需用户拍板的选项（如有产出文件请标明路径）。`,
+          ].join("\n\n")
+          : [
+            `你负责的事项「${updated.title}」的全部 ${synthesisSubtasks.length} 项子步骤均已完成，现在进入最终收官汇总阶段（finalizing）。`,
+            `原始需求：\n${updated.text}`,
+            `各子步骤成果汇总：\n${subtaskDigest}`,
+            `请检查共享工作区中的交付物，整合全部子步骤成果，为用户输出一份结构清晰、可直接落地的最终完整交付报告（如有产物文件请明确指出路径）。`,
+          ].join("\n\n");
         const channelId = updated.channelId ?? "channel:general";
         this.store.updateMatterMeta(rootTaskId, {
           matterPhase: "finalizing",
-          bossSummary: `全部 ${synthesisSubtasks.length} 项子步骤已完成，${owner.name} 正在汇总最终交付`,
+          bossSummary: isFanoutWave
+            ? `全部 ${synthesisSubtasks.length} 位伙伴已完成并行回复，${owner.name} 正在汇总最终结论`
+            : `全部 ${synthesisSubtasks.length} 项子步骤已完成，${owner.name} 正在汇总最终交付`,
         });
         this.store.workspace.sendMail({
           channelId,
@@ -1854,15 +1898,22 @@ export class TeamOrchestrator {
           rootTaskId,
           toAgentId: owner.id,
           kind: "status",
-          subject: `进入最终汇总：${updated.title}`,
-          body: `全部 ${synthesisSubtasks.length} 项子步骤已完成（最近完成：${latestNote}），请汇总最终交付。`,
-          metadata: { systemNotice: "finalizing", subtaskCount: synthesisSubtasks.length, waveId: waveState.waveId },
+          subject: isFanoutWave ? `进入多方意见汇总：${updated.title}` : `进入最终汇总：${updated.title}`,
+          body: isFanoutWave
+            ? `全部 ${synthesisSubtasks.length} 位被点名伙伴已完成并行作答（最近完成：${latestNote}），请汇总最终结论。`
+            : `全部 ${synthesisSubtasks.length} 项子步骤已完成（最近完成：${latestNote}），请汇总最终交付。`,
+          metadata: {
+            systemNotice: "finalizing",
+            subtaskCount: synthesisSubtasks.length,
+            waveId: waveState.waveId,
+            ...(isFanoutWave ? { directMentionFanoutSynthesis: true } : {}),
+          },
         });
         this.store.createBackgroundTask({
           ...(updated.orgId ? { orgId: updated.orgId } : {}),
           ...(updated.projectId ? { projectId: updated.projectId } : {}),
           requestId: finalizeRequestId,
-          title: `最终汇总交付：${updated.title}`,
+          title: isFanoutWave ? `汇总多方意见：${updated.title}` : `最终汇总交付：${updated.title}`,
           text: synthesisPrompt,
           channelId,
           assigneeAgentId: owner.id,
