@@ -1,0 +1,559 @@
+/* ============================================================================
+   Keyline Unified Security Sandbox, Adaptive Approvals & Audit Settings
+   ============================================================================ */
+
+.sec-audit-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.sec-audit-page > .settings-section + .settings-section {
+  margin-top: 0;
+}
+
+/* Top segmented navigation bar */
+.sec-tab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sec-tab-bar .keyline-segmented-capsule {
+  flex-shrink: 0;
+}
+
+.sec-tab-btn-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sec-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+
+.sec-tab-dot.is-ok {
+  background: var(--settings-positive, #22c55e);
+}
+
+.sec-tab-dot.is-off {
+  background: color-mix(in srgb, var(--settings-ink) 28%, transparent);
+}
+
+.sec-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 640;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+
+/* Status & feedback banners (pinned near top of page) */
+.sec-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.sec-banner.is-notice {
+  background: color-mix(in srgb, var(--settings-accent) 9%, var(--pp-surface-subtle, var(--keyline-card-fill)));
+  border: 1px solid color-mix(in srgb, var(--settings-accent) 22%, transparent);
+  color: var(--settings-ink);
+}
+
+.sec-banner.is-error {
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 9%, var(--pp-surface-subtle, var(--keyline-card-fill)));
+  border: 1px solid color-mix(in srgb, var(--keyline-status-error, #ef4444) 24%, transparent);
+  color: var(--keyline-status-error, #dc2626);
+}
+
+.sec-banner-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.sec-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* Sandbox Hero Status Card (matches SystemPermissionsPreferences) */
+.sec-hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+}
+
+.sec-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sec-hero-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--settings-ink) 7%, transparent);
+  color: var(--settings-muted);
+}
+
+.sec-hero-badge.is-active {
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--settings-positive, #22c55e) 14%, transparent));
+  color: var(--settings-positive, #16a34a);
+}
+
+.sec-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sec-hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.sec-hero-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--settings-ink);
+}
+
+.sec-hero-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--settings-muted);
+}
+
+.sec-sandbox-sub {
+  transition: opacity 160ms ease;
+}
+
+.sec-sandbox-sub.is-disabled {
+  opacity: 0.54;
+}
+
+/* Adaptive policy summary bar */
+.sec-policy-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--pp-hairline, var(--settings-separator));
+}
+
+.sec-policy-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sec-policy-curated-note {
+  font-size: 11.5px;
+  color: var(--settings-muted);
+  line-height: 1.4;
+}
+
+.sec-confirm-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Pending suggested adaptive policies (amber-accent inset cards) */
+.sec-suggested-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--pp-hairline, var(--settings-separator));
+}
+
+.sec-suggested-heading {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--settings-muted);
+}
+
+.sec-suggested-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #d97706 26%, var(--pp-hairline, var(--settings-separator)));
+  background: color-mix(in srgb, #f59e0b 4.5%, var(--keyline-surface-canvas));
+}
+
+/* Managed adaptive rules list */
+.sec-rule-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--pp-hairline, var(--settings-separator));
+}
+
+.sec-rule-row.is-paused {
+  opacity: 0.68;
+}
+
+.sec-rule-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sec-rule-title {
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.45;
+  color: var(--settings-ink);
+  word-break: break-word;
+}
+
+.sec-rule-rationale {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--settings-muted);
+  word-break: break-word;
+}
+
+.sec-rule-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 2px;
+}
+
+.sec-hint-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sec-hint-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--settings-muted);
+  background: color-mix(in srgb, var(--settings-ink) 5%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sec-rule-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.sec-meta-muted {
+  font-size: 11.5px;
+  color: var(--settings-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 540;
+  line-height: 1.25;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--settings-ink) 6.5%, transparent);
+  color: var(--settings-muted);
+  white-space: nowrap;
+}
+
+/* Calm empty states inside SettingsGroup cards */
+.sec-empty-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 14px;
+  padding: 14px 2px 16px;
+}
+
+.sec-empty-box.with-divider {
+  border-top: 1px solid var(--pp-hairline, var(--settings-separator));
+}
+
+.sec-empty-title {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--settings-ink);
+}
+
+.sec-empty-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--settings-muted);
+}
+
+.sec-empty-actions {
+  margin-top: 4px;
+}
+
+/* Persistent grant rows (MCP & Command/Outbound) */
+.sec-grant-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 0 14px;
+  padding: 12px 0;
+}
+
+.sec-grant-row + .sec-grant-row {
+  border-top: 1px solid var(--pp-hairline, var(--settings-separator));
+}
+
+.sec-grant-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sec-grant-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sec-grant-title {
+  font-size: 13px;
+  font-weight: 580;
+  color: var(--settings-ink);
+  word-break: break-word;
+}
+
+.sec-code-preview {
+  display: block;
+  max-width: 100%;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--settings-ink);
+  background: color-mix(in srgb, var(--settings-ink) 4.5%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.sec-grant-action {
+  flex: none;
+  padding-top: 1px;
+}
+
+/* Audit KPI summary (reuses Keyline's tabular KPI grammar) */
+.sec-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.sec-kpi-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sec-kpi-label {
+  font-size: 11.5px;
+  color: var(--settings-muted);
+}
+
+.sec-kpi-value {
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--settings-ink);
+}
+
+.sec-kpi-value.is-danger {
+  color: var(--keyline-status-error, #dc2626);
+}
+
+.sec-kpi-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--settings-muted);
+}
+
+/* Audit timeline filter bar: crisp single row on 640px */
+.sec-audit-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--pp-hairline, var(--settings-separator));
+}
+
+@container settings-content (max-width: 480px) {
+  .sec-audit-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sec-audit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0 14px;
+  padding: 11px 0;
+}
+
+.sec-audit-row + .sec-audit-row {
+  border-top: 1px solid var(--pp-hairline, var(--settings-separator));
+}
+
+.sec-audit-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sec-audit-row-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sec-audit-action {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--settings-ink);
+}
+
+.sec-audit-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.sec-audit-reason {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--settings-muted);
+  word-break: break-word;
+}
+
+.sec-audit-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--settings-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-audit-footer-note {
+  padding: 9px 14px 11px;
+  border-top: 1px solid var(--pp-hairline, var(--settings-separator));
+  font-size: 11.5px;
+  color: var(--settings-muted);
+  text-align: center;
+}
+
+/* Dark mode semantic adjustments */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .sec-tab-badge {
+    background: rgba(251, 191, 36, 0.18);
+    color: #fbbf24;
+  }
+  :root:not([data-keyline-appearance="light"]) .sec-suggested-card {
+    background: rgba(245, 158, 11, 0.07);
+    border-color: rgba(251, 191, 36, 0.28);
+  }
+  :root:not([data-keyline-appearance="light"]) .sec-kpi-value.is-danger {
+    color: #f87171;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .sec-tab-badge {
+  background: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+:root[data-keyline-appearance="dark"] .sec-suggested-card {
+  background: rgba(245, 158, 11, 0.07);
+  border-color: rgba(251, 191, 36, 0.28);
+}
+
+:root[data-keyline-appearance="dark"] .sec-kpi-value.is-danger {
+  color: #f87171;
+}
