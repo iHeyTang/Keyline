@@ -22,6 +22,7 @@ use objc2_foundation::{
     NSBundle, NSDataBase64EncodingOptions, NSDictionary, NSFileManager, NSObjectProtocol, NSPoint,
     NSRect, NSSize, NSString, NSURL,
 };
+use tauri::{Emitter, Manager};
 
 use objc2_core_graphics::{CGBlendMode, CGContext, CGPath};
 use objc2_quartz_core::CAMediaTimingFunction;
@@ -422,11 +423,83 @@ pub fn set_desktop_pet_frame_atomic(
     }
 }
 
+static ISLAND_APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+extern "C" fn on_island_hover_changed(inside: std::os::raw::c_int) {
+    if let Some(app) = ISLAND_APP_HANDLE.get() {
+        let _ = app.emit_to(
+            crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+            "dynamic-island-hover",
+            serde_json::json!({ "inside": inside != 0 }),
+        );
+    }
+}
+
+extern "C" fn on_island_outside_click() {
+    if let Some(app) = ISLAND_APP_HANDLE.get() {
+        let _ = app.emit_to(
+            crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+            "dynamic-island-outside-click",
+            (),
+        );
+    }
+}
+
+extern "C" fn on_island_click_expand() {
+    if let Some(app) = ISLAND_APP_HANDLE.get() {
+        let _ = app.emit_to(
+            crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+            "dynamic-island-click-expand",
+            (),
+        );
+    }
+}
+
 pub fn configure_dynamic_island_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _ = ISLAND_APP_HANDLE.set(window.app_handle().clone());
     let apply = |win: &tauri::WebviewWindow| -> tauri::Result<()> {
         let pointer = win.ns_window()?;
         unsafe {
+            keyline_island_set_callbacks(
+                on_island_hover_changed,
+                on_island_outside_click,
+                on_island_click_expand,
+            );
             keyline_island_configure_window(pointer.cast());
+        }
+        Ok(())
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(apply(&win));
+        })?;
+        rx.recv().unwrap_or(Ok(()))
+    }
+}
+
+pub fn set_dynamic_island_hit_rect(
+    window: &tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    expanded: bool,
+) -> tauri::Result<()> {
+    let apply = move |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let pointer = win.ns_window()?;
+        unsafe {
+            keyline_island_set_hit_rect(
+                pointer.cast(),
+                x,
+                y,
+                w,
+                h,
+                if expanded { 1 } else { 0 },
+            );
         }
         Ok(())
     };
@@ -560,7 +633,20 @@ pub fn set_dynamic_island_frame_top_center(
 }
 
 extern "C" {
+    fn keyline_island_set_callbacks(
+        hover_cb: extern "C" fn(std::os::raw::c_int),
+        outside_click_cb: extern "C" fn(),
+        click_expand_cb: extern "C" fn(),
+    );
     fn keyline_island_configure_window(ns_window_ptr: *mut std::ffi::c_void);
+    fn keyline_island_set_hit_rect(
+        ns_window_ptr: *mut std::ffi::c_void,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        expanded: std::os::raw::c_int,
+    );
     fn keyline_island_screen_metrics(
         follow_cursor: std::os::raw::c_int,
         screen_x: *mut f64,

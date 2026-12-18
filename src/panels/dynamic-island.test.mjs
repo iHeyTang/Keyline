@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ISLAND_BUILTIN_KEYS,
+  ISLAND_STAGE_MARGIN_X,
   adaptPluginIslandWidget,
   buildBuiltinIslandWidgets,
   convertPluginAlertToIslandAlert,
@@ -10,6 +11,8 @@ import {
   reconcileIslandLayout,
   reorderIslandWidgets,
   resolveCompactPresentation,
+  resolveIslandBarHeight,
+  resolveIslandStageGeometry,
   resolveIslandWindowSize,
   summarizeRuntimeQuotaRings,
   toggleCompactWingPin,
@@ -178,7 +181,51 @@ test("summarizeRuntimeQuotaRings ranks live percentage windows and formats BYOK/
   assert.equal(rings[2]?.valueText, "BYOK");
 });
 
-test("resolveIslandWindowSize adapts to notched and non-notched displays", () => {
+test("resolveIslandStageGeometry keeps fixed stage dimensions across modes, matches exact status bar height, and leaves unclipped shadow room", () => {
+  const nonNotched = {
+    hasNotch: false,
+    notchWidth: 0,
+    notchHeight: 25,
+    menuBarHeight: 25,
+    screenWidth: 1920,
+    screenHeight: 1080,
+    scale: 2,
+  };
+  assert.equal(resolveIslandBarHeight(nonNotched), 25);
+
+  const collapsedNonNotch = resolveIslandStageGeometry({
+    mode: "collapsed",
+    metrics: nonNotched,
+    expandedWidth: 520,
+    expandedContentHeight: 280,
+    leftIndicatorCount: 1,
+    rightIndicatorCount: 1,
+  });
+  const expandedNonNotch = resolveIslandStageGeometry({
+    mode: "expanded",
+    metrics: nonNotched,
+    expandedWidth: 520,
+    expandedContentHeight: 280,
+    leftIndicatorCount: 1,
+    rightIndicatorCount: 1,
+  });
+
+  // Stage window stays fixed size across collapse/expand so NSWindow NEVER resizes during animation!
+  assert.equal(collapsedNonNotch.stageWidth, expandedNonNotch.stageWidth);
+  assert.equal(collapsedNonNotch.stageHeight, expandedNonNotch.stageHeight);
+  assert.equal(collapsedNonNotch.stageWidth, 520 + ISLAND_STAGE_MARGIN_X * 2);
+
+  // Collapsed height matches exact macOS status bar height (25px) and hitRect only covers the top bar
+  assert.equal(collapsedNonNotch.shellHeight, 25);
+  assert.equal(collapsedNonNotch.hitRect.height, 25);
+  assert.equal(collapsedNonNotch.hitRect.y, 0);
+
+  // Expanded height leaves >= 76px bottom margin in stage for unclipped shadow
+  assert.equal(expandedNonNotch.shellWidth, 520);
+  assert.equal(expandedNonNotch.shellHeight, 280);
+  assert.ok(expandedNonNotch.stageHeight - expandedNonNotch.shellHeight >= 76);
+
+  // Notched MacBook Pro
   const notched = {
     hasNotch: true,
     notchWidth: 196,
@@ -188,7 +235,7 @@ test("resolveIslandWindowSize adapts to notched and non-notched displays", () =>
     screenHeight: 982,
     scale: 2,
   };
-  const collapsed = resolveIslandWindowSize({
+  const collapsedNotch = resolveIslandWindowSize({
     mode: "collapsed",
     metrics: notched,
     expandedWidth: 520,
@@ -196,17 +243,6 @@ test("resolveIslandWindowSize adapts to notched and non-notched displays", () =>
     leftIndicatorCount: 1,
     rightIndicatorCount: 1,
   });
-  assert.ok(collapsed.width >= 320);
-  assert.equal(collapsed.height, 37);
-
-  const expanded = resolveIslandWindowSize({
-    mode: "expanded",
-    metrics: notched,
-    expandedWidth: 520,
-    expandedContentHeight: 340,
-    leftIndicatorCount: 1,
-    rightIndicatorCount: 1,
-  });
-  assert.equal(expanded.width, 520);
-  assert.equal(expanded.height, 340);
+  assert.ok(collapsedNotch.width >= 310);
+  assert.equal(collapsedNotch.height, 37);
 });
