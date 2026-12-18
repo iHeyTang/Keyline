@@ -129,6 +129,7 @@ test("StagedActionsPanel aligns width and centering with other MatterXrayView co
   const panelSrc = readFileSync(path.join(REPO_ROOT, "src/panels/StagedActionsPanel.tsx"), "utf8");
 
   assert.doesNotMatch(panelSrc, /if\s*\(\s*!loading\s*&&\s*actions\.length\s*===\s*0/);
+  assert.doesNotMatch(panelSrc, /全部执行成功后自动完结此任务|pp-staged-close-check/);
   assert.match(xraySrc, /<StagedActionsPanel[\s\S]*?className="pp-matter-staged-panel"/);
 
   assert.match(css, /\.pp-staged-card\s*\{[^}]*box-sizing:\s*border-box/s);

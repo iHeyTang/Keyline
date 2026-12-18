@@ -631,7 +631,6 @@ export function StagedActionsPanel({
   }));
   const [batchRunning, setBatchRunning] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
-  const [closeAfterOverride, setCloseAfterOverride] = useState<boolean | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
   const [detailModal, setDetailModal] = useState<{
@@ -702,7 +701,6 @@ export function StagedActionsPanel({
   }, [matterId, standaloneAction, targetKey]);
 
   useEffect(() => {
-    setCloseAfterOverride(null);
     setCollapsed(false);
     setShowResolved(false);
     setDetailModal(null);
@@ -727,12 +725,10 @@ export function StagedActionsPanel({
     cancelledActions,
     resolvedActions,
     allActiveAreWiki,
-    hasNonWikiActive,
   } = partitionStagedActions(actions);
 
   const allResolvedAreWiki = resolvedActions.length > 0
     && resolvedActions.every((a) => a.actionType === "project_wiki_write");
-  const closeAfter = closeAfterOverride ?? (Boolean(matterId) && hasNonWikiActive);
 
   const detailAction = detailModal
     ? actions.find((a) => a.id === detailModal.actionId) ?? null
@@ -885,60 +881,28 @@ export function StagedActionsPanel({
     setModalFeedback(null);
     const isWiki = targetAct.actionType === "project_wiki_write";
     try {
-      const shouldAutoCloseSingle = Boolean(
-        matterId
-        && !standaloneAction
-        && hasNonWikiActive
-        && closeAfter
-        && activeActions.length === 1
-        && activeActions[0]?.id === targetAct.id,
+      const res = await workspaceRpc<{ ok: boolean; action: StagedActionRecord; error?: string }>(
+        "staged_action_execute",
+        { actionId: targetAct.id },
       );
-      if (shouldAutoCloseSingle) {
-        const res = await workspaceRpc<StagedActionBatchResult>("staged_actions_execute_batch", {
-          matterId,
-          actionIds: [targetAct.id],
-          closeMatterOnSuccess: true,
-          closeNote: tr("确认执行收尾动作并完结任务", "Confirmed wrap-up action and closed task"),
-        });
-        setLiveWikiRevByKey({});
-        await load();
-        if (res.failedCount > 0) {
-          const errMsg = res.results[0]?.error || tr("执行失败。", "Execution failed.");
-          setFeedback({ tone: "err", text: errMsg });
-          if (fromModal) setModalFeedback({ tone: "err", text: errMsg });
-        } else {
-          setFeedback({
-            tone: "ok",
-            text: res.matterClosed
-              ? tr("已执行「{title}」并自动完结任务。", "Executed \"{title}\" and closed the task.", { title: targetAct.title })
-              : tr("已成功执行「{title}」。", "Executed \"{title}\".", { title: targetAct.title }),
-          });
-          if (fromModal) closeDetailModal();
-        }
+      if (standaloneAction) {
+        setActions([res.action]);
       } else {
-        const res = await workspaceRpc<{ ok: boolean; action: StagedActionRecord; error?: string }>(
-          "staged_action_execute",
-          { actionId: targetAct.id },
-        );
-        if (standaloneAction) {
-          setActions([res.action]);
-        } else {
-          setActions((prev) => prev.map((item) => (item.id === targetAct.id ? res.action : item)));
-        }
-        if (res.ok) {
-          setLiveWikiRevByKey({});
-          setFeedback({
-            tone: "ok",
-            text: isWiki
-              ? tr("已同意并落地「{title}」。", "Approved and applied \"{title}\".", { title: res.action.title })
-              : tr("已成功执行「{title}」。", "Executed \"{title}\".", { title: res.action.title }),
-          });
-          if (fromModal) closeDetailModal();
-        } else {
-          const errMsg = res.error || tr("执行失败。", "Execution failed.");
-          setFeedback({ tone: "err", text: errMsg });
-          if (fromModal) setModalFeedback({ tone: "err", text: errMsg });
-        }
+        setActions((prev) => prev.map((item) => (item.id === targetAct.id ? res.action : item)));
+      }
+      if (res.ok) {
+        setLiveWikiRevByKey({});
+        setFeedback({
+          tone: "ok",
+          text: isWiki
+            ? tr("已同意并落地「{title}」。", "Approved and applied \"{title}\".", { title: res.action.title })
+            : tr("已成功执行「{title}」。", "Executed \"{title}\".", { title: res.action.title }),
+        });
+        if (fromModal) closeDetailModal();
+      } else {
+        const errMsg = res.error || tr("执行失败。", "Execution failed.");
+        setFeedback({ tone: "err", text: errMsg });
+        if (fromModal) setModalFeedback({ tone: "err", text: errMsg });
       }
       onChanged?.();
     } catch (err) {
@@ -993,12 +957,10 @@ export function StagedActionsPanel({
     setFeedback(null);
     try {
       const targetIds = selectedActive.map((a) => a.id);
-      const willResolveAll = selectedActive.length === activeActions.length;
       const res = await workspaceRpc<StagedActionBatchResult>("staged_actions_execute_batch", {
         matterId,
         actionIds: targetIds,
-        closeMatterOnSuccess: Boolean(closeAfter && hasNonWikiActive && willResolveAll),
-        closeNote: tr("确认执行收尾动作清单并完结任务", "Confirmed wrap-up actions and closed task"),
+        closeMatterOnSuccess: false,
       });
       setLiveWikiRevByKey({});
       await load();
@@ -1014,29 +976,21 @@ export function StagedActionsPanel({
       } else {
         setFeedback({
           tone: "ok",
-          text: res.matterClosed
+          text: allActiveAreWiki
             ? tr(
-              "已成功执行 {count} 项收尾动作并自动完结任务。",
+              "已同意并落地 {count} 项资料库提案。",
               res.executedCount === 1
-                ? "Executed 1 wrap-up action and closed the task."
-                : "Executed {count} wrap-up actions and closed the task.",
+                ? "Approved and applied 1 library proposal."
+                : "Approved and applied {count} library proposals.",
               { count: res.executedCount },
             )
-            : allActiveAreWiki
-              ? tr(
-                "已同意并落地 {count} 项资料库提案。",
-                res.executedCount === 1
-                  ? "Approved and applied 1 library proposal."
-                  : "Approved and applied {count} library proposals.",
-                { count: res.executedCount },
-              )
-              : tr(
-                "已成功执行 {count} 项动作。",
-                res.executedCount === 1
-                  ? "Executed 1 action."
-                  : "Executed {count} actions.",
-                { count: res.executedCount },
-              ),
+            : tr(
+              "已成功执行 {count} 项动作。",
+              res.executedCount === 1
+                ? "Executed 1 action."
+                : "Executed {count} actions.",
+              { count: res.executedCount },
+            ),
         });
       }
       onChanged?.();
@@ -1269,10 +1223,7 @@ export function StagedActionsPanel({
     allResolvedAreWiki,
     tr,
   );
-  const showBatchFooter = !standaloneAction && (
-    activeActions.length > 1
-    || (activeActions.length === 1 && hasNonWikiActive)
-  );
+  const showBatchFooter = !standaloneAction && activeActions.length > 1;
   const listToRender = standaloneAction ? actions : activeActions;
 
   return (
@@ -1382,61 +1333,46 @@ export function StagedActionsPanel({
 
           {!collapsed && showBatchFooter && (
             <div className="pp-staged-footer">
-              {hasNonWikiActive ? (
-                <label className="pp-staged-close-check">
-                  <input
-                    type="checkbox"
-                    className="pp-staged-checkbox"
-                    style={{ marginTop: 0 }}
-                    checked={closeAfter}
-                    onChange={(e) => setCloseAfterOverride(e.target.checked)}
-                  />
-                  {tr("全部执行成功后自动完结此任务", "Auto-close this task once all actions succeed")}
-                </label>
-              ) : (
-                <div className="pp-staged-footer-select">
-                  <button
-                    type="button"
-                    className="pp-staged-muted-btn"
-                    disabled={isBusy}
-                    onClick={() => { void handleToggleSelectAll(); }}
-                  >
-                    {selectedActive.length < selectableActive.length
-                      ? tr("全选 ({count})", "Select all ({count})", { count: selectableActive.length })
-                      : tr("取消全选", "Clear selection")}
-                  </button>
-                  <span className="pp-staged-footer-hint">
-                    {tr("可逐项决定，或勾选后批量处理", "Decide one by one, or batch selected items")}
-                  </span>
-                </div>
-              )}
+              <div className="pp-staged-footer-select">
+                <button
+                  type="button"
+                  className="pp-staged-muted-btn"
+                  disabled={isBusy}
+                  onClick={() => { void handleToggleSelectAll(); }}
+                >
+                  {selectedActive.length < selectableActive.length
+                    ? tr("全选 ({count})", "Select all ({count})", { count: selectableActive.length })
+                    : tr("取消全选", "Clear selection")}
+                </button>
+                <span className="pp-staged-footer-hint">
+                  {tr("可逐项决定，或勾选后批量处理", "Decide one by one, or batch selected items")}
+                </span>
+              </div>
 
-              {activeActions.length > 1 && (
-                <div className="pp-staged-footer-actions">
-                  <Button
-                    variant="glass"
-                    size="small"
-                    disabled={isBusy || selectedActive.length === 0}
-                    onClick={() => { void handleCancelSelected(); }}
-                  >
-                    {allActiveAreWiki
-                      ? tr("驳回已选 ({count})", "Reject Selected ({count})", { count: selectedActive.length })
-                      : tr("取消已选 ({count})", "Cancel Selected ({count})", { count: selectedActive.length })}
-                  </Button>
-                  <Button
-                    variant="filled"
-                    size="small"
-                    disabled={isBusy || selectedActive.length === 0}
-                    onClick={() => { void handleExecuteSelected(); }}
-                  >
-                    {batchRunning
-                      ? tr("执行中…", "Running…")
-                      : allActiveAreWiki
-                        ? tr("同意已选落地 ({count})", "Approve Selected ({count})", { count: selectedActive.length })
-                        : tr("批准并执行已选 ({count})", "Approve & Run Selected ({count})", { count: selectedActive.length })}
-                  </Button>
-                </div>
-              )}
+              <div className="pp-staged-footer-actions">
+                <Button
+                  variant="glass"
+                  size="small"
+                  disabled={isBusy || selectedActive.length === 0}
+                  onClick={() => { void handleCancelSelected(); }}
+                >
+                  {allActiveAreWiki
+                    ? tr("驳回已选 ({count})", "Reject Selected ({count})", { count: selectedActive.length })
+                    : tr("取消已选 ({count})", "Cancel Selected ({count})", { count: selectedActive.length })}
+                </Button>
+                <Button
+                  variant="filled"
+                  size="small"
+                  disabled={isBusy || selectedActive.length === 0}
+                  onClick={() => { void handleExecuteSelected(); }}
+                >
+                  {batchRunning
+                    ? tr("执行中…", "Running…")
+                    : allActiveAreWiki
+                      ? tr("同意已选落地 ({count})", "Approve Selected ({count})", { count: selectedActive.length })
+                      : tr("批准并执行已选 ({count})", "Approve & Run Selected ({count})", { count: selectedActive.length })}
+                </Button>
+              </div>
             </div>
           )}
 
