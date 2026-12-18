@@ -804,6 +804,14 @@
   cursor: default;
 }
 
+.kl-pd-primary-btn[data-tone="muted"] {
+  background: var(--keyline-state-hover);
+  color: var(--keyline-text-secondary);
+  box-shadow: none;
+  opacity: 1;
+  cursor: default;
+}
+
 .kl-pd-hero-sub-actions {
   display: flex;
   align-items: center;

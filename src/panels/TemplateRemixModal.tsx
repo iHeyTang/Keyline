@@ -15,6 +15,7 @@ import type {
 import type { MarketplaceTemplateDetail } from "../../packages/agent/template-marketplace-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
+import { resolvePluginVersionState } from "./plugin-version-state";
 import "./marketplace.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -235,7 +236,28 @@ export function TemplateRemixModal({
         setSelectedTools(new Set((contents.tools ?? []).map((t) => t.slug)));
         setSelectedSkills(new Set((contents.skills ?? []).map((s) => s.id)));
         setSelectedAutomations(new Set((contents.automations ?? []).map((a) => a.localKey)));
-        setSelectedPlugins(new Set((contents.plugins ?? []).map((pl) => pl.slug)));
+        const pluginList = contents.plugins ?? [];
+        const isStandalone = Boolean(
+          (res.preview.isNativeKplugin || (res.detail?.kind || res.preview.manifest.kind) === "plugin")
+          && pluginList.length === 1
+          && (contents.partners?.length ?? 0) === 0
+          && (contents.playbooks?.length ?? 0) === 0
+          && (contents.tools?.length ?? 0) === 0
+          && (contents.skills?.length ?? 0) === 0
+          && (contents.automations?.length ?? 0) === 0,
+        );
+        setSelectedPlugins(
+          new Set(
+            pluginList
+              .filter((pl) => {
+                if (isStandalone) return true;
+                const pp = res.preview.pluginPreviews?.[pl.slug];
+                const state = resolvePluginVersionState(pp?.version || pl.version, pp?.existingVersion);
+                return state === "not_installed" || state === "upgrade";
+              })
+              .map((pl) => pl.slug),
+          ),
+        );
         setConflictMode(
           target.preferOverwrite || res.preview.isNativeKplugin || res.preview.manifest.kind === "plugin"
             ? "overwrite"
@@ -421,15 +443,47 @@ export function TemplateRemixModal({
   );
   const firstInstalledPlugin = installResult?.created.plugins?.[0];
 
+  const primaryPluginVersionState = isStandalonePlugin
+    ? resolvePluginVersionState(
+        primaryPluginPreview?.version || displayVersion,
+        primaryPluginPreview?.existingVersion,
+      )
+    : "not_installed";
+  const isCloudStandalonePlugin = isStandalonePlugin && data?.source === "cloud";
+  const isPrimaryCtaMuted = Boolean(
+    !installing
+    && isCloudStandalonePlugin
+    && (primaryPluginVersionState === "up_to_date" || primaryPluginVersionState === "local_newer"),
+  );
+  const primaryCtaDisabled = installing || totalChecked === 0 || isPrimaryCtaMuted;
+
   const primaryCtaLabel = installing
     ? tr("安装中…", "Installing…")
     : isStandalonePlugin
-      ? primaryPluginPreview?.isUpgrade
-        ? tr("升级到 v{version}", "Upgrade to v{version}", { version: displayVersion })
-        : tr("安装并启用", "Install & Enable")
+      ? primaryPluginVersionState === "upgrade"
+        ? tr("更新到 v{version}", "Update to v{version}", { version: displayVersion })
+        : primaryPluginVersionState === "up_to_date"
+          ? (isCloudStandalonePlugin
+            ? tr("已是最新", "Up to Date")
+            : tr("覆盖重装 v{version}", "Reinstall v{version}", { version: displayVersion }))
+          : primaryPluginVersionState === "local_newer"
+            ? (isCloudStandalonePlugin
+              ? tr("本地版本更新", "Newer Installed")
+              : tr("降级安装 v{version}", "Downgrade to v{version}", { version: displayVersion }))
+            : tr("安装并启用", "Install & Enable")
       : totalChecked > 1
         ? tr("安装并 Remix ({count})", "Install & Remix ({count})", { count: totalChecked })
         : tr("一键安装", "Install");
+
+  const primaryCtaTitle = isCloudStandalonePlugin && primaryPluginVersionState === "local_newer"
+    ? tr(
+        "本地已安装 v{local}，高于市场版本 v{market}",
+        "Installed local v{local} is newer than Marketplace v{market}",
+        { local: primaryPluginPreview?.existingVersion ?? "", market: displayVersion },
+      )
+    : isCloudStandalonePlugin && primaryPluginVersionState === "up_to_date"
+      ? tr("本地已是最新版本 v{version}", "Already on the latest version v{version}", { version: displayVersion })
+      : undefined;
 
   const showAssetsSection = !isStandalonePlugin && Boolean(
     (contents?.plugins?.length ?? 0) > 0
@@ -501,9 +555,17 @@ export function TemplateRemixModal({
                   )}
                   {installResult ? (
                     <span className="kl-market-badge" data-tone="official">{tr("已安装", "Installed")}</span>
-                  ) : isStandalonePlugin && primaryPluginPreview?.isUpgrade ? (
+                  ) : isStandalonePlugin && primaryPluginVersionState === "upgrade" ? (
                     <span className="kl-market-badge" data-tone="warn">
-                      {tr("已装 v{version}", "Installed v{version}", { version: primaryPluginPreview.existingVersion })}
+                      {tr("已装 v{version}", "Installed v{version}", { version: primaryPluginPreview?.existingVersion })}
+                    </span>
+                  ) : isStandalonePlugin && primaryPluginVersionState === "up_to_date" ? (
+                    <span className="kl-market-badge" data-tone="official">
+                      {tr("已是最新", "Up to Date")}
+                    </span>
+                  ) : isStandalonePlugin && primaryPluginVersionState === "local_newer" ? (
+                    <span className="kl-market-badge">
+                      {tr("本地 v{version}", "Local v{version}", { version: primaryPluginPreview?.existingVersion })}
                     </span>
                   ) : null}
                 </div>
@@ -536,7 +598,9 @@ export function TemplateRemixModal({
                   <button
                     type="button"
                     className="kl-pd-primary-btn"
-                    disabled={installing || totalChecked === 0}
+                    data-tone={isPrimaryCtaMuted ? "muted" : undefined}
+                    title={primaryCtaTitle}
+                    disabled={primaryCtaDisabled}
                     onClick={() => void handleInstall()}
                   >
                     {primaryCtaLabel}
@@ -773,6 +837,7 @@ export function TemplateRemixModal({
                       <div className="kl-pd-asset-list">
                         {(contents?.plugins ?? []).map((pl) => {
                           const pp = data.preview.pluginPreviews?.[pl.slug];
+                          const pVersionState = resolvePluginVersionState(pp?.version || pl.version, pp?.existingVersion);
                           return (
                             <div key={`pl-${pl.slug}`} className="kl-pd-asset-row">
                               <label className="kl-pd-asset-row-main">
@@ -786,9 +851,19 @@ export function TemplateRemixModal({
                                     <span className="kl-market-chip">{tr("能力插件", "Plugin")}</span>
                                     <strong>{pp?.name || pl.name}</strong>
                                     <span style={{ opacity: 0.65 }}>v{pp?.version || pl.version}</span>
-                                    {pp?.isUpgrade && (
+                                    {pVersionState === "upgrade" && (
                                       <span className="kl-market-badge" data-tone="warn">
-                                        {tr("将从 v{version} 升级", "Upgrade from v{version}", { version: pp.existingVersion })}
+                                        {tr("将从 v{version} 更新", "Update from v{version}", { version: pp?.existingVersion })}
+                                      </span>
+                                    )}
+                                    {pVersionState === "up_to_date" && (
+                                      <span className="kl-market-badge" data-tone="official">
+                                        {tr("已是最新 v{version}", "Up to date v{version}", { version: pp?.existingVersion })}
+                                      </span>
+                                    )}
+                                    {pVersionState === "local_newer" && (
+                                      <span className="kl-market-badge">
+                                        {tr("本地 v{version} 更新", "Local v{version} newer", { version: pp?.existingVersion })}
                                       </span>
                                     )}
                                   </div>
@@ -1105,7 +1180,10 @@ export function TemplateRemixModal({
                           </span>
                         </div>
                       )}
-                      {isStandalonePlugin && primaryPluginPreview?.isUpgrade && (
+                      {isStandalonePlugin && (
+                        primaryPluginVersionState === "upgrade"
+                        || (!isCloudStandalonePlugin && primaryPluginVersionState !== "not_installed")
+                      ) && (
                         <div className="kl-pd-spec-row" style={{ alignItems: "center", marginTop: 2 }}>
                           <span className="kl-pd-spec-key">{tr("更新策略", "Update Policy")}</span>
                           <select

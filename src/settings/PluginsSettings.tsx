@@ -22,6 +22,7 @@ import type {
 import { Button, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "../panels/AgentMarkdown";
 import { arrayBufferToBase64 } from "../panels/MicroToolModals";
+import { resolvePluginVersionState } from "../panels/plugin-version-state";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import {
   CalloutAlertIcon,
@@ -1049,37 +1050,51 @@ export function PluginsSettings({
           modalBackdropDownRef.current = false;
         }}
         onCancel={handleCloseImportModal}
-        title={importPreview ? (
-          <ModalTitleWithClose
-            title={importPreview.isUpgrade
-              ? tr("升级能力插件：{name}", "Upgrade Plugin: {name}", { name: importPreview.name })
-              : tr("安装能力插件：{name}", "Install Plugin: {name}", { name: importPreview.name })}
-            closeLabel={tr("关闭", "Close")}
-            onClose={handleCloseImportModal}
-          />
-        ) : ""}
-        actions={importPreview ? (
-          <>
-            <Button
-              variant="text"
-              disabled={installing}
-              onClick={handleCloseImportModal}
-            >
-              {tr("取消", "Cancel")}
-            </Button>
-            <Button
-              variant="filled"
-              disabled={installing}
-              onClick={() => { void handleConfirmImport(); }}
-            >
-              {installing
-                ? tr("正在安装…", "Installing…")
-                : (importPreview.isUpgrade
-                  ? tr("确认升级并启用", "Upgrade & Enable")
-                  : tr("授权并安装", "Authorize & Install"))}
-            </Button>
-          </>
-        ) : undefined}
+        title={importPreview ? (() => {
+          const importVerState = resolvePluginVersionState(importPreview.version, importPreview.existingVersion);
+          const modalTitle = importVerState === "upgrade"
+            ? tr("升级能力插件：{name}", "Upgrade Plugin: {name}", { name: importPreview.name })
+            : importVerState === "up_to_date"
+              ? tr("重装能力插件：{name}", "Reinstall Plugin: {name}", { name: importPreview.name })
+              : importVerState === "local_newer"
+                ? tr("降级能力插件：{name}", "Downgrade Plugin: {name}", { name: importPreview.name })
+                : tr("安装能力插件：{name}", "Install Plugin: {name}", { name: importPreview.name });
+          return (
+            <ModalTitleWithClose
+              title={modalTitle}
+              closeLabel={tr("关闭", "Close")}
+              onClose={handleCloseImportModal}
+            />
+          );
+        })() : ""}
+        actions={importPreview ? (() => {
+          const importVerState = resolvePluginVersionState(importPreview.version, importPreview.existingVersion);
+          const confirmLabel = importVerState === "upgrade"
+            ? tr("确认升级并启用", "Upgrade & Enable")
+            : importVerState === "up_to_date"
+              ? tr("确认覆盖重装", "Reinstall & Enable")
+              : importVerState === "local_newer"
+                ? tr("确认降级安装", "Downgrade & Enable")
+                : tr("授权并安装", "Authorize & Install");
+          return (
+            <>
+              <Button
+                variant="text"
+                disabled={installing}
+                onClick={handleCloseImportModal}
+              >
+                {tr("取消", "Cancel")}
+              </Button>
+              <Button
+                variant="filled"
+                disabled={installing}
+                onClick={() => { void handleConfirmImport(); }}
+              >
+                {installing ? tr("正在安装…", "Installing…") : confirmLabel}
+              </Button>
+            </>
+          );
+        })() : undefined}
       >
         {importPreview && (() => {
           const displayPerms = normalizeDisplayPermissions(importPreview.permissions);
@@ -1135,21 +1150,41 @@ export function PluginsSettings({
 
               <p className="kplugin-review-desc">{importPreview.tagline}</p>
 
-              {importPreview.isUpgrade && (
-                <div className="kplugin-callout" data-tone="info">
-                  <div className="kplugin-callout-head">
-                    <CalloutAlertIcon tone="info" />
-                    <span>{tr("原地升级", "In-Place Upgrade")}</span>
-                  </div>
-                  <div className="kplugin-callout-copy">
-                    {tr(
+              {importPreview.isUpgrade && (() => {
+                const importVerState = resolvePluginVersionState(importPreview.version, importPreview.existingVersion);
+                const calloutTone = importVerState === "local_newer" ? "warn" : "info";
+                const calloutTitle = importVerState === "upgrade"
+                  ? tr("原地升级", "In-Place Upgrade")
+                  : importVerState === "up_to_date"
+                    ? tr("同版本覆盖重装", "Reinstall Same Version")
+                    : tr("版本回退提醒", "Version Downgrade Notice");
+                const calloutCopy = importVerState === "upgrade"
+                  ? tr(
                       "将从 v{from} 升级到 v{to}。仅更新插件代码包，既有配置、钥匙串凭据与隔离数据目录将完整保留。",
                       "Upgrading from v{from} to v{to}. Only the plugin code is updated; existing settings, Keychain credentials, and isolated data remain intact.",
                       { from: importPreview.existingVersion, to: importPreview.version },
-                    )}
+                    )
+                  : importVerState === "up_to_date"
+                    ? tr(
+                        "本地已安装相同版本 v{to}。继续将覆盖更新插件代码包，既有配置与隔离数据目录完整保留。",
+                        "Version v{to} is already installed locally. Continuing will overwrite the plugin package while keeping settings and isolated data intact.",
+                        { to: importPreview.version },
+                      )
+                    : tr(
+                        "本地已安装更高版本 v{from}，当前导入包为旧版本 v{to}。确认后将回退插件代码包，配置与数据目录将保留。",
+                        "Local v{from} is newer than this package (v{to}). Confirming will downgrade the plugin code while preserving settings and data.",
+                        { from: importPreview.existingVersion, to: importPreview.version },
+                      );
+                return (
+                  <div className="kplugin-callout" data-tone={calloutTone}>
+                    <div className="kplugin-callout-head">
+                      <CalloutAlertIcon tone={calloutTone} />
+                      <span>{calloutTitle}</span>
+                    </div>
+                    <div className="kplugin-callout-copy">{calloutCopy}</div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {importPreview.riskNotice && (
                 <div className="kplugin-callout" data-tone="warn">
