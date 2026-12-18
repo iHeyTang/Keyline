@@ -3274,12 +3274,29 @@ export class AgentStore {
       }
     };
 
+    const urls: string[] = [];
+    const seenUrls = new Set<string>();
+    const addUrl = (raw: string) => {
+      if (urls.length >= 40) return;
+      const clean = raw.trim().replace(/[),.;:!?\]}>"'`]+$/g, "");
+      if (!clean || clean.length < 10 || clean.length > 400) return;
+      if (!seenUrls.has(clean)) {
+        seenUrls.add(clean);
+        urls.push(clean);
+      }
+    };
+
     const PATH_EXTRACT_RE = /(?:~\/|\/(?:Users|home|workspace|workspaces|repos|code|src|opt|var\/folders|tmp)\/)[^\s"'`<>)\]},;]+/g;
+    const URL_EXTRACT_RE = /https?:\/\/[^\s"'`<>)\]},]+/g;
     const BACKTICK_TOKEN_RE = /`([a-zA-Z0-9._/-]{3,96})`/g;
     const extractTextSignals = (text: string | null | undefined, includeTokens: boolean) => {
       if (!text) return;
-      const sample = text.length > 3_000 ? text.slice(0, 3_000) : text;
+      // Sample both head and tail for long messages so bottom delivery summaries (links/paths/branches) are never cut off
+      const sample = text.length > 6_000
+        ? `${text.slice(0, 3_000)}\n${text.slice(-3_000)}`
+        : text;
       for (const m of sample.match(PATH_EXTRACT_RE) ?? []) addPath(m);
+      for (const u of sample.match(URL_EXTRACT_RE) ?? []) addUrl(u);
       if (includeTokens) {
         let match: RegExpExecArray | null;
         BACKTICK_TOKEN_RE.lastIndex = 0;
@@ -3389,6 +3406,7 @@ export class AgentStore {
       touchedPaths.length,
       commands.length,
       referencedTokens.length,
+      urls.length,
       latestUpdatedAt,
     ].join(":");
 
@@ -3398,6 +3416,7 @@ export class AgentStore {
       touchedPaths,
       commands,
       referencedTokens,
+      urls,
       ...(startedAt !== undefined ? { startedAt } : {}),
     };
   }

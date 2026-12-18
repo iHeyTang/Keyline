@@ -365,6 +365,8 @@ export interface WorkspaceTaskActivity {
   commands: string[];
   /** Backtick-quoted tokens or concise identifiers referenced in task title, docs, and replies. */
   referencedTokens: string[];
+  /** Distinct http(s) URLs observed in tool outputs, messages, and documents for this task. */
+  urls?: string[];
   /** Epoch ms when this task/conversation started. */
   startedAt?: number;
 }
