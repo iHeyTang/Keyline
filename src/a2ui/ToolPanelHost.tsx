@@ -228,20 +228,10 @@ export function ToolPanelHost({
               if (!isTauri()) {
                 contextPayload = { ok: false, mode, error: trCurrent("当前环境不支持读取剪贴板图片。", "Reading clipboard images is not supported in this environment.") };
               } else {
-                const snap = await invoke<{ items: Array<{ id: string; kind: string }> }>("clipboard_history_list", {
-                  query: null,
-                  kind: "image",
-                  limit: 1,
-                });
-                const latestImg = snap?.items?.find((it) => it.kind === "image");
-                if (!latestImg) {
-                  contextPayload = { ok: false, mode, error: trCurrent("剪贴板中没有图片", "No image in clipboard") };
-                } else {
-                  const base64 = await invoke<string>("quick_read_clipboard_image", { recordId: latestImg.id });
-                  contextPayload = base64
-                    ? { ok: true, mode, base64, mimeType: "image/png", name: trCurrent("剪贴板图片.png", "clipboard-image.png") }
-                    : { ok: false, mode, error: trCurrent("无法读取剪贴板图片内容", "Unable to read clipboard image content") };
-                }
+                const preview = await invoke<{ kind: string; imageBase64?: string }>("launcher_clipboard_preview");
+                contextPayload = preview.kind === "image" && preview.imageBase64
+                  ? { ok: true, mode, base64: preview.imageBase64, mimeType: "image/png", name: trCurrent("剪贴板图片.png", "clipboard-image.png") }
+                  : { ok: false, mode, error: trCurrent("剪贴板中没有图片", "No image in clipboard") };
               }
             } else {
               let text = "";

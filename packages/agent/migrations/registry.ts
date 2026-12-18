@@ -164,4 +164,21 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       runConsolidatedLegacyDataRepairs(ctx);
     },
   },
+  {
+    version: 12,
+    name: "0012_retire_builtin_clipboard_history",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(`
+        DELETE FROM tool_registry WHERE id = 'keyline.clipboard-history' AND source_kind = 'builtin';
+        UPDATE agent_workspace_settings
+        SET value_json = (
+          SELECT json_group_array(value) FROM json_each(agent_workspace_settings.value_json)
+          WHERE value IS NOT 'keyline.clipboard-history'
+        )
+        WHERE key = 'launcher_pins' AND json_valid(value_json)
+          AND json_type(value_json) = 'array';
+      `);
+    },
+  },
 ];

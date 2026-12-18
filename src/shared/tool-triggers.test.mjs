@@ -8,7 +8,6 @@ import {
 } from "./tool-triggers.ts";
 
 const ALL_BUILTINS = new Set([
-  "keyline.clipboard-history",
   "keyline.json-viewer",
   "keyline.qr-code",
   "keyline.diff",

@@ -52,10 +52,10 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
   });
   assert.equal(superunTool.projectId, projA.id);
 
-  // Builtin tools cannot be moved to a project
+  // The retired clipboard tool cannot be moved to a project
   assert.throws(
     () => engine.handle("tool_set_project", { id: "keyline.clipboard-history", projectId: projA.id }),
-    /内置小工具始终为日常通用/,
+    /(?:找不到|未找到).*工具/,
   );
 
   // Move tool between projects and back to global

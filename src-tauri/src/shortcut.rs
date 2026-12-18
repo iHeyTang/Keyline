@@ -284,85 +284,6 @@ impl ActiveScreenshotShortcut {
 pub(crate) struct ScreenshotShortcut(Mutex<ActiveScreenshotShortcut>);
 
 /* ============================================================================
-   Global Clipboard History Shortcut
-   ============================================================================ */
-
-#[cfg(target_os = "macos")]
-const DEFAULT_CLIPBOARD_ACCEL: &str = "Shift+Super+KeyV";
-#[cfg(not(target_os = "macos"))]
-const DEFAULT_CLIPBOARD_ACCEL: &str = "Ctrl+Shift+KeyV";
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredClipboardShortcut {
-    enabled: bool,
-    accelerator: String,
-}
-
-impl Default for StoredClipboardShortcut {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            accelerator: DEFAULT_CLIPBOARD_ACCEL.into(),
-        }
-    }
-}
-
-fn clipboard_presets() -> Vec<ScreenshotPreset> {
-    let accelerators: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "Shift+Super+KeyV",
-            "Shift+Alt+KeyV",
-            "Ctrl+Shift+KeyV",
-            "Alt+KeyV",
-        ]
-    } else {
-        &[
-            "Ctrl+Shift+KeyV",
-            "Ctrl+Alt+KeyV",
-            "Shift+Alt+KeyV",
-        ]
-    };
-    accelerators
-        .iter()
-        .map(|acc| ScreenshotPreset {
-            label: Binding::chord(acc).label(),
-            accelerator: (*acc).into(),
-        })
-        .collect()
-}
-
-struct ActiveClipboardShortcut {
-    enabled: bool,
-    accelerator: String,
-    chord: Option<Shortcut>,
-}
-
-impl Default for ActiveClipboardShortcut {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            accelerator: DEFAULT_CLIPBOARD_ACCEL.into(),
-            chord: None,
-        }
-    }
-}
-
-impl ActiveClipboardShortcut {
-    fn settings(&self) -> ScreenshotShortcutSettings {
-        ScreenshotShortcutSettings {
-            enabled: self.enabled,
-            accelerator: self.accelerator.clone(),
-            presets: clipboard_presets(),
-            ready: !self.enabled || self.chord.is_some(),
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct ClipboardShortcut(Mutex<ActiveClipboardShortcut>);
-
-/* ============================================================================
    Global Push-to-Talk (Hold modifier key to dictate directly to Desktop Pet)
    ============================================================================ */
 
@@ -676,13 +597,6 @@ fn commit_screenshot_binding(
             )
             .into());
         }
-        if matches_clipboard(app, &target) {
-            return Err(crate::i18n::tr(
-                "该快捷键已分配给剪贴板历史，请更换其他组合键。",
-                "This hotkey is already assigned to Clipboard History. Please choose a different combination.",
-            )
-            .into());
-        }
     }
     let state = app.state::<ScreenshotShortcut>();
     let mut active = state.0.lock().unwrap();
@@ -764,202 +678,6 @@ fn setup_screenshot(app: &AppHandle) {
     let settings = active.settings();
     drop(active);
     let _ = app.emit("screenshot-shortcut-changed", &settings);
-}
-
-fn clipboard_config_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map(|dir| dir.join("clipboard-shortcut.json"))
-        .map_err(|error| error.to_string())
-}
-
-fn load_clipboard_binding(app: &AppHandle) -> Result<StoredClipboardShortcut, String> {
-    match fs::read(clipboard_config_path(app)?) {
-        Ok(stored) => serde_json::from_slice(&stored).map_err(|error| error.to_string()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(StoredClipboardShortcut::default())
-        }
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-fn store_clipboard_binding(
-    app: &AppHandle,
-    stored: &StoredClipboardShortcut,
-) -> Result<(), String> {
-    let path = clipboard_config_path(app)?;
-    let directory = path.parent().ok_or(crate::i18n::tr(
-        "无法定位快捷键设置目录。",
-        "Could not locate the hotkey settings directory.",
-    ))?;
-    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-    serde_json::to_writer(file.as_file(), stored).map_err(|error| error.to_string())?;
-    file.persist(path).map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-pub(crate) fn matches_clipboard(app: &AppHandle, chord: &Shortcut) -> bool {
-    app.state::<ClipboardShortcut>()
-        .0
-        .try_lock()
-        .is_ok_and(|active| active.enabled && active.chord.as_ref() == Some(chord))
-}
-
-#[tauri::command]
-pub(crate) fn clipboard_shortcut_settings(
-    state: State<'_, ClipboardShortcut>,
-) -> ScreenshotShortcutSettings {
-    state.0.lock().unwrap().settings()
-}
-
-#[tauri::command]
-pub(crate) async fn set_clipboard_shortcut(
-    app: AppHandle,
-    enabled: bool,
-    accelerator: Option<String>,
-) -> Result<ScreenshotShortcutSettings, String> {
-    let raw_accel = accelerator
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            app.state::<ClipboardShortcut>()
-                .0
-                .lock()
-                .unwrap()
-                .accelerator
-                .clone()
-        });
-    let (normalized_binding, parsed_chord) = Binding::chord(&raw_accel).parse()?;
-    let normalized_accel = match normalized_binding {
-        Binding::Chord { accelerator } => accelerator,
-        Binding::DoubleCommand => DEFAULT_CLIPBOARD_ACCEL.into(),
-    };
-    let (send, mut receive) = tauri::async_runtime::channel(1);
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let _ = send.try_send(commit_clipboard_binding(
-            &handle,
-            enabled,
-            normalized_accel,
-            parsed_chord,
-        ));
-    })
-    .map_err(|error| error.to_string())?;
-    receive.recv().await.ok_or(crate::i18n::tr(
-        "无法更新剪贴板快捷键设置。",
-        "Could not update clipboard hotkey settings.",
-    ))?
-}
-
-fn commit_clipboard_binding(
-    app: &AppHandle,
-    enabled: bool,
-    accelerator: String,
-    parsed_chord: Option<Shortcut>,
-) -> Result<ScreenshotShortcutSettings, String> {
-    let yielding = crate::coexistence::is_yielding();
-    let desired = if enabled && !yielding {
-        parsed_chord
-    } else {
-        None
-    };
-    if let Some(target) = desired {
-        if matches(app, &target) {
-            return Err(crate::i18n::tr(
-                "该快捷键已分配给闪派指令框，请更换其他组合键。",
-                "This hotkey is already assigned to Quick Dispatch. Please choose a different combination.",
-            )
-            .into());
-        }
-        if matches_screenshot(app, &target) {
-            return Err(crate::i18n::tr(
-                "该快捷键已分配给全局框选截屏，请更换其他组合键。",
-                "This hotkey is already assigned to Capture Screen Region. Please choose a different combination.",
-            )
-            .into());
-        }
-    }
-    let state = app.state::<ClipboardShortcut>();
-    let mut active = state.0.lock().unwrap();
-    let previous = active.chord;
-    let new_registration = desired.filter(|shortcut| Some(*shortcut) != previous);
-    if let Some(shortcut) = new_registration {
-        app.global_shortcut().register(shortcut).map_err(|error| {
-            eprintln!("Could not register clipboard shortcut: {error}");
-            crate::i18n::tr(
-                "无法注册这个剪贴板快捷键，请检查是否被系统或其他应用占用。",
-                "Could not register this clipboard hotkey. Please check whether it is already in use by the system or another app.",
-            )
-            .to_string()
-        })?;
-    }
-    let stored = StoredClipboardShortcut {
-        enabled,
-        accelerator: accelerator.clone(),
-    };
-    if let Err(error) = store_clipboard_binding(app, &stored) {
-        remove_chord(app, new_registration);
-        eprintln!("Could not save clipboard shortcut: {error}");
-        return Err(crate::i18n::tr(
-            "无法保存剪贴板快捷键设置。",
-            "Could not save clipboard hotkey settings.",
-        )
-        .into());
-    }
-    active.enabled = enabled;
-    active.accelerator = accelerator;
-    active.chord = desired;
-    let settings = active.settings();
-    drop(active);
-    if previous != desired {
-        remove_chord(app, previous);
-    }
-    let _ = app.emit("clipboard-shortcut-changed", &settings);
-    Ok(settings)
-}
-
-fn setup_clipboard(app: &AppHandle) {
-    let stored = load_clipboard_binding(app).unwrap_or_else(|error| {
-        eprintln!("Could not read clipboard shortcut: {error}");
-        StoredClipboardShortcut::default()
-    });
-    let (normalized_binding, parsed_chord) = Binding::chord(&stored.accelerator)
-        .parse()
-        .unwrap_or_else(|_| {
-            Binding::chord(DEFAULT_CLIPBOARD_ACCEL)
-                .parse()
-                .expect("default clipboard shortcut is valid")
-        });
-    let accelerator = match normalized_binding {
-        Binding::Chord { accelerator } => accelerator,
-        Binding::DoubleCommand => DEFAULT_CLIPBOARD_ACCEL.into(),
-    };
-    let desired = if stored.enabled && !crate::coexistence::is_yielding() {
-        parsed_chord
-    } else {
-        None
-    };
-    let registered = desired.filter(|shortcut| {
-        if matches(app, shortcut) || matches_screenshot(app, shortcut) {
-            return false;
-        }
-        match app.global_shortcut().register(*shortcut) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("Could not register clipboard shortcut: {error}");
-                false
-            }
-        }
-    });
-    let state = app.state::<ClipboardShortcut>();
-    let mut active = state.0.lock().unwrap();
-    active.enabled = stored.enabled;
-    active.accelerator = accelerator;
-    active.chord = registered;
-    let settings = active.settings();
-    drop(active);
-    let _ = app.emit("clipboard-shortcut-changed", &settings);
 }
 
 fn fallback_chord() -> Shortcut {
@@ -1051,13 +769,6 @@ fn commit_binding(
             return Err(crate::i18n::tr(
                 "该快捷键已分配给全局框选截屏，请更换其他组合键。",
                 "This hotkey is already assigned to Capture Screen Region. Please choose a different combination.",
-            )
-            .into());
-        }
-        if matches_clipboard(app, &target) {
-            return Err(crate::i18n::tr(
-                "该快捷键已分配给剪贴板历史，请更换其他组合键。",
-                "This hotkey is already assigned to Clipboard History. Please choose a different combination.",
             )
             .into());
         }
@@ -1160,7 +871,6 @@ pub(crate) fn setup(app: &AppHandle) {
     }
 
     setup_screenshot(app);
-    setup_clipboard(app);
     setup_ptt(app);
 }
 
@@ -1224,34 +934,6 @@ pub(crate) fn sync_coexistence_yield(app: &AppHandle, yielding: bool) {
         };
         let _ = handle.emit("screenshot-shortcut-changed", &screenshot_settings);
 
-        // 3. Clipboard shortcut
-        let clipboard_settings = {
-            let state = handle.state::<ClipboardShortcut>();
-            let mut active = state.0.lock().unwrap();
-            if yielding {
-                let previous = active.chord.take();
-                remove_chord(&handle, previous);
-            } else if active.enabled && active.chord.is_none() {
-                let parsed = Binding::chord(&active.accelerator)
-                    .parse()
-                    .ok()
-                    .and_then(|(_, c)| c);
-                active.chord = parsed.filter(|shortcut| {
-                    if matches(&handle, shortcut) || matches_screenshot(&handle, shortcut) {
-                        return false;
-                    }
-                    match handle.global_shortcut().register(*shortcut) {
-                        Ok(()) => true,
-                        Err(error) => {
-                            eprintln!("Could not restore clipboard shortcut after yield: {error}");
-                            false
-                        }
-                    }
-                });
-            }
-            active.settings()
-        };
-        let _ = handle.emit("clipboard-shortcut-changed", &clipboard_settings);
     });
 }
 

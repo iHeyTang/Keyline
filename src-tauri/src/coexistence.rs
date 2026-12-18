@@ -92,7 +92,7 @@ fn release_app_running() -> bool {
 }
 
 /// Evaluate initial coexistence yielding state before shortcuts, context gesture,
-/// and clipboard monitors start so Keyline Dev never briefly steals active hooks
+/// start so Keyline Dev never briefly steals active hooks
 /// when the production Keyline app is already running.
 pub(crate) fn initialize(app: &AppHandle) -> bool {
     STOPPED.store(false, Ordering::Release);
@@ -127,7 +127,6 @@ pub(crate) fn start_monitor(app: &AppHandle) {
                 let previous = YIELDING.swap(now_yielding, Ordering::AcqRel);
                 if previous != now_yielding {
                     crate::shortcut::sync_coexistence_yield(&handle, now_yielding);
-                    crate::system_clipboard::sync_coexistence_yield(&handle, now_yielding);
                     crate::launcher::sync_coexistence_ui(&handle, now_yielding);
                 }
             }

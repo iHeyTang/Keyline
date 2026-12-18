@@ -158,7 +158,7 @@ interface QuickClipboardItem {
   text?: string;
   width?: number;
   height?: number;
-  createdAt: number;
+  imageBase64?: string;
 }
 
 type PaletteItem =
@@ -579,7 +579,7 @@ export const AgentComposer = memo(function AgentComposer({
     return () => window.removeEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
   }, [composer, onDraftChange]);
 
-  // Load recent Clipboard & Open Browser Tabs whenever `+` or `@` resource palette is open
+  // Load the live system clipboard and open browser tabs whenever `+` or `@` resource palette is open
   const shouldLoadExtResources = paletteMode === "plus" || paletteMode === "@";
   useEffect(() => {
     if (!shouldLoadExtResources) return;
@@ -587,11 +587,17 @@ export const AgentComposer = memo(function AgentComposer({
     const delay = activeQuery.length === 0 ? 0 : 120;
     const timer = window.setTimeout(() => {
       void Promise.all([
-        invoke<QuickClipboardItem[]>("quick_list_clipboard", { query: activeQuery || null, limit: 12 }).catch(() => []),
+        invoke<{ sequence: number; kind: "text" | "image" | "empty"; text?: string; imageWidth?: number; imageHeight?: number; imageBase64?: string }>("launcher_clipboard_preview").catch(() => null),
         invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", { method: "browser_status", args: {} }).catch(() => null),
-      ]).then(([clips, browserSnap]) => {
+      ]).then(([clip, browserSnap]) => {
         if (!active) return;
-        setQuickClipboard(Array.isArray(clips) ? clips : []);
+        const matchingText = clip?.kind === "text" && clip.text
+          && clip.text.toLocaleLowerCase().includes(activeQuery.trim().toLocaleLowerCase());
+        setQuickClipboard(clip && (matchingText || (clip.kind === "image" && clip.imageBase64 && !activeQuery.trim()))
+          && clip.kind !== "empty" ? [{
+            id: String(clip.sequence), kind: clip.kind, text: clip.text, width: clip.imageWidth,
+            height: clip.imageHeight, imageBase64: clip.imageBase64,
+          }] : []);
         const liveTabs = (browserSnap?.tabs ?? []).filter((t) => /^https?:\/\//i.test(t.url));
         setBrowserTabs(liveTabs);
       });
@@ -1094,7 +1100,7 @@ export const AgentComposer = memo(function AgentComposer({
         const { nextText, nextCaret } = applyTextInsertion("");
         setCaret(nextCaret);
         onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
-        void invoke<string>("quick_read_clipboard_image", { recordId: item.clip.id })
+        void Promise.resolve(item.clip.imageBase64 ?? "")
           .then((base64) => {
             const bin = atob(base64);
             const bytes = new Uint8Array(bin.length);

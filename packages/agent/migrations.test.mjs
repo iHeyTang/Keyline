@@ -163,3 +163,22 @@ test("architecture guardrail: no sub-store initialize() runs ALTER TABLE or star
     assert.doesNotMatch(initBody, /BEGIN\s+IMMEDIATE|BEGIN\s+TRANSACTION|"BEGIN"/i, `${rel} initialize() must not start a nested transaction`);
   }
 });
+
+test("v11 upgrade retires the builtin clipboard tool and preserves unrelated pins", (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  const toolId = "keyline.clipboard-history";
+  store.db.prepare(`INSERT INTO tool_registry (id, slug, title, source_kind, created_at, updated_at)
+    VALUES (?, ?, 'Clipboard History', 'builtin', 1, 1)`).run(toolId, toolId);
+  store.workspace.setLauncherPins([toolId, "keep-this-pin"]);
+  store.db.exec("DELETE FROM schema_migrations WHERE version = 12; PRAGMA user_version = 11;");
+  store.close();
+
+  const upgraded = new AgentStore(dir);
+  try {
+    assert.equal(upgraded.workspace.findTool(toolId), undefined);
+    assert.deepEqual(upgraded.workspace.getLauncherPins(), ["keep-this-pin"]);
+  } finally {
+    upgraded.close();
+  }
+});

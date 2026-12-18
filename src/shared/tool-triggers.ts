@@ -20,7 +20,7 @@ const INTENT_FALLBACK_SLUGS: Record<MicroToolTriggerIntent, readonly string[]> =
   calc: ["keyline.calc-converter", "calc-converter", "calculator"],
   image: ["keyline.image-compressor", "image-compressor"],
   files: ["keyline.quick-files", "quick-files"],
-  clipboard: ["keyline.clipboard-history", "clipboard-history"],
+  clipboard: [],
 };
 
 export function findToolForTrigger(

@@ -34,7 +34,7 @@ test("A2UI protocol reducer handles Table, Chart, Markdown, Progress, and Timeli
 });
 
 test("Local 0-Token utilities and minimal core built-in tool boundary", () => {
-  assert.deepEqual(BUILTIN_A2UI_TOOLS.map((t) => t.id), ["keyline.clipboard-history"]);
+  assert.deepEqual(BUILTIN_A2UI_TOOLS.map((t) => t.id), []);
 
   const color = parseColorString("#2563eb");
   assert.ok(color);

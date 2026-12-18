@@ -10,9 +10,7 @@ import {
 
 describe("quick-tools 0-token local utilities and legacy cleanup", () => {
   it("only includes active built-in A2UI tools in curated defaults", () => {
-    assert.deepEqual(CURATED_DEFAULT_TOOL_IDS, [
-      "keyline.clipboard-history",
-    ]);
+    assert.deepEqual(CURATED_DEFAULT_TOOL_IDS, []);
   });
 
   it("converts length, mass, temperature, and storage units locally", () => {

@@ -111,6 +111,8 @@ export interface KeylinePluginRuntimeSpec {
   /** Relative path to entry script (e.g. `plugin.mjs` / `bridge.mjs`). */
   entry: string;
   permissions: KeylinePluginPermission[];
+  /** Start the managed runtime when the plugin is loaded or enabled. */
+  startOnEnable?: boolean;
   sidecar?: KeylinePluginSidecarSpec;
 }
 
