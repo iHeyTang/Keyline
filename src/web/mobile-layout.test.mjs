@@ -119,6 +119,47 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(webHtml, /interactive-widget=resizes-content/);
 });
 
+test("mobile task detail and partner chat auto-scroll to the bottom on open and hydration", () => {
+  const matterDetailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
+  const partnerChatSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnerChat.tsx"), "utf8");
+  const mobileAppSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileWorkbenchApp.tsx"), "utf8");
+  const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+
+  // MobileMatterDetail uses the shared conversation stream auto-scroll controller
+  assert.match(matterDetailSrc, /useConversationStreamScroll\(/);
+  assert.match(matterDetailSrc, /resetKey:\s*`\$\{taskId\}:\$\{tab\}:\$\{isThreadReady \? "ready" : "loading"\}`/);
+  assert.match(matterDetailSrc, /ref=\{threadScroll\.streamRef\}/);
+  assert.match(matterDetailSrc, /ref=\{threadScroll\.contentRef\}/);
+  assert.match(matterDetailSrc, /onScroll=\{threadScroll\.handleScroll\}/);
+  assert.match(matterDetailSrc, /threadScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
+  assert.match(matterDetailSrc, /threadScroll\.scrollToBottom\("instant"\)/);
+
+  // Pending approvals render at the bottom of the task thread so auto-scrolling to bottom reveals them
+  const entriesIdx = matterDetailSrc.indexOf("threadModel?.entries.map");
+  const approvalsIdx = matterDetailSrc.indexOf("pendingDecisions.map((ap) =>");
+  assert.ok(entriesIdx !== -1 && approvalsIdx > entriesIdx, "pending task approvals must render at the bottom of the thread");
+
+  // MobilePartnerChat uses the same auto-scroll controller and keeps pending approvals at the bottom
+  assert.match(partnerChatSrc, /useConversationStreamScroll\(/);
+  assert.match(partnerChatSrc, /resetKey:\s*`\$\{target\.channelId\}:\$\{isChatReady \? "ready" : "loading"\}`/);
+  assert.match(partnerChatSrc, /ref=\{chatScroll\.streamRef\}/);
+  assert.match(partnerChatSrc, /ref=\{chatScroll\.contentRef\}/);
+  assert.match(partnerChatSrc, /onScroll=\{chatScroll\.handleScroll\}/);
+  assert.match(partnerChatSrc, /chatScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
+  const activeRunsIdx = partnerChatSrc.indexOf("activeRuns.map((run) =>");
+  const channelApprovalsIdx = partnerChatSrc.indexOf("channelApprovals.map((ap) =>");
+  assert.ok(activeRunsIdx !== -1 && channelApprovalsIdx > activeRunsIdx, "pending chat approvals must render at the bottom of the stream");
+
+  // Pushed detail views are keyed by target ID so switching resets view & scroll cleanly
+  assert.match(mobileAppSrc, /<MobileMatterDetail[\s\S]*key=\{activeMatterId\}/);
+  assert.match(mobileAppSrc, /<MobilePartnerChat[\s\S]*key=\{activeChat\.channelId\}/);
+
+  // Stream stage & inner wrapper ensure ResizeObserver tracks content growth and floats Latest pill above composer
+  assert.match(mobileCss, /\.m-chat-stream-stage\s*\{[\s\S]*position:\s*relative;/);
+  assert.match(mobileCss, /\.m-chat-stream-inner\s*\{[\s\S]*flex-direction:\s*column;/);
+  assert.match(mobileCss, /\.m-scroll-bottom-btn\s*\{[\s\S]*bottom:\s*12px;/);
+});
+
 test("filterMobileMatters partitions matters by interaction state, project, and search query", () => {
   const now = Date.now();
   const makeMatter = (overrides) => ({

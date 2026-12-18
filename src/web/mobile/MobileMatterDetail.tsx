@@ -7,6 +7,7 @@ import type {
   ToolExecution,
 } from "../../../packages/agent/protocol.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   canMarkMatterComplete,
@@ -104,7 +105,6 @@ export function MobileMatterDetail({
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
-  const streamEndRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const taskIdRef = useRef(taskId);
   const hasXrayRef = useRef(false);
@@ -162,6 +162,12 @@ export function MobileMatterDetail({
   }, [store, taskId, tr]);
 
   useEffect(() => {
+    setXray(null);
+    setLoading(true);
+    setError("");
+    setTab("thread");
+    setMenuOpen(false);
+    setActiveDoc(null);
     void loadXray(false);
     void store.markMatterViewed(taskId);
   }, [taskId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -231,12 +237,40 @@ export function MobileMatterDetail({
 
   const deliverablesCount = (xray?.artifacts?.length ?? 0) + (xray?.documents?.length ?? 0);
 
+  const isThreadReady = !(loading && !xray) && !(error && !matter);
+  const timeline = xray?.timeline ?? [];
+  const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
+  const activeRunScrollSignature = Object.values(xray?.runsByTask ?? {})
+    .filter((r) => r.status === "running")
+    .map((r) => `${r.runId}:${r.tools.length}:${r.thinking?.length ?? 0}:${r.cliLogCount}:${r.updatedAt}`)
+    .join(",");
+  const threadContentVersion = [
+    xray ? "xray" : "fallback",
+    isThreadReady ? "ready" : "loading",
+    threadModel?.entries.length ?? 0,
+    matter?.task.updatedAt ?? 0,
+    matter?.bossSummary?.length ?? 0,
+    matter?.task.result?.text?.length ?? 0,
+    pendingDecisions.map((d) => d.id).join(","),
+    lastTimelineItem?.id ?? "",
+    lastTimelineItem?.body?.length ?? 0,
+    activeRunScrollSignature,
+  ].join(":");
+  const threadScroll = useConversationStreamScroll({
+    resetKey: `${taskId}:${tab}:${isThreadReady ? "ready" : "loading"}`,
+    contentVersion: threadContentVersion,
+  });
+
   const handleInstruct = async (text: string, attachments: MobileUploadedAttachment[]) => {
+    if (tab !== "thread") {
+      setTab("thread");
+    }
+    threadScroll.scrollToBottom("instant");
     await store.instructMatter({ taskId, text, attachments });
     await loadXray(true);
-    window.setTimeout(() => {
-      streamEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    }, 80);
+    window.requestAnimationFrame(() => {
+      threadScroll.scrollToBottom("instant");
+    });
   };
 
   const handleToggleClose = async () => {
@@ -313,27 +347,29 @@ export function MobileMatterDetail({
       </div>
 
       {tab === "thread" && (
-        <div className="m-chat-stream">
-          {loading && !xray ? (
-            <div className="m-empty">
-              <span className="m-spinner" />
-              <p>{tr("正在加载任务进展…", "Loading task progress…")}</p>
-            </div>
-          ) : error && !matter ? (
-            <div className="m-empty">
-              <h3>{tr("加载失败", "Failed to load")}</h3>
-              <p>{error}</p>
-              <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => { void loadXray(false); }}>
-                {tr("重试", "Retry")}
-              </button>
-            </div>
-          ) : (
-            <>
-              {pendingDecisions.map((ap) => (
-                <MobileApprovalCard key={ap.id} approval={ap} store={store} />
-              ))}
-
-              {matter?.task.text && (
+        <div className="m-chat-stream-stage">
+          <div
+            ref={threadScroll.streamRef}
+            className="m-chat-stream"
+            onScroll={threadScroll.handleScroll}
+          >
+            <div ref={threadScroll.contentRef} className="m-chat-stream-inner">
+              {loading && !xray ? (
+                <div className="m-empty">
+                  <span className="m-spinner" />
+                  <p>{tr("正在加载任务进展…", "Loading task progress…")}</p>
+                </div>
+              ) : error && !matter ? (
+                <div className="m-empty">
+                  <h3>{tr("加载失败", "Failed to load")}</h3>
+                  <p>{error}</p>
+                  <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => { void loadXray(false); }}>
+                    {tr("重试", "Retry")}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {matter?.task.text && (
                 <div className="m-msg-row is-user">
                   <div className="m-msg-meta">
                     <span>{tr("你", "You")}</span>
@@ -509,8 +545,22 @@ export function MobileMatterDetail({
 
                 return null;
               })}
-              <div ref={streamEndRef} />
-            </>
+
+              {pendingDecisions.map((ap) => (
+                <MobileApprovalCard key={ap.id} approval={ap} store={store} />
+              ))}
+                </>
+              )}
+            </div>
+          </div>
+          {threadScroll.showLatest && (
+            <button
+              type="button"
+              className="m-scroll-bottom-btn"
+              onClick={() => threadScroll.scrollToBottom("smooth")}
+            >
+              ↓ {tr("回到底部", "Latest")}
+            </button>
           )}
         </div>
       )}
