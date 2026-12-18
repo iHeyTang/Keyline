@@ -23,7 +23,7 @@ export interface ToolSettingsModalProps {
   onTogglePinned?: () => void;
   onToggleEnabled: (enabled: boolean) => Promise<void> | void;
   onToggleLauncher: (visible: boolean) => Promise<void> | void;
-  onSetScope?: (scopeMode: ToolScopeMode, projectId?: string) => Promise<void> | void;
+  onSetScope?: (scopeMode: Exclude<ToolScopeMode, "project">) => Promise<void> | void;
   onGeneralize?: (project: TaskProject) => void;
   onRevealSource?: () => Promise<void> | void;
   onRevealData?: () => Promise<void> | void;
@@ -34,16 +34,16 @@ export interface ToolSettingsModalProps {
 
 const SCOPE_HINTS: Record<ToolScopeMode, { zh: string; en: string }> = {
   project: {
-    zh: "仅在所选项目的工具箱与会话中展示，适合与单一仓库强绑定的工具。",
-    en: "Shown only in the selected project's toolbox and sessions. Best for tools tied to a single repository.",
+    zh: "此工具继续使用原先的项目上下文和数据。",
+    en: "This tool continues to use its original project context and data.",
   },
   project_bound: {
-    zh: "所有项目共用工具代码，但每个项目拥有各自隔离的本地数据目录。",
-    en: "Shared tool code across all projects, with an isolated local data directory for each project.",
+    zh: "共享同一个工具，运行时使用当前项目，各项目的数据独立保存。",
+    en: "Use the same tool with the current project, with separate data for each project.",
   },
   global: {
-    zh: "不绑定具体项目，固定显示在日常通用工具栏中随时使用。",
-    en: "Not bound to any project; always available in your General tools bar.",
+    zh: "适用于日常操作，使用工具自己的数据。",
+    en: "Use this tool for everyday tasks with its own data.",
   },
 };
 
@@ -84,8 +84,8 @@ export function ToolSettingsModal({
 
   const isBuiltin = tool.sourceKind === "builtin";
   const scopeMode = effectiveToolScopeMode(tool);
-  const canEditScope = !isBuiltin && Boolean(onSetScope) && (scopeMode !== "global" || activeProjects.length > 0);
-  const selectedProjectId = tool.projectId ?? currentProject?.id ?? activeProjects[0]?.id ?? "";
+  const canEditScope = !isBuiltin && scopeMode !== "project" && Boolean(onSetScope);
+  const selectedProjectId = tool.projectId ?? "";
   const boundProject = activeProjects.find((p) => p.id === selectedProjectId)
     ?? (currentProject && currentProject.id === selectedProjectId ? currentProject : undefined);
   const hasData = Boolean(dataInfo && dataInfo.fileCount > 0);
@@ -173,86 +173,41 @@ export function ToolSettingsModal({
           </div>
         </section>
 
-        {canEditScope && (
+        {(canEditScope || scopeMode === "project") && (
           <section className="tool-settings-section">
             <div className="tool-settings-section-head">
-              <span className="tool-settings-section-title">{tr("适用范围", "Scope")}</span>
+              <span className="tool-settings-section-title">{tr("使用方式", "Usage")}</span>
             </div>
             <div className="tool-settings-card">
               <div className="tool-settings-scope-block">
-                <div className="tool-settings-scope-tabs" role="radiogroup" aria-label={tr("工具适用范围", "Tool scope")}>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={scopeMode === "project"}
-                    className="tool-settings-scope-tab"
-                    data-active={scopeMode === "project" || undefined}
-                    disabled={busy || activeProjects.length === 0}
-                    onClick={() => {
-                      const targetId = selectedProjectId || activeProjects[0]?.id;
-                      if (targetId) void onSetScope?.("project", targetId);
-                    }}
-                  >
-                    {tr("指定项目", "Specific Project")}
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={scopeMode === "project_bound"}
-                    className="tool-settings-scope-tab"
-                    data-active={scopeMode === "project_bound" || undefined}
-                    disabled={busy}
-                    onClick={() => { void onSetScope?.("project_bound"); }}
-                  >
-                    {tr("所有项目复用", "Shared Across Projects")}
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={scopeMode === "global"}
-                    className="tool-settings-scope-tab"
-                    data-active={scopeMode === "global" || undefined}
-                    disabled={busy}
-                    onClick={() => { void onSetScope?.("global"); }}
-                  >
-                    {tr("日常通用", "General")}
-                  </button>
-                </div>
+                {canEditScope && (
+                  <div className="tool-settings-scope-tabs" role="radiogroup" aria-label={tr("工具使用方式", "Tool usage")}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={scopeMode === "project_bound"}
+                      className="tool-settings-scope-tab"
+                      data-active={scopeMode === "project_bound" || undefined}
+                      disabled={busy}
+                      onClick={() => { void onSetScope?.("project_bound"); }}
+                    >
+                      {tr("按项目使用", "Use with Projects")}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={scopeMode === "global"}
+                      className="tool-settings-scope-tab"
+                      data-active={scopeMode === "global" || undefined}
+                      disabled={busy}
+                      onClick={() => { void onSetScope?.("global"); }}
+                    >
+                      {tr("日常通用", "General")}
+                    </button>
+                  </div>
+                )}
                 <p className="tool-settings-scope-hint">{tr(SCOPE_HINTS[scopeMode].zh, SCOPE_HINTS[scopeMode].en)}</p>
               </div>
-
-              {scopeMode === "project" && activeProjects.length > 0 && (
-                <div className="tool-settings-row">
-                  <span className="tool-settings-row-label">{tr("归属项目", "Project")}</span>
-                  <div className="tool-settings-project-select-wrap">
-                    {boundProject && (
-                      <span
-                        className="pp-project-dot-xs"
-                        style={{ background: boundProject.color }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <select
-                      className="tool-settings-select"
-                      aria-label={tr("归属项目", "Project")}
-                      value={selectedProjectId}
-                      disabled={busy}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        if (nextId && nextId !== tool.projectId) {
-                          void onSetScope?.("project", nextId);
-                        }
-                      }}
-                    >
-                      {activeProjects.map((proj) => (
-                        <option key={proj.id} value={proj.id}>
-                          {proj.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
 
               {scopeMode === "project" && boundProject && onGeneralize && (
                 <div className="tool-settings-row">

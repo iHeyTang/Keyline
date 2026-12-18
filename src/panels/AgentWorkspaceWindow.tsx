@@ -3223,7 +3223,12 @@ export function AgentWorkspaceWindow({
         setTaskWorkbenchView("my_turn");
         setProjectWikiActive(false);
         setProjectToolsActive(true);
-        setProjectToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
+        setProjectToolsLaunchRequest({
+          projectId: destination.projectId,
+          toolId: destination.toolId,
+          ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
+          nonce: Date.now(),
+        });
         setTasksRailRevealSeq((n) => n + 1);
         setSection("tasks");
         return;
@@ -4346,7 +4351,7 @@ export function AgentWorkspaceWindow({
       tr("请帮我把{projectLabel}专属工具「{title}」改造为可复用的通用工具：", "Please refactor the Micro-Tool \"{title}\" from {projectLabel} into a reusable general tool:", { projectLabel, title: tool.title }),
       tr("1. 去掉里面只针对{projectLabel}写死的路径、名称或业务配置；", "1. Remove any hardcoded paths, names, or business config specific to {projectLabel};", { projectLabel }),
       tr("2. 如果它适合在任意项目里使用（比如分支管理、文档检查），改为「所有项目复用」，按当前项目自动切换目录并各自保存独立数据；如果与项目无关，则改为「日常通用」；", "2. If it works across any project (e.g., branch management, doc checks), change its scope to \"All Projects\" so it switches directories per project with isolated data; if project-independent, change it to \"General\";"),
-      tr("3. 改完后自动测试无误并原地更新。", "3. Run automated tests to verify and update the tool in place."),
+      tr("3. 改完后自动测试并原地更新，切换使用方式前先核对旧数据的读取和保留。", "3. Verify automatically and update in place. Check access to the existing data before changing usage."),
     ].join("\n");
     const sourceContext = [
       `待改造工具：${tool.title} (${tool.id} / slug=${tool.slug})`, // i18n-audit-ignore (internal LLM prompt)
@@ -4745,11 +4750,12 @@ export function AgentWorkspaceWindow({
       : deriveTaskTitleFromText(titleSource);
     const finalText = isMicroToolTask
       ? [
-          isProjectBoundMicroTool
-            ? "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个「所有项目复用」的 Keyline 本地小工具（传参 `scopeMode: \"project_bound\"`，不绑定单个 `projectId`）：运行时通过 `ctx.project?.defaultCwd`、`ctx.project?.name` 和 `ctx.exec(..., { cwd: \"project\" })` 自动适配当前项目目录，持久化数据由 Keyline 按项目自动隔离。" // i18n-audit-ignore (internal LLM prompt)
-            : resolvedMicroToolProject
-              ? `请严格遵循内置技能 \`keyline-micro-tools\`（含其 \`references/\` 规范），帮我为项目「${resolvedMicroToolProject.name}」制作一个项目专属的 Keyline 本地小工具，并通过传参 \`scopeMode: "project"\` 与 \`projectId: "${resolvedMicroToolProject.id}"\` 直接上架到该项目的「工具箱」（不要写死项目本地路径，优先使用 \`ctx.project?.defaultCwd\` 与 \`ctx.exec(..., { cwd: "project" })\`）。` // i18n-audit-ignore (internal LLM prompt)
-              : "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地小工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。", // i18n-audit-ignore (internal LLM prompt)
+          isProjectBoundMicroTool || resolvedMicroToolProject
+            ? [
+                "请严格遵循内置技能 `keyline-micro-tools`，制作一个按当前项目使用的 Keyline 小工具。安装时用 scopeMode: \"project_bound\"，不要给工具指定 projectId。运行时通过 ctx.project 获取当前项目与目录，各项目的数据由宿主分别保存。", // i18n-audit-ignore (internal LLM prompt)
+                resolvedMicroToolProject ? "以当前制作任务的项目「" + resolvedMicroToolProject.name + "」为试用场景，测试时可以传此项目 ID，工具代码和配置不要写死项目目录或业务数据。" : "", // i18n-audit-ignore (internal LLM prompt)
+              ].filter(Boolean).join("\n")
+            : "请严格遵循内置技能 `keyline-micro-tools`，制作并在工具台安装一个日常通用工具（scopeMode: \"global\"）。", // i18n-audit-ignore (internal LLM prompt)
           "",
           `【工具需求】\n${composedText}`, // i18n-audit-ignore (internal LLM prompt)
           ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []), // i18n-audit-ignore (internal LLM prompt)
@@ -5522,6 +5528,7 @@ export function AgentWorkspaceWindow({
     setProjectToolsActive(Boolean(opts?.openTools));
     if (opts?.openTools && (opts?.toolsTab === "shortcuts" || opts?.toolId || opts?.openMoveModal)) {
       setProjectToolsLaunchRequest({
+        projectId,
         ...(opts.toolsTab === "shortcuts" ? { tab: "shortcuts" } : {}),
         ...(opts.toolId ? { toolId: opts.toolId } : {}),
         ...(opts.openMoveModal ? { openMoveModal: true } : {}),
@@ -8356,7 +8363,7 @@ export function AgentWorkspaceWindow({
               ? (taskProjectId === "__project_bound__"
                 ? tr("描述你想做的小工具（可附样例文件或截图），伙伴完成后会自动出现在每个项目的「工具箱」，且各项目数据独立…", "Describe the Micro-Tool you want (attach sample files or screenshots). Once built, it appears in every project's Toolbox with isolated data per project…")
                 : selectedTaskProject
-                  ? tr("描述你想为「{project}」做的小工具（可附样例或截图），伙伴完成后会直接放进该项目的「工具箱」…", "Describe the Micro-Tool for \"{project}\" (attach samples or screenshots). Once built, it will be added directly to that project's Toolbox…", { project: selectedTaskProject.name })
+                  ? tr("描述你想做的小工具（可附样例或截图），伙伴会在「{project}」的场景里试用…", "Describe the Micro-Tool (attach samples or screenshots). Your Partner will use {project} to test it…", { project: selectedTaskProject.name })
                   : tr("描述你想做的本地小工具（可附样例文件或截图），伙伴会开发、测试并直接放进「工具」…", "Describe the local Micro-Tool you want (attach samples or screenshots). Your Partner will build, test, and add it directly to Tools…"))
               : tr("直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…", "Describe the task, background, or deliverables. Type / or @ to reference partners, files, and skills…")}
             pending={submittingTask}
@@ -8386,12 +8393,12 @@ export function AgentWorkspaceWindow({
                     id="task-project"
                     className="pp-quick-task-chip"
                     variant="compact"
-                    aria-label={taskModalIntent === "micro_tool" ? tr("适用范围", "Scope") : tr("所属项目", "Project")}
+                    aria-label={taskModalIntent === "micro_tool" ? tr("使用方式与试用项目", "Usage and Test Project") : tr("所属项目", "Project")}
                     selectedLabel={
                       taskModalIntent === "micro_tool" && taskProjectId === "__project_bound__"
-                        ? tr("所有项目复用", "All Projects")
+                        ? tr("按项目使用", "Use with Projects")
                         : selectedTaskProject
-                          ? (taskModalIntent === "micro_tool" ? tr("仅「{name}」", "\"{name}\" only", { name: selectedTaskProject.name }) : selectedTaskProject.name)
+                          ? (taskModalIntent === "micro_tool" ? tr("在「{name}」试用", "Test in {name}", { name: selectedTaskProject.name }) : selectedTaskProject.name)
                           : taskModalIntent === "micro_tool"
                             ? tr("日常通用", "General")
                             : taskProjectId === "auto"
@@ -8418,10 +8425,10 @@ export function AgentWorkspaceWindow({
                   >
                     {taskModalIntent === "micro_tool" ? (
                       <>
-                        <option value="">{tr("日常通用（不绑定项目）", "General (not bound to a project)")}</option>
-                        <option value="__project_bound__">{tr("所有项目复用（各项目数据独立）", "All Projects (isolated data per project)")}</option>
+                        <option value="">{tr("日常通用", "General")}</option>
+                        <option value="__project_bound__">{tr("按项目使用（数据独立）", "Use with Projects (separate data)")}</option>
                         {activeProjects.map((p) => (
-                          <option key={p.id} value={p.id}>{tr("仅「{name}」使用", "\"{name}\" only", { name: p.name })}</option>
+                          <option key={p.id} value={p.id}>{tr("在「{name}」试用", "Test in {name}", { name: p.name })}</option>
                         ))}
                       </>
                     ) : (

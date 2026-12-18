@@ -1957,7 +1957,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                 items: { type: "string", enum: [...MICRO_TOOL_ALLOWED_PERMISSIONS].filter((p) => p !== "process:exec") },
               },
               code: { type: "string" },
-              scopeMode: { type: "string", enum: ["global", "project", "project_bound"] },
+              scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Use global for general tools or project_bound for reusable project-context tools. project is for legacy tool configurations only." },
               projectId: { type: "string" },
               showInLauncher: { type: "boolean", default: true },
             },
@@ -1979,7 +1979,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               archivePath: { type: "string" },
               archiveBase64: { type: "string" },
               sourceKind: { type: "string", enum: ["agent_authored", "community_package"] },
-              scopeMode: { type: "string", enum: ["global", "project", "project_bound"] },
+              scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Use global for general tools or project_bound for reusable project-context tools. project is for legacy tool configurations only." },
               projectId: { type: "string" },
               showInLauncher: { type: "boolean" },
               enableForSelf: { type: "boolean" },
@@ -2010,14 +2010,14 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "keyline_manage_tool",
-          description: "Enable, disable, toggle Launcher visibility, reassign scope/project, or delete an installed micro-tool (delete requires owner approval).",
+          description: "Enable, disable, toggle Launcher visibility, change tool usage, or delete an installed micro-tool (delete requires owner approval).",
           inputSchema: {
             type: "object",
             properties: {
               toolId: { type: "string" },
               action: { type: "string", enum: ["enable", "disable", "set_launcher", "set_project", "set_scope", "delete"] },
               showInLauncher: { type: "boolean" },
-              scopeMode: { type: "string", enum: ["global", "project", "project_bound"] },
+              scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Use global for general tools or project_bound for reusable project-context tools. project is for legacy tool configurations only." },
               projectId: { type: "string" },
               purgeData: { type: "boolean" },
             },

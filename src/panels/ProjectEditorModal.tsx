@@ -996,7 +996,7 @@ export function ProjectEditorModal({
               <>
                 <li>{tr("历史任务、对话记录与交付产物会完整保留，不会删除任何数据。", "Task history, conversations, and deliverables are fully preserved—no data will be deleted.")}</li>
                 <li>{tr("项目资料库（AGENTS.md 与 Wiki）及绑定的本地目录不受影响。", "The project knowledge base (AGENTS.md and Wiki) and linked local folder remain unaffected.")}</li>
-                <li>{tr("项目专属小工具与快捷指令会自动从活跃推荐、/ 菜单与闪派中收起，恢复项目后即复原。", "Project-specific Micro-Tools and Quick Actions are hidden from active suggestions, the / menu, and Quick Dispatch, and reappear when restored.")}</li>
+                <li>{tr("项目工具箱与快捷指令会从日常工作入口收起，恢复项目后可继续使用。", "The project Toolbox and Quick Actions are hidden from everyday entry points until the project is restored.")}</li>
                 <li>{tr("已完成的归档项目任务默认不再显示在「全部任务」中，恢复后即重新可见。", 'Completed tasks in archived projects are hidden from "All Tasks" by default and reappear once restored.')}</li>
               </>
             )}
