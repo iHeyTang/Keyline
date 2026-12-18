@@ -1,10 +1,20 @@
+import { useMemo, useState } from "react";
+import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import {
+  APPROVAL_ACTION_KIND_LABELS,
+  extractApprovalDetailSummary,
+  formatApprovalDisplayTitle,
+} from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
 import {
   ApprovalsTabIcon,
+  ChevronRightIcon,
+  MobileBottomSheet,
   MobileNavBar,
   RefreshIcon,
 } from "./MobilePrimitives.tsx";
+import { formatMobileTime } from "./mobile-helpers.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileApprovalsTab({
@@ -16,6 +26,12 @@ export function MobileApprovalsTab({
 }) {
   const { tr } = useI18n();
   const approvals = store.pendingApprovals;
+  const [selectedApprovalId, setSelectedApprovalId] = useState<string | null>(null);
+
+  const selectedApproval = useMemo(
+    () => (selectedApprovalId ? approvals.find((a) => a.id === selectedApprovalId) ?? null : null),
+    [approvals, selectedApprovalId],
+  );
 
   return (
     <>
@@ -38,39 +54,98 @@ export function MobileApprovalsTab({
         }
       />
 
-      <div className="m-tab-pad">
-        {approvals.length === 0 ? (
-          <div className="m-empty">
-            <div className="m-empty-icon">
-              <ApprovalsTabIcon active />
-            </div>
-            <h3>{tr("暂无待审批事项", "No Pending Approvals")}</h3>
-            <p>
-              {tr(
-                "当电脑上的 AI 伙伴遇到高风险命令、关键方案拍板或外部发送确认时，会实时推送到这里供你一键审批。",
-                "When AI Partners on your computer pause for command confirmation, plan decisions, or external sends, they appear here in real time.",
-              )}
-            </p>
-            <button
-              type="button"
-              className="m-btn m-btn-secondary m-btn-sm"
-              style={{ marginTop: 6 }}
-              onClick={() => { void store.refreshWorkspace({ silent: false }); }}
-            >
-              {tr("检查最新状态", "Check for Updates")}
-            </button>
+      {approvals.length === 0 ? (
+        <div className="m-empty">
+          <div className="m-empty-icon">
+            <ApprovalsTabIcon active />
           </div>
-        ) : (
-          approvals.map((ap) => (
-            <MobileApprovalCard
-              key={ap.id}
-              approval={ap}
-              store={store}
-              onOpenMatter={onOpenMatter}
-            />
-          ))
+          <h3>{tr("暂无待审批事项", "No Pending Approvals")}</h3>
+          <p>
+            {tr(
+              "当电脑上的 AI 伙伴遇到高风险命令、关键方案拍板或外部发送确认时，会实时推送到这里供你一键审批。",
+              "When AI Partners on your computer pause for command confirmation, plan decisions, or external sends, they appear here in real time.",
+            )}
+          </p>
+          <button
+            type="button"
+            className="m-btn m-btn-secondary m-btn-sm"
+            style={{ marginTop: 6 }}
+            onClick={() => { void store.refreshWorkspace({ silent: false }); }}
+          >
+            {tr("检查最新状态", "Check for Updates")}
+          </button>
+        </div>
+      ) : (
+        <div className="m-flat-list">
+          {approvals.map((ap) => {
+            const detail = extractApprovalDetailSummary(ap);
+            const title = formatApprovalDisplayTitle(ap);
+            const kindLabel = APPROVAL_ACTION_KIND_LABELS[ap.actionKind] ?? ap.actionKind;
+            const isSecretInput = ap.actionKind === "secret_input";
+            const agent = store.agentsById.get(ap.agentId);
+            const agentName = agent?.name
+              ?? (typeof (ap as unknown as Record<string, unknown>).agentName === "string"
+                ? String((ap as unknown as Record<string, unknown>).agentName)
+                : undefined);
+            const preview = ap.summary || detail.instantSummary || detail.reason || detail.command || "";
+
+            return (
+              <button
+                key={ap.id}
+                type="button"
+                className="m-flat-row has-avatar is-approval"
+                onClick={() => setSelectedApprovalId(ap.id)}
+              >
+                <PartnerAvatar
+                  agent={agent}
+                  size="md"
+                  fallbackLabel={(agentName || "AI").slice(0, 2)}
+                />
+                <div className="m-cell-body">
+                  <div className="m-cell-top">
+                    <span className="m-cell-title">{title}</span>
+                    <span className="m-cell-time">{formatMobileTime(ap.createdAt)}</span>
+                  </div>
+                  {preview && (
+                    <div className="m-cell-sub m-approval-row-preview">{preview}</div>
+                  )}
+                  <div className="m-approval-row-meta">
+                    <span className={`m-pill ${isSecretInput ? "is-danger" : "is-warn"}`}>{kindLabel}</span>
+                    {detail.reversibilityLabel && (
+                      <span className={`m-pill ${detail.reversibility === "one_way" ? "is-danger" : "is-muted"}`}>
+                        {detail.reversibilityLabel}
+                      </span>
+                    )}
+                    {agentName && <span className="m-approval-row-agent">{agentName}</span>}
+                  </div>
+                </div>
+                <ChevronRightIcon />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <MobileBottomSheet
+        open={Boolean(selectedApproval)}
+        title={tr("审批详情", "Approval Details")}
+        tall
+        onClose={() => setSelectedApprovalId(null)}
+      >
+        {selectedApproval && (
+          <MobileApprovalCard
+            key={selectedApproval.id}
+            approval={selectedApproval}
+            store={store}
+            inSheet
+            onOpenMatter={(taskId) => {
+              setSelectedApprovalId(null);
+              onOpenMatter(taskId);
+            }}
+            onResolved={() => setSelectedApprovalId(null)}
+          />
         )}
-      </div>
+      </MobileBottomSheet>
     </>
   );
 }

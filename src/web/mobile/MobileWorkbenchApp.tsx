@@ -4,6 +4,11 @@ import { computeTasksNavBadgeSummary } from "../../shared/matter-disposition.ts"
 import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-status.ts";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { MobileApprovalsTab } from "./MobileApprovalsTab.tsx";
+import {
+  MobileInstallBanner,
+  MobileInstallSheet,
+  useMobilePwaInstallGuide,
+} from "./MobileInstallGuide.tsx";
 import { MobileMatterDetail } from "./MobileMatterDetail.tsx";
 import { MobileMeTab } from "./MobileMeTab.tsx";
 import { MobileNewTaskSheet } from "./MobileNewTaskSheet.tsx";
@@ -30,6 +35,7 @@ import "./mobile.css";
 export function MobileWorkbenchApp() {
   const { tr } = useI18n();
   const store = useMobileWorkspace();
+  const installGuide = useMobilePwaInstallGuide();
   const [activeTab, setActiveTab] = useState<MobileRootTab>("tasks");
   const [activeMatterId, setActiveMatterId] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<MobileChatTarget | null>(null);
@@ -124,6 +130,7 @@ export function MobileWorkbenchApp() {
       <div className="m-stage">
         {!hasPushedPage && (
           <div className="m-root-body">
+            <MobileInstallBanner guide={installGuide} />
             <MobileConnectionBanner
               wsStatus={store.bridge.wsStatus}
               onlineWorkstationCount={store.onlineWorkstations.length}
@@ -157,6 +164,7 @@ export function MobileWorkbenchApp() {
             {activeTab === "me" && (
               <MobileMeTab
                 store={store}
+                installGuide={installGuide}
                 onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
               />
             )}
@@ -245,6 +253,9 @@ export function MobileWorkbenchApp() {
           handleOpenMatter(taskId);
         }}
       />
+
+      {/* PWA Add to Home Screen Guide Sheet */}
+      <MobileInstallSheet guide={installGuide} />
 
       {/* Global Floating Toast */}
       <MobileToastHost toast={store.toast} onDismiss={store.dismissToast} />
