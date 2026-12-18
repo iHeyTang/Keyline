@@ -16,6 +16,11 @@
 
 .keyline-modal[data-size="compact"] { --keyline-modal-width: 396px; }
 
+.keyline-modal:focus,
+.keyline-modal:focus-visible {
+  outline: none;
+}
+
 .keyline-modal[open] {
   display: flex;
   flex-direction: column;
