@@ -1,3 +1,4 @@
+import { DEFAULT_CHANNEL_ID } from "../../packages/agent/protocol.ts";
 import { getLocale, tr } from "../shared/i18n.ts";
 
 export interface CloudUser {
@@ -207,6 +208,15 @@ async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: num
 type EventListenerFn = (payload: unknown) => void;
 type StateListenerFn = () => void;
 
+function snapshotRequestKey(args: Record<string, unknown>): string {
+  const { channelId, targetDeviceId, ...options } = args;
+  return JSON.stringify([
+    typeof channelId === "string" ? channelId.trim() || DEFAULT_CHANNEL_ID : DEFAULT_CHANNEL_ID,
+    typeof targetDeviceId === "string" ? targetDeviceId.trim() : "",
+    Object.entries(options).sort(([left], [right]) => left.localeCompare(right)),
+  ]);
+}
+
 export class CloudWebBridge {
   private meta: CloudMetaResponse | null = null;
   private session: StoredSession | null = null;
@@ -221,8 +231,8 @@ export class CloudWebBridge {
   private connectTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
-  private refreshWorkspaceTimer: number | null = null;
-  private pendingRefreshChannelId: string | null = null;
+  private snapshotRequests = new Map<string, Promise<unknown>>();
+  private snapshotRefreshTimers = new Map<string, number>();
   private reconnectAttempt = 0;
   private consecutiveHandshakeFailures = 0;
   private lastWsActivityAt = 0;
@@ -450,6 +460,7 @@ export class CloudWebBridge {
       refreshToken: res.tokens.refreshToken,
       expiresAt: res.tokens.expiresAt,
     };
+    this.snapshotRequests.clear();
     this.session = next;
     this.kickedReason = null;
     this.lastError = null;
@@ -545,6 +556,7 @@ export class CloudWebBridge {
           // Transient 502/503/network errors during cloud restarts must keep the session intact and retry.
           if (isTerminalWebRefreshError(err)) {
             this.disconnectRealtime();
+            this.snapshotRequests.clear();
             this.session = null;
             this.saveStoredSession(null);
             this.lastError = tr("登录状态已过期，请重新登录。", "Session expired. Please sign in again.");
@@ -593,6 +605,20 @@ export class CloudWebBridge {
     method: string,
     args: Record<string, unknown> = {},
   ): Promise<T> {
+    if (method !== "snapshot") return this.requestWorkspaceRpc<T>(method, args);
+
+    const key = snapshotRequestKey(args);
+    const existing = this.snapshotRequests.get(key);
+    if (existing) return existing as Promise<T>;
+
+    const request = this.requestWorkspaceRpc<T>(method, args).finally(() => {
+      if (this.snapshotRequests.get(key) === request) this.snapshotRequests.delete(key);
+    });
+    this.snapshotRequests.set(key, request);
+    return request;
+  }
+
+  private async requestWorkspaceRpc<T>(method: string, args: Record<string, unknown>): Promise<T> {
     const res = await this.authedJson<{ ok: boolean; result: T; message?: string }>("/v1/workspace/rpc", {
       method: "POST",
       body: JSON.stringify({ method, args }),
@@ -695,6 +721,7 @@ export class CloudWebBridge {
   async logout(): Promise<void> {
     const current = this.session;
     this.disconnectRealtime();
+    this.snapshotRequests.clear();
     this.session = null;
     this.devices = [];
     this.pendingApprovals = [];
@@ -940,28 +967,30 @@ export class CloudWebBridge {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
-    if (this.refreshWorkspaceTimer !== null) {
-      window.clearTimeout(this.refreshWorkspaceTimer);
-      this.refreshWorkspaceTimer = null;
-    }
+    for (const timer of this.snapshotRefreshTimers.values()) window.clearTimeout(timer);
+    this.snapshotRefreshTimers.clear();
     this.eventChunks.clear();
   }
 
-  private scheduleWorkspaceRefresh(channelId?: string): void {
-    if (channelId && channelId.trim()) {
-      this.pendingRefreshChannelId = channelId.trim();
-    }
-    if (this.refreshWorkspaceTimer !== null) return;
-    this.refreshWorkspaceTimer = window.setTimeout(() => {
-      this.refreshWorkspaceTimer = null;
-      const cid = this.pendingRefreshChannelId;
-      this.pendingRefreshChannelId = null;
-      void this.invokeCloudWorkspaceRpc("snapshot", cid ? { channelId: cid } : {})
-        .then((snap) => {
-          if (snap) this.emitEvent("agent-event", snap);
-        })
-        .catch(() => {});
+  scheduleChannelSnapshotRefresh(channelId: string): void {
+    if (!this.session || this.snapshotRefreshTimers.has(channelId)) return;
+
+    const args = { channelId };
+    const sessionSeq = this.wsSessionSeq;
+    const timer: number = window.setTimeout(async () => {
+      // A request started before the change may have read the previous snapshot.
+      await this.snapshotRequests.get(snapshotRequestKey(args))?.catch(() => {});
+      if (this.snapshotRefreshTimers.get(channelId) !== timer) return;
+
+      this.snapshotRefreshTimers.delete(channelId);
+      try {
+        const snapshot = await this.invokeCloudWorkspaceRpc("snapshot", args);
+        if (snapshot && this.wsSessionSeq === sessionSeq) this.emitEvent("agent-event", snapshot);
+      } catch {
+        // The next update or a manual refresh can retry.
+      }
     }, 180);
+    this.snapshotRefreshTimers.set(channelId, timer);
   }
 
   private handleWsFrame(msg: Record<string, unknown>): void {
@@ -1019,7 +1048,6 @@ export class CloudWebBridge {
       const matterIds = Array.isArray(msg.matterIds) ? (msg.matterIds as string[]) : [];
       const chIds = Array.isArray(msg.channelIds) ? (msg.channelIds as string[]) : [];
       this.emitEvent("cloud-workspace-updated", { changedTypes, matterIds, channelIds: chIds });
-      this.scheduleWorkspaceRefresh(chIds[0]);
       return;
     }
 
@@ -1082,7 +1110,11 @@ export class CloudWebBridge {
           ...this.pendingApprovals.filter((a) => String(a.approvalId || a.id || "") !== id),
         ];
         this.emitState();
-        this.scheduleWorkspaceRefresh();
+        this.emitEvent("cloud-workspace-updated", {
+          changedTypes: ["approval"],
+          matterIds: [],
+          channelIds: typeof msg.channelId === "string" && msg.channelId ? [msg.channelId] : [],
+        });
       }
       return;
     }
@@ -1092,7 +1124,11 @@ export class CloudWebBridge {
       if (id) {
         this.pendingApprovals = this.pendingApprovals.filter((a) => String(a.approvalId || a.id || "") !== id);
         this.emitState();
-        this.scheduleWorkspaceRefresh();
+        this.emitEvent("cloud-workspace-updated", {
+          changedTypes: ["approval"],
+          matterIds: [],
+          channelIds: typeof msg.channelId === "string" && msg.channelId ? [msg.channelId] : [],
+        });
       }
       return;
     }

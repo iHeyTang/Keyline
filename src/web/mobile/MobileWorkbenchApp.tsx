@@ -3,13 +3,15 @@ import { useI18n } from "../../shared/i18n.ts";
 import { computeTasksNavBadgeSummary } from "../../shared/matter-disposition.ts";
 import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-status.ts";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
+import { MobileAppearancePage } from "./MobileAppearancePage.tsx";
 import { MobileApprovalsTab } from "./MobileApprovalsTab.tsx";
 import {
   MobileInstallSheet,
   useMobilePwaInstallGuide,
 } from "./MobileInstallGuide.tsx";
+import { MobileDevicesPage } from "./MobileDevicesPage.tsx";
 import { MobileMatterDetail } from "./MobileMatterDetail.tsx";
-import { MobileMeTab } from "./MobileMeTab.tsx";
+import { MobileMeTab, type MobileMePage } from "./MobileMeTab.tsx";
 import { MobileNewTaskSheet } from "./MobileNewTaskSheet.tsx";
 import { MobilePartnerChat } from "./MobilePartnerChat.tsx";
 import { MobilePartnersTab, type MobileChatTarget } from "./MobilePartnersTab.tsx";
@@ -37,6 +39,7 @@ export function MobileWorkbenchApp() {
   const installGuide = useMobilePwaInstallGuide();
   const [activeTab, setActiveTab] = useState<MobileRootTab>("tasks");
   const [activeMatterId, setActiveMatterId] = useState<string | null>(null);
+  const [mePage, setMePage] = useState<MobileMePage | null>(null);
   const [activeChat, setActiveChat] = useState<MobileChatTarget | null>(null);
   const [orgSheetOpen, setOrgSheetOpen] = useState(false);
   const [newTaskSheetState, setNewTaskSheetState] = useState<{ open: boolean; projectId?: string }>({
@@ -89,7 +92,7 @@ export function MobileWorkbenchApp() {
     return summary.status === "running";
   }, [store.liveRuns, store.activeAsyncCommands, partnersApprovalBadge]);
 
-  const hasPushedPage = Boolean(activeMatterId || activeChat);
+  const hasPushedPage = Boolean(activeMatterId || activeChat || mePage);
 
   // Sync pushed state to documentElement so root tabs scroll natively (prevents iOS 26 PWA top blur)
   // while pushed chat/matter pages lock cleanly to visualViewport for soft-keyboard composer tracking.
@@ -115,6 +118,7 @@ export function MobileWorkbenchApp() {
 
   const handleSelectTab = useCallback((tab: MobileRootTab) => {
     setActiveTab(tab);
+    setMePage(null);
     setActiveMatterId(null);
     setActiveChat(null);
   }, []);
@@ -164,10 +168,14 @@ export function MobileWorkbenchApp() {
                 store={store}
                 installGuide={installGuide}
                 onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
+                onOpenPage={setMePage}
               />
             )}
           </div>
         )}
+
+        {mePage === "appearance" && <MobileAppearancePage onBack={() => setMePage(null)} />}
+        {mePage === "devices" && <MobileDevicesPage store={store} onBack={() => setMePage(null)} />}
 
         {activeMatterId && (
           <MobileMatterDetail
