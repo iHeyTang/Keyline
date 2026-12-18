@@ -1086,6 +1086,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-task-owner {
   display: inline-flex;
   align-items: center;
+  flex: 1;
   gap: 6px;
   min-width: 0;
 }
@@ -1094,6 +1095,12 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.m-task-owner > .m-pill {
+  display: block;
+  max-width: 50%;
+  line-height: 20px;
 }
 
 .m-task-meta-pills {
