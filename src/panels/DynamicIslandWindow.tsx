@@ -123,7 +123,32 @@ function formatElapsedCompact(startedAt: number, nowMs: number): string {
   if (secs < 60) return `${secs}s`;
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
-  return rem > 0 ? `${mins}m${rem}s` : `${mins}m`;
+  return rem > 0 ? `${mins}m ${String(rem).padStart(2, "0")}s` : `${mins}m`;
+}
+
+function PartnerMiniBadge({
+  partner,
+  tone = "accent",
+  pulse = true,
+}: {
+  partner?: AgentProfile;
+  tone?: IslandTone;
+  pulse?: boolean;
+}) {
+  const accent = partner?.avatar?.color || "#0a84ff";
+  const rawIcon = partner?.avatar?.icon?.trim();
+  const isCustomGlyph = rawIcon && !/^[a-z0-9_-]{2,}$/i.test(rawIcon);
+  const glyph = isCustomGlyph ? [...rawIcon][0] : [...(partner?.name?.trim() || "K")][0];
+  return (
+    <span
+      className="di-partner-badge"
+      style={{ "--di-partner-tint": accent } as CSSProperties}
+      aria-hidden="true"
+    >
+      <span className="di-partner-badge-char">{glyph?.toUpperCase() || "K"}</span>
+      <span className="di-partner-badge-dot" data-tone={tone} data-pulse={pulse ? "true" : undefined} />
+    </span>
+  );
 }
 
 function IslandGlyph({ icon, size = 13 }: { icon?: string; size?: number }) {
@@ -459,6 +484,7 @@ export function DynamicIslandWindow() {
   const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const [hoveredQuotaId, setHoveredQuotaId] = useState<string | null>(null);
   const [expandedMeasuredHeight, setExpandedMeasuredHeight] = useState(280);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -511,6 +537,7 @@ export function DynamicIslandWindow() {
     if (!pt.inside || pt.x < 0 || pt.y < 0 || !visibleRef.current) {
       setPassiveHoverElement(null);
       syncPointerCursor(false);
+      setHoveredQuotaId((prev) => (prev === null ? prev : null));
       return;
     }
     const hit = document.elementFromPoint(pt.x, pt.y) as HTMLElement | null;
@@ -519,6 +546,11 @@ export function DynamicIslandWindow() {
     const scoped = interactive && shell && shell.contains(interactive) ? interactive : null;
     setPassiveHoverElement(scoped);
     syncPointerCursor(Boolean(scoped));
+    const quotaEl = hit?.closest<HTMLElement>("[data-quota-id]") ?? null;
+    const nextQuotaId = quotaEl && shell && shell.contains(quotaEl)
+      ? (quotaEl.dataset.quotaId ?? null)
+      : null;
+    setHoveredQuotaId((prev) => (prev === nextQuotaId ? prev : nextQuotaId));
   }, [setPassiveHoverElement, syncPointerCursor]);
 
   const schedulePassiveHoverSync = useCallback(() => {
@@ -1022,6 +1054,11 @@ export function DynamicIslandWindow() {
     [bundle?.agents],
   );
 
+  const mattersByTaskId = useMemo(
+    () => new Map((bundle?.matters ?? []).map((m) => [m.task.id, m])),
+    [bundle?.matters],
+  );
+
   const quotaRings = useMemo(
     () => summarizeRuntimeQuotaRings(providers, quotas, 6),
     [providers, quotas],
@@ -1236,16 +1273,6 @@ export function DynamicIslandWindow() {
     void persistLayout({ ...reconciled.config, order: nextOrder });
   }, [persistLayout, reconciled.config]);
 
-  const handleStepWidget = useCallback((key: string, delta: -1 | 1) => {
-    const idx = reconciled.config.order.indexOf(key);
-    const targetIdx = idx + delta;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= reconciled.config.order.length) return;
-    const nextOrder = [...reconciled.config.order];
-    const [item] = nextOrder.splice(idx, 1);
-    nextOrder.splice(targetIdx, 0, item!);
-    void persistLayout({ ...reconciled.config, order: nextOrder });
-  }, [persistLayout, reconciled.config]);
-
   const handleToggleSpan = useCallback((item: ReconciledIslandWidgetItem) => {
     if (item.widget.supportedSpans.length < 2) return;
     const nextSpan = item.span === "full" ? "half" : "full";
@@ -1294,8 +1321,8 @@ export function DynamicIslandWindow() {
   const renderQuotaRingsCard = (span: "half" | "full") => {
     if (quotaRings.length === 0) {
       return (
-        <div className="di-empty-strip">
-          <span>{tr("尚未配置执行引擎，点击前往设置接入", "No AI runtimes configured yet")}</span>
+        <div className="di-apple-card di-empty-strip">
+          <span>{tr("尚未配置执行引擎，前往设置接入", "No AI runtimes configured yet")}</span>
           <button
             type="button"
             className="di-mini-btn"
@@ -1307,47 +1334,96 @@ export function DynamicIslandWindow() {
       );
     }
     const visibleRings = span === "half" ? quotaRings.slice(0, 3) : quotaRings;
+    const colCount = Math.max(1, Math.min(visibleRings.length, span === "half" ? 3 : 6));
+    const focusedRing = (hoveredQuotaId ? visibleRings.find((r) => r.providerId === hoveredQuotaId) : undefined)
+      ?? visibleRings.find((r) => r.subLabel || r.tone === "warn" || r.tone === "danger");
+    const footText = focusedRing
+      ? focusedRing.detail
+      : tr("{count} 款引擎已连接 · 悬停查看窗口明细", "{count} engines connected · hover for windows", {
+          count: quotaRings.length,
+        });
+    const footTone: IslandTone = focusedRing ? focusedRing.tone : "ok";
+    const isFootHighlighted = Boolean(hoveredQuotaId && focusedRing?.providerId === hoveredQuotaId);
+
     return (
-      <div className="di-quota-grid" data-span={span}>
-        {visibleRings.map((ring: IslandQuotaRingSummary) => {
-          const size = 44;
-          const stroke = 2.6;
-          const r = (size - stroke) / 2;
-          const circ = 2 * Math.PI * r;
-          const pct = ring.percent ?? 100;
-          const offset = ring.percent !== undefined ? circ * (1 - pct / 100) : 0;
-          return (
-            <button
-              key={ring.providerId}
-              type="button"
-              className="di-quota-item"
-              title={ring.detail}
-              onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
-            >
-              <span className="di-quota-ring-wrap">
-                <svg className="di-quota-svg" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
-                  <circle className="di-ring-track" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} />
-                  <circle
-                    className="di-ring-arc"
-                    data-tone={ring.percent !== undefined ? ring.tone : "neutral"}
-                    cx={size / 2}
-                    cy={size / 2}
-                    r={r}
-                    strokeWidth={stroke}
-                    strokeDasharray={circ}
-                    strokeDashoffset={offset}
-                    transform={`rotate(-90 ${size / 2} ${size / 2})`}
-                  />
-                </svg>
-                <span className="di-quota-icon">
-                  <RuntimeEngineIcon provider={ring.provider} size={17} />
+      <div className="di-apple-card di-quota-card">
+        <div
+          className="di-quota-grid"
+          data-span={span}
+          style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
+        >
+          {visibleRings.map((ring: IslandQuotaRingSummary) => {
+            const size = span === "half" ? 42 : 46;
+            const stroke = 3.5;
+            const r = (size - stroke) / 2;
+            const circ = 2 * Math.PI * r;
+            const hasPct = ring.percent !== undefined;
+            const visualPct = hasPct
+              ? (ring.percent! > 0 ? Math.max(8, ring.percent!) : 0)
+              : 100;
+            const offset = hasPct ? circ * (1 - visualPct / 100) : 0;
+            return (
+              <button
+                key={ring.providerId}
+                type="button"
+                className="di-quota-item"
+                data-quota-id={ring.providerId}
+                data-tone={ring.tone}
+                title={ring.detail}
+                onMouseEnter={() => setHoveredQuotaId(ring.providerId)}
+                onMouseLeave={() => setHoveredQuotaId((prev) => (prev === ring.providerId ? null : prev))}
+                onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
+              >
+                <span className="di-quota-ring-wrap">
+                  {hasPct ? (
+                    <svg className="di-quota-svg" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+                      <circle className="di-ring-disc" cx={size / 2} cy={size / 2} r={r - 2.6} />
+                      <circle
+                        className="di-ring-track"
+                        data-tone={ring.tone}
+                        cx={size / 2}
+                        cy={size / 2}
+                        r={r}
+                        strokeWidth={stroke}
+                      />
+                      {visualPct > 0 && (
+                        <circle
+                          className="di-ring-arc"
+                          data-tone={ring.tone}
+                          cx={size / 2}
+                          cy={size / 2}
+                          r={r}
+                          strokeWidth={stroke}
+                          strokeDasharray={circ}
+                          strokeDashoffset={offset}
+                          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+                        />
+                      )}
+                    </svg>
+                  ) : (
+                    <span
+                      className="di-quota-medallion"
+                      data-tone={ring.tone}
+                      style={{ width: `${size}px`, height: `${size}px` }}
+                      aria-hidden="true"
+                    >
+                      <span className="di-medallion-dot" data-tone={ring.tone} />
+                    </span>
+                  )}
+                  <span className="di-quota-icon">
+                    <RuntimeEngineIcon provider={ring.provider} size={span === "half" ? 16 : 18} />
+                  </span>
                 </span>
-              </span>
-              <span className="di-quota-name">{ring.shortName}</span>
-              <span className="di-quota-val" data-tone={ring.tone}>{ring.valueText}</span>
-            </button>
-          );
-        })}
+                <span className="di-quota-val" data-tone={ring.tone}>{ring.valueText}</span>
+                <span className="di-quota-name">{ring.shortName}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="di-quota-foot" data-active={isFootHighlighted ? "true" : undefined}>
+          <span className="di-dot di-foot-dot" data-tone={footTone} />
+          <span className="di-quota-foot-text">{footText}</span>
+        </div>
       </div>
     );
   };
@@ -1356,13 +1432,17 @@ export function DynamicIslandWindow() {
     const hasActivity = pendingApprovals.length > 0 || liveRuns.length > 0 || activeMatters.length > 0;
     if (!hasActivity) {
       return (
-        <div className="di-status-banner">
-          {tr("所有伙伴待命中，悬停刘海随时查看额度与任务", "All partners standing by — hover the notch anytime for quotas & tasks")}
+        <div className="di-apple-card di-idle-bar">
+          <span className="di-idle-left">
+            <span className="di-dot" data-tone="ok" />
+            <span>{tr("所有伙伴待命中", "All partners standing by")}</span>
+          </span>
+          <span className="di-idle-hint">{tr("悬停随时查看额度与任务", "Hover anytime for status")}</span>
         </div>
       );
     }
     return (
-      <div className="di-activity-stack">
+      <div className="di-apple-card di-activity-card">
         {pendingApprovals.slice(0, 2).map((approval) => {
           const opts = resolveApprovalDisplayOptions(approval);
           const busy = resolvingApprovalId === approval.id;
@@ -1392,8 +1472,15 @@ export function DynamicIslandWindow() {
             </div>
           );
         })}
-        {liveRuns.slice(0, 2).map((run) => {
+        {liveRuns.slice(0, 3).map((run) => {
           const partner = run.agentId ? agentsById.get(run.agentId) : undefined;
+          const linkedMatter = run.backgroundTaskId ? mattersByTaskId.get(run.backgroundTaskId) : undefined;
+          const phaseText = run.phase === "answer"
+            ? tr("正在生成回复", "Replying")
+            : run.phase === "tool"
+              ? tr("正在调用工具", "Running tool")
+              : tr("任务推进中", "Working on task");
+          const subCopy = linkedMatter?.task.title || run.activeToolLabel || phaseText;
           return (
             <button
               key={run.id}
@@ -1401,27 +1488,46 @@ export function DynamicIslandWindow() {
               className="di-live-row"
               onClick={() => openWorkspaceTarget(run.backgroundTaskId ? { taskId: run.backgroundTaskId } : { section: "chat", channelId: run.channelId, agentId: run.agentId })}
             >
-              <span className="di-dot" data-tone="accent" data-pulse="true" />
-              <span className="di-row-title">{partner?.name ?? tr("Keyline 伙伴", "Partner")}</span>
-              <span className="di-row-sub">
-                {run.activeToolLabel || (run.phase === "answer" ? tr("回复中", "Replying") : tr("推进中", "Running"))}
-              </span>
-              <span className="di-row-meta">{formatElapsedCompact(run.startedAt, nowMs)}</span>
+              <PartnerMiniBadge partner={partner} tone="accent" pulse />
+              <div className="di-live-copy">
+                <div className="di-row-title">{partner?.name ?? tr("Keyline 伙伴", "Partner")}</div>
+                <div className="di-row-sub">{subCopy}</div>
+              </div>
+              <div className="di-live-meta">
+                <span className="di-live-wave" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="di-row-meta">{formatElapsedCompact(run.startedAt, nowMs)}</span>
+              </div>
             </button>
           );
         })}
-        {liveRuns.length === 0 && activeMatters.slice(0, 2).map((m) => (
-          <button
-            key={m.task.id}
-            type="button"
-            className="di-live-row"
-            onClick={() => openWorkspaceTarget({ taskId: m.task.id })}
-          >
-            <span className="di-dot" data-tone="accent" data-pulse="true" />
-            <span className="di-row-title">{m.task.title}</span>
-            <span className="di-row-meta">{tr("推进中", "Active")}</span>
-          </button>
-        ))}
+        {liveRuns.length === 0 && activeMatters.slice(0, 3).map((m) => {
+          const owner = m.task.assigneeAgentId ? agentsById.get(m.task.assigneeAgentId) : undefined;
+          return (
+            <button
+              key={m.task.id}
+              type="button"
+              className="di-live-row"
+              onClick={() => openWorkspaceTarget({ taskId: m.task.id })}
+            >
+              <PartnerMiniBadge partner={owner} tone="accent" pulse />
+              <div className="di-live-copy">
+                <div className="di-row-title">{m.task.title}</div>
+                {owner && <div className="di-row-sub">{owner.name}</div>}
+              </div>
+              <div className="di-live-meta">
+                <span className="di-live-wave" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              </div>
+            </button>
+          );
+        })}
       </div>
     );
   };
@@ -1434,7 +1540,8 @@ export function DynamicIslandWindow() {
           className="di-capsule-btn"
           onClick={() => openWorkspaceTarget({ section: "chat" })}
         >
-          {tr("伙伴列表", "Partners")}
+          <IslandGlyph icon="users" size={12.5} />
+          <span>{tr("伙伴列表", "Partners")}</span>
         </button>
         <button
           type="button"
@@ -1442,15 +1549,31 @@ export function DynamicIslandWindow() {
           disabled={refreshing}
           onClick={() => void handleRefreshAll()}
         >
-          {refreshing ? tr("刷新中…", "Refreshing…") : tr("刷新额度", "Refresh")}
+          <svg
+            className={refreshing ? "di-spin" : undefined}
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.55"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5" />
+            <path d="M13.2 2.8v2.5h-2.5" />
+          </svg>
+          <span>{refreshing ? tr("刷新中", "Syncing") : tr("刷新额度", "Refresh")}</span>
         </button>
       </div>
       <button
         type="button"
-        className="di-capsule-btn di-capsule-accent"
+        className="di-capsule-btn di-capsule-primary"
         onClick={openQuickDispatch}
       >
-        {tr("唤出闪派", "Quick Dispatch")}
+        <IslandGlyph icon="bolt" size={12.5} />
+        <span>{tr("唤出闪派", "Quick Dispatch")}</span>
       </button>
     </div>
   );
@@ -1643,7 +1766,12 @@ export function DynamicIslandWindow() {
     return null;
   };
 
-  const visibleExpandedItems = reconciled.items.filter((item) => item.visibleInExpanded);
+  const visibleExpandedItems = editMode
+    ? reconciled.items.filter((item) => !item.hidden)
+    : reconciled.items.filter((item) => item.visibleInExpanded);
+  const hiddenEditItems = editMode
+    ? reconciled.items.filter((item) => item.hidden)
+    : [];
   const peekAlert = compactPresentation.peekAlert;
   const globalDotTone: IslandTone = urgentCount > 0 ? "warn" : totalLiveProgress > 0 ? "accent" : "ok";
   const notchSpacerPx = metrics.hasNotch ? Math.max(120, Math.round(metrics.notchWidth)) : 12;
@@ -1785,78 +1913,133 @@ export function DynamicIslandWindow() {
             <div ref={expandedBoxRef} className="di-expanded" data-has-notch={metrics.hasNotch ? "true" : "false"}>
               <header className="di-header">
                 <div className="di-brand">
-                  <span className="di-dot" data-tone={globalDotTone} data-pulse={totalLiveProgress > 0 || urgentCount > 0 ? "true" : undefined} />
-                  <span className="di-brand-name">Keyline</span>
+                  <span className="di-dot" data-tone={editMode ? "accent" : globalDotTone} data-pulse={!editMode && (totalLiveProgress > 0 || urgentCount > 0) ? "true" : undefined} />
+                  <span className="di-brand-name">
+                    {editMode ? tr("编辑布局", "Edit Layout") : "Keyline"}
+                  </span>
+                  {!editMode && (urgentCount > 0 ? (
+                    <span className="di-brand-pill" data-tone="warn">
+                      {tr("{count} 待拍板", "{count} due", { count: urgentCount })}
+                    </span>
+                  ) : totalLiveProgress > 0 ? (
+                    <span className="di-brand-pill" data-tone="accent">
+                      {tr("{count} 进行中", "{count} active", { count: totalLiveProgress })}
+                    </span>
+                  ) : null)}
                 </div>
                 {metrics.hasNotch && <span className="di-header-notch-spacer" aria-hidden="true" />}
                 <div className="di-header-actions">
-                  <button
-                    type="button"
-                    className="di-hdr-btn"
-                    onClick={() => openWorkspaceTarget()}
-                  >
-                    {tr("工作台", "Workspace")}
-                  </button>
-                  <button
-                    type="button"
-                    className="di-hdr-btn"
-                    data-active={editMode ? "true" : undefined}
-                    onClick={() => {
-                      setEditMode((v) => !v);
-                      setPinned(true);
-                    }}
-                  >
-                    {editMode ? tr("完成", "Done") : tr("布局", "Layout")}
-                  </button>
-                  <button
-                    type="button"
-                    className="di-hdr-btn di-hdr-icon-btn"
-                    aria-label={tr("灵动岛设置", "Dynamic Island Settings")}
-                    title={tr("灵动岛设置", "Dynamic Island Settings")}
-                    onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "dynamic-island" })}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <circle cx="8" cy="8" r="2.2" />
-                      <path d="M8 2.2v1.4m0 8.8v1.4M2.2 8h1.4m8.8 0h1.4M3.9 3.9l1 1m6.2 6.2 1 1M12.1 3.9l-1 1m-6.2 6.2-1 1" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className="di-hdr-btn"
-                    onClick={() => {
-                      clearHoverTimers();
-                      setEditMode(false);
-                      setExpanded(false);
-                      setPinned(false);
-                    }}
-                  >
-                    {tr("收起", "Close")}
-                  </button>
+                  {editMode ? (
+                    <>
+                      <button
+                        type="button"
+                        className="di-hdr-btn di-hdr-text-btn"
+                        onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "dynamic-island" })}
+                      >
+                        {tr("设置", "Settings")}
+                      </button>
+                      <button
+                        type="button"
+                        className="di-hdr-btn di-hdr-text-btn"
+                        onClick={handleResetLayout}
+                      >
+                        {tr("重置", "Reset")}
+                      </button>
+                      <button
+                        type="button"
+                        className="di-hdr-btn di-hdr-done-btn"
+                        onClick={() => setEditMode(false)}
+                      >
+                        {tr("完成", "Done")}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="di-hdr-btn di-hdr-text-btn"
+                        onClick={() => openWorkspaceTarget()}
+                      >
+                        <span>{tr("工作台", "Workspace")}</span>
+                        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M5 11 11 5M6.5 5H11v4.5" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="di-hdr-btn di-hdr-icon-btn"
+                        aria-label={tr("调整布局", "Edit Layout")}
+                        title={tr("调整布局", "Edit Layout")}
+                        onClick={() => {
+                          setEditMode(true);
+                          setPinned(true);
+                        }}
+                      >
+                        <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2" />
+                          <rect x="9" y="2.2" width="4.8" height="4.8" rx="1.2" />
+                          <rect x="2.2" y="9" width="4.8" height="4.8" rx="1.2" />
+                          <rect x="9" y="9" width="4.8" height="4.8" rx="1.2" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="di-hdr-btn di-hdr-icon-btn"
+                        aria-label={tr("灵动岛设置", "Dynamic Island Settings")}
+                        title={tr("灵动岛设置", "Dynamic Island Settings")}
+                        onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "dynamic-island" })}
+                      >
+                        <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M6.65 2.05h2.7l.38 1.42c.38.13.73.33 1.05.58l1.4-.46 1.35 2.34-1.02.98c.05.35.08.72.08 1.09s-.03.74-.08 1.09l1.02.98-1.35 2.34-1.4-.46c-.32.25-.67.45-1.05.58l-.38 1.42h-2.7l-.38-1.42a4.6 4.6 0 0 1-1.05-.58l-1.4.46-1.35-2.34 1.02-.98A5.7 5.7 0 0 1 3.41 8c0-.37.03-.74.08-1.09l-1.02-.98 1.35-2.34 1.4.46c.32-.25.67-.45 1.05-.58l.38-1.42Z" />
+                          <circle cx="8" cy="8" r="2.05" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="di-hdr-btn di-hdr-icon-btn"
+                        aria-label={tr("收起灵动岛", "Collapse Dynamic Island")}
+                        title={tr("收起", "Collapse")}
+                        onClick={() => {
+                          clearHoverTimers();
+                          setEditMode(false);
+                          setExpanded(false);
+                          setPinned(false);
+                        }}
+                      >
+                        <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M4.2 9.8 8 6l3.8 3.8" />
+                        </svg>
+                      </button>
+                    </>
+                  )}
                 </div>
               </header>
 
               {toast && <div className="di-toast-bar" role="status">{toast}</div>}
 
               {editMode && (
-                <div className="di-edit-banner">
-                  <span>{tr("拖动卡片可调换位置，支持切半宽/全宽、隐藏及固定到收起态左右翼", "Drag cards to reorder, toggle width/visibility, or pin to compact wings")}</span>
-                  <div className="di-edit-banner-actions">
-                    <button
-                      type="button"
-                      className="di-mini-btn"
-                      onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "dynamic-island" })}
-                    >
-                      {tr("完整设置", "Settings")}
-                    </button>
-                    <button type="button" className="di-mini-btn" onClick={handleResetLayout}>
-                      {tr("重置默认", "Reset")}
-                    </button>
+                <div className="di-wing-preview-wrap">
+                  <div className="di-wing-preview-pill">
+                    <span className="di-wing-preview-side">
+                      {compactPresentation.left.map((ind) => (
+                        <CompactIndicatorPill key={ind.key} indicator={ind} />
+                      ))}
+                    </span>
+                    <span className="di-wing-preview-camera" aria-hidden="true" />
+                    <span className="di-wing-preview-side di-wing-preview-right">
+                      {compactPresentation.right.map((ind) => (
+                        <CompactIndicatorPill key={ind.key} indicator={ind} />
+                      ))}
+                    </span>
                   </div>
+                  <span className="di-wing-preview-hint">
+                    {tr("拖卡片排序 · 右下角切尺寸 · 左上角隐藏", "Drag to reorder · Corner to resize · Minus to hide")}
+                  </span>
                 </div>
               )}
 
-              <div className="di-grid">
-                {visibleExpandedItems.map((item, idx) => {
+              <div className="di-grid" data-editing={editMode ? "true" : undefined}>
+                {visibleExpandedItems.map((item) => {
                   const w = item.widget;
                   const isBareBuiltin = !editMode && (
                     w.key === ISLAND_BUILTIN_KEYS.runtimeQuotas
@@ -1896,7 +2079,7 @@ export function DynamicIslandWindow() {
                       className="di-widget-card"
                       data-span={item.span}
                       data-bare={isBareBuiltin ? "true" : undefined}
-                      data-hidden={item.hidden ? "true" : undefined}
+                      data-editing-card={editMode ? "true" : undefined}
                       data-inactive={item.onlyWhenActive && !w.active ? "true" : undefined}
                       data-dragging={dragKey === w.key ? "true" : undefined}
                       data-drag-over={dragOverKey === w.key ? "true" : undefined}
@@ -1906,10 +2089,27 @@ export function DynamicIslandWindow() {
                       onDrop={onDrop}
                       onDragEnd={onDragEnd}
                     >
+                      {/* iOS 18 Control Center floating top-left remove badge */}
+                      {editMode && (
+                        <button
+                          type="button"
+                          className="di-card-remove-btn"
+                          aria-label={tr("隐藏「{name}」", "Hide {name}", { name: w.title })}
+                          title={tr("隐藏此组件", "Hide widget")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleHidden(w.key);
+                          }}
+                        >
+                          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                            <path d="M2.5 6h7" />
+                          </svg>
+                        </button>
+                      )}
+
                       {(editMode || w.source === "plugin") && (
                         <div className="di-widget-head">
                           <div className="di-widget-title-wrap">
-                            {editMode && <span className="di-drag-handle" aria-hidden="true">⋮⋮</span>}
                             {w.pluginIconDataUrl ? (
                               <img className="di-plugin-icon" src={w.pluginIconDataUrl} alt="" />
                             ) : (
@@ -1919,83 +2119,98 @@ export function DynamicIslandWindow() {
                             {w.source === "plugin" && <span className="di-plugin-tag">{w.pluginName}</span>}
                           </div>
                           {editMode && (
-                            <div className="di-widget-controls">
-                              <button
-                                type="button"
-                                className="di-ctrl-chip"
-                                disabled={idx === 0}
-                                title={tr("上移", "Move up")}
-                                onClick={() => handleStepWidget(w.key, -1)}
-                              >
-                                ↑
-                              </button>
-                              <button
-                                type="button"
-                                className="di-ctrl-chip"
-                                disabled={idx === visibleExpandedItems.length - 1}
-                                title={tr("下移", "Move down")}
-                                onClick={() => handleStepWidget(w.key, 1)}
-                              >
-                                ↓
-                              </button>
-                              {w.supportedSpans.length > 1 && (
-                                <button
-                                  type="button"
-                                  className="di-ctrl-chip"
-                                  data-active={item.span === "full" ? "true" : undefined}
-                                  onClick={() => handleToggleSpan(item)}
-                                >
-                                  {item.span === "full" ? tr("全宽", "Full") : tr("半宽", "Half")}
-                                </button>
-                              )}
+                            <div className="di-edit-micro-bar">
                               {w.compactSpec && (
-                                <>
+                                <span className="di-wing-seg" role="group" aria-label={tr("收起态左右翼", "Compact wings")}>
                                   <button
                                     type="button"
-                                    className="di-ctrl-chip"
+                                    className="di-seg-btn"
                                     data-active={item.pinnedSide === "left" ? "true" : undefined}
                                     title={tr("固定到收起态左翼", "Pin to compact left wing")}
-                                    onClick={() => handleToggleWingPin(w.key, "left")}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleToggleWingPin(w.key, "left");
+                                    }}
                                   >
                                     {tr("左翼", "L")}
                                   </button>
                                   <button
                                     type="button"
-                                    className="di-ctrl-chip"
+                                    className="di-seg-btn"
                                     data-active={item.pinnedSide === "right" ? "true" : undefined}
                                     title={tr("固定到收起态右翼", "Pin to compact right wing")}
-                                    onClick={() => handleToggleWingPin(w.key, "right")}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleToggleWingPin(w.key, "right");
+                                    }}
                                   >
                                     {tr("右翼", "R")}
                                   </button>
-                                </>
+                                </span>
                               )}
                               <button
                                 type="button"
-                                className="di-ctrl-chip"
+                                className="di-seg-btn di-seg-solo"
                                 data-active={item.onlyWhenActive ? "true" : undefined}
-                                title={tr("仅在有活跃状态时显示", "Show only when active")}
-                                onClick={() => handleToggleOnlyWhenActive(w.key)}
+                                title={tr("切换常驻显示 / 仅活跃时显示", "Toggle Always vs Active-only")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleOnlyWhenActive(w.key);
+                                }}
                               >
                                 {item.onlyWhenActive ? tr("仅活跃", "Active") : tr("常驻", "Always")}
-                              </button>
-                              <button
-                                type="button"
-                                className="di-ctrl-chip"
-                                data-danger={item.hidden ? "true" : undefined}
-                                onClick={() => handleToggleHidden(w.key)}
-                              >
-                                {item.hidden ? tr("已隐藏", "Hidden") : tr("显示", "Shown")}
                               </button>
                             </div>
                           )}
                         </div>
                       )}
-                      {(!editMode || !item.hidden) && renderWidgetBody(item)}
+
+                      <div className={editMode ? "di-card-body-editing" : undefined}>
+                        {renderWidgetBody(item)}
+                      </div>
+
+                      {/* iOS 18 Control Center curved bottom-right corner resize handle */}
+                      {editMode && w.supportedSpans.length > 1 && (
+                        <button
+                          type="button"
+                          className="di-card-resize-handle"
+                          data-span={item.span}
+                          aria-label={item.span === "full" ? tr("缩为半宽（1列）", "Resize to half width") : tr("扩为全宽（2列）", "Resize to full width")}
+                          title={item.span === "full" ? tr("缩为半宽（1列）", "Resize to half width (1 col)") : tr("扩为全宽（2列）", "Resize to full width (2 col)")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleSpan(item);
+                          }}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                            <path d="M12.5 5.5v3a4 4 0 0 1-4 4h-3" />
+                          </svg>
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
+
+              {/* Apple Widget Gallery style tray for hidden widgets */}
+              {editMode && hiddenEditItems.length > 0 && (
+                <div className="di-hidden-shelf">
+                  <span className="di-hidden-shelf-label">{tr("点击添加回灵动岛", "Add back to island")}</span>
+                  <div className="di-hidden-shelf-list">
+                    {hiddenEditItems.map((item) => (
+                      <button
+                        key={item.widget.key}
+                        type="button"
+                        className="di-hidden-add-chip"
+                        onClick={() => handleToggleHidden(item.widget.key)}
+                      >
+                        <span className="di-hidden-add-plus">+</span>
+                        <span>{item.widget.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

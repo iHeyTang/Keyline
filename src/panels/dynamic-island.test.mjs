@@ -182,6 +182,98 @@ test("summarizeRuntimeQuotaRings ranks live percentage windows and formats BYOK/
   assert.equal(rings[2]?.valueText, "BYOK");
 });
 
+test("summarizeRuntimeQuotaRings computes independent multi-group pools (Antigravity) and cleans redundant plan labels (DeepSeek Harness)", () => {
+  const providers = [
+    { id: "rt:agy", name: "Antigravity", preset: "agy", kind: "cli_process", command: "agy", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+    { id: "rt:codex", name: "Codex", preset: "codex", kind: "cli_process", command: "codex", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+    { id: "rt:dsh", name: "DeepSeek Harness", preset: "dsh", kind: "cli_process", command: "dsh", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+    { id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process", command: "claude", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+  ];
+  const quotas = [
+    {
+      providerId: "rt:agy",
+      preset: "agy",
+      billingMode: "subscription",
+      planLabel: "Antigravity 账号",
+      windows: [
+        { id: "g-5h", group: "Gemini", label: "5 小时", usedPercent: 18.8, remainingPercent: 81.2, status: "ok" },
+        { id: "g-7d", group: "Gemini", label: "7 天", usedPercent: 96.5, remainingPercent: 3.5, status: "warning" },
+        { id: "c-5h", group: "Claude/GPT", label: "5 小时", usedPercent: 0, remainingPercent: 100, status: "ok" },
+        { id: "c-7d", group: "Claude/GPT", label: "7 天", usedPercent: 100, remainingPercent: 0, status: "limit_reached" },
+      ],
+    },
+    {
+      providerId: "rt:codex",
+      preset: "codex",
+      billingMode: "subscription",
+      planLabel: "ChatGPT Pro",
+      windows: [
+        { id: "codex-7d", label: "7 天窗口", usedPercent: 14, remainingPercent: 86, status: "ok" },
+      ],
+    },
+    {
+      providerId: "rt:dsh",
+      preset: "dsh",
+      billingMode: "subscription",
+      planLabel: "DeepSeek Harness",
+      windows: [],
+    },
+    {
+      providerId: "rt:claude",
+      preset: "claude",
+      billingMode: "subscription",
+      planLabel: "Claude Max",
+      windows: [],
+    },
+  ];
+
+  const rings = summarizeRuntimeQuotaRings(providers, quotas, 6);
+  assert.equal(rings.length, 4);
+
+  // Live percentage rings ranked highest available first: Codex 86% > AGY 3.5%
+  assert.equal(rings[0]?.shortName, "Codex");
+  assert.equal(rings[0]?.valueText, "86%");
+  assert.equal(rings[0]?.tone, "ok");
+
+  // AGY must NOT falsely collapse to 0% when Gemini pool still has 3.5% (and 81.2% on 5h)!
+  assert.equal(rings[1]?.shortName, "AGY");
+  assert.equal(rings[1]?.percent, 3.5);
+  assert.equal(rings[1]?.valueText, "3.5%");
+  assert.equal(rings[1]?.tone, "warn");
+  assert.equal(rings[1]?.subLabel, "Gemini");
+  assert.match(rings[1]?.detail ?? "", /Gemini/);
+  assert.match(rings[1]?.detail ?? "", /Claude\/GPT/);
+
+  // Claude Max strips redundant "Claude " prefix -> "Max"
+  const claude = rings.find((r) => r.providerId === "rt:claude");
+  assert.equal(claude?.shortName, "Claude");
+  assert.equal(claude?.valueText, "Max");
+
+  // DeepSeek Harness uses clean "DeepSeek" shortName and NEVER duplicates "DeepSeek H" into valueText
+  const dsh = rings.find((r) => r.providerId === "rt:dsh");
+  assert.equal(dsh?.shortName, "DeepSeek");
+  assert.notEqual(dsh?.valueText, "DeepSeek H");
+  assert.notEqual(dsh?.valueText, "DeepSeek");
+
+  // When ALL groups in AGY hit 0%, it genuinely reports 0% danger
+  const exhausted = summarizeRuntimeQuotaRings(
+    [providers[0]],
+    [{
+      providerId: "rt:agy",
+      preset: "agy",
+      billingMode: "subscription",
+      windows: [
+        { id: "g-7d", group: "Gemini", label: "7 天", usedPercent: 100, remainingPercent: 0, status: "limit_reached" },
+        { id: "c-7d", group: "Claude/GPT", label: "7 天", usedPercent: 100, remainingPercent: 0, status: "limit_reached" },
+      ],
+    }],
+    6,
+  );
+  assert.equal(exhausted[0]?.percent, 0);
+  assert.equal(exhausted[0]?.valueText, "0%");
+  assert.equal(exhausted[0]?.tone, "danger");
+});
+
 test("resolveIslandStageGeometry keeps fixed stage dimensions across modes, matches exact status bar height, and leaves unclipped shadow room", () => {
   const nonNotched = {
     hasNotch: false,
@@ -256,6 +348,11 @@ test("DynamicIslandWindow and CSS support passive hover without window focus and
   assert.match(tsx, /"dynamic_island_set_pointer_cursor"/);
   assert.match(tsx, /data-passive-hover/);
   assert.match(tsx, /settingsPage:\s*"dynamic-island"/);
+  assert.match(tsx, /di-card-remove-btn/);
+  assert.match(tsx, /di-card-resize-handle/);
+  assert.match(tsx, /di-wing-preview-pill/);
+  assert.match(tsx, /di-hidden-shelf/);
+  assert.match(tsx, /di-live-wave/);
   assert.doesNotMatch(tsx, /section:\s*"partners"/);
 
   // Every :hover rule in dynamic-island.css must also respond to [data-passive-hover="true"]

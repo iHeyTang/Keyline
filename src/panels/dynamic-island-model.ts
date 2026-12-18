@@ -136,6 +136,7 @@ export interface IslandQuotaRingSummary {
   provider: RuntimeProviderRecord;
   shortName: string;
   valueText: string;
+  subLabel?: string;
   percent?: number;
   tone: IslandTone;
   detail: string;
@@ -609,13 +610,68 @@ const COMPACT_ENGINE_LABELS: Record<string, string> = {
   agy: "AGY",
   codex: "Codex",
   claude: "Claude",
+  dsh: "DeepSeek",
   cursor: "Cursor",
   gemini: "Gemini",
   copilot: "Copilot",
   hermes: "Hermes",
   opencode: "OpenCode",
   openclaw: "OpenClaw",
+  qwen: "Qwen",
+  kimi: "Kimi",
+  codebuddy: "CodeBuddy",
+  doubao: "豆包",
+  trae: "Trae",
+  qoder: "Qoder",
+  iflow: "iFlow",
+  aider: "Aider",
+  cline: "Cline",
+  goose: "Goose",
+  kiro: "Kiro",
+  droid: "Droid",
+  amp: "Amp",
 };
+
+function formatQuotaPercent(raw: number): string {
+  const clamped = Math.max(0, Math.min(100, raw));
+  if (clamped <= 0) return "0%";
+  if (clamped < 10) {
+    const oneDec = Number(clamped.toFixed(1));
+    return `${oneDec > 0 ? oneDec : 0.1}%`;
+  }
+  return `${Math.round(clamped)}%`;
+}
+
+function cleanPlanLabelForRing(
+  rawPlan: string | undefined,
+  shortName: string,
+  providerName: string,
+): string | null {
+  const trimmed = rawPlan?.trim();
+  if (!trimmed) return null;
+  let cleaned = trimmed
+    .replace(/^(chatgpt|openai|claude|anthropic|cursor|github\s+copilot|copilot|antigravity|deepseek|gemini)\s+/i, "")
+    .trim();
+  if (cleaned.toLowerCase().startsWith(shortName.toLowerCase())) {
+    cleaned = cleaned.slice(shortName.length).trim();
+  }
+  const lower = cleaned.toLowerCase();
+  const providerLower = providerName.trim().toLowerCase();
+  if (
+    !cleaned
+    || lower === shortName.toLowerCase()
+    || lower === providerLower
+    || lower === "harness"
+    || lower === "cli"
+    || lower === "account"
+    || cleaned === "账号"
+    || cleaned.endsWith("账号")
+    || cleaned.includes("按量")
+  ) {
+    return null;
+  }
+  return cleaned.length > 8 ? cleaned.slice(0, 8) : cleaned;
+}
 
 export function summarizeRuntimeQuotaRings(
   providers: readonly RuntimeProviderRecord[],
@@ -642,42 +698,74 @@ export function summarizeRuntimeQuotaRings(
       || provider.name?.trim()
       || provider.preset
       || provider.id;
-    const windows = quota?.windows ?? [];
-    // Pick the most constrained window if multiple exist
-    const primaryWin = windows.length > 0
-      ? [...windows].sort((a, b) => a.remainingPercent - b.remainingPercent)[0]
-      : undefined;
+    const validWindows = (quota?.windows ?? []).filter((w) => Number.isFinite(w.remainingPercent));
 
     let percent: number | undefined;
     let valueText = "";
+    let subLabel: string | undefined;
     let tone: IslandTone = "neutral";
     let detail = provider.name || shortName;
 
-    if (primaryWin && Number.isFinite(primaryWin.remainingPercent)) {
-      percent = Math.max(0, Math.min(100, Math.round(primaryWin.remainingPercent)));
-      valueText = `${percent}%`;
-      tone = primaryWin.status === "limit_reached" || percent <= 0
-        ? "danger"
-        : primaryWin.status === "warning" || percent <= 20
-          ? "warn"
-          : "ok";
-      detail = `${shortName} · ${primaryWin.label} ${percent}%`;
-    } else if (quota?.planLabel?.trim()) {
-      valueText = quota.planLabel.trim().slice(0, 10);
-      tone = quota.billingMode === "api_key" ? "neutral" : "accent";
-      detail = `${shortName} · ${quota.planLabel.trim()}`;
+    if (validWindows.length > 0) {
+      // Group by model family (e.g. Antigravity has independent "Gemini" and "Claude/GPT" pools).
+      // Within a single pool, the tightest window (min) governs usability; across independent pools,
+      // the engine remains usable as long as the best pool (max) still has quota remaining.
+      const groupMap = new Map<string, typeof validWindows>();
+      for (const w of validWindows) {
+        const gKey = w.group?.trim() || "__default__";
+        const arr = groupMap.get(gKey);
+        if (arr) arr.push(w);
+        else groupMap.set(gKey, [w]);
+      }
+
+      const groupSummaries = [...groupMap.entries()].map(([gKey, list]) => {
+        const tightest = [...list].sort((a, b) => a.remainingPercent - b.remainingPercent)[0]!;
+        const effectivePct = Math.max(0, Math.min(100, tightest.remainingPercent));
+        const gTone: IslandTone = effectivePct <= 0 || tightest.status === "limit_reached"
+          ? "danger"
+          : effectivePct <= 20 || tightest.status === "warning"
+            ? "warn"
+            : "ok";
+        const winParts = list.map((w) => `${w.label} ${formatQuotaPercent(w.remainingPercent)}`).join(" / ");
+        const groupText = gKey === "__default__" ? winParts : `${gKey} ${winParts}`;
+        return {
+          key: gKey,
+          label: gKey === "__default__" ? undefined : gKey,
+          tightest,
+          effectivePct,
+          tone: gTone,
+          groupText,
+        };
+      });
+
+      const bestGroup = [...groupSummaries].sort((a, b) => b.effectivePct - a.effectivePct)[0]!;
+      percent = Number(bestGroup.effectivePct.toFixed(1));
+      valueText = formatQuotaPercent(bestGroup.effectivePct);
+      tone = bestGroup.tone;
+      if (groupSummaries.length > 1 && bestGroup.label && bestGroup.effectivePct > 0) {
+        const hasExhaustedSibling = groupSummaries.some((g) => g.effectivePct <= 0);
+        if (hasExhaustedSibling) subLabel = bestGroup.label;
+      }
+      detail = `${shortName} · ${groupSummaries.map((g) => g.groupText).join(" · ")}`;
     } else if (quota?.billingMode === "api_key") {
       valueText = "BYOK";
       tone = "neutral";
-      detail = `${shortName} · BYOK`;
-    } else if (provider.available) {
-      valueText = tr("就绪", "Ready");
-      tone = "ok";
-      detail = `${shortName} · ${tr("已就绪", "Ready")}`;
+      detail = `${shortName} · ${quota.planLabel?.trim() || "BYOK"}`;
     } else {
-      valueText = tr("未登录", "Off");
-      tone = "neutral";
-      detail = `${shortName} · ${tr("未连接", "Not connected")}`;
+      const cleanPlan = cleanPlanLabelForRing(quota?.planLabel, shortName, provider.name || "");
+      if (cleanPlan) {
+        valueText = cleanPlan;
+        tone = "accent";
+        detail = `${shortName} · ${quota?.planLabel?.trim() || cleanPlan}`;
+      } else if (provider.available) {
+        valueText = tr("就绪", "Ready");
+        tone = "ok";
+        detail = `${shortName} · ${tr("已就绪", "Ready")}`;
+      } else {
+        valueText = tr("未登录", "Off");
+        tone = "neutral";
+        detail = `${shortName} · ${tr("未连接", "Not connected")}`;
+      }
     }
 
     summaries.push({
@@ -685,10 +773,11 @@ export function summarizeRuntimeQuotaRings(
       provider,
       shortName: shortName.slice(0, 10),
       valueText,
+      ...(subLabel ? { subLabel } : {}),
       percent,
       tone,
       detail,
-      isAvailable: Boolean(provider.available || primaryWin),
+      isAvailable: Boolean(provider.available || validWindows.length > 0),
     });
   }
 
@@ -696,6 +785,9 @@ export function summarizeRuntimeQuotaRings(
     const aHasPct = a.percent !== undefined ? 1 : 0;
     const bHasPct = b.percent !== undefined ? 1 : 0;
     if (aHasPct !== bHasPct) return bHasPct - aHasPct;
+    if (aHasPct && bHasPct && (a.percent ?? 0) !== (b.percent ?? 0)) {
+      return (b.percent ?? 0) - (a.percent ?? 0);
+    }
     if (a.isAvailable !== b.isAvailable) return (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0);
     return a.shortName.localeCompare(b.shortName);
   });
