@@ -7,11 +7,14 @@ import { createInterface } from "node:readline";
 import {
   boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type ApprovalActionKind, type ApprovalDecisionResult, type Artifact,
+  type BrokerAdapterAttachState, type BrokerPendingPermissionBinding,
   type DecisionOption, type ExecutionSafetyMode, type RuntimeKind,
   type RuntimeModelCatalog, type RuntimeModelOption,
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type RuntimeQuotaWindow, type RunUsage,
 } from "./protocol.ts";
+import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-client.ts";
+import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
 import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
@@ -76,6 +79,8 @@ export type RuntimeSteerHandler = (input: {
   inlineImages?: RuntimeInlineImage[];
 }) => Promise<boolean>;
 
+export type RuntimeBrokerDetachHook = () => BrokerAdapterAttachState | null;
+
 export interface RuntimeLaunchRequest {
   runId: string;
   channelId: string;
@@ -91,6 +96,8 @@ export interface RuntimeLaunchRequest {
   systemContext: string;
   /** Per-turn dynamic context prepended only to this turn's user message (e.g. explicit $skill, external sender). */
   turnContext?: string;
+  /** Rich fallback recovery context injected ONLY if `resumeSessionId` fails to resume and falls back to a fresh session. */
+  resumeFallbackContext?: string;
   attachments: Artifact[];
   inlineImages?: RuntimeInlineImage[];
   quickMode?: boolean;
@@ -118,13 +125,20 @@ export interface RuntimeLaunchRequest {
   /** When true under `auto_approve`, routes all non-readonly/non-basic-edit actions through `onPermissionRequest` for AI safety classification. */
   aiAutoReviewEnabled?: boolean;
   osSandbox?: OsSandboxSettings;
+  /** Optional persistent Runtime Broker client for zero-interruption engine restarts. */
+  brokerClient?: RuntimeBrokerClient;
   onPermissionRequest?: RuntimePermissionCallback;
   onSteerReady?: (steer: RuntimeSteerHandler | null) => void;
   onTimeoutControlReady?: (control: RuntimeTimeoutControl | null) => void;
+  /** Registers a hook invoked during `preparePlannedRestart` to detach the live broker process without interrupting it. */
+  onBrokerDetachReady?: (hook: RuntimeBrokerDetachHook | null) => void;
+  /** Re-attaches an existing persisted pending approval waiter after a broker-backed engine restart. */
+  onReattachApprovalWaiter?: (approvalId: string) => Promise<ApprovalDecisionResult>;
 }
 
 export type RuntimeEvent =
   | { type: "session_bound"; externalSessionId: string; model?: string }
+  | { type: "session_resume_status"; resumed: boolean; requestedSessionId?: string; activeSessionId?: string }
   | { type: "thinking"; detail: string }
   | { type: "text_delta"; text: string }
   | { type: "cli_log"; stream: "stdout" | "stderr"; line: string }
@@ -155,6 +169,11 @@ export interface AgentRuntimeAdapter {
   readonly kind: RuntimeKind;
   probe(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult>;
   run(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void>;
+  reattach?(
+    state: BrokerAdapterAttachState,
+    request: RuntimeLaunchRequest,
+    emit: (event: RuntimeEvent) => void,
+  ): Promise<void>;
 }
 
 export interface CliProcessConfig {
@@ -2314,15 +2333,30 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }
 
     const useResume = Boolean(request.resumeSessionId && (cfg.resumeArgsTemplate?.length || isDsh));
+    if (request.resumeSessionId && !useResume) {
+      emit({
+        type: "session_resume_status",
+        resumed: false,
+        requestedSessionId: request.resumeSessionId,
+      });
+    }
     const useClaudeSystemFlag = isClaude
       && Boolean(systemInstructions)
       && systemInstructions.length <= MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS;
     const cliSysDecision = useClaudeSystemFlag
       ? { include: false, isUpdate: false }
       : shouldSendSystemContextOnTurn(request.provider.id, useResume ? request.resumeSessionId : undefined, systemDigest);
+    const effectiveCliRequest = (!useResume && request.resumeFallbackContext?.trim())
+      ? {
+          ...request,
+          turnContext: [request.resumeFallbackContext.trim(), request.turnContext?.trim()].filter(Boolean).join("\n\n"),
+        }
+      : request;
     const activePrompt = useClaudeSystemFlag
-      ? turnOnlyPrompt
-      : composeTurnPrompt(request, {
+      ? (effectiveCliRequest.turnContext?.trim()
+          ? `${effectiveCliRequest.turnContext.trim()}\n\n${turnOnlyPrompt}`
+          : turnOnlyPrompt)
+      : composeTurnPrompt(effectiveCliRequest, {
         includeSystemContext: cliSysDecision.include,
         systemContextUpdateNotice: cliSysDecision.isUpdate,
       });
@@ -2516,14 +2550,31 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         })
       : { command: executable, args, active: false, engine: "none" as const, cleanup: () => {} };
 
-    const child = spawn(sandboxWrapped.command, sandboxWrapped.args, {
-      cwd: request.cwd,
-      env: extendedEnv(envExtra),
-      stdio: ["pipe", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-    });
-    child.once("close", () => sandboxWrapped.cleanup());
-    child.once("error", () => sandboxWrapped.cleanup());
+    let child: ChildProcessWithoutNullStreams | undefined;
+    let brokerHandle: BrokerProcessHandle | undefined;
+    if (request.brokerClient?.isConnected() && !request.quickMode) {
+      try {
+        brokerHandle = await request.brokerClient.spawnProcess({
+          executable: sandboxWrapped.command,
+          args: sandboxWrapped.args,
+          cwd: request.cwd,
+          env: extendedEnv(envExtra),
+          runId: request.runId,
+        });
+      } catch {
+        brokerHandle = undefined;
+      }
+    }
+    if (!brokerHandle) {
+      child = spawn(sandboxWrapped.command, sandboxWrapped.args, {
+        cwd: request.cwd,
+        env: extendedEnv(envExtra),
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+      child.once("close", () => sandboxWrapped.cleanup());
+      child.once("error", () => sandboxWrapped.cleanup());
+    }
 
     const outputMode = cfg.outputMode ?? "plain_text";
     const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
@@ -2536,13 +2587,25 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let hadFatalResultError = false;
     let stderrTail = "";
     let timedOut = false;
+    let detachedForRestart = false;
     let timeoutReason: RuntimeTimeoutReason | null = null;
     let bufferedThought = "";
     const seenToolCallIds = new Set<string>();
     let triggerForceSettle = () => {};
+    let resolveDetached: (() => void) | undefined;
+
+    const killTransport = () => {
+      if (detachedForRestart) return;
+      if (brokerHandle) {
+        brokerHandle.kill();
+        return;
+      }
+      if (child) killGracefully(child);
+    };
 
     const onAbort = () => {
-      killGracefully(child);
+      if (detachedForRestart) return;
+      killTransport();
       triggerForceSettle();
     };
     if (request.signal.aborted) {
@@ -2555,7 +2618,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       (reason) => {
         timedOut = true;
         timeoutReason = reason;
-        killGracefully(child);
+        killTransport();
         triggerForceSettle();
       },
       {
@@ -2568,6 +2631,28 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       resume: () => pauseableTimeout.resume(),
       touch: () => pauseableTimeout.touch(),
     });
+    if (brokerHandle) {
+      request.onBrokerDetachReady?.((): BrokerAdapterAttachState | null => {
+        if (!brokerHandle || !brokerHandle.isAlive()) return null;
+        detachedForRestart = true;
+        const lastSeq = brokerHandle.detachForRestart();
+        resolveDetached?.();
+        return {
+          protocol: "cli_process",
+          brokerProcId: brokerHandle.procId,
+          lastSeq,
+          ...(boundSessionId ? { externalSessionId: boundSessionId } : {}),
+          collectedText,
+          fallbackLastText,
+          ...(finalJsonResult ? { finalJsonResult } : {}),
+          thoughtBuffer: bufferedThought,
+          ...(stderrTail ? { stderrTail } : {}),
+          outputMode: outputMode === "jsonl" ? "jsonl" : "text",
+          ...(cfg.sessionIdPattern ? { sessionIdPattern: cfg.sessionIdPattern } : {}),
+          seenToolCallIds: [...seenToolCallIds].slice(-256),
+        };
+      });
+    }
 
     const bindSession = (id: unknown, model?: string) => {
       if (!sessionBound && typeof id === "string" && id.trim()) {
@@ -2692,10 +2777,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       return true;
     };
 
-    const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
-
-    stdoutLines.on("line", (rawLine) => {
+    const handleStdoutLine = (rawLine: string) => {
+      if (detachedForRestart) return;
       if (rawLine.trim()) pauseableTimeout.touch();
       const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
       emit({ type: "cli_log", stream: "stdout", line });
@@ -2716,9 +2799,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
         emit({ type: "text_delta", text: rawLine + "\n" });
       }
-    });
+    };
 
-    stderrLines.on("line", (rawLine) => {
+    const handleStderrLine = (rawLine: string) => {
+      if (detachedForRestart) return;
       if (rawLine.trim()) pauseableTimeout.touch();
       const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
       emit({ type: "cli_log", stream: "stderr", line });
@@ -2727,15 +2811,28 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         const m = sessionRegex.exec(rawLine);
         if (m?.[1]) bindSession(m[1]);
       }
-    });
+    };
+
+    const stdoutLines = child ? createInterface({ input: child.stdout, crlfDelay: Infinity }) : undefined;
+    const stderrLines = child ? createInterface({ input: child.stderr, crlfDelay: Infinity }) : undefined;
+    stdoutLines?.on("line", handleStdoutLine);
+    stderrLines?.on("line", handleStderrLine);
 
     const promptPassedAsArg = isAgy && args.some((a) => (
       a.startsWith("-p=") || a.startsWith("--print=") || a.startsWith("--prompt=")
     ));
-    if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
-      child.stdin.write(activePrompt + "\n");
+    if (brokerHandle) {
+      if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
+        brokerHandle.write(activePrompt + "\n", true);
+      } else {
+        brokerHandle.endStdin();
+      }
+    } else if (child) {
+      if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
+        child.stdin.write(activePrompt + "\n");
+      }
+      child.stdin.end();
     }
-    child.stdin.end();
 
     try {
       const code = await new Promise<number | null>((resolve, reject) => {
@@ -2745,9 +2842,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         const cleanupListeners = () => {
           if (forceTimer) clearTimeout(forceTimer);
           if (exitGraceTimer) clearTimeout(exitGraceTimer);
-          child.off("error", onError);
-          child.off("close", onClose);
-          child.off("exit", onExit);
+          child?.off("error", onError);
+          child?.off("close", onClose);
+          child?.off("exit", onExit);
         };
         const finish = (exitCode: number | null) => {
           if (settled) return;
@@ -2755,6 +2852,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           cleanupListeners();
           resolve(exitCode);
         };
+        resolveDetached = () => finish(0);
         const onError = (err: Error) => {
           if (settled) return;
           settled = true;
@@ -2766,8 +2864,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           if (!request.signal.aborted && !timedOut) return;
           if (exitGraceTimer) return;
           exitGraceTimer = setTimeout(() => {
-            try { child.stdout.destroy(); } catch { /* ignore */ }
-            try { child.stderr.destroy(); } catch { /* ignore */ }
+            try { child?.stdout.destroy(); } catch { /* ignore */ }
+            try { child?.stderr.destroy(); } catch { /* ignore */ }
             finish(exitCode);
           }, 150);
           exitGraceTimer.unref();
@@ -2775,20 +2873,35 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         triggerForceSettle = () => {
           if (settled || forceTimer) return;
           forceTimer = setTimeout(() => {
-            signalProcessTree(child, "SIGKILL");
-            try { child.stdout.destroy(); } catch { /* ignore */ }
-            try { child.stderr.destroy(); } catch { /* ignore */ }
-            finish(child.exitCode);
+            if (child) {
+              signalProcessTree(child, "SIGKILL");
+              try { child.stdout.destroy(); } catch { /* ignore */ }
+              try { child.stderr.destroy(); } catch { /* ignore */ }
+              finish(child.exitCode);
+            } else {
+              brokerHandle?.kill();
+              finish(null);
+            }
           }, 1_600);
           forceTimer.unref();
         };
-        child.once("error", onError);
-        child.once("close", onClose);
-        child.once("exit", onExit);
+        if (brokerHandle) {
+          brokerHandle.setListeners({
+            onStdoutLine: handleStdoutLine,
+            onStderrLine: handleStderrLine,
+            onError: (msg) => onError(new Error(msg)),
+            onExit: (exitCode) => finish(exitCode),
+          });
+        } else if (child) {
+          child.once("error", onError);
+          child.once("close", onClose);
+          child.once("exit", onExit);
+        }
         if (request.signal.aborted || timedOut) {
           triggerForceSettle();
         }
       });
+      if (detachedForRestart) return;
       flushThought();
       if (request.signal.aborted) {
         emit({ type: "failed", error: "运行已停止。" });
@@ -2823,13 +2936,337 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
       emit({ type: "completed", finalText: finalText || "本地 CLI 已完成执行。" });
     } catch (error) {
+      if (detachedForRestart) return;
       emit({ type: "failed", error: errorMessage(error), recoverable: true });
     } finally {
+      request.onBrokerDetachReady?.(null);
       request.onTimeoutControlReady?.(null);
       pauseableTimeout.dispose();
       request.signal.removeEventListener("abort", onAbort);
-      stdoutLines.close();
-      stderrLines.close();
+      stdoutLines?.close();
+      stderrLines?.close();
+      if (!detachedForRestart) {
+        brokerHandle?.release();
+        sandboxWrapped.cleanup();
+      }
+    }
+  }
+
+  async reattach(
+    state: BrokerAdapterAttachState,
+    request: RuntimeLaunchRequest,
+    emit: (event: RuntimeEvent) => void,
+  ): Promise<void> {
+    if (state.protocol === "acp") {
+      await this.getAcpBridge().reattach(state, request, emit);
+      return;
+    }
+    const cfg: CliProcessConfig = {
+      ...(request.provider.config as CliProcessConfig),
+      ...((request.agent.runtimeOverride ?? {}) as CliProcessConfig),
+    };
+    const safetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
+    if (state.protocol === "codex_app_server") {
+      await runCodexViaAppServer(
+        {
+          executable: request.provider.command || "codex",
+          cfg,
+          request,
+          fullPrompt: "",
+          extraMcpServers: [],
+          extraWritableDirs: [],
+          env: extendedEnv(cfg.env ?? {}),
+          safetyMode,
+          signalProcessTree,
+          killGracefully,
+          appendCodexMcpServerFlags,
+          formatCliFailureMessage,
+          reattachState: state,
+        },
+        emit,
+      );
+      return;
+    }
+    if (state.protocol === "claude_stream") {
+      await runClaudeStreamControl(
+        {
+          executable: request.provider.command || "claude",
+          baseArgs: [],
+          cfg,
+          request,
+          fullPrompt: "",
+          env: extendedEnv(cfg.env ?? {}),
+          safetyMode,
+          engineLabel: request.provider.name || "Claude Code",
+          killGracefully,
+          formatCliFailureMessage,
+          reattachState: state,
+        },
+        emit,
+      );
+      return;
+    }
+    // Generic streaming CLI process reattach
+    if (!request.brokerClient?.isConnected()) {
+      emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 CLI 进程。", recoverable: true });
+      return;
+    }
+    const attached = await request.brokerClient.attachProcess(state.brokerProcId, state.lastSeq, {});
+    const brokerHandle = attached.handle;
+    const outputMode = state.outputMode === "jsonl" ? "jsonl" : (cfg.outputMode ?? "plain_text");
+    const sessionRegex = (state.sessionIdPattern ?? cfg.sessionIdPattern)
+      ? new RegExp((state.sessionIdPattern ?? cfg.sessionIdPattern)!)
+      : undefined;
+    let sessionBound = Boolean(state.externalSessionId);
+    let boundSessionId = state.externalSessionId;
+    let collectedText = state.collectedText ?? "";
+    let fallbackLastText = state.fallbackLastText ?? "";
+    let finalJsonResult = state.finalJsonResult ?? "";
+    let lastJsonError = "";
+    let hadFatalResultError = false;
+    let stderrTail = state.stderrTail ?? "";
+    let timedOut = false;
+    let detachedForRestart = false;
+    let timeoutReason: RuntimeTimeoutReason | null = null;
+    let bufferedThought = state.thoughtBuffer ?? "";
+    const seenToolCallIds = new Set<string>(state.seenToolCallIds ?? []);
+    let resolveDetached: (() => void) | undefined;
+
+    const pauseableTimeout = new PauseableTimeout(
+      request.timeoutMs,
+      (reason) => {
+        timedOut = true;
+        timeoutReason = reason;
+        brokerHandle.kill();
+      },
+      {
+        ...(request.idleTimeoutMs ? { idleTimeoutMs: request.idleTimeoutMs } : {}),
+        ...(request.timeoutMinFloorMs ? { minTimeoutMs: request.timeoutMinFloorMs } : {}),
+      },
+    );
+    request.onTimeoutControlReady?.({
+      pause: () => pauseableTimeout.pause(),
+      resume: () => pauseableTimeout.resume(),
+      touch: () => pauseableTimeout.touch(),
+    });
+    const onAbort = () => {
+      if (detachedForRestart) return;
+      brokerHandle.kill();
+    };
+    if (request.signal.aborted) onAbort();
+    else request.signal.addEventListener("abort", onAbort, { once: true });
+
+    request.onBrokerDetachReady?.((): BrokerAdapterAttachState | null => {
+      if (!brokerHandle.isAlive()) return null;
+      detachedForRestart = true;
+      const lastSeq = brokerHandle.detachForRestart();
+      resolveDetached?.();
+      return {
+        protocol: "cli_process",
+        brokerProcId: brokerHandle.procId,
+        lastSeq,
+        ...(boundSessionId ? { externalSessionId: boundSessionId } : {}),
+        collectedText,
+        fallbackLastText,
+        ...(finalJsonResult ? { finalJsonResult } : {}),
+        thoughtBuffer: bufferedThought,
+        ...(stderrTail ? { stderrTail } : {}),
+        outputMode: outputMode === "jsonl" ? "jsonl" : "text",
+        ...(sessionRegex ? { sessionIdPattern: sessionRegex.source } : {}),
+        seenToolCallIds: [...seenToolCallIds].slice(-256),
+      };
+    });
+
+    const bindSession = (id: unknown, model?: string) => {
+      if (!sessionBound && typeof id === "string" && id.trim()) {
+        sessionBound = true;
+        boundSessionId = id.trim();
+        emit({ type: "session_bound", externalSessionId: boundSessionId, ...(model ? { model } : {}) });
+      }
+    };
+    const flushThought = () => {
+      const clean = bufferedThought.trim();
+      bufferedThought = "";
+      if (clean) emit({ type: "thinking", detail: boundText(clean, 1_600) });
+    };
+    const promotePreToolNarration = () => {
+      const preText = collectedText.trim();
+      if (!preText) return;
+      fallbackLastText = preText;
+      collectedText = "";
+      emit({ type: "thinking", detail: boundText(preText, 1_600) });
+    };
+    const parseJsonLine = (line: string): boolean => {
+      const actions = parseStructuredCliLine(line);
+      if (actions === null) return false;
+      for (const action of actions) {
+        switch (action.type) {
+          case "session":
+            if (action.sessionId) bindSession(action.sessionId, action.model);
+            if (action.model) emit({ type: "usage", usage: { model: action.model } });
+            break;
+          case "thinking":
+            if (action.final) {
+              bufferedThought = "";
+              if (action.text.trim()) emit({ type: "thinking", detail: boundText(action.text.trim(), 1_600) });
+            } else {
+              bufferedThought = boundText(bufferedThought + action.text, 2_400);
+            }
+            break;
+          case "tool_start":
+            flushThought();
+            promotePreToolNarration();
+            if (action.id) seenToolCallIds.add(action.id);
+            emit({
+              type: "tool_start",
+              id: action.id,
+              name: action.name,
+              ...(action.label ? { label: action.label } : {}),
+              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+            });
+            break;
+          case "tool_end":
+            flushThought();
+            if (action.id) seenToolCallIds.add(action.id);
+            emit({
+              type: "tool_end",
+              id: action.id,
+              ...(action.name ? { name: action.name } : {}),
+              ...(action.label ? { label: action.label } : {}),
+              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+              status: action.status,
+              ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+              ...(action.error ? { error: boundText(action.error, 800) } : {}),
+            });
+            break;
+          case "text_delta":
+            flushThought();
+            collectedText = boundText(
+              collectedText + (collectedText && action.isAgentMessage && !collectedText.endsWith("\n") && !action.text.startsWith("\n") ? "\n" : "") + action.text,
+              MAX_OUTPUT_BYTES,
+            );
+            emit({ type: "text_delta", text: action.text });
+            break;
+          case "final_result":
+            flushThought();
+            finalJsonResult = action.text;
+            break;
+          case "usage":
+            emit({ type: "usage", usage: action.usage });
+            break;
+          case "rate_limit":
+            emit({
+              type: "rate_limit",
+              windows: action.windows,
+              ...(action.limitReached ? { limitReached: true } : {}),
+              ...(action.resetsAt ? { resetsAt: action.resetsAt } : {}),
+              ...(action.message ? { message: action.message } : {}),
+            });
+            break;
+          case "error":
+            flushThought();
+            if (!isTransientRetryMessage(action.message)) {
+              if (action.raw || action.message) lastJsonError = action.raw || action.message;
+              if (
+                (action.raw?.includes('"type":"result"') && action.raw.includes('"is_error":true'))
+                || (action.raw?.includes('"type":"final"') && action.raw.includes('"kind":"error"'))
+                || (action.raw?.includes('"event":"result"') && action.raw.includes('"status":"ERROR"'))
+              ) {
+                hadFatalResultError = true;
+              }
+            }
+            break;
+        }
+      }
+      return true;
+    };
+
+    try {
+      const code = await new Promise<number | null>((resolve, reject) => {
+        let settled = false;
+        const finish = (exitCode: number | null) => {
+          if (settled) return;
+          settled = true;
+          resolve(exitCode);
+        };
+        resolveDetached = () => finish(0);
+        brokerHandle.setListeners({
+          onStdoutLine: (rawLine) => {
+            if (detachedForRestart) return;
+            if (rawLine.trim()) pauseableTimeout.touch();
+            const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
+            emit({ type: "cli_log", stream: "stdout", line });
+            if (sessionRegex) {
+              const m = sessionRegex.exec(rawLine);
+              if (m?.[1]) bindSession(m[1]);
+            }
+            if (outputMode === "jsonl") {
+              if (!parseJsonLine(rawLine) && rawLine.trim() && !isNoiseLogLine(rawLine)) {
+                collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
+                emit({ type: "text_delta", text: rawLine + "\n" });
+              }
+            } else {
+              if (rawLine.trim().startsWith("{") && parseJsonLine(rawLine)) return;
+              collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
+              emit({ type: "text_delta", text: rawLine + "\n" });
+            }
+          },
+          onStderrLine: (rawLine) => {
+            if (detachedForRestart) return;
+            if (rawLine.trim()) pauseableTimeout.touch();
+            const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
+            emit({ type: "cli_log", stream: "stderr", line });
+            stderrTail = boundText(stderrTail + (stderrTail ? "\n" : "") + line, 2_048);
+          },
+          onError: (msg) => {
+            if (settled) return;
+            settled = true;
+            reject(new Error(msg));
+          },
+          onExit: (exitCode) => finish(exitCode),
+        });
+        for (const ev of attached.replayedEvents) {
+          brokerHandle.dispatchEvent(ev);
+        }
+      });
+      if (detachedForRestart) return;
+      flushThought();
+      if (request.signal.aborted) {
+        emit({ type: "failed", error: "运行已停止。" });
+        return;
+      }
+      if (timedOut) {
+        emit({
+          type: "failed",
+          error: formatRuntimeTimeoutError("本地 CLI", timeoutReason, {
+            timeoutMs: request.timeoutMs,
+            idleTimeoutMs: request.idleTimeoutMs,
+          }),
+          recoverable: true,
+        });
+        return;
+      }
+      if (code !== 0 || (hadFatalResultError && !finalJsonResult)) {
+        emit({
+          type: "failed",
+          error: formatCliFailureMessage(lastJsonError || stderrTail.trim(), code),
+          recoverable: true,
+        });
+        return;
+      }
+      const finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
+      emit({ type: "completed", finalText: finalText || "本地 CLI 已完成执行。" });
+    } catch (error) {
+      if (detachedForRestart) return;
+      emit({ type: "failed", error: errorMessage(error), recoverable: true });
+    } finally {
+      request.onBrokerDetachReady?.(null);
+      request.onTimeoutControlReady?.(null);
+      pauseableTimeout.dispose();
+      request.signal.removeEventListener("abort", onAbort);
+      if (!detachedForRestart) {
+        brokerHandle.release();
+      }
     }
   }
 }
@@ -2942,9 +3379,11 @@ interface AcpActiveTurn {
   fallbackLastText: string;
   thoughtBuffer: string;
   acceptingPromptUpdates: boolean;
+  detachedForRestart: boolean;
   openToolCallIds: Set<string>;
   rejectedToolCallIds: Set<string>;
   rejectedWithoutFollowup: boolean;
+  pendingPermissions: Map<string, BrokerPendingPermissionBinding>;
   lastUserRejectedTitle?: string;
   lastPolicyRejectedTitle?: string;
   permissionCallbackError?: string;
@@ -2958,9 +3397,11 @@ interface AcpActiveTurn {
 
 interface AcpPooledProcess {
   key: string;
-  child: ChildProcessWithoutNullStreams;
-  stdoutLines: ReturnType<typeof createInterface>;
-  stderrLines: ReturnType<typeof createInterface>;
+  child?: ChildProcessWithoutNullStreams;
+  stdoutLines?: ReturnType<typeof createInterface>;
+  stderrLines?: ReturnType<typeof createInterface>;
+  brokerHandle?: BrokerProcessHandle;
+  detachedForRestart?: boolean;
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>;
   nextRpcId: number;
   initialized: boolean;
@@ -3023,13 +3464,27 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       waiter.reject(new Error("ACP 进程已关闭。"));
     }
     entry.pending.clear();
-    try { entry.stdoutLines.close(); } catch { /* ignore */ }
-    try { entry.stderrLines.close(); } catch { /* ignore */ }
-    killGracefully(entry.child);
+    try { entry.stdoutLines?.close(); } catch { /* ignore */ }
+    try { entry.stderrLines?.close(); } catch { /* ignore */ }
+    if (!entry.detachedForRestart) {
+      if (entry.brokerHandle) {
+        entry.brokerHandle.kill();
+        entry.brokerHandle.release();
+      } else if (entry.child) {
+        killGracefully(entry.child);
+      }
+    }
   }
 
   private sendFrame(entry: AcpPooledProcess, payload: object): void {
-    if (entry.alive && !entry.child.killed && entry.child.stdin.writable) {
+    if (!entry.alive || entry.detachedForRestart) return;
+    if (entry.brokerHandle) {
+      if (entry.brokerHandle.isAlive()) {
+        entry.brokerHandle.writeLine(JSON.stringify(payload));
+      }
+      return;
+    }
+    if (entry.child && !entry.child.killed && entry.child.stdin.writable) {
       entry.child.stdin.write(JSON.stringify(payload) + "\n");
     }
   }
@@ -3046,56 +3501,52 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     });
   }
 
-  private acquireOrSpawn(
-    key: string,
-    executable: string,
-    launchArgs: string[],
-    cwd: string,
-    env: NodeJS.ProcessEnv,
-  ): AcpPooledProcess {
-    const existing = this.pool.get(key);
-    if (existing && existing.alive && !existing.busy && !existing.child.killed) {
-      if (existing.idleTimer) {
-        clearTimeout(existing.idleTimer);
-        existing.idleTimer = undefined;
-      }
-      existing.busy = true;
-      return existing;
-    }
-
-    const child = spawn(executable, launchArgs, {
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      detached: process.platform !== "win32",
+  private sendAcpPermissionOutcome(
+    entry: AcpPooledProcess,
+    rpcId: string | number,
+    opts: {
+      approved: boolean;
+      sessionAllow: boolean;
+      detachedDecision: boolean;
+      aborted: boolean;
+      actionKind: ApprovalActionKind;
+      hasRmCommand: boolean;
+      options: Array<{ optionId?: string; kind?: string; name?: string }>;
+    },
+  ): void {
+    const { approved, sessionAllow, detachedDecision, aborted, actionKind, hasRmCommand, options } = opts;
+    const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;
+    const allowAlwaysOption = options.find((opt) => opt.kind === "allow_always")?.optionId;
+    const useChildAlways = sessionAllow && actionKind !== "external_send" && !hasRmCommand;
+    const allowOption = (useChildAlways ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
+      ?? options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId
+      ?? "allow";
+    const rejectOnceOption = options.find((opt) => opt.kind === "reject_once")?.optionId;
+    const rejectAlwaysOption = options.find((opt) => opt.kind === "reject_always")?.optionId;
+    const rejectOption = rejectOnceOption ?? rejectAlwaysOption;
+    const permissionOutcome = approved
+      ? { outcome: "selected", optionId: allowOption }
+      : (aborted || detachedDecision || !rejectOption)
+        ? { outcome: "cancelled" }
+        : { outcome: "selected", optionId: rejectOption };
+    this.sendFrame(entry, {
+      jsonrpc: "2.0",
+      id: rpcId,
+      result: {
+        outcome: permissionOutcome,
+      },
     });
+  }
 
-    const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
-
-    const entry: AcpPooledProcess = {
-      key,
-      child,
-      stdoutLines,
-      stderrLines,
-      pending: new Map(),
-      nextRpcId: 1,
-      initialized: false,
-      supportsSessionResume: false,
-      supportsHttpMcp: false,
-      knownSessions: new Set(),
-      sessionMcpTokens: new Map(),
-      sessionAllowedKeys: new Map(),
-      busy: true,
-      alive: true,
-    };
-
-    stderrLines.on("line", (line) => {
+  private wireEntryTransport(entry: AcpPooledProcess): void {
+    const onStderrLine = (line: string) => {
+      if (entry.detachedForRestart) return;
       if (line.trim()) entry.activeTurn?.touchTimeout();
       entry.activeTurn?.emit({ type: "cli_log", stream: "stderr", line: boundText(line, MAX_LOG_LINE_BYTES) });
-    });
+    };
 
-    stdoutLines.on("line", (line) => {
+    const onStdoutLine = (line: string) => {
+      if (entry.detachedForRestart) return;
       if (!line.trim()) return;
       let frame: Record<string, unknown>;
       try {
@@ -3119,7 +3570,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         return;
       }
       const turn = entry.activeTurn;
-      if (!turn) return;
+      if (!turn || turn.detachedForRestart) return;
       // Incoming ACP notification: session/update
       if (frame.method === "session/update" && frame.params && typeof frame.params === "object") {
         // ACP `session/load` replays prior conversation history via `session/update` before resolving.
@@ -3194,10 +3645,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         return;
       }
       // Incoming ACP permission request: classify accurately and enforce partner safety profile
-      if (frame.method === "session/request_permission" && frame.id !== undefined) {
+      if (
+        frame.method === "session/request_permission"
+        && (typeof frame.id === "string" || typeof frame.id === "number")
+      ) {
         turn.touchTimeout();
         turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
-        const rpcId = frame.id;
+        const rpcId: string | number = frame.id;
         const params = (frame.params && typeof frame.params === "object" ? frame.params : {}) as Record<string, unknown>;
         const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
         const rawTitle = String(toolCall.title ?? params.title ?? "ACP 工具权限请求");
@@ -3290,6 +3744,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               sessionAllow = true;
             } else if (turn.request.onPermissionRequest) {
               turn.pauseTimeout();
+              const permKey = String(rpcId);
+              let detachedForRestartDecision = false;
               try {
                 const decision = normalizePermissionDecision(
                   await turn.request.onPermissionRequest({
@@ -3311,8 +3767,26 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                       ...(deferToAiReviewer ? { staticAutoApproveDecision: classified.decision } : {}),
                       ...buildInspectionDetailFields(inspection),
                     }),
+                    onApprovalCreated: (approvalId) => {
+                      turn.pendingPermissions.set(permKey, {
+                        rpcId,
+                        approvalId,
+                        approvalTitle,
+                        actionKind: classified.actionKind,
+                        ...(toolCallId ? { toolCallId } : {}),
+                        permGroupKey,
+                        hasRmCommand,
+                        canSession: inspection.grantRule?.canSession !== false,
+                        options,
+                      });
+                    },
                   }),
                 );
+                if (decision.detachedForRestart || turn.detachedForRestart || entry.detachedForRestart) {
+                  detachedForRestartDecision = true;
+                  return;
+                }
+                turn.pendingPermissions.delete(permKey);
                 approved = decision.status === "approved";
                 sessionAllow = isSessionApprovalChoice(decision);
                 detachedDecision = Boolean(decision.detached);
@@ -3328,12 +3802,16 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                   set.add(permGroupKey);
                 }
               } finally {
-                turn.resumeTimeout();
+                if (!detachedForRestartDecision && !turn.detachedForRestart && !entry.detachedForRestart) {
+                  turn.resumeTimeout();
+                }
               }
             } else {
               approved = true;
             }
           } catch (err) {
+            turn.pendingPermissions.delete(String(rpcId));
+            if (turn.detachedForRestart || entry.detachedForRestart) return;
             approved = false;
             callbackError = errorMessage(err);
             turn.emit({
@@ -3342,6 +3820,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               line: boundText(`[acp-permission] 审批回调异常，已自动拒绝本次请求：${callbackError}`, MAX_LOG_LINE_BYTES),
             });
           }
+
+          if (turn.detachedForRestart || entry.detachedForRestart) return;
 
           if (approved) {
             turn.rejectedWithoutFollowup = false;
@@ -3362,44 +3842,29 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             }
           }
 
-          const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;
-          const allowAlwaysOption = options.find((opt) => opt.kind === "allow_always")?.optionId;
-          // Security boundary: for external_send and any rm-bearing command, ALWAYS return allow_once
-          // to the child runtime so Keyline remains the authoritative gate for scoped grants and high-risk blocks.
-          const useChildAlways = sessionAllow && classified.actionKind !== "external_send" && !hasRmCommand;
-          const allowOption = (useChildAlways ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
-            ?? options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId
-            ?? "allow";
-          // Per ACP spec, selecting a reject_once/reject_always option MUST use outcome: "selected"
-          // so the agent treats it as a single tool denial and can adjust or reply. Only return
-          // outcome: "cancelled" (without optionId) when the turn was aborted/detached or no reject option exists.
-          const rejectOnceOption = options.find((opt) => opt.kind === "reject_once")?.optionId;
-          const rejectAlwaysOption = options.find((opt) => opt.kind === "reject_always")?.optionId;
-          const rejectOption = rejectOnceOption ?? rejectAlwaysOption;
-          const permissionOutcome = approved
-            ? { outcome: "selected", optionId: allowOption }
-            : (turn.request.signal.aborted || detachedDecision || !rejectOption)
-              ? { outcome: "cancelled" }
-              : { outcome: "selected", optionId: rejectOption };
-          this.sendFrame(entry, {
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: {
-              outcome: permissionOutcome,
-            },
+          this.sendAcpPermissionOutcome(entry, rpcId, {
+            approved,
+            sessionAllow,
+            detachedDecision,
+            aborted: turn.request.signal.aborted,
+            actionKind: classified.actionKind,
+            hasRmCommand,
+            options,
           });
         })();
       }
-    });
+    };
 
-    child.once("error", () => {
+    const onError = () => {
+      if (entry.detachedForRestart) return;
       entry.alive = false;
       for (const waiter of entry.pending.values()) waiter.reject(new Error("ACP 进程启动失败。"));
       entry.pending.clear();
       if (this.pool.get(entry.key) === entry) this.pool.delete(entry.key);
-    });
+    };
 
-    child.once("exit", () => {
+    const onExit = () => {
+      if (entry.detachedForRestart) return;
       entry.alive = false;
       if (entry.idleTimer) {
         clearTimeout(entry.idleTimer);
@@ -3408,20 +3873,137 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       for (const waiter of entry.pending.values()) waiter.reject(new Error("ACP 进程提前退出。"));
       entry.pending.clear();
       if (this.pool.get(entry.key) === entry) this.pool.delete(entry.key);
-    });
+    };
 
+    if (entry.brokerHandle) {
+      entry.brokerHandle.setListeners({
+        onStdoutLine,
+        onStderrLine,
+        onError: () => onError(),
+        onExit: () => onExit(),
+      });
+    } else if (entry.child && entry.stdoutLines && entry.stderrLines) {
+      entry.stderrLines.on("line", onStderrLine);
+      entry.stdoutLines.on("line", onStdoutLine);
+      entry.child.once("error", onError);
+      entry.child.once("exit", onExit);
+    }
+  }
+
+  private async acquireOrSpawn(
+    key: string,
+    executable: string,
+    launchArgs: string[],
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    brokerClient?: RuntimeBrokerClient,
+    runId?: string,
+    quickMode?: boolean,
+  ): Promise<AcpPooledProcess> {
+    const existing = this.pool.get(key);
+    const existingUsable = Boolean(
+      existing
+      && existing.alive
+      && !existing.busy
+      && !existing.detachedForRestart
+      && (existing.brokerHandle ? existing.brokerHandle.isAlive() : Boolean(existing.child && !existing.child.killed)),
+    );
+    if (existing && existingUsable) {
+      if (existing.idleTimer) {
+        clearTimeout(existing.idleTimer);
+        existing.idleTimer = undefined;
+      }
+      existing.busy = true;
+      return existing;
+    }
+
+    let brokerHandle: BrokerProcessHandle | undefined;
+    if (brokerClient?.isConnected() && !quickMode) {
+      try {
+        brokerHandle = await brokerClient.spawnProcess({
+          executable,
+          args: launchArgs,
+          cwd,
+          env,
+          runId,
+        });
+      } catch {
+        brokerHandle = undefined;
+      }
+    }
+
+    let entry: AcpPooledProcess;
+    if (brokerHandle) {
+      entry = {
+        key,
+        brokerHandle,
+        pending: new Map(),
+        nextRpcId: 1,
+        initialized: false,
+        supportsSessionResume: false,
+        supportsHttpMcp: false,
+        knownSessions: new Set(),
+        sessionMcpTokens: new Map(),
+        sessionAllowedKeys: new Map(),
+        busy: true,
+        alive: true,
+      };
+    } else {
+      const child = spawn(executable, launchArgs, {
+        cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+      const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+      entry = {
+        key,
+        child,
+        stdoutLines,
+        stderrLines,
+        pending: new Map(),
+        nextRpcId: 1,
+        initialized: false,
+        supportsSessionResume: false,
+        supportsHttpMcp: false,
+        knownSessions: new Set(),
+        sessionMcpTokens: new Map(),
+        sessionAllowedKeys: new Map(),
+        busy: true,
+        alive: true,
+      };
+    }
+
+    this.wireEntryTransport(entry);
     if (!existing) {
       this.pool.set(key, entry);
     }
     return entry;
   }
 
+  async reattach(
+    state: BrokerAdapterAttachState,
+    request: RuntimeLaunchRequest,
+    emit: (event: RuntimeEvent) => void,
+  ): Promise<void> {
+    await this.runWithOptionalReattach(request, emit, state);
+  }
+
   async run(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void> {
+    await this.runWithOptionalReattach(request, emit);
+  }
+
+  private async runWithOptionalReattach(
+    request: RuntimeLaunchRequest,
+    emit: (event: RuntimeEvent) => void,
+    reattachState?: BrokerAdapterAttachState,
+  ): Promise<void> {
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
       return;
     }
-    const resumeSid = request.resumeSessionId?.trim();
+    const resumeSid = (reattachState?.externalSessionId ?? request.resumeSessionId)?.trim();
     const sessionLockKey = resumeSid ? `${request.provider.id}:${resumeSid}` : "";
     let releaseSessionLock: (() => void) | undefined;
     if (sessionLockKey) {
@@ -3465,13 +4047,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     }
 
     try {
-      await this.runUnlocked(request, emit);
+      await this.runUnlocked(request, emit, reattachState);
     } finally {
       releaseSessionLock?.();
     }
   }
 
-  private async runUnlocked(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void> {
+  private async runUnlocked(
+    request: RuntimeLaunchRequest,
+    emit: (event: RuntimeEvent) => void,
+    reattachState?: BrokerAdapterAttachState,
+  ): Promise<void> {
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
       return;
@@ -3480,54 +4066,100 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       ...(request.provider.config as AcpLocalConfig),
       ...((request.agent.runtimeOverride ?? {}) as AcpLocalConfig),
     };
-    const rawCommand = request.provider.command?.trim();
-    if (!rawCommand) throw new Error("ACP 执行器未配置命令。");
-    const executable = resolveExecutable(rawCommand, extraPathsForCommand(rawCommand, request.provider.preset));
-    if (!executable) throw new Error(`找不到 ACP 可执行文件：${rawCommand}`);
-
-    const launchArgs = resolveAcpLaunchArgs(request.provider, cfg);
     const extraMcpList = (request.mcpServers ?? request.agent.mcpPolicy?.servers ?? []).filter((s) => s.enabled !== false);
-    const mcpFingerprint = JSON.stringify({
-      hasKeyline: Boolean(request.mcpEndpoint),
-      keylineUrl: request.mcpEndpoint?.url ?? "",
-      extra: extraMcpList.map((s) => ({ id: s.id, transport: s.transport, command: s.command, url: s.url })),
-    });
-    const poolKey = JSON.stringify([
-      request.provider.id,
-      executable,
-      launchArgs,
-      request.cwd,
-      mcpFingerprint,
-      cfg.env ?? {},
-      request.extraEnv ?? {},
-    ]);
 
-    const entry = this.acquireOrSpawn(
-      poolKey,
-      executable,
-      launchArgs,
-      request.cwd,
-      extendedEnv({
-        ...(cfg.env ?? {}),
-        ...(request.extraEnv ?? {}),
-        KEYLINE_RUN_ID: request.runId,
-        KEYLINE_CHANNEL_ID: request.channelId,
-        KEYLINE_AGENT_ID: request.agent.id,
-        KEYLINE_TASK_DIR: request.taskDir,
-        KEYLINE_OUTPUT_DIR: join(request.taskDir, "outputs"),
-        ...(request.mcpEndpoint ? {
-          KEYLINE_MCP_URL: request.mcpEndpoint.url,
-          KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
-        } : {}),
-      }),
-    );
+    let entry: AcpPooledProcess;
+    let replayedEvents: RuntimeBrokerEvent[] = [];
 
-    let activeSessionId = "";
+    if (reattachState) {
+      if (!request.brokerClient?.isConnected()) {
+        emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 ACP 进程。", recoverable: true });
+        return;
+      }
+      const attached = await request.brokerClient.attachProcess(
+        reattachState.brokerProcId,
+        reattachState.lastSeq,
+        {},
+      );
+      replayedEvents = attached.replayedEvents;
+      const reattachKey = `reattach:${reattachState.brokerProcId}`;
+      entry = {
+        key: reattachKey,
+        brokerHandle: attached.handle,
+        pending: new Map(),
+        nextRpcId: reattachState.nextRpcId ?? 10,
+        initialized: true,
+        supportsSessionResume: Boolean(reattachState.supportsSessionResume),
+        supportsHttpMcp: Boolean(reattachState.supportsHttpMcp),
+        knownSessions: new Set(reattachState.externalSessionId ? [reattachState.externalSessionId] : []),
+        sessionMcpTokens: new Map(
+          reattachState.externalSessionId && request.mcpEndpoint?.token
+            ? [[reattachState.externalSessionId, request.mcpEndpoint.token]]
+            : [],
+        ),
+        sessionAllowedKeys: new Map(
+          reattachState.sessionAllowedKeys?.length
+            ? [[reattachState.externalSessionId || "__default__", new Set(reattachState.sessionAllowedKeys)]]
+            : [],
+        ),
+        busy: true,
+        alive: true,
+      };
+      this.wireEntryTransport(entry);
+    } else {
+      const rawCommand = request.provider.command?.trim();
+      if (!rawCommand) throw new Error("ACP 执行器未配置命令。");
+      const executable = resolveExecutable(rawCommand, extraPathsForCommand(rawCommand, request.provider.preset));
+      if (!executable) throw new Error(`找不到 ACP 可执行文件：${rawCommand}`);
+
+      const launchArgs = resolveAcpLaunchArgs(request.provider, cfg);
+      const mcpFingerprint = JSON.stringify({
+        hasKeyline: Boolean(request.mcpEndpoint),
+        keylineUrl: request.mcpEndpoint?.url ?? "",
+        extra: extraMcpList.map((s) => ({ id: s.id, transport: s.transport, command: s.command, url: s.url })),
+      });
+      const poolKey = JSON.stringify([
+        request.provider.id,
+        executable,
+        launchArgs,
+        request.cwd,
+        mcpFingerprint,
+        cfg.env ?? {},
+        request.extraEnv ?? {},
+      ]);
+
+      entry = await this.acquireOrSpawn(
+        poolKey,
+        executable,
+        launchArgs,
+        request.cwd,
+        extendedEnv({
+          ...(cfg.env ?? {}),
+          ...(request.extraEnv ?? {}),
+          KEYLINE_RUN_ID: request.runId,
+          KEYLINE_CHANNEL_ID: request.channelId,
+          KEYLINE_AGENT_ID: request.agent.id,
+          KEYLINE_TASK_DIR: request.taskDir,
+          KEYLINE_OUTPUT_DIR: join(request.taskDir, "outputs"),
+          ...(request.mcpEndpoint ? {
+            KEYLINE_MCP_URL: request.mcpEndpoint.url,
+            KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
+          } : {}),
+        }),
+        request.brokerClient,
+        request.runId,
+        request.quickMode,
+      );
+    }
+
+    let activeSessionId = reattachState?.externalSessionId ?? "";
     let timedOut = false;
     let timeoutReason: RuntimeTimeoutReason | null = null;
-    let shouldEvict = false;
+    let shouldEvict = Boolean(reattachState);
+    let activePromptRpcId = reattachState?.promptRpcId ?? 0;
 
     const onAbort = () => {
+      if (entry.detachedForRestart) return;
       shouldEvict = true;
       if (activeSessionId) {
         this.sendFrame(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: activeSessionId } });
@@ -3556,13 +4188,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     const turn: AcpActiveTurn = {
       emit,
       request,
-      collectedText: "",
-      fallbackLastText: "",
-      thoughtBuffer: "",
-      acceptingPromptUpdates: false,
-      openToolCallIds: new Set(),
-      rejectedToolCallIds: new Set(),
+      collectedText: reattachState?.collectedText ?? "",
+      fallbackLastText: reattachState?.fallbackLastText ?? "",
+      thoughtBuffer: reattachState?.thoughtBuffer ?? "",
+      acceptingPromptUpdates: Boolean(reattachState),
+      detachedForRestart: false,
+      openToolCallIds: new Set(reattachState?.openToolCallIds ?? []),
+      rejectedToolCallIds: new Set(reattachState?.rejectedToolCallIds ?? []),
       rejectedWithoutFollowup: false,
+      pendingPermissions: new Map(),
       flushThought: () => {
         const clean = turn.thoughtBuffer.trim();
         turn.thoughtBuffer = "";
@@ -3582,6 +4216,42 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     };
     entry.activeTurn = turn;
 
+    const registerBrokerDetach = () => {
+      if (!entry.brokerHandle) return;
+      request.onBrokerDetachReady?.((): BrokerAdapterAttachState | null => {
+        if (!entry.brokerHandle || !entry.brokerHandle.isAlive() || !activePromptRpcId) return null;
+        entry.detachedForRestart = true;
+        turn.detachedForRestart = true;
+        const lastSeq = entry.brokerHandle.detachForRestart();
+        if (this.pool.get(entry.key) === entry) {
+          this.pool.delete(entry.key);
+        }
+        const promptWaiter = entry.pending.get(activePromptRpcId);
+        if (promptWaiter) {
+          entry.pending.delete(activePromptRpcId);
+          promptWaiter.resolve({ __detachedForRestart: true });
+        }
+        const sessAllowed = entry.sessionAllowedKeys.get(activeSessionId || "__default__");
+        return {
+          protocol: "acp",
+          brokerProcId: entry.brokerHandle.procId,
+          lastSeq,
+          ...(activeSessionId ? { externalSessionId: activeSessionId } : {}),
+          promptRpcId: activePromptRpcId,
+          nextRpcId: entry.nextRpcId,
+          supportsSessionResume: entry.supportsSessionResume,
+          supportsHttpMcp: entry.supportsHttpMcp,
+          collectedText: turn.collectedText,
+          fallbackLastText: turn.fallbackLastText,
+          thoughtBuffer: turn.thoughtBuffer,
+          openToolCallIds: [...turn.openToolCallIds],
+          rejectedToolCallIds: [...turn.rejectedToolCallIds],
+          ...(sessAllowed?.size ? { sessionAllowedKeys: [...sessAllowed] } : {}),
+          ...(turn.pendingPermissions.size > 0 ? { pendingPermissions: [...turn.pendingPermissions.values()] } : {}),
+        };
+      });
+    };
+
     if (request.signal.aborted) {
       onAbort();
     } else {
@@ -3589,155 +4259,260 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     }
 
     try {
-      if (!entry.initialized) {
-        const initResult = await this.rpc(entry, "initialize", {
-          protocolVersion: 1,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: "keyline", version: "0.4.0" },
-        }) as Record<string, unknown> | undefined;
-        const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
-        const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;
-        const mcpCaps = (agentCaps?.mcpCapabilities ?? agentCaps?.mcp_capabilities) as Record<string, unknown> | undefined;
-        entry.supportsSessionResume = Boolean(sessionCaps && typeof sessionCaps === "object" && "resume" in sessionCaps);
-        entry.supportsHttpMcp = Boolean(mcpCaps && typeof mcpCaps === "object" && mcpCaps.http === true);
-        entry.initialized = true;
-      }
-
-      const mcpServers: Record<string, unknown>[] = [];
-      if (request.mcpEndpoint) {
-        if (entry.supportsHttpMcp) {
-          mcpServers.push({
-            type: "http",
-            name: "keyline",
-            url: request.mcpEndpoint.url,
-            headers: [
-              { name: "Authorization", value: `Bearer ${request.mcpEndpoint.token}` },
-            ],
-          });
-        } else {
-          mcpServers.push({
-            name: "keyline",
-            command: request.mcpEndpoint.stdioBridgeCommand,
-            args: request.mcpEndpoint.stdioBridgeArgs,
-            env: [
-              { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
-              { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
-            ],
-          });
-        }
-      }
-      for (const server of extraMcpList) {
-        if (!server.id || server.id === "keyline") continue;
-        if (server.transport === "http" && server.url) {
-          mcpServers.push({
-            type: "http",
-            name: server.id,
-            url: server.url,
-            headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
-          });
-        } else if (server.transport === "stdio" && server.command) {
-          mcpServers.push({
-            name: server.id,
-            command: server.command,
-            args: server.args ?? [],
-            env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
-          });
-        }
-      }
-
-      const currentMcpToken = request.mcpEndpoint?.token ?? "";
-      const alreadyKnown = Boolean(request.resumeSessionId && entry.knownSessions.has(request.resumeSessionId));
-      const mcpTokenUnchanged = !alreadyKnown
-        || !currentMcpToken
-        || entry.sessionMcpTokens.get(request.resumeSessionId!) === currentMcpToken;
-
-      let resumedSession = false;
-      if (alreadyKnown && mcpTokenUnchanged) {
-        activeSessionId = request.resumeSessionId!;
-        resumedSession = true;
-      } else if (request.resumeSessionId) {
-        if (entry.supportsSessionResume) {
-          try {
-            const resumed = await this.rpc(entry, "session/resume", {
-              sessionId: request.resumeSessionId,
-              cwd: request.cwd,
-              mcpServers,
-            }) as { sessionId?: string } | undefined;
-            activeSessionId = String(resumed?.sessionId || request.resumeSessionId);
-            resumedSession = true;
-          } catch {
-            // Fall through to `session/load` below.
-          }
-        }
-        if (!resumedSession) {
-          try {
-            await this.rpc(entry, "session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
-            activeSessionId = request.resumeSessionId;
-            resumedSession = true;
-          } catch {
-            if (alreadyKnown) {
-              activeSessionId = request.resumeSessionId;
-              resumedSession = true;
-            } else {
-              const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
-              activeSessionId = String(created?.sessionId ?? "");
-            }
-          }
-        }
-      } else {
-        const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
-        activeSessionId = String(created?.sessionId ?? "");
-      }
-      if (!activeSessionId) throw new Error("ACP Agent 未返回有效的 sessionId。");
-      entry.knownSessions.add(activeSessionId);
-      if (currentMcpToken) {
-        entry.sessionMcpTokens.set(activeSessionId, currentMcpToken);
-      }
-
-      const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
-      if (acpModelOverride) {
-        try {
-          await this.rpc(entry, "session/set_model", { sessionId: activeSessionId, modelId: acpModelOverride });
-        } catch {
-          // Best-effort: some ACP servers configure model exclusively via their own local settings.
-        }
-      }
-      emit({ type: "session_bound", externalSessionId: activeSessionId, ...(acpModelOverride ? { model: acpModelOverride } : {}) });
-
       const acpSystemInstructions = composeSystemInstructions(request);
       const acpSystemDigest = digestSystemInstructions(acpSystemInstructions);
-      const acpSysDecision = shouldSendSystemContextOnTurn(
-        request.provider.id,
-        resumedSession ? activeSessionId : undefined,
-        acpSystemDigest,
-      );
-      const promptBlocks: Record<string, unknown>[] = [
-        {
-          type: "text",
-          text: composeTurnPrompt(request, {
-            includeSystemContext: acpSysDecision.include,
-            systemContextUpdateNotice: acpSysDecision.isUpdate,
-          }),
-        },
-      ];
-      if (request.inlineImages?.length) {
-        for (const img of request.inlineImages) {
-          promptBlocks.push({
-            type: "image",
-            data: img.base64,
-            mimeType: img.mimeType,
+      let result: Record<string, unknown> | undefined;
+
+      if (reattachState) {
+        const promptPromise = new Promise<Record<string, unknown> | undefined>((resolve, reject) => {
+          if (!activePromptRpcId) {
+            reject(new Error("缺少可接管的 ACP session/prompt RPC ID。"));
+            return;
+          }
+          entry.pending.set(activePromptRpcId, {
+            resolve: (v) => resolve(v as Record<string, unknown> | undefined),
+            reject,
+          });
+        });
+
+        registerBrokerDetach();
+
+        // Re-bind any pending ACP permission approvals from before the restart.
+        if (reattachState.pendingPermissions?.length && request.onReattachApprovalWaiter) {
+          for (const binding of reattachState.pendingPermissions) {
+            const permKey = String(binding.rpcId);
+            turn.pendingPermissions.set(permKey, binding);
+            turn.pauseTimeout();
+            void (async () => {
+              let detachedDecision = false;
+              try {
+                const decision = normalizePermissionDecision(
+                  await request.onReattachApprovalWaiter!(binding.approvalId),
+                );
+                if (decision.detachedForRestart || turn.detachedForRestart || entry.detachedForRestart) {
+                  detachedDecision = true;
+                  return;
+                }
+                turn.pendingPermissions.delete(permKey);
+                const approved = decision.status === "approved";
+                const sessionAllow = isSessionApprovalChoice(decision);
+                if (approved) {
+                  turn.rejectedWithoutFollowup = false;
+                  if (sessionAllow && binding.permGroupKey && binding.canSession !== false) {
+                    const sk = activeSessionId || "__default__";
+                    let set = entry.sessionAllowedKeys.get(sk);
+                    if (!set) {
+                      set = new Set();
+                      entry.sessionAllowedKeys.set(sk, set);
+                    }
+                    set.add(binding.permGroupKey);
+                  }
+                } else {
+                  turn.fallbackLastText = "";
+                  turn.rejectedWithoutFollowup = true;
+                  if (binding.toolCallId) turn.rejectedToolCallIds.add(binding.toolCallId);
+                  if (!decision.detached && !request.signal.aborted) {
+                    turn.lastUserRejectedTitle = binding.approvalTitle;
+                  }
+                }
+                this.sendAcpPermissionOutcome(entry, binding.rpcId, {
+                  approved,
+                  sessionAllow,
+                  detachedDecision: Boolean(decision.detached),
+                  aborted: request.signal.aborted,
+                  actionKind: binding.actionKind,
+                  hasRmCommand: Boolean(binding.hasRmCommand),
+                  options: binding.options ?? [],
+                });
+              } catch {
+                turn.pendingPermissions.delete(permKey);
+              } finally {
+                if (!detachedDecision && !turn.detachedForRestart && !entry.detachedForRestart) {
+                  turn.resumeTimeout();
+                }
+              }
+            })();
+          }
+        }
+
+        // Replay buffered events emitted during the restart gap (may already resolve promptPromise!).
+        for (const ev of replayedEvents) {
+          entry.brokerHandle!.dispatchEvent(ev);
+        }
+
+        try {
+          result = await promptPromise;
+        } finally {
+          turn.acceptingPromptUpdates = false;
+        }
+      } else {
+        if (!entry.initialized) {
+          const initResult = await this.rpc(entry, "initialize", {
+            protocolVersion: 1,
+            clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+            clientInfo: { name: "keyline", version: "0.4.0" },
+          }) as Record<string, unknown> | undefined;
+          const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
+          const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;
+          const mcpCaps = (agentCaps?.mcpCapabilities ?? agentCaps?.mcp_capabilities) as Record<string, unknown> | undefined;
+          entry.supportsSessionResume = Boolean(sessionCaps && typeof sessionCaps === "object" && "resume" in sessionCaps);
+          entry.supportsHttpMcp = Boolean(mcpCaps && typeof mcpCaps === "object" && mcpCaps.http === true);
+          entry.initialized = true;
+        }
+
+        const mcpServers: Record<string, unknown>[] = [];
+        if (request.mcpEndpoint) {
+          if (entry.supportsHttpMcp) {
+            mcpServers.push({
+              type: "http",
+              name: "keyline",
+              url: request.mcpEndpoint.url,
+              headers: [
+                { name: "Authorization", value: `Bearer ${request.mcpEndpoint.token}` },
+              ],
+            });
+          } else {
+            mcpServers.push({
+              name: "keyline",
+              command: request.mcpEndpoint.stdioBridgeCommand,
+              args: request.mcpEndpoint.stdioBridgeArgs,
+              env: [
+                { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
+                { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
+              ],
+            });
+          }
+        }
+        for (const server of extraMcpList) {
+          if (!server.id || server.id === "keyline") continue;
+          if (server.transport === "http" && server.url) {
+            mcpServers.push({
+              type: "http",
+              name: server.id,
+              url: server.url,
+              headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
+            });
+          } else if (server.transport === "stdio" && server.command) {
+            mcpServers.push({
+              name: server.id,
+              command: server.command,
+              args: server.args ?? [],
+              env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+            });
+          }
+        }
+
+        const currentMcpToken = request.mcpEndpoint?.token ?? "";
+        const alreadyKnown = Boolean(request.resumeSessionId && entry.knownSessions.has(request.resumeSessionId));
+        const mcpTokenUnchanged = !alreadyKnown
+          || !currentMcpToken
+          || entry.sessionMcpTokens.get(request.resumeSessionId!) === currentMcpToken;
+
+        let resumedSession = false;
+        if (alreadyKnown && mcpTokenUnchanged) {
+          activeSessionId = request.resumeSessionId!;
+          resumedSession = true;
+        } else if (request.resumeSessionId) {
+          if (entry.supportsSessionResume) {
+            try {
+              const resumed = await this.rpc(entry, "session/resume", {
+                sessionId: request.resumeSessionId,
+                cwd: request.cwd,
+                mcpServers,
+              }) as { sessionId?: string } | undefined;
+              activeSessionId = String(resumed?.sessionId || request.resumeSessionId);
+              resumedSession = true;
+            } catch {
+              // Fall through to `session/load` below.
+            }
+          }
+          if (!resumedSession) {
+            try {
+              await this.rpc(entry, "session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
+              activeSessionId = request.resumeSessionId;
+              resumedSession = true;
+            } catch {
+              if (alreadyKnown) {
+                activeSessionId = request.resumeSessionId;
+                resumedSession = true;
+              } else {
+                const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+                activeSessionId = String(created?.sessionId ?? "");
+              }
+            }
+          }
+        } else {
+          const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+          activeSessionId = String(created?.sessionId ?? "");
+        }
+        if (!activeSessionId) throw new Error("ACP Agent 未返回有效的 sessionId。");
+        entry.knownSessions.add(activeSessionId);
+        if (currentMcpToken) {
+          entry.sessionMcpTokens.set(activeSessionId, currentMcpToken);
+        }
+
+        const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
+        if (acpModelOverride) {
+          try {
+            await this.rpc(entry, "session/set_model", { sessionId: activeSessionId, modelId: acpModelOverride });
+          } catch {
+            // Best-effort: some ACP servers configure model exclusively via their own local settings.
+          }
+        }
+        emit({ type: "session_bound", externalSessionId: activeSessionId, ...(acpModelOverride ? { model: acpModelOverride } : {}) });
+        if (request.resumeSessionId) {
+          emit({
+            type: "session_resume_status",
+            resumed: resumedSession,
+            requestedSessionId: request.resumeSessionId,
+            activeSessionId,
           });
         }
+
+        const acpSysDecision = shouldSendSystemContextOnTurn(
+          request.provider.id,
+          resumedSession ? activeSessionId : undefined,
+          acpSystemDigest,
+        );
+        const effectiveAcpRequest = (!resumedSession && request.resumeFallbackContext?.trim())
+          ? {
+              ...request,
+              turnContext: [request.resumeFallbackContext.trim(), request.turnContext?.trim()].filter(Boolean).join("\n\n"),
+            }
+          : request;
+        const promptBlocks: Record<string, unknown>[] = [
+          {
+            type: "text",
+            text: composeTurnPrompt(effectiveAcpRequest, {
+              includeSystemContext: acpSysDecision.include,
+              systemContextUpdateNotice: acpSysDecision.isUpdate,
+            }),
+          },
+        ];
+        if (request.inlineImages?.length) {
+          for (const img of request.inlineImages) {
+            promptBlocks.push({
+              type: "image",
+              data: img.base64,
+              mimeType: img.mimeType,
+            });
+          }
+        }
+        turn.acceptingPromptUpdates = true;
+        activePromptRpcId = entry.nextRpcId;
+        registerBrokerDetach();
+        try {
+          result = await this.rpc(entry, "session/prompt", {
+            sessionId: activeSessionId,
+            prompt: promptBlocks,
+          }) as Record<string, unknown> | undefined;
+        } finally {
+          turn.acceptingPromptUpdates = false;
+        }
       }
-      turn.acceptingPromptUpdates = true;
-      let result: Record<string, unknown> | undefined;
-      try {
-        result = await this.rpc(entry, "session/prompt", {
-          sessionId: activeSessionId,
-          prompt: promptBlocks,
-        }) as Record<string, unknown> | undefined;
-      } finally {
-        turn.acceptingPromptUpdates = false;
+
+      if (entry.detachedForRestart || turn.detachedForRestart || result?.__detachedForRestart === true) {
+        return;
       }
       turn.flushThought();
 
@@ -3859,6 +4634,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       const finalText = turn.fallbackLastText.trim() || `${engineLabel} 已完成执行。`;
       emit({ type: "completed", finalText });
     } catch (error) {
+      if (entry.detachedForRestart || turn.detachedForRestart) return;
       shouldEvict = true;
       if (request.signal.aborted) emit({ type: "failed", error: "运行已停止。" });
       else if (timedOut) {
@@ -3872,11 +4648,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         });
       } else emit({ type: "failed", error: errorMessage(error), recoverable: true });
     } finally {
+      request.onBrokerDetachReady?.(null);
       request.onTimeoutControlReady?.(null);
       pauseableTimeout.dispose();
       request.signal.removeEventListener("abort", onAbort);
       entry.activeTurn = undefined;
-      if (shouldEvict || !entry.alive || this.pool.get(entry.key) !== entry) {
+      if (entry.detachedForRestart) {
+        // Leave remote broker-hosted process running undisturbed.
+      } else if (shouldEvict || !entry.alive || this.pool.get(entry.key) !== entry) {
         this.destroyEntry(entry);
       } else {
         entry.busy = false;

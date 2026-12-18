@@ -31,6 +31,8 @@ export interface RuntimePermissionRequest {
   summary?: string;
   options?: DecisionOption[];
   detail: Record<string, unknown>;
+  /** Invoked synchronously once the persisted approval card is created so broker-hosted adapters can rebind the live RPC on restart. */
+  onApprovalCreated?: (approvalId: string) => void;
 }
 
 export type RuntimePermissionCallback = (
@@ -52,6 +54,7 @@ export function normalizePermissionDecision(
     ...(raw.chosenOptionId ? { chosenOptionId: raw.chosenOptionId } : {}),
     ...(raw.note ? { note: raw.note } : {}),
     ...(raw.detached ? { detached: true } : {}),
+    ...(raw.detachedForRestart ? { detachedForRestart: true } : {}),
   };
 }
 

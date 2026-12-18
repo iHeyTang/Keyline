@@ -3,8 +3,11 @@ import { createInterface } from "node:readline";
 import {
   boundText,
   errorMessage,
+  type BrokerAdapterAttachState,
+  type BrokerPendingPermissionBinding,
   type ExecutionSafetyMode,
 } from "./protocol.ts";
+import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
   classifyDestructiveCommandRisk,
@@ -46,6 +49,8 @@ export interface ClaudeStreamControlOptions {
   engineLabel: string;
   killGracefully: (child: ChildProcessWithoutNullStreams) => void;
   formatCliFailureMessage: (raw: unknown, exitCode?: number | null) => string;
+  /** When set, reattaches to an already-running broker-hosted Claude stream process after a planned restart. */
+  reattachState?: BrokerAdapterAttachState;
 }
 
 export function buildClaudeControlArgs(baseArgs: readonly string[]): string[] {
@@ -168,6 +173,7 @@ export async function runClaudeStreamControl(
     engineLabel,
     killGracefully,
     formatCliFailureMessage,
+    reattachState,
   } = options;
 
   if (request.signal.aborted) {
@@ -175,39 +181,94 @@ export async function runClaudeStreamControl(
     return;
   }
 
-  const args = buildClaudeControlArgs(baseArgs);
-  const child = spawn(executable, args, {
-    cwd: request.cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-  });
+  let child: ChildProcessWithoutNullStreams | undefined;
+  let brokerHandle: BrokerProcessHandle | undefined;
+  let replayedEvents: import("./runtime-broker-server.ts").RuntimeBrokerEvent[] = [];
+
+  if (reattachState) {
+    if (!request.brokerClient?.isConnected()) {
+      emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 Claude 进程。", recoverable: true });
+      return;
+    }
+    const attached = await request.brokerClient.attachProcess(
+      reattachState.brokerProcId,
+      reattachState.lastSeq,
+      {},
+    );
+    brokerHandle = attached.handle;
+    replayedEvents = attached.replayedEvents;
+  } else if (request.brokerClient?.isConnected() && !request.quickMode) {
+    const args = buildClaudeControlArgs(baseArgs);
+    try {
+      brokerHandle = await request.brokerClient.spawnProcess({
+        executable,
+        args,
+        cwd: request.cwd,
+        env,
+        runId: request.runId,
+      });
+    } catch {
+      brokerHandle = undefined;
+    }
+  }
+
+  if (!brokerHandle) {
+    const args = buildClaudeControlArgs(baseArgs);
+    child = spawn(executable, args, {
+      cwd: request.cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+  }
 
   const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
-  let sessionBound = false;
-  let collectedText = "";
-  let fallbackLastText = "";
-  let finalJsonResult = "";
+  let sessionBound = Boolean(reattachState?.externalSessionId);
+  let boundSessionId = reattachState?.externalSessionId;
+  let collectedText = reattachState?.collectedText ?? "";
+  let fallbackLastText = reattachState?.fallbackLastText ?? "";
+  let finalJsonResult = reattachState?.finalJsonResult ?? "";
   let lastJsonError = "";
   let hadFatalResultError = false;
-  let stderrTail = "";
+  let stderrTail = reattachState?.stderrTail ?? "";
   let timedOut = false;
-  let bufferedThought = "";
-  const seenToolCallIds = new Set<string>();
+  let detachedForRestart = false;
+  let bufferedThought = reattachState?.thoughtBuffer ?? "";
+  const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
   let stdinClosed = false;
   let triggerForceSettle = () => {};
-  const sessionAllowedTools = new Set<string>();
+  let resolveDetached: (() => void) | undefined;
+  const sessionAllowedTools = new Set<string>(reattachState?.sessionAllowedTools ?? []);
+  const pendingPermissions = new Map<string, BrokerPendingPermissionBinding>();
 
   const sendFrame = (payload: Record<string, unknown>) => {
-    if (!stdinClosed && !child.killed && child.stdin.writable) {
+    if (stdinClosed || detachedForRestart) return;
+    if (brokerHandle) {
+      if (brokerHandle.isAlive()) brokerHandle.writeLine(JSON.stringify(payload));
+      return;
+    }
+    if (child && !child.killed && child.stdin.writable) {
       child.stdin.write(`${JSON.stringify(payload)}\n`);
     }
   };
 
   const closeStdinOnce = () => {
-    if (stdinClosed) return;
+    if (stdinClosed || detachedForRestart) return;
     stdinClosed = true;
-    try { child.stdin.end(); } catch { /* ignore */ }
+    if (brokerHandle) {
+      brokerHandle.endStdin();
+      return;
+    }
+    try { child?.stdin.end(); } catch { /* ignore */ }
+  };
+
+  const killTransport = () => {
+    if (detachedForRestart) return;
+    if (brokerHandle) {
+      brokerHandle.kill();
+      return;
+    }
+    if (child) killGracefully(child);
   };
 
   let timeoutReason: RuntimeTimeoutReason | null = null;
@@ -217,7 +278,7 @@ export async function runClaudeStreamControl(
       timedOut = true;
       timeoutReason = reason;
       closeStdinOnce();
-      killGracefully(child);
+      killTransport();
       triggerForceSettle();
     },
     {
@@ -232,8 +293,9 @@ export async function runClaudeStreamControl(
   });
 
   const onAbort = () => {
+    if (detachedForRestart) return;
     closeStdinOnce();
-    killGracefully(child);
+    killTransport();
     triggerForceSettle();
   };
   if (request.signal.aborted) {
@@ -245,9 +307,35 @@ export async function runClaudeStreamControl(
   const bindSession = (id: unknown, model?: string) => {
     if (!sessionBound && typeof id === "string" && id.trim()) {
       sessionBound = true;
-      emit({ type: "session_bound", externalSessionId: id.trim(), ...(model ? { model } : {}) });
+      boundSessionId = id.trim();
+      emit({ type: "session_bound", externalSessionId: boundSessionId, ...(model ? { model } : {}) });
     }
   };
+
+  const detachForBrokerRestart = (): BrokerAdapterAttachState | null => {
+    if (!brokerHandle || !brokerHandle.isAlive()) return null;
+    detachedForRestart = true;
+    const lastSeq = brokerHandle.detachForRestart();
+    resolveDetached?.();
+    return {
+      protocol: "claude_stream",
+      brokerProcId: brokerHandle.procId,
+      lastSeq,
+      ...(boundSessionId ? { externalSessionId: boundSessionId } : {}),
+      collectedText,
+      fallbackLastText,
+      ...(finalJsonResult ? { finalJsonResult } : {}),
+      thoughtBuffer: bufferedThought,
+      ...(stderrTail ? { stderrTail } : {}),
+      ...(cfg.sessionIdPattern ? { sessionIdPattern: cfg.sessionIdPattern } : {}),
+      seenToolCallIds: [...seenToolCallIds].slice(-256),
+      sessionAllowedTools: [...sessionAllowedTools],
+      ...(pendingPermissions.size > 0 ? { pendingPermissions: [...pendingPermissions.values()] } : {}),
+    };
+  };
+  if (brokerHandle) {
+    request.onBrokerDetachReady?.(detachForBrokerRestart);
+  }
 
   const flushThought = () => {
     const clean = bufferedThought.trim();
@@ -341,16 +429,18 @@ export async function runClaudeStreamControl(
       denyMessage = "当前伙伴处于只读安全模式，禁止执行写操作或外部命令。";
     } else if (request.onPermissionRequest) {
       pauseableTimeout.pause();
+      let detachedDecision = false;
+      const approvalTitle = inspection.suggestedTitle
+        ?? formatRuntimePermissionTitle(described.title, {
+          engineLabel,
+          command,
+          fallback: `允许 ${engineLabel} 调用工具 ${toolName}`,
+        });
       try {
         const decision = normalizePermissionDecision(
           await request.onPermissionRequest({
             actionKind: classified.actionKind,
-            title: inspection.suggestedTitle
-              ?? formatRuntimePermissionTitle(described.title, {
-                engineLabel,
-                command,
-                fallback: `允许 ${engineLabel} 调用工具 ${toolName}`,
-              }),
+            title: approvalTitle,
             summary: boundText(inspection.instantSummary || described.summary, MAX_APPROVAL_SUMMARY_BYTES),
             options: buildInspectedPermissionOptions(inspection, classified.actionKind),
             detail: sanitizeRuntimePermissionDetail({
@@ -361,8 +451,26 @@ export async function runClaudeStreamControl(
               ...(deferToAiReviewer ? { staticAutoApproveDecision: classified.decision } : {}),
               ...buildInspectionDetailFields(inspection),
             }),
+            onApprovalCreated: (approvalId) => {
+              pendingPermissions.set(requestId, {
+                rpcId: requestId,
+                approvalId,
+                approvalTitle,
+                actionKind: classified.actionKind,
+                permGroupKey: toolKey,
+                hasRmCommand,
+                canSession: inspection.grantRule?.canSession !== false,
+                toolName,
+                toolInput,
+              });
+            },
           }),
         );
+        if (decision.detachedForRestart || detachedForRestart) {
+          detachedDecision = true;
+          return;
+        }
+        pendingPermissions.delete(requestId);
         allow = decision.status === "approved";
         sessionAllow = isSessionApprovalChoice(decision);
         if (allow && sessionAllow && toolKey && inspection.grantRule?.canSession !== false) {
@@ -372,6 +480,8 @@ export async function runClaudeStreamControl(
           denyMessage = decision.note.trim();
         }
       } catch (err) {
+        pendingPermissions.delete(requestId);
+        if (detachedForRestart) return;
         allow = false;
         denyMessage = `Keyline 审批弹窗创建失败，已自动拒绝：${errorMessage(err)}`;
         emit({
@@ -380,11 +490,14 @@ export async function runClaudeStreamControl(
           line: boundText(`[claude-permission] ${denyMessage}`, MAX_LOG_LINE_BYTES),
         });
       } finally {
-        pauseableTimeout.resume();
+        if (!detachedDecision && !detachedForRestart) {
+          pauseableTimeout.resume();
+        }
       }
     } else {
       allow = safetyMode === "full_auto";
     }
+    if (detachedForRestart) return;
 
     if (allow) {
       const responsePayload: Record<string, unknown> = {
@@ -547,10 +660,8 @@ export async function runClaudeStreamControl(
     return true;
   };
 
-  const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
-
-  stdoutLines.on("line", (rawLine) => {
+  const handleStdoutLine = (rawLine: string) => {
+    if (detachedForRestart) return;
     if (rawLine.trim()) pauseableTimeout.touch();
     const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
     emit({ type: "cli_log", stream: "stdout", line });
@@ -562,9 +673,10 @@ export async function runClaudeStreamControl(
       collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
       emit({ type: "text_delta", text: rawLine + "\n" });
     }
-  });
+  };
 
-  stderrLines.on("line", (rawLine) => {
+  const handleStderrLine = (rawLine: string) => {
+    if (detachedForRestart) return;
     if (rawLine.trim()) pauseableTimeout.touch();
     const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
     emit({ type: "cli_log", stream: "stderr", line });
@@ -573,16 +685,79 @@ export async function runClaudeStreamControl(
       const m = sessionRegex.exec(rawLine);
       if (m?.[1]) bindSession(m[1]);
     }
-  });
+  };
 
-  // Send user prompt over NDJSON stdin, keeping stdin open for bidirectional control_response replies.
-  sendFrame({
-    type: "user",
-    message: {
-      role: "user",
-      content: fullPrompt,
-    },
-  });
+  let stdoutLines: ReturnType<typeof createInterface> | undefined;
+  let stderrLines: ReturnType<typeof createInterface> | undefined;
+  if (child) {
+    stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+    stdoutLines.on("line", handleStdoutLine);
+    stderrLines.on("line", handleStderrLine);
+  }
+
+  // Re-attach pending permission approval waiters from before the restart.
+  if (reattachState?.pendingPermissions?.length && request.onReattachApprovalWaiter) {
+    for (const binding of reattachState.pendingPermissions) {
+      const reqId = String(binding.rpcId);
+      pendingPermissions.set(reqId, binding);
+      pauseableTimeout.pause();
+      void (async () => {
+        try {
+          const decision = normalizePermissionDecision(
+            await request.onReattachApprovalWaiter!(binding.approvalId),
+          );
+          if (decision.detachedForRestart || detachedForRestart) return;
+          pendingPermissions.delete(reqId);
+          const allow = decision.status === "approved";
+          const sessionAllow = isSessionApprovalChoice(decision);
+          if (allow && sessionAllow && binding.permGroupKey && binding.canSession !== false) {
+            sessionAllowedTools.add(binding.permGroupKey);
+          }
+          if (allow) {
+            sendFrame({
+              type: "control_response",
+              response: {
+                subtype: "success",
+                request_id: reqId,
+                response: {
+                  behavior: "allow",
+                  updatedInput: binding.toolInput ?? {},
+                },
+              },
+            });
+          } else {
+            sendFrame({
+              type: "control_response",
+              response: {
+                subtype: "success",
+                request_id: reqId,
+                response: {
+                  behavior: "deny",
+                  message: decision.note?.trim() || "用户在 Keyline 审批弹窗中拒绝了该操作。",
+                },
+              },
+            });
+          }
+        } catch {
+          pendingPermissions.delete(reqId);
+        } finally {
+          if (!detachedForRestart) pauseableTimeout.resume();
+        }
+      })();
+    }
+  }
+
+  if (!reattachState) {
+    // Send user prompt over NDJSON stdin, keeping stdin open for bidirectional control_response replies.
+    sendFrame({
+      type: "user",
+      message: {
+        role: "user",
+        content: fullPrompt,
+      },
+    });
+  }
 
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
@@ -592,9 +767,9 @@ export async function runClaudeStreamControl(
       const cleanupListeners = () => {
         if (forceTimer) clearTimeout(forceTimer);
         if (exitGraceTimer) clearTimeout(exitGraceTimer);
-        child.off("error", onError);
-        child.off("close", onClose);
-        child.off("exit", onExit);
+        child?.off("error", onError);
+        child?.off("close", onClose);
+        child?.off("exit", onExit);
       };
       const finish = (exitCode: number | null) => {
         if (settled) return;
@@ -602,6 +777,7 @@ export async function runClaudeStreamControl(
         cleanupListeners();
         resolve(exitCode);
       };
+      resolveDetached = () => finish(0);
       const onError = (err: Error) => {
         if (settled) return;
         settled = true;
@@ -613,8 +789,8 @@ export async function runClaudeStreamControl(
         if (!request.signal.aborted && !timedOut) return;
         if (exitGraceTimer) return;
         exitGraceTimer = setTimeout(() => {
-          try { child.stdout.destroy(); } catch { /* ignore */ }
-          try { child.stderr.destroy(); } catch { /* ignore */ }
+          try { child?.stdout.destroy(); } catch { /* ignore */ }
+          try { child?.stderr.destroy(); } catch { /* ignore */ }
           finish(exitCode);
         }, 150);
         exitGraceTimer.unref();
@@ -622,20 +798,39 @@ export async function runClaudeStreamControl(
       triggerForceSettle = () => {
         if (settled || forceTimer) return;
         forceTimer = setTimeout(() => {
-          killGracefully(child);
-          try { child.stdout.destroy(); } catch { /* ignore */ }
-          try { child.stderr.destroy(); } catch { /* ignore */ }
-          finish(child.exitCode);
+          killTransport();
+          try { child?.stdout.destroy(); } catch { /* ignore */ }
+          try { child?.stderr.destroy(); } catch { /* ignore */ }
+          finish(child?.exitCode ?? null);
         }, 1_600);
         forceTimer.unref();
       };
-      child.once("error", onError);
-      child.once("close", onClose);
-      child.once("exit", onExit);
+
+      if (brokerHandle) {
+        brokerHandle.setListeners({
+          onStdoutLine: handleStdoutLine,
+          onStderrLine: handleStderrLine,
+          onError: (msg) => onError(new Error(msg)),
+          onExit: (exitCode) => finish(exitCode),
+        });
+        for (const ev of replayedEvents) {
+          brokerHandle.dispatchEvent(ev);
+        }
+        if (detachedForRestart) {
+          finish(0);
+          return;
+        }
+      } else if (child) {
+        child.once("error", onError);
+        child.once("close", onClose);
+        child.once("exit", onExit);
+      }
+
       if (request.signal.aborted || timedOut) {
         triggerForceSettle();
       }
     });
+    if (detachedForRestart) return;
     flushThought();
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
@@ -663,13 +858,18 @@ export async function runClaudeStreamControl(
     const finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
     emit({ type: "completed", finalText: finalText || `${engineLabel} 已完成执行。` });
   } catch (error) {
+    if (detachedForRestart) return;
     emit({ type: "failed", error: errorMessage(error), recoverable: true });
   } finally {
+    request.onBrokerDetachReady?.(null);
     request.onTimeoutControlReady?.(null);
     pauseableTimeout.dispose();
-    closeStdinOnce();
+    if (!detachedForRestart) {
+      closeStdinOnce();
+      brokerHandle?.release();
+    }
     request.signal.removeEventListener("abort", onAbort);
-    stdoutLines.close();
-    stderrLines.close();
+    stdoutLines?.close();
+    stderrLines?.close();
   }
 }

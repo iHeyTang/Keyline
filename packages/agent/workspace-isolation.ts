@@ -138,6 +138,8 @@ export interface PreparedWorkspace {
   sharedDir?: string;
   mcpConfigPath: string;
   usedWorktree: boolean;
+  /** True when an existing task-scoped worktree or isolated scratch directory was reused across turns/restarts. */
+  reusedExistingWorktree?: boolean;
   /** True when running inside a user-bound or plugin-resolved persistent workspace that core must never auto-delete on turn completion. */
   persistentWorkspace?: boolean;
   /** Optional generic key-value context variables contributed by Workspace Resolve SPI plugins. */
@@ -704,6 +706,8 @@ export async function prepareExecutionWorkspace(options: {
   runId: string;
   /** Stable session/matter key used to host per-run inputs/outputs under a stable writable root. */
   sessionExchangeKey?: string;
+  /** Stable task/matter key used to reuse an existing isolated git worktree / scratch directory across restarts and retries. */
+  worktreeKey?: string;
   policy: WorkspacePolicy;
   baseCwd?: string;
   /** Optional explicit workspace directory bound by the user or a plugin on this Matter (separate from project default `baseCwd`). */
@@ -824,8 +828,12 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     ? resolve(options.boundWorkspacePath)
     : undefined;
   let effectiveBase = normalizedBase;
-  let cwd = join(effectiveWorkspaceDir, "scratch", options.runId);
+  const stableIsolationDirKey = options.worktreeKey?.trim()
+    ? buildSafeSessionIoKey(options.worktreeKey)
+    : options.runId;
+  let cwd = join(effectiveWorkspaceDir, "scratch", stableIsolationDirKey);
   let usedWorktree = false;
+  let reusedExistingWorktree = false;
   let persistentWorkspace = false;
   let isolationWarning: string | undefined;
   let cleanup: () => Promise<void> = async () => {};
@@ -875,34 +883,51 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     && normalizedBase
     && await isGitRepository(normalizedBase)
   ) {
-    const worktreePath = join(effectiveStateDir, "worktrees", options.runId);
+    const worktreePath = join(effectiveStateDir, "worktrees", stableIsolationDirKey);
     mkdirSync(dirname(worktreePath), { recursive: true, mode: 0o700 });
-    try {
-      await execFileAsync("git", ["-C", normalizedBase, "worktree", "add", "--detach", worktreePath, "HEAD"], {
-        timeout: 15_000,
-      });
+    const cleanupWorktree = async () => {
+      try {
+        await execFileAsync("git", ["-C", normalizedBase, "worktree", "remove", "--force", worktreePath], {
+          timeout: 10_000,
+        });
+      } catch {
+        rmSync(worktreePath, { recursive: true, force: true });
+      }
+    };
+    const existingGitMarker = join(worktreePath, ".git");
+    if (options.worktreeKey?.trim() && existsSync(worktreePath) && existsSync(existingGitMarker)) {
       cwd = worktreePath;
       usedWorktree = true;
-      cleanup = async () => {
-        try {
-          await execFileAsync("git", ["-C", normalizedBase, "worktree", "remove", "--force", worktreePath], {
-            timeout: 10_000,
-          });
-        } catch {
-          rmSync(worktreePath, { recursive: true, force: true });
-        }
-      };
-    } catch {
-      mkdirSync(cwd, { recursive: true, mode: 0o700 });
+      reusedExistingWorktree = true;
+      cleanup = cleanupWorktree;
+    } else {
+      if (existsSync(worktreePath)) {
+        // Stale non-git leftover at the deterministic path: prune before creating a fresh worktree.
+        rmSync(worktreePath, { recursive: true, force: true });
+      }
+      try {
+        await execFileAsync("git", ["-C", normalizedBase, "worktree", "add", "--detach", worktreePath, "HEAD"], {
+          timeout: 15_000,
+        });
+        cwd = worktreePath;
+        usedWorktree = true;
+        cleanup = cleanupWorktree;
+      } catch {
+        mkdirSync(cwd, { recursive: true, mode: 0o700 });
+      }
     }
   } else if (
     (options.policy === "isolated_dir" || options.policy === "git_worktree")
     && normalizedBase
   ) {
-    const snap = trySnapshotNonGitDirectory(normalizedBase, cwd);
-    if (!snap.ok) {
-      cwd = normalizedBase;
-      isolationWarning = snap.reason;
+    if (options.worktreeKey?.trim() && existsSync(cwd) && readdirSync(cwd).length > 0) {
+      reusedExistingWorktree = true;
+    } else {
+      const snap = trySnapshotNonGitDirectory(normalizedBase, cwd);
+      if (!snap.ok) {
+        cwd = normalizedBase;
+        isolationWarning = snap.reason;
+      }
     }
   } else {
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -1028,6 +1053,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     ...(sharedDir ? { sharedDir } : {}),
     mcpConfigPath,
     usedWorktree,
+    ...(reusedExistingWorktree ? { reusedExistingWorktree: true } : {}),
     ...(persistentWorkspace ? { persistentWorkspace: true } : {}),
     ...(Object.keys(pluginContext).length > 0 ? { pluginContext } : {}),
     ...(finalWarning ? { isolationWarning: finalWarning } : {}),
@@ -1099,4 +1125,29 @@ export function collectOutputArtifacts(
     artifacts.push(registered);
   }
   return artifacts;
+}
+
+/**
+ * Captures a compact `git status --short` summary for a workspace directory so
+ * interrupted-run recovery prompts can tell the resumed model what changes are already on disk.
+ */
+export async function captureWorkspaceGitStatusSummary(cwd?: string | null): Promise<string | undefined> {
+  if (!cwd || !existsSync(cwd)) return undefined;
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", cwd, "status", "--short", "--branch"], {
+      timeout: 3_000,
+      maxBuffer: 128 * 1024,
+    });
+    const clean = stdout.trim();
+    if (!clean) return undefined;
+    const lines = clean.split(/\r?\n/);
+    if (lines.length <= 1) return undefined; // only branch line, working tree is clean
+    const capped = lines.slice(0, 41);
+    if (lines.length > 41) {
+      capped.push(`... (${lines.length - 41} more entries)`);
+    }
+    return capped.join("\n");
+  } catch {
+    return undefined;
+  }
 }

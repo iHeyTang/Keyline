@@ -57,10 +57,24 @@ export class LocalMcpBridge {
   private server?: Server;
   private port?: number;
   private starting?: Promise<string>;
+  private externalProxyUrl: string | null = null;
 
   constructor(store: AgentStore, callbacks: McpBridgeCallbacks) {
     this.store = store;
     this.callbacks = callbacks;
+  }
+
+  /**
+   * Configures a persistent external HTTP proxy URL (hosted by `RuntimeBrokerServer`).
+   * Issued tokens will hand this stable proxy URL to external CLI/ACP processes so MCP
+   * calls survive full `AgentEngine` daemon restarts seamlessly.
+   */
+  setExternalProxyUrl(url: string | null) {
+    this.externalProxyUrl = url && url.trim() ? url.trim() : null;
+  }
+
+  getUpstreamUrl(): string | null {
+    return this.port ? `http://127.0.0.1:${this.port}/mcp` : null;
   }
 
   private createToolContext(): McpToolContext {
@@ -97,7 +111,7 @@ export class LocalMcpBridge {
   }
 
   async issueToken(input: Omit<McpRunGrant, "token">) {
-    const url = await this.ensureStarted();
+    const upstreamUrl = await this.ensureStarted();
     const token = randomBytes(24).toString("hex");
     const unlockedToolsets = new Set<McpToolsetId>([
       ...(input.hotContext?.unlockedToolsets ?? []),
@@ -106,11 +120,21 @@ export class LocalMcpBridge {
     this.grants.set(token, { ...input, unlockedToolsets, token });
     const bridgeScript = resolveBridgeScript();
     return {
-      url,
+      url: this.externalProxyUrl ?? upstreamUrl,
       token,
       stdioBridgeCommand: process.execPath,
       stdioBridgeArgs: [bridgeScript],
     };
+  }
+
+  /** Restores a previously issued run grant token after a broker-backed engine restart. */
+  async restoreRunGrant(grant: McpRunGrant): Promise<string> {
+    const upstreamUrl = await this.ensureStarted();
+    this.grants.set(grant.token, {
+      ...grant,
+      unlockedToolsets: new Set<McpToolsetId>(grant.unlockedToolsets ?? []),
+    });
+    return upstreamUrl;
   }
 
   revokeToken(token: string) {

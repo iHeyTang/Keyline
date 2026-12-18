@@ -93,6 +93,7 @@ const compiled = await Promise.all([
     entryPoints: {
       "agent-runner": "packages/agent/index.ts",
       "mcp-stdio-bridge": "runtime/mcp-stdio-bridge.mjs",
+      "runtime-broker": "packages/agent/runtime-broker-entry.ts",
     },
     define: {
       ...runtimeBuildOptions.define,

@@ -7,10 +7,14 @@ import {
   type AgentMcpServerConfig,
   type ApprovalActionKind,
   type ApprovalDecisionResult,
+  type BrokerAdapterAttachState,
+  type BrokerPendingPermissionBinding,
   type ExecutionSafetyMode,
   type RuntimeQuotaWindow,
   type RunUsage,
 } from "./protocol.ts";
+import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
+import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
 import { formatToolImageTitlePath, normalizeQuotaTimestampMs } from "./execution-trace.ts";
 import {
   buildMcpElicitationExactKey,
@@ -255,6 +259,8 @@ export interface CodexAppServerLaunchOptions {
   killGracefully: (child: ChildProcessWithoutNullStreams) => void;
   appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
   formatCliFailureMessage: (raw: unknown, exitCode?: number | null) => string;
+  /** When set, reattaches to a still-running broker-hosted Codex App Server process after a planned restart. */
+  reattachState?: BrokerAdapterAttachState;
 }
 
 export function buildCodexAppServerSpawnArgs(params: {
@@ -711,6 +717,7 @@ export async function runCodexViaAppServer(
     killGracefully,
     appendCodexMcpServerFlags,
     formatCliFailureMessage,
+    reattachState,
   } = options;
 
   if (request.signal.aborted) {
@@ -718,56 +725,111 @@ export async function runCodexViaAppServer(
     return;
   }
 
-  const spawnArgs = buildCodexAppServerSpawnArgs({
-    mcpEndpoint: request.mcpEndpoint,
-    mcpInjectMode: cfg.mcpInjectMode,
-    extraMcpServers,
-    quickMode: request.quickMode,
-    appendCodexMcpServerFlags,
-  });
+  let child: ChildProcessWithoutNullStreams | undefined;
+  let brokerHandle: BrokerProcessHandle | undefined;
+  let replayedEvents: RuntimeBrokerEvent[] = [];
 
-  const child = spawn(executable, spawnArgs, {
-    cwd: request.cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-  });
+  if (reattachState) {
+    if (!request.brokerClient?.isConnected()) {
+      emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 Codex 进程。", recoverable: true });
+      return;
+    }
+    const attached = await request.brokerClient.attachProcess(
+      reattachState.brokerProcId,
+      reattachState.lastSeq,
+      {},
+    );
+    brokerHandle = attached.handle;
+    replayedEvents = attached.replayedEvents;
+  } else if (request.brokerClient?.isConnected() && !request.quickMode) {
+    const spawnArgs = buildCodexAppServerSpawnArgs({
+      mcpEndpoint: request.mcpEndpoint,
+      mcpInjectMode: cfg.mcpInjectMode,
+      extraMcpServers,
+      quickMode: request.quickMode,
+      appendCodexMcpServerFlags,
+    });
+    try {
+      brokerHandle = await request.brokerClient.spawnProcess({
+        executable,
+        args: spawnArgs,
+        cwd: request.cwd,
+        env,
+        runId: request.runId,
+      });
+    } catch {
+      brokerHandle = undefined;
+    }
+  }
 
-  const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+  if (!brokerHandle) {
+    const spawnArgs = buildCodexAppServerSpawnArgs({
+      mcpEndpoint: request.mcpEndpoint,
+      mcpInjectMode: cfg.mcpInjectMode,
+      extraMcpServers,
+      quickMode: request.quickMode,
+      appendCodexMcpServerFlags,
+    });
+    child = spawn(executable, spawnArgs, {
+      cwd: request.cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+  }
 
-  let nextRpcId = 1;
+  const stdoutLines = child ? createInterface({ input: child.stdout, crlfDelay: Infinity }) : undefined;
+  const stderrLines = child ? createInterface({ input: child.stderr, crlfDelay: Infinity }) : undefined;
+
+  let nextRpcId = reattachState?.nextRpcId ?? 1;
   const pendingRpc = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let alive = true;
   let timedOut = false;
-  let activeThreadId = "";
-  let activeTurnId = "";
-  let activeAgentMessageId = "";
-  let activeAgentMessagePhase = "";
-  let collectedText = "";
-  let fallbackLastText = "";
-  let bufferedThought = "";
-  let stderrTail = "";
+  let detachedForRestart = false;
+  let activeThreadId = reattachState?.activeThreadId ?? "";
+  let activeTurnId = reattachState?.activeTurnId ?? "";
+  let activeAgentMessageId = reattachState?.activeAgentMessageId ?? "";
+  let activeAgentMessagePhase = reattachState?.activeAgentMessagePhase ?? "";
+  let collectedText = reattachState?.collectedText ?? "";
+  let fallbackLastText = reattachState?.fallbackLastText ?? "";
+  let bufferedThought = reattachState?.thoughtBuffer ?? "";
+  let stderrTail = reattachState?.stderrTail ?? "";
   let lastTurnError = "";
   let turnFinished = false;
-  let turnStartedForUsage = false;
+  let turnStartedForUsage = Boolean(reattachState);
   const turnUsageState: CodexTurnUsageTrackerState = {
-    resumedExistingThread: false,
+    resumedExistingThread: Boolean(reattachState?.turnUsageState?.resumedExistingThread),
+    ...(reattachState?.turnUsageState?.baseline ? { baseline: { ...reattachState.turnUsageState.baseline } } : {}),
   };
   let steerPublished = false;
-  const seenToolCallIds = new Set<string>();
+  const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
+  const pendingPermissions = new Map<string, BrokerPendingPermissionBinding>();
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
 
   const sendFrame = (payload: Record<string, unknown>) => {
-    if (alive && !child.killed && child.stdin.writable) {
+    if (!alive || detachedForRestart) return;
+    if (brokerHandle) {
+      if (brokerHandle.isAlive()) brokerHandle.writeLine(JSON.stringify(payload));
+      return;
+    }
+    if (child && !child.killed && child.stdin.writable) {
       child.stdin.write(`${JSON.stringify(payload)}\n`);
     }
   };
 
+  const killTransport = () => {
+    if (detachedForRestart) return;
+    if (brokerHandle) {
+      brokerHandle.kill();
+      return;
+    }
+    if (child) killGracefully(child);
+  };
+
   const rpc = (method: string, params: Record<string, unknown>): Promise<unknown> =>
     new Promise((resolve, reject) => {
-      if (!alive || child.killed) {
+      if (!alive || (!brokerHandle && child?.killed) || (brokerHandle && !brokerHandle.isAlive())) {
         reject(new Error("Codex App Server 进程未运行。"));
         return;
       }
@@ -883,7 +945,7 @@ export async function runCodexViaAppServer(
           params: { threadId: activeThreadId, turnId: activeTurnId },
         });
       }
-      killGracefully(child);
+      killTransport();
       rejectTurn?.(
         new Error(formatRuntimeTimeoutError("Codex", reason, {
           timeoutMs: request.timeoutMs,
@@ -903,6 +965,7 @@ export async function runCodexViaAppServer(
   });
 
   const onAbort = () => {
+    if (detachedForRestart) return;
     clearSteerHandler();
     if (activeThreadId && activeTurnId) {
       sendFrame({
@@ -912,7 +975,7 @@ export async function runCodexViaAppServer(
         params: { threadId: activeThreadId, turnId: activeTurnId },
       });
     }
-    killGracefully(child);
+    killTransport();
     rejectTurn?.(new Error("运行已停止。"));
   };
   if (request.signal.aborted) {
@@ -925,7 +988,87 @@ export async function runCodexViaAppServer(
   const alwaysAllowedMcpKeys = new Set<string>();
   let activeApprovalsReviewer: "user" | "auto_review" | undefined;
 
+  const sendCodexApprovalDecision = (
+    rpcId: string | number,
+    method: string,
+    params: Record<string, unknown>,
+    decision: ApprovalDecisionResult,
+    actionKind?: ApprovalActionKind,
+  ) => {
+    if (detachedForRestart || decision.detachedForRestart) return;
+    if (method === "item/commandExecution/requestApproval") {
+      const command = typeof params.command === "string" ? params.command : "";
+      const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+      const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
+      let codexDecision: unknown = "decline";
+      if (decision.status === "approved") {
+        codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send" && !hasRmCommand
+          ? "acceptForSession"
+          : "accept";
+      }
+      sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      return;
+    }
+    if (method === "item/fileChange/requestApproval") {
+      const codexDecision = decision.status === "approved"
+        ? (isSessionApprovalChoice(decision) ? "acceptForSession" : "accept")
+        : "decline";
+      sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      return;
+    }
+    if (method === "item/permissions/requestApproval") {
+      const requested = asRecord(params.permissions) ?? {};
+      if (decision.status === "approved") {
+        const granted: Record<string, unknown> = {};
+        if (asRecord(requested.network)) granted.network = asRecord(requested.network);
+        if (asRecord(requested.fileSystem)) granted.fileSystem = asRecord(requested.fileSystem);
+        sendFrame({
+          jsonrpc: "2.0",
+          id: rpcId,
+          result: {
+            permissions: granted,
+            scope: isSessionApprovalChoice(decision) ? "session" : "turn",
+          },
+        });
+      } else {
+        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { permissions: {}, scope: "turn" } });
+      }
+      return;
+    }
+    if (method === "execCommandApproval" || method === "applyPatchApproval") {
+      const reviewDecision = decision.status === "approved"
+        ? (isSessionApprovalChoice(decision) ? "approved_for_session" : "approved")
+        : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该操作。" } };
+      sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: reviewDecision } });
+      return;
+    }
+    if (method === "mcpServer/elicitation/request") {
+      const parsed = parseCodexMcpElicitationParams(params);
+      if (decision.status === "approved" && parsed.canPersistApproval) {
+        if (isAlwaysApprovalChoice(decision)) alwaysAllowedMcpKeys.add(parsed.exactKey);
+        else if (isSessionApprovalChoice(decision)) sessionAllowedMcpServers.add(parsed.serverKey);
+      }
+      sendFrame({ jsonrpc: "2.0", id: rpcId, result: buildCodexMcpElicitationResponse(parsed, decision) });
+      return;
+    }
+    if (method === "item/tool/requestUserInput") {
+      const questions = Array.isArray(params.questions) ? params.questions : [];
+      const answers: Record<string, { answers: string[] }> = {};
+      for (const q of questions) {
+        const qObj = asRecord(q);
+        const qId = qObj && typeof qObj.id === "string" ? qObj.id : undefined;
+        if (!qId) continue;
+        const answerText = decision.note?.trim()
+          || (decision.status === "approved" ? "允许继续" : "拒绝");
+        answers[qId] = { answers: [answerText] };
+      }
+      sendFrame({ jsonrpc: "2.0", id: rpcId, result: { answers } });
+    }
+  };
+
   const handleServerRequest = async (rpcId: string | number, method: string, params: Record<string, unknown>) => {
+    const permKey = String(rpcId);
     const askUser = async (promptInput: {
       actionKind: ApprovalActionKind;
       title: string;
@@ -944,14 +1087,16 @@ export async function runCodexViaAppServer(
         return normalizePermissionDecision(safetyMode === "full_auto" ? "approved" : "rejected");
       }
       pauseableTimeout.pause();
+      let detachedDecision = false;
+      const formattedTitle = formatRuntimePermissionTitle(promptInput.title, {
+        engineLabel: "Codex",
+        command: typeof promptInput.detail.command === "string" ? promptInput.detail.command : undefined,
+        fallback: "允许 Codex 执行受限操作",
+      });
       try {
         const raw = await request.onPermissionRequest({
           actionKind: promptInput.actionKind,
-          title: formatRuntimePermissionTitle(promptInput.title, {
-            engineLabel: "Codex",
-            command: typeof promptInput.detail.command === "string" ? promptInput.detail.command : undefined,
-            fallback: "允许 Codex 执行受限操作",
-          }),
+          title: formattedTitle,
           ...(promptInput.summary ? { summary: boundText(promptInput.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
           options: buildRuntimePermissionOptions({
             allowSession: promptInput.allowSession,
@@ -967,10 +1112,31 @@ export async function runCodexViaAppServer(
             engine: "Codex",
             ...promptInput.detail,
           }),
+          onApprovalCreated: (approvalId) => {
+            pendingPermissions.set(permKey, {
+              rpcId,
+              approvalId,
+              approvalTitle: formattedTitle,
+              actionKind: promptInput.actionKind,
+              method,
+              toolInput: params,
+            });
+          },
         });
-        return normalizePermissionDecision(raw);
+        const decision = normalizePermissionDecision(raw);
+        if (decision.detachedForRestart || detachedForRestart) {
+          detachedDecision = true;
+          return decision;
+        }
+        pendingPermissions.delete(permKey);
+        return decision;
+      } catch (err) {
+        pendingPermissions.delete(permKey);
+        throw err;
       } finally {
-        pauseableTimeout.resume();
+        if (!detachedDecision && !detachedForRestart) {
+          pauseableTimeout.resume();
+        }
       }
     };
 
@@ -1024,15 +1190,8 @@ export async function runCodexViaAppServer(
             ...buildInspectionDetailFields(inspection),
           },
         });
-        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
-        const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
-        let codexDecision: unknown = "decline";
-        if (decision.status === "approved") {
-          codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send" && !hasRmCommand
-            ? "acceptForSession"
-            : "accept";
-        }
-        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+        if (decision.detachedForRestart || detachedForRestart) return;
+        sendCodexApprovalDecision(rpcId, method, params, decision, actionKind);
         return;
       }
 
@@ -1052,10 +1211,8 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
           },
         });
-        const codexDecision = decision.status === "approved"
-          ? (isSessionApprovalChoice(decision) ? "acceptForSession" : "accept")
-          : "decline";
-        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+        if (decision.detachedForRestart || detachedForRestart) return;
+        sendCodexApprovalDecision(rpcId, method, params, decision);
         return;
       }
 
@@ -1090,25 +1247,8 @@ export async function runCodexViaAppServer(
             permissions: requested,
           },
         });
-        if (decision.status === "approved") {
-          const granted: Record<string, unknown> = {};
-          if (reqNet) granted.network = reqNet;
-          if (reqFs) granted.fileSystem = reqFs;
-          sendFrame({
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: {
-              permissions: granted,
-              scope: isSessionApprovalChoice(decision) ? "session" : "turn",
-            },
-          });
-        } else {
-          sendFrame({
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: { permissions: {}, scope: "turn" },
-          });
-        }
+        if (decision.detachedForRestart || detachedForRestart) return;
+        sendCodexApprovalDecision(rpcId, method, params, decision);
         return;
       }
 
@@ -1128,10 +1268,8 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
           },
         });
-        const reviewDecision = decision.status === "approved"
-          ? (isSessionApprovalChoice(decision) ? "approved_for_session" : "approved")
-          : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该命令。" } };
-        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: reviewDecision } });
+        if (decision.detachedForRestart || detachedForRestart) return;
+        sendCodexApprovalDecision(rpcId, method, params, decision);
         return;
       }
 
@@ -1153,10 +1291,8 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
           },
         });
-        const reviewDecision = decision.status === "approved"
-          ? (isSessionApprovalChoice(decision) ? "approved_for_session" : "approved")
-          : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该文件修改。" } };
-        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: reviewDecision } });
+        if (decision.detachedForRestart || detachedForRestart) return;
+        sendCodexApprovalDecision(rpcId, method, params, decision);
         return;
       }
 
@@ -1243,18 +1379,8 @@ export async function runCodexViaAppServer(
               : {}),
           },
         });
-        if (decision.status === "approved" && parsed.canPersistApproval) {
-          if (isAlwaysApprovalChoice(decision)) {
-            alwaysAllowedMcpKeys.add(parsed.exactKey);
-          } else if (isSessionApprovalChoice(decision)) {
-            sessionAllowedMcpServers.add(parsed.serverKey);
-          }
-        }
-        sendFrame({
-          jsonrpc: "2.0",
-          id: rpcId,
-          result: buildCodexMcpElicitationResponse(parsed, decision),
-        });
+        if (decision.detachedForRestart || detachedForRestart) return;
+        sendCodexApprovalDecision(rpcId, method, params, decision);
         return;
       }
 
@@ -1272,16 +1398,8 @@ export async function runCodexViaAppServer(
             questions,
           },
         });
-        const answers: Record<string, { answers: string[] }> = {};
-        for (const q of questions) {
-          const qObj = asRecord(q);
-          const qId = qObj && typeof qObj.id === "string" ? qObj.id : undefined;
-          if (!qId) continue;
-          const answerText = decision.note?.trim()
-            || (decision.status === "approved" ? "允许继续" : "拒绝");
-          answers[qId] = { answers: [answerText] };
-        }
-        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { answers } });
+        if (decision.detachedForRestart || detachedForRestart) return;
+        sendCodexApprovalDecision(rpcId, method, params, decision);
         return;
       }
 
@@ -1300,7 +1418,8 @@ export async function runCodexViaAppServer(
     }
   };
 
-  stdoutLines.on("line", (rawLine) => {
+  const handleStdoutLine = (rawLine: string) => {
+    if (detachedForRestart) return;
     const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
     if (!rawLine.trim()) return;
     pauseableTimeout.touch();
@@ -1539,109 +1658,221 @@ export async function runCodexViaAppServer(
       clearSteerHandler();
       resolveTurn?.({ status, ...(errMsg ? { error: errMsg } : {}) });
     }
-  });
+  };
 
-  stderrLines.on("line", (rawLine) => {
+  const handleStderrLine = (rawLine: string) => {
+    if (detachedForRestart) return;
     if (rawLine.trim()) pauseableTimeout.touch();
     const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
     emit({ type: "cli_log", stream: "stderr", line });
     stderrTail = boundText(stderrTail + (stderrTail ? "\n" : "") + line, 2_048);
-  });
+  };
 
-  child.once("error", (err) => {
+  const handleProcessError = (err: Error) => {
+    if (detachedForRestart) return;
     alive = false;
     for (const waiter of pendingRpc.values()) waiter.reject(err);
     pendingRpc.clear();
     if (!turnFinished) rejectTurn?.(err);
-  });
+  };
 
-  child.once("exit", (code) => {
+  const handleProcessExit = (code: number | null) => {
+    if (detachedForRestart) return;
     alive = false;
     const exitErr = new Error(stderrTail.trim() || `Codex App Server 提前退出（退出码 ${code ?? "unknown"}）`);
     for (const waiter of pendingRpc.values()) waiter.reject(exitErr);
     pendingRpc.clear();
     if (!turnFinished) rejectTurn?.(exitErr);
-  });
+  };
+
+  if (brokerHandle) {
+    brokerHandle.setListeners({
+      onStdoutLine: handleStdoutLine,
+      onStderrLine: handleStderrLine,
+      onError: (msg) => handleProcessError(new Error(msg)),
+      onExit: (code) => handleProcessExit(code),
+    });
+  } else if (child && stdoutLines && stderrLines) {
+    stdoutLines.on("line", handleStdoutLine);
+    stderrLines.on("line", handleStderrLine);
+    child.once("error", handleProcessError);
+    child.once("exit", handleProcessExit);
+  }
+
+  const registerBrokerDetach = () => {
+    if (!brokerHandle) return;
+    request.onBrokerDetachReady?.((): BrokerAdapterAttachState | null => {
+      if (!brokerHandle || !brokerHandle.isAlive() || turnFinished) return null;
+      detachedForRestart = true;
+      const lastSeq = brokerHandle.detachForRestart();
+      clearSteerHandler();
+      resolveTurn?.({ status: "detached_for_restart" });
+      return {
+        protocol: "codex_app_server",
+        brokerProcId: brokerHandle.procId,
+        lastSeq,
+        ...(activeThreadId ? { externalSessionId: activeThreadId, activeThreadId } : {}),
+        ...(activeTurnId ? { activeTurnId } : {}),
+        ...(activeAgentMessageId ? { activeAgentMessageId } : {}),
+        ...(activeAgentMessagePhase ? { activeAgentMessagePhase } : {}),
+        nextRpcId,
+        collectedText,
+        fallbackLastText,
+        thoughtBuffer: bufferedThought,
+        ...(stderrTail ? { stderrTail } : {}),
+        seenToolCallIds: [...seenToolCallIds].slice(-256),
+        ...(pendingPermissions.size > 0 ? { pendingPermissions: [...pendingPermissions.values()] } : {}),
+        turnUsageState: {
+          resumedExistingThread: turnUsageState.resumedExistingThread,
+          ...(turnUsageState.baseline ? { baseline: { ...turnUsageState.baseline } } : {}),
+        },
+      };
+    });
+  };
 
   try {
-    // 1. Handshake
-    await rpc("initialize", {
-      clientInfo: { name: "keyline", version: "0.4.0" },
-      capabilities: { experimentalApi: true },
+    const turnDone = new Promise<{ status: string; error?: string }>((resolve, reject) => {
+      resolveTurn = resolve;
+      rejectTurn = reject;
     });
-    sendFrame({ jsonrpc: "2.0", method: "initialized" });
+    // Prevent unhandledRejection if an earlier RPC or abort rejects turnDone before `await turnDone`.
+    turnDone.catch(() => {});
 
-    // 2. Start or resume thread with network access ON and interactive approvals routed to user
-    const modelOverride = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : undefined;
-    const policy = mapSafetyModeToCodexAppServerPolicy(
-      safetyMode,
-      extraWritableDirs,
-      Boolean(request.onPermissionRequest),
-    );
-    const threadConfig: Record<string, unknown> = {
-      "sandbox_workspace_write.network_access": true,
-      ...(request.quickMode ? { model_reasoning_effort: "low" } : {}),
-    };
-
-    activeApprovalsReviewer = policy.approvalsReviewer;
-    const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
-    let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
-    let useQuickEffort = Boolean(request.quickMode);
-    const isReviewerRejection = (err: unknown): boolean => {
-      const msg = errorMessage(err).toLowerCase();
-      return msg.includes("approvalsreviewer")
-        || msg.includes("approvals_reviewer")
-        || msg.includes("auto_review")
-        || msg.includes("guardian");
-    };
-    const isDeveloperInstructionsRejection = (err: unknown): boolean => {
-      const msg = errorMessage(err).toLowerCase();
-      return msg.includes("developerinstructions")
-        || msg.includes("developer_instructions")
-        || (msg.includes("unknown field") && msg.includes("instructions"));
-    };
-    const isEffortRejection = (err: unknown): boolean => {
-      const msg = errorMessage(err).toLowerCase();
-      return msg.includes("effort")
-        && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
-    };
-    const rpcWithReviewerFallback = async (
-      method: "thread/resume" | "thread/start" | "turn/start",
-      paramsBuilder: (
-        reviewer: "user" | "auto_review" | undefined,
-        withDevInstructions: boolean,
-        withQuickEffort: boolean,
-      ) => Record<string, unknown>,
-    ): Promise<Record<string, unknown> | undefined> => {
-      try {
-        return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useQuickEffort)));
-      } catch (err) {
-        if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
-          activeApprovalsReviewer = "user";
-          return rpcWithReviewerFallback(method, paramsBuilder);
+    if (reattachState) {
+      registerBrokerDetach();
+      publishSteerHandler();
+      // Re-attach pending approval waiters from before the restart.
+      if (reattachState.pendingPermissions?.length && request.onReattachApprovalWaiter) {
+        for (const binding of reattachState.pendingPermissions) {
+          const permKey = String(binding.rpcId);
+          pendingPermissions.set(permKey, binding);
+          pauseableTimeout.pause();
+          void (async () => {
+            try {
+              const decision = normalizePermissionDecision(
+                await request.onReattachApprovalWaiter!(binding.approvalId),
+              );
+              if (decision.detachedForRestart || detachedForRestart) return;
+              pendingPermissions.delete(permKey);
+              if (binding.method) {
+                sendCodexApprovalDecision(
+                  binding.rpcId,
+                  binding.method,
+                  binding.toolInput ?? {},
+                  decision,
+                  binding.actionKind,
+                );
+              }
+            } catch {
+              pendingPermissions.delete(permKey);
+            } finally {
+              if (!detachedForRestart) pauseableTimeout.resume();
+            }
+          })();
         }
-        if (useDeveloperInstructions && method !== "turn/start" && isDeveloperInstructionsRejection(err)) {
-          useDeveloperInstructions = false;
-          return rpcWithReviewerFallback(method, paramsBuilder);
-        }
-        if (useQuickEffort && method === "turn/start" && isEffortRejection(err)) {
-          useQuickEffort = false;
-          return rpcWithReviewerFallback(method, paramsBuilder);
-        }
-        throw err;
       }
-    };
-
-    let threadResult: Record<string, unknown> | undefined;
-    let resumedExistingThread = false;
-    if (request.resumeSessionId) {
-      const priorCachedTotal = lastKnownThreadTotals.get(request.resumeSessionId);
-      if (priorCachedTotal) {
-        turnUsageState.baseline = { ...priorCachedTotal };
+      // Replay buffered frames from the restart gap.
+      for (const ev of replayedEvents) {
+        brokerHandle!.dispatchEvent(ev);
       }
-      try {
-        threadResult = await rpcWithReviewerFallback("thread/resume", (reviewer, withDevInstructions) => ({
-          threadId: request.resumeSessionId,
+    } else {
+      // 1. Handshake
+      await rpc("initialize", {
+        clientInfo: { name: "keyline", version: "0.4.0" },
+        capabilities: { experimentalApi: true },
+      });
+      sendFrame({ jsonrpc: "2.0", method: "initialized" });
+
+      // 2. Start or resume thread with network access ON and interactive approvals routed to user
+      const modelOverride = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : undefined;
+      const policy = mapSafetyModeToCodexAppServerPolicy(
+        safetyMode,
+        extraWritableDirs,
+        Boolean(request.onPermissionRequest),
+      );
+      const threadConfig: Record<string, unknown> = {
+        "sandbox_workspace_write.network_access": true,
+        ...(request.quickMode ? { model_reasoning_effort: "low" } : {}),
+      };
+
+      activeApprovalsReviewer = policy.approvalsReviewer;
+      const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
+      let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
+      let useQuickEffort = Boolean(request.quickMode);
+      const isReviewerRejection = (err: unknown): boolean => {
+        const msg = errorMessage(err).toLowerCase();
+        return msg.includes("approvalsreviewer")
+          || msg.includes("approvals_reviewer")
+          || msg.includes("auto_review")
+          || msg.includes("guardian");
+      };
+      const isDeveloperInstructionsRejection = (err: unknown): boolean => {
+        const msg = errorMessage(err).toLowerCase();
+        return msg.includes("developerinstructions")
+          || msg.includes("developer_instructions")
+          || (msg.includes("unknown field") && msg.includes("instructions"));
+      };
+      const isEffortRejection = (err: unknown): boolean => {
+        const msg = errorMessage(err).toLowerCase();
+        return msg.includes("effort")
+          && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
+      };
+      const rpcWithReviewerFallback = async (
+        method: "thread/resume" | "thread/start" | "turn/start",
+        paramsBuilder: (
+          reviewer: "user" | "auto_review" | undefined,
+          withDevInstructions: boolean,
+          withQuickEffort: boolean,
+        ) => Record<string, unknown>,
+      ): Promise<Record<string, unknown> | undefined> => {
+        try {
+          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useQuickEffort)));
+        } catch (err) {
+          if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
+            activeApprovalsReviewer = "user";
+            return rpcWithReviewerFallback(method, paramsBuilder);
+          }
+          if (useDeveloperInstructions && method !== "turn/start" && isDeveloperInstructionsRejection(err)) {
+            useDeveloperInstructions = false;
+            return rpcWithReviewerFallback(method, paramsBuilder);
+          }
+          if (useQuickEffort && method === "turn/start" && isEffortRejection(err)) {
+            useQuickEffort = false;
+            return rpcWithReviewerFallback(method, paramsBuilder);
+          }
+          throw err;
+        }
+      };
+
+      let threadResult: Record<string, unknown> | undefined;
+      let resumedExistingThread = false;
+      if (request.resumeSessionId) {
+        const priorCachedTotal = lastKnownThreadTotals.get(request.resumeSessionId);
+        if (priorCachedTotal) {
+          turnUsageState.baseline = { ...priorCachedTotal };
+        }
+        try {
+          threadResult = await rpcWithReviewerFallback("thread/resume", (reviewer, withDevInstructions) => ({
+            threadId: request.resumeSessionId,
+            cwd: request.cwd,
+            ...(modelOverride ? { model: modelOverride } : {}),
+            sandbox: policy.sandbox,
+            approvalPolicy: policy.approvalPolicy,
+            ...(reviewer ? { approvalsReviewer: reviewer } : {}),
+            ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
+            config: threadConfig,
+            excludeTurns: true,
+          }));
+          resumedExistingThread = Boolean(threadResult);
+        } catch {
+          // Fallback to starting a fresh thread if the saved session cannot be resumed.
+          threadResult = undefined;
+          turnUsageState.baseline = undefined;
+        }
+      }
+      if (!threadResult) {
+        turnUsageState.baseline = undefined;
+        threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
           cwd: request.cwd,
           ...(modelOverride ? { model: modelOverride } : {}),
           sandbox: policy.sandbox,
@@ -1649,84 +1880,72 @@ export async function runCodexViaAppServer(
           ...(reviewer ? { approvalsReviewer: reviewer } : {}),
           ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
           config: threadConfig,
-          excludeTurns: true,
         }));
-        resumedExistingThread = Boolean(threadResult);
-      } catch {
-        // Fallback to starting a fresh thread if the saved session cannot be resumed.
-        threadResult = undefined;
-        turnUsageState.baseline = undefined;
       }
-    }
-    if (!threadResult) {
-      turnUsageState.baseline = undefined;
-      threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
+      turnUsageState.resumedExistingThread = resumedExistingThread;
+
+      const threadObj = asRecord(threadResult?.thread);
+      activeThreadId = typeof threadObj?.id === "string" ? threadObj.id.trim() : "";
+      const resolvedModel = typeof threadResult?.model === "string" && threadResult.model.trim()
+        ? threadResult.model.trim()
+        : modelOverride;
+      if (!activeThreadId) {
+        throw new Error("Codex App Server 未返回有效的 threadId。");
+      }
+      emit({
+        type: "session_bound",
+        externalSessionId: activeThreadId,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+      });
+      if (request.resumeSessionId) {
+        emit({
+          type: "session_resume_status",
+          resumed: resumedExistingThread,
+          requestedSessionId: request.resumeSessionId,
+          activeSessionId: activeThreadId,
+        });
+      }
+      if (resolvedModel) {
+        emit({ type: "usage", usage: { model: resolvedModel } });
+      }
+
+      // 3. Start turn and wait for turn/completed notification.
+      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnPrompt
+        ? turnPrompt
+        : fullPrompt;
+      const effectiveTurnText = (!resumedExistingThread && request.resumeFallbackContext?.trim())
+        ? `${request.resumeFallbackContext.trim()}\n\n${baseTurnText}`
+        : baseTurnText;
+      const turnInputs: Record<string, unknown>[] = [
+        { type: "text", text: effectiveTurnText, text_elements: [] },
+      ];
+      for (const img of request.inlineImages ?? []) {
+        if (img.filePath && existsSync(img.filePath)) {
+          turnInputs.push({ type: "localImage", path: img.filePath });
+        }
+      }
+
+      turnStartedForUsage = true;
+      const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
+        threadId: activeThreadId,
+        input: turnInputs,
         cwd: request.cwd,
         ...(modelOverride ? { model: modelOverride } : {}),
-        sandbox: policy.sandbox,
+        ...(withQuickEffort ? { effort: "low" } : {}),
         approvalPolicy: policy.approvalPolicy,
         ...(reviewer ? { approvalsReviewer: reviewer } : {}),
-        ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
-        config: threadConfig,
+        sandboxPolicy: policy.sandboxPolicy,
       }));
-    }
-    turnUsageState.resumedExistingThread = resumedExistingThread;
-
-    const threadObj = asRecord(threadResult?.thread);
-    activeThreadId = typeof threadObj?.id === "string" ? threadObj.id.trim() : "";
-    const resolvedModel = typeof threadResult?.model === "string" && threadResult.model.trim()
-      ? threadResult.model.trim()
-      : modelOverride;
-    if (!activeThreadId) {
-      throw new Error("Codex App Server 未返回有效的 threadId。");
-    }
-    emit({
-      type: "session_bound",
-      externalSessionId: activeThreadId,
-      ...(resolvedModel ? { model: resolvedModel } : {}),
-    });
-    if (resolvedModel) {
-      emit({ type: "usage", usage: { model: resolvedModel } });
-    }
-
-    // 3. Start turn and wait for turn/completed notification.
-    // When native `developerInstructions` is active (or resuming an existing thread on a legacy binary),
-    // send only the clean per-turn user prompt without re-pasting the system prompt wall.
-    const effectiveTurnText = (useDeveloperInstructions || resumedExistingThread) && turnPrompt
-      ? turnPrompt
-      : fullPrompt;
-    const turnInputs: Record<string, unknown>[] = [
-      { type: "text", text: effectiveTurnText, text_elements: [] },
-    ];
-    for (const img of request.inlineImages ?? []) {
-      if (img.filePath && existsSync(img.filePath)) {
-        turnInputs.push({ type: "localImage", path: img.filePath });
+      const startedTurn = asRecord(turnStartRes?.turn);
+      if (typeof startedTurn?.id === "string" && startedTurn.id.trim()) {
+        activeTurnId = startedTurn.id.trim();
       }
+      registerBrokerDetach();
+      publishSteerHandler();
     }
-
-    const turnDone = new Promise<{ status: string; error?: string }>((resolve, reject) => {
-      resolveTurn = resolve;
-      rejectTurn = reject;
-    });
-
-    turnStartedForUsage = true;
-    const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
-      threadId: activeThreadId,
-      input: turnInputs,
-      cwd: request.cwd,
-      ...(modelOverride ? { model: modelOverride } : {}),
-      ...(withQuickEffort ? { effort: "low" } : {}),
-      approvalPolicy: policy.approvalPolicy,
-      ...(reviewer ? { approvalsReviewer: reviewer } : {}),
-      sandboxPolicy: policy.sandboxPolicy,
-    }));
-    const startedTurn = asRecord(turnStartRes?.turn);
-    if (typeof startedTurn?.id === "string" && startedTurn.id.trim()) {
-      activeTurnId = startedTurn.id.trim();
-    }
-    publishSteerHandler();
 
     const outcome = await turnDone;
+    if (detachedForRestart || outcome.status === "detached_for_restart") return;
     flushThought();
 
     if (request.signal.aborted) {
@@ -1760,6 +1979,7 @@ export async function runCodexViaAppServer(
     const finalText = collectedText.trim() || fallbackLastText.trim();
     emit({ type: "completed", finalText: finalText || "Codex 已完成执行。" });
   } catch (error) {
+    if (detachedForRestart) return;
     flushThought();
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
@@ -1775,19 +1995,28 @@ export async function runCodexViaAppServer(
     } else {
       emit({
         type: "failed",
-        error: formatCliFailureMessage(lastTurnError || errorMessage(error) || stderrTail.trim(), child.exitCode),
+        error: formatCliFailureMessage(lastTurnError || errorMessage(error) || stderrTail.trim(), child?.exitCode ?? null),
         recoverable: true,
       });
     }
   } finally {
+    request.onBrokerDetachReady?.(null);
     request.onTimeoutControlReady?.(null);
     clearSteerHandler();
     pauseableTimeout.dispose();
     request.signal.removeEventListener("abort", onAbort);
     alive = false;
-    stdoutLines.close();
-    stderrLines.close();
-    try { child.stdin.end(); } catch { /* ignore */ }
-    killGracefully(child);
+    stdoutLines?.close();
+    stderrLines?.close();
+    if (!detachedForRestart) {
+      if (brokerHandle) {
+        brokerHandle.endStdin();
+        brokerHandle.kill();
+        brokerHandle.release();
+      } else if (child) {
+        try { child.stdin.end(); } catch { /* ignore */ }
+        killGracefully(child);
+      }
+    }
   }
 }

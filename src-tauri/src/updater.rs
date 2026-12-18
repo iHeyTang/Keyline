@@ -320,6 +320,17 @@ pub(crate) fn stage_runtime_into_dir(
             })?;
         }
 
+        let broker_src = runtime_src_dir.join("runtime-broker.mjs");
+        if broker_src.is_file() {
+            fs::copy(&broker_src, staging_dir.join("runtime-broker.mjs")).map_err(|e| {
+                if crate::i18n::is_en() {
+                    format!("Failed to stage runtime-broker.mjs: {e}")
+                } else {
+                    format!("暂存 runtime-broker.mjs 失败: {e}")
+                }
+            })?;
+        }
+
         let skills_src = runtime_src_dir.join("builtin-skills");
         if skills_src.is_dir() {
             copy_dir_recursive(&skills_src, &staging_dir.join("builtin-skills"))?;

@@ -5,7 +5,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { tr } from "../shared/i18n.ts";
 
-export type StagedUpdateCardVisualState = "ui_only" | "draining" | "busy" | "ready";
+export type StagedUpdateCardVisualState = "ui_only" | "broker_safe" | "draining" | "busy" | "ready";
 export type StagedUpdateTone = "accent" | "busy" | "draining" | "success";
 
 export interface StagedUpdateActiveItemView {
@@ -13,6 +13,9 @@ export interface StagedUpdateActiveItemView {
   kind: RuntimeWorkActiveItem["kind"];
   kindLabel: string;
   title: string;
+  metaLabel?: string;
+  brokerProtected?: boolean;
+  waitingApproval?: boolean;
 }
 
 export interface StagedUpdateBannerPresentation {
@@ -39,6 +42,7 @@ export interface StagedUpdateBannerPresentation {
   /** Tooltip shown on hover while the strip is collapsed. */
   tooltip: string;
   applyLabel: string;
+  applyTooltip: string;
   drainLabel: string;
   showDrainButton: boolean;
   draining: boolean;
@@ -82,8 +86,48 @@ function formatActiveItemKind(kind: RuntimeWorkActiveItem["kind"]): string {
   }
 }
 
+function formatElapsedCompact(startedAt?: number, now = Date.now()): string | undefined {
+  if (!startedAt || !Number.isFinite(startedAt) || startedAt <= 0) return undefined;
+  const elapsedSec = Math.max(0, Math.floor((now - startedAt) / 1_000));
+  if (elapsedSec < 60) {
+    return tr("{n}秒", "{n}s", { n: Math.max(1, elapsedSec) });
+  }
+  const mins = Math.floor(elapsedSec / 60);
+  if (mins < 60) {
+    return tr("{n}分钟", "{n}m", { n: mins });
+  }
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0
+    ? tr("{h}小时{m}分", "{h}h {m}m", { h: hours, m: remMins })
+    : tr("{h}小时", "{h}h", { h: hours });
+}
+
+function formatActiveItemMeta(item: RuntimeWorkActiveItem, now: number): string | undefined {
+  const parts: string[] = [];
+  if (item.waitingApprovalTitle) {
+    parts.push(tr("待审批", "Approval"));
+  }
+  const elapsed = formatElapsedCompact(item.startedAt, now);
+  if (elapsed) {
+    parts.push(elapsed);
+  }
+  if (item.brokerProtected) {
+    parts.push(tr("保活", "Live"));
+  }
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
 export function formatPlannedRestartResumeWhisper(summary: PlannedRestartResumeSummary): string {
   const parts: string[] = [];
+  if ((summary.reattachedLiveRunsCount ?? 0) > 0) {
+    const n = summary.reattachedLiveRunsCount!;
+    parts.push(tr(
+      "已无感接管 {n} 项运行中任务",
+      n === 1 ? "kept 1 live task uninterrupted" : "kept {n} live tasks uninterrupted",
+      { n },
+    ));
+  }
   if (summary.resumedCount > 0) {
     parts.push(tr(
       "已自动续跑 {n} 项任务",
@@ -158,13 +202,32 @@ export function computeStagedUpdatePopoverPosition(
 export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): StagedUpdateBannerPresentation {
   const staged = updateState.stagedUpdate!;
   const work = updateState.workStatus;
+  const now = Date.now();
   const activeCount = work.activeItems.length;
-  const activeItems: StagedUpdateActiveItemView[] = work.activeItems.map((item) => ({
-    id: item.id,
-    kind: item.kind,
-    kindLabel: formatActiveItemKind(item.kind),
-    title: item.title,
-  }));
+  const activeItems: StagedUpdateActiveItemView[] = work.activeItems.map((item) => {
+    const metaLabel = formatActiveItemMeta(item, now);
+    return {
+      id: item.id,
+      kind: item.kind,
+      kindLabel: formatActiveItemKind(item.kind),
+      title: item.title,
+      ...(metaLabel ? { metaLabel } : {}),
+      ...(item.brokerProtected ? { brokerProtected: true } : {}),
+      ...(item.waitingApprovalTitle ? { waitingApproval: true } : {}),
+    };
+  });
+  const totalAiRuns = work.activeForegroundRuns + work.activeBackgroundRuns;
+  const allBusyProtectedByBroker = Boolean(
+    work.busy
+    && !staged.uiOnly
+    && !work.uiCoupledBusy
+    && work.activeZeroTokenTasks === 0
+    && (
+      (totalAiRuns > 0 && (work.brokerProtectedRuns ?? 0) >= totalAiRuns)
+      || (totalAiRuns === 0 && work.runningAsyncCommands > 0)
+    ),
+  );
+  const waitingApprovalCount = work.activeItems.filter((item) => Boolean(item.waitingApprovalTitle)).length;
   const isRelease = staged.source === "release_updater";
   const versionTag = isRelease
     ? `v${staged.version}`
@@ -224,6 +287,7 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       activeItems,
       tooltip,
       applyLabel: tr("热切界面", "Hot-Swap UI"),
+      applyTooltip: tr("仅切换界面窗口，后台 Agent 服务保持运行不中断", "Hot-swaps the UI window while keeping the background Agent daemon running"),
       drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: false,
       draining: false,
@@ -265,7 +329,12 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       footerHint: tr("完成后自动切换", "Switches automatically when done"),
       activeItems,
       tooltip,
-      applyLabel: staged.uiOnly ? tr("立即重启", "Restart Now") : tr("立即平滑重启", "Smooth Restart Now"),
+      applyLabel: staged.uiOnly
+        ? tr("立即重启", "Restart Now")
+        : (allBusyProtectedByBroker ? tr("无感更新重启", "Zero-Loss Restart") : tr("中断并更新", "Interrupt & Update")),
+      applyTooltip: allBusyProtectedByBroker
+        ? tr("由常驻执行托管层保活当前进程与待审批操作，重启引擎后自动无感接管", "Active processes and pending approvals stay alive in the Runtime Broker and reattach seamlessly")
+        : tr("中止当前进行中的推理/命令，重启后按断点摘要自动续跑（已写盘改动保留）", "Interrupts active turns/commands and resumes with a checkpoint brief after restart (disk edits preserved)"),
       drainLabel: tr("取消等待", "Cancel Wait"),
       showDrainButton: false,
       draining: true,
@@ -292,6 +361,43 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       activeItems,
       tooltip,
       applyLabel: tr("立即重启", "Restart Now"),
+      applyTooltip: tr("关闭内嵌浏览器会话并立即切换到新版本", "Closes embedded browser sessions and switches to the new version immediately"),
+      drainLabel: tr("空闲时更新", "Update When Idle"),
+      showDrainButton: true,
+      draining: false,
+    };
+  }
+
+  if (allBusyProtectedByBroker) {
+    return {
+      visualState: "broker_safe",
+      tone: "success",
+      stripLabel: tr("新版本就绪", "Update Ready"),
+      stripTag: tr("保活直切", "Zero-Loss"),
+      title: isRelease
+        ? tr("新版 {version} 就绪", "{version} Ready", { version: versionTag })
+        : tr("新版本已就绪", "Update Ready"),
+      versionMeta,
+      statusBadge: tr("进程保活中", "Live Protected"),
+      detail: activeCount > 0
+        ? tr(
+          "{count} 项任务保活中 · 可无感更新",
+          activeCount === 1 ? "1 task protected · Zero-loss update ready" : "{count} tasks protected · Zero-loss update ready",
+          { count: activeCount },
+        )
+        : tr("{version} · 可无感更新", "{version} · Zero-loss update ready", { version: versionTag }),
+      explanation: tr(
+        "当前 {count} 项工作由常驻执行托管层保活，立即更新切换引擎不会中断思考、命令或待审批操作；也可预约空闲后再切换。",
+        activeCount === 1
+          ? "The active task is protected by the persistent Runtime Broker. Updating now swaps the engine without interrupting thinking, commands, or pending approvals."
+          : "All {count} active items are protected by the persistent Runtime Broker. Updating now swaps the engine without interrupting thinking, commands, or pending approvals.",
+        { count: Math.max(1, activeCount) },
+      ),
+      footerHint: tr("进程与审批跨重启存活", "Processes & approvals survive restart"),
+      activeItems,
+      tooltip,
+      applyLabel: tr("无感更新重启", "Zero-Loss Restart"),
+      applyTooltip: tr("保留运行中的 AI 进程、后台命令与待审批卡片，引擎重启后立即无感接管", "Keeps running AI processes, background commands, and pending approvals alive across engine restart"),
       drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: true,
       draining: false,
@@ -308,20 +414,23 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
         ? tr("新版 {version} 就绪", "{version} Ready", { version: versionTag })
         : tr("新版本已就绪", "Update Ready"),
       versionMeta,
-      statusBadge: activeCount > 0
-        ? tr("{count} 项进行中", "{count} active", { count: activeCount })
-        : tr("任务进行中", "Tasks Active"),
+      statusBadge: waitingApprovalCount > 0
+        ? tr("{count} 项待审批", "{count} awaiting approval", { count: waitingApprovalCount })
+        : (activeCount > 0
+          ? tr("{count} 项进行中", "{count} active", { count: activeCount })
+          : tr("任务进行中", "Tasks Active")),
       detail: activeCount > 0
         ? tr("{count} 项进行中 · 暂不打断", "{count} active · Not interrupting", { count: activeCount })
         : tr("任务进行中 · 暂不打断", "Tasks active · Not interrupting"),
       explanation: tr(
-        "检测到进行中的工作，暂不自动打断。可预约空闲时自动更新；立即平滑重启会保存任务进度并在重启后自动续跑。",
-        "Active work detected, so updates won't interrupt automatically. Schedule an update when idle, or run a smooth restart to save progress and auto-resume.",
+        "检测到进行中的工作，暂不自动打断。推荐选择「空闲时更新」（0 中断）；立即更新会中止当前推理/命令并失效待审批项，重启后按断点摘要自动续跑（已写盘改动与 worktree 保留）。",
+        "Active work detected. Prefer \"Update When Idle\" for zero interruption; interrupting now stops in-flight turns/commands and expires pending approvals, then auto-resumes from a checkpoint brief (disk edits & worktree preserved).",
       ),
-      footerHint: tr("新包已暂存本地", "Update staged locally"),
+      footerHint: tr("建议空闲时更新（0 中断）", "Update when idle for zero interruption"),
       activeItems,
       tooltip,
-      applyLabel: tr("立即平滑重启", "Smooth Restart Now"),
+      applyLabel: tr("中断并更新", "Interrupt & Update"),
+      applyTooltip: tr("中止当前未托管的运行回合与待审批项，重启后保留工作区并按断点摘要自动续跑", "Interrupts unprotected active turns and pending approvals, then resumes with a checkpoint brief after restart"),
       drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: true,
       draining: false,
@@ -347,6 +456,7 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     activeItems,
     tooltip,
     applyLabel: tr("立即更新重启", "Update & Restart"),
+    applyTooltip: tr("立即重启并切换到已暂存的新版本", "Restart now and switch to the staged version"),
     drainLabel: tr("空闲时更新", "Update When Idle"),
     showDrainButton: false,
     draining: false,
