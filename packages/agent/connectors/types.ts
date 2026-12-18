@@ -768,6 +768,7 @@ export interface ConnectorPlatformMeta {
   tagline: string;
   capabilities: readonly string[];
   role: ConnectorPlatformRole;
+  identities?: readonly ConnectorIdentityKind[];
   isBuiltin: boolean;
   iconDataUrl?: string;
   supportsQrOnboarding?: boolean;

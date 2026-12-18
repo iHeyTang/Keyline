@@ -513,9 +513,16 @@ export class QrOnboardingService {
       ...(creds.secretsPatch ?? {}),
     };
     const hasSecrets = Object.values(mergedSecrets).some((v) => typeof v === "string" && v.trim().length > 0);
+    const resolvedIdentities = resolved.meta?.identities;
+    const isPersonalIm = resolved.meta?.role === "im_chat"
+      && Boolean(resolvedIdentities?.includes("user_oauth"))
+      && !resolvedIdentities?.includes("bot");
+    const defaultIdentityKind = resolvedIdentities?.length === 1
+      ? resolvedIdentities[0]
+      : (resolvedIdentities?.[0] ?? "bot");
     const endpointPayload: PlatformEndpointUpsertInput = {
       platform: session.platform,
-      identityKind: creds.identityKind ?? "bot",
+      identityKind: creds.identityKind ?? defaultIdentityKind,
       label: input.label?.trim() || defaultLabel,
       enabled: true,
       ...(creds.externalAppId ? { externalAppId: creds.externalAppId } : {}),
@@ -533,7 +540,7 @@ export class QrOnboardingService {
         modes: defaults?.modes ?? ["interactive", "observe_and_digest"],
         scope: {
           allowDm: defaults?.allowDm ?? true,
-          dmPolicy: defaults?.dmPolicy ?? (ownerCanonicalIds.length ? "owner_only" : "owner_only"),
+          dmPolicy: defaults?.dmPolicy ?? (isPersonalIm ? "open" : "owner_only"),
           ownerCanonicalIds,
           groupPolicy: defaults?.groupPolicy ?? "disabled",
           ...(defaults?.groupReplyMode ? { groupReplyMode: defaults.groupReplyMode } : {}),

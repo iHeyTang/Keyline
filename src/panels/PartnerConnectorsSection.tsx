@@ -5,6 +5,7 @@ import type {
   ConnectorEndpointStatus,
   ConnectorGroupPolicy,
   ConnectorGroupReplyMode,
+  ConnectorIdentityKind,
   ConnectorMode,
   ConnectorOutboundPolicy,
   ConnectorPlatform,
@@ -72,6 +73,7 @@ interface ConnectorFormState {
   bindingId?: string;
   endpointId?: string;
   platform: ConnectorPlatform;
+  endpointIdentityKind?: ConnectorIdentityKind;
   label: string;
   enabled: boolean;
   // Feishu
@@ -310,12 +312,46 @@ function resolveUiGroupReplyMode(scope: Pick<ConnectorScopePolicy, "groupPolicy"
   return scope.groupPolicy === "all_messages" ? "smart_judge" : "mention_only";
 }
 
+function isPersonalAccountIm(
+  meta?: ConnectorPlatformMeta,
+  endpointIdentityKind?: ConnectorIdentityKind,
+): boolean {
+  if (meta?.role === "feed" || meta?.role === "account_bridge") return false;
+  if (meta?.identities?.length) {
+    return meta.identities.includes("user_oauth") && !meta.identities.includes("bot");
+  }
+  return endpointIdentityKind === "user_oauth";
+}
+
+function resolveEndpointIdentityKind(
+  meta?: ConnectorPlatformMeta,
+  existing?: ConnectorIdentityKind,
+): ConnectorIdentityKind {
+  if (meta?.identities?.length === 1) return meta.identities[0];
+  if (existing && (!meta?.identities?.length || meta.identities.includes(existing))) {
+    return existing;
+  }
+  return meta?.identities?.[0] ?? existing ?? "bot";
+}
+
 function getDmPolicyLabels(t: TrFn): Record<"owner_only" | "allowlist" | "open", string> {
   return {
     owner_only: t("仅本人私聊", "Owner only"),
     open: t("允许所有私聊", "Allow all DMs"),
     allowlist: t("仅白名单私聊", "Allowlisted DMs only"),
   };
+}
+
+function getPersonalDmPolicyLabels(t: TrFn): Record<"owner_only" | "allowlist" | "open", string> {
+  return {
+    open: t("允许所有好友私聊", "Allow all friend DMs"),
+    allowlist: t("仅白名单好友私聊", "Allowlisted friends only"),
+    owner_only: t("仅本人私聊（个人号会拦截他人）", "Owner only (blocks friends)"),
+  };
+}
+
+function stripChannelDisplayPrefix(title: string): string {
+  return title.replace(/^\[[^\]]+\]\s*/, "").trim() || title;
 }
 
 function getOutboundPolicyLabels(t: TrFn): Record<ConnectorOutboundPolicy, string> {
@@ -358,6 +394,7 @@ function createEmptyForm(
 ): ConnectorFormState {
   const isExt = isExternalPlatformId(platform);
   const extDefaults = meta?.defaultPolicies;
+  const personalIm = isPersonalAccountIm(meta);
   const defaultLabel = isExt
     ? `${agentName} · ${meta?.name || platform.slice(4)}`
     : platform === "feishu"
@@ -373,6 +410,7 @@ function createEmptyForm(
               : tr("{agentName} · Reddit 监听", "{agentName} · Reddit Monitor", { agentName });
   return {
     platform,
+    endpointIdentityKind: resolveEndpointIdentityKind(meta),
     label: defaultLabel,
     enabled: true,
     appId: "",
@@ -397,7 +435,9 @@ function createEmptyForm(
       ? (extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]))
       : (platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]),
     allowDm: isExt ? (extDefaults?.allowDm ?? true) : true,
-    dmPolicy: isExt ? (extDefaults?.dmPolicy ?? "owner_only") : (platform === "wechat" ? "owner_only" : "open"),
+    dmPolicy: isExt
+      ? (extDefaults?.dmPolicy ?? (personalIm ? "open" : "owner_only"))
+      : (platform === "wechat" ? "owner_only" : "open"),
     groupReplyChoice: isExt
       ? (extDefaults?.groupPolicy === "disabled" ? "disabled" : (extDefaults?.groupReplyMode ?? (meta?.supportsGroups ? "mention_only" : "disabled")))
       : (platform === "wechat" ? "disabled" : "mention_only"),
@@ -428,6 +468,7 @@ function formFromRecord(record: PartnerConnectorRecord, meta?: ConnectorPlatform
     bindingId: binding.id,
     endpointId: endpoint.id,
     platform: endpoint.platform,
+    endpointIdentityKind: endpoint.identityKind,
     label: endpoint.label,
     enabled: binding.enabled,
     appId: endpoint.platform === "feishu" ? (endpoint.externalAppId ?? "") : "",
@@ -496,6 +537,7 @@ export function PartnerConnectorsSection({
   const groupReplyChoiceHints = useMemo(() => getGroupReplyChoiceHints(tr), [tr]);
   const groupScopeLabels = useMemo(() => getGroupScopeLabels(tr), [tr]);
   const dmPolicyLabels = useMemo(() => getDmPolicyLabels(tr), [tr]);
+  const personalDmPolicyLabels = useMemo(() => getPersonalDmPolicyLabels(tr), [tr]);
   const outboundPolicyLabels = useMemo(() => getOutboundPolicyLabels(tr), [tr]);
 
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
@@ -816,10 +858,12 @@ export function PartnerConnectorsSection({
       const meta = catalogByPlatform.get(ep.platform);
       const extDefaults = meta?.defaultPolicies;
       const isExt = isExternalPlatformId(ep.platform);
+      const personalIm = isPersonalAccountIm(meta, ep.identityKind);
       await workspaceRpc("connector_upsert", {
         agentId,
         endpointId: ep.id,
         platform: ep.platform,
+        identityKind: resolveEndpointIdentityKind(meta, ep.identityKind),
         label: ep.label,
         enabled: true,
         ...(transferFromOtherAgent ? { transferFromOtherAgent: true } : {}),
@@ -830,8 +874,11 @@ export function PartnerConnectorsSection({
             : ["interactive", "observe_and_digest"]),
         scope: {
           allowDm: isExt ? (extDefaults?.allowDm ?? true) : true,
-          dmPolicy: isExt ? (extDefaults?.dmPolicy ?? "owner_only") : (ep.platform === "wechat" ? "owner_only" : "open"),
+          dmPolicy: isExt
+            ? (extDefaults?.dmPolicy ?? (personalIm ? "open" : "owner_only"))
+            : (ep.platform === "wechat" ? "owner_only" : "open"),
           groupPolicy: isExt ? (extDefaults?.groupPolicy ?? "disabled") : (ep.platform === "wechat" ? "disabled" : "mention_only"),
+          groupReplyMode: isExt ? (extDefaults?.groupReplyMode ?? "mention_only") : "mention_only",
         },
         outboundPolicy: isExt
           ? (extDefaults?.outboundPolicy ?? "require_approval")
@@ -916,7 +963,9 @@ export function PartnerConnectorsSection({
       ...(form.endpointId ? { endpointId: form.endpointId } : {}),
       agentId: agentId ?? "",
       platform: form.platform,
-      identityKind: "bot",
+      identityKind: isExternalPlatformId(form.platform)
+        ? resolveEndpointIdentityKind(extMeta, form.endpointIdentityKind)
+        : "bot",
       label: form.label.trim() || `${agentName} · ${getLabel(form.platform)}`,
       enabled: form.enabled,
       ...(externalAppId ? { externalAppId } : {}),
@@ -1084,6 +1133,187 @@ export function PartnerConnectorsSection({
     [form.bindingId, form.endpointId, form.platform, getThreadsForConnection],
   );
   const showSessionsTab = Boolean(form.bindingId) && (form.platform !== "webhook" || activeModalThreads.length > 0);
+  const activePlatformMeta = catalogByPlatform.get(form.platform);
+  const isPersonalIm = isPersonalAccountIm(activePlatformMeta, form.endpointIdentityKind);
+  const supportsGroupConfig = form.platform !== "webhook"
+    && form.platform !== "wechat"
+    && activePlatformMeta?.role !== "feed"
+    && (!isExternalPlatformId(form.platform) || activePlatformMeta?.supportsGroups !== false);
+  const activeDmPolicyLabels = isPersonalIm ? personalDmPolicyLabels : dmPolicyLabels;
+  const allowChatIdSet = useMemo(() => new Set(splitCsv(form.allowChatIds)), [form.allowChatIds]);
+  const allowlistThreadCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    const list: PartnerChannelThreadItem[] = [];
+    for (const th of activeModalThreads) {
+      const chatId = th.externalChatId?.trim();
+      if (!chatId || seen.has(chatId) || th.sourceKind === "owner_dm") continue;
+      seen.add(chatId);
+      list.push(th);
+    }
+    return list;
+  }, [activeModalThreads]);
+
+  const toggleAllowChatId = (chatId: string) => {
+    const trimmed = chatId.trim();
+    if (!trimmed) return;
+    setForm((prev) => {
+      const current = splitCsv(prev.allowChatIds);
+      const exists = current.includes(trimmed);
+      const next = exists
+        ? current.filter((id) => id !== trimmed)
+        : [...current, trimmed];
+      return { ...prev, allowChatIds: next.join(", ") };
+    });
+  };
+
+  const renderDmPolicyBlock = (idSuffix: string) => (
+    <>
+      <div className="pp-set-row">
+        <div className="pp-set-copy">
+          <label className="pp-set-label" htmlFor={`conn-dm-policy${idSuffix}`}>{tr("私聊策略", "DM Policy")}</label>
+          <span className="pp-set-desc">
+            {isPersonalIm
+              ? (form.dmPolicy === "owner_only"
+                ? tr("当前模式会拦截所有其他好友发来的私聊消息", "This mode blocks all incoming DMs from other contacts.")
+                : form.dmPolicy === "allowlist"
+                  ? tr("仅接收白名单中指定好友的私聊消息，其余联系人会被忽略", "Only receives DMs from allowlisted contacts; all other contacts are ignored.")
+                  : tr("允许接收所有好友私聊消息（建议配合下方「外发审批：需审批」使用）", "Receives DMs from all contacts (pair with \"Require approval\" outbound policy for safety)."))
+              : (form.dmPolicy === "owner_only" && splitCsv(form.ownerCanonicalIds).length === 0
+                ? tr("提示：选择「仅本人私聊」需先填写上方本人标识，否则私聊不会触发", "Tip: \"Owner only\" requires an Owner ID above, otherwise DMs will not trigger.")
+                : tr("控制哪些人的机器人单聊可以触发该伙伴", "Controls who can trigger this Partner via bot DM."))}
+          </span>
+        </div>
+        <CapsuleSelect
+          id={`conn-dm-policy${idSuffix}`}
+          className="pp-set-select"
+          variant="compact"
+          selectedLabel={activeDmPolicyLabels[form.dmPolicy]}
+          value={form.dmPolicy}
+          onChange={(e) => setForm((prev) => ({
+            ...prev,
+            dmPolicy: e.target.value as "owner_only" | "allowlist" | "open",
+          }))}
+        >
+          {isPersonalIm ? (
+            <>
+              <option value="open">{activeDmPolicyLabels.open}</option>
+              <option value="allowlist">{activeDmPolicyLabels.allowlist}</option>
+              <option value="owner_only">{activeDmPolicyLabels.owner_only}</option>
+            </>
+          ) : (
+            <>
+              <option value="owner_only">{activeDmPolicyLabels.owner_only}</option>
+              <option value="open">{activeDmPolicyLabels.open}</option>
+              <option value="allowlist">{activeDmPolicyLabels.allowlist}</option>
+            </>
+          )}
+        </CapsuleSelect>
+      </div>
+      {isPersonalIm && form.dmPolicy === "owner_only" && (
+        <div style={{ margin: "0 14px 10px" }}>
+          <div className="kplugin-callout" data-tone="warn">
+            <div className="kplugin-callout-head">
+              <CalloutAlertIcon />
+              <span>{tr("个人号模式提醒", "Personal Account Notice")}</span>
+            </div>
+            <div className="kplugin-callout-copy">
+              {tr(
+                "当前连接以你的个人账号登录，其他好友发来的消息发送者都不是本人。保持「仅本人私聊」会拦截全部好友私聊，建议改为「允许所有好友私聊」或「仅白名单好友私聊」。",
+                "This connection signs in as your personal account, so messages from other contacts never match the owner ID. Keeping \"Owner only\" blocks all friend DMs — switch to \"Allow all friend DMs\" or \"Allowlisted friends only\".",
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  const renderAllowlistBlock = (idSuffix: string) => {
+    const dmOnlyAllowlist = form.dmPolicy === "allowlist"
+      && !(supportsGroupConfig && form.groupReplyChoice !== "disabled" && form.groupScope === "allowlist");
+    return (
+      <div className={allowlistThreadCandidates.length > 0 ? "pp-set-row pp-set-row-stack" : "pp-set-row"}>
+        <div className={allowlistThreadCandidates.length > 0 ? "pp-set-row-stack-head" : "pp-set-copy"} style={allowlistThreadCandidates.length > 0 ? { width: "100%", alignItems: "center" } : undefined}>
+          <div className="pp-set-copy" style={allowlistThreadCandidates.length > 0 ? { flex: "1 1 220px" } : undefined}>
+            <label className="pp-set-label" htmlFor={`conn-allow-chats${idSuffix}`}>
+              {isPersonalIm && dmOnlyAllowlist
+                ? tr("白名单好友 / 会话 ID", "Allowlisted Friend / Chat IDs")
+                : tr("白名单会话 ID", "Allowlisted Chat IDs")}
+            </label>
+            <span className="pp-set-desc">
+              {splitCsv(form.allowChatIds).length === 0
+                ? tr("必填：留空会拦截所有白名单范围内的消息，多个 ID 用逗号分隔", "Required: leaving this blank blocks all allowlisted chats. Separate multiple IDs with commas.")
+                : isPersonalIm
+                  ? tr("支持填写好友 ID 或群聊 ID，多个用逗号分隔（例如 wxid_xxx, 123@chatroom）", "Enter friend IDs or group IDs separated by commas (e.g. wxid_xxx, 123@chatroom)")
+                  : tr("多个群/私聊 ID 用逗号分隔（例如 oc_xxx）", "Separate multiple group/DM IDs with commas (e.g. oc_xxx)")}
+            </span>
+          </div>
+          {allowlistThreadCandidates.length > 0 && (
+            <input
+              id={`conn-allow-chats${idSuffix}`}
+              type="text"
+              className="pp-set-input pp-set-input-mono"
+              placeholder={isPersonalIm ? "wxid_xxx, 123@chatroom" : "oc_xxx, oc_yyy"}
+              value={form.allowChatIds}
+              onChange={(e) => setForm((prev) => ({ ...prev, allowChatIds: e.target.value }))}
+            />
+          )}
+        </div>
+        {allowlistThreadCandidates.length === 0 ? (
+          <input
+            id={`conn-allow-chats${idSuffix}`}
+            type="text"
+            className="pp-set-input pp-set-input-mono"
+            placeholder={isPersonalIm ? "wxid_xxx, 123@chatroom" : "oc_xxx, oc_yyy"}
+            value={form.allowChatIds}
+            onChange={(e) => setForm((prev) => ({ ...prev, allowChatIds: e.target.value }))}
+          />
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span className="pp-set-hint">{tr("从已发现会话快速点选：", "Quick-add from discovered chats:")}</span>
+            <div className="pp-set-pills" style={{ justifyContent: "flex-start" }}>
+              {allowlistThreadCandidates.map((th) => {
+                const chatId = th.externalChatId!;
+                const selected = allowChatIdSet.has(chatId);
+                const shortName = stripChannelDisplayPrefix(th.title || chatId);
+                return (
+                  <button
+                    key={chatId}
+                    type="button"
+                    className="pp-set-pill"
+                    aria-pressed={selected}
+                    title={`${th.title} (${chatId})`}
+                    onClick={() => toggleAllowChatId(chatId)}
+                  >
+                    {selected ? `✓ ${shortName}` : `+ ${shortName}`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderOutboundRiskCallout = () => (
+    isPersonalIm && form.dmPolicy === "open" && form.outboundPolicy === "auto_in_allowlist" ? (
+      <div style={{ margin: "0 14px 10px" }}>
+        <div className="kplugin-callout" data-tone="warn">
+          <div className="kplugin-callout-head">
+            <CalloutAlertIcon />
+            <span>{tr("高风险组合：开放私聊 + 免审批自动发送", "High-Risk Combination: Open DMs + Auto-Send")}</span>
+          </div>
+          <div className="kplugin-callout-copy">
+            {tr(
+              "当前任意好友给你发私聊都会直接以你的个人账号自动发出回复。建议将「外发审批」设为「需审批」，或将「私聊策略」收窄为「仅白名单好友私聊」。",
+              "Any contact who DMs you will receive an automatic reply sent from your personal account without approval. Set Outbound Approval to \"Require approval\" or restrict DM Policy to \"Allowlisted friends only\".",
+            )}
+          </div>
+        </div>
+      </div>
+    ) : null
+  );
 
   const softwareSharedBridges = useMemo(
     () => allEndpoints.filter((item) => item.endpoint.enabled && (item.endpoint.platform === "github" || item.endpoint.platform === "feishu")),
@@ -1242,7 +1472,11 @@ export function PartnerConnectorsSection({
               const liveState = record.binding.enabled ? st.state : "offline";
               const platformShort = getShort(record.endpoint.platform);
               const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
-              const isChatPlatform = record.endpoint.platform !== "webhook" && catalogByPlatform.get(record.endpoint.platform)?.role !== "feed";
+              const recMeta = catalogByPlatform.get(record.endpoint.platform);
+              const isChatPlatform = record.endpoint.platform !== "webhook" && recMeta?.role !== "feed";
+              const recPersonalIm = isPersonalAccountIm(recMeta, record.endpoint.identityKind);
+              const recSupportsGroups = record.endpoint.platform !== "wechat"
+                && (!isExternalPlatformId(record.endpoint.platform) || recMeta?.supportsGroups !== false);
               const connThreads = getThreadsForConnection(record.endpoint.id, record.endpoint.platform);
               return (
                 <div key={record.binding.id} className="pp-conn-live-item">
@@ -1328,7 +1562,31 @@ export function PartnerConnectorsSection({
                     </div>
                   </div>
 
-                  {record.binding.enabled && isChatPlatform && record.endpoint.platform !== "wechat" && record.binding.scope.groupPolicy === "disabled" && (
+                  {record.binding.enabled && isChatPlatform && recPersonalIm && record.binding.scope.dmPolicy === "owner_only" && (
+                    <div className="pp-conn-warn-banner">
+                      {tr(
+                        "当前为「仅本人私聊」，个人号收到的其他好友私聊消息会被全部拦截，可在「配置」中改为「允许所有好友私聊」或「仅白名单好友私聊」。",
+                        "Set to \"Owner only\" on a personal account — incoming DMs from other contacts will all be blocked. Switch to \"Allow all friend DMs\" or \"Allowlisted friends only\" in Configure.",
+                      )}
+                    </div>
+                  )}
+                  {record.binding.enabled && isChatPlatform && record.binding.scope.dmPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length || record.binding.scope.allowSenderIds?.length) && (
+                    <div className="pp-conn-warn-banner">
+                      {tr(
+                        "当前为「仅白名单私聊」但尚未填写任何好友/会话 ID，所有非本人私聊都会被忽略。",
+                        "Set to \"Allowlisted DMs only\" with no contact or chat IDs configured — all non-owner DMs will be ignored.",
+                      )}
+                    </div>
+                  )}
+                  {record.binding.enabled && isChatPlatform && recPersonalIm && record.binding.scope.dmPolicy === "open" && record.binding.outboundPolicy === "auto_in_allowlist" && (
+                    <div className="pp-conn-warn-banner">
+                      {tr(
+                        "当前对所有好友开放私聊且允许免审批自动发送，任意好友私聊都会直接以你的个人账号回复，建议在「配置」中开启外发审批或设置白名单。",
+                        "Open to all friend DMs with auto-send enabled — any contact's DM will auto-reply from your personal account. Enable outbound approval or an allowlist in Configure.",
+                      )}
+                    </div>
+                  )}
+                  {record.binding.enabled && isChatPlatform && recSupportsGroups && !recPersonalIm && record.binding.scope.groupPolicy === "disabled" && (
                     <div className="pp-conn-warn-banner">
                       {tr(
                         "当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。",
@@ -1336,7 +1594,7 @@ export function PartnerConnectorsSection({
                       )}
                     </div>
                   )}
-                  {record.binding.enabled && isChatPlatform && record.endpoint.platform !== "wechat" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
+                  {record.binding.enabled && isChatPlatform && recSupportsGroups && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
                     <div className="pp-conn-warn-banner">
                       {tr(
                         "当前为「仅白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。",
@@ -2226,7 +2484,13 @@ export function PartnerConnectorsSection({
                         </div>
                       </div>
                     )}
-                    {form.platform !== "webhook" && form.platform !== "wechat" && (
+                    {isPersonalIm && (
+                      <>
+                        {renderDmPolicyBlock("")}
+                        {form.dmPolicy === "allowlist" && renderAllowlistBlock("")}
+                      </>
+                    )}
+                    {supportsGroupConfig && (
                       <>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
@@ -2255,7 +2519,9 @@ export function PartnerConnectorsSection({
                       <div className="pp-set-copy">
                         <label className="pp-set-label" htmlFor="conn-outbound-policy">{tr("外发审批", "Outbound Approval")}</label>
                         <span className="pp-set-desc">
-                          {tr("本人单聊默认直接回复；群聊与对外私聊按此处策略执行", "Owner DMs reply directly by default; group chats and external DMs follow this policy.")}
+                          {isPersonalIm
+                            ? tr("以你的个人账号向好友或群发送回复时生效；建议保持「需审批」，避免未经确认自动以你的名义回复", "Applies when replying to friends or groups from your personal account. Keep \"Require approval\" to avoid unintended auto-replies.")
+                            : tr("本人单聊默认直接回复；群聊与对外私聊按此处策略执行", "Owner DMs reply directly by default; group chats and external DMs follow this policy.")}
                         </span>
                       </div>
                       <CapsuleSelect
@@ -2271,6 +2537,7 @@ export function PartnerConnectorsSection({
                         <option value="read_only">{outboundPolicyLabels.read_only}</option>
                       </CapsuleSelect>
                     </div>
+                    {renderOutboundRiskCallout()}
                     {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
@@ -2520,7 +2787,7 @@ export function PartnerConnectorsSection({
 
                     {!form.bindingId && (
                       <>
-                        {form.platform !== "webhook" && form.platform !== "wechat" && (
+                        {supportsGroupConfig && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <label className="pp-set-label" htmlFor="conn-group-policy-adv">{tr("群聊回复", "Group Replies")}</label>
@@ -2547,7 +2814,9 @@ export function PartnerConnectorsSection({
                           <div className="pp-set-copy">
                             <label className="pp-set-label" htmlFor="conn-outbound-policy-adv">{tr("外发审批", "Outbound Approval")}</label>
                             <span className="pp-set-desc">
-                              {tr("本人单聊默认直接回复；群聊与对外私聊按此处策略执行", "Owner DMs reply directly by default; group chats and external DMs follow this policy.")}
+                              {isPersonalIm
+                                ? tr("以你的个人账号向好友或群发送回复时生效；建议保持「需审批」，避免未经确认自动以你的名义回复", "Applies when replying to friends or groups from your personal account. Keep \"Require approval\" to avoid unintended auto-replies.")
+                                : tr("本人单聊默认直接回复；群聊与对外私聊按此处策略执行", "Owner DMs reply directly by default; group chats and external DMs follow this policy.")}
                             </span>
                           </div>
                           <CapsuleSelect
@@ -2563,6 +2832,7 @@ export function PartnerConnectorsSection({
                             <option value="read_only">{outboundPolicyLabels.read_only}</option>
                           </CapsuleSelect>
                         </div>
+                        {renderOutboundRiskCallout()}
                         {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
@@ -2615,9 +2885,9 @@ export function PartnerConnectorsSection({
                       </>
                     )}
 
-                    {form.platform !== "webhook" && (
+                    {form.platform !== "webhook" && activePlatformMeta?.role !== "feed" && (
                       <>
-                        {form.platform !== "wechat" && form.groupReplyChoice !== "disabled" && (
+                        {supportsGroupConfig && form.groupReplyChoice !== "disabled" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <label className="pp-set-label" htmlFor="conn-group-scope">{tr("群聊接入范围", "Group Scope")}</label>
@@ -2641,52 +2911,12 @@ export function PartnerConnectorsSection({
                             </CapsuleSelect>
                           </div>
                         )}
-                        <div className="pp-set-row">
-                          <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-dm-policy">{tr("私聊策略", "DM Policy")}</label>
-                            <span className="pp-set-desc">
-                              {form.dmPolicy === "owner_only" && splitCsv(form.ownerCanonicalIds).length === 0
-                                ? tr("提示：选择「仅本人私聊」需先填写上方本人标识，否则私聊不会触发", "Tip: \"Owner only\" requires an Owner ID above, otherwise DMs will not trigger.")
-                                : tr("控制哪些人的机器人单聊可以触发该伙伴", "Controls who can trigger this Partner via bot DM.")}
-                            </span>
-                          </div>
-                          <CapsuleSelect
-                            id="conn-dm-policy"
-                            className="pp-set-select"
-                            variant="compact"
-                            selectedLabel={dmPolicyLabels[form.dmPolicy]}
-                            value={form.dmPolicy}
-                            onChange={(e) => setForm((prev) => ({
-                              ...prev,
-                              dmPolicy: e.target.value as "owner_only" | "allowlist" | "open",
-                            }))}
-                          >
-                            <option value="owner_only">{dmPolicyLabels.owner_only}</option>
-                            <option value="open">{dmPolicyLabels.open}</option>
-                            <option value="allowlist">{dmPolicyLabels.allowlist}</option>
-                          </CapsuleSelect>
-                        </div>
-                        {((form.platform !== "wechat" && form.groupReplyChoice !== "disabled" && form.groupScope === "allowlist") || form.dmPolicy === "allowlist") && (
-                          <div className="pp-set-row">
-                            <div className="pp-set-copy">
-                              <label className="pp-set-label" htmlFor="conn-allow-chats">{tr("白名单会话 ID", "Allowlisted Chat IDs")}</label>
-                              <span className="pp-set-desc">
-                                {splitCsv(form.allowChatIds).length === 0
-                                  ? tr("必填：留空会拦截所有白名单范围内的消息，多个 ID 用逗号分隔", "Required: leaving this blank blocks all allowlisted chats. Separate multiple IDs with commas.")
-                                  : tr("多个群/私聊 ID 用逗号分隔（例如 oc_xxx）", "Separate multiple group/DM IDs with commas (e.g. oc_xxx)")}
-                              </span>
-                            </div>
-                            <input
-                              id="conn-allow-chats"
-                              type="text"
-                              className="pp-set-input pp-set-input-mono"
-                              placeholder="oc_xxx, oc_yyy"
-                              value={form.allowChatIds}
-                              onChange={(e) => setForm((prev) => ({ ...prev, allowChatIds: e.target.value }))}
-                            />
-                          </div>
-                        )}
-                        {form.platform !== "wechat" && (
+                        {!(form.bindingId && isPersonalIm) && renderDmPolicyBlock("-adv")}
+                        {((supportsGroupConfig && form.groupReplyChoice !== "disabled" && form.groupScope === "allowlist")
+                          || (form.dmPolicy === "allowlist" && !(form.bindingId && isPersonalIm)))
+                          && !(form.bindingId && isPersonalIm && form.dmPolicy === "allowlist")
+                          && renderAllowlistBlock("-adv")}
+                        {supportsGroupConfig && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <span className="pp-set-label">{tr("同群多伙伴有限跳数接力", "Bounded Multi-Partner Group Relay")}</span>

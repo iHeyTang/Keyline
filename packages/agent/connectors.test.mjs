@@ -3832,4 +3832,92 @@ describe("Partner Multi-Platform Connectors", () => {
       await mockServer.close();
     }
   });
+
+  it("matches peer_dm allowlist against scope.allowChatIds in addition to allowSenderIds", async () => {
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const dir = makeTempDir();
+    const store = new AgentStore(dir);
+    const partner = store.workspace.listAgents()[0];
+    const triggered = [];
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      onTriggerPartnerTurn: async (payload) => {
+        triggered.push(payload);
+        return { replyText: "" };
+      },
+      onRequestExternalSendApproval: () => {},
+    });
+
+    try {
+      const conn = await manager.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "feishu",
+        label: "Allowlist Bot",
+        enabled: false,
+        modes: ["interactive"],
+        outboundPolicy: "read_only",
+        scope: {
+          allowDm: true,
+          dmPolicy: "allowlist",
+          ownerCanonicalIds: ["ou_owner"],
+          allowChatIds: ["oc_dm_allowed"],
+          groupPolicy: "disabled",
+        },
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+
+      await manager.handleInboundEvent({
+        externalEventId: "ev_dm_deny",
+        externalMessageId: "om_dm_deny",
+        endpointId: conn.endpoint.id,
+        platform: "feishu",
+        sourceKind: "peer_dm",
+        externalChatId: "oc_dm_other",
+        senderOpenId: "ou_other",
+        senderName: "Other",
+        text: "hello",
+        mentions: [],
+        mentionsBotSelf: false,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+      assert.equal(triggered.length, 0);
+
+      await manager.handleInboundEvent({
+        externalEventId: "ev_dm_allow",
+        externalMessageId: "om_dm_allow",
+        endpointId: conn.endpoint.id,
+        platform: "feishu",
+        sourceKind: "peer_dm",
+        externalChatId: "oc_dm_allowed",
+        senderOpenId: "ou_peer",
+        senderName: "Peer",
+        text: "hello allowed",
+        mentions: [],
+        mentionsBotSelf: false,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+      assert.equal(triggered.length, 1);
+      assert.equal(triggered[0].channelLink.trustScope, "trusted_external");
+    } finally {
+      manager.close();
+      store.close();
+    }
+  });
 });

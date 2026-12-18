@@ -4,6 +4,7 @@ import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js
 import { tr, useI18n } from "../shared/i18n";
 import type {
   ConnectorEndpointStatus,
+  ConnectorIdentityKind,
   ConnectorPlatform,
   ConnectorPlatformMeta,
   ConnectorVerifyResult,
@@ -74,6 +75,7 @@ type QrUiState =
 interface EndpointFormState {
   endpointId?: string;
   platform: ConnectorPlatform;
+  identityKind?: ConnectorIdentityKind;
   label: string;
   enabled: boolean;
   hasExistingSecret: boolean;
@@ -304,6 +306,7 @@ function createEmptyForm(
               : `${trFn("Webhook 推送", "Webhook Push")}${suffix}`;
   return {
     platform,
+    identityKind: meta?.identities?.[0],
     label: defaultLabel,
     enabled: true,
     hasExistingSecret: false,
@@ -340,6 +343,7 @@ function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): E
   return {
     endpointId: ep.id,
     platform: ep.platform,
+    identityKind: ep.identityKind,
     label: ep.label,
     enabled: ep.enabled,
     hasExistingSecret: Boolean(ep.hasSecret),
@@ -751,10 +755,15 @@ export function ConnectionsSettings({
       const meta = catalogByPlatform.get(form.platform);
       const extConfig = serializeExternalConfigPayload(form.extConfig, meta?.configFields);
       const extSecrets = serializeExternalSecretsPayload(form.extSecrets);
+      const resolvedIdentityKind: ConnectorIdentityKind = meta?.identities?.length === 1
+        ? meta.identities[0]
+        : (form.identityKind && (!meta?.identities?.length || meta.identities.includes(form.identityKind))
+          ? form.identityKind
+          : (meta?.identities?.[0] ?? form.identityKind ?? "bot"));
       return {
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
         platform: form.platform,
-        identityKind: "bot",
+        identityKind: resolvedIdentityKind,
         label: form.label.trim() || meta?.name || form.platform.slice(4),
         enabled: form.enabled,
         config: {
