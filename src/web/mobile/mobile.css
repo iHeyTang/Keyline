@@ -23,6 +23,8 @@
   --m-text: var(--keyline-text-primary, #18191c);
   --m-text-2: var(--keyline-text-secondary, #686a70);
   --m-text-3: var(--pp-ink-faint, color-mix(in srgb, var(--keyline-text-primary, #18191c) 42%, transparent));
+  --m-tab-inactive: color-mix(in srgb, var(--m-text) 48%, transparent);
+  --m-sheet-backdrop: rgb(15 17 21 / 38%);
   --m-accent: var(--keyline-accent, #007aff);
   --m-accent-soft: var(--pp-accent-soft, color-mix(in srgb, var(--keyline-accent, #007aff) 10%, transparent));
   --m-primary-bg: var(--pp-primary-bg, #18191c);
@@ -66,6 +68,9 @@
     --m-hairline-strong: var(--pp-hairline-strong, rgb(255 255 255 / 12%));
     --m-text: var(--keyline-text-primary, #f2f2f5);
     --m-text-2: var(--keyline-text-secondary, #a0a0a8);
+    --m-tab-inactive: color-mix(in srgb, var(--m-text) 48%, transparent);
+    --m-sheet-backdrop: rgb(0 0 0 / 54%);
+    --m-accent: var(--keyline-accent, #64a9ff);
     --m-primary-bg: var(--pp-primary-bg, #f1f2f5);
     --m-primary-fg: var(--pp-accent-fg, #141518);
     --m-badge-bg: var(--pp-badge-bg, #e6e7eb);
@@ -96,6 +101,9 @@
   --m-hairline-strong: var(--pp-hairline-strong, rgb(255 255 255 / 12%));
   --m-text: var(--keyline-text-primary, #f2f2f5);
   --m-text-2: var(--keyline-text-secondary, #a0a0a8);
+  --m-tab-inactive: color-mix(in srgb, var(--m-text) 48%, transparent);
+  --m-sheet-backdrop: rgb(0 0 0 / 54%);
+  --m-accent: var(--keyline-accent, #64a9ff);
   --m-primary-bg: var(--pp-primary-bg, #f1f2f5);
   --m-primary-fg: var(--pp-accent-fg, #141518);
   --m-badge-bg: var(--pp-badge-bg, #e6e7eb);
@@ -129,6 +137,12 @@ html[data-web-mobile-pwa="true"]:not([data-mobile-pushed="true"]) .kl-web-shell 
   min-height: 100dvh;
   overflow: visible !important;
   background: var(--m-canvas);
+}
+
+/* Sync root overscroll & status-bar fallback background with active bottom-sheet scrim */
+html[data-web-mobile-pwa="true"][data-mobile-sheet-open="true"],
+html[data-web-mobile-pwa="true"][data-mobile-sheet-open="true"] body {
+  background: var(--m-sheet-status-bg, var(--m-canvas)) !important;
 }
 
 html[data-web-mobile-pwa="true"][data-mobile-pushed="true"],
@@ -431,7 +445,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   }
 }
 
-/* ---------- Bottom Tab Bar (100% Solid Opaque, Keyline Desktop Nav Active Tile) ---------- */
+/* ---------- Bottom Tab Bar (100% Solid Opaque, Outline Gray -> Solid Filled Theme Accent) ---------- */
 .m-tabbar {
   position: fixed;
   left: 0;
@@ -441,8 +455,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   z-index: 40;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  padding: 5px 10px calc(5px + env(safe-area-inset-bottom, 0px));
+  padding: 5px 8px calc(4px + env(safe-area-inset-bottom, 0px));
   min-height: calc(var(--m-tabbar-h) + env(safe-area-inset-bottom, 0px));
   background: var(--m-canvas);
   border-top: 0.5px solid var(--m-hairline);
@@ -452,40 +465,21 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   appearance: none;
   border: 0;
   background: transparent;
-  min-height: 44px;
-  padding: 5px 4px 4px;
-  border-radius: 10px;
+  min-height: 45px;
+  padding: 3px 2px 2px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2.5px;
-  color: var(--m-text-2);
+  color: var(--m-tab-inactive);
   cursor: pointer;
   position: relative;
-  transition: background-color 140ms ease, color 140ms ease, opacity 110ms ease;
-}
-
-.m-tab-btn svg {
-  opacity: 0.72;
-  transition: opacity 140ms ease;
+  transition: color 140ms ease;
 }
 
 .m-tab-btn.is-active {
-  background: var(--m-nav-active-bg);
-  color: var(--m-text);
-}
-
-.m-tab-btn.is-active svg {
-  opacity: 1;
-}
-
-.m-tab-btn:not(.is-active):active {
-  background: var(--m-row-hover);
-}
-
-.m-tab-btn:active {
-  opacity: 0.76;
+  color: var(--m-accent);
 }
 
 .m-tab-icon-wrap {
@@ -493,8 +487,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 22px;
+  width: 26px;
+  height: 24px;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m-tab-btn:active .m-tab-icon-wrap {
+  transform: scale(0.9);
 }
 
 .m-tab-label {
@@ -506,13 +505,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-tab-btn.is-active .m-tab-label {
   font-weight: 600;
-  color: var(--m-text);
+  color: var(--m-accent);
 }
 
 .m-tab-badge {
   position: absolute;
-  top: -4px;
-  left: 14px;
+  top: -3px;
+  left: 16px;
   min-width: 15px;
   height: 15px;
   padding: 0 4px;
@@ -527,10 +526,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   box-shadow: 0 0 0 1.5px var(--m-canvas);
 }
 
-.m-tab-btn.is-active .m-tab-badge {
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--m-canvas) 93%, var(--m-text));
-}
-
 .m-tab-badge.is-warn {
   background: var(--m-warn);
   color: #ffffff;
@@ -543,17 +538,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-tab-dot {
   position: absolute;
-  top: -1px;
-  right: -2px;
+  top: 0;
+  right: -1px;
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: var(--m-info);
   box-shadow: 0 0 0 1.5px var(--m-canvas);
-}
-
-.m-tab-btn.is-active .m-tab-dot {
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--m-canvas) 93%, var(--m-text));
 }
 
 .m-tab-dot.is-warn {
@@ -1793,6 +1784,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  overscroll-behavior: contain;
   color: var(--m-text);
   font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
   font-size: 14px;
@@ -1801,9 +1793,10 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-sheet-backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgb(15 17 21 / 38%);
+  position: fixed;
+  inset: -120px 0 -120px 0;
+  background: var(--m-sheet-backdrop);
+  touch-action: none;
   animation: m-fade-in 150ms ease both;
 }
 
@@ -1816,7 +1809,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   position: relative;
   z-index: 1;
   width: 100%;
-  max-height: min(88dvh, calc(var(--m-vvh, 100dvh) - 24px));
+  max-height: min(88dvh, calc(var(--m-vvh, 100dvh) - env(safe-area-inset-top, 0px) - 20px));
   background: var(--m-surface-elevated);
   border-radius: var(--m-radius-sheet) var(--m-radius-sheet) 0 0;
   border-top: 0.5px solid var(--m-hairline-strong);
