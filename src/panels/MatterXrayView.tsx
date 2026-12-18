@@ -1787,7 +1787,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       hasProjectCrumb: Boolean(matterProject),
       hasStatusPill: true,
       memberCount: groupRoster.members.length,
-      hasSubtasks: subtasks.length > 0,
       hasLedgerChip: Boolean(ledgerStats.headerChipLabel),
       pluginBadgeCount: workspacePlugins.statusBadges.length,
       pluginActionCount: workspacePlugins.headerActions.length,
@@ -1802,7 +1801,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       onBack,
       matterProject,
       groupRoster.members.length,
-      subtasks.length,
       ledgerStats.headerChipLabel,
       workspacePlugins.statusBadges.length,
       workspacePlugins.headerActions.length,
@@ -2125,14 +2123,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (!embedded) {
       taskSidebar.openExtension("overview");
     }
-  };
-  const handleToggleSubtasksOverview = () => {
-    const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
-    if (isOverviewOpen && overviewFocus?.section === "subtasks") {
-      taskSidebar.setOpen(false);
-      return;
-    }
-    openOverviewOnSection("subtasks");
   };
   const hasRunningTurn = Object.values(runsByTask).some((r) => r.status === "running");
   const isStoppingRoot = stoppingTaskId === matter.task.id;
@@ -4687,7 +4677,6 @@ export const MatterXrayView = memo(function MatterXrayView({
           const hasAnyInlineBadge = Boolean(
             headerLayout.showStatusPill
             || (headerLayout.showMembers && groupRoster.members.length > 0)
-            || (headerLayout.showSubtasksChip && subtasks.length > 0)
             || (headerLayout.showLedgerChip && ledgerStats.headerChipLabel),
           );
           if (!hasAnyInlineBadge) return undefined;
@@ -4703,42 +4692,15 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onStopTask={(taskId) => { void handleStopTask(taskId); }}
                 />
               )}
-              {headerLayout.showSubtasksChip && subtasks.length > 0 && (
-                <Tooltip
-                  content={isOverviewOpen ? tr("收起右侧概览与子任务", "Collapse overview & subtasks") : tr("查看子任务（展开右侧概览）", "View subtasks (open overview)")}
-                  placement="down"
-                  renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-header-subtasks-btn"
-                      data-active={isOverviewOpen || undefined}
-                      data-running={hasRunningSubtask || undefined}
-                      aria-expanded={isOverviewOpen}
-                      onClick={handleToggleSubtasksOverview}
-                    >
-                      <span className="pp-header-subtasks-label">{subtaskProgress.headerChipLabel}</span>
-                      <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
-                    </button>
-                  )}
-                />
-              )}
               {headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (() => {
                 const chipTargetSection = ledgerStats.headerChipSection;
-                const mergedSubtaskLine = headerLayout.mergeOverviewChips && subtasks.length > 0
-                  ? [subtaskProgress.headerChipLabel]
-                  : [];
                 const chipTooltip = workingLedger?.scopeDrift
-                  ? [
-                      ...mergedSubtaskLine,
-                      tr(
-                        "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
-                        "Detected scope drift for \"{title}\": {reason}\nClick to view split suggestion in Overview",
-                        { title: workingLedger.scopeDrift.suggestedTitle, reason: workingLedger.scopeDrift.reason },
-                      ),
-                    ].join("\n")
+                  ? tr(
+                      "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
+                      "Detected scope drift for \"{title}\": {reason}\nClick to view split suggestion in Overview",
+                      { title: workingLedger.scopeDrift.suggestedTitle, reason: workingLedger.scopeDrift.reason },
+                    )
                   : [
-                      ...mergedSubtaskLine,
                       ...(ledgerStats.openLoopWarning ? [ledgerStats.openLoopWarning] : []),
                       isOverviewOpen
                         ? tr("点击收起右侧任务概览", "Click to collapse task overview")
@@ -5010,7 +4972,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             !headerLayout.showStatusPill
             || (!headerLayout.showProjectCrumb && matterProject)
             || (!headerLayout.showMembers && groupRoster.members.length > 0)
-            || (!headerLayout.showSubtasksChip && subtasks.length > 0)
             || (!headerLayout.showLedgerChip && ledgerStats.headerChipLabel),
           );
           const overflowHeaderNode = (hasFoldedChips || hiddenPluginBadges.length > 0) ? (
@@ -5036,20 +4997,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                       <span className="pp-header-subtasks-label">
                         {tr("{count} 位成员", "{count} members", { count: groupRoster.members.length })}
                       </span>
-                      <span className="pp-header-subtasks-chev" aria-hidden="true">›</span>
-                    </button>
-                  )}
-                  {!headerLayout.showSubtasksChip && subtasks.length > 0 && (
-                    <button
-                      type="button"
-                      className="pp-header-subtasks-btn"
-                      data-running={hasRunningSubtask || undefined}
-                      onClick={() => {
-                        setHeaderMoreOpen(false);
-                        handleToggleSubtasksOverview();
-                      }}
-                    >
-                      <span className="pp-header-subtasks-label">{subtaskProgress.headerChipLabel}</span>
                       <span className="pp-header-subtasks-chev" aria-hidden="true">›</span>
                     </button>
                   )}
