@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   ConversationMessage,
   Run,
   Snapshot,
 } from "../../../packages/agent/protocol.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { selectChannelPendingApprovals } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { formatLiveChatPhaseLabel, reconcileEffectiveLiveRuns, resolveChannelLiveChatRun } from "../../panels/partner-sidebar-status.ts";
@@ -83,17 +84,9 @@ export function MobilePartnerChat({
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
-  const streamRef = useRef<HTMLDivElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
-  const nearBottomRef = useRef(true);
 
   const agent = target.agentId ? store.agentsById.get(target.agentId) : undefined;
-
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    endRef.current?.scrollIntoView({ behavior, block: "end" });
-  }, []);
 
   const loadSnapshot = useCallback(async (silent = false) => {
     if (!silent) setRefreshing(true);
@@ -116,6 +109,7 @@ export function MobilePartnerChat({
 
   useEffect(() => {
     setLoading(true);
+    setSnapshot(null);
     setOptimisticMsgs([]);
     void loadSnapshot(true);
   }, [target.channelId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -181,20 +175,23 @@ export function MobilePartnerChat({
     return [...base, ...optimisticMsgs];
   }, [snapshot?.messages, optimisticMsgs]);
 
-  useEffect(() => {
-    if (nearBottomRef.current) {
-      scrollToBottom(messages.length <= 2 ? "instant" : "smooth");
-    }
-  }, [messages.length, activeRuns[0]?.draftText, scrollToBottom]);
-
-  const handleScroll = () => {
-    const el = streamRef.current;
-    if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = distance < 120;
-    nearBottomRef.current = near;
-    setShowScrollBottom(!near);
-  };
+  const isChatReady = !loading;
+  const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
+  const activeRunScrollSignature = activeRuns
+    .map((r) => `${r.id}:${r.phase ?? ""}:${r.draftText?.length ?? 0}:${r.tools?.length ?? 0}:${r.thinking?.length ?? 0}`)
+    .join(",");
+  const chatContentVersion = [
+    isChatReady ? "ready" : "loading",
+    messages.length,
+    lastMsg?.id ?? "",
+    lastMsg?.text?.length ?? 0,
+    activeRunScrollSignature,
+    channelApprovals.map((a) => a.id).join(","),
+  ].join(":");
+  const chatScroll = useConversationStreamScroll({
+    resetKey: `${target.channelId}:${isChatReady ? "ready" : "loading"}`,
+    contentVersion: chatContentVersion,
+  });
 
   const handleSend = async (text: string, attachments: MobileUploadedAttachment[]) => {
     const tempId = `opt_${Date.now()}`;
@@ -216,8 +213,8 @@ export function MobilePartnerChat({
         channelId: target.channelId,
       },
     ]);
-    nearBottomRef.current = true;
-    window.setTimeout(() => scrollToBottom("smooth"), 40);
+    chatScroll.scrollToBottom("instant");
+    window.requestAnimationFrame(() => chatScroll.scrollToBottom("instant"));
     try {
       await store.sendDirectMessage({
         channelId: target.channelId,
@@ -284,17 +281,14 @@ export function MobilePartnerChat({
         }
       />
 
-      <div ref={streamRef} className="m-chat-stream" onScroll={handleScroll}>
-        {channelApprovals.map((ap) => (
-          <MobileApprovalCard
-            key={ap.id}
-            approval={ap}
-            store={store}
-            onOpenMatter={onOpenMatter}
-          />
-        ))}
-
-        {loading ? (
+      <div className="m-chat-stream-stage">
+        <div
+          ref={chatScroll.streamRef}
+          className="m-chat-stream"
+          onScroll={chatScroll.handleScroll}
+        >
+          <div ref={chatScroll.contentRef} className="m-chat-stream-inner">
+            {loading ? (
           <div className="m-empty">
             <span className="m-spinner" />
             <p>{tr("正在加载对话记录…", "Loading conversation…")}</p>
@@ -412,18 +406,27 @@ export function MobilePartnerChat({
             })}
           </>
         )}
-        <div ref={endRef} />
-      </div>
+            {channelApprovals.map((ap) => (
+              <MobileApprovalCard
+                key={ap.id}
+                approval={ap}
+                store={store}
+                onOpenMatter={onOpenMatter}
+              />
+            ))}
+          </div>
+        </div>
 
-      {showScrollBottom && (
-        <button
-          type="button"
-          className="m-scroll-bottom-btn"
-          onClick={() => scrollToBottom("smooth")}
-        >
-          ↓ {tr("回到底部", "Latest")}
-        </button>
-      )}
+        {chatScroll.showLatest && (
+          <button
+            type="button"
+            className="m-scroll-bottom-btn"
+            onClick={() => chatScroll.scrollToBottom("smooth")}
+          >
+            ↓ {tr("回到底部", "Latest")}
+          </button>
+        )}
+      </div>
 
       <MobileComposer
         placeholder={tr("给 {name} 发消息…", "Message {name}…", { name: target.title })}

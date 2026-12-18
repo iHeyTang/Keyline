@@ -171,6 +171,7 @@ export function MobileWorkbenchApp() {
 
         {activeMatterId && (
           <MobileMatterDetail
+            key={activeMatterId}
             taskId={activeMatterId}
             store={store}
             onBack={() => setActiveMatterId(null)}
@@ -179,6 +180,7 @@ export function MobileWorkbenchApp() {
 
         {activeChat && (
           <MobilePartnerChat
+            key={activeChat.channelId}
             target={activeChat}
             store={store}
             onBack={() => setActiveChat(null)}
