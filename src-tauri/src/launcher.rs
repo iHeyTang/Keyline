@@ -3158,7 +3158,7 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
         let raw = ((settings.expanded_width as f64) + 112.0).min(max_screen_w).ceil() as i32;
         (if raw % 2 == 0 { raw } else { raw + 1 }) as f64
     };
-    let stage_h = 660.0f64.min(max_screen_h);
+    let stage_h = 740.0f64.min(max_screen_h);
     let raw_pill_w = if metrics.has_notch {
         (metrics.notch_width + 136.0).clamp(280.0, 420.0)
     } else {
@@ -3352,7 +3352,7 @@ fn dynamic_island_resize(
     }
     let settings = load_dynamic_island_settings(window.app_handle());
     let clamped_w = width.clamp(360.0, 860.0);
-    let clamped_h = height.clamp(120.0, 780.0);
+    let clamped_h = height.clamp(120.0, 840.0);
     let offset = top_offset.unwrap_or(0.0).clamp(0.0, 32.0);
     platform::set_dynamic_island_frame_top_center(
         &window,
@@ -3406,10 +3406,38 @@ fn dynamic_island_set_stage_active(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
+fn dynamic_island_morph_stage(
+    window: WebviewWindow,
+    mode: i32,
+    width: f64,
+    height: f64,
+    ear_radius: f64,
+    bottom_radius: f64,
+    animated: bool,
+) -> Result<(), String> {
+    if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
+        return Ok(());
+    }
+    platform::morph_dynamic_island_stage(
+        &window,
+        mode,
+        width,
+        height,
+        ear_radius,
+        bottom_radius,
+        animated,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
 fn dynamic_island_sync_pill(
     window: WebviewWindow,
     pill_width: f64,
     bar_height: f64,
+    expanded_width: Option<f64>,
+    expanded_height: Option<f64>,
     left_tone: i32,
     left_text: String,
     right_tone: i32,
@@ -3423,6 +3451,8 @@ fn dynamic_island_sync_pill(
         &window,
         pill_width,
         bar_height,
+        expanded_width.unwrap_or(520.0),
+        expanded_height.unwrap_or(300.0),
         left_tone,
         left_text,
         right_tone,
@@ -4388,6 +4418,7 @@ pub fn run() {
             dynamic_island_set_hit_rect,
             dynamic_island_set_pointer_cursor,
             dynamic_island_set_stage_active,
+            dynamic_island_morph_stage,
             dynamic_island_sync_pill,
             dynamic_island_open_launcher,
             desktop_notify,

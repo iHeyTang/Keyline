@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #import <math.h>
@@ -48,10 +49,78 @@ static NSColor *keylineToneTextColor(int tone) {
     }
 }
 
+// Single closed 9-segment Bezier topology (M, C, L, C, L, C, L, C, Z) in standard bottom-left
+// AppKit/CoreAnimation coordinates (topY = stageH, botY = stageH - bodyH).
+// Identical topology across collapsed / peek / expanded guarantees locked 120Hz GPU interpolation
+// in WindowServer with zero hairline seams between ears and body.
+static CGPathRef keylineCreateIslandPath(
+    double stageW,
+    double stageH,
+    double bodyW,
+    double bodyH,
+    double earR,
+    double botR
+) {
+    double effBodyW = MAX(40.0, MIN(bodyW, stageW - 8.0));
+    double effBodyH = MAX(18.0, MIN(bodyH, stageH));
+    double maxEarByWidth = MAX(4.0, (stageW - effBodyW) * 0.5);
+    double effEar = MAX(4.0, MIN(earR, MIN(effBodyH * 0.55, maxEarByWidth)));
+    double effBotR = MAX(4.0, MIN(botR, MIN(effBodyH - effEar, effBodyW * 0.45)));
+
+    double cx = stageW * 0.5;
+    double leftX = cx - effBodyW * 0.5;
+    double rightX = cx + effBodyW * 0.5;
+    double topY = stageH;
+    double botY = stageH - effBodyH;
+    const double k = 0.5522847498;
+
+    CGMutablePathRef path = CGPathCreateMutable();
+    // 1. Top-left outer ear tip (flush with top bezel)
+    CGPathMoveToPoint(path, NULL, leftX - effEar, topY);
+    // 2. Concave outward-flaring left ear
+    CGPathAddCurveToPoint(
+        path, NULL,
+        leftX - effEar + effEar * k, topY,
+        leftX, topY - effEar + effEar * k,
+        leftX, topY - effEar
+    );
+    // 3. Left vertical wall
+    CGPathAddLineToPoint(path, NULL, leftX, botY + effBotR);
+    // 4. Bottom-left rounded corner
+    CGPathAddCurveToPoint(
+        path, NULL,
+        leftX, botY + effBotR - effBotR * k,
+        leftX + effBotR - effBotR * k, botY,
+        leftX + effBotR, botY
+    );
+    // 5. Bottom horizontal edge
+    CGPathAddLineToPoint(path, NULL, rightX - effBotR, botY);
+    // 6. Bottom-right rounded corner
+    CGPathAddCurveToPoint(
+        path, NULL,
+        rightX - effBotR + effBotR * k, botY,
+        rightX, botY + effBotR - effBotR * k,
+        rightX, botY + effBotR
+    );
+    // 7. Right vertical wall
+    CGPathAddLineToPoint(path, NULL, rightX, topY - effEar);
+    // 8. Concave outward-flaring right ear
+    CGPathAddCurveToPoint(
+        path, NULL,
+        rightX, topY - effEar + effEar * k,
+        rightX + effEar - effEar * k, topY,
+        rightX + effEar, topY
+    );
+    // 9. Top bezel closure
+    CGPathCloseSubpath(path);
+    return path;
+}
+
 @interface KeylineIslandPillView : NSView
 @property (nonatomic, assign) double pillWidth;
 @property (nonatomic, assign) double barHeight;
 @property (nonatomic, assign) double earRadius;
+@property (nonatomic, assign) BOOL drawsPillBackground;
 @property (nonatomic, assign) int leftTone;
 @property (nonatomic, copy) NSString *leftText;
 @property (nonatomic, assign) int rightTone;
@@ -61,12 +130,25 @@ static NSColor *keylineToneTextColor(int tone) {
 
 @implementation KeylineIslandPillView
 
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _drawsPillBackground = YES;
+    }
+    return self;
+}
+
 - (BOOL)isFlipped {
     return YES;
 }
 
 - (BOOL)isOpaque {
     return NO;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -82,49 +164,21 @@ static NSColor *keylineToneTextColor(int tone) {
     double earR = MAX(6.0, MIN(self.earRadius > 0.5 ? self.earRadius : 10.0, h * 0.55));
     double bodyX = earR;
     double bodyW = MAX(40.0, w - earR * 2.0);
-    double cornerR = MIN(13.0, MIN(h - 1.0, bodyW * 0.25));
+    double cornerR = MAX(4.0, MIN(13.0, MIN(h - earR, bodyW * 0.25)));
 
-    // Seamless pure hardware-black pill + concave outward-flaring top ears
-    CGContextSaveGState(ctx);
-    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
-
-    // Left concave ear (overlaps body by 0.5px to eliminate hairline AA seam)
-    CGMutablePathRef leftEar = CGPathCreateMutable();
-    CGPathMoveToPoint(leftEar, NULL, 0.0, 0.0);
-    CGPathAddLineToPoint(leftEar, NULL, earR + 0.5, 0.0);
-    CGPathAddLineToPoint(leftEar, NULL, earR + 0.5, earR);
-    CGPathAddLineToPoint(leftEar, NULL, earR, earR);
-    CGPathAddArc(leftEar, NULL, 0.0, earR, earR, 0.0, -M_PI_2, true);
-    CGPathCloseSubpath(leftEar);
-    CGContextAddPath(ctx, leftEar);
-    CGContextFillPath(ctx);
-    CGPathRelease(leftEar);
-
-    // Right concave ear
-    double rightStart = bodyX + bodyW;
-    CGMutablePathRef rightEar = CGPathCreateMutable();
-    CGPathMoveToPoint(rightEar, NULL, rightStart - 0.5, 0.0);
-    CGPathAddLineToPoint(rightEar, NULL, rightStart + earR, 0.0);
-    CGPathAddArc(rightEar, NULL, rightStart + earR, earR, earR, -M_PI_2, M_PI, true);
-    CGPathAddLineToPoint(rightEar, NULL, rightStart - 0.5, earR);
-    CGPathCloseSubpath(rightEar);
-    CGContextAddPath(ctx, rightEar);
-    CGContextFillPath(ctx);
-    CGPathRelease(rightEar);
-
-    // Flat-top, rounded-bottom pill body
-    CGMutablePathRef body = CGPathCreateMutable();
-    CGPathMoveToPoint(body, NULL, bodyX, 0.0);
-    CGPathAddLineToPoint(body, NULL, bodyX + bodyW, 0.0);
-    CGPathAddLineToPoint(body, NULL, bodyX + bodyW, h - cornerR);
-    CGPathAddArc(body, NULL, bodyX + bodyW - cornerR, h - cornerR, cornerR, 0.0, M_PI_2, false);
-    CGPathAddLineToPoint(body, NULL, bodyX + cornerR, h);
-    CGPathAddArc(body, NULL, bodyX + cornerR, h - cornerR, cornerR, M_PI_2, M_PI, false);
-    CGPathCloseSubpath(body);
-    CGContextAddPath(ctx, body);
-    CGContextFillPath(ctx);
-    CGPathRelease(body);
-    CGContextRestoreGState(ctx);
+    if (self.drawsPillBackground) {
+        // Draw exact same unified Bezier silhouette as the CoreAnimation morph shell
+        // (flipping Y inside this flipped NSView context for 0.000px geometric identity).
+        CGContextSaveGState(ctx);
+        CGContextTranslateCTM(ctx, 0.0, h);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+        CGPathRef pillPath = keylineCreateIslandPath(w, h, bodyW, h, earR, cornerR);
+        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+        CGContextAddPath(ctx, pillPath);
+        CGContextFillPath(ctx);
+        CGPathRelease(pillPath);
+        CGContextRestoreGState(ctx);
+    }
 
     double cy = h * 0.5;
 
@@ -197,25 +251,301 @@ static NSColor *keylineToneTextColor(int tone) {
 
 @end
 
+@interface KeylineIslandRootView : NSView
+@end
+
+@implementation KeylineIslandRootView
+- (BOOL)isOpaque { return NO; }
+@end
+
+@interface KeylineIslandBackdropView : NSView
+@property (nonatomic, strong) CALayer *shadowLayer;
+@property (nonatomic, strong) CAGradientLayer *gradientLayer;
+@property (nonatomic, strong) CAShapeLayer *fillMaskLayer;
+@property (nonatomic, strong) CAShapeLayer *rimLayer;
+@property (nonatomic, strong) CALayer *rimClipLayer;
+@property (nonatomic, strong) KeylineIslandPillView *pillOverlayView;
+@property (nonatomic, weak) CAShapeLayer *webMaskLayer;
+@property (nonatomic, assign) double currentBodyW;
+@property (nonatomic, assign) double currentBodyH;
+@property (nonatomic, assign) double currentEarR;
+@property (nonatomic, assign) double currentBotR;
+@property (nonatomic, assign) BOOL currentExpandedStyle;
+@end
+
+@implementation KeylineIslandBackdropView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layer.backgroundColor = [NSColor clearColor].CGColor;
+        self.layer.masksToBounds = NO;
+
+        _shadowLayer = [CALayer layer];
+        _shadowLayer.shadowColor = [NSColor blackColor].CGColor;
+        _shadowLayer.shadowRadius = 22.0;
+        _shadowLayer.shadowOffset = CGSizeMake(0.0, -14.0);
+        _shadowLayer.shadowOpacity = 0.0f;
+        [self.layer addSublayer:_shadowLayer];
+
+        _gradientLayer = [CAGradientLayer layer];
+        _gradientLayer.startPoint = CGPointMake(0.5, 1.0); // Top in bottom-left Y-up
+        _gradientLayer.endPoint = CGPointMake(0.5, 0.0);   // Bottom
+        _gradientLayer.colors = @[
+            (__bridge id)[NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:1.0].CGColor,
+            (__bridge id)[NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:1.0].CGColor,
+            (__bridge id)[NSColor colorWithSRGBRed:7.0 / 255.0 green:8.0 / 255.0 blue:11.0 / 255.0 alpha:1.0].CGColor,
+            (__bridge id)[NSColor colorWithSRGBRed:11.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:1.0].CGColor,
+        ];
+        _gradientLayer.locations = @[@0.0, @0.045, @0.45, @1.0];
+        _fillMaskLayer = [CAShapeLayer layer];
+        _fillMaskLayer.fillColor = [NSColor whiteColor].CGColor;
+        _gradientLayer.mask = _fillMaskLayer;
+        [self.layer addSublayer:_gradientLayer];
+
+        _rimLayer = [CAShapeLayer layer];
+        _rimLayer.fillColor = nil;
+        _rimLayer.strokeColor = [NSColor colorWithWhite:1.0 alpha:0.125].CGColor;
+        _rimLayer.lineWidth = 0.75;
+        _rimLayer.opacity = 0.0f;
+        _rimClipLayer = [CALayer layer];
+        _rimClipLayer.backgroundColor = [NSColor whiteColor].CGColor;
+        _rimLayer.mask = _rimClipLayer;
+        [self.layer addSublayer:_rimLayer];
+
+        _pillOverlayView = [[KeylineIslandPillView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 240.0, 25.0)];
+        _pillOverlayView.drawsPillBackground = NO;
+        _pillOverlayView.wantsLayer = YES;
+        _pillOverlayView.layer.opacity = 1.0f;
+        [self addSubview:_pillOverlayView];
+
+        _currentBodyW = 220.0;
+        _currentBodyH = 25.0;
+        _currentEarR = 10.0;
+        _currentBotR = 13.0;
+        _currentExpandedStyle = NO;
+    }
+    return self;
+}
+
+- (BOOL)isOpaque {
+    return NO;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+
+- (void)syncSublayerFrames {
+    CGRect b = self.bounds;
+    if (b.size.width < 20.0 || b.size.height < 20.0) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.shadowLayer.frame = b;
+    self.gradientLayer.frame = b;
+    self.fillMaskLayer.frame = b;
+    self.rimLayer.frame = b;
+    // Clip top 2px of rim stroke so the screen bezel top line stays pure seamless black
+    self.rimClipLayer.frame = CGRectMake(0.0, 0.0, b.size.width, MAX(0.0, b.size.height - 2.0));
+    if (self.webMaskLayer) {
+        self.webMaskLayer.frame = b;
+    }
+
+    double pillTotalW = MAX(160.0, MIN(self.pillOverlayView.pillWidth + self.pillOverlayView.earRadius * 2.0, b.size.width));
+    double pillTotalH = MAX(22.0, MIN(self.pillOverlayView.barHeight, 48.0));
+    double pillX = floor((b.size.width - pillTotalW) * 0.5);
+    double pillY = b.size.height - pillTotalH;
+    self.pillOverlayView.frame = NSMakeRect(pillX, pillY, pillTotalW, pillTotalH);
+    [CATransaction commit];
+}
+
+- (void)applyStaticPathForCurrentState {
+    CGRect b = self.bounds;
+    if (b.size.width < 20.0 || b.size.height < 20.0) return;
+    CGPathRef path = keylineCreateIslandPath(
+        b.size.width, b.size.height,
+        self.currentBodyW, self.currentBodyH,
+        self.currentEarR, self.currentBotR
+    );
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self.fillMaskLayer removeAllAnimations];
+    [self.rimLayer removeAllAnimations];
+    [self.shadowLayer removeAllAnimations];
+    if (self.webMaskLayer) [self.webMaskLayer removeAllAnimations];
+    [self.pillOverlayView.layer removeAllAnimations];
+
+    self.fillMaskLayer.path = path;
+    self.rimLayer.path = path;
+    self.shadowLayer.shadowPath = path;
+    if (self.webMaskLayer) self.webMaskLayer.path = path;
+
+    self.shadowLayer.shadowOpacity = self.currentExpandedStyle ? 0.56f : 0.0f;
+    self.rimLayer.opacity = self.currentExpandedStyle ? 1.0f : 0.0f;
+    self.pillOverlayView.layer.opacity = self.currentExpandedStyle ? 0.0f : 1.0f;
+    [CATransaction commit];
+    CGPathRelease(path);
+}
+
+- (void)layout {
+    [super layout];
+    [self syncSublayerFrames];
+    if ([self.fillMaskLayer animationForKey:@"islandMorph"] == nil) {
+        [self applyStaticPathForCurrentState];
+    }
+}
+
+- (void)animateToBodyW:(double)targetW
+                 bodyH:(double)targetH
+                  earR:(double)earR
+                  botR:(double)botR
+         expandedStyle:(BOOL)expandedStyle
+            isCollapse:(BOOL)isCollapse
+              animated:(BOOL)animated
+{
+    self.currentBodyW = targetW;
+    self.currentBodyH = targetH;
+    self.currentEarR = earR;
+    self.currentBotR = botR;
+    self.currentExpandedStyle = expandedStyle;
+
+    [self syncSublayerFrames];
+    CGRect b = self.bounds;
+    if (b.size.width < 20.0 || b.size.height < 20.0) return;
+
+    if (!animated) {
+        [self applyStaticPathForCurrentState];
+        return;
+    }
+
+    CGPathRef toPath = keylineCreateIslandPath(b.size.width, b.size.height, targetW, targetH, earR, botR);
+    CGPathRef fromFillPath = self.fillMaskLayer.presentationLayer
+        ? ((CAShapeLayer *)self.fillMaskLayer.presentationLayer).path
+        : self.fillMaskLayer.path;
+    if (!fromFillPath) fromFillPath = toPath;
+    CGPathRetain(fromFillPath);
+
+    CGPathRef fromShadowPath = self.shadowLayer.presentationLayer
+        ? ((CALayer *)self.shadowLayer.presentationLayer).shadowPath
+        : self.shadowLayer.shadowPath;
+    if (!fromShadowPath) fromShadowPath = fromFillPath;
+    CGPathRetain(fromShadowPath);
+
+    float fromShadowOp = self.shadowLayer.presentationLayer
+        ? ((CALayer *)self.shadowLayer.presentationLayer).shadowOpacity
+        : self.shadowLayer.shadowOpacity;
+    float toShadowOp = expandedStyle ? 0.56f : 0.0f;
+
+    float fromRimOp = self.rimLayer.presentationLayer
+        ? ((CALayer *)self.rimLayer.presentationLayer).opacity
+        : self.rimLayer.opacity;
+    float toRimOp = expandedStyle ? 1.0f : 0.0f;
+
+    float fromPillOp = self.pillOverlayView.layer.presentationLayer
+        ? ((CALayer *)self.pillOverlayView.layer.presentationLayer).opacity
+        : self.pillOverlayView.layer.opacity;
+    float toPillOp = expandedStyle ? 0.0f : 1.0f;
+
+    // Critically-damped native Apple spring (zeta ~ 0.96 expand, ~ 0.99 collapse):
+    // 100% GPU WindowServer thread (60/120Hz ProMotion), zero harsh overshoot pop, zero layout stutter!
+    CASpringAnimation *(^makePathSpring)(NSString *, CGPathRef) = ^CASpringAnimation *(NSString *keyPath, CGPathRef fromP) {
+        CASpringAnimation *anim = [CASpringAnimation animationWithKeyPath:keyPath];
+        anim.mass = 1.0;
+        anim.stiffness = isCollapse ? 340.0 : 285.0;
+        anim.damping = isCollapse ? 36.5 : 32.5;
+        anim.initialVelocity = 0.0;
+        anim.fromValue = (__bridge id)fromP;
+        anim.toValue = (__bridge id)toPath;
+        anim.duration = anim.settlingDuration;
+        anim.fillMode = kCAFillModeBoth;
+        return anim;
+    };
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    self.fillMaskLayer.path = toPath;
+    [self.fillMaskLayer addAnimation:makePathSpring(@"path", fromFillPath) forKey:@"islandMorph"];
+
+    self.rimLayer.path = toPath;
+    [self.rimLayer addAnimation:makePathSpring(@"path", fromFillPath) forKey:@"islandMorph"];
+
+    self.shadowLayer.shadowPath = toPath;
+    [self.shadowLayer addAnimation:makePathSpring(@"shadowPath", fromShadowPath) forKey:@"islandMorph"];
+
+    if (self.webMaskLayer) {
+        self.webMaskLayer.path = toPath;
+        [self.webMaskLayer addAnimation:makePathSpring(@"path", fromFillPath) forKey:@"islandMorph"];
+    }
+
+    CABasicAnimation *shadowOpAnim = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+    shadowOpAnim.fromValue = @(fromShadowOp);
+    shadowOpAnim.toValue = @(toShadowOp);
+    shadowOpAnim.duration = expandedStyle ? 0.22 : 0.16;
+    shadowOpAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    self.shadowLayer.shadowOpacity = toShadowOp;
+    [self.shadowLayer addAnimation:shadowOpAnim forKey:@"shadowOp"];
+
+    CABasicAnimation *rimOpAnim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    rimOpAnim.fromValue = @(fromRimOp);
+    rimOpAnim.toValue = @(toRimOp);
+    rimOpAnim.duration = expandedStyle ? 0.20 : 0.14;
+    rimOpAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    self.rimLayer.opacity = toRimOp;
+    [self.rimLayer addAnimation:rimOpAnim forKey:@"rimOp"];
+
+    CABasicAnimation *pillOpAnim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    pillOpAnim.fromValue = @(fromPillOp);
+    pillOpAnim.toValue = @(toPillOp);
+    if (expandedStyle) {
+        pillOpAnim.duration = 0.085;
+        pillOpAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    } else {
+        pillOpAnim.beginTime = CACurrentMediaTime() + 0.10;
+        pillOpAnim.duration = 0.13;
+        pillOpAnim.fillMode = kCAFillModeBackwards;
+        pillOpAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    }
+    self.pillOverlayView.layer.opacity = toPillOp;
+    [self.pillOverlayView.layer addAnimation:pillOpAnim forKey:@"pillOp"];
+
+    [CATransaction commit];
+
+    CGPathRelease(fromFillPath);
+    CGPathRelease(fromShadowPath);
+    CGPathRelease(toPath);
+}
+
+@end
+
 // Global Dynamic Island native state (all access on AppKit main thread)
 static __weak NSWindow *gIslandWindow = nil;
+static KeylineIslandBackdropView *gBackdropView = nil;
+static CAShapeLayer *gWebMaskLayer = nil;
 static NSWindow *gPillWindow = nil;
 static KeylineIslandPillView *gPillView = nil;
+
 static BOOL gIslandEnabled = NO;
 static BOOL gStageActive = NO;
+static int gCurMorphMode = 0; // 0 = collapsed, 1 = peek, 2 = expanded
 static uint64_t gStageToken = 0;
 static uint64_t gHoverTimerToken = 0;
 
 static double gHitX = 0.0;
 static double gHitY = 0.0;
 static double gHitW = 240.0;
-static double gHitH = 24.0;
+static double gHitH = 25.0;
 static double gRequestedStageW = 632.0;
-static double gRequestedStageH = 660.0;
+static double gRequestedStageH = 740.0;
 static double gRequestedTopOffset = 0.0;
 static double gPillWidth = 220.0;
 static double gPillBarH = 25.0;
 static double gPillEarR = 10.0;
+static double gRememberedExpandedW = 520.0;
+static double gRememberedExpandedH = 300.0;
 
 static BOOL gFollowCursorDisplay = NO;
 static BOOL gHoverToExpand = YES;
@@ -248,7 +578,7 @@ static KeylineIslandScreenChangedCallback gScreenChangedCallback = NULL;
 static NSMutableDictionary<NSString *, NSValue *> *gOrigAcceptsFirstMouseMap = nil;
 
 static void keylineUpdateIslandHitState(BOOL forceSync);
-void keyline_island_set_stage_active(void *ns_window_ptr, int mode);
+void keyline_island_morph_stage(void *ns_window_ptr, int mode, double width, double height, double ear_r, double bot_r, int animated);
 
 static BOOL keylineDynamicAcceptsFirstMouse(id self, SEL _cmd, NSEvent *event) {
     NSView *view = (NSView *)self;
@@ -303,6 +633,7 @@ static void keylineInstallAcceptsFirstMouseForViewTree(NSView *rootView) {
     while (stack.count > 0) {
         NSView *v = stack.lastObject;
         [stack removeLastObject];
+        if (v == gBackdropView || v == gBackdropView.pillOverlayView) continue;
         keylineSwizzleAcceptsFirstMouseOnClass(object_getClass(v));
         for (NSView *sub in v.subviews) {
             [stack addObject:sub];
@@ -328,7 +659,6 @@ static NSScreen *keylineResolveIslandScreen(int follow_cursor) {
                 return screen;
             }
         }
-        // Inclusive boundary pass: macOS top/right screen bezel pixels can sit right on NSMaxX / NSMaxY.
         for (NSScreen *screen in screens) {
             NSRect f = screen.frame;
             if (mouse.x >= NSMinX(f) - 1.0 && mouse.x <= NSMaxX(f) + 1.0
@@ -344,6 +674,18 @@ static double keylineToEven(double val) {
     long rounded = (long)ceil(val);
     if (rounded % 2 != 0) rounded += 1;
     return (double)rounded;
+}
+
+static double keylinePillCornerR(double barH, double earR) {
+    return MAX(4.0, MIN(13.0, barH - earR));
+}
+
+static void keylineSyncPillViewProps(KeylineIslandPillView *view) {
+    if (!view) return;
+    view.pillWidth = gPillWidth;
+    view.barHeight = gPillBarH;
+    view.earRadius = gPillEarR;
+    [view setNeedsDisplay:YES];
 }
 
 static void keylineEnsurePillWindow(void) {
@@ -368,6 +710,7 @@ static void keylineEnsurePillWindow(void) {
         | NSWindowCollectionBehaviorIgnoresCycle;
 
     gPillView = [[KeylineIslandPillView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 240.0, 25.0)];
+    gPillView.drawsPillBackground = YES;
     gPillView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     gPillView.pillWidth = gPillWidth;
     gPillView.barHeight = gPillBarH;
@@ -378,6 +721,64 @@ static void keylineEnsurePillWindow(void) {
     gPillView.rightText = @"";
     gPillView.rightPercent = -1.0;
     gPillWindow.contentView = gPillView;
+}
+
+static void keylineEnsureBackdropHierarchy(NSWindow *win) {
+    if (!win) return;
+    if ([win.contentView isKindOfClass:[KeylineIslandRootView class]] && gBackdropView != nil) {
+        return;
+    }
+    NSView *existingContent = win.contentView;
+    if (!existingContent) return;
+
+    NSRect bounds = existingContent.bounds;
+    KeylineIslandRootView *root = [[KeylineIslandRootView alloc] initWithFrame:bounds];
+    root.wantsLayer = YES;
+    root.layer.backgroundColor = [NSColor clearColor].CGColor;
+    root.autoresizesSubviews = YES;
+    root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+
+    KeylineIslandBackdropView *backdrop = [[KeylineIslandBackdropView alloc] initWithFrame:bounds];
+    backdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    gBackdropView = backdrop;
+
+    NSView *webHost = [[NSView alloc] initWithFrame:bounds];
+    webHost.wantsLayer = YES;
+    webHost.layer.backgroundColor = [NSColor clearColor].CGColor;
+    webHost.autoresizesSubviews = YES;
+    webHost.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+
+    CAShapeLayer *maskLayer = [CAShapeLayer layer];
+    maskLayer.fillColor = [NSColor whiteColor].CGColor;
+    maskLayer.frame = bounds;
+    webHost.layer.mask = maskLayer;
+    gWebMaskLayer = maskLayer;
+    backdrop.webMaskLayer = maskLayer;
+
+    existingContent.frame = webHost.bounds;
+    existingContent.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+
+    [root addSubview:backdrop];
+    [webHost addSubview:existingContent];
+    [root addSubview:webHost positioned:NSWindowAbove relativeTo:backdrop];
+    win.contentView = root;
+
+    // Copy initial pill overlay state
+    keylineEnsurePillWindow();
+    backdrop.pillOverlayView.leftTone = gPillView.leftTone;
+    backdrop.pillOverlayView.leftText = gPillView.leftText;
+    backdrop.pillOverlayView.rightTone = gPillView.rightTone;
+    backdrop.pillOverlayView.rightText = gPillView.rightText;
+    backdrop.pillOverlayView.rightPercent = gPillView.rightPercent;
+    keylineSyncPillViewProps(backdrop.pillOverlayView);
+
+    backdrop.currentBodyW = gPillWidth;
+    backdrop.currentBodyH = gPillBarH;
+    backdrop.currentEarR = gPillEarR;
+    backdrop.currentBotR = keylinePillCornerR(gPillBarH, gPillEarR);
+    backdrop.currentExpandedStyle = NO;
+    [backdrop syncSublayerFrames];
+    [backdrop applyStaticPathForCurrentState];
 }
 
 static void keylineAnchorPillToScreen(NSScreen *screen) {
@@ -395,6 +796,14 @@ static void keylineAnchorPillToScreen(NSScreen *screen) {
     gPillView.barHeight = totalH;
     gPillView.earRadius = gPillEarR;
     [gPillView setNeedsDisplay:YES];
+
+    if (gBackdropView) {
+        gBackdropView.pillOverlayView.pillWidth = totalW - gPillEarR * 2.0;
+        gBackdropView.pillOverlayView.barHeight = totalH;
+        gBackdropView.pillOverlayView.earRadius = gPillEarR;
+        [gBackdropView syncSublayerFrames];
+        [gBackdropView.pillOverlayView setNeedsDisplay:YES];
+    }
 }
 
 static void keylineAnchorStageToScreen(NSWindow *win, NSScreen *screen) {
@@ -417,6 +826,12 @@ static void keylineAnchorStageToScreen(NSWindow *win, NSScreen *screen) {
     NSRect targetFrame = NSMakeRect(originX, originY, clampedW, clampedH);
     if (!NSEqualRects(win.frame, targetFrame)) {
         [win setFrame:targetFrame display:YES animate:NO];
+        if (gBackdropView) {
+            [gBackdropView syncSublayerFrames];
+            if ([gBackdropView.fillMaskLayer animationForKey:@"islandMorph"] == nil) {
+                [gBackdropView applyStaticPathForCurrentState];
+            }
+        }
     }
 }
 
@@ -528,8 +943,8 @@ static void keylineEmitPointerIfNeeded(BOOL inside, double localX, double localY
     }
     BOOL movedEnough = !gLastPointerInside
         || forceSync
-        || fabs(localX - gLastPointerX) >= 0.75
-        || fabs(localY - gLastPointerY) >= 0.75;
+        || fabs(localX - gLastPointerX) >= 2.0
+        || fabs(localY - gLastPointerY) >= 2.0;
     if (movedEnough) {
         gLastPointerInside = YES;
         gLastPointerX = localX;
@@ -544,8 +959,8 @@ static void keylineScheduleNativeHoverExpandIfNeeded(void) {
     int delayMs = MAX(60, MIN(gHoverDelayMs, 1500));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (tok != gHoverTimerToken || !gMouseInside || gStageActive || !gIslandEnabled) return;
-        // Order fixed-size WKWebView stage directly above the native pill BEFORE notifying JS -> ZERO blink & ZERO throttle!
-        keyline_island_set_stage_active(NULL, 1);
+        // Start native 120Hz GPU CoreAnimation spring immediately at t=0 BEFORE notifying JS!
+        keyline_island_morph_stage(NULL, 2, gRememberedExpandedW, gRememberedExpandedH, 15.0, 28.0, 1);
         if (gHoverExpandCallback) {
             gHoverExpandCallback();
         }
@@ -589,7 +1004,7 @@ static void keylineUpdateIslandHitState(BOOL forceSync) {
         if (gHoverCallback) gHoverCallback(inside ? 1 : 0);
     }
 
-    if (gStageActive && inside && win) {
+    if (gStageActive && gCurMorphMode > 0 && inside && win) {
         NSRect wf = win.frame;
         double localX = mouse.x - wf.origin.x;
         double localY = MAX(0.0, NSMaxY(wf) - mouse.y);
@@ -602,7 +1017,6 @@ static void keylineUpdateIslandHitState(BOOL forceSync) {
 
 static void keylineSyncIslandScreenIfNeeded(BOOL forceReposition) {
     if (!gIslandEnabled) return;
-    // Never yank the island onto another monitor while expanded, pinned, or mid-drag.
     if (!forceReposition && (gPointerDownInside || gIslandExpanded || gStageActive)) {
         return;
     }
@@ -643,7 +1057,7 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
             keylineUpdateIslandHitState(NO);
             if (type == NSEventTypeLeftMouseDown && !gStageActive && !gIslandExpanded && gMouseInside && gIslandEnabled) {
                 ++gHoverTimerToken;
-                keyline_island_set_stage_active(NULL, 1);
+                keyline_island_morph_stage(NULL, 2, gRememberedExpandedW, gRememberedExpandedH, 15.0, 28.0, 1);
                 if (gClickExpandCallback) gClickExpandCallback();
             } else if ((type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown)
                 && gIslandExpanded
@@ -674,7 +1088,7 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
                 keylineUpdateIslandHitState(NO);
                 if (type == NSEventTypeLeftMouseDown && inside && !gStageActive && !gIslandExpanded && gIslandEnabled) {
                     ++gHoverTimerToken;
-                    keyline_island_set_stage_active(NULL, 1);
+                    keyline_island_morph_stage(NULL, 2, gRememberedExpandedW, gRememberedExpandedH, 15.0, 28.0, 1);
                     if (gClickExpandCallback) gClickExpandCallback();
                 } else if (gIslandExpanded && !inside) {
                     if (gOutsideClickCallback) gOutsideClickCallback();
@@ -763,6 +1177,7 @@ void keyline_island_set_enabled(void *ns_window_ptr, int enabled, int initial_bo
     gIslandEnabled = enabled != 0;
     if (!gIslandEnabled) {
         gStageActive = NO;
+        gCurMorphMode = 0;
         gIslandExpanded = NO;
         gPointerDownInside = NO;
         gPointerInteractive = NO;
@@ -777,97 +1192,182 @@ void keyline_island_set_enabled(void *ns_window_ptr, int enabled, int initial_bo
         keylineAnchorBothToScreen(screen);
     }
     keylineEnsurePillWindow();
+    if (gIslandWindow) {
+        keylineEnsureBackdropHierarchy(gIslandWindow);
+    }
     [gPillWindow orderFrontRegardless];
 
     if (initial_boot && gIslandWindow) {
-        // On first WebView boot, briefly order in the fixed stage above the pill so WKWebView
-        // immediately runs React mount & hydration, then JS swaps cleanly to rest mode.
         gStageActive = YES;
+        gCurMorphMode = 0;
         double minHitW = keylineToEven(gPillWidth + gPillEarR * 2.0);
         gHitW = MAX(gHitW, minHitW);
         gHitH = MAX(gHitH, MAX(gPillBarH, 24.0));
         gHitY = 0.0;
         gHitX = MAX(0.0, floor((gIslandWindow.frame.size.width - gHitW) / 2.0));
+        if (gBackdropView) {
+            [gBackdropView animateToBodyW:gPillWidth
+                                    bodyH:gPillBarH
+                                     earR:gPillEarR
+                                     botR:keylinePillCornerR(gPillBarH, gPillEarR)
+                            expandedStyle:NO
+                               isCollapse:NO
+                                 animated:NO];
+        }
         [gIslandWindow orderFrontRegardless];
     } else {
         gStageActive = NO;
+        gCurMorphMode = 0;
         if (gIslandWindow) [gIslandWindow orderOut:nil];
     }
     keylineUpdateIslandHitState(YES);
 }
 
-void keyline_island_set_stage_active(void *ns_window_ptr, int mode) {
+void keyline_island_morph_stage(
+    void *ns_window_ptr,
+    int mode,
+    double width,
+    double height,
+    double ear_r,
+    double bot_r,
+    int animated
+) {
     if (ns_window_ptr) {
         gIslandWindow = (__bridge NSWindow *)ns_window_ptr;
     }
-    if (!gIslandEnabled) return;
+    if (!gIslandEnabled || !gIslandWindow) return;
+    keylineEnsureBackdropHierarchy(gIslandWindow);
 
     if (mode == 2) {
-        // Hide native pill underlay once WKWebView has started its CSS spring morph
-        if (gStageActive && gPillWindow) {
-            [gPillWindow orderOut:nil];
-        }
-        return;
+        gRememberedExpandedW = MAX(320.0, MIN(width, 760.0));
+        gRememberedExpandedH = MAX(140.0, MIN(height, 700.0));
     }
 
-    if (mode == 1) {
-        // Prepare expand/peek: order fixed-size WKWebView stage directly above the native pill
-        // without resizing NSWindow -> 0 resize, 0 flash!
+    if (mode > 0) {
         ++gStageToken;
+        BOOL wasStageActive = gStageActive;
+        BOOL sameTarget = wasStageActive
+            && gCurMorphMode == mode
+            && gBackdropView != nil
+            && fabs(gBackdropView.currentBodyW - width) < 1.5
+            && fabs(gBackdropView.currentBodyH - height) < 1.5;
+        if (sameTarget) {
+            return;
+        }
+
         gStageActive = YES;
+        gCurMorphMode = mode;
+        gIslandExpanded = (mode == 2);
+
         NSScreen *screen = keylineResolveIslandScreen(gFollowCursorDisplay ? 1 : 0);
-        if (screen && gIslandWindow) {
+        if (screen) {
             keylineAnchorStageToScreen(gIslandWindow, screen);
         }
-        if (gIslandWindow) {
-            // Keep at least the compact pill hit-rect active on frame 0 so gMouseInside never flickers NO.
-            double minHitW = keylineToEven(gPillWidth + gPillEarR * 2.0);
-            double minHitH = MAX(gPillBarH, 24.0);
-            if (gHitW < minHitW) {
-                gHitW = minHitW;
-                gHitX = MAX(0.0, floor((gIslandWindow.frame.size.width - gHitW) / 2.0));
-            }
-            if (gHitH < minHitH) {
-                gHitH = minHitH;
-            }
-            gHitY = 0.0;
+
+        // Immediately extend hit-rect to the target footprint so moving the cursor down
+        // into the expanding panel NEVER triggers a false mouse-exit mid-animation!
+        double stageW = gIslandWindow.frame.size.width;
+        double targetHitW = MIN(stageW, width + 28.0);
+        gHitW = MAX(gHitW, targetHitW);
+        gHitH = MAX(gHitH, height);
+        gHitY = 0.0;
+        gHitX = MAX(0.0, floor((stageW - gHitW) * 0.5));
+
+        if (!wasStageActive) {
+            // Start from pixel-exact pill geometry on frame 0 so handoff from gPillWindow is 100% invisible!
+            [gBackdropView animateToBodyW:gPillWidth
+                                    bodyH:gPillBarH
+                                     earR:gPillEarR
+                                     botR:keylinePillCornerR(gPillBarH, gPillEarR)
+                            expandedStyle:NO
+                               isCollapse:NO
+                                 animated:NO];
             gIslandWindow.level = NSMainMenuWindowLevel + 4;
             [gIslandWindow orderFrontRegardless];
+            if (gPillWindow) {
+                [gPillWindow orderOut:nil];
+            }
         }
+
+        [gBackdropView animateToBodyW:width
+                                bodyH:height
+                                 earR:ear_r
+                                 botR:bot_r
+                        expandedStyle:YES
+                           isCollapse:NO
+                             animated:(animated != 0)];
         keylineUpdateIslandHitState(YES);
         return;
     }
 
-    // mode == 0: Rest collapsed state -> show native tiny pill FIRST, then orderOut fixed WKWebView
-    // after 1 frame overlap so WindowServer never blinks AND screenshot tools see ZERO large box!
+    // mode == 0: Collapse smoothly back to pill silhouette, then silently hand off to tiny gPillWindow
     uint64_t tok = ++gStageToken;
-    gStageActive = NO;
+    int prevMode = gCurMorphMode;
+    gCurMorphMode = 0;
     gIslandExpanded = NO;
     gPointerInteractive = NO;
-    NSScreen *screen = keylineResolveIslandScreen(gFollowCursorDisplay ? 1 : 0);
-    if (screen) {
-        keylineAnchorPillToScreen(screen);
+
+    if (!gStageActive) {
+        if (gPillWindow) [gPillWindow orderFrontRegardless];
+        return;
     }
-    keylineEnsurePillWindow();
-    [gPillWindow orderFrontRegardless];
-    [gPillWindow displayIfNeeded];
+
+    double pillBotR = keylinePillCornerR(gPillBarH, gPillEarR);
+    BOOL shouldAnimate = (animated != 0) && (prevMode > 0);
+    [gBackdropView animateToBodyW:gPillWidth
+                            bodyH:gPillBarH
+                             earR:gPillEarR
+                             botR:pillBotR
+                    expandedStyle:NO
+                       isCollapse:YES
+                         animated:shouldAnimate];
+
+    double stageW = gIslandWindow.frame.size.width;
+    gHitW = keylineToEven(gPillWidth + gPillEarR * 2.0);
+    gHitH = MAX(gPillBarH, 24.0);
+    gHitY = 0.0;
+    gHitX = MAX(0.0, floor((stageW - gHitW) * 0.5));
     keylineUpdateIslandHitState(YES);
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(28 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        if (tok != gStageToken || gStageActive) return;
-        if (gIslandWindow) {
-            [gIslandWindow orderOut:nil];
+    int settleMs = shouldAnimate ? 310 : 16;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)settleMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (tok != gStageToken || gCurMorphMode > 0 || !gIslandEnabled) return;
+        gStageActive = NO;
+        NSScreen *screen = keylineResolveIslandScreen(gFollowCursorDisplay ? 1 : 0);
+        if (screen) {
+            keylineAnchorPillToScreen(screen);
         }
-        if (gFollowCursorDisplay) {
-            keylineSyncIslandScreenIfNeeded(NO);
-        }
+        keylineEnsurePillWindow();
+        [gPillWindow orderFrontRegardless];
+        [gPillWindow displayIfNeeded];
         keylineUpdateIslandHitState(YES);
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(24 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            if (tok != gStageToken || gStageActive || gCurMorphMode > 0) return;
+            if (gIslandWindow) {
+                [gIslandWindow orderOut:nil];
+            }
+            if (gFollowCursorDisplay) {
+                keylineSyncIslandScreenIfNeeded(NO);
+            }
+            keylineUpdateIslandHitState(YES);
+        });
     });
+}
+
+void keyline_island_set_stage_active(void *ns_window_ptr, int mode) {
+    if (mode == 0) {
+        keyline_island_morph_stage(ns_window_ptr, 0, gPillWidth, gPillBarH, gPillEarR, keylinePillCornerR(gPillBarH, gPillEarR), 0);
+    } else if (mode == 1) {
+        keyline_island_morph_stage(ns_window_ptr, 2, gRememberedExpandedW, gRememberedExpandedH, 15.0, 28.0, 1);
+    }
 }
 
 void keyline_island_sync_pill(
     double pill_width,
     double bar_height,
+    double expanded_width,
+    double expanded_height,
     int left_tone,
     const char *left_text,
     int right_tone,
@@ -876,18 +1376,37 @@ void keyline_island_sync_pill(
 ) {
     gPillWidth = MAX(140.0, MIN(pill_width, 520.0));
     gPillBarH = MAX(22.0, MIN(bar_height, 48.0));
+    if (expanded_width >= 320.0 && expanded_width <= 760.0) {
+        gRememberedExpandedW = expanded_width;
+    }
+    if (expanded_height >= 140.0 && expanded_height <= 700.0) {
+        gRememberedExpandedH = expanded_height;
+    }
+
+    NSString *leftStr = left_text ? [NSString stringWithUTF8String:left_text] : @"";
+    NSString *rightStr = right_text ? [NSString stringWithUTF8String:right_text] : @"";
+
     keylineEnsurePillWindow();
     gPillView.leftTone = left_tone;
-    gPillView.leftText = left_text ? [NSString stringWithUTF8String:left_text] : @"";
+    gPillView.leftText = leftStr;
     gPillView.rightTone = right_tone;
-    gPillView.rightText = right_text ? [NSString stringWithUTF8String:right_text] : @"";
+    gPillView.rightText = rightStr;
     gPillView.rightPercent = right_percent;
+
+    if (gBackdropView) {
+        gBackdropView.pillOverlayView.leftTone = left_tone;
+        gBackdropView.pillOverlayView.leftText = leftStr;
+        gBackdropView.pillOverlayView.rightTone = right_tone;
+        gBackdropView.pillOverlayView.rightText = rightStr;
+        gBackdropView.pillOverlayView.rightPercent = right_percent;
+    }
 
     NSScreen *screen = keylineResolveIslandScreen(gFollowCursorDisplay ? 1 : 0);
     if (screen) {
         keylineAnchorPillToScreen(screen);
     } else {
         [gPillView setNeedsDisplay:YES];
+        if (gBackdropView) [gBackdropView.pillOverlayView setNeedsDisplay:YES];
     }
     if (!gStageActive) {
         keylineUpdateIslandHitState(NO);
@@ -917,6 +1436,7 @@ void keyline_island_configure_window(void *ns_window_ptr) {
     win.ignoresMouseEvents = YES;
 
     keylineEnsurePillWindow();
+    keylineEnsureBackdropHierarchy(win);
     keylineInstallAcceptsFirstMouseForViewTree(win.contentView);
     keylineEnsureMouseMonitorsInstalled();
     keylineUpdateIslandHitState(YES);

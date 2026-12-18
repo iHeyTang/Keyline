@@ -270,6 +270,22 @@ test("summarizeRuntimeQuotaRings computes independent multi-group pools (Antigra
   assert.notEqual(dsh?.valueText, "DeepSeek H");
   assert.notEqual(dsh?.valueText, "DeepSeek");
 
+  // Installed but unauthenticated engines (e.g. Claude CLI installed locally without login) must be hidden!
+  const filteredWithAuth = summarizeRuntimeQuotaRings(
+    providers,
+    quotas,
+    6,
+    [
+      { providerId: "rt:codex", preset: "codex", status: "authenticated", checkedAt: 1 },
+      { providerId: "rt:agy", preset: "agy", status: "authenticated", checkedAt: 1 },
+      { providerId: "rt:claude", preset: "claude", status: "unauthenticated", checkedAt: 1 },
+      { providerId: "rt:dsh", preset: "dsh", status: "authenticated", checkedAt: 1 },
+    ],
+  );
+  assert.equal(filteredWithAuth.some((r) => r.providerId === "rt:claude"), false);
+  assert.equal(filteredWithAuth.some((r) => r.providerId === "rt:dsh"), true);
+  assert.equal(filteredWithAuth.length, 3);
+
   // When ALL groups in AGY hit 0%, it genuinely reports 0% danger
   const exhausted = summarizeRuntimeQuotaRings(
     [providers[0]],
@@ -423,8 +439,12 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   assert.match(tsx, /"dynamic-island-metrics"/);
   assert.match(tsx, /"dynamic-island-hover-expand"/);
   assert.match(tsx, /"dynamic_island_set_pointer_cursor"/);
-  assert.match(tsx, /"dynamic_island_set_stage_active"/);
+  assert.match(tsx, /"dynamic_island_morph_stage"/);
   assert.match(tsx, /"dynamic_island_sync_pill"/);
+  assert.match(tsx, /"runtime_auth_status"/);
+  assert.match(tsx, /chosenOptionId:\s*option\.id/);
+  assert.match(tsx, /isRejectApprovalOption/);
+  assert.match(tsx, /data-native-shell/);
   assert.match(tsx, /data-passive-hover/);
   assert.match(tsx, /settingsPage:\s*"dynamic-island"/);
   assert.match(tsx, /di-card-remove-btn/);
@@ -438,6 +458,10 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   assert.match(tsx, /di-qb-tile/);
   assert.match(tsx, /di-qb-strip/);
   assert.match(tsx, /shouldAutoExpandOnHover/);
+  // Time readout must precede the animated waveform so the waveform aligns cleanly down the right rail
+  const timeIdx = tsx.indexOf("formatIslandElapsedCompact(card.startedAt");
+  const waveIdx = tsx.indexOf("className=\"di-live-wave\"");
+  assert.ok(timeIdx > 0 && waveIdx > timeIdx, "Elapsed time must render to the left of di-live-wave");
   assert.doesNotMatch(tsx, /hoveredQuotaId/);
   assert.doesNotMatch(tsx, /section:\s*"partners"/);
   assert.doesNotMatch(css, /rgba\(255,\s*159,\s*10,\s*0\.07\)/);
