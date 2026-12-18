@@ -251,17 +251,16 @@ export function MobileTasksTab({
                       {projectName && <span className="m-pill is-muted">{projectName}</span>}
                     </div>
                     <div className="m-task-meta-pills">
-                      {sidebarStatus.railTag && (
-                        <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
-                          {sidebarStatus.railTag.label}
-                        </span>
-                      )}
                       {matter.subtaskCount > 0 && (
                         <span>
                           {matter.progressDone}/{matter.progressTotal || matter.subtaskCount}
                         </span>
                       )}
-                      {matter.artifactCount > 0 && <span>📎 {matter.artifactCount}</span>}
+                      {sidebarStatus.railTag && (
+                        <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
+                          {sidebarStatus.railTag.label}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
