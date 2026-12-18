@@ -99,6 +99,11 @@
   color: var(--keyline-text-primary);
 }
 
+.pw-head-icon-btn[data-active="true"] {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
+}
+
 .pw-head-icon-btn:disabled {
   opacity: 0.45;
   cursor: default;
@@ -697,10 +702,20 @@
 
 .pw-read-article {
   max-width: 760px;
+  min-width: 0;
   margin: 0 auto;
   font-size: 14px;
   line-height: 1.7;
   color: var(--keyline-text-primary);
+}
+
+.pw-doc-body[data-width="full"] .pw-read-article {
+  max-width: none;
+  width: 100%;
+}
+
+.pw-doc-body[data-width="full"] .pw-read-article .agent-markdown-table :is(th, td) {
+  max-width: none;
 }
 
 .pw-doc-meta-foot {
@@ -737,6 +752,11 @@
   font-size: 13px;
   line-height: 1.68;
   box-sizing: border-box;
+}
+
+.pw-doc-body[data-mode="edit"][data-width="constrained"] .pw-editor-textarea {
+  padding-left: max(28px, calc((100% - 760px) / 2));
+  padding-right: max(28px, calc((100% - 760px) / 2));
 }
 
 .pw-split-wrap {

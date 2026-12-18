@@ -20,6 +20,12 @@ import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
 import { agentInternalLink } from "./agent-links";
 import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
+import {
+  readWikiDocWidthMode,
+  toggleWikiDocWidthMode,
+  writeWikiDocWidthMode,
+  type WikiDocWidthMode,
+} from "./project-wiki-layout";
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import "./project-wiki.css";
 
@@ -196,6 +202,23 @@ function findNodeInTree(
   return refGroup ? search(refGroup.nodes) : null;
 }
 
+function WikiDocWidthGlyph({ fullWidth }: { fullWidth: boolean }) {
+  return fullWidth ? (
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 3v10" />
+      <path d="M1.8 8h3.8M3.8 6.1 5.7 8 3.8 9.9" />
+      <path d="M14.2 8h-3.8M12.2 6.1 10.3 8l1.9 1.9" />
+    </svg>
+  ) : (
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 3.2v9.6M14 3.2v9.6" />
+      <path d="M4.5 8h7" />
+      <path d="m6.3 6.1-1.9 1.9 1.9 1.9" />
+      <path d="m9.7 6.1 1.9 1.9-1.9 1.9" />
+    </svg>
+  );
+}
+
 function ProjectLibraryFileGlyph({ node }: { node: ProjectWikiNode }) {
   if (node.fileKind !== "asset") {
     return (
@@ -338,6 +361,7 @@ export function ProjectWikiView({
   const [docLoading, setDocLoading] = useState(false);
   const [importingFiles, setImportingFiles] = useState(false);
   const [viewMode, setViewMode] = useState<"read" | "edit" | "split">("read");
+  const [docWidthMode, setDocWidthMode] = useState<WikiDocWidthMode>(() => readWikiDocWidthMode());
   const [draftContent, setDraftContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [statusNote, setStatusNote] = useState<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
@@ -366,6 +390,14 @@ export function ProjectWikiView({
   const lastSeenProjectIdRef = useRef<string>(project.id);
 
   const isDirty = Boolean(doc && !doc.readonly && draftContent !== doc.content);
+
+  const handleToggleDocWidth = useCallback(() => {
+    setDocWidthMode((prev) => {
+      const next = toggleWikiDocWidthMode(prev);
+      writeWikiDocWidthMode(next);
+      return next;
+    });
+  }, []);
 
   const loadTree = useCallback(async () => {
     setTreeLoading(true);
@@ -1566,6 +1598,32 @@ export function ProjectWikiView({
               </Button>
             )}
 
+            {!activeAsset && doc && (
+              <Tooltip
+                content={docWidthMode === "full"
+                  ? tr("切换为限宽显示", "Switch to standard width")
+                  : tr("切换为全宽显示", "Switch to full width")}
+                placement="down"
+                renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pw-head-icon-btn"
+                    data-width-toggle="true"
+                    data-width-mode={docWidthMode}
+                    data-active={docWidthMode === "full" || undefined}
+                    aria-pressed={docWidthMode === "full"}
+                    aria-label={docWidthMode === "full"
+                      ? tr("切换为限宽显示", "Switch to standard width")
+                      : tr("切换为全宽显示", "Switch to full width")}
+                    onClick={handleToggleDocWidth}
+                  >
+                    <WikiDocWidthGlyph fullWidth={docWidthMode === "full"} />
+                  </button>
+                )}
+              />
+            )}
+
             {!activeAsset && doc && !doc.readonly && (
               <Tooltip content={tr("版本历史与健康巡检", "Version History & Health Audit")} placement="down" renderAnchor={(props) => (
                 <button
@@ -1723,7 +1781,7 @@ export function ProjectWikiView({
           );
         })}
 
-        <div className="pw-doc-body" data-mode={activeAsset ? "asset" : viewMode}>
+        <div className="pw-doc-body" data-mode={activeAsset ? "asset" : viewMode} data-width={docWidthMode}>
           {activeAsset ? (
             <div className="pw-asset-stage">
               <WorkspaceFilePreview
