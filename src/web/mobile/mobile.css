@@ -1103,15 +1103,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   line-height: 20px;
 }
 
-.m-task-meta-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  color: var(--m-text-3);
-  font-variant-numeric: tabular-nums;
-}
-
 /* ---------- Chat & Thread Stream (Desktop agent.css Paper Flow) ---------- */
 .m-chat-stream-stage {
   position: relative;
