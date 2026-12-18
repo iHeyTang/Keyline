@@ -413,6 +413,16 @@ test("Full SPI closed-loop with Keyline-Worktree-Env v0.4.0: multi-repo detectio
     assert.ok(activityContribs.context.activity.urls?.includes("https://gitlab.example.com/team/web-client/-/merge_requests/42"));
     assert.equal(activityContribs.context.pluginContext?.["worktree.taskGroup"], "auto-trace");
     assert.ok(activityContribs.badges.some((b) => b.id === "worktree-task-detected" && b.label.includes("auto-trace")));
+    assert.equal(
+      activityContribs.badges.filter((b) => b.action?.kind === "open_panel" && b.action.panelId === "worktrees").length,
+      1,
+      "static fallback badge targeting the same worktrees panel must not duplicate dynamic worktree-task-detected badge",
+    );
+    assert.equal(
+      activityContribs.badges.some((b) => b.id === "worktree-multirepo"),
+      false,
+      "worktree-multirepo fallback must be deduplicated when worktree-task-detected is active",
+    );
   } finally {
     engine.close();
     store.close();

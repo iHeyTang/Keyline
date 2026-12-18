@@ -7127,20 +7127,28 @@
   color: var(--keyline-status-error);
 }
 
+.pp-header-project-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  margin-right: -2px;
+}
+
 .pp-header-project-btn {
   appearance: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 168px;
-  height: 27px;
-  padding: 0 9px;
+  max-width: 136px;
+  height: 24px;
+  padding: 0 6px;
   border: 0;
-  border-radius: var(--keyline-radius-pill, 999px);
+  border-radius: 6px;
   background: transparent;
   color: var(--keyline-text-secondary);
   font-family: var(--keyline-font-sans);
-  font-size: var(--keyline-font-size-caption, 12px);
+  font-size: 12.5px;
   font-weight: var(--keyline-font-weight-medium, 500);
   line-height: 1;
   white-space: nowrap;
@@ -7148,20 +7156,14 @@
   transition: background-color 110ms ease, color 110ms ease;
 }
 
-.pp-header-project-btn[data-assigned="true"] {
-  background: var(--pp-surface-control);
-  color: var(--keyline-text-primary);
+.pp-header-project-btn[data-readonly="true"] {
+  cursor: default;
 }
 
-.pp-header-project-btn:hover,
+.pp-header-project-btn:not([data-readonly="true"]):hover,
 .pp-header-project-btn[data-open="true"] {
   background: var(--pp-row-hover);
   color: var(--keyline-text-primary);
-}
-
-.pp-header-project-btn[data-assigned="true"]:hover,
-.pp-header-project-btn[data-assigned="true"][data-open="true"] {
-  background: var(--pp-row-selected);
 }
 
 .pp-header-project-btn:focus-visible {
@@ -7176,9 +7178,17 @@
   white-space: nowrap;
 }
 
-.pp-header-project-caret {
+.pp-header-project-sep {
   flex: none;
-  opacity: 0.58;
+  color: var(--pp-ink-faint);
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.65;
+  user-select: none;
+}
+
+.pp-shell-main-head[data-compact="true"] .pp-header-project-btn {
+  max-width: 88px;
 }
 
 .pp-task-drag-ghost {

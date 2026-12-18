@@ -2697,7 +2697,13 @@ export class KeylinePluginRegistry {
         if (!badge.targetPanelId) continue;
         if (!evaluateWhenClause(badge.when, snapshot)) continue;
         const alreadyDynamic = badges.some(
-          (existing) => existing.pluginSlug === slug && (existing.id === badge.id || existing.id.startsWith(`${badge.id}:`)),
+          (existing) => existing.pluginSlug === slug && (
+            existing.id === badge.id
+            || existing.id.startsWith(`${badge.id}:`)
+            || (existing.action?.kind === "open_panel"
+              && existing.action.pluginSlug === slug
+              && existing.action.panelId === badge.targetPanelId)
+          ),
         );
         if (alreadyDynamic) continue;
         const rawLabel = badge.label || manifest.shortName || manifest.name;
