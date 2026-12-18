@@ -13,7 +13,11 @@ import {
   type RuntimeCatalogEntry,
 } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
-import { readProviderSlotLabel, readProviderSlotRole } from "../panels/runtime-provider-picker";
+import {
+  isOAuthLikeSlot,
+  readProviderSlotLabel,
+  readProviderSlotRole,
+} from "../panels/runtime-provider-picker";
 import { useI18n } from "../shared/i18n";
 import { SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
@@ -55,7 +59,7 @@ function readSlotEnv(provider?: RuntimeProviderRecord | null): Record<string, st
   return out;
 }
 
-function ShieldIcon() {
+function ComplianceInfoIcon() {
   return (
     <svg
       width="13"
@@ -63,13 +67,14 @@ function ShieldIcon() {
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.45"
+      strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d="M8 2.1 13 4v3.8c0 3-2.1 5.3-5 6.1-2.9-.8-5-3.1-5-6.1V4l5-1.9Z" />
-      <path d="m6 8.2 1.4 1.4 2.8-2.9" />
+      <path d="M8 2.2 14 13H2L8 2.2Z" />
+      <path d="M8 6.1v3.2" />
+      <circle cx="8" cy="11.2" r="0.6" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -157,14 +162,18 @@ export function RuntimeSlotEditorModal({
     setSaving(false);
 
     if (target.mode === "create") {
-      const defaultAuth: Exclude<RuntimeSlotAuthMode, "default"> = entrySpec.oauthIsolation
-        ? "oauth_isolated"
-        : presets.length > 0
-          ? "api_key"
-          : "custom_env";
+      // Strict compliance default: prioritize pay-as-you-go API Key first (with fallback_only
+      // when primary is a subscription/OAuth account), then custom env, then bind-only OAuth.
+      const defaultAuth: Exclude<RuntimeSlotAuthMode, "default"> = presets.length > 0
+        ? "api_key"
+        : "custom_env";
+      const primaryIsOAuth = isOAuthLikeSlot(target.provider);
+      const defaultRole: RuntimeSlotRole = defaultAuth === "api_key" && primaryIsOAuth
+        ? "fallback_only"
+        : "active";
       setAuthMode(defaultAuth);
       setSlotLabel("");
-      setPoolRole("active");
+      setPoolRole(defaultRole);
       setPresetIdx(0);
       setApiKeyInput("");
       setApiKeyExistingPreview("");
@@ -189,7 +198,8 @@ export function RuntimeSlotEditorModal({
           ? cfg.slotLabel.trim()
           : (target.isPrimary ? "" : readProviderSlotLabel(target.provider)),
       );
-      setPoolRole(readProviderSlotRole(target.provider));
+      const loadedRole = readProviderSlotRole(target.provider);
+      setPoolRole(effectiveMode === "oauth_isolated" && loadedRole === "fallback_only" ? "active" : loadedRole);
       setModelInput(typeof cfg.model === "string" ? cfg.model : "");
       setCommandInput(target.provider.command ?? "");
       setShowAdvanced(false);
@@ -249,6 +259,11 @@ export function RuntimeSlotEditorModal({
   const handleModeSwitch = (nextMode: Exclude<RuntimeSlotAuthMode, "default">) => {
     setAuthMode(nextMode);
     setFormError("");
+    if (nextMode === "oauth_isolated") {
+      setPoolRole("active");
+    } else if (nextMode === "api_key" && isOAuthLikeSlot(target.provider)) {
+      setPoolRole("fallback_only");
+    }
     if (nextMode === "custom_env") {
       setEnvRows((prev) => (prev.length === 0 ? [{ key: "", value: "" }] : prev));
     } else {
@@ -310,7 +325,7 @@ export function RuntimeSlotEditorModal({
           preset: target.entry.preset,
           slotLabel: cleanLabel,
           authMode,
-          poolRole,
+          poolRole: authMode === "oauth_isolated" ? "active" : poolRole,
           ...(cleanCmd ? { command: cleanCmd } : {}),
           ...(modelInput.trim() ? { model: modelInput.trim() } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
@@ -372,7 +387,7 @@ export function RuntimeSlotEditorModal({
         const saved = await workspaceRpc<RuntimeProviderRecord>("runtime_slot_update", {
           providerId: target.provider.id,
           slotLabel: cleanLabel,
-          poolRole,
+          poolRole: existingRawAuth === "oauth_isolated" && poolRole === "fallback_only" ? "active" : poolRole,
           model: modelInput.trim() || null,
           ...(cleanCmd && cleanCmd !== target.provider.command ? { command: cleanCmd } : {}),
           ...(Object.keys(envPatch).length > 0 ? { envPatch } : {}),
@@ -387,20 +402,26 @@ export function RuntimeSlotEditorModal({
     }
   };
 
+  const isIsolatedOAuthSlot = isEdit ? existingRawAuth === "oauth_isolated" : authMode === "oauth_isolated";
   const titleText = isEdit
     ? tr("编辑 {name} 槽位", "Edit {name} Slot", { name: target.entry.shortName })
-    : tr("添加 {name} 账号", "Add {name} Account", { name: target.entry.shortName });
+    : tr("添加 {name} 槽位", "Add {name} Slot", { name: target.entry.shortName });
 
-  const roleChoices: Array<{ id: RuntimeSlotRole; label: string }> = isEdit
+  const roleChoices: Array<{ id: RuntimeSlotRole; label: string }> = isIsolatedOAuthSlot
     ? [
-      { id: "active", label: tr("参与轮换", "Active") },
-      { id: "fallback_only", label: tr("仅兜底", "Fallback") },
+      { id: "active", label: tr("启用（仅绑定）", "Enabled (Bind-Only)") },
       { id: "disabled", label: tr("停用", "Off") },
     ]
-    : [
-      { id: "active", label: tr("参与轮换", "Active") },
-      { id: "fallback_only", label: tr("仅限流兜底", "Fallback Only") },
-    ];
+    : isEdit
+      ? [
+        { id: "active", label: tr("参与轮换", "Active") },
+        { id: "fallback_only", label: tr("仅兜底", "Fallback") },
+        { id: "disabled", label: tr("停用", "Off") },
+      ]
+      : [
+        { id: "fallback_only", label: tr("仅限流兜底", "Fallback Only") },
+        { id: "active", label: tr("参与轮换", "Active") },
+      ];
 
   const primaryActionLabel = saving
     ? tr("保存中…", "Saving…")
@@ -474,10 +495,12 @@ export function RuntimeSlotEditorModal({
             <span className="rt-slot-hero-title">{titleText}</span>
             <span className="rt-slot-hero-sub">
               {isEdit
-                ? tr("修改该槽位的显示名称、轮换角色或独立参数。", "Update slot label, rotation role, or isolated overrides.")
-                : tr("加入 {name} 引擎池，自动均衡分摊并在限流时接力。", "Joins the {name} pool for automatic rotation and rate-limit failover.", {
-                  name: target.entry.shortName,
-                })}
+                ? (isIsolatedOAuthSlot
+                  ? tr("修改该独立 OAuth 槽位的显示名称、启停状态或模型覆盖（不参与自动轮换）。", "Update this isolated OAuth slot's alias, status, or model override (bind-only).")
+                  : tr("修改该槽位的显示名称、轮换角色或独立参数。", "Update slot label, rotation role, or isolated overrides."))
+                : isIsolatedOAuthSlot
+                  ? tr("创建独立隔离目录，仅用于按伙伴/项目单独绑定，不参与自动轮换。", "Creates an isolated directory strictly for per-partner binding without automatic rotation.")
+                  : tr("添加按量 API Key 或自定义凭据，支持主账号限流兜底与多密钥均衡。", "Add a pay-as-you-go API key or custom credential for compliant fallback or multi-key balancing.")}
             </span>
           </div>
         </div>
@@ -502,21 +525,10 @@ export function RuntimeSlotEditorModal({
       )}
     >
       <form id="rt-slot-editor-form" className="rt-slot-form" onSubmit={(e) => { void handleSubmit(e); }}>
-        {/* Full-width native macOS segmented control */}
+        {/* Full-width native macOS segmented control (API Key prioritized first for compliance) */}
         {!isEdit && (
           <div className="rt-slot-seg-wrap">
             <div className="rt-slot-segmented" role="tablist" aria-label={tr("接入方式", "Slot mode")}>
-              {hasOAuthIsolation && (
-                <button
-                  type="button"
-                  role="tab"
-                  className="rt-slot-seg-btn"
-                  aria-selected={authMode === "oauth_isolated"}
-                  onClick={() => handleModeSwitch("oauth_isolated")}
-                >
-                  {tr("独立登录账号", "Isolated Account")}
-                </button>
-              )}
               {apiKeyPresets.length > 0 && (
                 <button
                   type="button"
@@ -537,6 +549,17 @@ export function RuntimeSlotEditorModal({
               >
                 {tr("自定义环境", "Custom Env")}
               </button>
+              {hasOAuthIsolation && (
+                <button
+                  type="button"
+                  role="tab"
+                  className="rt-slot-seg-btn"
+                  aria-selected={authMode === "oauth_isolated"}
+                  onClick={() => handleModeSwitch("oauth_isolated")}
+                >
+                  {tr("独立绑定账号", "Isolated Bind")}
+                </button>
+              )}
             </div>
             {!hasOAuthIsolation && spec.oauthUnsupportedNote && (
               <p className="rt-slot-footnote">{spec.oauthUnsupportedNote}</p>
@@ -557,7 +580,9 @@ export function RuntimeSlotEditorModal({
               value={slotLabel}
               placeholder={isPrimary
                 ? tr("可选，留空显示「默认账号」", "Optional, defaults to \"Default\"")
-                : tr("如：公司 Pro、个人号 2", "e.g. Work Pro, Personal #2")}
+                : isIsolatedOAuthSlot
+                  ? tr("如：公司 Team 号、项目专用号", "e.g. Work Team, Dedicated Account")
+                  : tr("如：按量 API 兜底、公司 API Key", "e.g. API Fallback, Work API Key")}
               maxLength={60}
               autoFocus
               disabled={saving}
@@ -566,23 +591,33 @@ export function RuntimeSlotEditorModal({
           </div>
 
           <div className="rt-slot-row">
-            <span className="rt-slot-row-label">{tr("轮换角色", "Pool Role")}</span>
-            <div className="rt-slot-role-pills" role="radiogroup" aria-label={tr("轮换角色", "Pool role")}>
-              {roleChoices.map((choice) => (
-                <button
-                  key={choice.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={poolRole === choice.id}
-                  className="rt-slot-role-pill"
-                  data-active={poolRole === choice.id || undefined}
-                  disabled={saving}
-                  onClick={() => setPoolRole(choice.id)}
-                >
-                  {choice.label}
-                </button>
-              ))}
-            </div>
+            <span className="rt-slot-row-label">
+              {isIsolatedOAuthSlot
+                ? tr("调度模式", "Scheduling")
+                : tr("轮换角色", "Pool Role")}
+            </span>
+            {isIsolatedOAuthSlot && !isEdit ? (
+              <span className="rt-slot-readonly-val">
+                {tr("仅伙伴独立绑定（不参与轮换）", "Partner Bind-Only (No Auto-Rotation)")}
+              </span>
+            ) : (
+              <div className="rt-slot-role-pills" role="radiogroup" aria-label={tr("轮换角色", "Pool role")}>
+                {roleChoices.map((choice) => (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={poolRole === choice.id}
+                    className="rt-slot-role-pill"
+                    data-active={poolRole === choice.id || undefined}
+                    disabled={saving}
+                    onClick={() => setPoolRole(choice.id)}
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Mode-specific integrated rows */}
@@ -675,14 +710,18 @@ export function RuntimeSlotEditorModal({
           </div>
         )}
 
-        {/* Quiet isolation note for OAuth mode (no heavy blue box) */}
-        {authMode === "oauth_isolated" && spec.oauthIsolation && (
-          <div className="rt-slot-quiet-note">
-            <ShieldIcon />
+        {/* Strict compliance notice for isolated OAuth mode */}
+        {isIsolatedOAuthSlot && (
+          <div className="rt-slot-quiet-note" data-tone="warn">
+            <ComplianceInfoIcon />
             <span>
-              {tr("独立目录隔离（{envVar}），不会覆盖或影响现有登录。", "Isolated via {envVar} so your existing sign-in stays untouched.", {
-                envVar: spec.oauthIsolation.envVar,
-              })}
+              {tr(
+                "合规隔离模式{envPart}：仅用于不同伙伴或项目按需独立绑定（如公司与个人账号分离），不会参与同厂商自动轮换或限流接力。同机多消费订阅号混用存在上游封控风险，扩容请优先使用 API Key 兜底或跨引擎备选。",
+                "Strict compliance mode{envPart}: strictly for per-partner/project binding (e.g. Work vs Personal) and excluded from same-vendor rotation or failover. Avoid pooling multiple consumer subscriptions on one machine; scale via pay-as-you-go API Keys or cross-engine fallback.",
+                {
+                  envPart: spec.oauthIsolation ? `（${spec.oauthIsolation.envVar}）` : "",
+                },
+              )}
               {isEdit && typeof existingCfg.isolatedDir === "string" && (
                 <>
                   {" · "}
@@ -695,9 +734,9 @@ export function RuntimeSlotEditorModal({
           </div>
         )}
 
-        {poolRole === "fallback_only" && (
+        {!isIsolatedOAuthSlot && poolRole === "fallback_only" && (
           <p className="rt-slot-footnote">
-            {tr("设为「仅兜底」后，常规槽位正常时不会消耗此槽位，仅在常规槽位全部限流或不可用时自动顶上。", "Fallback-only slots stay idle while active slots are healthy and only step in when active slots are rate-limited or unavailable.")}
+            {tr("推荐用于「主订阅 + API Key 兜底」：主账号正常时不消耗此密钥，仅在触发限流或不可用时自动顶上，零多号风控风险。", "Recommended for \"Main Subscription + API Key Fallback\": stays idle while primary is healthy and steps in only on rate limits.")}
           </p>
         )}
 
@@ -871,7 +910,7 @@ export function RuntimePoolPolicyModal({
               {tr("{name} 轮换与冷却设置", "{name} Rotation & Cooldown", { name: target.entry.shortName })}
             </span>
             <span className="rt-slot-hero-sub">
-              {tr("控制多个槽位间的任务分派节奏与限流恢复行为。", "Control how tasks rotate and cool down across slots for this runtime.")}
+              {tr("仅作用于默认主凭据与 API Key / 自定义环境槽位；独立 OAuth 账号始终仅按伙伴绑定。", "Applies only to default + API Key / custom env slots; isolated OAuth accounts remain strictly bind-only.")}
             </span>
           </div>
         </div>

@@ -8685,6 +8685,9 @@ export class AgentEngine {
     if (authMode === "oauth_isolated" && !multiSlotSpec.oauthIsolation) {
       throw new Error(multiSlotSpec.oauthUnsupportedNote ?? "该引擎不支持独立 OAuth 目录隔离，请使用 API Key 或自定义环境变量模式。");
     }
+    if (authMode === "oauth_isolated" && poolRole === "fallback_only") {
+      throw new Error("独立 OAuth 槽位仅用于按伙伴独立绑定，不参与限流自动兜底或轮换；如需自动兜底请添加 API Key 槽位。");
+    }
 
     const allProviders = this.listExternalProviders();
     const siblings = getPresetPoolSlots(allProviders, preset);
@@ -8706,6 +8709,9 @@ export class AgentEngine {
         const cleanVal = v.trim();
         if (!cleanVal) continue;
         const validKey = validateEnvKey(k);
+        if (preset === "gemini" && validKey === "GEMINI_CLI_HOME") {
+          throw new Error("为避免触发 Google 同机多 OAuth 环境风控，不允许为 Gemini CLI 槽位配置 GEMINI_CLI_HOME；请使用 GEMINI_API_KEY 或 Vertex AI 凭据。");
+        }
         if (/[\u0000\r\n]/.test(cleanVal)) {
           throw new Error(`环境变量「${validKey}」的值不能包含换行符或控制字符。`);
         }
@@ -8822,6 +8828,9 @@ export class AgentEngine {
       if (!VALID_SLOT_ROLES.includes(cleanRole as "active" | "fallback_only" | "disabled")) {
         throw new Error("无效的槽位轮换角色。");
       }
+      if (meta.authMode === "oauth_isolated" && cleanRole === "fallback_only") {
+        throw new Error("独立 OAuth 槽位仅用于按伙伴独立绑定，不参与限流自动兜底或轮换；如需自动兜底请添加 API Key 槽位。");
+      }
       nextConfig.poolRole = cleanRole;
     }
 
@@ -8844,6 +8853,7 @@ export class AgentEngine {
           protectedKeys.add(extra.envVar);
         }
       }
+      const existingPreset = (existing.preset ?? entry?.preset)?.toLowerCase();
       for (const [rawKey, rawVal] of Object.entries(args.envPatch as Record<string, unknown>)) {
         const validKey = validateEnvKey(rawKey);
         if (protectedKeys.has(validKey)) continue;
@@ -8851,6 +8861,9 @@ export class AgentEngine {
           delete mergedEnv[validKey];
         } else if (typeof rawVal === "string") {
           const cleanVal = rawVal.trim();
+          if (existingPreset === "gemini" && validKey === "GEMINI_CLI_HOME" && cleanVal) {
+            throw new Error("为避免触发 Google 同机多 OAuth 环境风控，不允许为 Gemini CLI 槽位配置 GEMINI_CLI_HOME；请使用 GEMINI_API_KEY 或 Vertex AI 凭据。");
+          }
           if (/[\u0000\r\n]/.test(cleanVal)) {
             throw new Error(`环境变量「${validKey}」的值不能包含换行符或控制字符。`);
           }

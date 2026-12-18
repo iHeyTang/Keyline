@@ -133,7 +133,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
             content: 'cli_auth_credentials_store = "file"\n',
           },
         ],
-        hint: "通过官方 CODEX_HOME 环境变量与文件凭据存储隔离登录态、配置与会话。",
+        hint: "通过官方 CODEX_HOME 环境变量与文件凭据存储隔离登录态与配置，仅用于按伙伴独立绑定（如公司号 / 个人号），不参与同厂商自动轮换。",
       },
       apiKeyPresets: [
         {
@@ -174,7 +174,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       supported: true,
       oauthIsolation: {
         envVar: "CLAUDE_CONFIG_DIR",
-        hint: "通过官方 CLAUDE_CONFIG_DIR 环境变量隔离登录授权、配置与会话（macOS 钥匙串按目录自动分槽）。",
+        hint: "通过官方 CLAUDE_CONFIG_DIR 环境变量隔离登录授权与配置（macOS 钥匙串按目录自动分槽），仅用于按伙伴独立绑定，不参与同厂商自动轮换。",
       },
       apiKeyPresets: [
         {
@@ -217,16 +217,13 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     usagePageUrl: "https://aistudio.google.com/usage",
     multiSlotSpec: {
       supported: true,
-      oauthIsolation: {
-        envVar: "GEMINI_CLI_HOME",
-        hint: "通过官方 GEMINI_CLI_HOME 环境变量将 .gemini 配置与 Google OAuth 凭据隔离到独立目录。",
-      },
       apiKeyPresets: [
         {
           label: "Gemini API Key",
           apiKeyEnvVar: "GEMINI_API_KEY",
         },
       ],
+      oauthUnsupportedNote: "为避免触发 Google 同机多 OAuth 环境风控，Gemini CLI 仅保留本机默认登录；多槽位与限流兜底请使用 Gemini API Key（AI Studio / Vertex AI 按量计费）。",
     },
     supportsResume: true,
     supportsMcp: true,
@@ -352,7 +349,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       oauthIsolation: {
         envVar: "OPENCODE_CONFIG_DIR",
         extraEnvVars: [{ envVar: "XDG_DATA_HOME", subdir: "data" }],
-        hint: "通过官方 OPENCODE_CONFIG_DIR 与 XDG_DATA_HOME 隔离配置与 auth 凭据库。",
+        hint: "通过官方 OPENCODE_CONFIG_DIR 与 XDG_DATA_HOME 隔离配置与凭据库，仅用于按伙伴独立绑定；如需自动轮换请使用 API Key 槽位。",
       },
       apiKeyPresets: [
         {
@@ -394,7 +391,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       supported: true,
       oauthIsolation: {
         envVar: "HERMES_HOME",
-        hint: "通过官方 HERMES_HOME 隔离配置文件、.env 凭据与登录状态。",
+        hint: "通过官方 HERMES_HOME 隔离配置文件与登录状态，仅用于按伙伴独立绑定；如需自动轮换请使用 API Key 槽位。",
       },
       apiKeyPresets: [
         {
@@ -491,7 +488,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       supported: true,
       oauthIsolation: {
         envVar: "GOOSE_CONFIG_DIR",
-        hint: "通过官方 GOOSE_CONFIG_DIR 隔离配置文件与提供商设置。",
+        hint: "通过官方 GOOSE_CONFIG_DIR 隔离配置文件与提供商设置，仅用于按伙伴独立绑定；如需自动轮换请使用 API Key 槽位。",
       },
       apiKeyPresets: [
         {
@@ -532,7 +529,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       supported: true,
       oauthIsolation: {
         envVar: "CLINE_DIR",
-        hint: "通过官方 CLINE_DIR 隔离配置与认证存储目录。",
+        hint: "通过官方 CLINE_DIR 隔离配置与认证存储目录，仅用于按伙伴独立绑定；如需自动轮换请使用 API Key 槽位。",
       },
       apiKeyPresets: [
         {
@@ -839,7 +836,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       supported: true,
       oauthIsolation: {
         envVar: "KIMI_CODE_HOME",
-        hint: "通过官方 KIMI_CODE_HOME 隔离配置文件与登录状态。",
+        hint: "通过官方 KIMI_CODE_HOME 隔离配置文件与登录状态，仅用于按伙伴独立绑定，不参与同厂商自动轮换。",
       },
       apiKeyPresets: [
         {

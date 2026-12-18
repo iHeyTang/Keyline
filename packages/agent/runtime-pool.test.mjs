@@ -10,11 +10,16 @@ import {
   DEFAULT_RUNTIME_PRESET_POOL_POLICY,
   RuntimePoolScheduler,
   ensureIsolatedSlotDir,
+  isOAuthIsolatedSlot,
+  isOAuthSubscriptionSlot,
+  isSameVendorOAuthFallbackBlocked,
+  isSlotEligibleForAutoPool,
   mergePreservedProviderConfig,
   mergeRuntimePoolPolicyPatch,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
 } from "./runtime-pool.ts";
+import { RuntimeQuotaService } from "./runtime-quota.ts";
 
 function makeProvider(id, preset, overrides = {}) {
   return {
@@ -32,11 +37,10 @@ function makeProvider(id, preset, overrides = {}) {
 
 describe("runtime multi-slot catalog specs & directory isolation", () => {
   it("declares official OAuth isolation, API Key presets, and explicit unsupported engines accurately", () => {
-    // Official isolated OAuth directory support
+    // Official isolated OAuth directory support (strict compliance: bind-only isolation; Gemini excluded to avoid Google OAuth ban risk)
     for (const [preset, expectedEnv] of [
       ["codex", "CODEX_HOME"],
       ["claude", "CLAUDE_CONFIG_DIR"],
-      ["gemini", "GEMINI_CLI_HOME"],
       ["opencode", "OPENCODE_CONFIG_DIR"],
       ["kimi", "KIMI_CODE_HOME"],
       ["hermes", "HERMES_HOME"],
@@ -48,6 +52,13 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
       assert.equal(spec.oauthIsolation?.envVar, expectedEnv, `${preset} should use ${expectedEnv}`);
     }
 
+    // Gemini CLI must NOT expose OAuth directory isolation (API Key / Vertex fallback only)
+    const geminiSpec = getRuntimeMultiSlotSpec("gemini");
+    assert.equal(geminiSpec.supported, true, "gemini should still support API key multi-slot");
+    assert.equal(geminiSpec.oauthIsolation, undefined, "gemini must not allow isolated OAuth dirs");
+    assert.ok(geminiSpec.apiKeyPresets?.some((p) => p.apiKeyEnvVar === "GEMINI_API_KEY"));
+    assert.ok(geminiSpec.oauthUnsupportedNote?.includes("Google"));
+
     // Codex seeds file-based credential store to avoid macOS Keychain collision across CODEX_HOME dirs
     const codexSpec = getRuntimeMultiSlotSpec("codex");
     assert.ok(
@@ -58,8 +69,8 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     const opencodeSpec = getRuntimeMultiSlotSpec("opencode");
     assert.ok(opencodeSpec.oauthIsolation?.extraEnvVars?.some((e) => e.envVar === "XDG_DATA_HOME"));
 
-    // API-key-only multi-slot engines (no fake OAuth directory isolation)
-    for (const preset of ["cursor", "copilot", "qwen", "droid", "amp"]) {
+    // API-key-only multi-slot engines (no OAuth directory isolation)
+    for (const preset of ["gemini", "cursor", "copilot", "qwen", "droid", "amp"]) {
       const spec = getRuntimeMultiSlotSpec(preset);
       assert.equal(spec.supported, true, `${preset} should support multi-slot via API key/env`);
       assert.equal(spec.oauthIsolation, undefined, `${preset} should not claim fake OAuth isolation`);
@@ -308,6 +319,109 @@ describe("RuntimePoolScheduler rotation & failover strategies", () => {
     assert.deepEqual(customRes1.chain.map((p) => p.id), [customA.id, customB.id]);
     assert.deepEqual(customRes2.chain.map((p) => p.id), [customA.id, customB.id]);
   });
+
+  it("strict compliance: excludes oauth_isolated slots from auto-pooling, failover, cross-engine expansion, and manual same-vendor OAuth chaining", () => {
+    const scheduler = new RuntimePoolScheduler();
+    const primaryOAuth = makeProvider("rt:codex", "codex", {
+      name: "Codex CLI",
+      config: { poolOrder: 0 },
+      createdAt: 1,
+    });
+    const isolatedWorkOAuth = makeProvider("rt:codex:work", "codex", {
+      name: "Codex · 公司 Team",
+      config: { slotLabel: "公司 Team", authMode: "oauth_isolated", poolRole: "active", poolOrder: 10 },
+      createdAt: 2,
+    });
+    const apiKeyBackup = makeProvider("rt:codex:api", "codex", {
+      name: "Codex · API 兜底",
+      config: {
+        slotLabel: "API 兜底",
+        authMode: "api_key",
+        poolRole: "fallback_only",
+        poolOrder: 20,
+        env: { OPENAI_API_KEY: "sk-test-123" },
+      },
+      createdAt: 3,
+    });
+    const claudePrimary = makeProvider("rt:claude", "claude", { name: "Claude Code CLI", createdAt: 4 });
+    const claudeIsolated = makeProvider("rt:claude:work", "claude", {
+      name: "Claude · 公司",
+      config: { slotLabel: "公司", authMode: "oauth_isolated", poolRole: "active", poolOrder: 10 },
+      createdAt: 5,
+    });
+    const claudeApi = makeProvider("rt:claude:api", "claude", {
+      name: "Claude · API",
+      config: { slotLabel: "API", authMode: "api_key", poolRole: "fallback_only", poolOrder: 20, env: { ANTHROPIC_API_KEY: "sk-ant-1" } },
+      createdAt: 6,
+    });
+
+    assert.equal(isOAuthIsolatedSlot(isolatedWorkOAuth), true);
+    assert.equal(isSlotEligibleForAutoPool(isolatedWorkOAuth), false);
+    assert.equal(isSlotEligibleForAutoPool(primaryOAuth), true);
+    assert.equal(isSlotEligibleForAutoPool(apiKeyBackup), true);
+    assert.equal(isOAuthSubscriptionSlot(primaryOAuth), true);
+    assert.equal(isOAuthSubscriptionSlot(apiKeyBackup), false);
+    assert.equal(isSameVendorOAuthFallbackBlocked(primaryOAuth, isolatedWorkOAuth), true);
+    assert.equal(isSameVendorOAuthFallbackBlocked(isolatedWorkOAuth, primaryOAuth), true);
+    assert.equal(isSameVendorOAuthFallbackBlocked(primaryOAuth, apiKeyBackup), false);
+    assert.equal(isSameVendorOAuthFallbackBlocked(primaryOAuth, claudePrimary), false);
+
+    const rrPolicy = mergeRuntimePoolPolicyPatch({ byPreset: {} }, "codex", {
+      strategy: "round_robin",
+      stickySession: false,
+    });
+
+    // 1. Only default OAuth + isolated OAuth -> NEVER rotates or fails over to isolatedWorkOAuth
+    const onlyTwoOAuth = [primaryOAuth, isolatedWorkOAuth, claudePrimary];
+    const r1 = scheduler.resolvePooledProviderChain({
+      primaryProviderId: primaryOAuth.id,
+      fallbackProviderIds: [isolatedWorkOAuth.id, claudePrimary.id],
+      allProviders: onlyTwoOAuth,
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: p.id === primaryOAuth.id ? "rate_limited" : "ok" }),
+    });
+    assert.deepEqual(
+      r1.chain.map((p) => p.id),
+      [claudePrimary.id, primaryOAuth.id],
+      "must skip same-vendor oauth_isolated even if manually listed in fallbackProviderIds",
+    );
+    assert.ok(!r1.chain.some((p) => p.id === isolatedWorkOAuth.id));
+
+    // 2. Default OAuth + isolated OAuth + API Key fallback -> runs default when healthy, fails over to API key on 429, NEVER touches isolatedWorkOAuth
+    const mixedProviders = [primaryOAuth, isolatedWorkOAuth, apiKeyBackup, claudePrimary, claudeIsolated, claudeApi];
+    const healthyMixed = scheduler.resolvePooledProviderChain({
+      primaryProviderId: primaryOAuth.id,
+      fallbackProviderIds: [claudePrimary.id],
+      allProviders: mixedProviders,
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    assert.equal(healthyMixed.chain[0].id, primaryOAuth.id);
+    assert.equal(healthyMixed.chain[1].id, apiKeyBackup.id);
+    assert.ok(!healthyMixed.chain.some((p) => p.id === isolatedWorkOAuth.id), "isolated OAuth must never enter pool");
+    assert.ok(!healthyMixed.chain.some((p) => p.id === claudeIsolated.id), "cross-engine expansion must exclude isolated OAuth");
+    assert.ok(healthyMixed.chain.some((p) => p.id === claudeApi.id), "cross-engine expansion may include compliant API key fallback");
+
+    const limitedMixed = scheduler.resolvePooledProviderChain({
+      primaryProviderId: primaryOAuth.id,
+      fallbackProviderIds: [claudePrimary.id],
+      allProviders: mixedProviders,
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: p.id === primaryOAuth.id ? "rate_limited" : "ok" }),
+    });
+    assert.equal(limitedMixed.chain[0].id, apiKeyBackup.id, "default OAuth should fail over to compliant API key backup");
+    assert.ok(!limitedMixed.chain.some((p) => p.id === isolatedWorkOAuth.id));
+
+    // 3. Partner explicitly bound to isolatedWorkOAuth -> stays locked to itself (+ cross-engine fallback), never leaks into primaryOAuth
+    const workPartner = scheduler.resolvePooledProviderChain({
+      primaryProviderId: isolatedWorkOAuth.id,
+      fallbackProviderIds: [primaryOAuth.id, claudePrimary.id],
+      allProviders: mixedProviders,
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    assert.deepEqual(workPartner.chain.map((p) => p.id), [isolatedWorkOAuth.id, claudePrimary.id]);
+  });
 });
 
 describe("AgentEngine multi-slot RPCs & lifecycle integration", () => {
@@ -358,6 +472,15 @@ console.log("ok");
         config: {},
         available: true,
       });
+      await engine.handle("runtime_provider_upsert", {
+        id: "rt:gemini",
+        name: "Gemini CLI",
+        kind: "cli_process",
+        preset: "gemini",
+        command: fakeCli,
+        config: {},
+        available: true,
+      });
 
       // 1. Rejects multi-slot on unsupported desktop-bound engine (agy)
       await assert.rejects(
@@ -368,6 +491,41 @@ console.log("ok");
           env: { FOO: "bar" },
         }),
         /暂不支持多账号隔离/,
+      );
+
+      // 1b. Strict compliance: rejects Gemini OAuth isolation AND blocks GEMINI_CLI_HOME via custom_env, while allowing GEMINI_API_KEY
+      await assert.rejects(
+        () => engine.handle("runtime_slot_create", {
+          preset: "gemini",
+          slotLabel: "二号 Google",
+          authMode: "oauth_isolated",
+        }),
+        /Google/,
+      );
+      await assert.rejects(
+        () => engine.handle("runtime_slot_create", {
+          preset: "gemini",
+          slotLabel: "伪装隔离",
+          authMode: "custom_env",
+          env: { GEMINI_CLI_HOME: "/tmp/fake-gemini-home" },
+        }),
+        /GEMINI_CLI_HOME/,
+      );
+      const geminiApiSlot = await engine.handle("runtime_slot_create", {
+        preset: "gemini",
+        slotLabel: "AI Studio 兜底",
+        authMode: "api_key",
+        poolRole: "fallback_only",
+        env: { GEMINI_API_KEY: "AIzaSy-test-key" },
+      });
+      assert.equal(geminiApiSlot.config.poolRole, "fallback_only");
+      assert.equal(geminiApiSlot.config.env.GEMINI_API_KEY, "AIzaSy-test-key");
+      await assert.rejects(
+        () => engine.handle("runtime_slot_update", {
+          providerId: geminiApiSlot.id,
+          envPatch: { GEMINI_CLI_HOME: "/tmp/sneaky" },
+        }),
+        /GEMINI_CLI_HOME/,
       );
 
       // 2. Rejects OAuth directory isolation on Cursor (API Key only)
@@ -395,7 +553,16 @@ console.log("ok");
       const cursorSlotAuth = authList.find((a) => a.providerId === cursorKeySlot.id);
       assert.equal(cursorSlotAuth?.status, "authenticated");
 
-      // 4. Creates Codex isolated OAuth slot, verifies CODEX_HOME + config.toml seed + terminal login env
+      // 4. Creates Codex isolated OAuth slot (bind-only: rejects fallback_only), verifies CODEX_HOME + config.toml seed + terminal login env
+      await assert.rejects(
+        () => engine.handle("runtime_slot_create", {
+          preset: "codex",
+          slotLabel: "非法兜底 OAuth",
+          authMode: "oauth_isolated",
+          poolRole: "fallback_only",
+        }),
+        /独立 OAuth 槽位仅用于按伙伴独立绑定/,
+      );
       const codexWorkSlot = await engine.handle("runtime_slot_create", {
         preset: "codex",
         slotLabel: "公司 Pro",
@@ -415,16 +582,23 @@ console.log("ok");
       assert.equal(termCmd.env?.CODEX_HOME, isoDir);
       assert.ok(termCmd.display.includes("CODEX_HOME="));
 
-      // 5. Updates slot label, role, envPatch (protected CODEX_HOME cannot be deleted by envPatch)
+      // 5. Updates slot label, role (rejects fallback_only on oauth_isolated), envPatch (protected CODEX_HOME cannot be deleted by envPatch)
+      await assert.rejects(
+        () => engine.handle("runtime_slot_update", {
+          providerId: codexWorkSlot.id,
+          poolRole: "fallback_only",
+        }),
+        /独立 OAuth 槽位仅用于按伙伴独立绑定/,
+      );
       const updatedSlot = await engine.handle("runtime_slot_update", {
         providerId: codexWorkSlot.id,
         slotLabel: "公司 Team",
-        poolRole: "fallback_only",
+        poolRole: "active",
         model: "gpt-5.4",
         envPatch: { CODEX_HOME: null, CUSTOM_TAG: "team-a" },
       });
       assert.equal(updatedSlot.name, "Codex · 公司 Team");
-      assert.equal(updatedSlot.config.poolRole, "fallback_only");
+      assert.equal(updatedSlot.config.poolRole, "active");
       assert.equal(updatedSlot.config.model, "gpt-5.4");
       assert.equal(updatedSlot.config.env.CODEX_HOME, isoDir, "protected isolation env must stay intact");
       assert.equal(updatedSlot.config.env.CUSTOM_TAG, "team-a");
@@ -620,5 +794,54 @@ console.log("SLOT_OK:" + tag);
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("strict compliance quota probing: skips passive background probes on oauth_isolated slots and serializes same-preset probes", async () => {
+    const events = [];
+    let inflightCodex = 0;
+    let maxConcurrentCodex = 0;
+
+    const codexDefault = makeProvider("rt:codex", "codex", { name: "Codex CLI", config: {} });
+    const codexApi = makeProvider("rt:codex:api", "codex", {
+      name: "Codex · API",
+      config: { authMode: "api_key", env: { OPENAI_API_KEY: "sk-1" } },
+    });
+    const codexIso = makeProvider("rt:codex:work", "codex", {
+      name: "Codex · 公司",
+      config: { authMode: "oauth_isolated", isolatedDir: "/tmp/codex-work" },
+    });
+
+    const quota = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      codexProbeOverride: async (provider) => {
+        inflightCodex += 1;
+        maxConcurrentCodex = Math.max(maxConcurrentCodex, inflightCodex);
+        events.push(`probe:${provider.id}`);
+        await new Promise((r) => setTimeout(r, 20));
+        inflightCodex -= 1;
+        return {
+          account: { type: provider.id === codexApi.id ? "apiKey" : "chatgpt", planType: "plus" },
+          rateLimits: {},
+        };
+      },
+    });
+
+    // Bulk refresh skips codexIso remote probe and serializes codexDefault -> codexApi
+    const bulk = await quota.getQuotaStatuses([codexDefault, codexApi, codexIso], { force: true });
+    assert.equal(bulk.length, 3);
+    assert.deepEqual(events, ["probe:rt:codex", "probe:rt:codex:api"]);
+    assert.equal(maxConcurrentCodex, 1, "same-preset probes must be serialized");
+    const isoBulk = bulk.find((s) => s.providerId === codexIso.id);
+    assert.equal(isoBulk?.coverage, "local_only");
+    assert.ok(isoBulk?.note?.includes("后台自动探活"));
+
+    // Explicit per-slot refresh DOES probe codexIso on demand
+    const targeted = await quota.getQuotaStatuses([codexDefault, codexApi, codexIso], {
+      force: true,
+      providerId: codexIso.id,
+    });
+    assert.equal(targeted.length, 1);
+    assert.equal(targeted[0].providerId, codexIso.id);
+    assert.deepEqual(events, ["probe:rt:codex", "probe:rt:codex:api", "probe:rt:codex:work"]);
   });
 });

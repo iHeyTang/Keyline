@@ -506,7 +506,25 @@ export class RuntimeLifecycleService {
 
   async checkAuthStatuses(providers: readonly RuntimeProviderRecord[], force = false): Promise<RuntimeAuthStateInfo[]> {
     const active = providers.filter((p) => p.available);
-    return Promise.all(active.map((p) => this.checkAuthStatus(p, force)));
+    // Strict compliance: serialize auth checks within the same vendor preset so multiple slots
+    // never hit the same upstream vendor concurrently from one machine/IP, while keeping
+    // cross-vendor probes parallel for fast settings load.
+    const groups = new Map<string, Array<{ index: number; provider: RuntimeProviderRecord }>>();
+    active.forEach((provider, index) => {
+      const key = (provider.preset ?? findRuntimeCatalogEntry(provider)?.preset ?? provider.id).toLowerCase();
+      const bucket = groups.get(key) ?? [];
+      bucket.push({ index, provider });
+      groups.set(key, bucket);
+    });
+    const results = new Array<RuntimeAuthStateInfo>(active.length);
+    await Promise.all(
+      [...groups.values()].map(async (bucket) => {
+        for (const item of bucket) {
+          results[item.index] = await this.checkAuthStatus(item.provider, force);
+        }
+      }),
+    );
+    return results;
   }
 
   private async resolveInstallCommand(
