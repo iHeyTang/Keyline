@@ -319,6 +319,7 @@ describe("remote mobile IM task control", () => {
     const buttons = pendingCard.body.elements.filter((el) => el.tag === "button");
     assert.equal(buttons.length, 2);
     assert.equal(buttons[0].type, "primary");
+    assert.equal(buttons[0].size, "large");
     assert.equal(buttons[0].width, "fill");
     assert.equal(buttons[0].text.content, "✓ 标记完成");
     assert.deepEqual(buttons[0].behaviors[0].value, {
@@ -329,6 +330,7 @@ describe("remote mobile IM task control", () => {
       action_label: "标记完成",
     });
     assert.equal(buttons[1].type, "default");
+    assert.equal(buttons[1].size, "large");
     assert.equal(buttons[1].text.content, "⏸ 搁置等待");
     assert.equal(buttons[1].behaviors[0].value.action_kind, "wait");
 

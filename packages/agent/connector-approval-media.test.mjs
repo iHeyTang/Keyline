@@ -1266,7 +1266,7 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
     assert.equal(pendingCard.body.elements.find((el) => el.tag === "column_set"), undefined, "buttons render as uniform full-width rows instead of squeezed column_set");
     const buttons = pendingCard.body.elements.filter((el) => el.tag === "button");
     assert.equal(buttons.length, 3);
-    assert.equal(buttons[0].size, "small");
+    assert.equal(buttons[0].size, "large");
     assert.equal(buttons[0].width, "fill");
     assert.equal(buttons[0].type, "primary");
     assert.equal(buttons[0].behaviors[0].type, "callback");
@@ -1274,11 +1274,11 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
     assert.equal(buttons[0].behaviors[0].value.approval_id, "apr-card-1");
     assert.equal(buttons[0].behaviors[0].value.option_id, "allow_once");
     assert.equal(buttons[0].behaviors[0].value.status, "approved");
-    assert.equal(buttons[1].size, "small");
+    assert.equal(buttons[1].size, "large");
     assert.equal(buttons[1].width, "fill");
     assert.equal(buttons[1].type, "default");
     assert.equal(buttons[1].behaviors[0].value.option_id, "allow_session");
-    assert.equal(buttons[2].size, "small");
+    assert.equal(buttons[2].size, "large");
     assert.equal(buttons[2].width, "fill");
     assert.equal(buttons[2].type, "danger");
     assert.equal(buttons[2].behaviors[0].value.status, "rejected");

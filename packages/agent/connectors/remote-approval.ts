@@ -975,7 +975,7 @@ export function buildFeishuApprovalCard(params: FeishuApprovalCardParams): Recor
       const targetStatus: "approved" | "rejected" = destructive ? "rejected" : "approved";
       elements.push({
         tag: "button",
-        size: "small",
+        size: "large",
         width: "fill",
         text: {
           tag: "plain_text",
