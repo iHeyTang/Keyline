@@ -422,7 +422,164 @@ pub fn set_desktop_pet_frame_atomic(
     }
 }
 
+pub fn configure_dynamic_island_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let apply = |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let pointer = win.ns_window()?;
+        unsafe {
+            keyline_island_configure_window(pointer.cast());
+        }
+        Ok(())
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(apply(&win));
+        })?;
+        rx.recv().unwrap_or(Ok(()))
+    }
+}
+
+fn read_island_metrics_on_main(follow_cursor: bool) -> super::IslandScreenMetrics {
+    let mut sx = 0.0f64;
+    let mut sy = 0.0f64;
+    let mut sw = 1440.0f64;
+    let mut sh = 900.0f64;
+    let mut menu_bar_h = 28.0f64;
+    let mut notch_w = 0.0f64;
+    let mut notch_h = 28.0f64;
+    let mut scale = 2.0f64;
+    let mut has_notch = 0i32;
+    let ok = unsafe {
+        keyline_island_screen_metrics(
+            if follow_cursor { 1 } else { 0 },
+            &mut sx,
+            &mut sy,
+            &mut sw,
+            &mut sh,
+            &mut menu_bar_h,
+            &mut notch_w,
+            &mut notch_h,
+            &mut scale,
+            &mut has_notch,
+        )
+    };
+    if ok == 0 {
+        return super::IslandScreenMetrics {
+            has_notch: false,
+            notch_width: 0.0,
+            notch_height: 28.0,
+            menu_bar_height: 28.0,
+            screen_width: 1440.0,
+            screen_height: 900.0,
+            scale: 2.0,
+        };
+    }
+    super::IslandScreenMetrics {
+        has_notch: has_notch != 0,
+        notch_width: notch_w,
+        notch_height: notch_h,
+        menu_bar_height: menu_bar_h,
+        screen_width: sw,
+        screen_height: sh,
+        scale,
+    }
+}
+
+pub fn query_island_screen_metrics(
+    app: &tauri::AppHandle,
+    follow_cursor: bool,
+) -> super::IslandScreenMetrics {
+    if MainThreadMarker::new().is_some() {
+        return read_island_metrics_on_main(follow_cursor);
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if app
+        .run_on_main_thread(move || {
+            let _ = tx.send(read_island_metrics_on_main(follow_cursor));
+        })
+        .is_ok()
+    {
+        if let Ok(metrics) = rx.recv() {
+            return metrics;
+        }
+    }
+    super::IslandScreenMetrics {
+        has_notch: false,
+        notch_width: 0.0,
+        notch_height: 28.0,
+        menu_bar_height: 28.0,
+        screen_width: 1440.0,
+        screen_height: 900.0,
+        scale: 2.0,
+    }
+}
+
+pub fn set_dynamic_island_frame_top_center(
+    window: &tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+    top_offset: f64,
+    follow_cursor: bool,
+) -> tauri::Result<super::IslandScreenMetrics> {
+    let apply = move |win: &tauri::WebviewWindow| -> tauri::Result<super::IslandScreenMetrics> {
+        let pointer = win.ns_window()?;
+        unsafe {
+            keyline_island_set_frame_top_center(
+                pointer.cast(),
+                width,
+                height,
+                top_offset,
+                if follow_cursor { 1 } else { 0 },
+            );
+        }
+        Ok(read_island_metrics_on_main(follow_cursor))
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(apply(&win));
+        })?;
+        rx.recv().unwrap_or_else(|_| {
+            Ok(super::IslandScreenMetrics {
+                has_notch: false,
+                notch_width: 0.0,
+                notch_height: 28.0,
+                menu_bar_height: 28.0,
+                screen_width: 1440.0,
+                screen_height: 900.0,
+                scale: 2.0,
+            })
+        })
+    }
+}
+
 extern "C" {
+    fn keyline_island_configure_window(ns_window_ptr: *mut std::ffi::c_void);
+    fn keyline_island_screen_metrics(
+        follow_cursor: std::os::raw::c_int,
+        screen_x: *mut f64,
+        screen_y: *mut f64,
+        screen_w: *mut f64,
+        screen_h: *mut f64,
+        menu_bar_h: *mut f64,
+        notch_w: *mut f64,
+        notch_h: *mut f64,
+        scale: *mut f64,
+        has_notch: *mut std::os::raw::c_int,
+    ) -> std::os::raw::c_int;
+    fn keyline_island_set_frame_top_center(
+        ns_window_ptr: *mut std::ffi::c_void,
+        width: f64,
+        height: f64,
+        top_offset: f64,
+        follow_cursor: std::os::raw::c_int,
+    ) -> std::os::raw::c_int;
     fn keyline_screenshot_attach_backdrop(ns_window_ptr: *mut std::ffi::c_void);
     fn keyline_screenshot_cursor_screen(
         cocoa_x: *mut f64,

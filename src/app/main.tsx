@@ -40,6 +40,9 @@ const AgentWorkspaceWindow = lazy(() =>
 const DesktopPetWindow = lazy(() =>
   import("../panels/DesktopPetWindow").then(({ DesktopPetWindow }) => ({ default: DesktopPetWindow })),
 );
+const DynamicIslandWindow = lazy(() =>
+  import("../panels/DynamicIslandWindow").then(({ DynamicIslandWindow }) => ({ default: DynamicIslandWindow })),
+);
 
 type PanelPhase = "opening" | "closing";
 
@@ -152,6 +155,7 @@ createRoot(root).render(
       {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
         label === "agent-workspace" ? <AgentWorkspaceWindow /> :
         label === "desktop-pet" ? <DesktopPetWindow /> :
+        label === "dynamic-island" ? <DynamicIslandWindow /> :
         isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
     </Suspense>
   </WindowErrorBoundary>,

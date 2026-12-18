@@ -12,6 +12,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/platform/macos/favicons.m");
         println!("cargo:rerun-if-changed=src/platform/macos/autostart.m");
         println!("cargo:rerun-if-changed=src/platform/macos/video_poster.m");
+        println!("cargo:rerun-if-changed=src/platform/macos/island.m");
         cc::Build::new()
             .file("src/context/pointer_color.m")
             .file("src/context/menu_cursor.m")
@@ -25,6 +26,7 @@ fn main() {
             .file("src/platform/macos/favicons.m")
             .file("src/platform/macos/autostart.m")
             .file("src/platform/macos/video_poster.m")
+            .file("src/platform/macos/island.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=13.0")
             .compile("keyline_pointer_color");

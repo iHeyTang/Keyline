@@ -3025,6 +3025,33 @@ export class AgentEngine {
         const panelId = validation(args.panelId, "面板标识", 80);
         return this.plugins.buildPluginPanelHtml(slug, panelId);
       }
+      case "plugin_island_snapshot": {
+        return this.plugins.listIslandWidgetsSnapshot();
+      }
+      case "plugin_island_refresh": {
+        const pluginSlug = typeof args.pluginSlug === "string" && args.pluginSlug.trim() ? args.pluginSlug.trim() : undefined;
+        const widgetId = typeof args.widgetId === "string" && args.widgetId.trim() ? args.widgetId.trim() : undefined;
+        return this.plugins.refreshIslandWidgets({
+          ...(pluginSlug ? { pluginSlug } : {}),
+          ...(widgetId ? { widgetId } : {}),
+        });
+      }
+      case "plugin_island_action": {
+        const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
+        const widgetId = validation(args.widgetId, "组件标识", 80);
+        const rpcMethod = typeof args.rpcMethod === "string" && args.rpcMethod.trim()
+          ? args.rpcMethod.trim().slice(0, 120)
+          : "island.action";
+        const params = args.params && typeof args.params === "object" && !Array.isArray(args.params)
+          ? (args.params as Record<string, unknown>)
+          : {};
+        return this.plugins.invokeIslandWidgetAction(slug, widgetId, rpcMethod, params);
+      }
+      case "plugin_island_widget_html": {
+        const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
+        const widgetId = validation(args.widgetId, "组件标识", 80);
+        return this.plugins.buildPluginIslandWidgetHtml(slug, widgetId);
+      }
       case "plugin_readme": {
         const slug = validation(args.slug ?? args.pluginSlug, "插件标识", 80);
         return this.plugins.readPluginReadme(slug, args.locale);

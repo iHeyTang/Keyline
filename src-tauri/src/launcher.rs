@@ -30,6 +30,7 @@ use deep_links::parse_deep_link_url;
 
 pub(crate) const AGENT_WORKSPACE_WINDOW_LABEL: &str = "agent-workspace";
 pub(crate) const DESKTOP_PET_WINDOW_LABEL: &str = "desktop-pet";
+pub(crate) const DYNAMIC_ISLAND_WINDOW_LABEL: &str = "dynamic-island";
 pub(crate) const SCREENSHOT_WINDOW_LABEL: &str = "screenshot";
 
 #[derive(Default)]
@@ -93,20 +94,37 @@ struct DesktopPetAnchorState {
 #[derive(Default)]
 struct DesktopPetAnchor(Mutex<DesktopPetAnchorState>);
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct DesktopNotificationSettings {
     #[serde(default = "default_notifications_enabled")]
     enabled: bool,
+    #[serde(default = "default_overlay_priority")]
+    overlay_priority: String,
 }
 
 fn default_notifications_enabled() -> bool {
     true
 }
 
+fn default_overlay_priority() -> String {
+    "island_first".to_owned()
+}
+
+fn normalize_overlay_priority(raw: &str) -> String {
+    match raw.trim() {
+        "pet_first" => "pet_first".to_owned(),
+        "both" => "both".to_owned(),
+        _ => "island_first".to_owned(),
+    }
+}
+
 impl Default for DesktopNotificationSettings {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            overlay_priority: default_overlay_priority(),
+        }
     }
 }
 
@@ -118,6 +136,9 @@ struct CachedNotificationSettings(RwLock<Option<DesktopNotificationSettings>>);
 
 #[derive(Default)]
 struct CachedDesktopPetSettings(RwLock<Option<DesktopPetSettings>>);
+
+#[derive(Default)]
+struct CachedDynamicIslandSettings(RwLock<Option<DynamicIslandSettings>>);
 
 #[derive(Default)]
 struct CachedThemeSettings(RwLock<Option<Value>>);
@@ -275,6 +296,7 @@ struct TrayStatusState {
     coexistence_item: Option<MenuItem<tauri::Wry>>,
     workspace_item: Option<MenuItem<tauri::Wry>>,
     desktop_pet_item: Option<MenuItem<tauri::Wry>>,
+    dynamic_island_item: Option<MenuItem<tauri::Wry>>,
     open_item: Option<MenuItem<tauri::Wry>>,
     capture_item: Option<MenuItem<tauri::Wry>>,
     settings_item: Option<MenuItem<tauri::Wry>>,
@@ -300,11 +322,12 @@ fn load_notification_settings(app: &AppHandle) -> DesktopNotificationSettings {
             }
         }
     }
-    let parsed = notification_settings_path(app)
+    let mut parsed = notification_settings_path(app)
         .ok()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|raw| serde_json::from_str::<DesktopNotificationSettings>(&raw).ok())
         .unwrap_or_default();
+    parsed.overlay_priority = normalize_overlay_priority(&parsed.overlay_priority);
     if let Some(cache) = app.try_state::<CachedNotificationSettings>() {
         if let Ok(mut guard) = cache.0.write() {
             *guard = Some(parsed.clone());
@@ -315,8 +338,9 @@ fn load_notification_settings(app: &AppHandle) -> DesktopNotificationSettings {
 
 fn store_notification_settings(
     app: &AppHandle,
-    settings: DesktopNotificationSettings,
+    mut settings: DesktopNotificationSettings,
 ) -> Result<DesktopNotificationSettings, String> {
+    settings.overlay_priority = normalize_overlay_priority(&settings.overlay_priority);
     let path = notification_settings_path(app)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -328,6 +352,7 @@ fn store_notification_settings(
             *guard = Some(settings.clone());
         }
     }
+    let _ = app.emit("desktop-notification-config", &settings);
     Ok(settings)
 }
 
@@ -342,6 +367,8 @@ pub(crate) fn open_workspace_from_notification(
 enum NotificationRoute {
     Suppressed,
     DesktopPetBubble,
+    DynamicIsland,
+    BothOverlays,
     NativeSystem,
 }
 
@@ -349,14 +376,40 @@ fn resolve_notification_route(
     system_notifications_enabled: bool,
     pet_visible: bool,
     pet_bubble_enabled: bool,
+    island_visible: bool,
+    island_alerts_enabled: bool,
+    overlay_priority: &str,
     workspace_focused: bool,
     allow_when_focused: bool,
 ) -> NotificationRoute {
     if !allow_when_focused && workspace_focused {
         return NotificationRoute::Suppressed;
     }
-    if pet_visible && pet_bubble_enabled {
-        return NotificationRoute::DesktopPetBubble;
+    let pet_ready = pet_visible && pet_bubble_enabled;
+    let island_ready = island_visible && island_alerts_enabled;
+    match overlay_priority {
+        "both" => match (island_ready, pet_ready) {
+            (true, true) => return NotificationRoute::BothOverlays,
+            (true, false) => return NotificationRoute::DynamicIsland,
+            (false, true) => return NotificationRoute::DesktopPetBubble,
+            (false, false) => {}
+        },
+        "pet_first" => {
+            if pet_ready {
+                return NotificationRoute::DesktopPetBubble;
+            }
+            if island_ready {
+                return NotificationRoute::DynamicIsland;
+            }
+        }
+        _ => {
+            if island_ready {
+                return NotificationRoute::DynamicIsland;
+            }
+            if pet_ready {
+                return NotificationRoute::DesktopPetBubble;
+            }
+        }
     }
     if system_notifications_enabled {
         return NotificationRoute::NativeSystem;
@@ -421,22 +474,27 @@ fn is_desktop_pet_visible(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+fn is_dynamic_island_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
 fn is_workspace_focused(app: &AppHandle) -> bool {
     app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL)
         .map(|ws| ws.is_visible().unwrap_or(false) && ws.is_focused().unwrap_or(false))
         .unwrap_or(false)
 }
 
-fn emit_desktop_pet_notification(
-    app: &AppHandle,
+fn build_overlay_notification_payload(
     id: &str,
     title: &str,
     subtitle: Option<&str>,
     body: &str,
     target: Option<Value>,
-) {
+) -> DesktopPetNotificationPayload {
     let (kind, tone, approval_id) = infer_pet_notification_meta(id);
-    let payload = DesktopPetNotificationPayload {
+    DesktopPetNotificationPayload {
         id: id.to_owned(),
         title: title.to_owned(),
         subtitle: subtitle
@@ -449,8 +507,31 @@ fn emit_desktop_pet_notification(
         approval_id,
         target,
         created_at: now_epoch_millis(),
-    };
+    }
+}
+
+fn emit_desktop_pet_notification(
+    app: &AppHandle,
+    id: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    body: &str,
+    target: Option<Value>,
+) {
+    let payload = build_overlay_notification_payload(id, title, subtitle, body, target);
     let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-notify", payload);
+}
+
+fn emit_dynamic_island_notification(
+    app: &AppHandle,
+    id: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    body: &str,
+    target: Option<Value>,
+) {
+    let payload = build_overlay_notification_payload(id, title, subtitle, body, target);
+    let _ = app.emit_to(DYNAMIC_ISLAND_WINDOW_LABEL, "dynamic-island-notify", payload);
 }
 
 pub(crate) fn deliver_system_notification(
@@ -467,14 +548,20 @@ pub(crate) fn deliver_system_notification(
     if clean_id.is_empty() || clean_title.is_empty() {
         return;
     }
-    let system_enabled = load_notification_settings(app).enabled;
+    let notif_settings = load_notification_settings(app);
+    let system_enabled = notif_settings.enabled;
     let pet_visible = is_desktop_pet_visible(app);
     let pet_bubble_enabled = load_desktop_pet_settings(app).bubble_notifications;
+    let island_visible = is_dynamic_island_visible(app);
+    let island_alerts_enabled = load_dynamic_island_settings(app).alerts_enabled;
     let workspace_focused = is_workspace_focused(app);
     let route = resolve_notification_route(
         system_enabled,
         pet_visible,
         pet_bubble_enabled,
+        island_visible,
+        island_alerts_enabled,
+        &notif_settings.overlay_priority,
         workspace_focused,
         allow_when_focused,
     );
@@ -494,6 +581,13 @@ pub(crate) fn deliver_system_notification(
     }
     match route {
         NotificationRoute::DesktopPetBubble => {
+            emit_desktop_pet_notification(app, clean_id, clean_title, subtitle, body, target);
+        }
+        NotificationRoute::DynamicIsland => {
+            emit_dynamic_island_notification(app, clean_id, clean_title, subtitle, body, target);
+        }
+        NotificationRoute::BothOverlays => {
+            emit_dynamic_island_notification(app, clean_id, clean_title, subtitle, body, target.clone());
             emit_desktop_pet_notification(app, clean_id, clean_title, subtitle, body, target);
         }
         NotificationRoute::NativeSystem => {
@@ -558,7 +652,8 @@ fn emit_desktop_pet_dismiss(app: &AppHandle, criteria: DesktopPetDismissPayload)
     if criteria.is_empty() {
         return;
     }
-    let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-dismiss", criteria);
+    let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-dismiss", criteria.clone());
+    let _ = app.emit_to(DYNAMIC_ISLAND_WINDOW_LABEL, "dynamic-island-dismiss", criteria);
 }
 
 #[tauri::command]
@@ -597,11 +692,23 @@ fn desktop_notification_set_enabled(
     app: AppHandle,
     enabled: bool,
 ) -> Result<DesktopNotificationSettings, String> {
-    let saved = store_notification_settings(&app, DesktopNotificationSettings { enabled })?;
+    let mut current = load_notification_settings(&app);
+    current.enabled = enabled;
+    let saved = store_notification_settings(&app, current)?;
     if enabled {
         platform::request_notification_permission();
     }
     Ok(saved)
+}
+
+#[tauri::command]
+fn desktop_notification_set_overlay_priority(
+    app: AppHandle,
+    priority: String,
+) -> Result<DesktopNotificationSettings, String> {
+    let mut current = load_notification_settings(&app);
+    current.overlay_priority = normalize_overlay_priority(&priority);
+    store_notification_settings(&app, current)
 }
 
 #[derive(Clone, Serialize)]
@@ -669,27 +776,103 @@ async fn desktop_notification_test(
 ) -> Result<platform::NativeNotificationDeliveryReport, String> {
     let id = format!("test:{}", uuid::Uuid::new_v4());
     let target = serde_json::json!({ "section": "inbox" });
-    if is_desktop_pet_visible(&app) && load_desktop_pet_settings(&app).bubble_notifications {
-        emit_desktop_pet_notification(
-            &app,
-            &id,
-            crate::i18n::tr(
-                "Keyline 桌宠提醒已就绪",
-                "Keyline Desktop Pet Notifications Ready",
-            ),
-            Some(crate::i18n::tr("桌宠气泡提醒", "Desktop Pet Bubble")),
-            crate::i18n::tr(
-                "任务交付、待拍板审批与紧急消息将优先在这里弹出，点击可直达对应界面。",
-                "Task deliveries, decisions awaiting approval, and urgent messages will appear here first. Click to jump straight to the relevant view.",
-            ),
-            Some(target),
-        );
-        return Ok(platform::NativeNotificationDeliveryReport {
-            status: platform::NativeNotificationDeliveryStatus::DeliveredToPet,
-            alert_style: "pet_bubble",
-            display_mirrored: false,
-            detail: None,
-        });
+    let notif_settings = load_notification_settings(&app);
+    let pet_visible = is_desktop_pet_visible(&app);
+    let pet_bubble_enabled = load_desktop_pet_settings(&app).bubble_notifications;
+    let island_visible = is_dynamic_island_visible(&app);
+    let island_alerts_enabled = load_dynamic_island_settings(&app).alerts_enabled;
+    let route = resolve_notification_route(
+        true,
+        pet_visible,
+        pet_bubble_enabled,
+        island_visible,
+        island_alerts_enabled,
+        &notif_settings.overlay_priority,
+        false,
+        true,
+    );
+    match route {
+        NotificationRoute::DynamicIsland => {
+            emit_dynamic_island_notification(
+                &app,
+                &id,
+                crate::i18n::tr(
+                    "Keyline 灵动岛提醒已就绪",
+                    "Keyline Dynamic Island Alerts Ready",
+                ),
+                Some(crate::i18n::tr("灵动岛提醒", "Dynamic Island Alert")),
+                crate::i18n::tr(
+                    "任务交付、待拍板审批与插件状态将优先在灵动岛弹出，悬停或点击即可处理。",
+                    "Task deliveries, pending approvals, and plugin alerts will appear on Dynamic Island first. Hover or click to act.",
+                ),
+                Some(target),
+            );
+            return Ok(platform::NativeNotificationDeliveryReport {
+                status: platform::NativeNotificationDeliveryStatus::DeliveredToIsland,
+                alert_style: "dynamic_island",
+                display_mirrored: false,
+                detail: None,
+            });
+        }
+        NotificationRoute::DesktopPetBubble => {
+            emit_desktop_pet_notification(
+                &app,
+                &id,
+                crate::i18n::tr(
+                    "Keyline 桌宠提醒已就绪",
+                    "Keyline Desktop Pet Notifications Ready",
+                ),
+                Some(crate::i18n::tr("桌宠气泡提醒", "Desktop Pet Bubble")),
+                crate::i18n::tr(
+                    "任务交付、待拍板审批与紧急消息将优先在这里弹出，点击可直达对应界面。",
+                    "Task deliveries, decisions awaiting approval, and urgent messages will appear here first. Click to jump straight to the relevant view.",
+                ),
+                Some(target),
+            );
+            return Ok(platform::NativeNotificationDeliveryReport {
+                status: platform::NativeNotificationDeliveryStatus::DeliveredToPet,
+                alert_style: "pet_bubble",
+                display_mirrored: false,
+                detail: None,
+            });
+        }
+        NotificationRoute::BothOverlays => {
+            emit_dynamic_island_notification(
+                &app,
+                &id,
+                crate::i18n::tr(
+                    "Keyline 灵动岛提醒已就绪",
+                    "Keyline Dynamic Island Alerts Ready",
+                ),
+                Some(crate::i18n::tr("灵动岛 + 桌宠同步", "Dynamic Island & Pet Sync")),
+                crate::i18n::tr(
+                    "提醒已同步送达灵动岛与桌面宠物，点击即可直达对应界面。",
+                    "Alerts are synced to both Dynamic Island and Desktop Pet. Click either to jump straight in.",
+                ),
+                Some(target.clone()),
+            );
+            emit_desktop_pet_notification(
+                &app,
+                &id,
+                crate::i18n::tr(
+                    "Keyline 桌宠提醒已就绪",
+                    "Keyline Desktop Pet Notifications Ready",
+                ),
+                Some(crate::i18n::tr("灵动岛 + 桌宠同步", "Dynamic Island & Pet Sync")),
+                crate::i18n::tr(
+                    "提醒已同步送达灵动岛与桌面宠物，点击即可直达对应界面。",
+                    "Alerts are synced to both Dynamic Island and Desktop Pet. Click either to jump straight in.",
+                ),
+                Some(target),
+            );
+            return Ok(platform::NativeNotificationDeliveryReport {
+                status: platform::NativeNotificationDeliveryStatus::DeliveredToBoth,
+                alert_style: "both_overlays",
+                display_mirrored: false,
+                detail: None,
+            });
+        }
+        NotificationRoute::NativeSystem | NotificationRoute::Suppressed => {}
     }
     let target_json = serde_json::to_string(&target).ok();
     tauri::async_runtime::spawn_blocking(move || {
@@ -840,6 +1023,7 @@ fn refresh_tray_visuals(app: &AppHandle) {
         coexistence_item,
         workspace_item,
         desktop_pet_item,
+        dynamic_island_item,
         open_item,
         capture_item,
         settings_item,
@@ -855,6 +1039,7 @@ fn refresh_tray_visuals(app: &AppHandle) {
             guard.coexistence_item.clone(),
             guard.workspace_item.clone(),
             guard.desktop_pet_item.clone(),
+            guard.dynamic_island_item.clone(),
             guard.open_item.clone(),
             guard.capture_item.clone(),
             guard.settings_item.clone(),
@@ -899,6 +1084,9 @@ fn refresh_tray_visuals(app: &AppHandle) {
     }
     if let Some(item) = desktop_pet_item {
         let _ = item.set_text(crate::i18n::tr("桌面宠物", "Desktop Pet"));
+    }
+    if let Some(item) = dynamic_island_item {
+        let _ = item.set_text(crate::i18n::tr("灵动岛", "Dynamic Island"));
     }
     if let Some(item) = open_item {
         let _ = item.set_text(crate::i18n::tr("唤出闪派指令框", "Open Quick Dispatch"));
@@ -1126,6 +1314,150 @@ fn store_desktop_pet_settings(
     let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "desktop-pet-config", &settings);
     let _ = app.emit_to("settings", "desktop-pet-config", &settings);
     let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-config", &settings);
+    Ok(settings)
+}
+
+const DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS: u32 = 220;
+const DYNAMIC_ISLAND_MIN_HOVER_DELAY_MS: u32 = 80;
+const DYNAMIC_ISLAND_MAX_HOVER_DELAY_MS: u32 = 1_000;
+const DYNAMIC_ISLAND_DEFAULT_EXPANDED_WIDTH: u32 = 520;
+const DYNAMIC_ISLAND_MIN_EXPANDED_WIDTH: u32 = 420;
+const DYNAMIC_ISLAND_MAX_EXPANDED_WIDTH: u32 = 680;
+
+fn default_dynamic_island_show_on_startup() -> bool {
+    true
+}
+
+fn default_dynamic_island_hover_to_expand() -> bool {
+    true
+}
+
+fn default_dynamic_island_hover_delay_ms() -> u32 {
+    DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS
+}
+
+fn default_dynamic_island_alerts_enabled() -> bool {
+    true
+}
+
+fn default_dynamic_island_expanded_width() -> u32 {
+    DYNAMIC_ISLAND_DEFAULT_EXPANDED_WIDTH
+}
+
+fn clamp_dynamic_island_hover_delay_ms(ms: u32) -> u32 {
+    if ms == 0 {
+        DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS
+    } else {
+        ms.clamp(DYNAMIC_ISLAND_MIN_HOVER_DELAY_MS, DYNAMIC_ISLAND_MAX_HOVER_DELAY_MS)
+    }
+}
+
+fn clamp_dynamic_island_expanded_width(width: u32) -> u32 {
+    if width == 0 {
+        DYNAMIC_ISLAND_DEFAULT_EXPANDED_WIDTH
+    } else {
+        width.clamp(DYNAMIC_ISLAND_MIN_EXPANDED_WIDTH, DYNAMIC_ISLAND_MAX_EXPANDED_WIDTH)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct DynamicIslandSettings {
+    #[serde(default = "default_dynamic_island_show_on_startup")]
+    show_on_startup: bool,
+    #[serde(default = "default_dynamic_island_hover_to_expand")]
+    hover_to_expand: bool,
+    #[serde(default = "default_dynamic_island_hover_delay_ms")]
+    hover_delay_ms: u32,
+    #[serde(default = "default_dynamic_island_alerts_enabled")]
+    alerts_enabled: bool,
+    #[serde(default)]
+    follow_cursor_display: bool,
+    #[serde(default = "default_dynamic_island_expanded_width")]
+    expanded_width: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<Value>,
+}
+
+impl Default for DynamicIslandSettings {
+    fn default() -> Self {
+        Self {
+            show_on_startup: default_dynamic_island_show_on_startup(),
+            hover_to_expand: default_dynamic_island_hover_to_expand(),
+            hover_delay_ms: default_dynamic_island_hover_delay_ms(),
+            alerts_enabled: default_dynamic_island_alerts_enabled(),
+            follow_cursor_display: false,
+            expanded_width: default_dynamic_island_expanded_width(),
+            layout: None,
+        }
+    }
+}
+
+fn dynamic_island_settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join("dynamic-island.json"))
+}
+
+fn load_dynamic_island_settings(app: &AppHandle) -> DynamicIslandSettings {
+    if let Some(cache) = app.try_state::<CachedDynamicIslandSettings>() {
+        if let Ok(guard) = cache.0.read() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+    }
+    let mut parsed = dynamic_island_settings_path(app)
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str::<DynamicIslandSettings>(&raw).ok())
+        .unwrap_or_default();
+    parsed.hover_delay_ms = clamp_dynamic_island_hover_delay_ms(parsed.hover_delay_ms);
+    parsed.expanded_width = clamp_dynamic_island_expanded_width(parsed.expanded_width);
+    if let Some(cache) = app.try_state::<CachedDynamicIslandSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(parsed.clone());
+        }
+    }
+    parsed
+}
+
+fn store_dynamic_island_settings(
+    app: &AppHandle,
+    mut settings: DynamicIslandSettings,
+) -> Result<DynamicIslandSettings, String> {
+    settings.hover_delay_ms = clamp_dynamic_island_hover_delay_ms(settings.hover_delay_ms);
+    settings.expanded_width = clamp_dynamic_island_expanded_width(settings.expanded_width);
+    if let Some(layout) = &settings.layout {
+        if !layout.is_object() {
+            return Err(crate::i18n::tr(
+                "灵动岛布局配置必须是有效对象。",
+                "Dynamic Island layout config must be a valid object.",
+            )
+            .into());
+        }
+        let encoded = serde_json::to_string(layout).map_err(|e| e.to_string())?;
+        if encoded.len() > 64_000 {
+            return Err(crate::i18n::tr(
+                "灵动岛布局配置体积超过 64 KB 上限。",
+                "Dynamic Island layout config exceeds the 64 KB limit.",
+            )
+            .into());
+        }
+    }
+    let path = dynamic_island_settings_path(app)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let serialized = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    if let Some(cache) = app.try_state::<CachedDynamicIslandSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(settings.clone());
+        }
+    }
+    let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "dynamic-island-config", &settings);
+    let _ = app.emit_to("settings", "dynamic-island-config", &settings);
+    let _ = app.emit_to(DYNAMIC_ISLAND_WINDOW_LABEL, "dynamic-island-config", &settings);
     Ok(settings)
 }
 
@@ -2792,6 +3124,204 @@ fn desktop_pet_is_visible(app: AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+fn emit_dynamic_island_state(app: &AppHandle, visible: bool) {
+    let payload = serde_json::json!({ "visible": visible });
+    let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "dynamic-island-state", payload.clone());
+    let _ = app.emit_to("settings", "dynamic-island-state", payload.clone());
+    let _ = app.emit_to(DYNAMIC_ISLAND_WINDOW_LABEL, "dynamic-island-state", payload);
+}
+
+fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let settings = load_dynamic_island_settings(app);
+    let metrics = platform::query_island_screen_metrics(app, settings.follow_cursor_display);
+    let init_w = if metrics.has_notch {
+        (metrics.notch_width + 136.0).clamp(280.0, 420.0)
+    } else {
+        260.0
+    };
+    let init_h = if metrics.has_notch {
+        metrics.notch_height.clamp(32.0, 44.0)
+    } else {
+        32.0
+    };
+    let window = WebviewWindowBuilder::new(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
+        .title(crate::i18n::tr("Keyline 灵动岛", "Keyline Dynamic Island"))
+        .inner_size(init_w, init_h)
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .transparent(true)
+        .visible(false)
+        .focused(false)
+        .build()?;
+    if let Err(error) = platform::configure_dynamic_island_window(&window) {
+        let _ = window.destroy();
+        return Err(error);
+    }
+    let _ = platform::set_dynamic_island_frame_top_center(
+        &window,
+        init_w,
+        init_h,
+        0.0,
+        settings.follow_cursor_display,
+    );
+    apply_native_theme_to_window(app, &window);
+    Ok(window)
+}
+
+fn show_dynamic_island_window(app: &AppHandle) -> tauri::Result<()> {
+    let window = match app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+        Some(window) => window,
+        None => build_dynamic_island_window(app)?,
+    };
+    let _ = platform::configure_dynamic_island_window(&window);
+    window.show()?;
+    emit_dynamic_island_state(app, true);
+    Ok(())
+}
+
+fn hide_dynamic_island_window(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+        window.hide()?;
+    }
+    emit_dynamic_island_state(app, false);
+    Ok(())
+}
+
+fn toggle_dynamic_island_window(app: &AppHandle) -> tauri::Result<bool> {
+    if let Some(window) = app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+        if window.is_visible().unwrap_or(false) {
+            hide_dynamic_island_window(app)?;
+            return Ok(false);
+        }
+    }
+    show_dynamic_island_window(app)?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn dynamic_island_settings(app: AppHandle) -> DynamicIslandSettings {
+    load_dynamic_island_settings(&app)
+}
+
+#[tauri::command]
+fn dynamic_island_save_settings(
+    app: AppHandle,
+    settings: DynamicIslandSettings,
+) -> Result<DynamicIslandSettings, String> {
+    store_dynamic_island_settings(&app, settings)
+}
+
+#[tauri::command]
+async fn dynamic_island_toggle(app: AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (send, mut result) = tauri::async_runtime::channel(1);
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = send.try_send(toggle_dynamic_island_window(&handle));
+        })
+        .map_err(|error| error.to_string())?;
+        result
+            .recv()
+            .await
+            .ok_or(crate::i18n::tr(
+                "灵动岛窗口切换失败。",
+                "Failed to toggle the Dynamic Island window.",
+            ))?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            toggle_dynamic_island_window(&app).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+}
+
+#[tauri::command]
+async fn dynamic_island_show(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (send, mut result) = tauri::async_runtime::channel(1);
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = send.try_send(show_dynamic_island_window(&handle));
+        })
+        .map_err(|error| error.to_string())?;
+        result
+            .recv()
+            .await
+            .ok_or(crate::i18n::tr(
+                "灵动岛窗口未能打开。",
+                "Could not open the Dynamic Island window.",
+            ))?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            show_dynamic_island_window(&app).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+}
+
+#[tauri::command]
+fn dynamic_island_hide(app: AppHandle) -> Result<(), String> {
+    hide_dynamic_island_window(&app).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn dynamic_island_is_visible(app: AppHandle) -> bool {
+    is_dynamic_island_visible(&app)
+}
+
+#[tauri::command]
+fn dynamic_island_metrics(app: AppHandle) -> platform::IslandScreenMetrics {
+    let settings = load_dynamic_island_settings(&app);
+    platform::query_island_screen_metrics(&app, settings.follow_cursor_display)
+}
+
+#[tauri::command]
+fn dynamic_island_resize(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    top_offset: Option<f64>,
+) -> Result<platform::IslandScreenMetrics, String> {
+    if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
+        return Err(crate::i18n::tr(
+            "只能在灵动岛窗口调整尺寸。",
+            "Resizing is only allowed in the Dynamic Island window.",
+        )
+        .into());
+    }
+    let settings = load_dynamic_island_settings(window.app_handle());
+    let clamped_w = width.clamp(160.0, 760.0);
+    let clamped_h = height.clamp(28.0, 680.0);
+    let offset = top_offset.unwrap_or(0.0).clamp(0.0, 32.0);
+    platform::set_dynamic_island_frame_top_center(
+        &window,
+        clamped_w,
+        clamped_h,
+        offset,
+        settings.follow_cursor_display,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dynamic_island_open_launcher(app: AppHandle) {
+    request_show(&app);
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DesktopPetPttPayload {
@@ -3610,6 +4140,7 @@ pub fn run() {
         .manage(NotificationDedup::default())
         .manage(CachedNotificationSettings::default())
         .manage(CachedDesktopPetSettings::default())
+        .manage(CachedDynamicIslandSettings::default())
         .manage(crate::i18n::CachedLocalePreference::default())
         .manage(CachedThemeSettings::default())
         .manage(TrayLiveMenu::default())
@@ -3731,9 +4262,19 @@ pub fn run() {
             desktop_pet_is_visible,
             desktop_pet_resize,
             desktop_pet_dismiss_bubbles,
+            dynamic_island_settings,
+            dynamic_island_save_settings,
+            dynamic_island_toggle,
+            dynamic_island_show,
+            dynamic_island_hide,
+            dynamic_island_is_visible,
+            dynamic_island_metrics,
+            dynamic_island_resize,
+            dynamic_island_open_launcher,
             desktop_notify,
             desktop_notification_settings,
             desktop_notification_set_enabled,
+            desktop_notification_set_overlay_priority,
             desktop_notification_test,
             platform_capabilities,
             tray_update_status,
@@ -3941,6 +4482,13 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let dynamic_island_item = MenuItem::with_id(
+                app,
+                DYNAMIC_ISLAND_WINDOW_LABEL,
+                crate::i18n::tr("灵动岛", "Dynamic Island"),
+                true,
+                None::<&str>,
+            )?;
             let open = MenuItem::with_id(
                 app,
                 "open",
@@ -3975,6 +4523,7 @@ pub fn run() {
                         coexistence_item,
                         &tray_sep,
                         &workspace_item,
+                        &dynamic_island_item,
                         &desktop_pet_item,
                         &open,
                         &capture_item,
@@ -3989,6 +4538,7 @@ pub fn run() {
                         &tray_status_item,
                         &tray_sep,
                         &workspace_item,
+                        &dynamic_island_item,
                         &desktop_pet_item,
                         &open,
                         &capture_item,
@@ -4004,6 +4554,7 @@ pub fn run() {
                 guard.coexistence_item = tray_coexistence_item;
                 guard.workspace_item = Some(workspace_item);
                 guard.desktop_pet_item = Some(desktop_pet_item);
+                guard.dynamic_island_item = Some(dynamic_island_item);
                 guard.open_item = Some(open);
                 guard.capture_item = Some(capture_item);
                 guard.settings_item = Some(settings);
@@ -4066,6 +4617,14 @@ pub fn run() {
                             }
                         });
                     }
+                    DYNAMIC_ISLAND_WINDOW_LABEL => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = dynamic_island_toggle(handle).await {
+                                eprintln!("Could not toggle dynamic island: {error}");
+                            }
+                        });
+                    }
                     "settings" => {
                         let handle = app.clone();
                         let _ = app.run_on_main_thread(move || {
@@ -4108,6 +4667,11 @@ pub fn run() {
                     eprintln!("Could not auto-show desktop pet on launch: {error}");
                 }
             }
+            if load_dynamic_island_settings(app.handle()).show_on_startup {
+                if let Err(error) = show_dynamic_island_window(app.handle()) {
+                    eprintln!("Could not auto-show dynamic island on launch: {error}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| match (window.label(), event) {
@@ -4127,6 +4691,10 @@ pub fn run() {
             (DESKTOP_PET_WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
                 let _ = hide_desktop_pet_window(window.app_handle());
+            }
+            (DYNAMIC_ISLAND_WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                let _ = hide_dynamic_island_window(window.app_handle());
             }
             (SCREENSHOT_WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
@@ -4276,11 +4844,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_desktop_pet_size, compute_pet_idle_resize_position, compute_pet_window_geometry,
-        desktop_pet_compact_size, format_tray_visuals_for, infer_pet_notification_meta,
-        parse_deep_link_url, resolve_notification_route, should_show_workspace_on_launch,
-        DesktopPetDismissPayload, DesktopPetSettings, NotificationRoute, DESKTOP_PET_DEFAULT_SIZE,
-        DESKTOP_PET_MAX_SIZE, DESKTOP_PET_MIN_SIZE,
+        clamp_desktop_pet_size, clamp_dynamic_island_expanded_width,
+        clamp_dynamic_island_hover_delay_ms, compute_pet_idle_resize_position,
+        compute_pet_window_geometry, desktop_pet_compact_size, format_tray_visuals_for,
+        infer_pet_notification_meta, normalize_overlay_priority, parse_deep_link_url,
+        resolve_notification_route, should_show_workspace_on_launch, DesktopPetDismissPayload,
+        DesktopPetSettings, DynamicIslandSettings, NotificationRoute, DESKTOP_PET_DEFAULT_SIZE,
+        DESKTOP_PET_MAX_SIZE, DESKTOP_PET_MIN_SIZE, DYNAMIC_ISLAND_DEFAULT_EXPANDED_WIDTH,
+        DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS, DYNAMIC_ISLAND_MAX_EXPANDED_WIDTH,
+        DYNAMIC_ISLAND_MAX_HOVER_DELAY_MS, DYNAMIC_ISLAND_MIN_EXPANDED_WIDTH,
+        DYNAMIC_ISLAND_MIN_HOVER_DELAY_MS,
     };
 
     #[test]
@@ -4367,46 +4940,93 @@ mod tests {
     }
 
     #[test]
-    fn routes_notifications_to_pet_first_and_falls_back_to_system() {
-        // Pet visible + bubble enabled -> always prefer pet bubble, even when system notifications are off
+    fn routes_notifications_across_island_pet_and_system() {
+        // Pet only visible + bubble enabled -> pet bubble
         assert_eq!(
-            resolve_notification_route(true, true, true, false, false),
+            resolve_notification_route(true, true, true, false, true, "island_first", false, false),
             NotificationRoute::DesktopPetBubble
         );
         assert_eq!(
-            resolve_notification_route(false, true, true, false, false),
+            resolve_notification_route(false, true, true, false, true, "pet_first", false, false),
+            NotificationRoute::DesktopPetBubble
+        );
+
+        // Both visible: respects island_first / pet_first / both
+        assert_eq!(
+            resolve_notification_route(true, true, true, true, true, "island_first", false, false),
+            NotificationRoute::DynamicIsland
+        );
+        assert_eq!(
+            resolve_notification_route(true, true, true, true, true, "pet_first", false, false),
+            NotificationRoute::DesktopPetBubble
+        );
+        assert_eq!(
+            resolve_notification_route(true, true, true, true, true, "both", false, false),
+            NotificationRoute::BothOverlays
+        );
+
+        // Island visible but alerts disabled -> falls through to pet
+        assert_eq!(
+            resolve_notification_route(true, true, true, true, false, "island_first", false, false),
             NotificationRoute::DesktopPetBubble
         );
 
         // Focused workspace suppresses normal notifications unless allow_when_focused is set
         assert_eq!(
-            resolve_notification_route(true, true, true, true, false),
+            resolve_notification_route(true, true, true, true, true, "island_first", true, false),
             NotificationRoute::Suppressed
         );
         assert_eq!(
-            resolve_notification_route(true, true, true, true, true),
-            NotificationRoute::DesktopPetBubble
+            resolve_notification_route(true, true, true, true, true, "island_first", true, true),
+            NotificationRoute::DynamicIsland
         );
 
-        // Pet hidden or pet bubble disabled -> fall back cleanly to system notifications
+        // Neither overlay ready -> fall back cleanly to system notifications
         assert_eq!(
-            resolve_notification_route(true, false, true, false, false),
+            resolve_notification_route(true, false, true, false, true, "island_first", false, false),
             NotificationRoute::NativeSystem
         );
         assert_eq!(
-            resolve_notification_route(true, true, false, false, false),
+            resolve_notification_route(true, true, false, true, false, "both", false, false),
             NotificationRoute::NativeSystem
         );
 
-        // Both channels unavailable/disabled -> suppressed
+        // All channels unavailable/disabled -> suppressed
         assert_eq!(
-            resolve_notification_route(false, false, true, false, false),
+            resolve_notification_route(false, false, true, false, true, "island_first", false, false),
             NotificationRoute::Suppressed
         );
         assert_eq!(
-            resolve_notification_route(false, true, false, false, false),
+            resolve_notification_route(false, true, false, true, false, "pet_first", false, false),
             NotificationRoute::Suppressed
         );
+    }
+
+    #[test]
+    fn dynamic_island_settings_defaults_and_clamps() {
+        let fresh = DynamicIslandSettings::default();
+        assert!(fresh.show_on_startup);
+        assert!(fresh.hover_to_expand);
+        assert!(fresh.alerts_enabled);
+        assert!(!fresh.follow_cursor_display);
+        assert_eq!(fresh.hover_delay_ms, DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS);
+        assert_eq!(fresh.expanded_width, DYNAMIC_ISLAND_DEFAULT_EXPANDED_WIDTH);
+
+        let empty: DynamicIslandSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, fresh);
+
+        assert_eq!(clamp_dynamic_island_hover_delay_ms(0), DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS);
+        assert_eq!(clamp_dynamic_island_hover_delay_ms(20), DYNAMIC_ISLAND_MIN_HOVER_DELAY_MS);
+        assert_eq!(clamp_dynamic_island_hover_delay_ms(5000), DYNAMIC_ISLAND_MAX_HOVER_DELAY_MS);
+
+        assert_eq!(clamp_dynamic_island_expanded_width(0), DYNAMIC_ISLAND_DEFAULT_EXPANDED_WIDTH);
+        assert_eq!(clamp_dynamic_island_expanded_width(200), DYNAMIC_ISLAND_MIN_EXPANDED_WIDTH);
+        assert_eq!(clamp_dynamic_island_expanded_width(1200), DYNAMIC_ISLAND_MAX_EXPANDED_WIDTH);
+
+        assert_eq!(normalize_overlay_priority("island_first"), "island_first");
+        assert_eq!(normalize_overlay_priority("pet_first"), "pet_first");
+        assert_eq!(normalize_overlay_priority("both"), "both");
+        assert_eq!(normalize_overlay_priority("invalid"), "island_first");
     }
 
     #[test]

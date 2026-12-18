@@ -9,6 +9,11 @@ import {
 } from "../../packages/agent/connectors/types.ts";
 import { Button } from "../../packages/ui/index.js";
 import { DESKTOP_PET_DEFAULT_SIZE, clampDesktopPetSize } from "../panels/desktop-pet-bubble";
+import {
+  defaultDynamicIslandSettings,
+  type DynamicIslandSettingsRecord,
+  type IslandOverlayPriority,
+} from "../panels/dynamic-island-model";
 import type { DesktopPetSettingsRecord } from "../panels/mofli-partner";
 import {
   formatNotificationTestReport,
@@ -102,6 +107,7 @@ export function NotificationsPreferences({
   const { tr } = useI18n();
   const caps = usePlatformCapabilities();
   const [enabled, setEnabled] = useState(true);
+  const [overlayPriority, setOverlayPriority] = useState<IslandOverlayPriority>("island_first");
   const [petVisible, setPetVisible] = useState(false);
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
@@ -110,6 +116,8 @@ export function NotificationsPreferences({
     size: DESKTOP_PET_DEFAULT_SIZE,
     mofli: undefined,
   });
+  const [islandVisible, setIslandVisible] = useState(false);
+  const [islandSettings, setIslandSettings] = useState<DynamicIslandSettingsRecord>(() => defaultDynamicIslandSettings());
   const [permStatus, setPermStatus] = useState<SystemPermissionStatus | null>(null);
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState("");
@@ -182,9 +190,13 @@ export function NotificationsPreferences({
       refreshRemoteSettings();
     };
     window.addEventListener("focus", handleFocus);
-    void invoke<{ enabled: boolean }>("desktop_notification_settings")
+    void invoke<{ enabled: boolean; overlayPriority?: IslandOverlayPriority }>("desktop_notification_settings")
       .then((prefs) => {
-        if (mountedRef.current && prefs && typeof prefs.enabled === "boolean") setEnabled(prefs.enabled);
+        if (!mountedRef.current || !prefs) return;
+        if (typeof prefs.enabled === "boolean") setEnabled(prefs.enabled);
+        if (prefs.overlayPriority === "pet_first" || prefs.overlayPriority === "both" || prefs.overlayPriority === "island_first") {
+          setOverlayPriority(prefs.overlayPriority);
+        }
       })
       .catch(() => {});
     void invoke<boolean>("desktop_pet_is_visible")
@@ -197,6 +209,16 @@ export function NotificationsPreferences({
         if (mountedRef.current && loaded) setPetSettings(loaded);
       })
       .catch(() => {});
+    void invoke<boolean>("dynamic_island_is_visible")
+      .then((v) => {
+        if (mountedRef.current) setIslandVisible(Boolean(v));
+      })
+      .catch(() => {});
+    void invoke<DynamicIslandSettingsRecord>("dynamic_island_settings")
+      .then((loaded) => {
+        if (mountedRef.current && loaded) setIslandSettings(loaded);
+      })
+      .catch(() => {});
 
     const unlisteners: (() => void)[] = [];
     void Promise.all([
@@ -205,6 +227,19 @@ export function NotificationsPreferences({
       }),
       listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
         if (mountedRef.current && event.payload) setPetSettings(event.payload);
+      }),
+      listen<{ visible: boolean }>("dynamic-island-state", (event) => {
+        if (mountedRef.current) setIslandVisible(Boolean(event.payload?.visible));
+      }),
+      listen<DynamicIslandSettingsRecord>("dynamic-island-config", (event) => {
+        if (mountedRef.current && event.payload) setIslandSettings(event.payload);
+      }),
+      listen<{ enabled: boolean; overlayPriority?: IslandOverlayPriority }>("desktop-notification-config", (event) => {
+        if (!mountedRef.current || !event.payload) return;
+        if (typeof event.payload.enabled === "boolean") setEnabled(event.payload.enabled);
+        if (event.payload.overlayPriority === "pet_first" || event.payload.overlayPriority === "both" || event.payload.overlayPriority === "island_first") {
+          setOverlayPriority(event.payload.overlayPriority);
+        }
       }),
     ]).then((list) => {
       if (mountedRef.current) unlisteners.push(...list);
@@ -221,6 +256,12 @@ export function NotificationsPreferences({
   }, [refreshPerm]);
 
   const petBubbleEnabled = petSettings.bubbleNotifications !== false;
+  const islandAlertsEnabled = islandSettings.alertsEnabled !== false;
+  const overlayPriorityLabel = overlayPriority === "pet_first"
+    ? tr("桌宠气泡优先", "Desktop Pet First")
+    : overlayPriority === "both"
+      ? tr("灵动岛与桌宠同步", "Sync Both Overlays")
+      : tr("灵动岛优先", "Dynamic Island First");
 
   const permDenied = permStatus === "denied";
   const permStatusMeta = formatNotificationPermissionStatus(permStatus, tr);
@@ -374,6 +415,87 @@ export function NotificationsPreferences({
         actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
       >
         <SettingsRow
+          label={tr("桌面浮层主提醒通道", "Desktop Overlay Alert Routing")}
+          htmlFor="settings-overlay-priority"
+          tooltip={tr(
+            "灵动岛与桌面宠物可同时开启；这里决定提醒优先送达哪一端（或两者同步），未开启任何浮层时自动回退系统原生通知。",
+            "Dynamic Island and Desktop Pet can run side-by-side. Choose which overlay receives alerts first (or sync both); falls back to native system notifications if neither overlay is active.",
+          )}
+        >
+          <div className="settings-inline-controls">
+            <SettingsSelect
+              id="settings-overlay-priority"
+              value={overlayPriority}
+              selectedLabel={overlayPriorityLabel}
+              onChange={(event) => {
+                const next = event.target.value as IslandOverlayPriority;
+                setOverlayPriority(next);
+                setError("");
+                void invoke<{ enabled: boolean; overlayPriority?: IslandOverlayPriority }>("desktop_notification_set_overlay_priority", {
+                  priority: next,
+                })
+                  .then((saved) => {
+                    if (mountedRef.current && saved?.overlayPriority) {
+                      setOverlayPriority(saved.overlayPriority);
+                    }
+                    showNotice(tr("提醒路由已保存", "Alert routing saved"), 1800);
+                  })
+                  .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存提醒路由失败。", "Failed to save alert routing.")));
+              }}
+            >
+              <option value="island_first">{tr("灵动岛优先（推荐）", "Dynamic Island First (Recommended)")}</option>
+              <option value="pet_first">{tr("桌宠气泡优先", "Desktop Pet First")}</option>
+              <option value="both">{tr("灵动岛与桌宠同步", "Sync Both Overlays")}</option>
+            </SettingsSelect>
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          label={tr("灵动岛弹出提醒", "Dynamic Island Alerts")}
+          htmlFor="settings-island-alerts-enabled"
+          tooltip={tr(
+            "灵动岛显示时在刘海区域轻盈滑出审批、交付与插件提醒；关闭或隐藏灵动岛时自动按路由转给桌宠或系统横幅。",
+            "Slide out approval, task, and plugin alerts in the notch while Dynamic Island is visible; routes to Desktop Pet or system banners when hidden or off.",
+          )}
+        >
+          <div className="settings-inline-controls">
+            <span
+              className="context-settings-status"
+              data-active={islandVisible && islandAlertsEnabled ? "true" : undefined}
+            >
+              {islandAlertsEnabled
+                ? (islandVisible
+                  ? tr("灵动岛显示中 · 已就绪", "Dynamic Island Visible · Ready")
+                  : tr("灵动岛隐藏 · 自动回退", "Dynamic Island Hidden · Fallback"))
+                : tr("已关闭", "Off")}
+            </span>
+            <SettingsSwitch
+              id="settings-island-alerts-enabled"
+              checked={islandAlertsEnabled}
+              aria-label={tr("灵动岛弹出提醒", "Dynamic Island alerts")}
+              onChange={(event) => {
+                const nextVal = event.target.checked;
+                const nextSettings: DynamicIslandSettingsRecord = {
+                  ...islandSettings,
+                  alertsEnabled: nextVal,
+                };
+                setIslandSettings(nextSettings);
+                setError("");
+                void invoke<DynamicIslandSettingsRecord>("dynamic_island_save_settings", {
+                  settings: nextSettings,
+                })
+                  .then((saved) => {
+                    if (mountedRef.current && saved) setIslandSettings(saved);
+                    showNotice(
+                      nextVal ? tr("已开启灵动岛提醒", "Dynamic Island alerts enabled") : tr("已关闭灵动岛提醒", "Dynamic Island alerts disabled"),
+                      1800,
+                    );
+                  })
+                  .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存灵动岛提醒设置失败。", "Failed to save Dynamic Island alert settings.")));
+              }}
+            />
+          </div>
+        </SettingsRow>
+        <SettingsRow
           label={tr("桌宠优先弹出提醒气泡", "Prefer Desktop Pet Alert Bubbles")}
           htmlFor="settings-pet-bubble-notifications"
           tooltip={tr(
@@ -439,7 +561,7 @@ export function NotificationsPreferences({
                 <Button
                   variant="capsule"
                   size="small"
-                  disabled={(!enabled && !(petVisible && petBubbleEnabled)) || testing}
+                  disabled={(!enabled && !(petVisible && petBubbleEnabled) && !(islandVisible && islandAlertsEnabled)) || testing}
                   onClick={() => {
                     setTesting(true);
                     setError("");

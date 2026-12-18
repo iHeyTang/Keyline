@@ -112,6 +112,7 @@ function countPluginCapabilities(manifest: KeylinePluginRecord["manifest"]): num
     + (c.statusBadges?.length ?? 0)
     + (c.agentTools?.length ?? 0)
     + (c.microTools?.length ?? 0)
+    + (c.islandWidgets?.length ?? 0)
   );
 }
 
@@ -154,6 +155,7 @@ function summarizeContributions(manifest: KeylinePluginRecord["manifest"], tr: T
   if (c.statusBadges?.length) tags.push(tr("顶栏徽章 ×{count}", "Header Badges ×{count}", { count: c.statusBadges.length }));
   if (c.agentTools?.length) tags.push(tr("伙伴工具 ×{count}", "Partner Tools ×{count}", { count: c.agentTools.length }));
   if (c.microTools?.length) tags.push(tr("小工具 ×{count}", "Micro-Tools ×{count}", { count: c.microTools.length }));
+  if (c.islandWidgets?.length) tags.push(tr("灵动岛组件 ×{count}", "Island Widgets ×{count}", { count: c.islandWidgets.length }));
   return tags;
 }
 
@@ -172,6 +174,7 @@ function summarizePreviewContributions(
   if (summary.statusBadges > 0) tags.push(tr("顶栏徽章 ×{count}", "Header Badges ×{count}", { count: summary.statusBadges }));
   if (summary.agentTools > 0) tags.push(tr("伙伴工具 ×{count}", "Partner Tools ×{count}", { count: summary.agentTools }));
   if (summary.microTools > 0) tags.push(tr("小工具 ×{count}", "Micro-Tools ×{count}", { count: summary.microTools }));
+  if ((summary.islandWidgets ?? 0) > 0) tags.push(tr("灵动岛组件 ×{count}", "Island Widgets ×{count}", { count: summary.islandWidgets ?? 0 }));
   return tags;
 }
 
@@ -1528,6 +1531,28 @@ export function PluginsSettings({
                                 <span className="kplugin-cap-row-title">{diff.label}</span>
                                 <span className="kplugin-chip is-mono">{diff.id}</span>
                               </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {c.islandWidgets?.length ? (
+                        <div className="kplugin-cap-group">
+                          <h4 className="kl-pd-block-heading">{tr("灵动岛扩展组件", "Dynamic Island Widgets")}</h4>
+                          {c.islandWidgets.map((widget) => (
+                            <div key={widget.id} className="kplugin-cap-row">
+                              <div className="kplugin-cap-row-head">
+                                <span className="kplugin-cap-row-title">{widget.title}</span>
+                                <span className="kplugin-chip is-mono">
+                                  {widget.expanded?.ui ?? widget.compact?.kind ?? "alert"}
+                                </span>
+                                {widget.supportsAlerts && (
+                                  <span className="kplugin-chip" data-tone="ok">{tr("支持提醒", "Alerts")}</span>
+                                )}
+                              </div>
+                              {widget.description && (
+                                <div className="kplugin-cap-row-sub">{widget.description}</div>
+                              )}
                             </div>
                           ))}
                         </div>

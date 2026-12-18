@@ -220,6 +220,22 @@ export function sanitizePluginManifestI18n(
       if (Object.keys(microTools).length > 0) overlay.microTools = microTools;
     }
 
+    if (isPlainObject(rawOverlay.islandWidgets)) {
+      const islandWidgets: Record<string, { title?: string; description?: string }> = {};
+      for (const [id, entry] of Object.entries(rawOverlay.islandWidgets)) {
+        if (FORBIDDEN_KEYS.has(id) || !isPlainObject(entry)) continue;
+        const title = cleanStr(entry.title, 64);
+        const description = cleanStr(entry.description, 240);
+        if (title || description) {
+          islandWidgets[id.slice(0, 64)] = {
+            ...(title ? { title } : {}),
+            ...(description ? { description } : {}),
+          };
+        }
+      }
+      if (Object.keys(islandWidgets).length > 0) overlay.islandWidgets = islandWidgets;
+    }
+
     if (Object.keys(overlay).length > 0) {
       result[rawLang.trim()] = overlay;
       localeCount += 1;
@@ -384,6 +400,18 @@ export function localizePluginManifest(
       if (!ov) return tool;
       return {
         ...tool,
+        ...(ov.title ? { title: ov.title } : {}),
+        ...(ov.description ? { description: ov.description } : {}),
+      };
+    });
+  }
+
+  if (contributes.islandWidgets && overlay.islandWidgets) {
+    contributes.islandWidgets = contributes.islandWidgets.map((widget) => {
+      const ov = overlay.islandWidgets?.[widget.id];
+      if (!ov) return widget;
+      return {
+        ...widget,
         ...(ov.title ? { title: ov.title } : {}),
         ...(ov.description ? { description: ov.description } : {}),
       };
