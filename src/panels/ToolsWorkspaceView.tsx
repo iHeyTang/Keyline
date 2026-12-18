@@ -271,8 +271,6 @@ export function ToolsWorkspaceView({
   const [loading, setLoading] = useState(!externalTools || externalTools.length === 0);
   const [query, setQuery] = useState("");
   const [shortcutsActive, setShortcutsActive] = useState(() => Boolean(openShortcuts));
-  const [projectToolsExpanded, setProjectToolsExpanded] = useState(false);
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
   const [previewProjectId, setPreviewProjectId] = useState<string>("");
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readPinnedToolIds());
   const [selectedId, setSelectedId] = useState<string>(() => launchRequest?.toolId || readStoredToolId());
@@ -301,7 +299,6 @@ export function ToolsWorkspaceView({
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
-  const lastAutoExpandedProjectToolRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (externalTools && externalTools.length > 0) {
@@ -381,27 +378,11 @@ export function ToolsWorkspaceView({
     return partitioned.globalTools.filter((tool) => matchesToolQuery(tool, q));
   }, [matchesToolQuery, partitioned.globalTools, query]);
 
-  const filteredSharedProjectTools = useMemo(() => {
+  const filteredProjectTools = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return partitioned.sharedProjectTools;
-    return partitioned.sharedProjectTools.filter((tool) => matchesToolQuery(tool, q));
-  }, [matchesToolQuery, partitioned.sharedProjectTools, query]);
-
-  const filteredProjectGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return partitioned.projectGroups;
-    return partitioned.projectGroups
-      .map((group) => ({
-        project: group.project,
-        tools: group.tools.filter((tool) => matchesToolQuery(tool, q)),
-      }))
-      .filter((group) => group.tools.length > 0);
-  }, [matchesToolQuery, partitioned.projectGroups, query]);
-
-  const totalFilteredProjectTools = useMemo(
-    () => filteredProjectGroups.reduce((sum, g) => sum + g.tools.length, 0),
-    [filteredProjectGroups],
-  );
+    const projectTools = [...partitioned.sharedProjectTools, ...partitioned.activeProjectTools];
+    return q ? projectTools.filter((tool) => matchesToolQuery(tool, q)) : projectTools;
+  }, [matchesToolQuery, partitioned.activeProjectTools, partitioned.sharedProjectTools, query]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
@@ -473,14 +454,6 @@ export function ToolsWorkspaceView({
       writeStoredToolId(selectedTool.id);
     }
   }, [selectedId, selectedTool]);
-
-  useEffect(() => {
-    if (!selectedToolProject || !selectedTool) return;
-    if (lastAutoExpandedProjectToolRef.current === selectedTool.id) return;
-    lastAutoExpandedProjectToolRef.current = selectedTool.id;
-    setProjectToolsExpanded(true);
-    setCollapsedProjectIds((prev) => prev.filter((id) => id !== selectedToolProject.id));
-  }, [selectedTool, selectedToolProject]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -1087,7 +1060,7 @@ export function ToolsWorkspaceView({
             <div className="pp-task-rail-empty">
               <span>{tr("正在读取…", "Loading…")}</span>
             </div>
-          ) : filteredGlobalTools.length === 0 && filteredSharedProjectTools.length === 0 && totalFilteredProjectTools === 0 ? (
+          ) : filteredGlobalTools.length === 0 && filteredProjectTools.length === 0 ? (
             <div className="pp-task-rail-empty">
               <span>{query.trim() ? tr("未找到匹配工具", "No matching tools found") : tr("暂无工具", "No tools yet")}</span>
               {query.trim() && (
@@ -1176,15 +1149,14 @@ export function ToolsWorkspaceView({
                 </div>
               )}
 
-              {filteredSharedProjectTools.length > 0 && (
+              {filteredProjectTools.length > 0 && (
                 <div className="pp-rail-group" data-separated="true">
                   <DeskRailSectionHeader
-                    title={tr("所有项目复用", "Shared Across Projects")}
-                    count={filteredSharedProjectTools.length}
-                    titleAttr={tr("自动出现在每个项目的工具箱里，各项目使用各自目录与独立数据", "Automatically available in every project's toolbox with per-project directory and isolated data")}
+                    title={tr("按项目使用", "Use with Projects")}
+                    count={filteredProjectTools.length}
                   />
                   <div className="pp-rail-list">
-                    {filteredSharedProjectTools.map((tool) => {
+                    {filteredProjectTools.map((tool) => {
                       const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
                         <DeskRailItem
@@ -1224,83 +1196,6 @@ export function ToolsWorkspaceView({
                 </div>
               )}
 
-              {totalFilteredProjectTools > 0 && (() => {
-                const isSearching = Boolean(query.trim());
-                const expanded = isSearching || projectToolsExpanded;
-                const hasActiveProjectTool = !shortcutsActive && Boolean(selectedToolProject);
-                return (
-                  <div className="pp-rail-group" data-separated="true">
-                    <DeskRailSectionHeader
-                      title={tr("原有项目设置", "Existing Project Setup")}
-                      count={totalFilteredProjectTools}
-                      collapsible
-                      expanded={expanded}
-                      hasActiveChild={hasActiveProjectTool}
-                      leading={!expanded && hasActiveProjectTool && selectedToolProject ? (
-                        <span
-                          className="pp-project-dot-xs"
-                          style={{ background: selectedToolProject.color }}
-                          title={tr("当前正在查看「{name}」的工具", 'Currently viewing a tool from "{name}"', { name: selectedToolProject.name })}
-                          aria-hidden="true"
-                        />
-                      ) : undefined}
-                      onToggle={() => setProjectToolsExpanded((v) => !v)}
-                    />
-
-                    {expanded && (
-                      <div className="pp-rail-subgroups" role="group" aria-label={tr("原有项目使用设置", "Existing project tool settings")}>
-                        {filteredProjectGroups.map(({ project: grpProject, tools: grpTools }) => {
-                          const projExpanded = isSearching || !collapsedProjectIds.includes(grpProject.id);
-                          const projHasActive = !shortcutsActive && selectedToolProject?.id === grpProject.id;
-                          return (
-                            <div key={grpProject.id} className="pp-rail-group">
-                              <DeskRailSectionHeader
-                                title={grpProject.name}
-                                count={grpTools.length}
-                                collapsible
-                                expanded={projExpanded}
-                                hasActiveChild={projHasActive}
-                                leading={(
-                                  <span
-                                    className="pp-project-dot-xs"
-                                    style={{ background: grpProject.color }}
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                onToggle={() => {
-                                  setCollapsedProjectIds((prev) =>
-                                    prev.includes(grpProject.id)
-                                      ? prev.filter((id) => id !== grpProject.id)
-                                      : [...prev, grpProject.id],
-                                  );
-                                }}
-                              />
-                              {projExpanded && (
-                                <div className="pp-rail-list">
-                                  {grpTools.map((tool) => {
-                                    const active = !shortcutsActive && selectedTool?.id === tool.id;
-                                    return (
-                                      <DeskRailItem
-                                        key={tool.id}
-                                        icon={<ToolGlyph tool={tool} />}
-                                        label={tool.title}
-                                        active={active}
-                                        muted={!tool.enabled}
-                                        ariaCurrent={active ? "page" : undefined}
-                                        onClick={() => selectTool(tool.id)}
-                                      />
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
             </>
           )}
         </DeskListSidebar>
@@ -1327,7 +1222,7 @@ export function ToolsWorkspaceView({
                 <div className="tools-ws-scope-bar">
                   <span className="tools-ws-scope-bar-lead">
                     <span className="pp-project-dot-xs" style={{ background: selectedToolProject.color }} aria-hidden="true" />
-                    <span>{tr("原有使用设置 · {name}", 'Existing setup · {name}', { name: selectedToolProject.name })}</span>
+                    <span>{tr("当前项目 · {name}", 'Current project · {name}', { name: selectedToolProject.name })}</span>
                   </span>
                   <span className="tools-ws-scope-bar-actions">
                     {onOpenProjectTools && (
@@ -1337,16 +1232,6 @@ export function ToolsWorkspaceView({
                         onClick={() => onOpenProjectTools(selectedToolProject.id, selectedTool.id)}
                       >
                         {tr("在项目工具箱中打开 →", "Open in Project Toolbox →")}
-                      </button>
-                    )}
-                    {onGeneralizeMicroTool && (
-                      <button
-                        type="button"
-                        className="pp-text-link"
-                        disabled={busyMeta}
-                        onClick={() => onGeneralizeMicroTool(selectedTool, selectedToolProject)}
-                      >
-                        {tr("让伙伴改造为通用", "Ask Partner to Make General")}
                       </button>
                     )}
                   </span>
