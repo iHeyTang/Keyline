@@ -271,7 +271,7 @@ export function buildFeishuMatterHandoffCard(params: FeishuMatterHandoffCardPara
         : "default";
       elements.push({
         tag: "button",
-        size: "small",
+        size: "large",
         width: "fill",
         text: {
           tag: "plain_text",
