@@ -22,6 +22,7 @@ import type {
 import type {
   AgentProfile,
   ApprovalRequest,
+  BackgroundTask,
   InboxItem,
   LiveRunSummary,
   MatterSummary,
@@ -44,6 +45,7 @@ import {
 } from "./desktop-pet-bubble";
 import {
   ISLAND_BUILTIN_KEYS,
+  ISLAND_STAGE_MARGIN_X,
   adaptPluginIslandWidget,
   buildBuiltinIslandWidgets,
   convertPluginAlertToIslandAlert,
@@ -61,19 +63,23 @@ import {
   type DynamicIslandSettingsRecord,
   type IslandQuotaRingSummary,
   type IslandScreenMetrics,
+  type IslandStageSurface,
   type IslandUnifiedAlert,
   type IslandWindowMode,
   type ReconciledIslandWidgetItem,
   type ResolvedCompactIndicator,
   type UnifiedIslandWidget,
 } from "./dynamic-island-model";
+import { PartnerAvatar } from "./PartnerAvatar";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import "./dynamic-island.css";
 
 interface GlobalIslandBundle {
+  channels?: { id: string; name?: string }[];
   agents: AgentProfile[];
   matters: MatterSummary[];
+  allTasks?: BackgroundTask[];
   inbox: InboxItem[];
   approvals: ApprovalRequest[];
   liveRuns?: LiveRunSummary[];
@@ -124,65 +130,6 @@ function formatElapsedCompact(startedAt: number, nowMs: number): string {
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
   return rem > 0 ? `${mins}m ${String(rem).padStart(2, "0")}s` : `${mins}m`;
-}
-
-function isLightHexColor(hex: string): boolean {
-  const clean = hex.trim().replace(/^#/, "");
-  if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return (0.299 * r + 0.587 * g + 0.114 * b) > 176;
-}
-
-const MOFLI_FALLBACK_COLORS = ["#3b82f6", "#8b5cf6", "#10b981", "#f59e0b", "#ec4899", "#06b6d4"] as const;
-
-function resolvePartnerOrbBodyColor(partner?: AgentProfile): string {
-  const mofliBody = partner?.avatar?.mofli?.skin?.colors?.body?.trim();
-  if (mofliBody && /^#[0-9a-f]{3,8}$/i.test(mofliBody)) return mofliBody;
-  const raw = partner?.avatar?.color?.trim();
-  if (raw && /^#[0-9a-f]{3,8}$/i.test(raw)) return raw;
-  const seed = partner?.id || partner?.name || "keyline";
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  return MOFLI_FALLBACK_COLORS[hash % MOFLI_FALLBACK_COLORS.length]!;
-}
-
-function PartnerMiniBadge({
-  partner,
-  tone = "accent",
-  pulse = true,
-}: {
-  partner?: AgentProfile;
-  tone?: IslandTone;
-  pulse?: boolean;
-}) {
-  const bodyColor = resolvePartnerOrbBodyColor(partner);
-  const darkEyes = isLightHexColor(bodyColor);
-  const eyeFill = darkEyes ? "#14161c" : "#f8fafc";
-  const pupilFill = darkEyes ? "#ffffff" : "#0b0d12";
-  return (
-    <span className="di-partner-badge" aria-hidden="true">
-      <svg className="di-partner-orb-svg" width="28" height="28" viewBox="0 0 28 28">
-        <defs>
-          <radialGradient id={`orb-${bodyColor.replace(/[^a-z0-9]/gi, "")}`} cx="36%" cy="28%" r="72%">
-            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.34" />
-            <stop offset="48%" stopColor={bodyColor} stopOpacity="0.96" />
-            <stop offset="100%" stopColor="#05070c" stopOpacity="0.52" />
-          </radialGradient>
-        </defs>
-        <circle cx="14" cy="14" r="12.5" fill={bodyColor} />
-        <circle cx="14" cy="14" r="12.5" fill={`url(#orb-${bodyColor.replace(/[^a-z0-9]/gi, "")})`} />
-        <circle cx="14" cy="14" r="12.2" fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth="0.6" />
-        {/* Lively miniature Mofli eyes */}
-        <ellipse cx="10.6" cy="13.8" rx="1.65" ry="2.05" fill={eyeFill} />
-        <ellipse cx="17.4" cy="13.8" rx="1.65" ry="2.05" fill={eyeFill} />
-        <circle cx="11.15" cy="13.3" r="0.6" fill={pupilFill} opacity={darkEyes ? 0.9 : 0.72} />
-        <circle cx="17.95" cy="13.3" r="0.6" fill={pupilFill} opacity={darkEyes ? 0.9 : 0.72} />
-      </svg>
-      <span className="di-partner-badge-dot" data-tone={tone} data-pulse={pulse ? "true" : undefined} />
-    </span>
-  );
 }
 
 function IslandGlyph({ icon, size = 13 }: { icon?: string; size?: number }) {
@@ -511,6 +458,8 @@ export function DynamicIslandWindow() {
   const [systemAlerts, setSystemAlerts] = useState<IslandUnifiedAlert[]>([]);
   const [dismissedPluginAlertIds, setDismissedPluginAlertIds] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [stageSurface, setStageSurface] = useState<IslandStageSurface>("compact");
+  const [visualMode, setVisualMode] = useState<IslandWindowMode>("collapsed");
   const [pinned, setPinned] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -526,6 +475,11 @@ export function DynamicIslandWindow() {
   const visibleRef = useRef(true);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const stageSurfaceRef = useRef<IslandStageSurface>(stageSurface);
+  stageSurfaceRef.current = stageSurface;
+  const stageTransitionSeqRef = useRef(0);
+  const compactShrinkTimerRef = useRef<number | null>(null);
+  const expandRafRef = useRef<number>(0);
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
   const editModeRef = useRef(editMode);
@@ -911,6 +865,18 @@ export function DynamicIslandWindow() {
             hydrateAllWithRetry(true);
           } else {
             clearHoverTimers();
+            if (compactShrinkTimerRef.current !== null) {
+              window.clearTimeout(compactShrinkTimerRef.current);
+              compactShrinkTimerRef.current = null;
+            }
+            if (expandRafRef.current !== 0) {
+              window.cancelAnimationFrame(expandRafRef.current);
+              expandRafRef.current = 0;
+            }
+            stageTransitionSeqRef.current += 1;
+            stageSurfaceRef.current = "compact";
+            setStageSurface("compact");
+            setVisualMode("collapsed");
             hoveredRef.current = false;
             passivePointerRef.current = { inside: false, x: -1, y: -1 };
             setPassiveHoverElement(null);
@@ -1009,6 +975,8 @@ export function DynamicIslandWindow() {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
       if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+      if (compactShrinkTimerRef.current !== null) window.clearTimeout(compactShrinkTimerRef.current);
+      if (expandRafRef.current !== 0) window.cancelAnimationFrame(expandRafRef.current);
       if (passiveHoverRafRef.current !== 0) {
         window.cancelAnimationFrame(passiveHoverRafRef.current);
         passiveHoverRafRef.current = 0;
@@ -1102,10 +1070,163 @@ export function DynamicIslandWindow() {
     [bundle?.agents],
   );
 
+  const tasksById = useMemo(
+    () => new Map((bundle?.allTasks ?? []).map((t) => [t.id, t])),
+    [bundle?.allTasks],
+  );
+
   const mattersByTaskId = useMemo(
     () => new Map((bundle?.matters ?? []).map((m) => [m.task.id, m])),
     [bundle?.matters],
   );
+
+  const mattersByChannelId = useMemo(() => {
+    const map = new Map<string, MatterSummary>();
+    for (const m of bundle?.matters ?? []) {
+      if (m.task.channelId) map.set(m.task.channelId, m);
+    }
+    return map;
+  }, [bundle?.matters]);
+
+  const channelsById = useMemo(
+    () => new Map((bundle?.channels ?? []).map((c) => [c.id, c])),
+    [bundle?.channels],
+  );
+
+  const activeActivityCards = useMemo(() => {
+    type RosterMember = { agent: AgentProfile; active: boolean };
+    type ActivityCard = {
+      id: string;
+      title: string;
+      roster: RosterMember[];
+      overflowCount: number;
+      statusLabel: string;
+      startedAt?: number;
+      target: Record<string, unknown>;
+    };
+
+    const resolveMatterForRun = (run: TrackedLiveRun): MatterSummary | undefined => {
+      if (run.backgroundTaskId) {
+        const direct = mattersByTaskId.get(run.backgroundTaskId);
+        if (direct) return direct;
+        const task = tasksById.get(run.backgroundTaskId);
+        if (task?.rootTaskId) {
+          const byRoot = mattersByTaskId.get(task.rootTaskId);
+          if (byRoot) return byRoot;
+        }
+        if (task?.parentTaskId) {
+          const byParent = mattersByTaskId.get(task.parentTaskId);
+          if (byParent) return byParent;
+        }
+      }
+      return mattersByChannelId.get(run.channelId);
+    };
+
+    const runsByMatterId = new Map<string, TrackedLiveRun[]>();
+    const directChatRuns: TrackedLiveRun[] = [];
+    for (const run of liveRuns) {
+      const m = resolveMatterForRun(run);
+      if (m) {
+        const list = runsByMatterId.get(m.task.id);
+        if (list) list.push(run);
+        else runsByMatterId.set(m.task.id, [run]);
+      } else {
+        directChatRuns.push(run);
+      }
+    }
+
+    const cards: ActivityCard[] = [];
+    const includedMatterIds = new Set<string>();
+
+    const pushMatterCard = (matter: MatterSummary, runs: TrackedLiveRun[]) => {
+      if (includedMatterIds.has(matter.task.id)) return;
+      includedMatterIds.add(matter.task.id);
+
+      const activeAgentIds = new Set(
+        runs.map((r) => r.agentId).filter((id): id is string => Boolean(id)),
+      );
+      const memberIds: string[] = [];
+      const addId = (id?: string) => {
+        if (id && !memberIds.includes(id) && agentsById.has(id)) memberIds.push(id);
+      };
+      for (const r of runs) addId(r.agentId);
+      addId(matter.ownerAgentId);
+      for (const cid of matter.collaboratorIds ?? []) addId(cid);
+
+      const allMembers: RosterMember[] = memberIds.map((id) => ({
+        agent: agentsById.get(id)!,
+        active: activeAgentIds.has(id) || (activeAgentIds.size === 0 && id === matter.ownerAgentId),
+      }));
+      const visibleRoster = allMembers.slice(0, 4);
+      const overflowCount = Math.max(0, allMembers.length - visibleRoster.length);
+      const workingMembers = allMembers.filter((m) => activeAgentIds.has(m.agent.id));
+      const leadAgent = workingMembers[0]?.agent ?? allMembers[0]?.agent;
+      const extraWorking = Math.max(0, workingMembers.length - 1);
+
+      let statusLabel: string;
+      if (workingMembers.length > 0 && leadAgent) {
+        statusLabel = extraWorking > 0
+          ? tr("{name} 工作中 +{extra}", "{name} working +{extra}", { name: leadAgent.name, extra: extraWorking })
+          : tr("{name} 工作中", "{name} working", { name: leadAgent.name });
+      } else if (leadAgent) {
+        statusLabel = tr("{name} 推进中", "{name} active", { name: leadAgent.name });
+      } else {
+        statusLabel = tr("任务推进中", "Task active");
+      }
+
+      const earliestStart = runs.length > 0
+        ? Math.min(...runs.map((r) => r.startedAt))
+        : undefined;
+
+      cards.push({
+        id: `matter:${matter.task.id}`,
+        title: matter.task.title,
+        roster: visibleRoster,
+        overflowCount,
+        statusLabel,
+        startedAt: earliestStart,
+        target: { taskId: matter.task.id },
+      });
+    };
+
+    // Prioritize matters with actively running agents first, then other active matters
+    for (const [matterId, runs] of runsByMatterId.entries()) {
+      const matter = mattersByTaskId.get(matterId);
+      if (matter) pushMatterCard(matter, runs);
+    }
+    for (const matter of activeMatters) {
+      pushMatterCard(matter, runsByMatterId.get(matter.task.id) ?? []);
+    }
+    for (const run of directChatRuns) {
+      const partner = run.agentId ? agentsById.get(run.agentId) : undefined;
+      const channel = channelsById.get(run.channelId);
+      const channelTitle = channel?.name?.trim() && channel.id !== "default" ? channel.name.trim() : undefined;
+      const title = channelTitle || partner?.name || tr("实时对话", "Active Chat");
+      const phaseWord = run.phase === "answer"
+        ? tr("回复中", "replying")
+        : run.phase === "tool"
+          ? tr("调用工具中", "running tool")
+          : tr("工作中", "working");
+      const statusLabel = partner
+        ? `${partner.name} ${phaseWord}`
+        : (run.activeToolLabel || phaseWord);
+      cards.push({
+        id: `run:${run.id}`,
+        title,
+        roster: partner ? [{ agent: partner, active: true }] : [],
+        overflowCount: 0,
+        statusLabel,
+        startedAt: run.startedAt,
+        target: run.backgroundTaskId
+          ? { taskId: run.backgroundTaskId }
+          : { section: "chat", channelId: run.channelId, agentId: run.agentId },
+      });
+    }
+
+    return cards;
+  }, [activeMatters, agentsById, channelsById, liveRuns, mattersByChannelId, mattersByTaskId, tasksById, tr]);
+
+  const effectiveLiveCount = Math.max(activeActivityCards.length, totalLiveProgress);
 
   const quotaRings = useMemo(
     () => summarizeRuntimeQuotaRings(providers, quotas, 6),
@@ -1114,13 +1235,13 @@ export function DynamicIslandWindow() {
 
   const allWidgets = useMemo<UnifiedIslandWidget[]>(() => {
     const builtins = buildBuiltinIslandWidgets({
-      liveProgressCount: totalLiveProgress,
+      liveProgressCount: effectiveLiveCount,
       urgentCount,
       topQuotaRing: quotaRings[0],
     });
     const pluginWidgets = (pluginSnap.widgets ?? []).map(adaptPluginIslandWidget);
     return [...builtins, ...pluginWidgets];
-  }, [pluginSnap.widgets, quotaRings, totalLiveProgress, urgentCount]);
+  }, [effectiveLiveCount, pluginSnap.widgets, quotaRings, urgentCount]);
 
   const reconciled = useMemo(
     () => reconcileIslandLayout(settings.layout, allWidgets, editMode),
@@ -1142,13 +1263,16 @@ export function DynamicIslandWindow() {
     [activeAlerts, allWidgets, reconciled.config],
   );
 
-  const windowMode: IslandWindowMode = expanded
+  const desiredMode: IslandWindowMode = expanded
     ? "expanded"
     : (settings.alertsEnabled && compactPresentation.peekAlert ? "peek" : "collapsed");
+
+  const windowMode: IslandWindowMode = visualMode;
 
   const stageGeom = useMemo(
     () => resolveIslandStageGeometry({
       mode: windowMode,
+      stageSurface,
       metrics,
       expandedWidth: settings.expandedWidth,
       expandedContentHeight: expandedMeasuredHeight,
@@ -1161,9 +1285,24 @@ export function DynamicIslandWindow() {
       expandedMeasuredHeight,
       metrics,
       settings.expandedWidth,
+      stageSurface,
       windowMode,
     ],
   );
+
+  const applyStageMetrics = useCallback((nextMetrics?: IslandScreenMetrics | null) => {
+    if (!mountedRef.current || !nextMetrics) return;
+    setMetrics((prev) => (
+      prev.hasNotch === nextMetrics.hasNotch
+      && Math.abs(prev.notchWidth - nextMetrics.notchWidth) < 1
+      && Math.abs(prev.notchHeight - nextMetrics.notchHeight) < 1
+      && Math.abs(prev.menuBarHeight - nextMetrics.menuBarHeight) < 1
+      && Math.abs(prev.screenWidth - nextMetrics.screenWidth) < 1
+      && Math.abs(prev.screenHeight - nextMetrics.screenHeight) < 1
+        ? prev
+        : nextMetrics
+    ));
+  }, []);
 
   // Measure expanded content height continuously on the fixed-width inner container (already known BEFORE frame 1!)
   useEffect(() => {
@@ -1179,12 +1318,99 @@ export function DynamicIslandWindow() {
     const observer = new ResizeObserver(updateHeight);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [editMode, reconciled.items.length, pendingApprovals.length, liveRuns.length, activeMatters.length, settings.expandedWidth]);
+  }, [editMode, reconciled.items.length, pendingApprovals.length, activeActivityCards.length, settings.expandedWidth]);
 
-  // Fixed transparent stage window: ONLY resizes when stage dimensions or display preference change (NEVER on expand/collapse!)
+  // Two-phase discrete stage lifecycle:
+  // - At rest (collapsed), NSWindow shrinks strictly to compact pill footprint (barHeight tall -> zero oversized transparent box for screenshot tools!)
+  // - Expanding enlarges NSWindow ONCE before starting the 60fps CSS spring morph (ZERO resizes during animation!)
+  // - Collapsing plays the full 260ms CSS spring first, then shrinks NSWindow silently after settle.
+  useEffect(() => {
+    if (compactShrinkTimerRef.current !== null) {
+      window.clearTimeout(compactShrinkTimerRef.current);
+      compactShrinkTimerRef.current = null;
+    }
+    if (expandRafRef.current !== 0) {
+      window.cancelAnimationFrame(expandRafRef.current);
+      expandRafRef.current = 0;
+    }
+
+    if (desiredMode !== "collapsed") {
+      if (stageSurfaceRef.current === "expanded") {
+        setVisualMode(desiredMode);
+        return;
+      }
+      const seq = ++stageTransitionSeqRef.current;
+      if (!isTauri()) {
+        stageSurfaceRef.current = "expanded";
+        setStageSurface("expanded");
+        setVisualMode(desiredMode);
+        return;
+      }
+      const nextW = stageGeom.expandedStageWidth;
+      const nextH = stageGeom.expandedStageHeight;
+      lastStageSigRef.current = `expanded:${nextW}:${nextH}:${settings.followCursorDisplay ? 1 : 0}`;
+      void invoke<IslandScreenMetrics>("dynamic_island_resize", {
+        width: nextW,
+        height: nextH,
+        topOffset: 0,
+      })
+        .then((nextMetrics) => {
+          if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
+          applyStageMetrics(nextMetrics);
+          stageSurfaceRef.current = "expanded";
+          setStageSurface("expanded");
+          expandRafRef.current = window.requestAnimationFrame(() => {
+            expandRafRef.current = 0;
+            if (mountedRef.current && stageTransitionSeqRef.current === seq) {
+              setVisualMode(desiredMode);
+            }
+          });
+        })
+        .catch(() => {
+          if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
+          stageSurfaceRef.current = "expanded";
+          setStageSurface("expanded");
+          setVisualMode(desiredMode);
+        });
+      return;
+    }
+
+    // Collapsing: play the full 260ms pure CSS spring inside the already-sized expanded stage first
+    const seq = ++stageTransitionSeqRef.current;
+    setVisualMode("collapsed");
+    if (stageSurfaceRef.current === "expanded") {
+      compactShrinkTimerRef.current = window.setTimeout(() => {
+        compactShrinkTimerRef.current = null;
+        if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
+        stageSurfaceRef.current = "compact";
+        setStageSurface("compact");
+        if (!isTauri()) return;
+        const compactW = stageGeom.compactStageWidth;
+        const compactH = stageGeom.compactStageHeight;
+        lastStageSigRef.current = `compact:${compactW}:${compactH}:${settings.followCursorDisplay ? 1 : 0}`;
+        void invoke<IslandScreenMetrics>("dynamic_island_resize", {
+          width: compactW,
+          height: compactH,
+          topOffset: 0,
+        })
+          .then((nextMetrics) => applyStageMetrics(nextMetrics))
+          .catch(() => {});
+      }, 300);
+    }
+  }, [
+    applyStageMetrics,
+    desiredMode,
+    settings.followCursorDisplay,
+    stageGeom.compactStageHeight,
+    stageGeom.compactStageWidth,
+    stageGeom.expandedStageHeight,
+    stageGeom.expandedStageWidth,
+  ]);
+
+  // Steady-state stage sync: updates NSWindow ONLY when active stage dimensions or display preference change
   useEffect(() => {
     if (!isTauri()) return;
-    const sig = `${stageGeom.stageWidth}:${stageGeom.stageHeight}:${settings.followCursorDisplay ? 1 : 0}`;
+    const sig = `${stageSurface}:${stageGeom.stageWidth}:${stageGeom.stageHeight}:${settings.followCursorDisplay ? 1 : 0}`;
     if (sig === lastStageSigRef.current) return;
     lastStageSigRef.current = sig;
     void invoke<IslandScreenMetrics>("dynamic_island_resize", {
@@ -1192,27 +1418,16 @@ export function DynamicIslandWindow() {
       height: stageGeom.stageHeight,
       topOffset: 0,
     })
-      .then((nextMetrics) => {
-        if (mountedRef.current && nextMetrics) {
-          setMetrics((prev) => (
-            prev.hasNotch === nextMetrics.hasNotch
-            && Math.abs(prev.notchWidth - nextMetrics.notchWidth) < 1
-            && Math.abs(prev.notchHeight - nextMetrics.notchHeight) < 1
-            && Math.abs(prev.menuBarHeight - nextMetrics.menuBarHeight) < 1
-            && Math.abs(prev.screenWidth - nextMetrics.screenWidth) < 1
-              ? prev
-              : nextMetrics
-          ));
-        }
-      })
+      .then((nextMetrics) => applyStageMetrics(nextMetrics))
       .catch(() => {});
-  }, [settings.followCursorDisplay, stageGeom.stageHeight, stageGeom.stageWidth]);
+  }, [applyStageMetrics, settings.followCursorDisplay, stageGeom.stageHeight, stageGeom.stageWidth, stageSurface]);
 
   // Zero-cost native mouse hit-rect sync: keeps transparent surroundings 100% click-through at all times
   useEffect(() => {
     if (!isTauri()) return;
     const { x, y, width, height } = stageGeom.hitRect;
-    const sig = `${Math.round(x)}:${Math.round(y)}:${Math.round(width)}:${Math.round(height)}:${expanded ? 1 : 0}`;
+    const isExpandedActive = desiredMode === "expanded" || windowMode === "expanded";
+    const sig = `${stageSurface}:${Math.round(x)}:${Math.round(y)}:${Math.round(width)}:${Math.round(height)}:${isExpandedActive ? 1 : 0}`;
     if (sig === lastHitRectSigRef.current) return;
     lastHitRectSigRef.current = sig;
     void invoke("dynamic_island_set_hit_rect", {
@@ -1220,9 +1435,9 @@ export function DynamicIslandWindow() {
       y,
       width,
       height,
-      expanded,
+      expanded: isExpandedActive,
     }).catch(() => {});
-  }, [expanded, stageGeom.hitRect]);
+  }, [desiredMode, stageGeom.hitRect, stageSurface, windowMode]);
 
   const dismissAlert = useCallback((alert: IslandUnifiedAlert) => {
     if (alert.source === "system") {
@@ -1498,11 +1713,7 @@ export function DynamicIslandWindow() {
   };
 
   const renderPartnerActivityCard = () => {
-    const representedTaskIds = new Set(
-      liveRuns.map((r) => r.backgroundTaskId).filter((id): id is string => Boolean(id)),
-    );
-    const extraActiveMatters = activeMatters.filter((m) => !representedTaskIds.has(m.task.id));
-    const hasActivity = pendingApprovals.length > 0 || liveRuns.length > 0 || extraActiveMatters.length > 0;
+    const hasActivity = pendingApprovals.length > 0 || activeActivityCards.length > 0;
     if (!hasActivity) {
       return (
         <div className="di-apple-card di-idle-bar">
@@ -1514,9 +1725,6 @@ export function DynamicIslandWindow() {
         </div>
       );
     }
-    const maxRunRows = 3;
-    const shownRuns = liveRuns.slice(0, maxRunRows);
-    const shownExtraMatters = extraActiveMatters.slice(0, Math.max(0, maxRunRows - shownRuns.length));
     return (
       <div className="di-apple-card di-activity-card">
         {pendingApprovals.slice(0, 2).map((approval) => {
@@ -1548,62 +1756,49 @@ export function DynamicIslandWindow() {
             </div>
           );
         })}
-        {shownRuns.map((run) => {
-          const partner = run.agentId ? agentsById.get(run.agentId) : undefined;
-          const linkedMatter = run.backgroundTaskId ? mattersByTaskId.get(run.backgroundTaskId) : undefined;
-          const phaseText = run.phase === "answer"
-            ? tr("正在生成回复", "Replying")
-            : run.phase === "tool"
-              ? tr("正在调用工具", "Running tool")
-              : tr("任务推进中", "Working on task");
-          const subCopy = linkedMatter?.task.title || run.activeToolLabel || phaseText;
-          return (
-            <button
-              key={run.id}
-              type="button"
-              className="di-live-row"
-              onClick={() => openWorkspaceTarget(run.backgroundTaskId ? { taskId: run.backgroundTaskId } : { section: "chat", channelId: run.channelId, agentId: run.agentId })}
-            >
-              <PartnerMiniBadge partner={partner} tone="accent" pulse />
-              <div className="di-live-copy">
-                <div className="di-row-title">{partner?.name ?? tr("Keyline 伙伴", "Partner")}</div>
-                <div className="di-row-sub">{subCopy}</div>
-              </div>
-              <div className="di-live-meta">
+        {activeActivityCards.slice(0, 3).map((card) => (
+          <button
+            key={card.id}
+            type="button"
+            className="di-live-row"
+            onClick={() => openWorkspaceTarget(card.target)}
+          >
+            <div className="di-live-top">
+              <span className="di-row-title">{card.title}</span>
+              <span className="di-live-meta">
                 <span className="di-live-wave" aria-hidden="true">
                   <i />
                   <i />
                   <i />
                 </span>
-                <span className="di-row-meta">{formatElapsedCompact(run.startedAt, nowMs)}</span>
-              </div>
-            </button>
-          );
-        })}
-        {shownExtraMatters.map((m) => {
-          const owner = m.task.assigneeAgentId ? agentsById.get(m.task.assigneeAgentId) : undefined;
-          return (
-            <button
-              key={m.task.id}
-              type="button"
-              className="di-live-row"
-              onClick={() => openWorkspaceTarget({ taskId: m.task.id })}
-            >
-              <PartnerMiniBadge partner={owner} tone="accent" pulse />
-              <div className="di-live-copy">
-                <div className="di-row-title">{owner?.name ?? m.task.title}</div>
-                <div className="di-row-sub">{owner ? m.task.title : tr("后台任务推进中", "Active background task")}</div>
-              </div>
-              <div className="di-live-meta">
-                <span className="di-live-wave" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-              </div>
-            </button>
-          );
-        })}
+                {card.startedAt !== undefined && (
+                  <span className="di-row-meta">{formatElapsedCompact(card.startedAt, nowMs)}</span>
+                )}
+              </span>
+            </div>
+            <div className="di-live-status-row">
+              <span className="di-status-pill">
+                {card.roster.length > 0 && (
+                  <span className="di-roster-stack" aria-hidden="true">
+                    {card.roster.map((m) => (
+                      <span
+                        key={m.agent.id}
+                        className="di-roster-avatar"
+                        data-active={m.active ? "true" : undefined}
+                      >
+                        <PartnerAvatar agent={m.agent} size="xs" animated={false} />
+                      </span>
+                    ))}
+                    {card.overflowCount > 0 && (
+                      <span className="di-roster-overflow">+{card.overflowCount}</span>
+                    )}
+                  </span>
+                )}
+                <span className="di-status-pill-label">{card.statusLabel}</span>
+              </span>
+            </div>
+          </button>
+        ))}
       </div>
     );
   };
@@ -1849,9 +2044,9 @@ export function DynamicIslandWindow() {
     ? reconciled.items.filter((item) => item.hidden)
     : [];
   const peekAlert = compactPresentation.peekAlert;
-  const globalDotTone: IslandTone = urgentCount > 0 ? "warn" : totalLiveProgress > 0 ? "accent" : "ok";
+  const globalDotTone: IslandTone = urgentCount > 0 ? "warn" : effectiveLiveCount > 0 ? "accent" : "ok";
   const notchSpacerPx = metrics.hasNotch ? Math.max(120, Math.round(metrics.notchWidth)) : 12;
-  const expandedPanelWidth = Math.min(settings.expandedWidth, stageGeom.stageWidth - 112);
+  const expandedPanelWidth = Math.min(settings.expandedWidth, stageGeom.expandedStageWidth - ISLAND_STAGE_MARGIN_X * 2);
 
   const shellStyle = {
     width: `${stageGeom.shellWidth}px`,
@@ -1989,7 +2184,7 @@ export function DynamicIslandWindow() {
             <div ref={expandedBoxRef} className="di-expanded" data-has-notch={metrics.hasNotch ? "true" : "false"}>
               <header className="di-header">
                 <div className="di-brand">
-                  <span className="di-dot" data-tone={editMode ? "accent" : globalDotTone} data-pulse={!editMode && (totalLiveProgress > 0 || urgentCount > 0) ? "true" : undefined} />
+                  <span className="di-dot" data-tone={editMode ? "accent" : globalDotTone} data-pulse={!editMode && (effectiveLiveCount > 0 || urgentCount > 0) ? "true" : undefined} />
                   <span className="di-brand-name">
                     {editMode ? tr("编辑布局", "Edit Layout") : "Keyline"}
                   </span>
@@ -1997,9 +2192,9 @@ export function DynamicIslandWindow() {
                     <span className="di-brand-pill" data-tone="warn">
                       {tr("{count} 待拍板", "{count} due", { count: urgentCount })}
                     </span>
-                  ) : totalLiveProgress > 0 ? (
+                  ) : effectiveLiveCount > 0 ? (
                     <span className="di-brand-pill" data-tone="accent">
-                      {tr("{count} 进行中", "{count} active", { count: totalLiveProgress })}
+                      {tr("{count} 进行中", "{count} active", { count: effectiveLiveCount })}
                     </span>
                   ) : null)}
                 </div>

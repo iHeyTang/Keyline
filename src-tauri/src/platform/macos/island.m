@@ -284,12 +284,19 @@ static void keylineAnchorWindowToScreen(NSWindow *win, NSScreen *screen) {
     if (!win || !screen) return;
     NSRect frame = screen.frame;
     double reqW = gRequestedStageW > 100.0 ? gRequestedStageW : win.frame.size.width;
-    double reqH = gRequestedStageH > 100.0 ? gRequestedStageH : win.frame.size.height;
-    double clampedW = MAX(200.0, MIN(reqW, frame.size.width - 16.0));
-    double clampedH = MAX(120.0, MIN(reqH, frame.size.height - 24.0));
+    double reqH = gRequestedStageH >= 22.0 ? gRequestedStageH : win.frame.size.height;
+    double clampedW = MAX(160.0, MIN(reqW, frame.size.width - 16.0));
+    double clampedH = MAX(22.0, MIN(reqH, frame.size.height - 24.0));
     double originX = frame.origin.x + floor((frame.size.width - clampedW) / 2.0);
     double topY = NSMaxY(frame) - MAX(0.0, gRequestedTopOffset);
     double originY = topY - clampedH;
+
+    // Keep the horizontal hit-rect centered atomically across compact <-> expanded stage resizes
+    // so screen-space hit bounds never shift by even 1px and never emit a false hover-out.
+    if (gHitW > 1.0) {
+        double effHitW = MIN(gHitW, clampedW);
+        gHitX = MAX(0.0, floor((clampedW - effHitW) / 2.0));
+    }
 
     win.level = NSMainMenuWindowLevel + 3;
     [win setFrame:NSMakeRect(originX, originY, clampedW, clampedH) display:YES animate:NO];

@@ -3140,21 +3140,23 @@ fn emit_dynamic_island_state(app: &AppHandle, visible: bool) {
 fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let settings = load_dynamic_island_settings(app);
     let metrics = platform::query_island_screen_metrics(app, settings.follow_cursor_display);
-    let stage_w = (settings.expanded_width as f64 + 112.0).clamp(532.0, 820.0);
-    let stage_h = 660.0f64.min((metrics.screen_height - 40.0).max(360.0));
     let bar_h = if metrics.has_notch {
-        metrics.notch_height.clamp(22.0, 48.0)
+        metrics.notch_height.clamp(22.0, 48.0).round()
     } else {
-        metrics.menu_bar_height.clamp(22.0, 40.0)
+        metrics.menu_bar_height.clamp(22.0, 40.0).round()
     };
-    let init_pill_w = if metrics.has_notch {
+    let raw_pill_w = if metrics.has_notch {
         (metrics.notch_width + 136.0).clamp(280.0, 420.0)
     } else {
         220.0
     };
+    let even_stage_w = {
+        let rounded = (raw_pill_w + 24.0).ceil() as i32;
+        (if rounded % 2 == 0 { rounded } else { rounded + 1 }) as f64
+    };
     let window = WebviewWindowBuilder::new(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 灵动岛", "Keyline Dynamic Island"))
-        .inner_size(stage_w, stage_h)
+        .inner_size(even_stage_w, bar_h)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -3171,16 +3173,16 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
     }
     let _ = platform::set_dynamic_island_frame_top_center(
         &window,
-        stage_w,
-        stage_h,
+        even_stage_w,
+        bar_h,
         0.0,
         settings.follow_cursor_display,
     );
     let _ = platform::set_dynamic_island_hit_rect(
         &window,
-        (stage_w - init_pill_w) / 2.0,
         0.0,
-        init_pill_w,
+        0.0,
+        even_stage_w,
         bar_h,
         false,
     );
@@ -3323,8 +3325,8 @@ fn dynamic_island_resize(
         .into());
     }
     let settings = load_dynamic_island_settings(window.app_handle());
-    let clamped_w = width.clamp(200.0, 860.0);
-    let clamped_h = height.clamp(120.0, 780.0);
+    let clamped_w = width.clamp(160.0, 860.0);
+    let clamped_h = height.clamp(22.0, 780.0);
     let offset = top_offset.unwrap_or(0.0).clamp(0.0, 32.0);
     platform::set_dynamic_island_frame_top_center(
         &window,

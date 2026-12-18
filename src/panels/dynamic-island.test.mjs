@@ -309,10 +309,28 @@ test("resolveIslandStageGeometry keeps fixed stage dimensions across modes, matc
     rightIndicatorCount: 1,
   });
 
-  // Stage window stays fixed size across collapse/expand so NSWindow NEVER resizes during animation!
+  // Stage window stays fixed size across collapse/expand while on expanded stage (0 NSWindow resizes during animation!)
   assert.equal(collapsedNonNotch.stageWidth, expandedNonNotch.stageWidth);
   assert.equal(collapsedNonNotch.stageHeight, expandedNonNotch.stageHeight);
   assert.equal(collapsedNonNotch.stageWidth, 520 + ISLAND_STAGE_MARGIN_X * 2);
+
+  // At rest (stageSurface: "compact"), NSWindow shrinks strictly to pill footprint (exact barHeight, even width -> 0px center shift, zero screenshot ghost box!)
+  const restCompactNonNotch = resolveIslandStageGeometry({
+    mode: "collapsed",
+    stageSurface: "compact",
+    metrics: nonNotched,
+    expandedWidth: 520,
+    expandedContentHeight: 280,
+    leftIndicatorCount: 1,
+    rightIndicatorCount: 1,
+  });
+  assert.equal(restCompactNonNotch.stageHeight, 25);
+  assert.equal(restCompactNonNotch.stageWidth % 2, 0);
+  assert.equal(expandedNonNotch.stageWidth % 2, 0);
+  assert.ok(restCompactNonNotch.stageWidth < expandedNonNotch.stageWidth);
+  assert.equal(restCompactNonNotch.hitRect.x, 0);
+  assert.equal(restCompactNonNotch.hitRect.width, restCompactNonNotch.stageWidth);
+  assert.equal(restCompactNonNotch.hitRect.height, 25);
 
   // Collapsed height matches exact macOS status bar height (25px) and hitRect only covers the top bar
   assert.equal(collapsedNonNotch.shellHeight, 25);
@@ -360,6 +378,8 @@ test("DynamicIslandWindow and CSS support passive hover without window focus and
   assert.match(tsx, /di-wing-preview-pill/);
   assert.match(tsx, /di-hidden-shelf/);
   assert.match(tsx, /di-live-wave/);
+  assert.match(tsx, /<PartnerAvatar\s+agent=/);
+  assert.match(tsx, /di-status-pill/);
   assert.doesNotMatch(tsx, /section:\s*"partners"/);
 
   // Every :hover rule in dynamic-island.css must also respond to [data-passive-hover="true"]
