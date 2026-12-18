@@ -3388,7 +3388,7 @@ function getSettingsGroups(locale: ResolvedLocale): readonly { title: string; it
         { id: "notifications", label: t("通知与提醒", "Notifications"), summary: t("管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。", "Manage system banner notifications and remote mobile approval fallback channels.") },
         { id: "desktop-pet", label: t("桌面宠物", "Desktop Pet"), summary: t("管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。", "Manage the floating Keyline Desktop Pet visibility, launch behavior, and avatar.") },
         { id: "permissions", label: t("系统权限", "System Permissions"), summary: t("统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。", "View and manage microphone, speech recognition, screen recording, accessibility, input monitoring, and notification permissions.") },
-        { id: "security", label: t("安全沙箱与审计", "Security & Audit"), summary: t("管理 macOS 内核级硬沙箱策略，并按风险级别检索与导出统一安全审计时间线。", "Configure macOS kernel-level sandbox policies and filter or export the unified security audit timeline.") },
+        { id: "security", label: t("安全沙箱与审计", "Security & Audit"), summary: t("管理「帮我批准」动态策略、已记住的持久授权、内核级硬沙箱与统一安全审计时间线。", "Manage adaptive approval policies, persistent grants, kernel-level sandbox, and the unified security audit timeline.") },
       ],
     },
     {
