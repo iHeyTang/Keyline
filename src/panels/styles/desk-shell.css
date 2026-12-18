@@ -317,10 +317,14 @@
   height: var(--pp-topbar-height);
   display: flex;
   align-items: center;
-  padding: 0 0 0 28px;
+  padding: 0 0 0 18px;
   box-sizing: border-box;
   user-select: none;
   background: transparent;
+}
+
+.pp-shell-header:has(.pp-shell-header-leading) {
+  padding-left: 12px;
 }
 
 .pp-desk[data-full-bleed="true"] .pp-shell-header {
