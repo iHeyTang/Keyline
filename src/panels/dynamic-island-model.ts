@@ -131,6 +131,17 @@ export interface IslandCompactPresentation {
   overflowAlertCount: number;
 }
 
+export interface IslandQuotaWindowReadout {
+  label: string;
+  valueText: string;
+  tone: IslandTone;
+}
+
+export interface IslandQuotaGroupReadout {
+  label?: string;
+  windows: IslandQuotaWindowReadout[];
+}
+
 export interface IslandQuotaRingSummary {
   providerId: string;
   provider: RuntimeProviderRecord;
@@ -140,6 +151,7 @@ export interface IslandQuotaRingSummary {
   percent?: number;
   tone: IslandTone;
   detail: string;
+  groups?: IslandQuotaGroupReadout[];
   isAvailable: boolean;
 }
 
@@ -642,6 +654,27 @@ function formatQuotaPercent(raw: number): string {
   return `${Math.round(clamped)}%`;
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function formatCompactWindowLabel(rawLabel: string, groupName?: string): string {
+  let text = rawLabel.trim();
+  if (groupName) {
+    const prefixRe = new RegExp(`^${escapeRegExp(groupName.trim())}\\s*[·•:\\-/|]?\\s*`, "i");
+    text = text.replace(prefixRe, "").trim();
+  }
+  text = text
+    .replace(/(\d+)\s*小时(?:窗口)?/g, "$1h")
+    .replace(/(\d+)\s*天(?:窗口)?/g, "$1d")
+    .replace(/(\d+)\s*分钟(?:窗口)?/g, "$1m")
+    .replace(/(\d+)\s*(?:hours?|hrs?)(?:\s*window)?/gi, "$1h")
+    .replace(/(\d+)\s*days?(?:\s*window)?/gi, "$1d")
+    .replace(/\s*窗口$/g, "")
+    .trim();
+  return text || rawLabel.trim();
+}
+
 function cleanPlanLabelForRing(
   rawPlan: string | undefined,
   shortName: string,
@@ -705,6 +738,7 @@ export function summarizeRuntimeQuotaRings(
     let subLabel: string | undefined;
     let tone: IslandTone = "neutral";
     let detail = provider.name || shortName;
+    let groups: IslandQuotaGroupReadout[] | undefined;
 
     if (validWindows.length > 0) {
       // Group by model family (e.g. Antigravity has independent "Gemini" and "Claude/GPT" pools).
@@ -726,15 +760,33 @@ export function summarizeRuntimeQuotaRings(
           : effectivePct <= 20 || tightest.status === "warning"
             ? "warn"
             : "ok";
-        const winParts = list.map((w) => `${w.label} ${formatQuotaPercent(w.remainingPercent)}`).join(" / ");
-        const groupText = gKey === "__default__" ? winParts : `${gKey} ${winParts}`;
+        const cleanGroupLabel = gKey === "__default__" ? undefined : gKey;
+        const readoutWindows: IslandQuotaWindowReadout[] = list.map((w) => {
+          const pct = Math.max(0, Math.min(100, w.remainingPercent));
+          const wTone: IslandTone = pct <= 0 || w.status === "limit_reached"
+            ? "danger"
+            : pct <= 20 || w.status === "warning"
+              ? "warn"
+              : "ok";
+          return {
+            label: formatCompactWindowLabel(w.label, cleanGroupLabel),
+            valueText: formatQuotaPercent(pct),
+            tone: wTone,
+          };
+        });
+        const winParts = readoutWindows.map((w) => `${w.label} ${w.valueText}`).join(" / ");
+        const groupText = cleanGroupLabel ? `${cleanGroupLabel} ${winParts}` : winParts;
         return {
           key: gKey,
-          label: gKey === "__default__" ? undefined : gKey,
+          label: cleanGroupLabel,
           tightest,
           effectivePct,
           tone: gTone,
           groupText,
+          readout: {
+            ...(cleanGroupLabel ? { label: cleanGroupLabel } : {}),
+            windows: readoutWindows,
+          } satisfies IslandQuotaGroupReadout,
         };
       });
 
@@ -746,6 +798,7 @@ export function summarizeRuntimeQuotaRings(
         const hasExhaustedSibling = groupSummaries.some((g) => g.effectivePct <= 0);
         if (hasExhaustedSibling) subLabel = bestGroup.label;
       }
+      groups = groupSummaries.map((g) => g.readout);
       detail = `${shortName} · ${groupSummaries.map((g) => g.groupText).join(" · ")}`;
     } else if (quota?.billingMode === "api_key") {
       valueText = "BYOK";
@@ -777,6 +830,7 @@ export function summarizeRuntimeQuotaRings(
       percent,
       tone,
       detail,
+      ...(groups ? { groups } : {}),
       isAvailable: Boolean(provider.available || validWindows.length > 0),
     });
   }

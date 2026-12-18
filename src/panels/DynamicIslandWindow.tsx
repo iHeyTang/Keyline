@@ -126,6 +126,28 @@ function formatElapsedCompact(startedAt: number, nowMs: number): string {
   return rem > 0 ? `${mins}m ${String(rem).padStart(2, "0")}s` : `${mins}m`;
 }
 
+function isLightHexColor(hex: string): boolean {
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 176;
+}
+
+const MOFLI_FALLBACK_COLORS = ["#3b82f6", "#8b5cf6", "#10b981", "#f59e0b", "#ec4899", "#06b6d4"] as const;
+
+function resolvePartnerOrbBodyColor(partner?: AgentProfile): string {
+  const mofliBody = partner?.avatar?.mofli?.skin?.colors?.body?.trim();
+  if (mofliBody && /^#[0-9a-f]{3,8}$/i.test(mofliBody)) return mofliBody;
+  const raw = partner?.avatar?.color?.trim();
+  if (raw && /^#[0-9a-f]{3,8}$/i.test(raw)) return raw;
+  const seed = partner?.id || partner?.name || "keyline";
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return MOFLI_FALLBACK_COLORS[hash % MOFLI_FALLBACK_COLORS.length]!;
+}
+
 function PartnerMiniBadge({
   partner,
   tone = "accent",
@@ -135,17 +157,29 @@ function PartnerMiniBadge({
   tone?: IslandTone;
   pulse?: boolean;
 }) {
-  const accent = partner?.avatar?.color || "#0a84ff";
-  const rawIcon = partner?.avatar?.icon?.trim();
-  const isCustomGlyph = rawIcon && !/^[a-z0-9_-]{2,}$/i.test(rawIcon);
-  const glyph = isCustomGlyph ? [...rawIcon][0] : [...(partner?.name?.trim() || "K")][0];
+  const bodyColor = resolvePartnerOrbBodyColor(partner);
+  const darkEyes = isLightHexColor(bodyColor);
+  const eyeFill = darkEyes ? "#14161c" : "#f8fafc";
+  const pupilFill = darkEyes ? "#ffffff" : "#0b0d12";
   return (
-    <span
-      className="di-partner-badge"
-      style={{ "--di-partner-tint": accent } as CSSProperties}
-      aria-hidden="true"
-    >
-      <span className="di-partner-badge-char">{glyph?.toUpperCase() || "K"}</span>
+    <span className="di-partner-badge" aria-hidden="true">
+      <svg className="di-partner-orb-svg" width="28" height="28" viewBox="0 0 28 28">
+        <defs>
+          <radialGradient id={`orb-${bodyColor.replace(/[^a-z0-9]/gi, "")}`} cx="36%" cy="28%" r="72%">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.34" />
+            <stop offset="48%" stopColor={bodyColor} stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#05070c" stopOpacity="0.52" />
+          </radialGradient>
+        </defs>
+        <circle cx="14" cy="14" r="12.5" fill={bodyColor} />
+        <circle cx="14" cy="14" r="12.5" fill={`url(#orb-${bodyColor.replace(/[^a-z0-9]/gi, "")})`} />
+        <circle cx="14" cy="14" r="12.2" fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth="0.6" />
+        {/* Lively miniature Mofli eyes */}
+        <ellipse cx="10.6" cy="13.8" rx="1.65" ry="2.05" fill={eyeFill} />
+        <ellipse cx="17.4" cy="13.8" rx="1.65" ry="2.05" fill={eyeFill} />
+        <circle cx="11.15" cy="13.3" r="0.6" fill={pupilFill} opacity={darkEyes ? 0.9 : 0.72} />
+        <circle cx="17.95" cy="13.3" r="0.6" fill={pupilFill} opacity={darkEyes ? 0.9 : 0.72} />
+      </svg>
       <span className="di-partner-badge-dot" data-tone={tone} data-pulse={pulse ? "true" : undefined} />
     </span>
   );
@@ -1368,10 +1402,10 @@ export function DynamicIslandWindow() {
         >
           {visibleRings.map((ring: IslandQuotaRingSummary) => {
             const size = span === "half" ? 42 : 46;
-            const stroke = 3.5;
-            const r = (size - stroke) / 2;
-            const circ = 2 * Math.PI * r;
             const hasPct = ring.percent !== undefined;
+            const stroke = hasPct ? 3.2 : 1.5;
+            const r = (size - 3.6) / 2;
+            const circ = 2 * Math.PI * r;
             const visualPct = hasPct
               ? (ring.percent! > 0 ? Math.max(8, ring.percent!) : 0)
               : 100;
@@ -1389,46 +1423,50 @@ export function DynamicIslandWindow() {
                 onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
               >
                 <span className="di-quota-ring-wrap">
-                  {hasPct ? (
-                    <svg className="di-quota-svg" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
-                      <circle className="di-ring-disc" cx={size / 2} cy={size / 2} r={r - 2.6} />
+                  <svg className="di-quota-svg" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+                    <circle className="di-ring-disc" cx={size / 2} cy={size / 2} r={r - 2.3} />
+                    {hasPct ? (
+                      <>
+                        <circle
+                          className="di-ring-track"
+                          data-tone={ring.tone}
+                          cx={size / 2}
+                          cy={size / 2}
+                          r={r}
+                          strokeWidth={stroke}
+                        />
+                        {visualPct > 0 && (
+                          <circle
+                            className="di-ring-arc"
+                            data-tone={ring.tone}
+                            cx={size / 2}
+                            cy={size / 2}
+                            r={r}
+                            strokeWidth={stroke}
+                            strokeDasharray={circ}
+                            strokeDashoffset={offset}
+                            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+                          />
+                        )}
+                      </>
+                    ) : (
                       <circle
-                        className="di-ring-track"
+                        className="di-ring-halo"
                         data-tone={ring.tone}
                         cx={size / 2}
                         cy={size / 2}
                         r={r}
                         strokeWidth={stroke}
                       />
-                      {visualPct > 0 && (
-                        <circle
-                          className="di-ring-arc"
-                          data-tone={ring.tone}
-                          cx={size / 2}
-                          cy={size / 2}
-                          r={r}
-                          strokeWidth={stroke}
-                          strokeDasharray={circ}
-                          strokeDashoffset={offset}
-                          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-                        />
-                      )}
-                    </svg>
-                  ) : (
-                    <span
-                      className="di-quota-medallion"
-                      data-tone={ring.tone}
-                      style={{ width: `${size}px`, height: `${size}px` }}
-                      aria-hidden="true"
-                    >
-                      <span className="di-medallion-dot" data-tone={ring.tone} />
-                    </span>
-                  )}
+                    )}
+                  </svg>
                   <span className="di-quota-icon">
                     <RuntimeEngineIcon provider={ring.provider} size={span === "half" ? 16 : 18} />
                   </span>
                 </span>
-                <span className="di-quota-val" data-tone={ring.tone}>{ring.valueText}</span>
+                <span className="di-quota-val" data-tone={hasPct ? ring.tone : (ring.tone === "ok" ? "ready" : ring.tone)}>
+                  {ring.valueText}
+                </span>
                 <span className="di-quota-name">{ring.shortName}</span>
               </button>
             );
@@ -1436,14 +1474,35 @@ export function DynamicIslandWindow() {
         </div>
         <div className="di-quota-foot" data-active={isFootHighlighted ? "true" : undefined}>
           <span className="di-dot di-foot-dot" data-tone={footTone} />
-          <span className="di-quota-foot-text">{footText}</span>
+          {focusedRing?.groups && focusedRing.groups.length > 0 ? (
+            <div className="di-quota-telemetry">
+              <span className="di-tel-engine">{focusedRing.shortName}</span>
+              {focusedRing.groups.map((grp, gi) => (
+                <span key={grp.label ?? gi} className="di-tel-group">
+                  {grp.label && <span className="di-tel-grp-name">{grp.label}</span>}
+                  {grp.windows.map((w, wi) => (
+                    <span key={`${w.label}-${wi}`} className="di-tel-win">
+                      <span className="di-tel-win-lbl">{w.label}</span>
+                      <span className="di-tel-win-val" data-tone={w.tone}>{w.valueText}</span>
+                    </span>
+                  ))}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span className="di-quota-foot-text">{footText}</span>
+          )}
         </div>
       </div>
     );
   };
 
   const renderPartnerActivityCard = () => {
-    const hasActivity = pendingApprovals.length > 0 || liveRuns.length > 0 || activeMatters.length > 0;
+    const representedTaskIds = new Set(
+      liveRuns.map((r) => r.backgroundTaskId).filter((id): id is string => Boolean(id)),
+    );
+    const extraActiveMatters = activeMatters.filter((m) => !representedTaskIds.has(m.task.id));
+    const hasActivity = pendingApprovals.length > 0 || liveRuns.length > 0 || extraActiveMatters.length > 0;
     if (!hasActivity) {
       return (
         <div className="di-apple-card di-idle-bar">
@@ -1455,6 +1514,9 @@ export function DynamicIslandWindow() {
         </div>
       );
     }
+    const maxRunRows = 3;
+    const shownRuns = liveRuns.slice(0, maxRunRows);
+    const shownExtraMatters = extraActiveMatters.slice(0, Math.max(0, maxRunRows - shownRuns.length));
     return (
       <div className="di-apple-card di-activity-card">
         {pendingApprovals.slice(0, 2).map((approval) => {
@@ -1486,7 +1548,7 @@ export function DynamicIslandWindow() {
             </div>
           );
         })}
-        {liveRuns.slice(0, 3).map((run) => {
+        {shownRuns.map((run) => {
           const partner = run.agentId ? agentsById.get(run.agentId) : undefined;
           const linkedMatter = run.backgroundTaskId ? mattersByTaskId.get(run.backgroundTaskId) : undefined;
           const phaseText = run.phase === "answer"
@@ -1518,7 +1580,7 @@ export function DynamicIslandWindow() {
             </button>
           );
         })}
-        {liveRuns.length === 0 && activeMatters.slice(0, 3).map((m) => {
+        {shownExtraMatters.map((m) => {
           const owner = m.task.assigneeAgentId ? agentsById.get(m.task.assigneeAgentId) : undefined;
           return (
             <button
@@ -1529,8 +1591,8 @@ export function DynamicIslandWindow() {
             >
               <PartnerMiniBadge partner={owner} tone="accent" pulse />
               <div className="di-live-copy">
-                <div className="di-row-title">{m.task.title}</div>
-                {owner && <div className="di-row-sub">{owner.name}</div>}
+                <div className="di-row-title">{owner?.name ?? m.task.title}</div>
+                <div className="di-row-sub">{owner ? m.task.title : tr("后台任务推进中", "Active background task")}</div>
               </div>
               <div className="di-live-meta">
                 <span className="di-live-wave" aria-hidden="true">
