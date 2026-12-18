@@ -248,9 +248,6 @@ export async function handleTeamMcpTool(
             ...(typeof profile.runtimeOverride?.model === "string" && profile.runtimeOverride.model.trim()
               ? { model: profile.runtimeOverride.model.trim() }
               : {}),
-            ...(profile.fallbackRuntimeProviderIds?.length
-              ? { fallbackRuntimeProviderIds: profile.fallbackRuntimeProviderIds }
-              : {}),
             ...(cap?.runtimeHealth ? { runtime: cap.runtimeHealth } : {}),
             ...(appearance ? { appearance: appearance.summary, color: appearance.colorId ?? appearance.colorHex, material: appearance.material } : {}),
             activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
@@ -1334,7 +1331,6 @@ export async function handleTeamMcpTool(
           description: latestAgent.description,
           avatar: latestAgent.avatar,
           runtimeProviderId: latestAgent.runtimeProviderId,
-          fallbackRuntimeProviderIds: latestAgent.fallbackRuntimeProviderIds,
           runtimeOverride: latestAgent.runtimeOverride,
           systemPrompt: latestAgent.systemPrompt,
           workspacePolicy: latestAgent.workspacePolicy,
@@ -1457,21 +1453,6 @@ export async function handleTeamMcpTool(
           const availableIds = allProviders.filter((p) => p.available).map((p) => p.id);
           const hint = availableIds.length > 0 ? `（当前可用：${availableIds.join(", ")}）` : "";
           throw new Error(`执行引擎「${runtimeProviderId}」不存在，请先调用 runtime_list_providers 查询有效引擎 ID${hint}。`);
-        }
-
-        const fallbackRuntimeProviderIds = Array.isArray(args.fallbackRuntimeProviderIds)
-          ? [...new Set(
-              args.fallbackRuntimeProviderIds
-                .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-                .map((v) => v.trim()),
-            )].filter((pid) => pid !== runtimeProviderId)
-          : undefined;
-        if (fallbackRuntimeProviderIds) {
-          for (const pid of fallbackRuntimeProviderIds) {
-            if (!ws.findProvider(pid)) {
-              throw new Error(`备选执行引擎「${pid}」不存在，请先调用 runtime_list_providers 查询有效引擎 ID。`);
-            }
-          }
         }
 
         const providerChanged = Boolean(
@@ -1605,7 +1586,6 @@ export async function handleTeamMcpTool(
           description,
           systemPrompt,
           runtimeProviderId,
-          ...(fallbackRuntimeProviderIds !== undefined ? { fallbackRuntimeProviderIds } : {}),
           ...(runtimeOverride !== undefined ? { runtimeOverride } : {}),
           ...(resolvedDefaultCwd ? { defaultCwd: resolvedDefaultCwd } : {}),
           ...(resolvedWorkspacePolicy ? { workspacePolicy: resolvedWorkspacePolicy } : {}),
@@ -1672,7 +1652,6 @@ export async function handleTeamMcpTool(
           agent: saved,
           runtimeProviderId: saved.runtimeProviderId,
           ...(savedModel ? { model: savedModel } : {}),
-          ...(saved.fallbackRuntimeProviderIds?.length ? { fallbackRuntimeProviderIds: saved.fallbackRuntimeProviderIds } : {}),
           appearance: describePartnerAppearance(saved.avatar?.mofli),
           workspaceDir: targetDir,
           syncedSkills: syncedSkills.map((s) => ({ id: s.id, name: s.name, path: s.path })),

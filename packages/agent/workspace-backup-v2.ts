@@ -674,9 +674,6 @@ export async function collectWorkspaceBackupV2Entries(
       ...(a.description ? { description: a.description } : {}),
       systemPrompt: a.systemPrompt,
       ...(a.runtimeProviderId ? { runtimeProviderId: a.runtimeProviderId } : {}),
-      ...(a.fallbackRuntimeProviderIds?.length
-        ? { fallbackRuntimeProviderIds: [...a.fallbackRuntimeProviderIds] }
-        : {}),
       ...(typeof cleanOverride?.model === "string" && cleanOverride.model.trim()
         ? { runtimeModel: cleanOverride.model.trim() }
         : {}),
@@ -1602,8 +1599,6 @@ async function restoreParsedWorkspaceBackupV2(
           // If provider id is malformed, skip silently
         }
       }
-      const validFallbacks = (agent.fallbackRuntimeProviderIds ?? [])
-        .filter((pid) => existingProviders.some((p) => p.id === pid));
       const resolvedAgentCwd = resolveRestoredPath(agent.defaultCwd, match?.defaultCwd);
       const saved = store.workspace.upsertAgent({
         ...(match ? { id: match.id } : {}),
@@ -1613,7 +1608,6 @@ async function restoreParsedWorkspaceBackupV2(
         ...(agent.description ? { description: agent.description } : {}),
         systemPrompt: agent.systemPrompt,
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(validFallbacks.length ? { fallbackRuntimeProviderIds: validFallbacks } : {}),
         ...(agent.runtimeModel ? { runtimeOverride: { model: agent.runtimeModel } } : {}),
         ...(resolvedAgentCwd ? { defaultCwd: resolvedAgentCwd } : {}),
         ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),

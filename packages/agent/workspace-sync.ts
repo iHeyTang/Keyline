@@ -1254,10 +1254,6 @@ export function resolveWorkspaceSyncConflict(
       const existing = store.workspace.listAgents(true).find((a) => a.id === conflict.entityId)
         ?? store.workspace.listAgents(true).find((a) => a.name === String(p.name ?? ""));
       const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
-      const validFallbacks = Array.isArray(p.fallbackRuntimeProviderIds)
-        ? p.fallbackRuntimeProviderIds.filter((pid): pid is string =>
-            typeof pid === "string" && store.workspace.listProviders().some((prov) => prov.id === pid))
-        : undefined;
       store.workspace.upsertAgent({
         ...(existing ? { id: existing.id } : {}),
         ...(existing?.orgId ? { orgId: existing.orgId } : activeOrgId ? { orgId: activeOrgId } : {}),
@@ -1266,7 +1262,6 @@ export function resolveWorkspaceSyncConflict(
         ...(typeof p.description === "string" ? { description: p.description } : {}),
         systemPrompt: String(p.systemPrompt ?? existing?.systemPrompt ?? ""),
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(validFallbacks?.length ? { fallbackRuntimeProviderIds: validFallbacks } : {}),
         ...(typeof p.runtimeModel === "string" && p.runtimeModel ? { runtimeOverride: { model: p.runtimeModel } } : {}),
         ...(cfg.preserveLocalPaths && existing?.defaultCwd ? { defaultCwd: existing.defaultCwd } : {}),
         ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),

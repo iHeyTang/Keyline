@@ -828,7 +828,7 @@ test("runtime_list_providers and team_upsert_agent support inspecting models, sw
   assert.equal(workerBefore.runtimeProviderId, "rt:codex");
   assert.equal(workerBefore.model, "gpt-5.4");
 
-  // 4. Switch worker to rt:agy + gemini-4-neon-xhigh + fallback rt:codex via partial team_upsert_agent
+  // 4. Switch worker to rt:agy + gemini-4-neon-xhigh via partial team_upsert_agent (legacy fallback input is ignored)
   const switchRes = await mcpPost(grant.url, grant.token, {
     jsonrpc: "2.0", id: 4, method: "tools/call",
     params: {
@@ -844,11 +844,11 @@ test("runtime_list_providers and team_upsert_agent support inspecting models, sw
   const switched = JSON.parse(switchRes.json.result.content[0].text);
   assert.equal(switched.runtimeProviderId, "rt:agy");
   assert.equal(switched.model, "gemini-4-neon-xhigh");
-  assert.deepEqual(switched.fallbackRuntimeProviderIds, ["rt:codex"]);
+  assert.equal(switched.fallbackRuntimeProviderIds, undefined);
   assert.equal(switched.agent.name, "后端研发");
   assert.equal(switched.agent.systemPrompt, "你是后端研发。");
 
-  // 5. Read-back via team_list_agents confirms new engine, model, and fallback
+  // 5. Read-back via team_list_agents confirms the new engine and model
   const afterRoster = JSON.parse((await mcpPost(grant.url, grant.token, {
     jsonrpc: "2.0", id: 5, method: "tools/call",
     params: { name: "team_list_agents", arguments: {} },
@@ -856,7 +856,7 @@ test("runtime_list_providers and team_upsert_agent support inspecting models, sw
   const workerAfter = afterRoster.find((a) => a.id === workerAgent.id);
   assert.equal(workerAfter.runtimeProviderId, "rt:agy");
   assert.equal(workerAfter.model, "gemini-4-neon-xhigh");
-  assert.deepEqual(workerAfter.fallbackRuntimeProviderIds, ["rt:codex"]);
+  assert.equal(workerAfter.fallbackRuntimeProviderIds, undefined);
 
   // 6. Switching runtimeProviderId without specifying model clears stale model override from previous engine
   const clearModelRes = await mcpPost(grant.url, grant.token, {

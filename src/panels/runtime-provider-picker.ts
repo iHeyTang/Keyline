@@ -1,5 +1,5 @@
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
-import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { tr } from "../shared/i18n.ts";
 
 export const MAX_INLINE_RUNTIME_SLOTS = 6;
@@ -376,7 +376,7 @@ export function groupRuntimeProvidersByEngine<T extends RuntimeProviderRecord>(
   for (const p of providers) {
     const entry = findRuntimeCatalogEntry(p);
     const preset = (p.preset ?? entry?.preset)?.toLowerCase();
-    const key = preset && preset !== "custom" && preset !== "acp" ? `preset:${preset}` : `id:${p.id}`;
+    const key = runtimeEngineKey(p);
     let bucket = map.get(key);
     if (!bucket) {
       bucket = { preset: preset && preset !== "custom" && preset !== "acp" ? preset : undefined, items: [] };

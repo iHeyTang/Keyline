@@ -164,4 +164,12 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       runConsolidatedLegacyDataRepairs(ctx);
     },
   },
+  {
+    version: 12,
+    name: "0012_clear_legacy_agent_fallback_runtimes",
+    mode: "transactional",
+    up({ db }) {
+      db.exec("UPDATE agents SET fallback_runtime_provider_ids_json = '[]' WHERE fallback_runtime_provider_ids_json != '[]'");
+    },
+  },
 ];

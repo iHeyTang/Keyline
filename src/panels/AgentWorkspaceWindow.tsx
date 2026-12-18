@@ -4628,7 +4628,6 @@ export function AgentWorkspaceWindow({
         ...(existing?.reportsToAgentId ? { reportsToAgentId: existing.reportsToAgentId } : {}),
         description: draft.description,
         runtimeProviderId: draft.runtimeProviderId,
-        ...(draft.fallbackRuntimeProviderIds ? { fallbackRuntimeProviderIds: draft.fallbackRuntimeProviderIds } : {}),
         ...(draft.runtimeOverride ? { runtimeOverride: draft.runtimeOverride } : {}),
         defaultCwd: draft.defaultCwd,
         workspacePolicy: draft.workspacePolicy,

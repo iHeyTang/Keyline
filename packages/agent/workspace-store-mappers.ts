@@ -494,7 +494,7 @@ export type TaskProjectRow = {
 export type AgentRow = {
   id: string; org_id?: string | null; slug: string; name: string; role_title?: string | null; reports_to_agent_id?: string | null;
   description: string; avatar_json: string;
-  runtime_provider_id: string; fallback_runtime_provider_ids_json?: string | null; runtime_override_json: string | null; system_prompt: string;
+  runtime_provider_id: string; runtime_override_json: string | null; system_prompt: string;
   default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
   extension_ids_json: string; mcp_policy_json: string; context_rules_json?: string | null;
   memory_mode: AgentMemoryMode;
@@ -633,12 +633,6 @@ export function agentFromRow(row: AgentRow): AgentProfile {
     description: row.description,
     avatar: parseJson<AgentAvatar>(row.avatar_json, { icon: "sparkles" }),
     runtimeProviderId: row.runtime_provider_id,
-    ...(row.fallback_runtime_provider_ids_json
-      ? (() => {
-        const list = parseJson<string[]>(row.fallback_runtime_provider_ids_json, []).filter((x) => typeof x === "string" && x.trim());
-        return list.length > 0 ? { fallbackRuntimeProviderIds: list } : {};
-      })()
-      : {}),
     ...(row.runtime_override_json ? { runtimeOverride: parseJson<Record<string, unknown>>(row.runtime_override_json, {}) } : {}),
     systemPrompt: row.system_prompt,
     ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),

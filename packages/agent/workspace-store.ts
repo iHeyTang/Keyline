@@ -1807,25 +1807,6 @@ export class WorkspaceStore {
         }
       }
 
-      // Prune fallback references across all agents
-      const allAgents = this.db.prepare(
-        "SELECT id, runtime_provider_id, fallback_runtime_provider_ids_json FROM agents WHERE fallback_runtime_provider_ids_json IS NOT NULL",
-      ).all() as Array<{ id: string; runtime_provider_id: string; fallback_runtime_provider_ids_json: string }>;
-      const updateFallbacks = this.db.prepare(
-        "UPDATE agents SET fallback_runtime_provider_ids_json = ?, updated_at = ? WHERE id = ?",
-      );
-      for (const row of allAgents) {
-        try {
-          const parsed = JSON.parse(row.fallback_runtime_provider_ids_json);
-          if (Array.isArray(parsed) && parsed.includes(providerId)) {
-            const filtered = parsed.filter((pid) => typeof pid === "string" && pid !== providerId && pid !== row.runtime_provider_id);
-            updateFallbacks.run(JSON.stringify(filtered), at, row.id);
-          }
-        } catch {
-          // Ignore malformed JSON
-        }
-      }
-
       // External CLI resume sessions tied to the removed slot cannot be resumed after deletion
       this.db.prepare("DELETE FROM channel_sessions WHERE runtime_provider_id = ?").run(providerId);
 
@@ -1991,11 +1972,11 @@ export class WorkspaceStore {
     const name = assertText(input.name, "伙伴名称", 120);
     const description = assertText(input.description ?? "", "伙伴简介", 1_024, true);
     const existingRow = this.db.prepare(
-      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, runtime_provider_id, fallback_runtime_provider_ids_json, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, execution_safety_mode, is_secretary, monthly_budget_usd, sort_order FROM agents WHERE id = ?",
+      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, execution_safety_mode, is_secretary, monthly_budget_usd, sort_order FROM agents WHERE id = ?",
     )
       .get(id) as {
         org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null;
-        avatar_json?: string; runtime_provider_id?: string; fallback_runtime_provider_ids_json?: string | null;
+        avatar_json?: string; runtime_provider_id?: string;
         skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
         context_rules_json?: string | null; execution_safety_mode?: ExecutionSafetyMode | null; is_secretary?: number; monthly_budget_usd?: number | null;
         sort_order?: number | null;
@@ -2030,11 +2011,7 @@ export class WorkspaceStore {
       : null;
     const defaultCwd = assertOptionalPath(input.defaultCwd, "默认工作目录");
     const runtimeOverride = input.runtimeOverride ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "执行器覆盖参数")) : null;
-    const fallbackRuntimeProviderIds = input.fallbackRuntimeProviderIds !== undefined
-      ? [...new Set(assertStringArray(input.fallbackRuntimeProviderIds, "备选执行引擎列表"))].filter((pid) => pid !== runtimeProviderId)
-      : existingRow?.fallback_runtime_provider_ids_json
-        ? parseJson<string[]>(existingRow.fallback_runtime_provider_ids_json, []).filter((pid) => pid !== runtimeProviderId)
-        : [];
+
     const existingAvatar = existingRow?.avatar_json
       ? parseJson<AgentAvatar>(existingRow.avatar_json, { icon: "sparkles" })
       : undefined;
@@ -2146,16 +2123,15 @@ export class WorkspaceStore {
     }
 
     this.db.prepare(`INSERT INTO agents
-      (id, org_id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, fallback_runtime_provider_ids_json, runtime_override_json, system_prompt,
+      (id, org_id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
        default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode, execution_safety_mode,
        max_concurrency, is_secretary, monthly_budget_usd, sort_order, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         org_id = COALESCE(excluded.org_id, agents.org_id),
         slug = excluded.slug, name = excluded.name, role_title = excluded.role_title,
         reports_to_agent_id = excluded.reports_to_agent_id, description = excluded.description,
         avatar_json = excluded.avatar_json, runtime_provider_id = excluded.runtime_provider_id,
-        fallback_runtime_provider_ids_json = excluded.fallback_runtime_provider_ids_json,
         runtime_override_json = excluded.runtime_override_json, system_prompt = excluded.system_prompt,
         default_cwd = excluded.default_cwd, workspace_policy = excluded.workspace_policy,
         skill_ids_json = excluded.skill_ids_json, extension_ids_json = excluded.extension_ids_json,
@@ -2165,7 +2141,7 @@ export class WorkspaceStore {
         is_secretary = excluded.is_secretary, monthly_budget_usd = excluded.monthly_budget_usd,
         sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
-      .run(id, finalOrgId, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, JSON.stringify(fallbackRuntimeProviderIds), runtimeOverride,
+      .run(id, finalOrgId, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
         JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, executionSafetyMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, finalSortOrder, at, at);
     const saved = this.getAgent(id);

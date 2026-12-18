@@ -1064,8 +1064,17 @@ export interface RuntimePresetPoolPolicy {
   defaultCooldownMinutes: number;
 }
 
+export interface RuntimeEngineFailoverPolicy {
+  backupEngineKeys: string[];
+  /** Reserve this percentage of the main engine's reported quota. Zero disables early switching. */
+  reservePercent: number;
+  /** Manually route new runs to this backup until automatic routing is restored. */
+  preferredEngineKey?: string;
+}
+
 export interface RuntimePoolSettings {
   byPreset: Record<string, RuntimePresetPoolPolicy>;
+  failoverByEngine?: Record<string, RuntimeEngineFailoverPolicy>;
 }
 
 export interface RuntimePoolSlotRuntimeState {
@@ -1492,6 +1501,7 @@ export interface AgentProfile {
   avatar: AgentAvatar;
   runtimeProviderId: string;
   /** Ordered backup runtime provider IDs used for automatic failover on rate-limit/unavailability. */
+  /** @deprecated Read for legacy protocol compatibility. Configure failover on the engine. */
   fallbackRuntimeProviderIds?: string[];
   runtimeOverride?: Record<string, unknown>;
   systemPrompt: string;
@@ -1523,6 +1533,7 @@ export interface AgentProfileInput {
   description?: string;
   avatar?: AgentAvatar;
   runtimeProviderId?: string;
+  /** @deprecated Read for legacy protocol compatibility. Configure failover on the engine. */
   fallbackRuntimeProviderIds?: string[];
   runtimeOverride?: Record<string, unknown>;
   systemPrompt?: string;

@@ -185,7 +185,6 @@ export function exportWorkspaceBackup(store: AgentStore): {
       ...(a.roleTitle ? { roleTitle: a.roleTitle } : {}),
       systemPrompt: a.systemPrompt,
       ...(a.runtimeProviderId ? { runtimeProviderId: a.runtimeProviderId } : {}),
-      ...(a.fallbackRuntimeProviderIds?.length ? { fallbackRuntimeProviderIds: [...a.fallbackRuntimeProviderIds] } : {}),
       ...(typeof cleanOverride?.model === "string" && cleanOverride.model.trim() ? { runtimeModel: cleanOverride.model.trim() } : {}),
       ...(a.defaultCwd ? { defaultCwd: a.defaultCwd } : {}),
       ...(a.workspacePolicy ? { workspacePolicy: a.workspacePolicy } : {}),
@@ -390,15 +389,12 @@ export function restoreWorkspaceBackup(
       const validProviderId = agent.runtimeProviderId && existingProviders.some((p) => p.id === agent.runtimeProviderId)
         ? agent.runtimeProviderId
         : undefined;
-      const validFallbacks = (agent.fallbackRuntimeProviderIds ?? [])
-        .filter((pid) => existingProviders.some((p) => p.id === pid));
       const created = store.workspace.upsertAgent({
         ...(targetOrg ? { orgId: targetOrg } : {}),
         name: agent.name,
         ...(agent.roleTitle ? { roleTitle: agent.roleTitle } : {}),
         systemPrompt: agent.systemPrompt,
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(validFallbacks.length ? { fallbackRuntimeProviderIds: validFallbacks } : {}),
         ...(agent.runtimeModel ? { runtimeOverride: { model: agent.runtimeModel } } : {}),
         ...(agent.defaultCwd ? { defaultCwd: agent.defaultCwd } : {}),
         ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),

@@ -14,7 +14,7 @@ metadata:
 ## 1. 先盘点现有团队与共享能力目录
 
 调用以下只读工具摸清现状，避免重复建设与团队形象撞色：
-- `team_list_agents`：查看当前组织已有伙伴的 `id`、职责、当前引擎/模型（`runtimeProviderId` / `model` / `fallbackRuntimeProviderIds`）与 Mofli 配色/材质（`color` / `material`），编辑时定位目标 `id`，新建时规划差异化视觉辨识度。
+- `team_list_agents`：查看当前组织已有伙伴的 `id`、职责、当前引擎/模型（`runtimeProviderId` / `model`）与 Mofli 配色/材质（`color` / `material`），编辑时定位目标 `id`，新建时规划差异化视觉辨识度。
 - `runtime_list_providers`：查看本机已安装/可用的底层执行引擎（如 `rt:codex`、`rt:claude`、`rt:gemini`、`rt:agy` 等）、健康/额度状态、当前默认模型以及各引擎实时可用的模型 ID 列表（`models[].id` 与 `displayName`）。
 - `skill_read({ includeLocal: true })`（省略 `id` 即列出共享技能库及本机 `~/.agents/skills` 等可复用技能）。
 - `mcp_server_list`：查看已注册的外部 MCP 服务。
@@ -37,10 +37,10 @@ metadata:
 
 ### 编辑既有伙伴（传入目标 `id`）
 - `team_upsert_agent` 传入 `id` 时支持**安全局部更新**：未传的 `name`、`description`、`systemPrompt`、`defaultCwd`、`workspacePolicy`、`memoryMode`、`skillIds`、`avatar` 均自动保留原值，切勿为了改某一项而凭空重写整段提示词。
-- **切换底层引擎、模型或备选引擎（单个或批量）**：
+- **切换底层引擎或模型（单个或批量）**：
   - **严禁使用桌面 GUI / CUA 点击 Keyline 设置界面或直接操作 SQLite**，必须走原生 MCP 工具链：`runtime_list_providers` → `team_upsert_agent` → `team_list_agents` 回读验证。
   - 先调用 `runtime_list_providers` 确认目标 `runtimeProviderId` 与精确 `models[].id`（例如区分 Google 系的 `rt:gemini`（Gemini CLI）与 `rt:agy`（Antigravity CLI），通过 `models` 清单核对用户口述的模型名称与推理档位对应的真实 ID，如 `gemini-4-neon-xhigh`）。
-  - 调用 `team_upsert_agent({ id, runtimeProviderId, model, fallbackRuntimeProviderIds })` 局部更新；若仅切换 `runtimeProviderId` 且不指定 `model`，旧引擎的模型覆盖会自动清除；传 `model: ""` 可清空模型覆盖以沿用该 CLI 默认模型。
+  - 调用 `team_upsert_agent({ id, runtimeProviderId, model })` 局部更新；若仅切换 `runtimeProviderId` 且不指定 `model`，旧引擎的模型覆盖会自动清除；传 `model: ""` 可清空模型覆盖以沿用该 CLI 默认模型。
 - 若仅调整职责、技能、引擎或目录：**不传 `appearance`**，保持原有形象不变。
 - 若用户要求换造型、换颜色、换材质或增减配饰：查阅 `references/mofli-appearance.md`，传入 `id` 与需更新的 `appearance` 字段（如 `{ id, appearance: { color: "orange", material: "fluffy", accessories: ["beret", "round-glasses"] } }`）。
 
