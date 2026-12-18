@@ -700,9 +700,22 @@ export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInpu
   return results.flatMap((entry) => entry ? [entry] : []);
 }
 
-function readCodexConfiguredDefault(): string | undefined {
+function readProviderExtraEnv(provider?: Pick<RuntimeProviderRecord, "config"> | null): Record<string, string> {
+  const cfg = provider?.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as CliProcessConfig)
+    : undefined;
+  const raw = cfg?.env;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string" && k.trim()) out[k.trim()] = v;
+  }
+  return out;
+}
+
+function readCodexConfiguredDefault(extraEnv?: Record<string, string>): string | undefined {
   try {
-    const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+    const codexHome = extraEnv?.CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
     const configPath = join(codexHome, "config.toml");
     if (!existsSync(configPath)) return undefined;
     const raw = readFileSync(configPath, "utf8");
@@ -717,9 +730,9 @@ function readCodexConfiguredDefault(): string | undefined {
   return undefined;
 }
 
-function readCodexModelsCacheFallback(): RuntimeModelOption[] {
+function readCodexModelsCacheFallback(extraEnv?: Record<string, string>): RuntimeModelOption[] {
   try {
-    const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+    const codexHome = extraEnv?.CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
     const cachePath = join(codexHome, "models_cache.json");
     if (!existsSync(cachePath)) return [];
     const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as { models?: unknown[] };
@@ -751,6 +764,7 @@ function readCodexModelsCacheFallback(): RuntimeModelOption[] {
 export function probeCodexAppServerModels(
   executable: string,
   timeoutMs = 3_000,
+  extraEnv?: Record<string, string>,
 ): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
     let settled = false;
@@ -766,7 +780,7 @@ export function probeCodexAppServerModels(
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(executable, ["app-server", "--listen", "stdio://"], {
-        env: extendedEnv(),
+        env: extendedEnv(extraEnv),
         stdio: ["pipe", "pipe", "pipe"],
       });
       child.stderr.resume();
@@ -847,9 +861,13 @@ function readJsonSettingsModel(filePath: string): string | undefined {
   return undefined;
 }
 
-function probeOpenCodeModels(executable: string, timeoutMs = 2_500): Promise<RuntimeModelOption[]> {
+function probeOpenCodeModels(
+  executable: string,
+  timeoutMs = 2_500,
+  extraEnv?: Record<string, string>,
+): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
-    execFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv() }, (error, stdout) => {
+    execFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv(extraEnv) }, (error, stdout) => {
       if (error || !stdout) {
         resolve([]);
         return;
@@ -1088,11 +1106,12 @@ export async function discoverRuntimeModels(
     ? resolveExecutable(provider.command.trim(), extraPathsForCommand(provider.command.trim(), provider.preset))
     : undefined;
   const exeName = executable ? basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "") : "";
+  const providerExtraEnv = readProviderExtraEnv(provider);
 
   if (preset === "codex" || idLower.includes("codex") || exeName === "codex") {
-    const configuredDefault = readCodexConfiguredDefault();
+    const configuredDefault = readCodexConfiguredDefault(providerExtraEnv);
     if (executable) {
-      const liveModels = await probeCodexAppServerModels(executable);
+      const liveModels = await probeCodexAppServerModels(executable, 3_000, providerExtraEnv);
       if (liveModels.length > 0) {
         return {
           providerId: provider.id,
@@ -1102,7 +1121,7 @@ export async function discoverRuntimeModels(
         };
       }
     }
-    const cachedModels = readCodexModelsCacheFallback();
+    const cachedModels = readCodexModelsCacheFallback(providerExtraEnv);
     if (cachedModels.length > 0) {
       return {
         providerId: provider.id,
@@ -1121,7 +1140,8 @@ export async function discoverRuntimeModels(
   }
 
   if (preset === "claude" || idLower.includes("claude") || exeName === "claude") {
-    const configuredDefault = readJsonSettingsModel(join(homedir(), ".claude", "settings.json"));
+    const claudeConfigDir = providerExtraEnv.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude");
+    const configuredDefault = readJsonSettingsModel(join(claudeConfigDir, "settings.json"));
     const models = [...CLAUDE_OFFICIAL_MODELS];
     if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
       models.unshift({
@@ -1140,7 +1160,10 @@ export async function discoverRuntimeModels(
   }
 
   if (preset === "gemini" || idLower.includes("gemini") || exeName === "gemini") {
-    const configuredDefault = readJsonSettingsModel(join(homedir(), ".gemini", "settings.json"));
+    const geminiBaseDir = providerExtraEnv.GEMINI_CLI_HOME?.trim()
+      ? join(providerExtraEnv.GEMINI_CLI_HOME.trim(), ".gemini")
+      : join(homedir(), ".gemini");
+    const configuredDefault = readJsonSettingsModel(join(geminiBaseDir, "settings.json"));
     const models: RuntimeModelOption[] = fallbackGeminiModels.length > 0
       ? [...fallbackGeminiModels]
       : [
@@ -1231,7 +1254,7 @@ export async function discoverRuntimeModels(
 
   if (preset === "opencode" || preset === "acp" || idLower.includes("opencode") || nameLower.includes("opencode") || exeName === "opencode") {
     if (executable && exeName === "opencode") {
-      const liveModels = await probeOpenCodeModels(executable);
+      const liveModels = await probeOpenCodeModels(executable, 2_500, providerExtraEnv);
       if (liveModels.length > 0) {
         return {
           providerId: provider.id,

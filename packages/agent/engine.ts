@@ -183,6 +183,7 @@ import { TeamOrchestrator } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
   AcpLocalAdapter,
+  BUILTIN_CLI_PRESETS,
   CliProcessAdapter,
   KNOWN_LOCAL_PROVIDER_IDS,
   type RuntimeInlineImage,
@@ -196,15 +197,37 @@ import {
   resolveExecutable,
 } from "./runtime-adapter.ts";
 import { DEFAULT_TASK_IDLE_TIMEOUT_MS } from "./workspace-store-mappers.ts";
-import { GEMINI_CLI_FALLBACK_MODELS } from "./runtime-catalog.ts";
+import {
+  GEMINI_CLI_FALLBACK_MODELS,
+  RUNTIME_CATALOG_BY_PRESET,
+  findRuntimeCatalogEntry,
+  getRuntimeMultiSlotSpec,
+} from "./runtime-catalog.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
   buildFailoverHandoffPrompt,
   describeFailoverReason,
   isFailoverEligibleError,
-  resolveProviderChain,
   type FailoverSwitchInfo,
 } from "./runtime-failover.ts";
+import {
+  RUNTIME_POOL_SETTING_KEY,
+  RuntimePoolScheduler,
+  VALID_SLOT_ROLES,
+  ensureIsolatedSlotDir,
+  getPresetPoolPolicy,
+  getPresetPoolSlots,
+  getProviderSlotMeta,
+  isAgentSlotPinned,
+  isPrimaryCatalogProvider,
+  mergePreservedProviderConfig,
+  mergeRuntimePoolPolicyPatch,
+  normalizeRuntimePoolSettings,
+  removeIsolatedSlotDirIfManaged,
+  sanitizeEnvMap,
+  validateEnvKey,
+  type PooledProviderChainResolution,
+} from "./runtime-pool.ts";
 import {
   detectRateLimitFromErrorText,
   RUNTIME_QUOTA_CACHE_SETTING_KEY,
@@ -609,6 +632,7 @@ export class AgentEngine {
   private cloudProjectionLiveStateHash = "";
   private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly runtimeQuota: RuntimeQuotaService;
+  private readonly runtimePool = new RuntimePoolScheduler();
   private readonly qrOnboarding = new QrOnboardingService();
   private readonly pendingExternalMeta = new Map<string, ExternalRunMeta>();
   private readonly externalRunMeta = new Map<string, ExternalRunMeta>();
@@ -3399,10 +3423,37 @@ export class AgentEngine {
       case "runtime_provider_upsert": {
         const saved = this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
         this.quickRuntimeHealth.clear();
+        this.runtimeLifecycle.invalidateAuthCache(saved.id);
+        this.runtimeQuota.invalidate(saved.id);
+        this.runtimeModelCache.delete(saved.id);
         return saved;
       }
-      case "runtime_provider_delete":
-        return this.store.workspace.deleteProvider(validation(args.id, "执行器标识", 64));
+      case "runtime_provider_delete": {
+        const id = validation(args.id, "执行器标识", 64);
+        const existing = this.store.workspace.findProvider(id);
+        const res = this.store.workspace.deleteProvider(id);
+        if (existing) {
+          const meta = getProviderSlotMeta(existing);
+          removeIsolatedSlotDirIfManaged(this.store.dataDir, meta.isolatedDir);
+          this.runtimeLifecycle.invalidateAuthCache(id);
+          this.runtimeQuota.purgeProviderState(id);
+          this.runtimeModelCache.delete(id);
+          this.quickRuntimeHealth.delete(id);
+        }
+        return res;
+      }
+      case "runtime_slot_create":
+        return this.createRuntimeSlot(args);
+      case "runtime_slot_update":
+        return this.updateRuntimeSlot(args);
+      case "runtime_slot_delete":
+        return this.deleteRuntimeSlot(validation(args.providerId ?? args.id, "执行器标识", 64));
+      case "runtime_slot_clear_cooldown":
+        return this.clearRuntimeSlotCooldown(validation(args.providerId ?? args.id, "执行器标识", 64));
+      case "runtime_pool_settings_get":
+        return this.getRuntimePoolState();
+      case "runtime_pool_settings_update":
+        return this.updateRuntimePoolSettings(args);
       case "organizations_list":
         return this.store.workspace.listOrganizations(Boolean(args.includeArchived));
       case "organization_upsert": {
@@ -4037,7 +4088,12 @@ export class AgentEngine {
         return this.runtimeLifecycle.cancelInstallJob(validation(args.jobId, "安装任务标识", 64));
       case "runtime_login_start": {
         const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
-        const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
+        const requestedProviderId = typeof args.providerId === "string" && args.providerId.trim()
+          ? args.providerId.trim()
+          : undefined;
+        const providers = this.listExternalProviders();
+        const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
+          ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
         return this.runtimeLifecycle.startLogin(preset, existing);
       }
       case "runtime_login_status":
@@ -4046,7 +4102,12 @@ export class AgentEngine {
         return this.runtimeLifecycle.cancelLoginJob(validation(args.jobId, "登录任务标识", 64));
       case "runtime_terminal_login_command": {
         const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
-        const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
+        const requestedProviderId = typeof args.providerId === "string" && args.providerId.trim()
+          ? args.providerId.trim()
+          : undefined;
+        const providers = this.listExternalProviders();
+        const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
+          ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
         return this.runtimeLifecycle.resolveTerminalLoginCommand(preset, existing);
       }
       case "runtime_models":
@@ -8195,17 +8256,388 @@ export class AgentEngine {
     return this.store.workspace.listProviders();
   }
 
+  private readRuntimePoolSettings() {
+    const saved = this.store.workspace.getWorkspaceSettingJson<Record<string, unknown>>(
+      RUNTIME_POOL_SETTING_KEY,
+    );
+    return normalizeRuntimePoolSettings(saved);
+  }
+
+  private getRuntimePoolState() {
+    const settings = this.readRuntimePoolSettings();
+    const providers = this.listExternalProviders();
+    const slotStates: Record<string, {
+      providerId: string;
+      inFlight: number;
+      cooldownUntil?: number;
+      status: "ok" | "warning" | "rate_limited" | "unavailable";
+      detail?: string;
+      maxUsedPercent?: number;
+    }> = {};
+    for (const provider of providers) {
+      const health = this.runtimeQuota.getQuickHealth(provider);
+      slotStates[provider.id] = {
+        providerId: provider.id,
+        inFlight: this.runtimePool.getInFlightCount(provider.id),
+        ...(health.resetsAt ? { cooldownUntil: health.resetsAt } : {}),
+        status: health.status,
+        ...(health.detail ? { detail: health.detail } : {}),
+        ...(health.maxUsedPercent !== undefined ? { maxUsedPercent: health.maxUsedPercent } : {}),
+      };
+    }
+    return { settings, slotStates };
+  }
+
+  private recordProviderRateLimit(
+    provider: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command">,
+    alert: { message: string; detectedAt: number; resetsAt?: number },
+  ): void {
+    const preset = provider.preset ?? findRuntimeCatalogEntry(provider)?.preset;
+    const policy = getPresetPoolPolicy(this.readRuntimePoolSettings(), preset);
+    this.runtimeQuota.recordRateLimitAlert(
+      provider.id,
+      alert,
+      policy.defaultCooldownMinutes * 60_000,
+    );
+  }
+
+  private async createRuntimeSlot(args: Record<string, unknown>): Promise<RuntimeProviderRecord> {
+    const preset = validation(args.preset, "引擎预设", 48).trim().toLowerCase() as RuntimePreset;
+    const slotLabel = validation(args.slotLabel, "槽位名称", 60).trim();
+    const rawAuthMode = validation(args.authMode, "认证模式", 32).trim();
+    if (rawAuthMode !== "oauth_isolated" && rawAuthMode !== "api_key" && rawAuthMode !== "custom_env") {
+      throw new Error("无效的槽位认证模式。");
+    }
+    const authMode = rawAuthMode;
+    const rawRole = typeof args.poolRole === "string" && args.poolRole.trim()
+      ? args.poolRole.trim()
+      : "active";
+    if (!VALID_SLOT_ROLES.includes(rawRole as "active" | "fallback_only" | "disabled")) {
+      throw new Error("无效的槽位轮换角色。");
+    }
+    const poolRole = rawRole as "active" | "fallback_only" | "disabled";
+
+    const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
+    const multiSlotSpec = getRuntimeMultiSlotSpec(entry ?? preset);
+    if (!multiSlotSpec.supported) {
+      throw new Error(multiSlotSpec.unsupportedReason ?? "该引擎暂不支持多槽位配置。");
+    }
+    if (authMode === "oauth_isolated" && !multiSlotSpec.oauthIsolation) {
+      throw new Error(multiSlotSpec.oauthUnsupportedNote ?? "该引擎不支持独立 OAuth 目录隔离，请使用 API Key 或自定义环境变量模式。");
+    }
+
+    const allProviders = this.listExternalProviders();
+    const siblings = getPresetPoolSlots(allProviders, preset);
+    const baseProvider = siblings.find((p) => isPrimaryCatalogProvider(p)) ?? siblings[0];
+    const defaults = BUILTIN_CLI_PRESETS[preset];
+    const kind = baseProvider?.kind ?? entry?.kind ?? defaults?.kind ?? "cli_process";
+    const command = typeof args.command === "string" && args.command.trim()
+      ? args.command.trim()
+      : (baseProvider?.command?.trim() || entry?.command || "");
+    if (!command) {
+      throw new Error("请先接入该引擎或填写可执行文件路径。");
+    }
+
+    const slotId = `rt:${preset}:${crypto.randomUUID().slice(0, 8)}`;
+    const userEnv: Record<string, string> = {};
+    if (args.env && typeof args.env === "object" && !Array.isArray(args.env)) {
+      for (const [k, v] of Object.entries(args.env as Record<string, unknown>)) {
+        if (typeof v !== "string") continue;
+        const cleanVal = v.trim();
+        if (!cleanVal) continue;
+        const validKey = validateEnvKey(k);
+        if (/[\u0000\r\n]/.test(cleanVal)) {
+          throw new Error(`环境变量「${validKey}」的值不能包含换行符或控制字符。`);
+        }
+        userEnv[validKey] = cleanVal;
+      }
+    }
+
+    let isolatedDir: string | undefined;
+    let isolationEnvVar: string | undefined;
+    const finalEnv: Record<string, string> = { ...userEnv };
+    if (authMode === "oauth_isolated" && multiSlotSpec.oauthIsolation) {
+      const ensured = ensureIsolatedSlotDir({
+        dataDir: this.store.dataDir,
+        slotId,
+        oauthSpec: multiSlotSpec.oauthIsolation,
+      });
+      isolatedDir = ensured.isolatedDir;
+      isolationEnvVar = multiSlotSpec.oauthIsolation.envVar;
+      Object.assign(finalEnv, ensured.env);
+    } else if (authMode === "api_key" && Object.keys(finalEnv).length === 0) {
+      throw new Error("请至少填写一项 API Key 或凭据环境变量。");
+    }
+
+    const maxOrder = siblings.reduce((max, item, idx) => {
+      const meta = getProviderSlotMeta(item);
+      return Math.max(max, meta.poolOrder ?? (isPrimaryCatalogProvider(item) ? 0 : (idx + 1) * 10));
+    }, 0);
+    const poolOrder = maxOrder + 10;
+    const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined;
+
+    const baseConfig: Record<string, unknown> = {
+      ...((defaults?.config as Record<string, unknown> | undefined) ?? {}),
+    };
+    delete baseConfig.env;
+    delete baseConfig.model;
+
+    const nextConfig: Record<string, unknown> = {
+      ...baseConfig,
+      slotLabel,
+      authMode,
+      poolRole,
+      poolOrder,
+      ...(isolatedDir ? { isolatedDir } : {}),
+      ...(isolationEnvVar ? { isolationEnvVar } : {}),
+      ...(Object.keys(finalEnv).length > 0 ? { env: finalEnv } : {}),
+      ...(model ? { model } : {}),
+    };
+
+    const displayBase = entry?.shortName ?? baseProvider?.name ?? preset;
+    const now = Date.now();
+    const initial = this.store.workspace.upsertProvider({
+      id: slotId,
+      name: `${displayBase} · ${slotLabel}`,
+      kind,
+      preset,
+      command,
+      config: nextConfig,
+      available: baseProvider?.available ?? false,
+      detectedVersion: baseProvider?.detectedVersion,
+      lastCheckedAt: now,
+    }, now);
+
+    const probe = await probeLocalProvider(initial);
+    const saved = this.store.workspace.upsertProvider({
+      id: initial.id,
+      name: initial.name,
+      kind: initial.kind,
+      preset: initial.preset,
+      command: probe.resolvedPath ?? initial.command,
+      config: initial.config,
+      available: probe.available,
+      detectedVersion: probe.available ? (probe.version ?? initial.detectedVersion) : undefined,
+      lastCheckedAt: Date.now(),
+    }, Date.now());
+
+    this.runtimeLifecycle.invalidateAuthCache(saved.id);
+    this.runtimeQuota.invalidate(saved.id);
+    this.runtimeModelCache.delete(saved.id);
+    this.quickRuntimeHealth.clear();
+    this.publish(this.snapshot());
+    return saved;
+  }
+
+  private async updateRuntimeSlot(args: Record<string, unknown>): Promise<RuntimeProviderRecord> {
+    const providerId = validation(args.providerId ?? args.id, "执行器标识", 64);
+    const existing = this.store.workspace.getProvider(providerId);
+    const meta = getProviderSlotMeta(existing);
+    const entry = findRuntimeCatalogEntry(existing);
+    const isPrimary = isPrimaryCatalogProvider(existing);
+
+    const nextConfig: Record<string, unknown> = {
+      ...(existing.config ?? {}),
+    };
+    let nextName = existing.name;
+
+    if (typeof args.slotLabel === "string") {
+      const cleanLabel = args.slotLabel.trim().slice(0, 60);
+      if (cleanLabel) {
+        nextConfig.slotLabel = cleanLabel;
+        if (!isPrimary) {
+          const displayBase = entry?.shortName ?? existing.preset ?? existing.name.split(" · ")[0] ?? existing.id;
+          nextName = `${displayBase} · ${cleanLabel}`;
+        }
+      } else {
+        delete nextConfig.slotLabel;
+        if (!isPrimary && entry?.shortName) {
+          nextName = entry.shortName;
+        }
+      }
+    }
+
+    if (typeof args.poolRole === "string" && args.poolRole.trim()) {
+      const cleanRole = args.poolRole.trim();
+      if (!VALID_SLOT_ROLES.includes(cleanRole as "active" | "fallback_only" | "disabled")) {
+        throw new Error("无效的槽位轮换角色。");
+      }
+      nextConfig.poolRole = cleanRole;
+    }
+
+    if (typeof args.poolOrder === "number" && Number.isFinite(args.poolOrder)) {
+      nextConfig.poolOrder = Math.max(0, Math.round(args.poolOrder));
+    }
+
+    if (args.model === null || args.model === "") {
+      delete nextConfig.model;
+    } else if (typeof args.model === "string" && args.model.trim()) {
+      nextConfig.model = args.model.trim().slice(0, 160);
+    }
+
+    if (args.envPatch && typeof args.envPatch === "object" && !Array.isArray(args.envPatch)) {
+      const mergedEnv: Record<string, string> = { ...meta.env };
+      const protectedKeys = new Set<string>();
+      if (meta.authMode === "oauth_isolated" && entry?.multiSlotSpec?.oauthIsolation) {
+        protectedKeys.add(entry.multiSlotSpec.oauthIsolation.envVar);
+        for (const extra of entry.multiSlotSpec.oauthIsolation.extraEnvVars ?? []) {
+          protectedKeys.add(extra.envVar);
+        }
+      }
+      for (const [rawKey, rawVal] of Object.entries(args.envPatch as Record<string, unknown>)) {
+        const validKey = validateEnvKey(rawKey);
+        if (protectedKeys.has(validKey)) continue;
+        if (rawVal === null || rawVal === "") {
+          delete mergedEnv[validKey];
+        } else if (typeof rawVal === "string") {
+          const cleanVal = rawVal.trim();
+          if (/[\u0000\r\n]/.test(cleanVal)) {
+            throw new Error(`环境变量「${validKey}」的值不能包含换行符或控制字符。`);
+          }
+          if (cleanVal) mergedEnv[validKey] = cleanVal;
+          else delete mergedEnv[validKey];
+        }
+      }
+      if (Object.keys(mergedEnv).length > 0) {
+        nextConfig.env = mergedEnv;
+      } else {
+        delete nextConfig.env;
+      }
+    }
+
+    let nextCommand = existing.command;
+    let shouldReprobe = false;
+    if (typeof args.command === "string" && args.command.trim() && args.command.trim() !== existing.command) {
+      nextCommand = args.command.trim();
+      shouldReprobe = true;
+    }
+
+    let saved = this.store.workspace.upsertProvider({
+      id: existing.id,
+      name: nextName,
+      kind: existing.kind,
+      preset: existing.preset,
+      command: nextCommand,
+      config: nextConfig,
+      available: existing.available,
+      detectedVersion: existing.detectedVersion,
+      lastCheckedAt: existing.lastCheckedAt,
+    }, Date.now());
+
+    if (shouldReprobe) {
+      const probe = await probeLocalProvider(saved);
+      saved = this.store.workspace.upsertProvider({
+        id: saved.id,
+        name: saved.name,
+        kind: saved.kind,
+        preset: saved.preset,
+        command: probe.resolvedPath ?? saved.command,
+        config: saved.config,
+        available: probe.available,
+        detectedVersion: probe.available ? (probe.version ?? saved.detectedVersion) : undefined,
+        lastCheckedAt: Date.now(),
+      }, Date.now());
+    }
+
+    this.runtimeLifecycle.invalidateAuthCache(saved.id);
+    this.runtimeQuota.invalidate(saved.id);
+    this.runtimeModelCache.delete(saved.id);
+    this.quickRuntimeHealth.clear();
+    this.publish(this.snapshot());
+    return saved;
+  }
+
+  private deleteRuntimeSlot(providerId: string): { id: string; migratedAgentCount: number } {
+    const existing = this.store.workspace.getProvider(providerId);
+    if (isPrimaryCatalogProvider(existing) && existing.available) {
+      throw new Error("默认主槽位不能直接删除，你可以将其设为「停用」或「仅兜底」。");
+    }
+    const preset = existing.preset ?? findRuntimeCatalogEntry(existing)?.preset;
+    const siblings = preset
+      ? getPresetPoolSlots(this.listExternalProviders(), preset).filter((p) => p.id !== providerId)
+      : [];
+    const replacement = siblings.find((p) => isPrimaryCatalogProvider(p)) ?? siblings[0];
+    const meta = getProviderSlotMeta(existing);
+    const result = this.store.workspace.deleteProviderWithMigration(providerId, replacement?.id);
+    removeIsolatedSlotDirIfManaged(this.store.dataDir, meta.isolatedDir);
+    this.runtimeLifecycle.invalidateAuthCache(providerId);
+    this.runtimeQuota.purgeProviderState(providerId);
+    this.runtimeModelCache.delete(providerId);
+    this.quickRuntimeHealth.delete(providerId);
+    this.publish(this.snapshot());
+    return result;
+  }
+
+  private clearRuntimeSlotCooldown(providerId: string) {
+    this.store.workspace.getProvider(providerId);
+    this.runtimeQuota.clearRateLimitAlert(providerId);
+    this.quickRuntimeHealth.delete(providerId);
+    return this.getRuntimePoolState();
+  }
+
+  private updateRuntimePoolSettings(args: Record<string, unknown>) {
+    const preset = validation(args.preset, "引擎预设", 48).trim().toLowerCase();
+    const current = this.readRuntimePoolSettings();
+    const patch: Record<string, unknown> = {};
+    if (typeof args.strategy === "string") patch.strategy = args.strategy;
+    if (typeof args.stickySession === "boolean") patch.stickySession = args.stickySession;
+    if (typeof args.lowQuotaThresholdPct === "number") patch.lowQuotaThresholdPct = args.lowQuotaThresholdPct;
+    if (typeof args.defaultCooldownMinutes === "number") patch.defaultCooldownMinutes = args.defaultCooldownMinutes;
+
+    const next = mergeRuntimePoolPolicyPatch(current, preset, patch);
+    this.store.workspace.setWorkspaceSettingJson(RUNTIME_POOL_SETTING_KEY, next);
+
+    if (Array.isArray(args.slotOrder)) {
+      const orderIds = args.slotOrder.filter((id): id is string => typeof id === "string" && Boolean(id.trim()));
+      const siblings = getPresetPoolSlots(this.listExternalProviders(), preset);
+      const siblingById = new Map(siblings.map((s) => [s.id, s]));
+      const now = Date.now();
+      orderIds.forEach((slotId, index) => {
+        const provider = siblingById.get(slotId);
+        if (!provider) return;
+        const nextConfig: Record<string, unknown> = {
+          ...(provider.config ?? {}),
+          poolOrder: index * 10,
+        };
+        this.store.workspace.upsertProvider({
+          id: provider.id,
+          name: provider.name,
+          kind: provider.kind,
+          preset: provider.preset,
+          command: provider.command,
+          config: nextConfig,
+          available: provider.available,
+          detectedVersion: provider.detectedVersion,
+          lastCheckedAt: provider.lastCheckedAt,
+        }, now);
+      });
+    }
+
+    this.quickRuntimeHealth.clear();
+    this.publish(this.snapshot());
+    return this.getRuntimePoolState();
+  }
+
   private resolveExternalProviderChain(
     agent: AgentProfile,
     overrideProviderId?: string,
-  ): { chain: RuntimeProviderRecord[]; preflightSwitch?: FailoverSwitchInfo } {
+    options?: {
+      stickyProviderId?: string;
+      advanceCursor?: boolean;
+    },
+  ): PooledProviderChainResolution {
     const allProviders = this.listExternalProviders();
-    const resolved = resolveProviderChain({
+    const poolSettings = this.readRuntimePoolSettings();
+    const resolved = this.runtimePool.resolvePooledProviderChain({
       primaryProviderId: agent.runtimeProviderId,
+      pinProviderSlot: isAgentSlotPinned(agent),
       fallbackProviderIds: agent.fallbackRuntimeProviderIds,
       overrideProviderId,
+      stickyProviderId: options?.stickyProviderId,
       allProviders,
+      poolSettings,
       getHealth: (p) => this.runtimeQuota.getQuickHealth(p),
+      advanceCursor: options?.advanceCursor ?? true,
     });
     if (resolved.chain.length === 0) {
       throw new Error(`伙伴「${agent.name}」尚未绑定外部执行引擎，请先前往「设置 → 执行引擎」安装并在伙伴设置中绑定本地 CLI / ACP 引擎。`);
@@ -8214,7 +8646,7 @@ export class AgentEngine {
   }
 
   private resolveExternalProvider(agent: AgentProfile): RuntimeProviderRecord {
-    return this.resolveExternalProviderChain(agent).chain[0]!;
+    return this.resolveExternalProviderChain(agent, undefined, { advanceCursor: false }).chain[0]!;
   }
 
   private readSystemAssistantSettings(): SystemAssistantSettings {
@@ -10248,10 +10680,20 @@ export class AgentEngine {
     this.runtimeModelCache.clear();
     const discovered = await discoverKnownLocalProviders();
     const now = Date.now();
+    const existingById = new Map(this.store.workspace.listProviders().map((p) => [p.id, p]));
     const discoveredIds = new Set<string>();
+    const discoveredByPreset = new Map<string, RuntimeProviderRecord>();
     for (const entry of discovered) {
-      const saved = this.store.workspace.upsertProvider(entry, now);
+      const prior = entry.id ? existingById.get(entry.id) : undefined;
+      const mergedConfig = mergePreservedProviderConfig(entry.config ?? {}, prior?.config);
+      const saved = this.store.workspace.upsertProvider({
+        ...entry,
+        config: mergedConfig,
+      }, now);
       discoveredIds.add(saved.id);
+      if (saved.preset) {
+        discoveredByPreset.set(saved.preset, saved);
+      }
     }
 
     // Reconcile cached non-builtin providers against live system state so uninstalled
@@ -10292,15 +10734,17 @@ export class AgentEngine {
         }
       } else {
         const probe = await probeLocalProvider(provider);
+        const siblingDiscovered = provider.preset ? discoveredByPreset.get(provider.preset) : undefined;
+        const nextAvailable = probe.available || Boolean(siblingDiscovered?.available && !provider.command);
         this.store.workspace.upsertProvider({
           id: provider.id,
           name: provider.name,
           kind: provider.kind,
           preset: provider.preset,
-          command: probe.resolvedPath ?? provider.command,
+          command: probe.resolvedPath ?? (probe.available ? provider.command : (siblingDiscovered?.command ?? provider.command)),
           config: provider.config,
-          available: probe.available,
-          detectedVersion: probe.available ? probe.version : undefined,
+          available: nextAvailable,
+          detectedVersion: probe.available ? probe.version : (nextAvailable ? siblingDiscovered?.detectedVersion : undefined),
           lastCheckedAt: now,
         }, now);
       }
@@ -12279,7 +12723,16 @@ export class AgentEngine {
       let providerChain: RuntimeProviderRecord[] = [];
       let preflightSwitch: FailoverSwitchInfo | undefined;
       try {
-        const resolved = this.resolveExternalProviderChain(agent, task.runtimeProviderId);
+        const taskReqId = this.store.background.getTaskRequestId(task.id);
+        const freshContext = task.taskKind === "review" || isFreshContextRequestId(taskReqId);
+        const taskSessionScope = task.rootTaskId ?? task.id;
+        const stickySession = freshContext
+          ? undefined
+          : this.store.workspace.getActiveSession(channelId, agent.id, taskSessionScope);
+        const resolved = this.resolveExternalProviderChain(agent, task.runtimeProviderId, {
+          stickyProviderId: stickySession?.runtimeProviderId,
+          advanceCursor: true,
+        });
         providerChain = resolved.chain;
         preflightSwitch = resolved.preflightSwitch;
       } catch {
@@ -12338,7 +12791,15 @@ export class AgentEngine {
     }
     const agentId = resolvedAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
     const agent = this.store.workspace.getAgent(agentId);
-    const { chain: providerChain, preflightSwitch } = this.resolveExternalProviderChain(agent, request.runtimeProviderId);
+    const stickySession = this.store.workspace.getActiveSession(channel.id, agent.id, undefined);
+    const { chain: providerChain, preflightSwitch } = this.resolveExternalProviderChain(
+      agent,
+      request.runtimeProviderId,
+      {
+        stickyProviderId: stickySession?.runtimeProviderId,
+        advanceCursor: true,
+      },
+    );
     return this.startExternalRun(
       { ...request, text, channelId: channel.id, agentId: agent.id },
       agent,
@@ -14258,7 +14719,7 @@ export class AgentEngine {
       const orderedChain = routedProviderOverride
         ? [routedProviderOverride, ...baseChain.filter((p) => p.id !== routedProviderOverride!.id)]
         : baseChain;
-      const maxAttempts = Math.min(orderedChain.length, 3);
+      const maxAttempts = Math.min(orderedChain.length, 6);
       const MAX_CAPABILITY_REFRESH_HOPS = 2;
       let capabilityRefreshHops = 0;
       let attemptRunCount = 0;
@@ -14266,14 +14727,24 @@ export class AgentEngine {
       let currentResumeSessionId = resumeSession?.externalSessionId;
       let lastRecordedProviderId = provider.id;
       let lastRecordedModel = configuredModel;
+      const boundProviderPreset = (
+        this.store.workspace.findProvider(currentAgent.runtimeProviderId)?.preset
+        ?? findRuntimeCatalogEntry(this.store.workspace.findProvider(currentAgent.runtimeProviderId))?.preset
+      )?.toLowerCase();
 
       for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
         const currentProvider = orderedChain[attemptIdx]!;
         activeProvider = currentProvider;
         const attemptAdapter = currentProvider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+        const currentProviderPreset = (
+          currentProvider.preset ?? findRuntimeCatalogEntry(currentProvider)?.preset
+        )?.toLowerCase();
+        const samePresetAsAgent = Boolean(boundProviderPreset && currentProviderPreset && boundProviderPreset === currentProviderPreset);
         const baseAttemptAgent: AgentProfile = currentProvider.id === currentAgent.runtimeProviderId
           ? currentAgent
-          : { ...currentAgent, runtimeProviderId: currentProvider.id, runtimeOverride: undefined };
+          : samePresetAsAgent
+            ? { ...currentAgent, runtimeProviderId: currentProvider.id }
+            : { ...currentAgent, runtimeProviderId: currentProvider.id, runtimeOverride: undefined };
         const attemptAgent: AgentProfile = routedModelOverride && attemptIdx === 0
           ? {
             ...baseAttemptAgent,
@@ -14353,6 +14824,8 @@ export class AgentEngine {
           } catch { /* non-fatal remote MCP tunnel setup */ }
         }
 
+        this.runtimePool.acquire(currentProvider.id);
+        try {
         await attemptAdapter.run({
           runId,
           channelId: channel.id,
@@ -14569,6 +15042,9 @@ export class AgentEngine {
               break;
           }
         });
+        } finally {
+          this.runtimePool.release(currentProvider.id);
+        }
 
         closeOpenThinking();
 
@@ -14678,7 +15154,7 @@ export class AgentEngine {
         ) {
           const rlAlert = detectRateLimitFromErrorText(failure);
           if (rlAlert) {
-            this.runtimeQuota.recordRateLimitAlert(currentProvider.id, rlAlert);
+            this.recordProviderRateLimit(currentProvider, rlAlert);
           }
           // Skip any subsequent candidate that is already unavailable or rate-limited
           let nextIdx = attemptIdx + 1;
@@ -14844,7 +15320,7 @@ export class AgentEngine {
       } else if (status === "failed" && failure) {
         const rateLimitAlert = detectRateLimitFromErrorText(failure);
         if (rateLimitAlert) {
-          this.runtimeQuota.recordRateLimitAlert(activeProvider.id, rateLimitAlert);
+          this.recordProviderRateLimit(activeProvider, rateLimitAlert);
         }
       }
       this.releaseForegroundRun(active.channelId, active);
@@ -15878,7 +16354,7 @@ export class AgentEngine {
       if (runtimeFailure) {
         const rateLimitAlert = detectRateLimitFromErrorText(runtimeFailure);
         if (rateLimitAlert) {
-          this.runtimeQuota.recordRateLimitAlert(provider.id, rateLimitAlert);
+          this.recordProviderRateLimit(provider, rateLimitAlert);
         }
         throw new Error(runtimeFailure);
       }

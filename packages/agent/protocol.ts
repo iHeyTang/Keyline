@@ -1030,6 +1030,71 @@ export interface RuntimeProviderInput {
   lastCheckedAt?: number;
 }
 
+export type RuntimeSlotAuthMode = "default" | "oauth_isolated" | "api_key" | "custom_env";
+
+export type RuntimeSlotRole = "active" | "fallback_only" | "disabled";
+
+export type RuntimeRotationStrategy = "smart_balance" | "fill_then_next" | "round_robin" | "off";
+
+export interface RuntimeSlotMeta {
+  slotLabel?: string;
+  authMode: RuntimeSlotAuthMode;
+  isolatedDir?: string;
+  isolationEnvVar?: string;
+  poolRole: RuntimeSlotRole;
+  poolOrder?: number;
+  env: Record<string, string>;
+}
+
+export interface RuntimePresetPoolPolicy {
+  strategy: RuntimeRotationStrategy;
+  /** Keep an active multi-turn conversation pinned to its current healthy slot to preserve CLI resume & prompt cache. */
+  stickySession: boolean;
+  /** Remaining quota threshold (%) below which a slot is deprioritized in smart_balance / fill_then_next. */
+  lowQuotaThresholdPct: number;
+  /** Default cooldown duration (minutes) when a rate-limit error does not report an explicit reset timestamp. */
+  defaultCooldownMinutes: number;
+}
+
+export interface RuntimePoolSettings {
+  byPreset: Record<string, RuntimePresetPoolPolicy>;
+}
+
+export interface RuntimePoolSlotRuntimeState {
+  providerId: string;
+  inFlight: number;
+  cooldownUntil?: number;
+  status: "ok" | "warning" | "rate_limited" | "unavailable";
+  detail?: string;
+  maxUsedPercent?: number;
+}
+
+export interface RuntimePoolStateResponse {
+  settings: RuntimePoolSettings;
+  slotStates: Record<string, RuntimePoolSlotRuntimeState>;
+}
+
+export interface RuntimeSlotCreateInput {
+  preset: RuntimePreset;
+  slotLabel: string;
+  authMode: Exclude<RuntimeSlotAuthMode, "default">;
+  poolRole?: RuntimeSlotRole;
+  command?: string;
+  model?: string;
+  env?: Record<string, string>;
+}
+
+export interface RuntimeSlotUpdateInput {
+  providerId: string;
+  slotLabel?: string;
+  poolRole?: RuntimeSlotRole;
+  poolOrder?: number;
+  command?: string;
+  model?: string | null;
+  /** Patch env values: string sets/updates, null removes key. Omitted keys stay untouched. */
+  envPatch?: Record<string, string | null>;
+}
+
 export type RuntimePackageManager = "npm" | "pypi" | "homebrew" | "script" | "app";
 
 export interface RuntimePackageSpec {

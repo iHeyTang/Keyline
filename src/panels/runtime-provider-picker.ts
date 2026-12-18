@@ -226,3 +226,118 @@ export function withAgentModelOverride(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+export function readAgentPinProviderSlot(
+  agent?: { runtimeOverride?: Record<string, unknown> } | null,
+): boolean {
+  return agent?.runtimeOverride?.pinProviderSlot === true;
+}
+
+export function withAgentPinProviderSlot(
+  existingOverride: Record<string, unknown> | undefined,
+  pinned: boolean,
+): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = { ...(existingOverride ?? {}) };
+  if (pinned) {
+    next.pinProviderSlot = true;
+  } else {
+    delete next.pinProviderSlot;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function readProviderSlotLabel(
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "config"> | null,
+): string {
+  if (!provider) return "";
+  const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  const label = typeof cfg?.slotLabel === "string" ? cfg.slotLabel.trim() : "";
+  if (label) return label;
+  const entry = findRuntimeCatalogEntry(provider);
+  if (entry && provider.id === entry.id) {
+    return tr("默认账号", "Default");
+  }
+  const parts = provider.name.split(" · ");
+  if (parts.length > 1) return parts.slice(1).join(" · ").trim();
+  return provider.name.trim();
+}
+
+export function readProviderSlotRole(
+  provider?: Pick<RuntimeProviderRecord, "config"> | null,
+): "active" | "fallback_only" | "disabled" {
+  const cfg = provider?.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  const raw = typeof cfg?.poolRole === "string" ? cfg.poolRole.trim() : "";
+  if (raw === "fallback_only" || raw === "disabled") return raw;
+  return "active";
+}
+
+export function readProviderSlotOrder(
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "config">,
+): number {
+  const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  if (typeof cfg?.poolOrder === "number" && Number.isFinite(cfg.poolOrder)) {
+    return cfg.poolOrder;
+  }
+  const entry = findRuntimeCatalogEntry(provider);
+  if (entry && provider.id === entry.id) return 0;
+  return 100;
+}
+
+export interface RuntimeEngineProviderGroup<T extends RuntimeProviderRecord = RuntimeProviderRecord> {
+  key: string;
+  preset?: string;
+  primary: T;
+  slots: T[];
+  enabledSlots: T[];
+  hasMultiSlots: boolean;
+}
+
+export function groupRuntimeProvidersByEngine<T extends RuntimeProviderRecord>(
+  providers: readonly T[],
+): RuntimeEngineProviderGroup<T>[] {
+  const map = new Map<string, { preset?: string; items: T[] }>();
+  const order: string[] = [];
+
+  for (const p of providers) {
+    const entry = findRuntimeCatalogEntry(p);
+    const preset = (p.preset ?? entry?.preset)?.toLowerCase();
+    const key = preset && preset !== "custom" && preset !== "acp" ? `preset:${preset}` : `id:${p.id}`;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = { preset: preset && preset !== "custom" && preset !== "acp" ? preset : undefined, items: [] };
+      map.set(key, bucket);
+      order.push(key);
+    }
+    bucket.items.push(p);
+  }
+
+  return order.map((key) => {
+    const bucket = map.get(key)!;
+    const slots = [...bucket.items].sort((a, b) => {
+      const ordDiff = readProviderSlotOrder(a) - readProviderSlotOrder(b);
+      if (ordDiff !== 0) return ordDiff;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      return a.id.localeCompare(b.id);
+    });
+    const catalogPrimary = slots.find((s) => {
+      const entry = findRuntimeCatalogEntry(s);
+      return Boolean(entry && s.id === entry.id);
+    });
+    const primary = catalogPrimary ?? slots[0]!;
+    const enabledSlots = slots.filter((s) => readProviderSlotRole(s) !== "disabled");
+    return {
+      key,
+      ...(bucket.preset ? { preset: bucket.preset } : {}),
+      primary,
+      slots,
+      enabledSlots,
+      hasMultiSlots: slots.length > 1,
+    };
+  });
+}
+

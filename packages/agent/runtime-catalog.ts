@@ -1,4 +1,11 @@
-import type { RuntimeAuthSpec, RuntimeKind, RuntimeModelOption, RuntimePackageSpec, RuntimePreset } from "./protocol.ts";
+import type {
+  RuntimeAuthSpec,
+  RuntimeKind,
+  RuntimeModelOption,
+  RuntimePackageSpec,
+  RuntimePreset,
+  RuntimeProviderRecord,
+} from "./protocol.ts";
 
 export type RuntimeRegion = "global" | "china";
 
@@ -8,6 +15,37 @@ export const GEMINI_CLI_FALLBACK_MODELS: readonly RuntimeModelOption[] = [
   { id: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash Lite", description: "1M 上下文 · 极速" },
   { id: "gemini-2.0-flash", displayName: "Gemini 2.0 Flash", description: "1M 上下文 · 图像" },
 ];
+
+export interface RuntimeOAuthIsolationSpec {
+  /** Official config/state home environment variable for this CLI (e.g. CODEX_HOME, CLAUDE_CONFIG_DIR). */
+  envVar: string;
+  /** Additional companion env vars isolated into subdirectories under the profile root (e.g. XDG_DATA_HOME). */
+  extraEnvVars?: readonly { envVar: string; subdir: string }[];
+  /** Optional initial seed files created when initializing an isolated slot directory. */
+  seedFiles?: readonly { relativePath: string; content: string }[];
+  /** Human-readable explanation of how isolation works. */
+  hint: string;
+}
+
+export interface RuntimeApiKeyPresetSpec {
+  label: string;
+  apiKeyEnvVar: string;
+  baseUrlEnvVar?: string;
+  baseUrlPlaceholder?: string;
+}
+
+export interface RuntimeMultiSlotSpec {
+  /** Whether configuring multiple slots for this engine is supported. */
+  supported: boolean;
+  /** Explanation shown when `supported === false`. */
+  unsupportedReason?: string;
+  /** Official isolated OAuth profile directory spec; omit when OAuth cannot be cleanly isolated. */
+  oauthIsolation?: RuntimeOAuthIsolationSpec;
+  /** Recommended API Key / endpoint env var presets for quick setup. */
+  apiKeyPresets?: readonly RuntimeApiKeyPresetSpec[];
+  /** Explanation shown when OAuth isolation is unavailable (API Key / custom env still allowed). */
+  oauthUnsupportedNote?: string;
+}
 
 export interface RuntimeCatalogEntry {
   id: string;
@@ -23,6 +61,7 @@ export interface RuntimeCatalogEntry {
   installHint: string;
   packageSpec?: RuntimePackageSpec;
   authSpec?: RuntimeAuthSpec;
+  multiSlotSpec?: RuntimeMultiSlotSpec;
   usagePageUrl?: string;
   supportsResume: boolean;
   supportsMcp: boolean;
@@ -84,6 +123,27 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "codex login",
     },
     usagePageUrl: "https://chatgpt.com/codex/settings/usage",
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "CODEX_HOME",
+        seedFiles: [
+          {
+            relativePath: "config.toml",
+            content: 'cli_auth_credentials_store = "file"\n',
+          },
+        ],
+        hint: "通过官方 CODEX_HOME 环境变量与文件凭据存储隔离登录态、配置与会话。",
+      },
+      apiKeyPresets: [
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+          baseUrlPlaceholder: "https://api.openai.com/v1",
+        },
+      ],
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：gpt-5.4、gpt-5.3-codex（留空沿用 ~/.codex 默认）",
@@ -110,6 +170,27 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "claude auth login",
     },
     usagePageUrl: "https://claude.ai/settings/usage",
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "CLAUDE_CONFIG_DIR",
+        hint: "通过官方 CLAUDE_CONFIG_DIR 环境变量隔离登录授权、配置与会话（macOS 钥匙串按目录自动分槽）。",
+      },
+      apiKeyPresets: [
+        {
+          label: "Anthropic / 兼容 API",
+          apiKeyEnvVar: "ANTHROPIC_API_KEY",
+          baseUrlEnvVar: "ANTHROPIC_BASE_URL",
+          baseUrlPlaceholder: "https://api.anthropic.com",
+        },
+        {
+          label: "Auth Token / 中转端点",
+          apiKeyEnvVar: "ANTHROPIC_AUTH_TOKEN",
+          baseUrlEnvVar: "ANTHROPIC_BASE_URL",
+          baseUrlPlaceholder: "https://your-proxy.example.com",
+        },
+      ],
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：sonnet、opus、haiku（留空沿用默认）",
@@ -134,6 +215,19 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "gemini",
     },
     usagePageUrl: "https://aistudio.google.com/usage",
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "GEMINI_CLI_HOME",
+        hint: "通过官方 GEMINI_CLI_HOME 环境变量将 .gemini 配置与 Google OAuth 凭据隔离到独立目录。",
+      },
+      apiKeyPresets: [
+        {
+          label: "Gemini API Key",
+          apiKeyEnvVar: "GEMINI_API_KEY",
+        },
+      ],
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：gemini-2.5-pro、gemini-2.5-flash（留空沿用默认）",
@@ -152,6 +246,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     description: "Google Antigravity 命令行引擎，支持 stream-json、会话续接、动态模型目录与 MCP 注入。",
     installHint: "Antigravity 应用内置 CLI（agy install）",
     packageSpec: { manager: "app" },
+    multiSlotSpec: {
+      supported: false,
+      unsupportedReason: "Antigravity CLI 复用本机 Antigravity 应用登录态，暂不支持多账号隔离。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "输入或选择 Antigravity 模型 ID（留空沿用 agy 默认）",
@@ -177,6 +275,16 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "cursor-agent login",
     },
     usagePageUrl: "https://cursor.com/dashboard?tab=usage",
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "Cursor API Key",
+          apiKeyEnvVar: "CURSOR_API_KEY",
+        },
+      ],
+      oauthUnsupportedNote: "Cursor 交互登录态绑定系统钥匙串，多账号轮换请为各槽位配置独立的 CURSOR_API_KEY。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：sonnet-4.5、gpt-5、auto（留空沿用 Cursor 默认）",
@@ -202,6 +310,20 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "copilot login",
     },
     usagePageUrl: "https://github.com/settings/copilot",
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "Copilot GitHub Token",
+          apiKeyEnvVar: "COPILOT_GITHUB_TOKEN",
+        },
+        {
+          label: "GitHub Token (GH_TOKEN)",
+          apiKeyEnvVar: "GH_TOKEN",
+        },
+      ],
+      oauthUnsupportedNote: "Copilot 交互登录绑定系统钥匙串，多账号轮换请为各槽位配置独立的 GitHub Token。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：claude-sonnet-4.5、gpt-5（留空沿用 Copilot 默认）",
@@ -224,6 +346,26 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       mode: "tui_fallback",
       hint: "在 OpenCode 中通过 `opencode auth login` 配置你的模型提供商凭据。",
       terminalCommand: "opencode auth login",
+    },
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "OPENCODE_CONFIG_DIR",
+        extraEnvVars: [{ envVar: "XDG_DATA_HOME", subdir: "data" }],
+        hint: "通过官方 OPENCODE_CONFIG_DIR 与 XDG_DATA_HOME 隔离配置与 auth 凭据库。",
+      },
+      apiKeyPresets: [
+        {
+          label: "Anthropic API",
+          apiKeyEnvVar: "ANTHROPIC_API_KEY",
+          baseUrlEnvVar: "ANTHROPIC_BASE_URL",
+        },
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+        },
+      ],
     },
     supportsResume: true,
     supportsMcp: true,
@@ -248,6 +390,24 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       hint: "首次使用请运行 `hermes setup` 或 `hermes model` 配置模型服务商与凭据。",
       terminalCommand: "hermes setup",
     },
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "HERMES_HOME",
+        hint: "通过官方 HERMES_HOME 隔离配置文件、.env 凭据与登录状态。",
+      },
+      apiKeyPresets: [
+        {
+          label: "OpenRouter API",
+          apiKeyEnvVar: "OPENROUTER_API_KEY",
+        },
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+        },
+      ],
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "留空沿用 ~/.hermes 默认模型配置",
@@ -270,6 +430,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       mode: "tui_fallback",
       hint: "首次使用请运行 `openclaw onboard --install-daemon` 完成配置并启动本机 Gateway。",
       terminalCommand: "openclaw onboard --install-daemon",
+    },
+    multiSlotSpec: {
+      supported: true,
+      oauthUnsupportedNote: "OpenClaw 通过 Gateway 桥接运行，可使用自定义环境变量或命令路径对接不同 Gateway 端点。",
     },
     supportsResume: true,
     supportsMcp: true,
@@ -296,6 +460,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "kiro-cli login",
     },
     usagePageUrl: "https://kiro.dev/pricing/",
+    multiSlotSpec: {
+      supported: true,
+      oauthUnsupportedNote: "Kiro CLI 浏览器登录态由全局凭据管理，暂不支持独立 OAuth 目录隔离；可通过自定义环境变量配置额外槽位。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "留空沿用 Kiro 默认模型",
@@ -319,6 +487,24 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       hint: "运行 `goose configure` 选择并配置模型提供商。",
       terminalCommand: "goose configure",
     },
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "GOOSE_CONFIG_DIR",
+        hint: "通过官方 GOOSE_CONFIG_DIR 隔离配置文件与提供商设置。",
+      },
+      apiKeyPresets: [
+        {
+          label: "Anthropic API",
+          apiKeyEnvVar: "ANTHROPIC_API_KEY",
+        },
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+        },
+      ],
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "留空沿用 Goose 本地配置模型",
@@ -341,6 +527,24 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       mode: "tui_fallback",
       hint: "运行 `cline auth` 配置账号或 API 凭据。",
       terminalCommand: "cline auth",
+    },
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "CLINE_DIR",
+        hint: "通过官方 CLINE_DIR 隔离配置与认证存储目录。",
+      },
+      apiKeyPresets: [
+        {
+          label: "Anthropic API",
+          apiKeyEnvVar: "ANTHROPIC_API_KEY",
+        },
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+        },
+      ],
     },
     supportsResume: true,
     supportsMcp: true,
@@ -366,6 +570,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       hint: "将唤起浏览器完成 Augment Code 账号授权。",
       terminalCommand: "auggie login",
     },
+    multiSlotSpec: {
+      supported: true,
+      oauthUnsupportedNote: "Auggie 交互登录不支持独立目录隔离，可通过自定义环境变量配置额外槽位。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "留空沿用 Auggie 默认模型",
@@ -390,6 +598,16 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "droid",
     },
     usagePageUrl: "https://app.factory.ai/settings/billing",
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "Factory API Key",
+          apiKeyEnvVar: "FACTORY_API_KEY",
+        },
+      ],
+      oauthUnsupportedNote: "Factory Droid 交互登录不支持独立目录隔离，多账号轮换请配置独立的 FACTORY_API_KEY。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：claude-sonnet-4-5、gpt-5（留空沿用 Droid 默认）",
@@ -415,6 +633,16 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "amp login",
     },
     usagePageUrl: "https://ampcode.com/settings",
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "Amp API Key",
+          apiKeyEnvVar: "AMP_API_KEY",
+        },
+      ],
+      oauthUnsupportedNote: "Amp 浏览器授权不支持独立目录隔离，多账号轮换请配置独立的 AMP_API_KEY。",
+    },
     supportsResume: false,
     supportsMcp: true,
     modelPlaceholder: "留空沿用 Amp 默认模式与模型",
@@ -433,6 +661,21 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     description: "轻量可扩展开源终端编码代理，支持 --mode json 严格 JSONL 事件流。",
     installHint: "npm i -g @mariozechner/pi-coding-agent",
     packageSpec: { manager: "npm", packageName: "@mariozechner/pi-coding-agent" },
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "Anthropic API",
+          apiKeyEnvVar: "ANTHROPIC_API_KEY",
+          baseUrlEnvVar: "ANTHROPIC_BASE_URL",
+        },
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+        },
+      ],
+    },
     supportsResume: false,
     supportsMcp: false,
     modelPlaceholder: "例如：anthropic/claude-sonnet-4-5（留空沿用 Pi 默认）",
@@ -451,6 +694,21 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     description: "Charmbracelet 出品的 Go 终端 AI 代理，支持 crush run --format json。",
     installHint: "brew install charmbracelet/tap/crush",
     packageSpec: { manager: "homebrew", packageName: "charmbracelet/tap/crush" },
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "Anthropic API",
+          apiKeyEnvVar: "ANTHROPIC_API_KEY",
+          baseUrlEnvVar: "ANTHROPIC_BASE_URL",
+        },
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+        },
+      ],
+    },
     supportsResume: false,
     supportsMcp: false,
     modelPlaceholder: "留空沿用 Crush 本地配置模型",
@@ -469,6 +727,25 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     description: "经典 Git 原生结对编程 CLI，支持 OpenAI / Claude / DeepSeek / Ollama 等几乎所有模型。",
     installHint: "pip install aider-chat",
     packageSpec: { manager: "pypi", packageName: "aider-chat" },
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "OpenAI / 兼容 API",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_API_BASE",
+          baseUrlPlaceholder: "https://api.openai.com/v1",
+        },
+        {
+          label: "Anthropic API",
+          apiKeyEnvVar: "ANTHROPIC_API_KEY",
+        },
+        {
+          label: "DeepSeek API",
+          apiKeyEnvVar: "DEEPSEEK_API_KEY",
+        },
+      ],
+    },
     supportsResume: false,
     supportsMcp: false,
     modelPlaceholder: "例如：deepseek/deepseek-chat、ollama/qwen2.5-coder（留空沿用默认）",
@@ -490,6 +767,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     installHint: "安装 DeepSeek Harness.app 或配置 dsh 到 PATH",
     packageSpec: { manager: "app" },
     usagePageUrl: "https://platform.deepseek.com/usage",
+    multiSlotSpec: {
+      supported: false,
+      unsupportedReason: "DeepSeek Harness 与桌面客户端凭据联动，暂不支持多账号隔离。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：deepseek-flash、deepseek-v4-pro（留空沿用默认）",
@@ -514,6 +795,22 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "qwen",
     },
     usagePageUrl: "https://bailian.console.aliyun.com/",
+    multiSlotSpec: {
+      supported: true,
+      apiKeyPresets: [
+        {
+          label: "阿里云百炼 / DashScope",
+          apiKeyEnvVar: "DASHSCOPE_API_KEY",
+        },
+        {
+          label: "OpenAI 兼容接口",
+          apiKeyEnvVar: "OPENAI_API_KEY",
+          baseUrlEnvVar: "OPENAI_BASE_URL",
+          baseUrlPlaceholder: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        },
+      ],
+      oauthUnsupportedNote: "Qwen OAuth 固定读写 ~/.qwen，多配置轮换请使用百炼 / DashScope 或 OpenAI 兼容 API Key。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：qwen3-coder-plus、coder-model（留空沿用 ~/.qwen 默认）",
@@ -538,6 +835,19 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "kimi",
     },
     usagePageUrl: "https://platform.moonshot.cn/console/account",
+    multiSlotSpec: {
+      supported: true,
+      oauthIsolation: {
+        envVar: "KIMI_CODE_HOME",
+        hint: "通过官方 KIMI_CODE_HOME 隔离配置文件与登录状态。",
+      },
+      apiKeyPresets: [
+        {
+          label: "Moonshot / Kimi API",
+          apiKeyEnvVar: "KIMI_API_KEY",
+        },
+      ],
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：kimi-k2.5、kimi-k2-thinking（留空沿用默认）",
@@ -563,6 +873,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "codebuddy",
     },
     usagePageUrl: "https://copilot.tencent.com/",
+    multiSlotSpec: {
+      supported: false,
+      unsupportedReason: "CodeBuddy / WorkBuddy 扫码授权绑定本机全局站点会话，暂不支持多账号隔离。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：deepseek-v3、hunyuan-turbos、claude-sonnet（留空沿用默认）",
@@ -590,6 +904,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "doubao login",
     },
     usagePageUrl: "https://www.doubao.com/",
+    multiSlotSpec: {
+      supported: false,
+      unsupportedReason: "豆包工作 CLI 扫码授权绑定本机全局状态，暂不支持多账号隔离。",
+    },
     supportsResume: true,
     supportsMcp: false,
     modelPlaceholder: "留空沿用本机豆包 CLI 默认模型配置",
@@ -614,6 +932,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       terminalCommand: "traecli",
     },
     usagePageUrl: "https://www.trae.ai/account-setting",
+    multiSlotSpec: {
+      supported: false,
+      unsupportedReason: "Trae CLI 复用桌面端登录态，不支持多账号隔离。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "留空沿用 Trae 默认模型配置",
@@ -636,6 +958,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       mode: "tui_fallback",
       hint: "首次运行 `qodercli` 完成账号授权。",
       terminalCommand: "qodercli",
+    },
+    multiSlotSpec: {
+      supported: true,
+      oauthUnsupportedNote: "Qoder CLI 交互登录暂不支持目录隔离，可通过自定义环境变量配置额外槽位。",
     },
     supportsResume: true,
     supportsMcp: false,
@@ -660,6 +986,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       hint: "首次运行 `iflow` 完成心流账号授权。",
       terminalCommand: "iflow",
     },
+    multiSlotSpec: {
+      supported: true,
+      oauthUnsupportedNote: "iFlow CLI 交互登录暂不支持目录隔离，可通过自定义环境变量配置额外槽位。",
+    },
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：Qwen3-Coder、DeepSeek-V3、Kimi-K2（留空沿用默认）",
@@ -675,6 +1005,21 @@ export const RUNTIME_CATALOG_BY_PRESET: ReadonlyMap<string, RuntimeCatalogEntry>
 export const RUNTIME_CATALOG_BY_ID: ReadonlyMap<string, RuntimeCatalogEntry> = new Map(
   RUNTIME_ENGINE_CATALOG.map((entry) => [entry.id, entry]),
 );
+
+export function getRuntimeMultiSlotSpec(
+  target?: RuntimeCatalogEntry | Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command"> | string | null,
+): RuntimeMultiSlotSpec {
+  if (!target) {
+    return { supported: true };
+  }
+  const entry = typeof target === "string"
+    ? RUNTIME_CATALOG_BY_PRESET.get(target.trim().toLowerCase())
+    : "shortName" in target
+      ? target
+      : findRuntimeCatalogEntry(target);
+  if (entry?.multiSlotSpec) return entry.multiSlotSpec;
+  return { supported: true };
+}
 
 export function findRuntimeCatalogEntry(provider?: {
   id?: string;
