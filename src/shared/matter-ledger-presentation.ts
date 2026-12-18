@@ -165,7 +165,7 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
       overviewBadgeCount: undefined,
       headerChipLabel: "",
       headerChipTone: null,
-      headerChipSection: "info",
+      headerChipSection: "items",
       compactGlobalLabel: "",
       openLoopWarning: null,
       deltaByTaskId,
@@ -221,7 +221,7 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
     ? "items"
     : totalDeliverables > 0
       ? "links"
-      : "info";
+      : "items";
 
   if (hasScopeDrift) {
     headerChipLabel = tr("偏离主线 · 可拆分", "Scope Drift · Split");
@@ -371,4 +371,4 @@ export function buildSyncLedgerPrompt(): string {
   );
 }
 
-export type MatterOverviewSectionId = "items" | "links" | "subtasks" | "info";
+export type MatterOverviewSectionId = "items" | "links" | "subtasks";
