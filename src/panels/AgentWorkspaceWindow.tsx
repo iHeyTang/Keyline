@@ -196,6 +196,7 @@ import {
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { MarketplaceWorkspaceView } from "./MarketplaceWorkspaceView";
+import { JoinSpaceModal } from "./SpaceCollaborationModal";
 import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
 import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
 import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
@@ -734,6 +735,7 @@ export function AgentWorkspaceWindow({
   const [externalSendError, setExternalSendError] = useState("");
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
+  const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
   const [expandedExtPartners, setExpandedExtPartners] = useState<Record<string, boolean>>({});
   const [extSwitcherOpen, setExtSwitcherOpen] = useState(false);
@@ -1645,13 +1647,25 @@ export function AgentWorkspaceWindow({
   }, [loadBundle, setDocSidebarVisible, setSection]);
 
   const handleSaveOrgEdit = useCallback(async (payload: { id: string; name: string; mission: string; color: string }) => {
-    await workspaceRpc<Organization>("organization_upsert", {
+    const saved = await workspaceRpc<Organization>("organization_upsert", {
       id: payload.id,
       name: payload.name,
       mission: payload.mission,
       color: payload.color,
       activate: false,
     });
+    if (
+      saved?.cloudSpaceId
+      && !saved.cloudSpaceDetached
+      && (saved.cloudSpaceRole === "owner" || saved.cloudSpaceRole === "admin")
+    ) {
+      await workspaceRpc("space_update_remote", {
+        spaceId: saved.cloudSpaceId,
+        name: payload.name,
+        mission: payload.mission,
+        color: payload.color,
+      }).catch(() => {});
+    }
     await loadBundle();
   }, [loadBundle]);
 
@@ -1820,7 +1834,7 @@ export function AgentWorkspaceWindow({
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
     let mounted = true;
-    type DeepLinkCmd = { action: "task" | "run" | "open" | "auth" | "template"; rawUrl: string; params: Record<string, string> };
+    type DeepLinkCmd = { action: "task" | "run" | "open" | "auth" | "template" | "join-space" | "space-template"; rawUrl: string; params: Record<string, string> };
     const handleDeepLink = async (cmd: DeepLinkCmd) => {
       if (!mounted || !cmd) return;
       const p = cmd.params ?? {};
@@ -1853,6 +1867,22 @@ export function AgentWorkspaceWindow({
         setSection("marketplace");
         if (slug) {
           setMarketplaceInspectTarget({ slug });
+        }
+        return;
+      }
+      if (cmd.action === "join-space") {
+        const code = (p.code || "").trim();
+        setJoinSpaceModal({ open: true, ...(code ? { initialCode: code } : {}) });
+        return;
+      }
+      if (cmd.action === "space-template") {
+        const slug = (p.slug || "").trim();
+        const spaceId = (p.spaceId || "").trim();
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("marketplace");
+        if (slug && spaceId) {
+          setMarketplaceInspectTarget({ slug, spaceId });
         }
         return;
       }
@@ -5856,13 +5886,21 @@ export function AgentWorkspaceWindow({
             organizations={organizations}
             activeOrg={activeOrg}
             open={orgSwitcherOpen}
-            onOpenChange={setOrgSwitcherOpen}
+            onOpenChange={(nextOpen) => {
+              setOrgSwitcherOpen(nextOpen);
+              if (nextOpen && cloudStatus?.signedIn) {
+                void workspaceRpc("space_sync_memberships")
+                  .then(() => loadBundle())
+                  .catch(() => {});
+              }
+            }}
             onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
             onCreateNewOrg={() => {
               setOnboardingError("");
               setCreatingOrg(true);
               if (section === "settings") setSection("tasks");
             }}
+            onJoinSpace={() => setJoinSpaceModal({ open: true })}
             onEditCurrentOrg={(org) => setEditingOrg(org)}
           />
 
@@ -6535,12 +6573,14 @@ export function AgentWorkspaceWindow({
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "marketplace" && (
           <MarketplaceWorkspaceView
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
+            activeOrg={activeOrg ?? null}
             refreshSeq={marketplaceRefreshSeq}
             initialKind={marketplaceInitialKind ?? undefined}
             onConsumeInitialKind={() => setMarketplaceInitialKind(null)}
             onOpenInspect={(target) => setMarketplaceInspectTarget(target)}
             onOpenShare={(initial) => openTemplateShareModal(initial)}
             onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
+            onManageSpace={(org) => setEditingOrg(org)}
           />
         )}
 
@@ -9419,15 +9459,38 @@ export function AgentWorkspaceWindow({
       {editingOrg && (
         <OrgEditModal
           open
-          organization={editingOrg}
+          organization={organizations.find((o) => o.id === editingOrg.id) ?? editingOrg}
+          cloudSignedIn={Boolean(cloudStatus?.signedIn)}
           onClose={() => setEditingOrg(null)}
           onSave={handleSaveOrgEdit}
           onDelete={handleDeleteOrg}
           onOpenWorkspaceDir={(path) => {
             void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
           }}
+          onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
+          onSpaceChanged={() => {
+            void loadBundle();
+            setMarketplaceRefreshSeq((n) => n + 1);
+          }}
         />
       )}
+
+      <JoinSpaceModal
+        open={joinSpaceModal.open}
+        initialCode={joinSpaceModal.initialCode}
+        cloudSignedIn={Boolean(cloudStatus?.signedIn)}
+        onClose={() => setJoinSpaceModal({ open: false })}
+        onOpenCloudSignIn={(onSuccess) => setAccountAuthModal({ open: true, onSuccess })}
+        onJoined={({ organization, alreadyMember }) => {
+          void loadBundle();
+          setMarketplaceRefreshSeq((n) => n + 1);
+          showDotWhisper(
+            alreadyMember
+              ? tr("已切换到空间「{name}」", "Switched to space \"{name}\"", { name: organization.name })
+              : tr("已加入协作空间「{name}」", "Joined space \"{name}\"", { name: organization.name }),
+          );
+        }}
+      />
 
       {projectModal && (
         <ProjectEditorModal
@@ -9586,6 +9649,7 @@ export function AgentWorkspaceWindow({
       )}
       <TemplateShareModal
         open={marketplaceShareOpen}
+        activeOrg={activeOrg ?? null}
         agents={activeAgents}
         playbooks={bundle?.quickActions ?? []}
         tools={bundle?.tools ?? []}
@@ -9598,9 +9662,14 @@ export function AgentWorkspaceWindow({
           setMarketplaceShareOpen(false);
           setMarketplaceShareInitial(null);
         }}
-        onPublished={() => {
+        onPublished={(tpl) => {
           setMarketplaceRefreshSeq((n) => n + 1);
-          showDotWhisper(tr("模板已发布并生成分享链接", "Template published and share link created"));
+          void loadBundle();
+          showDotWhisper(
+            tpl.visibility === "space"
+              ? tr("资料已发布到当前空间私有库", "Published to the current space private hub")
+              : tr("模板已发布并生成分享链接", "Template published and share link created"),
+          );
         }}
         onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
       />

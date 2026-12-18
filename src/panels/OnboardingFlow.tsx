@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { SpaceMembersSection } from "./SpaceCollaborationModal";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
@@ -1410,6 +1411,7 @@ export function OrgSwitcher({
   onOpenChange,
   onSelectOrg,
   onCreateNewOrg,
+  onJoinSpace,
   onEditCurrentOrg,
 }: {
   organizations: Organization[];
@@ -1418,6 +1420,7 @@ export function OrgSwitcher({
   onOpenChange: (open: boolean) => void;
   onSelectOrg: (orgId: string) => void;
   onCreateNewOrg: () => void;
+  onJoinSpace?: () => void;
   onEditCurrentOrg: (org: Organization) => void;
 }) {
   const { tr } = useI18n();
@@ -1511,6 +1514,9 @@ export function OrgSwitcher({
                   <span className="pp-org-popover-copy">
                     <span className="pp-org-popover-name">{org.name}</span>
                     <span className="pp-org-popover-meta">
+                      {org.cloudSpaceId && !org.cloudSpaceDetached && (org.cloudMemberCount ?? 0) > 1
+                        ? tr("{count} 成员 · ", "{count} members · ", { count: org.cloudMemberCount })
+                        : ""}
                       {formatPartnerCount(org.memberCount ?? 0, tr)}
                       {(org.activeMatterCount ?? 0) > 0
                         ? tr(" · {count} 进行中", " · {count} in progress", { count: org.activeMatterCount })
@@ -1549,6 +1555,19 @@ export function OrgSwitcher({
           >
             {tr("+ 创建新组织", "+ New organization")}
           </button>
+          {onJoinSpace && (
+            <button
+              type="button"
+              role="menuitem"
+              className="pp-org-popover-action"
+              onClick={() => {
+                onOpenChange(false);
+                onJoinSpace();
+              }}
+            >
+              {tr("加入协作空间…", "Join a space…")}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -1571,17 +1590,23 @@ function shortOrgDirLabel(fullPath: string): string {
 export function OrgEditModal({
   open,
   organization,
+  cloudSignedIn = false,
   onClose,
   onSave,
   onDelete,
   onOpenWorkspaceDir,
+  onOpenCloudSignIn,
+  onSpaceChanged,
 }: {
   open: boolean;
   organization: Organization | null;
+  cloudSignedIn?: boolean;
   onClose: () => void;
   onSave: (payload: { id: string; name: string; mission: string; color: string }) => Promise<void> | void;
   onDelete: (id: string) => Promise<void> | void;
   onOpenWorkspaceDir?: (dir: string) => void;
+  onOpenCloudSignIn?: () => void;
+  onSpaceChanged?: () => void;
 }) {
   const { tr, isEn } = useI18n();
   const [name, setName] = useState("");
@@ -1775,6 +1800,13 @@ export function OrgEditModal({
               </div>
             </div>
           )}
+
+          <SpaceMembersSection
+            organization={organization}
+            cloudSignedIn={cloudSignedIn}
+            onOpenCloudSignIn={onOpenCloudSignIn}
+            onSpaceChanged={onSpaceChanged}
+          />
 
           <div className="pp-org-danger-zone">
             <div className="pp-org-danger-row">

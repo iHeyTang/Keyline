@@ -272,6 +272,55 @@ export async function invoke<T = unknown>(
       if (deviceId) await cloudBridge.kickDevice(deviceId);
       return { ok: true, status: cloudBridge.buildCloudStatusSnapshot() } as T;
     }
+    // Direct browser-to-cloud Space & Space Hub calls (work even when desktops are offline)
+    if (method === "space_invite_preview") {
+      const code = encodeURIComponent(String(rpcArgs.code ?? "").trim());
+      const res = await fetch(`/v1/spaces/invites/${code}/preview`);
+      return (await res.json()) as T;
+    }
+    if (method === "space_detail_get" && typeof rpcArgs.spaceId === "string") {
+      return cloudBridge.authedJson<T>(`/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}`);
+    }
+    if (method === "space_members_list" && typeof rpcArgs.spaceId === "string") {
+      return cloudBridge.authedJson<T>(`/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/members`);
+    }
+    if (method === "space_invites_list" && typeof rpcArgs.spaceId === "string") {
+      return cloudBridge.authedJson<T>(`/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/invites`);
+    }
+    if (method === "space_invite_revoke" && typeof rpcArgs.spaceId === "string" && typeof rpcArgs.inviteId === "string") {
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/invites/${encodeURIComponent(rpcArgs.inviteId)}`,
+        { method: "DELETE" },
+      );
+    }
+    if (method === "space_member_update_role" && typeof rpcArgs.spaceId === "string" && typeof rpcArgs.userId === "string") {
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/members/${encodeURIComponent(rpcArgs.userId)}`,
+        { method: "PATCH", body: JSON.stringify({ role: rpcArgs.role }) },
+      );
+    }
+    if (method === "space_member_remove" && typeof rpcArgs.spaceId === "string" && typeof rpcArgs.userId === "string") {
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/members/${encodeURIComponent(rpcArgs.userId)}`,
+        { method: "DELETE" },
+      );
+    }
+    if (method === "marketplace_catalog_list" && typeof rpcArgs.spaceId === "string" && rpcArgs.spaceId.trim()) {
+      const qs = new URLSearchParams();
+      if (typeof rpcArgs.q === "string" && rpcArgs.q.trim()) qs.set("q", rpcArgs.q.trim());
+      if (typeof rpcArgs.kind === "string" && rpcArgs.kind !== "all") qs.set("kind", rpcArgs.kind);
+      if (typeof rpcArgs.category === "string" && rpcArgs.category !== "all") qs.set("category", rpcArgs.category);
+      if (typeof rpcArgs.sort === "string") qs.set("sort", rpcArgs.sort);
+      const res = await cloudBridge.authedJson<{ ok: boolean; items: Array<Record<string, unknown>>; total: number }>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId.trim())}/templates?${qs.toString()}`,
+      );
+      return {
+        items: (res.items ?? []).map((item) => ({ ...item, source: "cloud" })),
+        total: res.total ?? 0,
+        cloudReachable: true,
+        serverUrl: window.location.origin,
+      } as T;
+    }
     if (method === "cloud_approval_resolve" || method === "approval_resolve") {
       const approvalId = typeof rpcArgs.approvalId === "string" && rpcArgs.approvalId.trim()
         ? rpcArgs.approvalId.trim()

@@ -14,7 +14,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type Organization, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type PartnerCapabilityKey, type SignalEntityStatus, type SignalFlowRuleInput, type StagedActionInput, type StagedActionStatus, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind, type UpdateStateSnapshot,
@@ -135,7 +135,9 @@ import {
   TemplateMarketplaceClient,
   type MarketplaceSortMode,
   type MarketplaceVisibilityMode,
+  type SpaceTemplateUpdateAvailable,
 } from "./template-marketplace-client.ts";
+import { SpaceCloudClient } from "./space-client.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import { GitHubWatcherService, type DetectedGitHubWatcherEvent } from "./github-watcher.ts";
 import {
@@ -618,6 +620,7 @@ export class AgentEngine {
     updatedAt: number;
   }>();
   readonly cloudService: KeylineCloudService;
+  readonly spaceClient: SpaceCloudClient;
   readonly marketplaceClient: TemplateMarketplaceClient;
   private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
   private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
@@ -2221,6 +2224,7 @@ export class AgentEngine {
         },
       },
     });
+    this.spaceClient = new SpaceCloudClient(this.cloudService);
     this.marketplaceClient = new TemplateMarketplaceClient(this.cloudService);
     this.localCliServer = new LocalCliServer({
       dataDir: store.dataDir,
@@ -6678,6 +6682,7 @@ export class AgentEngine {
             ...(serverUrl ? { serverUrl } : {}),
           });
           updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          void this.syncCloudSpaceMemberships().catch(() => {});
           return status;
         })();
       }
@@ -6708,6 +6713,7 @@ export class AgentEngine {
             ...(serverUrl ? { serverUrl } : {}),
           });
           updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          void this.syncCloudSpaceMemberships().catch(() => {});
           return status;
         })();
       }
@@ -6814,7 +6820,222 @@ export class AgentEngine {
           ),
         };
       }
+      case "space_sync_memberships": {
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            return { signedIn: false, spaces: [], organizations: this.store.workspace.listOrganizations() };
+          }
+          const synced = await this.syncCloudSpaceMemberships();
+          return { signedIn: true, ...synced };
+        })();
+      }
+      case "space_bind_cloud": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? "");
+        if (!orgId) {
+          throw new Error("请先选择一个空间后再开启协作绑定。");
+        }
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("开启空间协作或邀请成员需要先登录 Keyline 云账号。");
+          }
+          return this.ensureOrganizationBoundToCloudSpace(orgId);
+        })();
+      }
+      case "space_detail_get": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("查看空间成员信息需要先登录 Keyline 云账号。");
+          }
+          const detail = await this.spaceClient.getSpaceDetail(spaceId);
+          const localOrg = this.store.workspace.findOrganizationByCloudSpace(detail.id, this.spaceClient.getServerUrl());
+          if (localOrg) {
+            this.store.workspace.setOrganizationCloudSpaceBinding(localOrg.id, {
+              cloudSpaceId: detail.id,
+              cloudServerUrl: this.spaceClient.getServerUrl(),
+              role: detail.myRole,
+              memberCount: detail.memberCount,
+              detached: false,
+            });
+            this.publish(this.snapshot());
+          }
+          return { space: detail };
+        })();
+      }
+      case "space_update_remote": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const space = await this.spaceClient.updateSpace(spaceId, {
+            ...(typeof args.name === "string" ? { name: args.name } : {}),
+            ...(typeof args.mission === "string" ? { mission: args.mission } : {}),
+            ...(typeof args.icon === "string" ? { icon: args.icon } : {}),
+            ...(typeof args.color === "string" ? { color: args.color } : {}),
+          });
+          const localOrg = this.store.workspace.findOrganizationByCloudSpace(space.id, this.spaceClient.getServerUrl());
+          if (localOrg) {
+            this.store.workspace.upsertCloudSpaceOrganization({
+              ...space,
+              serverUrl: this.spaceClient.getServerUrl(),
+              activate: false,
+            });
+            this.publish(this.snapshot());
+          }
+          return { space };
+        })();
+      }
+      case "space_members_list": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const members = await this.spaceClient.listMembers(spaceId);
+          return { members };
+        })();
+      }
+      case "space_member_update_role": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        const userId = validation(args.userId, "成员标识", 128).trim();
+        const role = args.role === "owner" || args.role === "admin" || args.role === "member" ? args.role : null;
+        if (!role) throw new Error("无效的成员角色。");
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const members = await this.spaceClient.updateMemberRole(spaceId, userId, role);
+          await this.syncCloudSpaceMemberships().catch(() => {});
+          return { members };
+        })();
+      }
+      case "space_member_remove": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        const userId = validation(args.userId, "成员标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const res = await this.spaceClient.removeMember(spaceId, userId);
+          await this.syncCloudSpaceMemberships().catch(() => {});
+          return res;
+        })();
+      }
+      case "space_leave": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const res = await this.spaceClient.leaveSpace(spaceId);
+          const localOrg = this.store.workspace.findOrganizationByCloudSpace(spaceId, this.spaceClient.getServerUrl());
+          if (localOrg) {
+            if (res.spaceDeleted) {
+              this.store.workspace.setOrganizationCloudSpaceBinding(localOrg.id, null);
+            } else {
+              this.store.workspace.setOrganizationCloudSpaceBinding(localOrg.id, {
+                cloudSpaceId: spaceId,
+                cloudServerUrl: this.spaceClient.getServerUrl(),
+                role: localOrg.cloudSpaceRole ?? "member",
+                memberCount: Math.max(0, (localOrg.cloudMemberCount ?? 1) - 1),
+                detached: true,
+              });
+            }
+            this.publish(this.snapshot());
+          }
+          return res;
+        })();
+      }
+      case "space_delete_remote": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const res = await this.spaceClient.deleteSpace(spaceId);
+          const localOrg = this.store.workspace.findOrganizationByCloudSpace(spaceId, this.spaceClient.getServerUrl());
+          if (localOrg) {
+            this.store.workspace.setOrganizationCloudSpaceBinding(localOrg.id, null);
+            this.publish(this.snapshot());
+          }
+          return res;
+        })();
+      }
+      case "space_invites_list": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const invites = await this.spaceClient.listInvites(spaceId);
+          return { invites };
+        })();
+      }
+      case "space_invite_create": {
+        const explicitSpaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : "";
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? "");
+        const role = args.role === "admin" ? "admin" : "member";
+        const maxUses = args.maxUses === null
+          ? null
+          : typeof args.maxUses === "number" && Number.isFinite(args.maxUses)
+            ? Math.floor(args.maxUses)
+            : undefined;
+        const expiresInHours = args.expiresInHours === null
+          ? null
+          : typeof args.expiresInHours === "number" && Number.isFinite(args.expiresInHours)
+            ? Math.floor(args.expiresInHours)
+            : undefined;
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("创建空间邀请链接需要先登录 Keyline 云账号。");
+          }
+          let spaceId = explicitSpaceId;
+          let boundOrg = undefined;
+          if (!spaceId) {
+            if (!orgId) throw new Error("请先选择一个空间后再创建邀请链接。");
+            const bound = await this.ensureOrganizationBoundToCloudSpace(orgId);
+            spaceId = bound.spaceId;
+            boundOrg = bound.org;
+          }
+          const invite = await this.spaceClient.createInvite(spaceId, { role, maxUses, expiresInHours });
+          return { invite, spaceId, ...(boundOrg ? { organization: boundOrg } : {}) };
+        })();
+      }
+      case "space_invite_revoke": {
+        const spaceId = validation(args.spaceId, "空间标识", 128).trim();
+        const inviteId = validation(args.inviteId, "邀请标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          return this.spaceClient.revokeInvite(spaceId, inviteId);
+        })();
+      }
+      case "space_invite_preview": {
+        const code = validation(args.code, "邀请码", 512).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          const invite = await this.spaceClient.previewInvite(code);
+          return { invite };
+        })();
+      }
+      case "space_invite_accept": {
+        const code = validation(args.code, "邀请码", 512).trim();
+        const activate = args.activate !== false;
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("加入协作空间需要先登录 Keyline 云账号。");
+          }
+          const accepted = await this.spaceClient.acceptInvite(code);
+          const org = this.store.workspace.upsertCloudSpaceOrganization({
+            ...accepted.space,
+            serverUrl: this.spaceClient.getServerUrl(),
+            activate,
+          });
+          this.publish(this.snapshot());
+          return {
+            space: accepted.space,
+            alreadyMember: accepted.alreadyMember,
+            organization: org,
+          };
+        })();
+      }
       case "marketplace_catalog_list": {
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
         return (async () => {
           await this.cloudService.init().catch(() => {});
           return this.marketplaceClient.listCatalog({
@@ -6824,6 +7045,8 @@ export class AgentEngine {
             tag: typeof args.tag === "string" ? args.tag : undefined,
             featuredOnly: args.featuredOnly === true,
             officialOnly: args.officialOnly === true,
+            pinnedOnly: args.pinnedOnly === true,
+            spaceId,
             sort: (typeof args.sort === "string" ? args.sort : "popular") as MarketplaceSortMode,
             limit: typeof args.limit === "number" ? args.limit : undefined,
           });
@@ -6831,13 +7054,67 @@ export class AgentEngine {
       }
       case "marketplace_template_detail": {
         const slug = validation(args.slug, "模板标识", 128).trim();
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
         return (async () => {
           await this.cloudService.init().catch(() => {});
-          const template = await this.marketplaceClient.getTemplateDetail(slug);
+          const template = await this.marketplaceClient.getTemplateDetail(slug, { spaceId });
           if (!template) {
             throw new Error(`未找到模板「${slug}」。`);
           }
           return { template };
+        })();
+      }
+      case "marketplace_check_updates": {
+        const targetSpaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            return { updates: [] as SpaceTemplateUpdateAvailable[], checkedCount: 0, detachedSpaceIds: [] as string[] };
+          }
+          const serverUrl = this.spaceClient.getServerUrl();
+          const orgs = this.store.workspace.listOrganizations();
+          const detachedSpaceIds = new Set(
+            orgs
+              .filter((o) => o.cloudSpaceId && o.cloudSpaceDetached)
+              .map((o) => o.cloudSpaceId!),
+          );
+          const records = listInstalledTemplates(this.store).filter((r) => {
+            if (r.originScope !== "space" || !r.originSpaceId) return false;
+            if (r.originServerUrl && r.originServerUrl.replace(/\/+$/, "") !== serverUrl) return false;
+            if (targetSpaceId && r.originSpaceId !== targetSpaceId) return false;
+            if (detachedSpaceIds.has(r.originSpaceId)) return false;
+            return true;
+          });
+          const grouped = new Map<string, typeof records>();
+          for (const rec of records) {
+            const sid = rec.originSpaceId!;
+            const list = grouped.get(sid) ?? [];
+            list.push(rec);
+            grouped.set(sid, list);
+          }
+          const updates: SpaceTemplateUpdateAvailable[] = [];
+          for (const [sid, items] of grouped.entries()) {
+            try {
+              const res = await this.marketplaceClient.checkSpaceUpdates(
+                sid,
+                items.map((i) => ({
+                  templateId: i.templateId,
+                  slug: i.templateSlug,
+                  installedVersion: i.version,
+                  installedSha256: i.packSha256,
+                })),
+              );
+              updates.push(...res.updates);
+            } catch {
+              // If user lost access to this space, mark as detached without deleting local assets
+              detachedSpaceIds.add(sid);
+            }
+          }
+          return {
+            updates,
+            checkedCount: records.length,
+            detachedSpaceIds: [...detachedSpaceIds],
+          };
         })();
       }
       case "marketplace_mine_list": {
@@ -6919,7 +7196,17 @@ export class AgentEngine {
         const toStrList = (v: unknown) =>
           Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
         const title = validation(args.title, "模板名称", 100).trim();
-        const visibility: MarketplaceVisibilityMode = args.visibility === "unlisted" ? "unlisted" : "public";
+        const visibility: MarketplaceVisibilityMode =
+          args.visibility === "space"
+            ? "space"
+            : args.visibility === "unlisted"
+              ? "unlisted"
+              : "public";
+        const explicitSpaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const spacePinned = args.spacePinned === true ? true : undefined;
         const pluginArchiveBase64 =
           typeof args.pluginArchiveBase64 === "string" && args.pluginArchiveBase64.trim()
             ? validation(args.pluginArchiveBase64, ".kplugin 文件内容", 48 * 1024 * 1024)
@@ -6928,6 +7215,16 @@ export class AgentEngine {
           await this.cloudService.init().catch(() => {});
           if (!this.cloudService.isSignedIn()) {
             throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择导出离线包）。");
+          }
+          let resolvedSpaceId = explicitSpaceId;
+          let boundOrg = undefined;
+          if (visibility === "space" && !resolvedSpaceId) {
+            if (!orgId) {
+              throw new Error("发布到空间资料库前请先选择一个空间。");
+            }
+            const bound = await this.ensureOrganizationBoundToCloudSpace(orgId);
+            resolvedSpaceId = bound.spaceId;
+            boundOrg = bound.org;
           }
           const cloudStatus = this.cloudService.getStatusSnapshot();
           const remixedFrom =
@@ -6972,6 +7269,8 @@ export class AgentEngine {
             version: exported.manifest.version,
             appVersion: exported.manifest.appVersion,
             visibility,
+            ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
+            ...(spacePinned !== undefined ? { spacePinned } : {}),
             remixedFromSlug: exported.manifest.remixedFrom?.slug,
             remixedFromTitle: exported.manifest.remixedFrom?.title,
             remixedFromAuthor: exported.manifest.remixedFrom?.authorName,
@@ -6983,41 +7282,50 @@ export class AgentEngine {
           return {
             ...published,
             sanitization: exported.sanitization,
+            ...(boundOrg ? { organization: boundOrg } : {}),
           };
         })();
       }
       case "marketplace_update_published": {
         const slug = validation(args.slug, "模板标识", 128).trim();
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
         return (async () => {
           await this.cloudService.init().catch(() => {});
-          const template = await this.marketplaceClient.updateTemplate(slug, {
-            ...(typeof args.title === "string" ? { title: args.title } : {}),
-            ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
-            ...(typeof args.description === "string" ? { description: args.description } : {}),
-            ...(typeof args.category === "string" ? { category: args.category as KpackCategory } : {}),
-            ...(Array.isArray(args.tags)
-              ? { tags: args.tags.filter((x): x is string => typeof x === "string") }
-              : {}),
-            ...(typeof args.icon === "string" ? { icon: args.icon } : {}),
-            ...(args.visibility === "public" || args.visibility === "unlisted"
-              ? { visibility: args.visibility }
-              : {}),
-          });
+          const template = await this.marketplaceClient.updateTemplate(
+            slug,
+            {
+              ...(typeof args.title === "string" ? { title: args.title } : {}),
+              ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+              ...(typeof args.description === "string" ? { description: args.description } : {}),
+              ...(typeof args.category === "string" ? { category: args.category as KpackCategory } : {}),
+              ...(Array.isArray(args.tags)
+                ? { tags: args.tags.filter((x): x is string => typeof x === "string") }
+                : {}),
+              ...(typeof args.icon === "string" ? { icon: args.icon } : {}),
+              ...(args.visibility === "public" || args.visibility === "unlisted"
+                ? { visibility: args.visibility }
+                : {}),
+              ...(typeof args.spacePinned === "boolean" ? { spacePinned: args.spacePinned } : {}),
+            },
+            { spaceId },
+          );
           return { template };
         })();
       }
       case "marketplace_delete_published": {
         const slug = validation(args.slug, "模板标识", 128).trim();
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
         return (async () => {
           await this.cloudService.init().catch(() => {});
-          return this.marketplaceClient.deleteTemplate(slug);
+          return this.marketplaceClient.deleteTemplate(slug, { spaceId });
         })();
       }
       case "marketplace_toggle_star": {
         const slug = validation(args.slug, "模板标识", 128).trim();
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
         return (async () => {
           await this.cloudService.init().catch(() => {});
-          return this.marketplaceClient.toggleStar(slug);
+          return this.marketplaceClient.toggleStar(slug, { spaceId });
         })();
       }
       case "marketplace_report": {
@@ -7030,6 +7338,7 @@ export class AgentEngine {
         })();
       }
       case "marketplace_inspect_template": {
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
         return (async () => {
           await this.cloudService.init().catch(() => {});
           if (typeof args.archivePath === "string" && args.archivePath.trim()) {
@@ -7052,7 +7361,7 @@ export class AgentEngine {
             };
           }
           const slug = validation(args.slug, "模板标识", 128).trim();
-          const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
+          const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false, spaceId });
           const preview = inspectKpackArchive(this.store, downloaded.archiveBuf, this.plugins);
           return {
             source: downloaded.source,
@@ -7073,6 +7382,7 @@ export class AgentEngine {
             ? (args.partnerOverrides as Record<string, KpackPartnerOverride>)
             : undefined;
         const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
 
         return (async () => {
           await this.cloudService.init().catch(() => {});
@@ -7080,6 +7390,8 @@ export class AgentEngine {
           let source: "cloud" | "file" = args.source === "cloud" ? "cloud" : "file";
           let sourceSlug = typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined;
           let sourceAuthorName = typeof args.authorName === "string" && args.authorName.trim() ? args.authorName.trim() : undefined;
+          let resolvedTemplateId = typeof args.templateId === "string" && args.templateId.trim() ? args.templateId.trim() : undefined;
+          let resolvedPackSha256 = typeof args.packSha256 === "string" && args.packSha256.trim() ? args.packSha256.trim() : undefined;
 
           if (typeof args.archivePath === "string" && args.archivePath.trim()) {
             archiveBuf = readLocalArchiveFile(args.archivePath, ".kpack 模板包文件", 48 * 1024 * 1024).data;
@@ -7089,12 +7401,24 @@ export class AgentEngine {
             archiveBuf = Buffer.from(b64, "base64");
           } else {
             const slug = validation(args.slug, "模板标识", 128).trim();
-            const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false });
+            const downloaded = await this.marketplaceClient.downloadTemplateArchive(slug, { trackInstall: false, spaceId });
             archiveBuf = downloaded.archiveBuf;
             source = downloaded.source;
             sourceSlug = slug;
             sourceAuthorName = downloaded.detail?.authorName || sourceAuthorName;
+            resolvedTemplateId = downloaded.detail?.id || resolvedTemplateId;
+            resolvedPackSha256 = downloaded.packSha256 || downloaded.detail?.packSha256 || resolvedPackSha256;
           }
+
+          const originServerUrl = source === "cloud" ? this.spaceClient.getServerUrl() : undefined;
+          const originScope: "public" | "space" | undefined =
+            source === "cloud" ? (spaceId ? "space" : "public") : undefined;
+          const matchingSpaceOrg = spaceId
+            ? this.store.workspace.findOrganizationByCloudSpace(spaceId, originServerUrl)
+            : undefined;
+          const originSpaceName =
+            (typeof args.spaceName === "string" && args.spaceName.trim() ? args.spaceName.trim() : undefined)
+            || matchingSpaceOrg?.name;
 
           const installed = await installKpackArchive(
             this.store,
@@ -7112,6 +7436,12 @@ export class AgentEngine {
               source,
               sourceSlug,
               sourceAuthorName,
+              originScope,
+              originServerUrl,
+              originSpaceId: spaceId,
+              originSpaceName,
+              templateId: resolvedTemplateId,
+              packSha256: resolvedPackSha256,
             },
             this.plugins,
           );
@@ -7123,7 +7453,7 @@ export class AgentEngine {
             this.plugins.invalidateWorkspaceContextCache();
           }
           if (source === "cloud" && sourceSlug) {
-            void this.marketplaceClient.recordCloudInstall(sourceSlug);
+            void this.marketplaceClient.recordCloudInstall(sourceSlug, { spaceId });
           }
           this.publish(this.snapshot());
           return installed;
@@ -18738,6 +19068,78 @@ export class AgentEngine {
     }
     this.foregroundRunWaiters.clear();
     void this.mcp.close();
+  }
+
+  private async ensureOrganizationBoundToCloudSpace(orgId: string): Promise<{
+    spaceId: string;
+    org: Organization;
+    created: boolean;
+  }> {
+    const org = this.store.workspace.getOrganization(orgId);
+    const serverUrl = this.spaceClient.getServerUrl();
+    if (
+      org.cloudSpaceId
+      && !org.cloudSpaceDetached
+      && (!org.cloudServerUrl || org.cloudServerUrl.replace(/\/+$/, "") === serverUrl)
+    ) {
+      return { spaceId: org.cloudSpaceId, org, created: false };
+    }
+
+    const created = await this.spaceClient.createSpace({
+      name: org.name,
+      slug: org.slug,
+      mission: org.mission,
+      icon: org.icon,
+      color: org.color,
+    });
+    const updated = this.store.workspace.setOrganizationCloudSpaceBinding(org.id, {
+      cloudSpaceId: created.id,
+      cloudServerUrl: serverUrl,
+      role: created.myRole,
+      memberCount: created.memberCount,
+      detached: false,
+    });
+    this.publish(this.snapshot());
+    return { spaceId: created.id, org: updated, created: true };
+  }
+
+  private async syncCloudSpaceMemberships(): Promise<{
+    spaces: Awaited<ReturnType<SpaceCloudClient["listMySpaces"]>>;
+    organizations: Organization[];
+  }> {
+    const serverUrl = this.spaceClient.getServerUrl();
+    const remoteSpaces = await this.spaceClient.listMySpaces();
+    const remoteIds = new Set(remoteSpaces.map((s) => s.id));
+
+    for (const space of remoteSpaces) {
+      this.store.workspace.upsertCloudSpaceOrganization({
+        ...space,
+        serverUrl,
+        activate: false,
+      });
+    }
+
+    // Mark local organizations previously bound to this server as detached if membership ended (never deleting local data)
+    for (const org of this.store.workspace.listOrganizations()) {
+      if (
+        org.cloudSpaceId
+        && !org.cloudSpaceDetached
+        && org.cloudServerUrl?.replace(/\/+$/, "") === serverUrl
+        && !remoteIds.has(org.cloudSpaceId)
+      ) {
+        this.store.workspace.setOrganizationCloudSpaceBinding(org.id, {
+          cloudSpaceId: org.cloudSpaceId,
+          cloudServerUrl: serverUrl,
+          role: org.cloudSpaceRole ?? "member",
+          memberCount: org.cloudMemberCount ?? 0,
+          detached: true,
+        });
+      }
+    }
+
+    const organizations = this.store.workspace.listOrganizations();
+    this.publish(this.snapshot());
+    return { spaces: remoteSpaces, organizations };
   }
 }
 

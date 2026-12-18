@@ -587,6 +587,8 @@ export type MatterDocumentKind = "plan" | "review" | "spec" | "doc";
 export type MatterDocumentFormat = "markdown" | "text" | "json";
 export type MatterDocumentStatus = "draft" | "proposed" | "approved" | "changes_requested" | "archived";
 
+export type CloudSpaceRole = "owner" | "admin" | "member";
+
 export interface Organization {
   id: string;
   slug: string;
@@ -598,6 +600,12 @@ export interface Organization {
   stateDir?: string;
   memberCount?: number;
   activeMatterCount?: number;
+  cloudSpaceId?: string;
+  cloudServerUrl?: string;
+  cloudSpaceRole?: CloudSpaceRole;
+  cloudMemberCount?: number;
+  cloudSpaceDetached?: boolean;
+  cloudSpaceSyncedAt?: number;
   archived: boolean;
   createdAt: number;
   updatedAt: number;

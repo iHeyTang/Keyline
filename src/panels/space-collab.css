@@ -1,0 +1,206 @@
+.kl-space-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.2));
+  background: var(--keyline-surface-subtle, rgba(128, 128, 128, 0.05));
+}
+
+.kl-space-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kl-space-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--keyline-text, inherit);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kl-space-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--keyline-surface-elevated, rgba(128, 128, 128, 0.14));
+  color: var(--keyline-text-secondary, inherit);
+}
+
+.kl-space-badge[data-tone="accent"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent);
+  color: var(--keyline-accent, #2563eb);
+}
+
+.kl-space-badge[data-tone="warn"] {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
+.kl-space-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary, #6b7280);
+}
+
+.kl-space-invite-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--keyline-accent, #2563eb) 32%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 8%, transparent);
+}
+
+.kl-space-invite-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kl-space-invite-code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--keyline-surface, rgba(0, 0, 0, 0.08));
+  color: var(--keyline-text, inherit);
+}
+
+.kl-space-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.kl-space-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--keyline-surface, rgba(128, 128, 128, 0.06));
+}
+
+.kl-space-member-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.kl-space-member-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--keyline-text, inherit);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kl-space-member-email {
+  font-size: 11px;
+  color: var(--keyline-text-secondary, #6b7280);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-space-member-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.kl-space-role-select {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.28));
+  background: var(--keyline-surface, transparent);
+  color: var(--keyline-text, inherit);
+  font-size: 11.5px;
+}
+
+.kl-space-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.16));
+}
+
+.kl-space-error {
+  font-size: 12px;
+  color: #dc2626;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.kl-join-preview-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.2));
+  background: var(--keyline-surface-subtle, rgba(128, 128, 128, 0.05));
+}
+
+.kl-join-preview-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.kl-join-preview-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kl-join-preview-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--keyline-text, inherit);
+}
+
+.kl-join-preview-mission {
+  font-size: 12px;
+  color: var(--keyline-text-secondary, #6b7280);
+  line-height: 1.45;
+}
+
+.kl-join-preview-meta {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary, #6b7280);
+}

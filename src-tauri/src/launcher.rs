@@ -4308,6 +4308,15 @@ mod tests {
         assert_eq!(tpl_q.action, "template");
         assert_eq!(tpl_q.params.get("slug").map(String::as_str), Some("sample-release-notes-tool"));
 
+        let join = parse_deep_link_url("keyline://join-space/abc123xyz9").unwrap();
+        assert_eq!(join.action, "join-space");
+        assert_eq!(join.params.get("code").map(String::as_str), Some("abc123xyz9"));
+
+        let space_tpl = parse_deep_link_url("keyline://space/spc_123456/template/code-review").unwrap();
+        assert_eq!(space_tpl.action, "space-template");
+        assert_eq!(space_tpl.params.get("spaceId").map(String::as_str), Some("spc_123456"));
+        assert_eq!(space_tpl.params.get("slug").map(String::as_str), Some("code-review"));
+
         assert!(parse_deep_link_url("https://example.com/task").is_none());
         assert!(parse_deep_link_url("keyline://unknown?x=1").is_none());
     }

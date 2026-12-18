@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
+  Organization,
   QuickAction,
   TaskSchedule,
   ToolRegistryRecord,
@@ -36,10 +37,12 @@ export interface TemplateShareInitialSelection {
   scheduleIds?: string[];
   pluginSlugs?: string[];
   remixedFrom?: KpackRemixedFromRef;
+  defaultVisibility?: MarketplaceVisibilityMode;
 }
 
 export interface TemplateShareModalProps {
   open: boolean;
+  activeOrg?: Organization | null;
   agents: readonly AgentProfile[];
   playbooks: readonly QuickAction[];
   tools: readonly ToolRegistryRecord[];
@@ -83,6 +86,7 @@ function downloadKpackBase64(filename: string, archiveBase64: string): void {
 
 export function TemplateShareModal({
   open,
+  activeOrg,
   agents,
   playbooks,
   tools,
@@ -151,7 +155,13 @@ export function TemplateShareModal({
     setTagsRaw("");
     setIcon("🧩");
     setVersion("1.0.0");
-    setVisibility("public");
+    setVisibility(
+      initialSelection?.defaultVisibility === "space" && activeOrg
+        ? "space"
+        : initialSelection?.defaultVisibility === "unlisted"
+          ? "unlisted"
+          : "public",
+    );
     setKeepRemixAttribution(true);
     setTouchedMeta(false);
     setPublishedResult(null);
@@ -314,6 +324,14 @@ export function TemplateShareModal({
     icon: icon.trim() || (isStandalonePlugin ? "🔌" : "🧩"),
     version: version.trim() || preflight?.suggestedVersion || "1.0.0",
     visibility,
+    ...(visibility === "space" && activeOrg
+      ? {
+          orgId: activeOrg.id,
+          ...(activeOrg.cloudSpaceId && !activeOrg.cloudSpaceDetached
+            ? { spaceId: activeOrg.cloudSpaceId }
+            : {}),
+        }
+      : {}),
     ...(effectiveRemixedFrom ? { remixedFrom: effectiveRemixedFrom } : {}),
     agentIds: [...selectedAgents],
     playbookIds: [...selectedPlaybooks],
@@ -427,9 +445,13 @@ export function TemplateShareModal({
                 >
                   {busy === "publish"
                     ? tr("发布中…", "Publishing…")
-                    : visibility === "public"
-                      ? tr("发布到广场并生成链接", "Publish to Marketplace & Get Link")
-                      : tr("生成直链分享链接", "Create Unlisted Share Link")}
+                    : visibility === "space"
+                      ? activeOrg?.cloudSpaceId && !activeOrg.cloudSpaceDetached
+                        ? tr("发布到本空间资料库", "Publish to Space Hub")
+                        : tr("绑定云空间并发布到本空间", "Bind Space & Publish")
+                      : visibility === "public"
+                        ? tr("发布到广场并生成链接", "Publish to Marketplace & Get Link")
+                        : tr("生成直链分享链接", "Create Unlisted Share Link")}
                 </button>
               ) : (
                 <button type="button" className="kl-pd-primary-btn" onClick={onOpenCloudSignIn}>
@@ -449,11 +471,17 @@ export function TemplateShareModal({
               {publishedResult.updatedExisting
                 ? tr("已更新你的模板版本", "Updated your template version")
                 : tr("发布成功", "Published")} ·{" "}
-              {publishedResult.template.visibility === "unlisted"
-                ? tr("仅持链接可见（不展示在公开广场）", "Unlisted (accessible via link only, hidden from public Marketplace)")
-                : publishedResult.template.moderationStatus === "pending"
-                  ? tr("已提交公开广场审核，审核通过后立即展示", "Submitted for public Marketplace review; will appear once approved")
-                  : tr("已上架到 Keyline 模板广场", "Now live on Keyline Marketplace")}
+              {publishedResult.template.visibility === "space"
+                ? tr(
+                    "已发布到空间「{name}」私有资料库（仅空间成员可见，公开广场不可见）",
+                    "Published to \"{name}\" private Space Hub (members only, hidden from public Marketplace)",
+                    { name: activeOrg?.name || tr("当前空间", "Current Space") },
+                  )
+                : publishedResult.template.visibility === "unlisted"
+                  ? tr("仅持链接可见（不展示在公开广场）", "Unlisted (accessible via link only, hidden from public Marketplace)")
+                  : publishedResult.template.moderationStatus === "pending"
+                    ? tr("已提交公开广场审核，审核通过后立即展示", "Submitted for public Marketplace review; will appear once approved")
+                    : tr("已上架到 Keyline 模板广场", "Now live on Keyline Marketplace")}
             </span>
           </div>
 
@@ -889,6 +917,15 @@ export function TemplateShareModal({
                   onChange={(e) => setVisibility(e.target.value as MarketplaceVisibilityMode)}
                 >
                   <option value="public">{tr("公开上架模板广场（所有人可搜到并安装）", "Public on Marketplace (discoverable and installable by everyone)")}</option>
+                  {activeOrg && (
+                    <option value="space">
+                      {tr(
+                        "仅发布到当前空间「{name}」（仅空间成员可见）",
+                        "Current Space \"{name}\" only (private to space members)",
+                        { name: activeOrg.name },
+                      )}
+                    </option>
+                  )}
                   <option value="unlisted">{tr("仅持链接可见（Unlisted，适合内部或好友分享）", "Unlisted (accessible via link only, ideal for internal or private sharing)")}</option>
                 </select>
               </div>
