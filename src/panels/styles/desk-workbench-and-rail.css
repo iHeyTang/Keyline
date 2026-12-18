@@ -8036,18 +8036,6 @@
   scrollbar-color: var(--pp-hairline-strong) transparent;
 }
 
-.pp-staged-resolved-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--pp-hairline);
-  max-height: 180px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--pp-hairline-strong) transparent;
-}
-
 .pp-staged-item {
   border: 1px solid var(--pp-hairline);
   border-radius: 9px;
@@ -8056,12 +8044,6 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.pp-staged-item[data-resolved="true"] {
-  padding: 6px 9px;
-  background: color-mix(in srgb, var(--pp-paper-bg) 60%, var(--pp-surface-subtle));
-  opacity: 0.9;
 }
 
 .pp-staged-item-row {
@@ -8576,6 +8558,156 @@
   font-variant-numeric: tabular-nums;
   color: var(--pp-ink-faint);
   min-width: 36px;
+  text-align: center;
+}
+
+/* Inline Chronological Thread Receipts (Wiki updates & executed staged actions) */
+.pp-thread-receipt {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-thread-receipt[data-kind="wiki_rollback"] {
+  background: transparent;
+  border-style: dashed;
+  padding: 5px 10px;
+}
+
+.pp-thread-receipt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pp-thread-receipt-lead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+
+.pp-thread-receipt-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.pp-thread-receipt-icon[data-tone="ok"] {
+  color: var(--keyline-status-success, #16a34a);
+}
+
+.pp-thread-receipt-icon[data-tone="muted"] {
+  color: var(--pp-ink-faint);
+}
+
+.pp-thread-receipt-text {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-thread-receipt-file-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: var(--keyline-font-mono);
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  color: var(--keyline-text-primary);
+  cursor: pointer;
+}
+
+.pp-thread-receipt-file-link:hover {
+  color: var(--keyline-accent);
+  text-decoration: underline;
+}
+
+.pp-thread-receipt-extra {
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-thread-receipt-time {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-thread-receipt-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.pp-thread-receipt-btn {
+  appearance: none;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.pp-thread-receipt-btn:hover:not(:disabled) {
+  border-color: var(--keyline-accent);
+  color: var(--keyline-text-primary);
+}
+
+.pp-thread-receipt-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pp-thread-receipt-conflict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--pp-hairline);
+  font-size: 11.5px;
+  color: var(--keyline-status-warning, #b45309);
+}
+
+.pp-thread-receipt-error {
+  font-size: 11.5px;
+  color: var(--keyline-status-error, #dc2626);
+}
+
+.pp-thread-receipt-reasons {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pp-thread-receipt-loading {
+  padding: 16px 12px;
+  font-size: 12px;
+  color: var(--pp-ink-faint);
   text-align: center;
 }
 

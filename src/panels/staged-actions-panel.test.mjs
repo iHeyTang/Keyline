@@ -146,16 +146,13 @@ test("StagedActionsPanel aligns width and centering with other MatterXrayView co
     /\.pp-ws-split-preview\s+\.pp-xray-embedded\s+\.pp-task-thread-composer\s+\.pp-staged-card\s*\{[^}]*max-width:\s*820px;/s,
   );
 
-  // MatterWikiReceiptBar must share the exact same composer dock width & centering rules
-  // and must only show committed revisions (never duplicate pending proposals above StagedActionsPanel).
-  const wikiCss = readFileSync(path.join(REPO_ROOT, "src/panels/project-wiki.css"), "utf8");
-  const receiptSrc = readFileSync(path.join(REPO_ROOT, "src/panels/MatterWikiReceiptBar.tsx"), "utf8");
-  assert.match(wikiCss, /\.pw-matter-receipt\s*\{[^}]*box-sizing:\s*border-box/s);
-  assert.match(
-    wikiCss,
-    /\.pp-task-thread-composer\s+\.pw-matter-receipt\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*820px;[^}]*margin:\s*0 auto 8px;/s,
-  );
-  assert.doesNotMatch(receiptSrc, /pendingProposals/);
+  // Completed wiki & action receipts live chronologically inside the thread stream rather than
+  // staying pinned above the composer (no duplicate MatterWikiReceiptBar or completed staged bar).
+  assert.doesNotMatch(xraySrc, /<MatterWikiReceiptBar/);
+  assert.match(xraySrc, /<MatterThreadReceiptRow/);
+  assert.match(panelSrc, /visibleActionsCount\s*=\s*standaloneAction[\s\S]*?:\s*activeActions\.length;/);
+  assert.doesNotMatch(panelSrc, /已全部处理/);
+  assert.match(css, /\.pp-thread-receipt\s*\{/);
 });
 
 test("StagedActionsPanel keeps wiki proposal rows compact with per-item approve/reject and opens full diff in detail modal", async (t) => {
@@ -271,4 +268,171 @@ test("StagedActionsPanel keeps wiki proposal rows compact with per-item approve/
   assert.equal(part.resolvedActions.length, 2);
   assert.equal(part.allActiveAreWiki, true);
   assert.equal(part.hasNonWikiActive, false);
+});
+
+test("buildMatterThreadReceipts deduplicates wiki writes, collapses bursts, omits rejected actions, and interleaves chronologically", async () => {
+  const {
+    buildMatterThreadReceipts,
+    interleaveThreadEntriesAndReceipts,
+  } = await import(pathToFileURL(path.join(REPO_ROOT, "src/shared/matter-thread-receipts.ts")).href);
+
+  const t0 = 1_700_000_000_000;
+  const revisions = [
+    // Burst of 3 rapid wiki approvals at t0 + 10s..12s (no intervening chat turn)
+    {
+      id: "rev-3",
+      projectId: "proj-1",
+      seq: 3,
+      actorType: "user",
+      trustLevel: 3,
+      matterId: "m-1",
+      reason: "补充边界 1",
+      createdAt: t0 + 10_000,
+      changes: [{ id: "c3", relativePath: "wiki/runbook.md", linesAdded: 5, linesRemoved: 1, op: "modify", fileKind: "markdown" }],
+    },
+    {
+      id: "rev-4",
+      projectId: "proj-1",
+      seq: 4,
+      actorType: "user",
+      trustLevel: 3,
+      matterId: "m-1",
+      reason: "补充边界 2",
+      createdAt: t0 + 11_000,
+      changes: [{ id: "c4", relativePath: "wiki/runbook.md", linesAdded: 4, linesRemoved: 1, op: "modify", fileKind: "markdown" }],
+    },
+    {
+      id: "rev-5",
+      projectId: "proj-1",
+      seq: 5,
+      actorType: "user",
+      trustLevel: 3,
+      matterId: "m-1",
+      reason: "补充边界 3",
+      createdAt: t0 + 12_000,
+      changes: [{ id: "c5", relativePath: "wiki/runbook.md", linesAdded: 2, linesRemoved: 1, op: "modify", fileKind: "markdown" }],
+    },
+    // Later revision after another chat turn at t0 + 30s
+    {
+      id: "rev-6",
+      projectId: "proj-1",
+      seq: 6,
+      actorType: "agent",
+      trustLevel: 2,
+      matterId: "m-1",
+      reason: "记录验收结论",
+      createdAt: t0 + 40_000,
+      changes: [{ id: "c6", relativePath: "wiki/decisions.md", linesAdded: 6, linesRemoved: 0, op: "create", fileKind: "markdown" }],
+    },
+  ];
+
+  const executedActions = [
+    // Executed wiki write MUST be deduplicated (never create a second card alongside wiki_update)
+    {
+      id: "act-wiki-done",
+      actionType: "project_wiki_write",
+      title: "资料库修订提案：wiki/runbook.md",
+      params: { projectId: "proj-1", relativePath: "wiki/runbook.md" },
+      status: "executed",
+      selected: true,
+      orderIndex: 30,
+      createdAt: t0 + 5_000,
+      updatedAt: t0 + 10_000,
+      executedAt: t0 + 10_000,
+    },
+    // Executed non-wiki action MUST render as a staged_action receipt
+    {
+      id: "act-pr-done",
+      actionType: "git_create_pr",
+      title: "提交 PR #601",
+      params: { branchName: "feat/push" },
+      result: { prUrl: "https://github.com/org/repo/pull/601" },
+      status: "executed",
+      selected: true,
+      orderIndex: 20,
+      createdAt: t0 + 20_000,
+      updatedAt: t0 + 25_000,
+      executedAt: t0 + 25_000,
+    },
+    // Rejected action MUST stay silent
+    {
+      id: "act-rejected",
+      actionType: "feishu_doc_comment",
+      title: "已驳回的评论",
+      params: {},
+      status: "cancelled",
+      selected: true,
+      orderIndex: 50,
+      createdAt: t0 + 20_000,
+      updatedAt: t0 + 26_000,
+    },
+  ];
+
+  const entries = [
+    { id: "turn-1", at: t0 + 5_000 },
+    { id: "turn-2", at: t0 + 30_000 },
+    { id: "turn-3", at: t0 + 50_000 },
+  ];
+
+  const receipts = buildMatterThreadReceipts({
+    projectId: "proj-1",
+    revisions,
+    executedActions,
+    threadEntryTimes: entries.map((e) => e.at),
+  });
+
+  // 2 wiki update groups + 1 PR receipt (wiki staged action deduped, rejected omitted)
+  assert.equal(receipts.length, 3);
+  assert.equal(receipts[0].kind, "wiki_update");
+  assert.equal(receipts[0].revisionCount, 3);
+  assert.equal(receipts[0].firstSeq, 3);
+  assert.equal(receipts[0].lastSeq, 5);
+  assert.equal(receipts[0].isLatestWikiGroup, false);
+  assert.equal(receipts[0].files[0].added, 11);
+  assert.equal(receipts[0].files[0].removed, 3);
+
+  assert.equal(receipts[1].kind, "staged_action");
+  assert.equal(receipts[1].action.id, "act-pr-done");
+
+  assert.equal(receipts[2].kind, "wiki_update");
+  assert.equal(receipts[2].lastSeq, 6);
+  assert.equal(receipts[2].isLatestWikiGroup, true);
+
+  // Interleaving puts each receipt strictly between the surrounding turns
+  const merged = interleaveThreadEntriesAndReceipts(entries, receipts);
+  assert.deepEqual(
+    merged.map((m) => (m.kind === "entry" ? m.entry.id : m.receipt.id)),
+    [
+      "turn-1",
+      "receipt:wiki:3-5",
+      "receipt:action:act-pr-done",
+      "turn-2",
+      "receipt:wiki:6-6",
+      "turn-3",
+    ],
+  );
+
+  // A subsequent rollback clears isLatestWikiGroup on superseded updates and adds a rollback notice
+  const withRollback = buildMatterThreadReceipts({
+    projectId: "proj-1",
+    revisions: [
+      ...revisions,
+      {
+        id: "rev-7",
+        projectId: "proj-1",
+        seq: 7,
+        actorType: "rollback",
+        trustLevel: 3,
+        matterId: "m-1",
+        reason: "撤销本任务改动",
+        createdAt: t0 + 60_000,
+        changes: [{ id: "c7", relativePath: "wiki/decisions.md", linesAdded: 0, linesRemoved: 6, op: "delete", fileKind: "markdown" }],
+      },
+    ],
+    executedActions: [],
+    threadEntryTimes: entries.map((e) => e.at),
+  });
+  const latestUpdate = withRollback.filter((r) => r.kind === "wiki_update").at(-1);
+  assert.equal(latestUpdate?.isLatestWikiGroup, false);
+  assert.equal(withRollback.at(-1)?.kind, "wiki_rollback");
 });
