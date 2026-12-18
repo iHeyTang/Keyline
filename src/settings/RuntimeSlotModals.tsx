@@ -55,6 +55,63 @@ function readSlotEnv(provider?: RuntimeProviderRecord | null): Record<string, st
   return out;
 }
 
+function ShieldIcon() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 2.1 13 4v3.8c0 3-2.1 5.3-5 6.1-2.9-.8-5-3.1-5-6.1V4l5-1.9Z" />
+      <path d="m6 8.2 1.4 1.4 2.8-2.9" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="rt-slot-chevron"
+      data-open={open || undefined}
+      aria-hidden="true"
+    >
+      <path d="m6 4 4 4-4 4" />
+    </svg>
+  );
+}
+
+function CheckMarkIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m3.5 8.5 3 3 6-6.5" />
+    </svg>
+  );
+}
+
 export interface RuntimeSlotEditorTarget {
   mode: "create" | "edit";
   entry: RuntimeCatalogEntry;
@@ -114,7 +171,7 @@ export function RuntimeSlotEditorModal({
       setBaseUrlInput("");
       setEnvRows(defaultAuth === "custom_env" ? [{ key: "", value: "" }] : []);
       setModelInput("");
-      setCommandInput(target.provider.command ?? target.entry.command);
+      setCommandInput("");
       setShowAdvanced(false);
       setLoginAfterCreate(Boolean(entrySpec.oauthIsolation && target.entry.authSpec));
     } else {
@@ -134,8 +191,8 @@ export function RuntimeSlotEditorModal({
       );
       setPoolRole(readProviderSlotRole(target.provider));
       setModelInput(typeof cfg.model === "string" ? cfg.model : "");
-      setCommandInput(target.provider.command ?? target.entry.command);
-      setShowAdvanced(Boolean(cfg.model));
+      setCommandInput(target.provider.command ?? "");
+      setShowAdvanced(false);
       setLoginAfterCreate(false);
 
       const protectedKeys = new Set<string>();
@@ -187,13 +244,31 @@ export function RuntimeSlotEditorModal({
   const existingCfg = isEdit ? readSlotConfig(target.provider) : {};
   const existingRawAuth = typeof existingCfg.authMode === "string" ? existingCfg.authMode : (isPrimary ? "default" : "custom_env");
   const currentPreset = apiKeyPresets[presetIdx] ?? apiKeyPresets[0];
+  const baseCommand = target.provider.command ?? target.entry.command;
+
+  const handleModeSwitch = (nextMode: Exclude<RuntimeSlotAuthMode, "default">) => {
+    setAuthMode(nextMode);
+    setFormError("");
+    if (nextMode === "custom_env") {
+      setEnvRows((prev) => (prev.length === 0 ? [{ key: "", value: "" }] : prev));
+    } else {
+      // Drop empty placeholder rows so OAuth / API Key views stay spotless
+      setEnvRows((prev) => prev.filter((row) => row.key.trim() || row.value.trim() || row.isExistingSecret));
+    }
+  };
+
+  const filledExtraEnvCount = envRows.filter((r) => r.key.trim() && (r.value.trim() || r.isExistingSecret)).length;
+  const advancedConfiguredCount =
+    (modelInput.trim() ? 1 : 0)
+    + (commandInput.trim() && commandInput.trim() !== baseCommand ? 1 : 0)
+    + (authMode !== "custom_env" ? filledExtraEnvCount : 0);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setFormError("");
     const cleanLabel = slotLabel.trim();
     if (!isPrimary && !cleanLabel) {
-      setFormError(tr("请填写槽位名称（例如：公司 Pro、备用 Key）。", "Please enter a slot name (e.g. Work Pro, Backup Key)."));
+      setFormError(tr("请填写账号或槽位名称。", "Please enter a name for this slot."));
       return;
     }
 
@@ -218,14 +293,15 @@ export function RuntimeSlotEditorModal({
           const v = row.value.trim();
           if (!k && !v) continue;
           if (!k || !v) {
-            setFormError(tr("环境变量的键和值均不能为空。", "Environment variable keys and values must both be filled."));
+            setFormError(tr("环境变量的键和值均不能为空。", "Both variable name and value are required."));
             setSaving(false);
             return;
           }
           env[k] = v;
         }
-        if (authMode === "custom_env" && Object.keys(env).length === 0 && commandInput.trim() === (target.provider.command ?? target.entry.command)) {
-          setFormError(tr("请至少配置一项环境变量或自定义可执行路径。", "Please configure at least one environment variable or custom executable path."));
+        const cleanCmd = commandInput.trim();
+        if (authMode === "custom_env" && Object.keys(env).length === 0 && (!cleanCmd || cleanCmd === baseCommand)) {
+          setFormError(tr("请至少填写一项环境变量或自定义可执行路径。", "Configure at least one environment variable or custom executable path."));
           setSaving(false);
           return;
         }
@@ -235,7 +311,7 @@ export function RuntimeSlotEditorModal({
           slotLabel: cleanLabel,
           authMode,
           poolRole,
-          ...(commandInput.trim() ? { command: commandInput.trim() } : {}),
+          ...(cleanCmd ? { command: cleanCmd } : {}),
           ...(modelInput.trim() ? { model: modelInput.trim() } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
         });
@@ -286,19 +362,19 @@ export function RuntimeSlotEditorModal({
           }
         }
 
-        // Remove any previously existing non-protected keys that were deleted from the list
         for (const oldKey of Object.keys(existingEnv)) {
           if (!retainedKeys.has(oldKey) && !(oldKey in envPatch)) {
             envPatch[oldKey] = null;
           }
         }
 
+        const cleanCmd = commandInput.trim();
         const saved = await workspaceRpc<RuntimeProviderRecord>("runtime_slot_update", {
           providerId: target.provider.id,
           slotLabel: cleanLabel,
           poolRole,
           model: modelInput.trim() || null,
-          ...(commandInput.trim() && commandInput.trim() !== target.provider.command ? { command: commandInput.trim() } : {}),
+          ...(cleanCmd && cleanCmd !== target.provider.command ? { command: cleanCmd } : {}),
           ...(Object.keys(envPatch).length > 0 ? { envPatch } : {}),
         });
         onSaved(saved);
@@ -313,23 +389,99 @@ export function RuntimeSlotEditorModal({
 
   const titleText = isEdit
     ? tr("编辑 {name} 槽位", "Edit {name} Slot", { name: target.entry.shortName })
-    : tr("为 {name} 添加账号 / 配置槽位", "Add Account / Slot for {name}", { name: target.entry.shortName });
+    : tr("添加 {name} 账号", "Add {name} Account", { name: target.entry.shortName });
+
+  const roleChoices: Array<{ id: RuntimeSlotRole; label: string }> = isEdit
+    ? [
+      { id: "active", label: tr("参与轮换", "Active") },
+      { id: "fallback_only", label: tr("仅兜底", "Fallback") },
+      { id: "disabled", label: tr("停用", "Off") },
+    ]
+    : [
+      { id: "active", label: tr("参与轮换", "Active") },
+      { id: "fallback_only", label: tr("仅限流兜底", "Fallback Only") },
+    ];
+
+  const primaryActionLabel = saving
+    ? tr("保存中…", "Saving…")
+    : !isEdit && authMode === "oauth_isolated" && loginAfterCreate && target.entry.authSpec
+      ? tr("创建并登录", "Create & Sign In")
+      : isEdit
+        ? tr("保存更改", "Save Changes")
+        : tr("添加", "Add");
+
+  const renderEnvEditorRows = () => (
+    <div className="rt-slot-env-block">
+      {envRows.map((row, idx) => (
+        <div key={idx} className="rt-slot-env-line">
+          <input
+            type="text"
+            className="rt-slot-inline-input rt-slot-mono rt-slot-env-k"
+            value={row.key}
+            placeholder="ENV_KEY"
+            disabled={saving || Boolean(row.isExistingSecret)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setEnvRows((prev) => prev.map((item, i) => (i === idx ? { ...item, key: val } : item)));
+            }}
+          />
+          <span className="rt-slot-env-eq" aria-hidden="true">=</span>
+          <input
+            type={SENSITIVE_KEY_RE.test(row.key) ? "password" : "text"}
+            autoComplete="off"
+            className="rt-slot-inline-input rt-slot-mono rt-slot-env-v"
+            value={row.value}
+            placeholder={row.isExistingSecret
+              ? tr("已配置，留空保持不变", "Configured, leave blank to keep")
+              : tr("变量值", "Value")}
+            disabled={saving}
+            onChange={(e) => {
+              const val = e.target.value;
+              setEnvRows((prev) => prev.map((item, i) => (i === idx ? { ...item, value: val } : item)));
+            }}
+          />
+          <button
+            type="button"
+            className="rt-slot-env-del"
+            aria-label={tr("移除变量", "Remove variable")}
+            onClick={() => setEnvRows((prev) => prev.filter((_, i) => i !== idx))}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="rt-slot-add-env-row"
+        disabled={saving}
+        onClick={() => setEnvRows((prev) => [...prev, { key: "", value: "" }])}
+      >
+        + {tr("添加环境变量", "Add Environment Variable")}
+      </button>
+    </div>
+  );
 
   return (
     <Modal
       open
       className="rt-sheet-modal rt-slot-modal"
       title={(
-        <span className="rt-path-modal-title">
-          <RuntimeEngineIcon provider={target.provider} size={18} />
-          <span>{titleText}</span>
-        </span>
+        <div className="rt-slot-hero">
+          <span className="rt-slot-hero-icon" aria-hidden="true">
+            <RuntimeEngineIcon provider={target.provider} size={20} />
+          </span>
+          <div className="rt-slot-hero-copy">
+            <span className="rt-slot-hero-title">{titleText}</span>
+            <span className="rt-slot-hero-sub">
+              {isEdit
+                ? tr("修改该槽位的显示名称、轮换角色或独立参数。", "Update slot label, rotation role, or isolated overrides.")
+                : tr("加入 {name} 引擎池，自动均衡分摊并在限流时接力。", "Joins the {name} pool for automatic rotation and rate-limit failover.", {
+                  name: target.entry.shortName,
+                })}
+            </span>
+          </div>
+        </div>
       )}
-      description={isEdit
-        ? tr("调整该槽位的名称、轮换角色、专属模型或环境变量。", "Update slot label, rotation role, optional model override, or environment variables.")
-        : tr("新增的槽位将自动加入 {name} 引擎池，可按轮换策略分摊请求或在限流时无缝接力。", "New slots join the {name} pool for automatic rotation or rate-limit failover.", {
-          name: target.entry.shortName,
-        })}
       onCancel={() => { if (!saving) onClose(); }}
       actions={(
         <>
@@ -339,83 +491,73 @@ export function RuntimeSlotEditorModal({
           </Button>
           <Button
             variant="filled"
+            className="rt-sheet-primary-btn"
             type="submit"
             form="rt-slot-editor-form"
             disabled={saving || (!isPrimary && !slotLabel.trim())}
           >
-            {saving
-              ? tr("保存中…", "Saving…")
-              : !isEdit && authMode === "oauth_isolated" && loginAfterCreate && target.entry.authSpec
-                ? tr("创建并去登录", "Create & Sign In")
-                : isEdit
-                  ? tr("保存更改", "Save Changes")
-                  : tr("添加槽位", "Add Slot")}
+            {primaryActionLabel}
           </Button>
         </>
       )}
     >
       <form id="rt-slot-editor-form" className="rt-slot-form" onSubmit={(e) => { void handleSubmit(e); }}>
+        {/* Full-width native macOS segmented control */}
         {!isEdit && (
-          <div className="rt-slot-field">
-            <span className="rt-path-modal-label">{tr("接入方式", "Slot Mode")}</span>
-            <div className="rt-slot-mode-tabs" role="tablist">
+          <div className="rt-slot-seg-wrap">
+            <div className="rt-slot-segmented" role="tablist" aria-label={tr("接入方式", "Slot mode")}>
               {hasOAuthIsolation && (
                 <button
                   type="button"
                   role="tab"
-                  className="rt-slot-mode-tab"
+                  className="rt-slot-seg-btn"
                   aria-selected={authMode === "oauth_isolated"}
-                  onClick={() => { setAuthMode("oauth_isolated"); setFormError(""); }}
+                  onClick={() => handleModeSwitch("oauth_isolated")}
                 >
-                  {tr("独立 OAuth 账号", "Isolated OAuth")}
+                  {tr("独立登录账号", "Isolated Account")}
                 </button>
               )}
               {apiKeyPresets.length > 0 && (
                 <button
                   type="button"
                   role="tab"
-                  className="rt-slot-mode-tab"
+                  className="rt-slot-seg-btn"
                   aria-selected={authMode === "api_key"}
-                  onClick={() => { setAuthMode("api_key"); setFormError(""); }}
+                  onClick={() => handleModeSwitch("api_key")}
                 >
-                  {tr("API Key / 端点", "API Key / Endpoint")}
+                  API Key
                 </button>
               )}
               <button
                 type="button"
                 role="tab"
-                className="rt-slot-mode-tab"
+                className="rt-slot-seg-btn"
                 aria-selected={authMode === "custom_env"}
-                onClick={() => {
-                  setAuthMode("custom_env");
-                  setEnvRows((prev) => (prev.length === 0 ? [{ key: "", value: "" }] : prev));
-                  setFormError("");
-                }}
+                onClick={() => handleModeSwitch("custom_env")}
               >
-                {tr("自定义环境变量", "Custom Env")}
+                {tr("自定义环境", "Custom Env")}
               </button>
             </div>
             {!hasOAuthIsolation && spec.oauthUnsupportedNote && (
-              <p className="rt-slot-hint">{spec.oauthUnsupportedNote}</p>
+              <p className="rt-slot-footnote">{spec.oauthUnsupportedNote}</p>
             )}
           </div>
         )}
 
-        <div className="rt-slot-two-col">
-          <div className="rt-slot-field">
-            <label className="rt-path-modal-label" htmlFor="rt-slot-label-input">
-              {isPrimary
-                ? tr("槽位备注名（可选）", "Slot Alias (Optional)")
-                : tr("槽位名称", "Slot Name")}
+        {/* Primary Inset Grouped Form Card */}
+        <div className="rt-slot-group">
+          <div className="rt-slot-row">
+            <label className="rt-slot-row-label" htmlFor="rt-slot-label-input">
+              {isPrimary ? tr("备注名", "Alias") : tr("名称", "Name")}
             </label>
             <input
               id="rt-slot-label-input"
               type="text"
-              className="rt-path-modal-input"
+              className="rt-slot-inline-input"
               value={slotLabel}
               placeholder={isPrimary
-                ? tr("留空显示「默认账号」", "Leave blank for \"Default\"")
-                : tr("例如：公司 Pro、个人号 2、中转备用", "e.g. Work Pro, Personal #2, Backup Key")}
+                ? tr("可选，留空显示「默认账号」", "Optional, defaults to \"Default\"")
+                : tr("如：公司 Pro、个人号 2", "e.g. Work Pro, Personal #2")}
               maxLength={60}
               autoFocus
               disabled={saving}
@@ -423,206 +565,207 @@ export function RuntimeSlotEditorModal({
             />
           </div>
 
-          <div className="rt-slot-field">
-            <label className="rt-path-modal-label" htmlFor="rt-slot-role-select">
-              {tr("池内角色", "Pool Role")}
-            </label>
-            <select
-              id="rt-slot-role-select"
-              className="rt-slot-select"
-              value={poolRole}
-              disabled={saving}
-              onChange={(e) => setPoolRole(e.target.value as RuntimeSlotRole)}
-            >
-              <option value="active">{tr("参与常规轮换", "Active in rotation")}</option>
-              <option value="fallback_only">{tr("仅兜底（常规槽位限流时顶上）", "Fallback only (used on rate limit)")}</option>
-              <option value="disabled">{tr("暂时停用", "Disabled")}</option>
-            </select>
+          <div className="rt-slot-row">
+            <span className="rt-slot-row-label">{tr("轮换角色", "Pool Role")}</span>
+            <div className="rt-slot-role-pills" role="radiogroup" aria-label={tr("轮换角色", "Pool role")}>
+              {roleChoices.map((choice) => (
+                <button
+                  key={choice.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={poolRole === choice.id}
+                  className="rt-slot-role-pill"
+                  data-active={poolRole === choice.id || undefined}
+                  disabled={saving}
+                  onClick={() => setPoolRole(choice.id)}
+                >
+                  {choice.label}
+                </button>
+              ))}
+            </div>
           </div>
+
+          {/* Mode-specific integrated rows */}
+          {authMode === "oauth_isolated" && !isEdit && target.entry.authSpec && (
+            <div className="rt-slot-row">
+              <div className="rt-slot-row-stack">
+                <span className="rt-slot-row-label">{tr("创建后立即登录", "Sign in right away")}</span>
+                <span className="rt-slot-row-sub">
+                  {tr("保存后自动发起独立授权流程", "Launch isolated authorization immediately after saving")}
+                </span>
+              </div>
+              <SettingsSwitch
+                aria-label={tr("创建后立即登录", "Sign in right away")}
+                checked={loginAfterCreate}
+                disabled={saving}
+                onChange={(e) => setLoginAfterCreate(e.target.checked)}
+              />
+            </div>
+          )}
+
+          {authMode === "api_key" && currentPreset && (
+            <>
+              {apiKeyPresets.length > 1 && !isEdit && (
+                <div className="rt-slot-row">
+                  <span className="rt-slot-row-label">{tr("凭据类型", "Credential")}</span>
+                  <div className="rt-slot-role-pills">
+                    {apiKeyPresets.map((p, idx) => (
+                      <button
+                        key={p.apiKeyEnvVar}
+                        type="button"
+                        className="rt-slot-role-pill"
+                        data-active={idx === presetIdx || undefined}
+                        onClick={() => setPresetIdx(idx)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="rt-slot-row">
+                <label className="rt-slot-row-label" htmlFor="rt-slot-apikey-input">
+                  API Key
+                </label>
+                <div className="rt-slot-input-with-tag">
+                  <input
+                    id="rt-slot-apikey-input"
+                    type="password"
+                    autoComplete="off"
+                    className="rt-slot-inline-input rt-slot-mono"
+                    value={apiKeyInput}
+                    placeholder={apiKeyExistingPreview
+                      ? tr("已配置（{preview}），留空不变", "Set ({preview}), leave blank to keep", { preview: apiKeyExistingPreview })
+                      : tr("粘贴专用密钥", "Paste dedicated key")}
+                    disabled={saving}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                  />
+                  <code className="rt-slot-env-badge">{currentPreset.apiKeyEnvVar}</code>
+                </div>
+              </div>
+
+              {currentPreset.baseUrlEnvVar && (
+                <div className="rt-slot-row">
+                  <label className="rt-slot-row-label" htmlFor="rt-slot-baseurl-input">
+                    {tr("端点地址", "Base URL")}
+                  </label>
+                  <input
+                    id="rt-slot-baseurl-input"
+                    type="text"
+                    className="rt-slot-inline-input rt-slot-mono"
+                    value={baseUrlInput}
+                    placeholder={currentPreset.baseUrlPlaceholder
+                      ? tr("可选，如 {url}", "Optional, e.g. {url}", { url: currentPreset.baseUrlPlaceholder })
+                      : tr("可选，留空走官方地址", "Optional, defaults to official endpoint")}
+                    disabled={saving}
+                    onChange={(e) => setBaseUrlInput(e.target.value)}
+                  />
+                </div>
+              )}
+            </>
+          )}
         </div>
 
-        {/* Mode-specific section */}
+        {/* Custom Env primary card */}
+        {authMode === "custom_env" && (
+          <div className="rt-slot-group">
+            <div className="rt-slot-group-caption">{tr("环境变量", "Environment Variables")}</div>
+            {renderEnvEditorRows()}
+          </div>
+        )}
+
+        {/* Quiet isolation note for OAuth mode (no heavy blue box) */}
         {authMode === "oauth_isolated" && spec.oauthIsolation && (
-          <div className="rt-slot-info-box">
-            <div className="rt-slot-info-title">
-              <span>{tr("独立凭据目录隔离", "Isolated Profile Directory")}</span>
-              <code className="rt-slot-code-pill">{spec.oauthIsolation.envVar}</code>
-            </div>
-            <p className="rt-slot-hint">{spec.oauthIsolation.hint}</p>
-            {isEdit && typeof existingCfg.isolatedDir === "string" && (
-              <div className="rt-slot-path-preview" title={existingCfg.isolatedDir}>
-                {existingCfg.isolatedDir}
-              </div>
-            )}
-            {!isEdit && target.entry.authSpec && (
-              <label className="rt-slot-checkbox">
-                <input
-                  type="checkbox"
-                  checked={loginAfterCreate}
-                  onChange={(e) => setLoginAfterCreate(e.target.checked)}
-                />
-                <span>{tr("创建后立即发起独立账号登录", "Start isolated sign-in right after creating")}</span>
-              </label>
-            )}
+          <div className="rt-slot-quiet-note">
+            <ShieldIcon />
+            <span>
+              {tr("独立目录隔离（{envVar}），不会覆盖或影响现有登录。", "Isolated via {envVar} so your existing sign-in stays untouched.", {
+                envVar: spec.oauthIsolation.envVar,
+              })}
+              {isEdit && typeof existingCfg.isolatedDir === "string" && (
+                <>
+                  {" · "}
+                  <code className="rt-slot-quiet-path" title={existingCfg.isolatedDir}>
+                    {existingCfg.isolatedDir}
+                  </code>
+                </>
+              )}
+            </span>
           </div>
         )}
 
-        {authMode === "api_key" && currentPreset && (
-          <div className="rt-slot-field">
-            {apiKeyPresets.length > 1 && !isEdit && (
-              <div className="rt-slot-preset-pills">
-                {apiKeyPresets.map((p, idx) => (
-                  <button
-                    key={p.apiKeyEnvVar}
-                    type="button"
-                    className="rt-slot-preset-pill"
-                    data-active={idx === presetIdx || undefined}
-                    onClick={() => setPresetIdx(idx)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            <label className="rt-path-modal-label" htmlFor="rt-slot-apikey-input">
-              {currentPreset.apiKeyEnvVar}
-            </label>
-            <input
-              id="rt-slot-apikey-input"
-              type="password"
-              autoComplete="off"
-              className="rt-path-modal-input"
-              value={apiKeyInput}
-              placeholder={apiKeyExistingPreview
-                ? tr("已配置（{preview}），留空保持不变", "Configured ({preview}); leave blank to keep", { preview: apiKeyExistingPreview })
-                : tr("粘贴该槽位专用的 API Key / Token", "Paste dedicated API key or token for this slot")}
-              disabled={saving}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-            />
-            {currentPreset.baseUrlEnvVar && (
-              <>
-                <label className="rt-path-modal-label" htmlFor="rt-slot-baseurl-input" style={{ marginTop: 8 }}>
-                  {currentPreset.baseUrlEnvVar} {tr("（可选，用于自定义中转/网关端点）", "(Optional custom endpoint)")}
-                </label>
-                <input
-                  id="rt-slot-baseurl-input"
-                  type="text"
-                  className="rt-path-modal-input"
-                  value={baseUrlInput}
-                  placeholder={currentPreset.baseUrlPlaceholder ?? "https://api.example.com/v1"}
-                  disabled={saving}
-                  onChange={(e) => setBaseUrlInput(e.target.value)}
-                />
-              </>
-            )}
-          </div>
+        {poolRole === "fallback_only" && (
+          <p className="rt-slot-footnote">
+            {tr("设为「仅兜底」后，常规槽位正常时不会消耗此槽位，仅在常规槽位全部限流或不可用时自动顶上。", "Fallback-only slots stay idle while active slots are healthy and only step in when active slots are rate-limited or unavailable.")}
+          </p>
         )}
 
-        {/* Custom environment variables (always shown in custom_env mode; expandable or pre-populated in edit/other modes) */}
-        {(authMode === "custom_env" || envRows.length > 0 || showAdvanced) && (
-          <div className="rt-slot-field">
-            <div className="rt-slot-field-head">
-              <span className="rt-path-modal-label">
-                {authMode === "custom_env"
-                  ? tr("环境变量配置", "Environment Variables")
-                  : tr("附加环境变量（可选）", "Extra Environment Variables (Optional)")}
-              </span>
-              <button
-                type="button"
-                className="rt-quota-link-btn"
-                onClick={() => setEnvRows((prev) => [...prev, { key: "", value: "" }])}
-              >
-                + {tr("新增变量", "Add Variable")}
-              </button>
-            </div>
-            {envRows.length === 0 ? (
-              <p className="rt-slot-hint">{tr("暂无附加环境变量，点击右上角「新增变量」添加。", "No extra variables yet. Click \"Add Variable\" above.")}</p>
-            ) : (
-              <div className="rt-slot-env-list">
-                {envRows.map((row, idx) => (
-                  <div key={idx} className="rt-slot-env-row">
-                    <input
-                      type="text"
-                      className="rt-path-modal-input rt-slot-env-key"
-                      value={row.key}
-                      placeholder="ENV_KEY"
-                      disabled={saving || Boolean(row.isExistingSecret)}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setEnvRows((prev) => prev.map((item, i) => (i === idx ? { ...item, key: val } : item)));
-                      }}
-                    />
-                    <input
-                      type={SENSITIVE_KEY_RE.test(row.key) ? "password" : "text"}
-                      autoComplete="off"
-                      className="rt-path-modal-input rt-slot-env-val"
-                      value={row.value}
-                      placeholder={row.isExistingSecret ? tr("已配置（留空保持不变）", "Configured (leave blank to keep)") : tr("变量值", "Value")}
-                      disabled={saving}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setEnvRows((prev) => prev.map((item, i) => (i === idx ? { ...item, value: val } : item)));
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="rt-slot-env-remove"
-                      title={tr("移除变量", "Remove variable")}
-                      onClick={() => setEnvRows((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="rt-slot-advanced-toggle">
+        {/* Quiet macOS Disclosure for Advanced Settings */}
+        <div className="rt-slot-disclosure">
           <button
             type="button"
-            className="rt-quota-link-btn"
+            className="rt-slot-disclosure-btn"
+            aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced((v) => !v)}
           >
-            {showAdvanced
-              ? tr("收起高级选项 ▴", "Hide advanced options ▴")
-              : tr("高级选项（槽位默认模型 / 路径 / 附加变量）▾", "Advanced (slot default model / binary path / env) ▾")}
+            <span className="rt-slot-disclosure-lead">
+              <ChevronIcon open={showAdvanced} />
+              <span>{tr("高级设置", "Advanced")}</span>
+              {advancedConfiguredCount > 0 && !showAdvanced && (
+                <span className="rt-slot-disclosure-count">
+                  {tr("已设 {count} 项", "{count} set", { count: advancedConfiguredCount })}
+                </span>
+              )}
+            </span>
+            <span className="rt-slot-disclosure-summary">
+              {authMode === "custom_env"
+                ? tr("默认模型 · 可执行路径", "Model · Binary path")
+                : tr("默认模型 · 路径 · 附加变量", "Model · Path · Extra env")}
+            </span>
           </button>
-        </div>
 
-        {showAdvanced && (
-          <div className="rt-slot-two-col">
-            <div className="rt-slot-field">
-              <label className="rt-path-modal-label" htmlFor="rt-slot-model-input">
-                {tr("槽位默认模型（可选）", "Slot Default Model (Optional)")}
-              </label>
-              <input
-                id="rt-slot-model-input"
-                type="text"
-                className="rt-path-modal-input"
-                value={modelInput}
-                placeholder={tr("留空沿用伙伴或 CLI 默认", "Leave blank for partner/CLI default")}
-                disabled={saving}
-                onChange={(e) => setModelInput(e.target.value)}
-              />
+          {showAdvanced && (
+            <div className="rt-slot-group rt-slot-advanced-card">
+              <div className="rt-slot-row">
+                <label className="rt-slot-row-label" htmlFor="rt-slot-model-input">
+                  {tr("默认模型", "Model")}
+                </label>
+                <input
+                  id="rt-slot-model-input"
+                  type="text"
+                  className="rt-slot-inline-input rt-slot-mono"
+                  value={modelInput}
+                  placeholder={tr("留空沿用伙伴或 CLI 默认", "Defaults to partner / CLI setting")}
+                  disabled={saving}
+                  onChange={(e) => setModelInput(e.target.value)}
+                />
+              </div>
+
+              <div className="rt-slot-row">
+                <label className="rt-slot-row-label" htmlFor="rt-slot-cmd-input">
+                  {tr("可执行路径", "Binary")}
+                </label>
+                <input
+                  id="rt-slot-cmd-input"
+                  type="text"
+                  className="rt-slot-inline-input rt-slot-mono"
+                  value={commandInput}
+                  placeholder={baseCommand}
+                  disabled={saving}
+                  onChange={(e) => setCommandInput(e.target.value)}
+                />
+              </div>
+
+              {authMode !== "custom_env" && (
+                <div className="rt-slot-row-env-section">
+                  <div className="rt-slot-group-caption">{tr("附加环境变量", "Extra Environment Variables")}</div>
+                  {renderEnvEditorRows()}
+                </div>
+              )}
             </div>
-            <div className="rt-slot-field">
-              <label className="rt-path-modal-label" htmlFor="rt-slot-cmd-input">
-                {tr("可执行路径（可选）", "Executable Path (Optional)")}
-              </label>
-              <input
-                id="rt-slot-cmd-input"
-                type="text"
-                className="rt-path-modal-input"
-                value={commandInput}
-                placeholder={target.entry.command}
-                disabled={saving}
-                onChange={(e) => setCommandInput(e.target.value)}
-              />
-            </div>
-          </div>
-        )}
+          )}
+        </div>
 
         {formError && (
           <div className="rt-path-modal-error" role="alert">
@@ -669,26 +812,27 @@ export function RuntimePoolPolicyModal({
 
   if (!target) return null;
 
-  const strategyOptions: Array<{ id: RuntimeRotationStrategy; title: string; desc: string }> = [
+  const strategyOptions: Array<{ id: RuntimeRotationStrategy; title: string; desc: string; recommended?: boolean }> = [
     {
       id: "smart_balance",
-      title: tr("智能均衡（推荐）", "Smart Balance (Recommended)"),
-      desc: tr("新任务与多伙伴并发优先选未冷却、并发最少且剩余额度更高的槽位；无实时额度时自动平滑轮询。", "Picks the least busy slot with highest remaining quota for new/concurrent tasks; falls back to smooth rotation when live quota isn't exposed."),
+      title: tr("智能均衡", "Smart Balance"),
+      recommended: true,
+      desc: tr("优先选空闲且剩余额度更高的槽位，无实时额度时自动平滑轮转。", "Prefers idle slots with more remaining quota; smoothly rotates when live quota isn't exposed."),
     },
     {
       id: "fill_then_next",
       title: tr("用满再切", "Fill Then Next"),
-      desc: tr("严格按槽位顺序优先消耗排在前面的账号，限流或剩余额度低于阈值后再切下一个。", "Consumes slots strictly in order and moves to the next slot on rate limit or low remaining quota."),
+      desc: tr("按槽位顺序优先消耗排在前面的账号，限流或低于阈值后再切下一个。", "Consumes slots in order and advances on rate limit or low remaining quota."),
     },
     {
       id: "round_robin",
       title: tr("严格轮询", "Round-Robin"),
-      desc: tr("每个新任务按顺序轮流分配到各个常规槽位，均匀打散请求频率（RPM）。", "Distributes each new task evenly across active slots in cyclic order to spread RPM."),
+      desc: tr("每个新任务按顺序轮流分配，均匀打散各槽位请求频率。", "Cycles evenly across active slots for every new task to spread RPM."),
     },
     {
       id: "off",
       title: tr("关闭自动轮换", "Rotation Off"),
-      desc: tr("不自动跨槽位轮换，严格使用伙伴各自绑定的槽位（仍保留伙伴级跨引擎备选接力）。", "Disables automatic same-engine rotation; partners strictly use their bound slot."),
+      desc: tr("严格使用伙伴各自绑定的单一槽位，仅保留跨引擎备选接力。", "Disables same-engine rotation; partners strictly use their bound slot."),
     },
   ];
 
@@ -718,25 +862,34 @@ export function RuntimePoolPolicyModal({
       open
       className="rt-sheet-modal rt-pool-policy-modal"
       title={(
-        <span className="rt-path-modal-title">
-          <RuntimeEngineIcon provider={target.provider} size={18} />
-          <span>{tr("{name} 多槽位轮换策略", "{name} Rotation Policy", { name: target.entry.shortName })}</span>
-        </span>
+        <div className="rt-slot-hero">
+          <span className="rt-slot-hero-icon" aria-hidden="true">
+            <RuntimeEngineIcon provider={target.provider} size={20} />
+          </span>
+          <div className="rt-slot-hero-copy">
+            <span className="rt-slot-hero-title">
+              {tr("{name} 轮换与冷却设置", "{name} Rotation & Cooldown", { name: target.entry.shortName })}
+            </span>
+            <span className="rt-slot-hero-sub">
+              {tr("控制多个槽位间的任务分派节奏与限流恢复行为。", "Control how tasks rotate and cool down across slots for this runtime.")}
+            </span>
+          </div>
+        </div>
       )}
-      description={tr("配置该引擎下多个账号/配置槽位的分派与限流冷却行为。", "Configure how requests are balanced and cooled down across multiple slots for this runtime.")}
       onCancel={() => { if (!saving) onClose(); }}
       actions={(
         <>
           <div className="rt-path-modal-spacer" />
           <Button variant="text" disabled={saving} onClick={onClose}>{tr("取消", "Cancel")}</Button>
-          <Button variant="filled" type="submit" form="rt-pool-policy-form" disabled={saving}>
+          <Button variant="filled" className="rt-sheet-primary-btn" type="submit" form="rt-pool-policy-form" disabled={saving}>
             {saving ? tr("保存中…", "Saving…") : tr("保存策略", "Save Policy")}
           </Button>
         </>
       )}
     >
       <form id="rt-pool-policy-form" className="rt-slot-form" onSubmit={(e) => { void handleSubmit(e); }}>
-        <div className="rt-pool-strategy-list" role="radiogroup" aria-label={tr("轮换策略", "Rotation strategy")}>
+        {/* Grouped Radio List */}
+        <div className="rt-slot-group rt-pool-radio-group" role="radiogroup" aria-label={tr("轮换策略", "Rotation strategy")}>
           {strategyOptions.map((opt) => {
             const active = strategy === opt.id;
             return (
@@ -745,67 +898,90 @@ export function RuntimePoolPolicyModal({
                 type="button"
                 role="radio"
                 aria-checked={active}
-                className="rt-pool-strategy-card"
+                className="rt-pool-radio-row"
                 data-active={active || undefined}
                 onClick={() => setStrategy(opt.id)}
               >
-                <span className="rt-pool-strategy-radio" aria-hidden="true" />
-                <span className="rt-pool-strategy-copy">
-                  <span className="rt-pool-strategy-title">{opt.title}</span>
-                  <span className="rt-pool-strategy-desc">{opt.desc}</span>
+                <span className="rt-pool-radio-copy">
+                  <span className="rt-pool-radio-head">
+                    <span className="rt-pool-radio-title">{opt.title}</span>
+                    {opt.recommended && (
+                      <span className="rt-badge rt-badge-pool">{tr("推荐", "Recommended")}</span>
+                    )}
+                  </span>
+                  <span className="rt-pool-radio-desc">{opt.desc}</span>
+                </span>
+                <span className="rt-pool-radio-check" aria-hidden="true">
+                  {active && <CheckMarkIcon />}
                 </span>
               </button>
             );
           })}
         </div>
 
-        <div className="rt-pool-toggle-row">
-          <div className="rt-pool-toggle-copy">
-            <span className="rt-path-modal-label">{tr("同会话保持槽位粘性（推荐）", "Sticky Slot per Active Session (Recommended)")}</span>
-            <span className="rt-slot-hint">
-              {tr("同一对话或任务的连续多轮留在当前健康槽位，完整保留本地会话续接与 Prompt Cache；仅在限流或故障时自动切换。", "Keeps consecutive turns of the same conversation/task on the current healthy slot to preserve CLI resume & prompt caching; switches automatically on rate limit.")}
-            </span>
-          </div>
-          <SettingsSwitch
-            aria-label={tr("同会话保持槽位粘性", "Sticky slot per session")}
-            checked={stickySession}
-            disabled={saving || strategy === "off"}
-            onChange={(e) => setStickySession(e.target.checked)}
-          />
-        </div>
-
-        <div className="rt-slot-two-col">
-          <div className="rt-slot-field">
-            <label className="rt-path-modal-label" htmlFor="rt-pool-threshold">
-              {tr("低额度提前避让阈值（%）", "Low-Quota Avoidance Threshold (%)")}
-            </label>
-            <input
-              id="rt-pool-threshold"
-              type="number"
-              min={0}
-              max={50}
-              className="rt-path-modal-input"
-              value={lowQuotaThresholdPct}
+        {/* Grouped Parameters Card */}
+        <div className="rt-slot-group">
+          <div className="rt-slot-row rt-slot-row-tall">
+            <div className="rt-slot-row-stack">
+              <span className="rt-slot-row-label">{tr("同会话槽位粘性", "Sticky Session Slot")}</span>
+              <span className="rt-slot-row-sub">
+                {tr("连续多轮留在当前健康槽位，保上下文续接与缓存", "Keep turns on the current healthy slot to preserve resume & cache")}
+              </span>
+            </div>
+            <SettingsSwitch
+              aria-label={tr("同会话槽位粘性", "Sticky session slot")}
+              checked={stickySession}
               disabled={saving || strategy === "off"}
-              onChange={(e) => setLowQuotaThresholdPct(e.target.value)}
+              onChange={(e) => setStickySession(e.target.checked)}
             />
-            <span className="rt-slot-hint">{tr("剩余额度 ≤ 该百分比时，新任务优先分派给其他槽位（0 表示关闭）。", "Prefer other slots when remaining quota ≤ this % (0 disables).")}</span>
           </div>
-          <div className="rt-slot-field">
-            <label className="rt-path-modal-label" htmlFor="rt-pool-cooldown">
-              {tr("默认限流冷却时长（分钟）", "Default Rate-Limit Cooldown (min)")}
-            </label>
-            <input
-              id="rt-pool-cooldown"
-              type="number"
-              min={1}
-              max={180}
-              className="rt-path-modal-input"
-              value={defaultCooldownMinutes}
-              disabled={saving}
-              onChange={(e) => setDefaultCooldownMinutes(e.target.value)}
-            />
-            <span className="rt-slot-hint">{tr("当限流报错未携带明确重置时间时，按此时长自动冷却。", "Used when a 429 error does not report an explicit reset timestamp.")}</span>
+
+          <div className="rt-slot-row rt-slot-row-tall">
+            <div className="rt-slot-row-stack">
+              <label className="rt-slot-row-label" htmlFor="rt-pool-threshold">
+                {tr("低额度提前避让", "Low-Quota Avoidance")}
+              </label>
+              <span className="rt-slot-row-sub">
+                {tr("剩余额度不高于此值时，新任务优先选其他槽位", "Prefer other slots once remaining quota drops to or below this %")}
+              </span>
+            </div>
+            <div className="rt-slot-num-control">
+              <input
+                id="rt-pool-threshold"
+                type="number"
+                min={0}
+                max={50}
+                className="rt-slot-num-input"
+                value={lowQuotaThresholdPct}
+                disabled={saving || strategy === "off"}
+                onChange={(e) => setLowQuotaThresholdPct(e.target.value)}
+              />
+              <span className="rt-slot-num-unit">%</span>
+            </div>
+          </div>
+
+          <div className="rt-slot-row rt-slot-row-tall">
+            <div className="rt-slot-row-stack">
+              <label className="rt-slot-row-label" htmlFor="rt-pool-cooldown">
+                {tr("默认限流冷却", "Default Cooldown")}
+              </label>
+              <span className="rt-slot-row-sub">
+                {tr("限流报错未附带重置时间时，按此时长暂停调度", "Cooldown duration when a 429 error omits an explicit reset time")}
+              </span>
+            </div>
+            <div className="rt-slot-num-control">
+              <input
+                id="rt-pool-cooldown"
+                type="number"
+                min={1}
+                max={180}
+                className="rt-slot-num-input"
+                value={defaultCooldownMinutes}
+                disabled={saving}
+                onChange={(e) => setDefaultCooldownMinutes(e.target.value)}
+              />
+              <span className="rt-slot-num-unit">{tr("分钟", "min")}</span>
+            </div>
           </div>
         </div>
 

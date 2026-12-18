@@ -1907,10 +1907,19 @@ export default function AgentRuntimeSettings({
 
                   <div className="rt-installed-actions">
                     {presetKey && (
-                      <select
-                        className="rt-pool-strategy-select"
+                      <SettingsSelect
                         aria-label={tr("{name} 轮换策略", "{name} rotation strategy", { name: displayTitle })}
+                        className="rt-pool-strategy-select"
                         value={policy.strategy}
+                        selectedLabel={
+                          policy.strategy === "smart_balance"
+                            ? tr("智能均衡", "Smart Balance")
+                            : policy.strategy === "fill_then_next"
+                              ? tr("用满再切", "Fill Then Next")
+                              : policy.strategy === "round_robin"
+                                ? tr("严格轮询", "Round-Robin")
+                                : tr("关闭轮换", "Rotation Off")
+                        }
                         disabled={poolSavingPreset === presetKey}
                         onChange={(e) => {
                           void savePoolPolicy(presetKey, { strategy: e.target.value as RuntimeRotationStrategy });
@@ -1920,7 +1929,7 @@ export default function AgentRuntimeSettings({
                         <option value="fill_then_next">{tr("用满再切", "Fill Then Next")}</option>
                         <option value="round_robin">{tr("严格轮询", "Round-Robin")}</option>
                         <option value="off">{tr("关闭轮换", "Rotation Off")}</option>
-                      </select>
+                      </SettingsSelect>
                     )}
 
                     {catalogEntry && presetKey && (
