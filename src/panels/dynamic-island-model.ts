@@ -156,6 +156,11 @@ export interface IslandCompactPillSyncPayload {
   rightPercent: number;
 }
 
+export interface IslandQuotaStatItem {
+  label: string;
+  value: string;
+}
+
 export interface IslandQuotaRingSummary {
   providerId: string;
   provider: RuntimeProviderRecord;
@@ -163,6 +168,8 @@ export interface IslandQuotaRingSummary {
   valueText: string;
   subLabel?: string;
   caption?: string;
+  metaRight?: string;
+  stats?: IslandQuotaStatItem[];
   percent?: number;
   tone: IslandTone;
   detail: string;
@@ -721,6 +728,13 @@ function cleanPlanLabelForRing(
   return cleaned.length > 8 ? cleaned.slice(0, 8) : cleaned;
 }
 
+function formatCompactTokenCount(tokens: number): string | undefined {
+  if (!Number.isFinite(tokens) || tokens <= 0) return undefined;
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 100_000 ? 0 : 1)}K`;
+  return `${Math.round(tokens)}`;
+}
+
 const UNAUTHENTICATED_HINT_RE = /\b(?:not\s+logged\s+in|unauthenticated|login\s+required|sign\s+in|auth(?:entication)?\s+required)\b|未登录|请先登录|尚未登录/i;
 
 export function summarizeRuntimeQuotaRings(
@@ -867,20 +881,46 @@ export function summarizeRuntimeQuotaRings(
       }
     }
 
+    const todayRuns = quota?.localUsage?.todayRuns ?? 0;
+    const monthRuns = quota?.localUsage?.monthRuns ?? 0;
+    const monthTokens = (quota?.localUsage?.monthInputTokens ?? 0) + (quota?.localUsage?.monthOutputTokens ?? 0);
+    const monthTokensText = formatCompactTokenCount(monthTokens);
+
     let caption: string | undefined;
-    if (percent === undefined) {
-      const todayRuns = quota?.localUsage?.todayRuns ?? 0;
-      const monthRuns = quota?.localUsage?.monthRuns ?? 0;
+    let metaRight: string | undefined;
+    let stats: IslandQuotaStatItem[] | undefined;
+
+    if (percent !== undefined) {
       if (todayRuns > 0) {
-        caption = tr("今日调用 {count} 次", "{count} runs today", { count: todayRuns });
-      } else if (monthRuns > 0) {
-        caption = tr("本月调用 {count} 次", "{count} runs this month", { count: monthRuns });
-      } else if (quota?.billingMode === "api_key") {
-        caption = tr("API Key 按量计费", "API Key pay-as-you-go");
-      } else if (provider.detectedVersion) {
+        metaRight = tr("今日 {count} 次", "{count} today", { count: todayRuns });
+      }
+    } else {
+      stats = [
+        {
+          label: tr("今日", "Today"),
+          value: tr("{count} 次", "{count}", { count: todayRuns }),
+        },
+        monthTokensText
+          ? {
+              label: tr("本月 Token", "Month"),
+              value: monthTokensText,
+            }
+          : {
+              label: tr("本月", "Month"),
+              value: tr("{count} 次", "{count}", { count: monthRuns }),
+            },
+      ];
+      if (provider.detectedVersion) {
         caption = `CLI v${provider.detectedVersion.replace(/^v/i, "")}`;
+      } else if (quota?.billingMode === "api_key") {
+        caption = tr("API 按量计费", "API pay-as-you-go");
       } else {
-        caption = tr("已连接就绪", "Connected & ready");
+        caption = tr("引擎已连接", "Connected");
+      }
+      if (quota?.billingMode === "api_key") {
+        metaRight = tr("按量", "BYOK");
+      } else if (quota?.billingMode === "subscription") {
+        metaRight = tr("订阅", "Plan");
       }
     }
 
@@ -891,6 +931,8 @@ export function summarizeRuntimeQuotaRings(
       valueText,
       ...(subLabel ? { subLabel } : {}),
       ...(caption ? { caption } : {}),
+      ...(metaRight ? { metaRight } : {}),
+      ...(stats ? { stats } : {}),
       percent,
       tone,
       detail,

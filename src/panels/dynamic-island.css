@@ -1012,36 +1012,37 @@
   justify-content: center;
 }
 
-/* ---------------- Builtin Module 1: Fixed-Height Apple Bento Engine Quota Board ---------------- */
+/* ---------------- Builtin Module 1: Uniform Fixed-Height Apple Bento Engine Quota Tiles ---------------- */
 .di-quota-board {
-  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
 .di-qb-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  align-items: stretch;
+  grid-auto-rows: 92px;
+  gap: 10px;
 }
 
 .di-qb-grid[data-cols="1"] {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* First-class frameless top-lit Apple glass tile — zero nested card-in-card double border! */
 .di-qb-tile {
   border: none;
-  background: rgba(255, 255, 255, 0.042);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.065);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.082) 0%, rgba(255, 255, 255, 0.044) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.095);
   color: inherit;
-  border-radius: 13px;
-  padding: 10px 11px;
+  border-radius: 18px;
+  height: 100%;
+  padding: 11px 13px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   text-align: left;
   cursor: pointer;
@@ -1049,8 +1050,8 @@
 }
 
 .di-qb-tile:is(:hover, [data-passive-hover="true"]) {
-  background: rgba(255, 255, 255, 0.082);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.122) 0%, rgba(255, 255, 255, 0.068) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
 }
 
 .di-qb-head {
@@ -1059,6 +1060,7 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .di-qb-engine {
@@ -1069,19 +1071,19 @@
 }
 
 .di-qb-name {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: rgba(255, 255, 255, 0.92);
+  color: rgba(255, 255, 255, 0.94);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .di-qb-pct {
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 660;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   color: rgba(255, 255, 255, 0.95);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -1092,17 +1094,65 @@
 .di-qb-pct[data-tone="danger"] { color: #ff7b72; }
 .di-qb-pct[data-tone="accent"] { color: #64d2ff; }
 
-.di-qb-single {
+.di-qb-bar-wrap {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 7px;
+  align-items: center;
   flex: 1;
+}
+
+.di-qb-foot-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 .di-qb-caption {
   font-size: 10.5px;
-  color: rgba(235, 235, 245, 0.48);
+  color: rgba(235, 235, 245, 0.5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.di-qb-meta-right {
+  font-size: 10.5px;
+  font-weight: 520;
+  color: rgba(235, 235, 245, 0.44);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* Telemetry stat pair for ready / BYOK / plan engines (zero fake progress bars) */
+.di-qb-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  flex: 1;
+}
+
+.di-qb-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.di-qb-stat-val {
+  font-size: 13.5px;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+  color: rgba(255, 255, 255, 0.9);
+  white-space: nowrap;
+}
+
+.di-qb-stat-lbl {
+  font-size: 10px;
+  color: rgba(235, 235, 245, 0.44);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1111,7 +1161,7 @@
 .di-qb-pools {
   display: flex;
   flex-direction: column;
-  gap: 6.5px;
+  gap: 7px;
   flex: 1;
   justify-content: center;
 }
@@ -1171,14 +1221,14 @@
 
 .di-qb-bar {
   width: 100%;
-  height: 3.5px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.09);
   overflow: hidden;
 }
 
 .di-qb-bar-lg {
-  height: 5px;
+  height: 6px;
 }
 
 .di-qb-bar-fill {
@@ -1206,16 +1256,10 @@
   background: #ff453a;
 }
 
-.di-qb-bar-ready {
-  width: 100%;
-  opacity: 0.36;
-  box-shadow: none !important;
-}
-
 .di-qb-status-state {
   display: inline-flex;
   align-items: center;
-  gap: 4.5px;
+  gap: 5px;
   font-size: 11px;
   font-weight: 560;
   color: rgba(235, 235, 245, 0.68);
@@ -1228,8 +1272,8 @@
 .di-qb-status-state[data-tone="danger"] { color: #ff7b72; }
 
 .di-qb-status-dot {
-  width: 5px;
-  height: 5px;
+  width: 5.5px;
+  height: 5.5px;
 }
 
 /* Shared mini ring styles (compact wing & plugin ring-grid templates) */
