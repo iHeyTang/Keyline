@@ -64,7 +64,11 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 }
 
 :root[data-web-shell="true"] .pp-shell-header {
-  padding-left: 16px;
+  padding-left: 18px;
+}
+
+:root[data-web-shell="true"] .pp-shell-header:has(.pp-shell-header-leading) {
+  padding-left: 12px;
 }
 
 /* Initial Suspense Loading State */

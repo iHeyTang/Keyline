@@ -310,3 +310,14 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   assert.match(drawerSrc, /const isSettled = state\.key === contextKey;/);
   assert.match(drawerSrc, /if \(reqSeqRef\.current !== seq\) return;/);
 });
+
+test("shell header aligns leading controls with DeskListSidebar head padding while giving title-only headers breathing room", () => {
+  const deskShellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
+  const webShellCss = fs.readFileSync(path.join(repoRoot, "src/web/web-shell.css"), "utf8");
+
+  assert.match(deskShellCss, /\.pp-shell-header\s*\{[\s\S]*?padding:\s*0 0 0 18px;/);
+  assert.match(deskShellCss, /\.pp-shell-header:has\(\.pp-shell-header-leading\)\s*\{\s*padding-left:\s*12px;\s*\}/);
+  assert.match(deskShellCss, /\.pp-list-rail-head\s*\{[\s\S]*?padding:\s*12px 12px 8px;/);
+  assert.match(webShellCss, /:root\[data-web-shell="true"\] \.pp-shell-header\s*\{\s*padding-left:\s*18px;\s*\}/);
+  assert.match(webShellCss, /:root\[data-web-shell="true"\] \.pp-shell-header:has\(\.pp-shell-header-leading\)\s*\{\s*padding-left:\s*12px;\s*\}/);
+});
