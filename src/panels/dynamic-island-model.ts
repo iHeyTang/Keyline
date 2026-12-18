@@ -162,6 +162,7 @@ export interface IslandQuotaRingSummary {
   shortName: string;
   valueText: string;
   subLabel?: string;
+  caption?: string;
   percent?: number;
   tone: IslandTone;
   detail: string;
@@ -511,7 +512,7 @@ export function convertSystemNotificationToIslandAlert(
         : 500;
   const durationMs = payload.kind === "approval" || payload.kind === "decision"
     ? 22_000
-    : 8_500;
+    : 6_000;
   return {
     id: `sys:${payload.id}`,
     source: "system",
@@ -866,12 +867,30 @@ export function summarizeRuntimeQuotaRings(
       }
     }
 
+    let caption: string | undefined;
+    if (percent === undefined) {
+      const todayRuns = quota?.localUsage?.todayRuns ?? 0;
+      const monthRuns = quota?.localUsage?.monthRuns ?? 0;
+      if (todayRuns > 0) {
+        caption = tr("今日调用 {count} 次", "{count} runs today", { count: todayRuns });
+      } else if (monthRuns > 0) {
+        caption = tr("本月调用 {count} 次", "{count} runs this month", { count: monthRuns });
+      } else if (quota?.billingMode === "api_key") {
+        caption = tr("API Key 按量计费", "API Key pay-as-you-go");
+      } else if (provider.detectedVersion) {
+        caption = `CLI v${provider.detectedVersion.replace(/^v/i, "")}`;
+      } else {
+        caption = tr("已连接就绪", "Connected & ready");
+      }
+    }
+
     summaries.push({
       providerId: provider.id,
       provider,
       shortName: shortName.slice(0, 10),
       valueText,
       ...(subLabel ? { subLabel } : {}),
+      ...(caption ? { caption } : {}),
       percent,
       tone,
       detail,
@@ -969,8 +988,8 @@ export function resolveIslandStageGeometry(params: {
     : toEvenPx(Math.min(Math.max(196, leftW + rightW + 30), Math.min(340, clampedExpandedW)));
 
   const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
-  const peekShellWidth = toEvenPx(Math.min(Math.max(410, baseNotch + 220), clampedExpandedW));
-  const peekShellHeight = metrics.hasNotch ? Math.max(barHeight + 58, 92) : Math.max(barHeight + 52, 76);
+  const peekShellWidth = toEvenPx(Math.min(Math.max(396, baseNotch + 210), clampedExpandedW));
+  const peekShellHeight = metrics.hasNotch ? Math.max(barHeight + 40, 76) : Math.max(barHeight + 24, 54);
 
   const compactStageWidth = toEvenPx(Math.min(expandedStageWidth, collapsedShellWidth + ISLAND_COMPACT_EAR_PAD * 2));
   const compactStageHeight = barHeight;

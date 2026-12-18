@@ -87,12 +87,13 @@
 .di-shell[data-native-shell="true"] .di-layer-peek {
   left: 50%;
   right: auto;
-  width: var(--di-peek-w, 410px);
-  transform: translate3d(-50%, -6px, 0) scale(0.98);
+  width: var(--di-peek-w, 396px);
+  height: var(--di-peek-h, 54px);
+  transform: translate3d(-50%, -4px, 0) scale(0.985);
   transform-origin: top center;
   transition:
-    opacity 100ms ease-out,
-    transform 130ms ease-out;
+    opacity 95ms ease-out,
+    transform 120ms ease-out;
 }
 
 .di-shell[data-native-shell="true"][data-mode="peek"] .di-layer-peek {
@@ -100,16 +101,16 @@
   transform: translate3d(-50%, 0, 0) scale(1);
   pointer-events: auto;
   transition:
-    opacity 170ms ease-out 45ms,
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 35ms;
+    opacity 150ms ease-out 25ms,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1) 20ms;
 }
 
 .di-shell[data-native-shell="true"] .di-layer-expanded {
-  transform: translate3d(-50%, -8px, 0) scale(0.975);
+  transform: translate3d(-50%, -4px, 0) scale(0.982);
   transition:
-    opacity 105ms ease-out,
-    transform 135ms ease-out,
-    visibility 0ms linear 115ms;
+    opacity 100ms ease-out,
+    transform 125ms ease-out,
+    visibility 0ms linear 105ms;
 }
 
 .di-shell[data-native-shell="true"][data-mode="expanded"] .di-layer-expanded {
@@ -118,8 +119,8 @@
   pointer-events: auto;
   transform: translate3d(-50%, 0, 0) scale(1);
   transition:
-    opacity 185ms ease-out 45ms,
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1) 35ms,
+    opacity 170ms ease-out 18ms,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 15ms,
     visibility 0ms linear 0ms;
 }
 
@@ -368,12 +369,21 @@
   top: 0;
   left: 0;
   right: 0;
-  padding: 0 14px 11px;
+  height: var(--di-peek-h, 54px);
+  padding: 0 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   box-sizing: border-box;
   opacity: 0;
   transform: translateY(-4px) scale(0.97);
   pointer-events: none;
   transition: opacity 140ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.di-layer-peek[data-has-notch="true"] {
+  justify-content: flex-end;
+  padding-bottom: 10px;
 }
 
 .di-shell[data-mode="peek"] .di-layer-peek {
@@ -384,7 +394,8 @@
 }
 
 .di-peek-notch-pad {
-  height: calc(var(--di-bar-h, 24px) - 4px);
+  height: calc(var(--di-bar-h, 34px) - 8px);
+  flex-shrink: 0;
 }
 
 .di-peek-row {
@@ -392,7 +403,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 8px;
+  min-width: 0;
 }
 
 .di-peek-main {
@@ -509,11 +520,11 @@
 
 .di-expanded {
   width: 100%;
-  padding: 12px 16px 16px;
+  padding: 8px 16px 15px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
   max-height: min(650px, calc(100vh - 84px));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1195,60 +1206,19 @@
   background: #ff453a;
 }
 
-/* Compact 1-line inline status footer for ready/BYOK/plan engines (zero wasted rings) */
-.di-qb-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding-top: 7px;
-  border-top: 0.5px solid rgba(255, 255, 255, 0.06);
-}
-
-.di-qb-strip[data-solo="true"] {
-  padding-top: 0;
-  border-top: none;
-}
-
-.di-qb-status-chip {
-  flex: 1 1 120px;
-  min-width: 0;
-  border: none;
-  background: rgba(255, 255, 255, 0.032);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.055);
-  color: inherit;
-  border-radius: 10px;
-  padding: 5.5px 9px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  transition: background 120ms ease, box-shadow 120ms ease;
-}
-
-.di-qb-status-chip:is(:hover, [data-passive-hover="true"]) {
-  background: rgba(255, 255, 255, 0.075);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.11);
-}
-
-.di-qb-status-name {
-  font-size: 11px;
-  font-weight: 560;
-  color: rgba(255, 255, 255, 0.86);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 1;
-  text-align: left;
+.di-qb-bar-ready {
+  width: 100%;
+  opacity: 0.36;
+  box-shadow: none !important;
 }
 
 .di-qb-status-state {
   display: inline-flex;
   align-items: center;
   gap: 4.5px;
-  font-size: 10.5px;
-  font-weight: 540;
-  color: rgba(235, 235, 245, 0.62);
+  font-size: 11px;
+  font-weight: 560;
+  color: rgba(235, 235, 245, 0.68);
   flex-shrink: 0;
 }
 

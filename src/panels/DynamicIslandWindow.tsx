@@ -1655,135 +1655,130 @@ export function DynamicIslandWindow() {
       );
     }
 
-    const metered = quotaRings.filter((r) => r.percent !== undefined);
-    const statusOnly = quotaRings.filter((r) => r.percent === undefined);
-    const visibleMetered = span === "half" ? metered.slice(0, 2) : metered.slice(0, 4);
-    const visibleStatus = span === "half" ? statusOnly.slice(0, 2) : statusOnly.slice(0, 4);
-    const cols = span === "half" || visibleMetered.length <= 1 ? 1 : 2;
+    const visibleEngines = span === "half" ? quotaRings.slice(0, 3) : quotaRings.slice(0, 6);
+    const cols = span === "half" || visibleEngines.length <= 1 ? 1 : 2;
 
     return (
       <div className="di-apple-card di-quota-board">
-        {visibleMetered.length > 0 && (
-          <div className="di-qb-grid" data-cols={cols}>
-            {visibleMetered.map((engine: IslandQuotaRingSummary) => {
-              const groups = engine.groups ?? [];
-              const isMultiPool = groups.length > 1;
-              const singleGroupWindows = !isMultiPool ? (groups[0]?.windows ?? []) : [];
-              const pct = engine.percent ?? 0;
-              const singleBarWidth = pct > 0 ? Math.max(5, Math.min(100, pct)) : 0;
+        <div className="di-qb-grid" data-cols={cols}>
+          {visibleEngines.map((engine: IslandQuotaRingSummary) => {
+            const hasPct = engine.percent !== undefined;
+            const groups = engine.groups ?? [];
+            const isMultiPool = hasPct && groups.length > 1;
+            const singleGroupWindows = hasPct && !isMultiPool ? (groups[0]?.windows ?? []) : [];
+            const pct = engine.percent ?? 0;
+            const singleBarWidth = pct > 0 ? Math.max(5, Math.min(100, pct)) : 0;
 
-              return (
-                <button
-                  key={engine.providerId}
-                  type="button"
-                  className="di-qb-tile"
-                  data-tone={engine.tone}
-                  title={engine.detail}
-                  onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
-                >
-                  <div className="di-qb-head">
-                    <span className="di-qb-engine">
-                      <RuntimeEngineIcon provider={engine.provider} size={15} />
-                      <span className="di-qb-name">{engine.shortName}</span>
-                    </span>
-                    <span className="di-qb-pct" data-tone={engine.tone}>
-                      {engine.valueText}
-                    </span>
-                  </div>
-
-                  {isMultiPool ? (
-                    <div className="di-qb-pools">
-                      {groups.slice(0, 2).map((grp, gi) => {
-                        const poolW = grp.effectivePercent > 0 ? Math.max(5, Math.min(100, grp.effectivePercent)) : 0;
-                        return (
-                          <div key={grp.label ?? gi} className="di-qb-pool">
-                            <div className="di-qb-pool-top">
-                              <span className="di-qb-pool-name">{grp.label}</span>
-                              <span className="di-qb-pool-wins">
-                                {grp.windows.map((w, wi) => (
-                                  <span key={`${w.label}-${wi}`} className="di-qb-win-chip">
-                                    <span className="di-qb-win-lbl">{w.label}</span>
-                                    <span className="di-qb-win-val" data-tone={w.tone}>{w.valueText}</span>
-                                  </span>
-                                ))}
-                              </span>
-                            </div>
-                            <div className="di-qb-bar">
-                              <span
-                                className="di-qb-bar-fill"
-                                data-tone={grp.tone}
-                                style={{ width: `${poolW}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : singleGroupWindows.length > 1 ? (
-                    <div className="di-qb-pools">
-                      {singleGroupWindows.slice(0, 2).map((w, wi) => {
-                        const winW = w.percent > 0 ? Math.max(5, Math.min(100, w.percent)) : 0;
-                        return (
-                          <div key={`${w.label}-${wi}`} className="di-qb-pool">
-                            <div className="di-qb-pool-top">
-                              <span className="di-qb-pool-name">
-                                {tr("{win} 窗口", "{win} window", { win: w.label })}
-                              </span>
-                              <span className="di-qb-win-val" data-tone={w.tone}>{w.valueText}</span>
-                            </div>
-                            <div className="di-qb-bar">
-                              <span
-                                className="di-qb-bar-fill"
-                                data-tone={w.tone}
-                                style={{ width: `${winW}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="di-qb-single">
-                      <div className="di-qb-bar di-qb-bar-lg">
-                        <span
-                          className="di-qb-bar-fill"
-                          data-tone={engine.tone}
-                          style={{ width: `${singleBarWidth}%` }}
-                        />
-                      </div>
-                      <div className="di-qb-caption">
-                        {singleGroupWindows[0]?.label
-                          ? tr("{win} 窗口剩余", "{win} window remaining", { win: singleGroupWindows[0].label })
-                          : tr("当前周期剩余", "Current cycle remaining")}
-                      </div>
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {visibleStatus.length > 0 && (
-          <div className="di-qb-strip" data-solo={visibleMetered.length === 0 ? "true" : undefined}>
-            {visibleStatus.map((engine) => (
+            return (
               <button
                 key={engine.providerId}
                 type="button"
-                className="di-qb-status-chip"
+                className="di-qb-tile"
+                data-tone={engine.tone}
+                data-kind={hasPct ? "metered" : "status"}
                 title={engine.detail}
                 onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
               >
-                <RuntimeEngineIcon provider={engine.provider} size={13} />
-                <span className="di-qb-status-name">{engine.shortName}</span>
-                <span className="di-qb-status-state" data-tone={engine.tone}>
-                  <span className="di-dot di-qb-status-dot" data-tone={engine.tone} />
-                  <span>{engine.valueText}</span>
-                </span>
+                <div className="di-qb-head">
+                  <span className="di-qb-engine">
+                    <RuntimeEngineIcon provider={engine.provider} size={15} />
+                    <span className="di-qb-name">{engine.shortName}</span>
+                  </span>
+                  {hasPct ? (
+                    <span className="di-qb-pct" data-tone={engine.tone}>
+                      {engine.valueText}
+                    </span>
+                  ) : (
+                    <span className="di-qb-status-state" data-tone={engine.tone}>
+                      <span className="di-dot di-qb-status-dot" data-tone={engine.tone} />
+                      <span>{engine.valueText}</span>
+                    </span>
+                  )}
+                </div>
+
+                {!hasPct ? (
+                  <div className="di-qb-single">
+                    <div className="di-qb-bar">
+                      <span
+                        className="di-qb-bar-fill di-qb-bar-ready"
+                        data-tone={engine.tone}
+                      />
+                    </div>
+                    <div className="di-qb-caption">
+                      {engine.caption || tr("已连接就绪", "Connected & ready")}
+                    </div>
+                  </div>
+                ) : isMultiPool ? (
+                  <div className="di-qb-pools">
+                    {groups.slice(0, 2).map((grp, gi) => {
+                      const poolW = grp.effectivePercent > 0 ? Math.max(5, Math.min(100, grp.effectivePercent)) : 0;
+                      return (
+                        <div key={grp.label ?? gi} className="di-qb-pool">
+                          <div className="di-qb-pool-top">
+                            <span className="di-qb-pool-name">{grp.label}</span>
+                            <span className="di-qb-pool-wins">
+                              {grp.windows.map((w, wi) => (
+                                <span key={`${w.label}-${wi}`} className="di-qb-win-chip">
+                                  <span className="di-qb-win-lbl">{w.label}</span>
+                                  <span className="di-qb-win-val" data-tone={w.tone}>{w.valueText}</span>
+                                </span>
+                              ))}
+                            </span>
+                          </div>
+                          <div className="di-qb-bar">
+                            <span
+                              className="di-qb-bar-fill"
+                              data-tone={grp.tone}
+                              style={{ width: `${poolW}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : singleGroupWindows.length > 1 ? (
+                  <div className="di-qb-pools">
+                    {singleGroupWindows.slice(0, 2).map((w, wi) => {
+                      const winW = w.percent > 0 ? Math.max(5, Math.min(100, w.percent)) : 0;
+                      return (
+                        <div key={`${w.label}-${wi}`} className="di-qb-pool">
+                          <div className="di-qb-pool-top">
+                            <span className="di-qb-pool-name">
+                              {tr("{win} 窗口", "{win} window", { win: w.label })}
+                            </span>
+                            <span className="di-qb-win-val" data-tone={w.tone}>{w.valueText}</span>
+                          </div>
+                          <div className="di-qb-bar">
+                            <span
+                              className="di-qb-bar-fill"
+                              data-tone={w.tone}
+                              style={{ width: `${winW}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="di-qb-single">
+                    <div className="di-qb-bar di-qb-bar-lg">
+                      <span
+                        className="di-qb-bar-fill"
+                        data-tone={engine.tone}
+                        style={{ width: `${singleBarWidth}%` }}
+                      />
+                    </div>
+                    <div className="di-qb-caption">
+                      {singleGroupWindows[0]?.label
+                        ? tr("{win} 窗口剩余", "{win} window remaining", { win: singleGroupWindows[0].label })
+                        : tr("当前周期剩余", "Current cycle remaining")}
+                    </div>
+                  </div>
+                )}
               </button>
-            ))}
-          </div>
-        )}
+            );
+          })}
+        </div>
       </div>
     );
   };
@@ -2146,6 +2141,7 @@ export function DynamicIslandWindow() {
     "--di-bar-h": `${stageGeom.barHeight}px`,
     "--di-expanded-w": `${expandedPanelWidth}px`,
     "--di-peek-w": `${stageGeom.peekShellWidth}px`,
+    "--di-peek-h": `${stageGeom.peekShellHeight}px`,
     "--di-ear-r": windowMode === "expanded" ? "15px" : windowMode === "peek" ? "12px" : "10px",
   } as CSSProperties;
 
@@ -2221,7 +2217,11 @@ export function DynamicIslandWindow() {
 
           {/* Layer 2: Peek Alert */}
           {peekAlert && (
-            <div className="di-layer-peek" aria-hidden={windowMode !== "peek"}>
+            <div
+              className="di-layer-peek"
+              data-has-notch={metrics.hasNotch ? "true" : "false"}
+              aria-hidden={windowMode !== "peek"}
+            >
               {metrics.hasNotch && <div className="di-peek-notch-pad" aria-hidden="true" />}
               <div className="di-peek-row">
                 <button
@@ -2249,43 +2249,37 @@ export function DynamicIslandWindow() {
                     )}
                   </div>
                 </button>
-                <div className="di-peek-actions">
-                  {peekApproval && peekApprovalPrimaryOpt && (
-                    <button
-                      type="button"
-                      disabled={resolvingApprovalId === peekApproval.id}
-                      className="di-act-pill"
-                      data-tone={isRejectApprovalOption(peekApprovalPrimaryOpt) ? "danger" : "ok"}
-                      onClick={() => void handleResolveApproval(peekApproval, peekApprovalPrimaryOpt)}
-                    >
-                      {peekApprovalPrimaryOpt.label}
-                    </button>
-                  )}
-                  {!peekApproval && peekAlert.actions?.slice(0, 1).map((btn) => (
-                    <button
-                      key={btn.id}
-                      type="button"
-                      className="di-act-pill"
-                      data-tone={btn.tone ?? "accent"}
-                      onClick={() => {
-                        if (peekAlert.pluginSlug && peekAlert.widgetId) {
-                          void executePluginAction(peekAlert.pluginSlug, peekAlert.widgetId, btn.action);
-                        }
-                        dismissAlert(peekAlert);
-                      }}
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className="di-dismiss-btn"
-                    aria-label={tr("关闭提醒", "Dismiss alert")}
-                    onClick={() => dismissAlert(peekAlert)}
-                  >
-                    ×
-                  </button>
-                </div>
+                {(peekApproval && peekApprovalPrimaryOpt) || (!peekApproval && peekAlert.actions && peekAlert.actions.length > 0) ? (
+                  <div className="di-peek-actions">
+                    {peekApproval && peekApprovalPrimaryOpt && (
+                      <button
+                        type="button"
+                        disabled={resolvingApprovalId === peekApproval.id}
+                        className="di-act-pill"
+                        data-tone={isRejectApprovalOption(peekApprovalPrimaryOpt) ? "danger" : "ok"}
+                        onClick={() => void handleResolveApproval(peekApproval, peekApprovalPrimaryOpt)}
+                      >
+                        {peekApprovalPrimaryOpt.label}
+                      </button>
+                    )}
+                    {!peekApproval && peekAlert.actions?.slice(0, 1).map((btn) => (
+                      <button
+                        key={btn.id}
+                        type="button"
+                        className="di-act-pill"
+                        data-tone={btn.tone ?? "accent"}
+                        onClick={() => {
+                          if (peekAlert.pluginSlug && peekAlert.widgetId) {
+                            void executePluginAction(peekAlert.pluginSlug, peekAlert.widgetId, btn.action);
+                          }
+                          dismissAlert(peekAlert);
+                        }}
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             </div>
           )}
