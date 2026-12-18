@@ -333,7 +333,6 @@ export function ToolsWorkspaceView({
 
   useEffect(() => {
     if (!launchRequest?.toolId) return;
-    lastAutoExpandedProjectToolRef.current = null;
     setShortcutsActive(false);
     setSelectedId(launchRequest.toolId);
     writeStoredToolId(launchRequest.toolId);
