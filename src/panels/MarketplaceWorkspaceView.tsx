@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button } from "../../packages/ui/index.js";
-import type { Organization } from "../../packages/agent/protocol.ts";
+import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
+import type { KeylinePluginRecord, Organization } from "../../packages/agent/protocol.ts";
 import type {
   InstalledTemplateRecord,
   KpackCategory,
@@ -127,7 +128,7 @@ export function MarketplaceWorkspaceView({
   onOpenCloudSignIn,
   onManageSpace,
 }: MarketplaceWorkspaceViewProps) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
   const [tab, setTab] = useState<MarketplaceTab>("discover");
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState(initialKind || "all");
@@ -147,7 +148,9 @@ export function MarketplaceWorkspaceView({
   const [mineItems, setMineItems] = useState<MarketplaceCatalogItem[]>([]);
   const [installedRecords, setInstalledRecords] = useState<InstalledTemplateRecord[]>([]);
   const [availableUpdates, setAvailableUpdates] = useState<SpaceTemplateUpdateAvailable[]>([]);
-  const [installedPluginsBySlug, setInstalledPluginsBySlug] = useState<Record<string, string>>({});
+  const [installedPlugins, setInstalledPlugins] = useState<KeylinePluginRecord[]>([]);
+  const [installedPluginsBySlug, setInstalledPluginsBySlug] = useState<Record<string, KeylinePluginRecord>>({});
+  const [cloudPluginsBySlug, setCloudPluginsBySlug] = useState<Record<string, MarketplaceCatalogItem>>({});
   const [detachedSpaceIds, setDetachedSpaceIds] = useState<Set<string>>(() => new Set());
   const [cloudReachable, setCloudReachable] = useState(true);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
@@ -164,12 +167,14 @@ export function MarketplaceWorkspaceView({
     setLoading(true);
     setActionError(null);
     try {
-      const pluginsPromise = workspaceRpc<Array<{ slug: string; version: string }>>("plugins_list")
+      const pluginsPromise = workspaceRpc<KeylinePluginRecord[]>("plugins_list")
         .then((list) => {
-          const map: Record<string, string> = {};
-          for (const p of Array.isArray(list) ? list : []) {
-            if (p?.slug && p?.version) map[p.slug] = p.version;
+          const valid = Array.isArray(list) ? list.filter((p) => Boolean(p?.slug && p?.manifest)) : [];
+          const map: Record<string, KeylinePluginRecord> = {};
+          for (const p of valid) {
+            map[p.slug] = p;
           }
+          setInstalledPlugins(valid);
           setInstalledPluginsBySlug(map);
         })
         .catch(() => {});
@@ -182,9 +187,19 @@ export function MarketplaceWorkspaceView({
           officialOnly: tab === "official",
           sort: sortMode,
         });
-        setCatalog(res.items ?? []);
+        const nextItems = res.items ?? [];
+        setCatalog(nextItems);
         setCloudReachable(res.cloudReachable !== false);
         setCloudNotice(res.cloudError ?? null);
+        if (nextItems.some((i) => i.kind === "plugin")) {
+          setCloudPluginsBySlug((prev) => {
+            const next = { ...prev };
+            for (const i of nextItems) {
+              if (i.kind === "plugin") next[i.slug] = i;
+            }
+            return next;
+          });
+        }
       } else if (tab === "space") {
         if (!cloudSignedIn || !activeSpaceId) {
           setSpaceItems([]);
@@ -206,8 +221,21 @@ export function MarketplaceWorkspaceView({
         );
         setMineItems(res.items ?? []);
       } else if (tab === "installed") {
-        const res = await workspaceRpc<{ records: InstalledTemplateRecord[] }>("marketplace_installed_list");
+        const [res, cloudPlugRes] = await Promise.all([
+          workspaceRpc<{ records: InstalledTemplateRecord[] }>("marketplace_installed_list"),
+          workspaceRpc<MarketplaceCatalogListResult>("marketplace_catalog_list", {
+            kind: "plugin",
+            limit: 50,
+          }).catch(() => null),
+        ]);
         setInstalledRecords(res.records ?? []);
+        if (cloudPlugRes?.items) {
+          const cloudMap: Record<string, MarketplaceCatalogItem> = {};
+          for (const item of cloudPlugRes.items) {
+            if (item.kind === "plugin") cloudMap[item.slug] = item;
+          }
+          setCloudPluginsBySlug(cloudMap);
+        }
         if (cloudSignedIn) {
           const upd = await workspaceRpc<{
             updates: SpaceTemplateUpdateAvailable[];
@@ -531,7 +559,9 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-grid">
               {catalog.map((item) => {
                 const chips = summarizeCountsChips(item.counts, tr);
-                const localPluginVer = item.kind === "plugin" ? installedPluginsBySlug[item.slug] : undefined;
+                const localPluginVer = item.kind === "plugin"
+                  ? installedPluginsBySlug[item.slug]?.manifest.version
+                  : undefined;
                 const pluginVersionState = item.kind === "plugin"
                   ? resolvePluginVersionState(item.version, localPluginVer)
                   : "not_installed";
@@ -713,7 +743,9 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-grid">
               {spaceItems.map((item) => {
                 const chips = summarizeCountsChips(item.counts, tr);
-                const localPluginVer = item.kind === "plugin" ? installedPluginsBySlug[item.slug] : undefined;
+                const localPluginVer = item.kind === "plugin"
+                  ? installedPluginsBySlug[item.slug]?.manifest.version
+                  : undefined;
                 const pluginVersionState = item.kind === "plugin"
                   ? resolvePluginVersionState(item.version, localPluginVer)
                   : "not_installed";
@@ -936,21 +968,47 @@ export function MarketplaceWorkspaceView({
           )
         )}
 
-        {tab === "installed" && (
-          installedRecords.length === 0 ? (
-            <div className="kl-market-empty">
-              <div className="kl-market-empty-title">{tr("还没有通过模板广场安装的记录", "No templates installed from the Marketplace yet")}</div>
-              <div>
-                {tr(
-                  "去「发现广场」或「官方精选」挑一套套件一键 Remix，安装后你可以在这里追溯来源并二次打包分享。",
-                  "Pick a bundle from Discover or Official Picks to Remix in one click. Installed items appear here so you can trace their source and remix again.",
-                )}
+        {tab === "installed" && (() => {
+          const trackedPluginSlugs = new Set<string>();
+          for (const rec of installedRecords) {
+            if (rec.templateKind === "plugin") {
+              const slug = rec.entityIds.plugins?.[0] || rec.templateSlug;
+              if (slug) trackedPluginSlugs.add(slug);
+            }
+          }
+          const extraLocalPlugins = installedPlugins.filter((p) => !trackedPluginSlugs.has(p.slug));
+          const hasAnyInstalled = installedRecords.length > 0 || extraLocalPlugins.length > 0;
+
+          if (!hasAnyInstalled) {
+            return (
+              <div className="kl-market-empty">
+                <div className="kl-market-empty-title">{tr("还没有已安装的插件或模板", "No installed plugins or templates yet")}</div>
+                <div>
+                  {tr(
+                    "去「发现广场」或「官方精选」安装能力插件或一键 Remix 套件，安装后可在这里查看版本、检查更新或打包分享。",
+                    "Install plugins or Remix bundles from Discover or Official Picks. Installed items appear here so you can check versions, update, or share.",
+                  )}
+                </div>
               </div>
-            </div>
-          ) : (
+            );
+          }
+
+          return (
             <div className="kl-market-grid">
               {installedRecords.map((rec) => {
-                const pendingUpdate =
+                const isStandalonePluginRec = rec.templateKind === "plugin";
+                const pluginSlug = isStandalonePluginRec
+                  ? (rec.entityIds.plugins?.[0] || rec.templateSlug)
+                  : undefined;
+                const livePlugin = pluginSlug ? installedPluginsBySlug[pluginSlug] : undefined;
+                const localizedManifest = livePlugin ? localizePluginManifest(livePlugin.manifest, locale) : undefined;
+                const cloudPlugin = pluginSlug ? cloudPluginsBySlug[pluginSlug] : undefined;
+                const liveVersion = localizedManifest?.version || rec.version;
+                const cloudVersionState = isStandalonePluginRec && livePlugin && cloudPlugin
+                  ? resolvePluginVersionState(cloudPlugin.version, liveVersion)
+                  : "not_installed";
+
+                const pendingSpaceUpdate =
                   rec.originScope === "space" && rec.originSpaceId
                     ? availableUpdates.find(
                         (u) =>
@@ -959,12 +1017,23 @@ export function MarketplaceWorkspaceView({
                       )
                     : undefined;
                 const isOriginDetached = Boolean(rec.originSpaceId && detachedSpaceIds.has(rec.originSpaceId));
+                const cardIcon = livePlugin?.iconDataUrl || cloudPlugin?.icon;
+                const cardTitle = localizedManifest?.name || rec.templateTitle;
+                const cardSummary = localizedManifest?.tagline || cloudPlugin?.summary;
+                const cardDate = livePlugin?.updatedAt || livePlugin?.installedAt || rec.installedAt;
+
                 return (
                 <article key={rec.id} className="kl-market-card">
                   <div className="kl-market-card-head">
-                    <div className="kl-market-card-icon">⑂</div>
+                    <div
+                      className="kl-market-card-icon"
+                      data-has-image={cardIcon?.startsWith("data:image/") ? "true" : "false"}
+                      aria-hidden="true"
+                    >
+                      {renderMarketplaceIcon(cardIcon, rec.templateKind)}
+                    </div>
                     <div className="kl-market-card-head-main">
-                      <div className="kl-market-card-title">{rec.templateTitle}</div>
+                      <div className="kl-market-card-title">{cardTitle}</div>
                       <div className="kl-market-card-meta">
                         <span className="kl-market-badge" data-tone="accent">
                           {getKindLabel(rec.templateKind, tr)}
@@ -978,99 +1047,229 @@ export function MarketplaceWorkspaceView({
                                 })}
                           </span>
                         )}
-                        {pendingUpdate && (
-                          <span className="kl-market-badge" data-tone="warn">
-                            {tr("有新版 v{v}", "Update v{v}", { v: pendingUpdate.latestVersion })}
-                          </span>
+                        {isStandalonePluginRec && !livePlugin && (
+                          <span className="kl-market-badge">{tr("已卸载", "Uninstalled")}</span>
                         )}
-                        <span>v{rec.version}</span>
-                        {rec.authorName && <span>{tr("· 原作者 {name}", "· by {name}", { name: rec.authorName })}</span>}
+                        {isStandalonePluginRec && livePlugin && !livePlugin.enabled && (
+                          <span className="kl-market-badge">{tr("已停用", "Disabled")}</span>
+                        )}
+                        {pendingSpaceUpdate ? (
+                          <span className="kl-market-badge" data-tone="warn">
+                            {tr("有新版 v{v}", "Update v{v}", { v: pendingSpaceUpdate.latestVersion })}
+                          </span>
+                        ) : cloudVersionState === "upgrade" && cloudPlugin ? (
+                          <span className="kl-market-badge" data-tone="warn">
+                            {tr("有新版 v{v}", "Update v{v}", { v: cloudPlugin.version })}
+                          </span>
+                        ) : cloudVersionState === "up_to_date" ? (
+                          <span className="kl-market-badge" data-tone="official">
+                            {tr("已是最新", "Up to Date")}
+                          </span>
+                        ) : cloudVersionState === "local_newer" ? (
+                          <span className="kl-market-badge">
+                            {tr("本地版本更新", "Newer Local")}
+                          </span>
+                        ) : null}
+                        <span>v{liveVersion}</span>
+                        {rec.authorName && <span>{tr("· {name}", "· {name}", { name: rec.authorName })}</span>}
                       </div>
                     </div>
                   </div>
-                  <div className="kl-market-chips">
-                    {rec.entityIds.partners.length > 0 && (
-                      <span className="kl-market-chip">
-                        {tr("{n} 伙伴", rec.entityIds.partners.length === 1 ? "{n} Partner" : "{n} Partners", { n: rec.entityIds.partners.length })}
-                      </span>
-                    )}
-                    {rec.entityIds.playbooks.length > 0 && (
-                      <span className="kl-market-chip">
-                        {tr("{n} 指令", rec.entityIds.playbooks.length === 1 ? "{n} Quick Action" : "{n} Quick Actions", { n: rec.entityIds.playbooks.length })}
-                      </span>
-                    )}
-                    {rec.entityIds.tools.length > 0 && (
-                      <span className="kl-market-chip">
-                        {tr("{n} 小工具", rec.entityIds.tools.length === 1 ? "{n} Micro-Tool" : "{n} Micro-Tools", { n: rec.entityIds.tools.length })}
-                      </span>
-                    )}
-                    {rec.entityIds.skills.length > 0 && (
-                      <span className="kl-market-chip">
-                        {tr("{n} 技能", rec.entityIds.skills.length === 1 ? "{n} Skill" : "{n} Skills", { n: rec.entityIds.skills.length })}
-                      </span>
-                    )}
-                    {(rec.entityIds.plugins?.length ?? 0) > 0 && (
-                      <span className="kl-market-chip">
-                        {tr("{n} 能力插件", rec.entityIds.plugins!.length === 1 ? "{n} Plugin" : "{n} Plugins", { n: rec.entityIds.plugins!.length })}
-                      </span>
-                    )}
-                    {rec.entityIds.automations.length > 0 && (
-                      <span className="kl-market-chip">
-                        {tr("{n} 自动化", rec.entityIds.automations.length === 1 ? "{n} Automation" : "{n} Automations", { n: rec.entityIds.automations.length })}
-                      </span>
-                    )}
-                  </div>
+                  {cardSummary && (
+                    <p className="kl-market-card-summary">{cardSummary}</p>
+                  )}
+                  {!isStandalonePluginRec && (
+                    <div className="kl-market-chips">
+                      {rec.entityIds.partners.length > 0 && (
+                        <span className="kl-market-chip">
+                          {tr("{n} 伙伴", rec.entityIds.partners.length === 1 ? "{n} Partner" : "{n} Partners", { n: rec.entityIds.partners.length })}
+                        </span>
+                      )}
+                      {rec.entityIds.playbooks.length > 0 && (
+                        <span className="kl-market-chip">
+                          {tr("{n} 指令", rec.entityIds.playbooks.length === 1 ? "{n} Quick Action" : "{n} Quick Actions", { n: rec.entityIds.playbooks.length })}
+                        </span>
+                      )}
+                      {rec.entityIds.tools.length > 0 && (
+                        <span className="kl-market-chip">
+                          {tr("{n} 小工具", rec.entityIds.tools.length === 1 ? "{n} Micro-Tool" : "{n} Micro-Tools", { n: rec.entityIds.tools.length })}
+                        </span>
+                      )}
+                      {rec.entityIds.skills.length > 0 && (
+                        <span className="kl-market-chip">
+                          {tr("{n} 技能", rec.entityIds.skills.length === 1 ? "{n} Skill" : "{n} Skills", { n: rec.entityIds.skills.length })}
+                        </span>
+                      )}
+                      {(rec.entityIds.plugins?.length ?? 0) > 0 && (
+                        <span className="kl-market-chip">
+                          {tr("{n} 能力插件", rec.entityIds.plugins!.length === 1 ? "{n} Plugin" : "{n} Plugins", { n: rec.entityIds.plugins!.length })}
+                        </span>
+                      )}
+                      {rec.entityIds.automations.length > 0 && (
+                        <span className="kl-market-chip">
+                          {tr("{n} 自动化", rec.entityIds.automations.length === 1 ? "{n} Automation" : "{n} Automations", { n: rec.entityIds.automations.length })}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="kl-market-card-footer">
                     <span style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)" }}>
-                      {tr("安装于 {date}", "Installed {date}", { date: new Date(rec.installedAt).toLocaleDateString(getIntlLocale()) })}
+                      {tr("更新于 {date}", "Updated {date}", { date: new Date(cardDate).toLocaleDateString(getIntlLocale()) })}
                     </span>
                     <div className="kl-market-card-actions">
-                      {pendingUpdate && (
+                      {pendingSpaceUpdate ? (
                         <Button
                           size="small"
                           variant="filled"
                           onClick={() =>
                             onOpenInspect({
-                              slug: pendingUpdate.slug,
-                              spaceId: pendingUpdate.spaceId,
+                              slug: pendingSpaceUpdate.slug,
+                              spaceId: pendingSpaceUpdate.spaceId,
                               spaceName: rec.originSpaceName,
                               preferOverwrite: true,
                             })
                           }
                         >
-                          {tr("更新到 v{v}", "Update to v{v}", { v: pendingUpdate.latestVersion })}
+                          {tr("更新到 v{v}", "Update to v{v}", { v: pendingSpaceUpdate.latestVersion })}
+                        </Button>
+                      ) : cloudVersionState === "upgrade" && cloudPlugin ? (
+                        <Button
+                          size="small"
+                          variant="filled"
+                          onClick={() => onOpenInspect({ slug: cloudPlugin.slug, preferOverwrite: true })}
+                        >
+                          {tr("更新到 v{v}", "Update to v{v}", { v: cloudPlugin.version })}
+                        </Button>
+                      ) : isStandalonePluginRec && cloudPlugin ? (
+                        <Button
+                          size="small"
+                          variant="glass"
+                          onClick={() => onOpenInspect({ slug: cloudPlugin.slug })}
+                        >
+                          {livePlugin ? tr("查看详情", "View Details") : tr("重新安装", "Reinstall")}
+                        </Button>
+                      ) : null}
+                      {(!isStandalonePluginRec || livePlugin) && (
+                        <Button
+                          size="small"
+                          variant={isStandalonePluginRec && cloudPlugin ? "text" : "glass"}
+                          onClick={() =>
+                            onOpenShare({
+                              agentIds: rec.entityIds.partners,
+                              playbookIds: rec.entityIds.playbooks,
+                              toolIds: rec.entityIds.tools,
+                              skillIds: rec.entityIds.skills,
+                              scheduleIds: rec.entityIds.automations,
+                              pluginSlugs: rec.entityIds.plugins,
+                              ...(!isStandalonePluginRec
+                                ? {
+                                    remixedFrom: {
+                                      slug: rec.templateSlug,
+                                      title: rec.templateTitle,
+                                      authorName: rec.authorName,
+                                      version: liveVersion,
+                                    },
+                                  }
+                                : {}),
+                            })
+                          }
+                        >
+                          {isStandalonePluginRec ? tr("打包分享", "Share") : tr("二次 Remix 分享", "Remix & Share")}
                         </Button>
                       )}
-                      <Button
-                        size="small"
-                        variant="glass"
-                        onClick={() =>
-                          onOpenShare({
-                            agentIds: rec.entityIds.partners,
-                            playbookIds: rec.entityIds.playbooks,
-                            toolIds: rec.entityIds.tools,
-                            skillIds: rec.entityIds.skills,
-                            scheduleIds: rec.entityIds.automations,
-                            pluginSlugs: rec.entityIds.plugins,
-                            remixedFrom: {
-                              slug: rec.templateSlug,
-                              title: rec.templateTitle,
-                              authorName: rec.authorName,
-                              version: rec.version,
-                            },
-                          })
-                        }
-                      >
-                        {tr("二次 Remix 分享", "Remix & Share")}
-                      </Button>
                     </div>
                   </div>
                 </article>
                 );
               })}
+
+              {extraLocalPlugins.map((plugin) => {
+                const localized = localizePluginManifest(plugin.manifest, locale);
+                const cloudPlugin = cloudPluginsBySlug[plugin.slug];
+                const cloudVersionState = cloudPlugin
+                  ? resolvePluginVersionState(cloudPlugin.version, localized.version)
+                  : "not_installed";
+                const cardIcon = plugin.iconDataUrl || cloudPlugin?.icon;
+                const cardDate = plugin.updatedAt || plugin.installedAt;
+                return (
+                  <article key={`local-plugin:${plugin.slug}`} className="kl-market-card">
+                    <div className="kl-market-card-head">
+                      <div
+                        className="kl-market-card-icon"
+                        data-has-image={cardIcon?.startsWith("data:image/") ? "true" : "false"}
+                        aria-hidden="true"
+                      >
+                        {renderMarketplaceIcon(cardIcon, "plugin")}
+                      </div>
+                      <div className="kl-market-card-head-main">
+                        <div className="kl-market-card-title">{localized.name}</div>
+                        <div className="kl-market-card-meta">
+                          <span className="kl-market-badge" data-tone="accent">
+                            {getKindLabel("plugin", tr)}
+                          </span>
+                          {!plugin.enabled && (
+                            <span className="kl-market-badge">{tr("已停用", "Disabled")}</span>
+                          )}
+                          {cloudVersionState === "upgrade" && cloudPlugin ? (
+                            <span className="kl-market-badge" data-tone="warn">
+                              {tr("有新版 v{v}", "Update v{v}", { v: cloudPlugin.version })}
+                            </span>
+                          ) : cloudVersionState === "up_to_date" ? (
+                            <span className="kl-market-badge" data-tone="official">
+                              {tr("已是最新", "Up to Date")}
+                            </span>
+                          ) : cloudVersionState === "local_newer" ? (
+                            <span className="kl-market-badge">
+                              {tr("本地版本更新", "Newer Local")}
+                            </span>
+                          ) : (
+                            <span className="kl-market-badge">{tr("本地安装", "Local")}</span>
+                          )}
+                          <span>v{localized.version}</span>
+                          {localized.author && <span>· {localized.author}</span>}
+                        </div>
+                      </div>
+                    </div>
+                    {localized.tagline && (
+                      <p className="kl-market-card-summary">{localized.tagline}</p>
+                    )}
+                    <div className="kl-market-card-footer">
+                      <span style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)" }}>
+                        {tr("更新于 {date}", "Updated {date}", { date: new Date(cardDate).toLocaleDateString(getIntlLocale()) })}
+                      </span>
+                      <div className="kl-market-card-actions">
+                        {cloudVersionState === "upgrade" && cloudPlugin ? (
+                          <Button
+                            size="small"
+                            variant="filled"
+                            onClick={() => onOpenInspect({ slug: cloudPlugin.slug, preferOverwrite: true })}
+                          >
+                            {tr("更新到 v{v}", "Update to v{v}", { v: cloudPlugin.version })}
+                          </Button>
+                        ) : cloudPlugin ? (
+                          <Button
+                            size="small"
+                            variant="glass"
+                            onClick={() => onOpenInspect({ slug: cloudPlugin.slug })}
+                          >
+                            {tr("查看详情", "View Details")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="small"
+                          variant={cloudPlugin ? "text" : "glass"}
+                          onClick={() => onOpenShare({ pluginSlugs: [plugin.slug] })}
+                        >
+                          {tr("打包分享", "Share")}
+                        </Button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
-          )
-        )}
+          );
+        })()}
       </div>
     </div>
   );
