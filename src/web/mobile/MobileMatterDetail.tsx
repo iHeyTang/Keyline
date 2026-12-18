@@ -1,0 +1,763 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  Artifact,
+  MatterDocument,
+  MatterXray,
+  ThinkingStep,
+  ToolExecution,
+} from "../../../packages/agent/protocol.ts";
+import { useI18n } from "../../shared/i18n.ts";
+import { canMarkMatterComplete, resolveMatterInteractionState } from "../../shared/matter-disposition.ts";
+import { buildMatterThreadModel, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
+import { cloudBridge } from "../cloud-bridge.ts";
+import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
+import {
+  describeMobileMatterStatus,
+  findProjectName,
+  formatMobileBytes,
+  formatMobileTime,
+  mergePendingApprovals,
+  resolveAgentAvatarEmoji,
+  type MobileMatterDetailTab,
+} from "./mobile-helpers.ts";
+import {
+  BackChevronIcon,
+  ChevronRightIcon,
+  FileIcon,
+  MobileAvatar,
+  MobileBottomSheet,
+  MobileComposer,
+  MobileMarkdown,
+  MobileNavBar,
+  MoreIcon,
+  type MobileUploadedAttachment,
+} from "./MobilePrimitives.tsx";
+import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+
+function MobileTraceDisclosure({
+  tools,
+  thinking,
+}: {
+  tools?: readonly ToolExecution[];
+  thinking?: readonly ThinkingStep[];
+}) {
+  const { tr } = useI18n();
+  const [open, setOpen] = useState(false);
+  const visibleTools = (tools ?? []).filter((t) => t.name !== "capability_overview");
+  const visibleThinking = (thinking ?? []).filter((s) => Boolean(s.detail?.trim()));
+  const count = visibleTools.length + visibleThinking.length;
+  if (count === 0) return null;
+
+  return (
+    <div>
+      <button
+        type="button"
+        className="m-trace-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>
+          {open
+            ? tr("收起执行过程 ({n})", "Hide trace ({n})", { n: count })
+            : tr("查看执行过程 ({n})", "View trace ({n})", { n: count })}
+        </span>
+      </button>
+      {open && (
+        <div className="m-trace-box">
+          {visibleThinking.map((step) => (
+            <div key={`think-${step.id}`} className="m-trace-step">
+              <span>💭</span>
+              <span>{step.detail}</span>
+            </div>
+          ))}
+          {visibleTools.map((tool) => (
+            <div key={tool.id} className="m-trace-step">
+              <span>{tool.status === "running" ? "⏳" : tool.status === "failed" ? "⚠️" : "✓"}</span>
+              <div>
+                <span className="m-trace-tool-name">{tool.label || tool.name}</span>
+                {tool.error && <div style={{ color: "var(--m-danger)" }}>{tool.error}</div>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MobileMatterDetail({
+  taskId,
+  store,
+  onBack,
+}: {
+  taskId: string;
+  store: MobileWorkspaceStore;
+  onBack: () => void;
+}) {
+  const { tr } = useI18n();
+  const [tab, setTab] = useState<MobileMatterDetailTab>("thread");
+  const [xray, setXray] = useState<MatterXray | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
+  const streamEndRef = useRef<HTMLDivElement>(null);
+
+  const fallbackMatter = useMemo(
+    () => store.matters.find((m) => m.task.id === taskId) ?? null,
+    [store.matters, taskId],
+  );
+
+  const loadXray = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    setError("");
+    try {
+      const next = await store.fetchMatterXray(taskId);
+      setXray(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr("加载任务详情失败", "Failed to load task details"));
+    } finally {
+      setLoading(false);
+    }
+  }, [store, taskId, tr]);
+
+  useEffect(() => {
+    void loadXray(false);
+    void store.markMatterViewed(taskId);
+  }, [taskId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const onUpdate = () => {
+      void loadXray(true);
+    };
+    const offWs = cloudBridge.addEventListener("cloud-workspace-updated", onUpdate);
+    const offMatter = cloudBridge.addEventListener("matter-updated", onUpdate);
+    return () => {
+      offWs();
+      offMatter();
+    };
+  }, [loadXray]);
+
+  const matter = xray?.matter ?? fallbackMatter;
+  const pendingDecisions = useMemo(() => {
+    const fromXray = (xray?.decisions ?? []).filter((d) => d.status === "pending");
+    const fromStore = store.pendingApprovals.filter(
+      (a) => a.rootTaskId === taskId || a.taskId === taskId,
+    );
+    return mergePendingApprovals(fromXray, fromStore);
+  }, [xray?.decisions, store.pendingApprovals, taskId]);
+
+  const statusInfo = useMemo(
+    () => (matter ? describeMobileMatterStatus(matter, pendingDecisions.length) : null),
+    [matter, pendingDecisions.length],
+  );
+
+  const interactionState = useMemo(
+    () =>
+      matter
+        ? resolveMatterInteractionState(matter, {
+            pendingApprovalCount: pendingDecisions.length,
+            hasActiveLeadTurn: xray?.hasActiveLeadTurn,
+          })
+        : "in_progress",
+    [matter, pendingDecisions.length, xray?.hasActiveLeadTurn],
+  );
+
+  const isRunning = interactionState === "in_progress";
+  const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
+  const owner = store.agentsById.get(ownerId);
+  const projectName = findProjectName(store.projects, matter?.task.projectId);
+
+  const artifactsById = useMemo(() => {
+    const map = new Map<string, Artifact>();
+    for (const a of [...(xray?.artifacts ?? []), ...(xray?.inputArtifacts ?? [])]) {
+      map.set(a.id, a);
+    }
+    return map;
+  }, [xray?.artifacts, xray?.inputArtifacts]);
+
+  const threadModel = useMemo(() => {
+    if (!matter) return null;
+    return buildMatterThreadModel({
+      matter,
+      timeline: xray?.timeline ?? [],
+      runsByTask: xray?.runsByTask,
+    });
+  }, [matter, xray?.timeline, xray?.runsByTask]);
+
+  const deliverablesCount = (xray?.artifacts?.length ?? 0) + (xray?.documents?.length ?? 0);
+
+  const handleInstruct = async (text: string, attachments: MobileUploadedAttachment[]) => {
+    await store.instructMatter({ taskId, text, attachments });
+    await loadXray(true);
+    window.setTimeout(() => {
+      streamEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }, 80);
+  };
+
+  const handleToggleClose = async () => {
+    setMenuOpen(false);
+    const nextDisp = interactionState === "closed" ? "needs_action" : "closed";
+    await store.setMatterDisposition(taskId, nextDisp);
+    await loadXray(true);
+  };
+
+  return (
+    <section className="m-pushed-page" aria-label={tr("任务详情", "Task Details")}>
+      <MobileNavBar
+        left={
+          <button type="button" className="m-nav-back-btn" onClick={onBack}>
+            <BackChevronIcon />
+            <span>{tr("任务", "Tasks")}</span>
+          </button>
+        }
+        title={matter?.task.title || tr("任务详情", "Task Details")}
+        subtitle={
+          statusInfo ? (
+            <>
+              <span
+                className={`m-live-dot${
+                  statusInfo.state === "in_progress"
+                    ? " is-busy"
+                    : statusInfo.state === "awaiting_approval"
+                      ? " is-warn"
+                      : statusInfo.state === "closed"
+                        ? ""
+                        : " is-off"
+                }`}
+              />
+              <span>
+                {statusInfo.label}
+                {owner ? ` · ${owner.name}` : ""}
+              </span>
+            </>
+          ) : undefined
+        }
+        right={
+          <button
+            type="button"
+            className="m-nav-icon-btn"
+            aria-label={tr("更多操作", "More actions")}
+            onClick={() => setMenuOpen(true)}
+          >
+            <MoreIcon />
+          </button>
+        }
+      />
+
+      <div className="m-segmented-wrap">
+        <div className="m-segmented" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "thread"}
+            className={`m-seg-btn${tab === "thread" ? " is-active" : ""}`}
+            onClick={() => setTab("thread")}
+          >
+            {tr("进展", "Thread")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "overview"}
+            className={`m-seg-btn${tab === "overview" ? " is-active" : ""}`}
+            onClick={() => setTab("overview")}
+          >
+            {tr("总览", "Overview")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "deliverables"}
+            className={`m-seg-btn${tab === "deliverables" ? " is-active" : ""}`}
+            onClick={() => setTab("deliverables")}
+          >
+            <span>{tr("交付物", "Files")}</span>
+            {deliverablesCount > 0 && <span className="m-seg-badge">{deliverablesCount}</span>}
+          </button>
+        </div>
+      </div>
+
+      {tab === "thread" && (
+        <div className="m-chat-stream">
+          {loading && !xray ? (
+            <div className="m-empty">
+              <span className="m-spinner" />
+              <p>{tr("正在加载任务进展…", "Loading task progress…")}</p>
+            </div>
+          ) : error && !matter ? (
+            <div className="m-empty">
+              <h3>{tr("加载失败", "Failed to load")}</h3>
+              <p>{error}</p>
+              <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => { void loadXray(false); }}>
+                {tr("重试", "Retry")}
+              </button>
+            </div>
+          ) : (
+            <>
+              {pendingDecisions.map((ap) => (
+                <MobileApprovalCard key={ap.id} approval={ap} store={store} />
+              ))}
+
+              {matter?.task.text && (
+                <div className="m-msg-row is-user">
+                  <div className="m-msg-meta">
+                    <span>{tr("你", "You")}</span>
+                    <span>{formatMobileTime(matter.task.createdAt)}</span>
+                  </div>
+                  <div className="m-bubble-user">
+                    <div>{matter.task.text}</div>
+                    {(xray?.inputArtifacts?.length ?? 0) > 0 && (
+                      <div className="m-att-list">
+                        {xray!.inputArtifacts!.map((art) => (
+                          <button
+                            key={art.id}
+                            type="button"
+                            className="m-att-chip"
+                            onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+                          >
+                            <span>📎 {art.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {threadModel?.entries.map((entry) => {
+                if (entry.kind === "root_report" && matter?.task.result?.text) {
+                  return (
+                    <div key={entry.id} className="m-msg-row is-assistant">
+                      <div className="m-msg-meta">
+                        <span>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</span>
+                        <span>{formatMobileTime(entry.at)}</span>
+                      </div>
+                      <div className="m-bubble-assistant">
+                        <MobileTraceDisclosure
+                          tools={entry.runSegment?.tools}
+                          thinking={entry.runSegment?.thinking}
+                        />
+                        <MobileMarkdown text={matter.task.result.text} />
+                        {(matter.task.result.artifacts?.length ?? 0) > 0 && (
+                          <div className="m-att-list">
+                            {matter.task.result.artifacts.map((art) => (
+                              <button
+                                key={art.id}
+                                type="button"
+                                className="m-att-chip"
+                                onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+                              >
+                                <span>📎 {art.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (entry.kind === "root_interim") {
+                  return (
+                    <div key={entry.id} className="m-msg-row is-assistant">
+                      <div className="m-msg-meta">
+                        <span>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</span>
+                        <span>{statusInfo?.label}</span>
+                      </div>
+                      <div className="m-bubble-assistant">
+                        <MobileTraceDisclosure
+                          tools={entry.runSegment?.tools}
+                          thinking={entry.runSegment?.thinking}
+                        />
+                        <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                          <span className="m-spinner is-sm" />
+                          <span>
+                            {matter?.bossSummary
+                              || tr("伙伴正在电脑工位上推进任务…", "Partner is working on this task…")}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (entry.kind === "root_terminal") {
+                  return (
+                    <div key={entry.id} className="m-bubble-system">
+                      {matter?.task.error || matter?.bossSummary || tr("任务已中止", "Task stopped")}
+                    </div>
+                  );
+                }
+
+                if (entry.kind === "run_segment") {
+                  return (
+                    <div key={entry.id} className="m-msg-row is-assistant">
+                      <MobileTraceDisclosure
+                        tools={entry.segment.tools}
+                        thinking={entry.segment.thinking}
+                      />
+                    </div>
+                  );
+                }
+
+                if (entry.kind === "timeline") {
+                  const item = entry.item;
+                  const isUserSide =
+                    isBossInstructionItem(item)
+                    || item.subKind === "user_instruction"
+                    || item.subKind === "followup_queued";
+
+                  if (isUserSide) {
+                    return (
+                      <div key={entry.id} className="m-msg-row is-user">
+                        <div className="m-msg-meta">
+                          <span>{tr("补充指令", "Follow-up")}</span>
+                          <span>{formatMobileTime(item.at)}</span>
+                        </div>
+                        <div className="m-bubble-user">{item.body || item.title}</div>
+                      </div>
+                    );
+                  }
+
+                  if (item.kind === "followup" || item.kind === "mail" || item.kind === "review") {
+                    const sender = item.fromAgentId ? store.agentsById.get(item.fromAgentId) : owner;
+                    const attachedArts = (item.artifactIds ?? [])
+                      .map((id) => artifactsById.get(id))
+                      .filter((a): a is Artifact => Boolean(a));
+                    if (!item.body?.trim() && !item.title?.trim()) return null;
+                    return (
+                      <div key={entry.id} className="m-msg-row is-assistant">
+                        <div className="m-msg-meta">
+                          <span>{sender?.name ?? item.title}</span>
+                          <span>{formatMobileTime(item.at)}</span>
+                        </div>
+                        <div className="m-bubble-assistant">
+                          <MobileTraceDisclosure
+                            tools={entry.runSegment?.tools}
+                            thinking={entry.runSegment?.thinking}
+                          />
+                          {item.body?.trim() ? (
+                            <MobileMarkdown text={item.body} />
+                          ) : (
+                            <div>{item.title}</div>
+                          )}
+                          {attachedArts.length > 0 && (
+                            <div className="m-att-list">
+                              {attachedArts.map((art) => (
+                                <button
+                                  key={art.id}
+                                  type="button"
+                                  className="m-att-chip"
+                                  onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+                                >
+                                  <span>📎 {art.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (item.title?.trim()) {
+                    return (
+                      <div key={entry.id} className="m-bubble-system">
+                        {item.title}
+                      </div>
+                    );
+                  }
+                }
+
+                return null;
+              })}
+              <div ref={streamEndRef} />
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === "overview" && matter && (
+        <div className="m-scroll">
+          <div className="m-scroll-pad">
+            <div className="m-card m-card-pad" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                {statusInfo && <span className={`m-pill is-${statusInfo.tone}`}>{statusInfo.label}</span>}
+                <span className="m-cell-time">
+                  {tr("更新于 {time}", "Updated {time}", {
+                    time: formatMobileTime(matter.lastDeliveredAt ?? matter.task.updatedAt),
+                  })}
+                </span>
+              </div>
+              <h2 style={{ margin: 0, fontSize: 17.5, lineHeight: 1.35 }}>{matter.task.title}</h2>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                {owner && (
+                  <div className="m-task-owner" style={{ fontSize: 13 }}>
+                    <MobileAvatar name={owner.name} emoji={resolveAgentAvatarEmoji(owner)} color={owner.avatar?.color} size="sm" />
+                    <span>{owner.name}</span>
+                  </div>
+                )}
+                {projectName && <span className="m-pill is-muted">{projectName}</span>}
+              </div>
+            </div>
+
+            {matter.bossSummary && (
+              <>
+                <div className="m-section-head">
+                  <span>{tr("最新进展摘要", "Latest Summary")}</span>
+                </div>
+                <div className="m-card m-card-pad">
+                  <MobileMarkdown text={matter.bossSummary} />
+                </div>
+              </>
+            )}
+
+            {(xray?.subtasks?.length ?? 0) > 0 && (
+              <>
+                <div className="m-section-head">
+                  <span>
+                    {tr("子任务清单 ({done}/{total})", "Subtasks ({done}/{total})", {
+                      done: xray!.subtasks.filter((s) => s.status === "completed").length,
+                      total: xray!.subtasks.length,
+                    })}
+                  </span>
+                </div>
+                <div className="m-list-group">
+                  {xray!.subtasks.map((sub) => {
+                    const subAgent = sub.assigneeAgentId ? store.agentsById.get(sub.assigneeAgentId) : undefined;
+                    const tone =
+                      sub.status === "completed"
+                        ? "is-done"
+                        : sub.status === "running"
+                          ? "is-running"
+                          : sub.status === "failed"
+                            ? "is-failed"
+                            : "is-idle";
+                    const glyph =
+                      sub.status === "completed"
+                        ? "✓"
+                        : sub.status === "running"
+                          ? "•"
+                          : sub.status === "failed"
+                            ? "!"
+                            : "○";
+                    return (
+                      <div key={sub.id} className="m-subtask-row">
+                        <span className={`m-subtask-icon ${tone}`}>{glyph}</span>
+                        <div className="m-cell-body">
+                          <span className="m-cell-title" style={{ whiteSpace: "normal", fontSize: 14.5 }}>
+                            {sub.title}
+                          </span>
+                          <span className="m-cell-sub">
+                            {subAgent?.name ?? tr("协作伙伴", "Collaborator")}
+                            {sub.error ? ` · ${sub.error}` : ""}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            <div style={{ display: "flex", gap: 10 }}>
+              {isRunning && (
+                <button
+                  type="button"
+                  className="m-btn m-btn-danger-soft m-btn-block"
+                  onClick={() => { void store.stopMatter(taskId); }}
+                >
+                  {tr("停止当前执行", "Stop Execution")}
+                </button>
+              )}
+              {canMarkMatterComplete(interactionState) && (
+                <button
+                  type="button"
+                  className="m-btn m-btn-primary m-btn-block"
+                  onClick={() => { void handleToggleClose(); }}
+                >
+                  {tr("标记任务完成", "Mark Complete")}
+                </button>
+              )}
+              {interactionState === "closed" && (
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-block"
+                  onClick={() => { void handleToggleClose(); }}
+                >
+                  {tr("重新打开任务", "Reopen Task")}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "deliverables" && (
+        <div className="m-scroll">
+          <div className="m-scroll-pad">
+            {(xray?.documents?.length ?? 0) > 0 && (
+              <>
+                <div className="m-section-head">
+                  <span>{tr("事项文档 ({n})", "Documents ({n})", { n: xray!.documents!.length })}</span>
+                </div>
+                <div className="m-list-group">
+                  {xray!.documents!.map((doc) => (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      className="m-list-cell"
+                      onClick={() => setActiveDoc(doc)}
+                    >
+                      <FileIcon />
+                      <div className="m-cell-body">
+                        <span className="m-cell-title">{doc.title}</span>
+                        <span className="m-cell-sub">
+                          {tr("版本 v{rev} · {time}", "Rev {rev} · {time}", {
+                            rev: doc.currentRevision ?? 1,
+                            time: formatMobileTime(doc.updatedAt),
+                          })}
+                        </span>
+                      </div>
+                      <ChevronRightIcon />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {(xray?.artifacts?.length ?? 0) > 0 && (
+              <>
+                <div className="m-section-head">
+                  <span>{tr("产出文件 ({n})", "Artifacts ({n})", { n: xray!.artifacts.length })}</span>
+                </div>
+                <div className="m-list-group">
+                  {xray!.artifacts.map((art) => (
+                    <button
+                      key={art.id}
+                      type="button"
+                      className="m-list-cell"
+                      onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+                    >
+                      <FileIcon />
+                      <div className="m-cell-body">
+                        <span className="m-cell-title">{art.name}</span>
+                        <span className="m-cell-sub">
+                          {formatMobileBytes(art.size)} · {formatMobileTime(art.createdAt)}
+                        </span>
+                      </div>
+                      <span className="m-pill is-accent">{tr("下载", "Save")}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {deliverablesCount === 0 && (
+              <div className="m-empty">
+                <div className="m-empty-icon">
+                  <FileIcon />
+                </div>
+                <h3>{tr("暂无交付文档或产物", "No Deliverables Yet")}</h3>
+                <p>
+                  {tr(
+                    "伙伴生成的方案文档、报告或附件会自动归集在这里，支持手机直接阅读或下载。",
+                    "Documents, reports, and files produced by Partners will appear here for reading and download.",
+                  )}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <MobileComposer
+        placeholder={
+          isRunning
+            ? tr("继续补充要求或插话指导…", "Send a steer or follow-up…")
+            : tr("补充要求、追问或继续推进…", "Reply with follow-up instructions…")
+        }
+        running={isRunning}
+        hintText={
+          isRunning
+            ? tr("伙伴正在推进中…", "Partner is working…")
+            : store.onlineWorkstations.length === 0
+              ? tr("当前无在线电脑 · 补充指令将入队待上线续跑", "No desktop online · Follow-ups queue until online")
+              : undefined
+        }
+        onSend={handleInstruct}
+        onStop={isRunning ? () => { void store.stopMatter(taskId); } : undefined}
+        onUploadFiles={store.uploadFiles}
+      />
+
+      <MobileBottomSheet
+        open={menuOpen}
+        title={tr("任务操作", "Task Actions")}
+        onClose={() => setMenuOpen(false)}
+      >
+        <button
+          type="button"
+          className="m-action-item"
+          onClick={() => {
+            setMenuOpen(false);
+            void loadXray(false);
+          }}
+        >
+          <span>{tr("刷新最新进展", "Refresh Progress")}</span>
+        </button>
+
+        {isRunning && (
+          <button
+            type="button"
+            className="m-action-item is-danger"
+            onClick={() => {
+              setMenuOpen(false);
+              void store.stopMatter(taskId);
+            }}
+          >
+            <span>{tr("停止当前执行", "Stop Running Turn")}</span>
+          </button>
+        )}
+
+        {(canMarkMatterComplete(interactionState) || interactionState === "closed") && (
+          <button
+            type="button"
+            className="m-action-item"
+            onClick={() => { void handleToggleClose(); }}
+          >
+            <span>
+              {interactionState === "closed"
+                ? tr("重新打开任务", "Reopen Task")
+                : tr("标记任务完成", "Mark Complete")}
+            </span>
+          </button>
+        )}
+
+        {matter?.bossSummary && (
+          <button
+            type="button"
+            className="m-action-item"
+            onClick={() => {
+              setMenuOpen(false);
+              void navigator.clipboard?.writeText(matter.bossSummary).then(() => {
+                store.showToast(tr("已复制进展摘要", "Summary copied"), "ok");
+              }).catch(() => {});
+            }}
+          >
+            <span>{tr("复制进展摘要", "Copy Summary")}</span>
+          </button>
+        )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={Boolean(activeDoc)}
+        tall
+        title={activeDoc?.title}
+        onClose={() => setActiveDoc(null)}
+      >
+        {activeDoc && <MobileMarkdown text={activeDoc.content} />}
+      </MobileBottomSheet>
+    </section>
+  );
+}

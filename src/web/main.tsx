@@ -1,9 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "../shared/panel.css";
-import "../../packages/ui/segmented-capsule.css";
-import "../../packages/ui/menu.css";
-import "../../packages/ui/tooltip.css";
+import "../../packages/ui/tokens.css";
 import "./web-shell.css";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 import { subscribeLocale, tr } from "../shared/i18n";

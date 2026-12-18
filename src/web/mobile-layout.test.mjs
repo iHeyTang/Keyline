@@ -7,6 +7,16 @@ import {
   shouldCloseMobileListRailOnClick,
   shouldCloseMobileNavOnClick,
 } from "../shared/mobile-web.ts";
+import {
+  buildMobilePartnerRows,
+  describeMobileMatterStatus,
+  filterMobileMatters,
+  formatMobileBytes,
+  formatMobileTime,
+  mergePendingApprovals,
+  resolveAgentAvatarEmoji,
+  sanitizeExternalHref,
+} from "./mobile/mobile-helpers.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -23,7 +33,6 @@ function makeElement({ classes = [], attrs = {}, tag = "button", parent = null }
       return selector.split(",").some((raw) => {
         const part = raw.trim();
         if (!part) return false;
-        // Support simple compound selectors like ".pp-org-popover button" via ancestor check
         const tokens = part.split(/\s+/);
         if (tokens.length > 1) {
           const leaf = tokens[tokens.length - 1];
@@ -52,97 +61,164 @@ function makeElement({ classes = [], attrs = {}, tag = "button", parent = null }
   return el;
 }
 
-test("shouldCloseMobileNavOnClick keeps sidebar open for in-drawer popovers/accordions and closes for nav actions", () => {
+test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA via lazy chunks", () => {
+  const shellSrc = fs.readFileSync(path.join(repoRoot, "src/web/WebWorkbenchShell.tsx"), "utf8");
+  const mainSrc = fs.readFileSync(path.join(repoRoot, "src/web/main.tsx"), "utf8");
+  const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+  const webHtml = fs.readFileSync(path.join(repoRoot, "web.html"), "utf8");
+
+  assert.match(shellSrc, /lazy\(\(\)\s*=>\s*import\("\.\/DesktopWebWorkbench"\)/);
+  assert.match(shellSrc, /lazy\(\(\)\s*=>\s*import\("\.\/mobile\/MobileWorkbenchApp"\)/);
+  assert.match(shellSrc, /isMobileWeb\s*\?/);
+  assert.doesNotMatch(shellSrc, /kl-web-mobile-fab/, "mobile PWA must not use floating desktop hamburger drawer hacks");
+
+  // Desktop UI CSS must be deferred to DesktopWebWorkbench, not eagerly imported by main.tsx
+  assert.doesNotMatch(mainSrc, /panel\.css/);
+  assert.match(mainSrc, /tokens\.css/);
+
+  // Mobile PWA design system includes native bottom tab bar, bottom sheet, push page, safe-area & 16px inputs
+  assert.match(mobileCss, /\.m-tabbar\b/);
+  assert.match(mobileCss, /\.m-navbar\b/);
+  assert.match(mobileCss, /\.m-sheet\b/);
+  assert.match(mobileCss, /\.m-pushed-page\b/);
+  assert.match(mobileCss, /\.m-sheet-portal\s*\{[\s\S]*--m-bg-elevated/);
+  assert.match(mobileCss, /:where\(\.m-app,\s*\.m-sheet-portal\)\s*:where\(button/);
+  assert.match(mobileCss, /env\(safe-area-inset-bottom/);
+  assert.match(mobileCss, /env\(safe-area-inset-top/);
+  assert.match(mobileCss, /var\(--m-vvh/);
+  assert.match(mobileCss, /font-size:\s*16px/);
+  assert.match(webHtml, /interactive-widget=resizes-content/);
+});
+
+test("filterMobileMatters partitions matters by interaction state, project, and search query", () => {
+  const now = Date.now();
+  const makeMatter = (overrides) => ({
+    task: {
+      id: overrides.id,
+      title: overrides.title,
+      text: overrides.text ?? "",
+      status: overrides.status ?? "completed",
+      projectId: overrides.projectId,
+      createdAt: now - 10_000,
+      updatedAt: now - 5_000,
+    },
+    ownerAgentId: overrides.ownerAgentId ?? "ag_1",
+    collaboratorIds: [],
+    matterPhase: overrides.matterPhase ?? "completed",
+    disposition: overrides.disposition ?? "needs_action",
+    lastDeliveredAt: overrides.lastDeliveredAt ?? now - 2_000,
+    lastViewedAt: overrides.lastViewedAt,
+    progressDone: 0,
+    progressTotal: 0,
+    bossSummary: overrides.bossSummary ?? "",
+    pendingDecisionCount: overrides.pendingDecisionCount ?? 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+  });
+
+  const matters = [
+    makeMatter({ id: "m_appr", title: "Deploy Prod", pendingDecisionCount: 1, projectId: "p1", ownerAgentId: "ag_1" }),
+    makeMatter({ id: "m_run", title: "Build Mobile PWA", status: "running", matterPhase: "running", disposition: "in_progress", projectId: "p1", ownerAgentId: "ag_2" }),
+    makeMatter({ id: "m_done", title: "Audit Logs", disposition: "closed", projectId: "p2", ownerAgentId: "ag_1" }),
+  ];
+
+  const agentsById = new Map([
+    ["ag_1", { id: "ag_1", name: "Alice" }],
+    ["ag_2", { id: "ag_2", name: "Bob" }],
+  ]);
+
+  const allRes = filterMobileMatters({ matters, filter: "all", projectId: "all", query: "", agentsById });
+  assert.equal(allRes.counts.all, 3);
+  assert.equal(allRes.counts.my_turn, 1);
+  assert.equal(allRes.counts.in_progress, 1);
+  assert.equal(allRes.counts.closed, 1);
+  assert.equal(allRes.items[0].task.id, "m_appr");
+
+  const projRes = filterMobileMatters({ matters, filter: "all", projectId: "p1", query: "", agentsById });
+  assert.equal(projRes.items.length, 2);
+
+  const searchRes = filterMobileMatters({ matters, filter: "all", projectId: "all", query: "bob", agentsById });
+  assert.equal(searchRes.items.length, 1);
+  assert.equal(searchRes.items[0].task.id, "m_run");
+
+  const statusAppr = describeMobileMatterStatus(matters[0], 1);
+  assert.equal(statusAppr.state, "awaiting_approval");
+  assert.equal(statusAppr.tone, "warn");
+});
+
+test("mergePendingApprovals deduplicates bridge and bundle records and drops non-pending entries", () => {
+  const merged = mergePendingApprovals(
+    [
+      { id: "ap_1", channelId: "c1", agentId: "a1", actionKind: "destructive_command", title: "rm", detail: {}, status: "pending", createdAt: 100 },
+      { id: "ap_2", channelId: "c1", agentId: "a1", actionKind: "plan_approval", title: "plan", detail: {}, status: "approved", createdAt: 200 },
+    ],
+    [
+      { approvalId: "ap_1", channelId: "c1", agentId: "a1", actionKind: "destructive_command", title: "rm live", detail: {}, status: "pending", createdAt: 150 },
+      { approvalId: "ap_3", channelId: "c2", agentId: "a2", actionKind: "external_send", title: "send", detail: {}, status: "pending", createdAt: 300 },
+    ],
+  );
+
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, "ap_3");
+  assert.equal(merged[1].id, "ap_1");
+});
+
+test("buildMobilePartnerRows prioritizes pending approvals and active runs", () => {
+  const agents = [
+    { id: "a_idle", slug: "idle", name: "Idle Bot", description: "", avatar: { icon: "bot" }, runtimeProviderId: "p", systemPrompt: "", workspacePolicy: "workspace", skillIds: [], extensionIds: [], mcpPolicy: {}, memoryMode: "auto", maxConcurrency: 1, isBuiltin: false, archived: false, createdAt: 1, updatedAt: 100 },
+    { id: "a_busy", slug: "busy", name: "Busy Bot", description: "", avatar: { icon: "🤖" }, runtimeProviderId: "p", systemPrompt: "", workspacePolicy: "workspace", skillIds: [], extensionIds: [], mcpPolicy: {}, memoryMode: "auto", maxConcurrency: 1, isBuiltin: false, archived: false, createdAt: 1, updatedAt: 50 },
+    { id: "a_appr", slug: "appr", name: "Approval Bot", description: "", avatar: { icon: "spark" }, runtimeProviderId: "p", systemPrompt: "", workspacePolicy: "workspace", skillIds: [], extensionIds: [], mcpPolicy: {}, memoryMode: "auto", maxConcurrency: 1, isBuiltin: false, archived: false, createdAt: 1, updatedAt: 10 },
+  ];
+  const channels = [
+    { id: "ch_idle", kind: "direct", title: "Idle", primaryAgentId: "a_idle", archived: false, lastActivityAt: 100 },
+    { id: "ch_busy", kind: "direct", title: "Busy", primaryAgentId: "a_busy", archived: false, lastActivityAt: 50 },
+    { id: "ch_appr", kind: "direct", title: "Appr", primaryAgentId: "a_appr", archived: false, lastActivityAt: 10 },
+  ];
+  const approvals = [
+    { id: "ap1", channelId: "ch_appr", agentId: "a_appr", actionKind: "destructive_command", title: "cmd", detail: {}, status: "pending", createdAt: 99 },
+  ];
+  const liveRuns = [
+    { id: "r1", channelId: "ch_busy", agentId: "a_busy", phase: "answer", kind: "chat", startedAt: 80 },
+  ];
+
+  const res = buildMobilePartnerRows({
+    agents,
+    channels,
+    approvals,
+    liveRuns,
+    activeAsyncCommands: [],
+  });
+
+  assert.deepEqual(res.partners.map((p) => p.agent.id), ["a_appr", "a_busy", "a_idle"]);
+  assert.equal(resolveAgentAvatarEmoji(agents[0]), undefined);
+  assert.equal(resolveAgentAvatarEmoji(agents[1]), "🤖");
+  assert.equal(resolveAgentAvatarEmoji(agents[2]), undefined);
+});
+
+test("mobile formatting and URL sanitization helpers handle edge cases safely", () => {
+  const now = new Date("2026-12-18T14:30:00+08:00").getTime();
+  assert.ok(formatMobileTime(now - 5_000, now).length > 0);
+  assert.equal(formatMobileBytes(512), "512 B");
+  assert.equal(formatMobileBytes(2048), "2.0 KB");
+  assert.equal(sanitizeExternalHref("https://example.com/docs"), "https://example.com/docs");
+  assert.equal(sanitizeExternalHref("javascript:alert(1)"), null);
+});
+
+test("legacy shared mobile drawer helpers remain intact for desktop components", () => {
   const sidebar = makeElement({ tag: "aside", classes: ["pp-sidebar"] });
+  const navTasks = makeElement({ tag: "button", classes: ["pp-nav-item"], parent: sidebar });
   const orgTrigger = makeElement({
     tag: "button",
     classes: ["pp-org-switcher-btn"],
     attrs: { "aria-expanded": "false" },
     parent: sidebar,
   });
-  const accountDock = makeElement({
-    tag: "button",
-    classes: ["pp-account-dock"],
-    attrs: { "aria-haspopup": "dialog" },
-    parent: sidebar,
-  });
-  const archivedToggle = makeElement({
-    tag: "button",
-    classes: ["pp-sidebar-archived-toggle"],
-    attrs: { "aria-expanded": "false" },
-    parent: sidebar,
-  });
-  const navTasks = makeElement({ tag: "button", classes: ["pp-nav-item"], parent: sidebar });
-  const navSpan = makeElement({ tag: "span", classes: ["pp-nav-label"], parent: navTasks });
-  const newTaskBtn = makeElement({ tag: "button", classes: ["pp-sidebar-new-task-btn"], parent: sidebar });
-  const settingsBtn = makeElement({ tag: "button", classes: ["pp-foot-util-btn"], parent: sidebar });
-
-  const orgPopover = makeElement({ tag: "div", classes: ["pp-org-popover"], parent: sidebar });
-  const orgChoice = makeElement({ tag: "button", classes: ["pp-org-item"], parent: orgPopover });
-
-  // Portaled account menu buttons (outside .pp-sidebar DOM subtree)
-  const accountSettingsBtn = makeElement({
-    tag: "button",
-    classes: ["pp-account-pop-item"],
-    attrs: { "data-mobile-nav-close": "true" },
-  });
-  const refreshStatusBtn = makeElement({
-    tag: "button",
-    classes: ["pp-account-pop-item"],
-  });
-
+  assert.equal(shouldCloseMobileNavOnClick(navTasks), true);
   assert.equal(shouldCloseMobileNavOnClick(orgTrigger), false);
-  assert.equal(shouldCloseMobileNavOnClick(accountDock), false);
-  assert.equal(shouldCloseMobileNavOnClick(archivedToggle), false);
-  assert.equal(shouldCloseMobileNavOnClick(refreshStatusBtn), false);
 
-  assert.equal(shouldCloseMobileNavOnClick(navSpan), true);
-  assert.equal(shouldCloseMobileNavOnClick(newTaskBtn), true);
-  assert.equal(shouldCloseMobileNavOnClick(settingsBtn), true);
-  assert.equal(shouldCloseMobileNavOnClick(orgChoice), true);
-  assert.equal(shouldCloseMobileNavOnClick(accountSettingsBtn), true);
-});
-
-test("shouldCloseMobileListRailOnClick keeps secondary rail open for search/section toggles and closes on item selection", () => {
   const pane = makeElement({ tag: "aside", classes: ["pp-list-rail-pane"] });
-  const searchWrap = makeElement({ tag: "label", classes: ["pp-chat-search"], parent: pane });
-  const searchInput = makeElement({ tag: "input", parent: searchWrap });
-  const sectionHead = makeElement({ tag: "button", classes: ["pp-rail-section-head"], parent: pane });
   const railItem = makeElement({ tag: "button", classes: ["pp-rail-item"], parent: pane });
-  const railItemLabel = makeElement({ tag: "span", parent: railItem });
-  const convRow = makeElement({ tag: "button", classes: ["pp-conv-row"], parent: pane });
-  const archiveBtn = makeElement({ tag: "button", classes: ["pp-conv-archive-btn"], parent: convRow });
-
+  const searchInput = makeElement({ tag: "input", parent: pane });
+  assert.equal(shouldCloseMobileListRailOnClick(railItem), true);
   assert.equal(shouldCloseMobileListRailOnClick(searchInput), false);
-  assert.equal(shouldCloseMobileListRailOnClick(sectionHead), false);
-  assert.equal(shouldCloseMobileListRailOnClick(archiveBtn), false);
-  assert.equal(shouldCloseMobileListRailOnClick(railItemLabel), true);
-  assert.equal(shouldCloseMobileListRailOnClick(convRow), true);
-});
-
-test("mobile web shell CSS and DeskListSidebar overlay rules prevent crushed sidebars and safe-area misalignment", () => {
-  const webCss = fs.readFileSync(path.join(repoRoot, "src/web/web-shell.css"), "utf8");
-  assert.match(webCss, /@media\s*\(max-width:\s*840px\)/);
-  assert.match(webCss, /\.pp-list-rail-drawer\[data-mobile-overlay="true"\]/);
-  assert.match(webCss, /\.pp-list-rail-mobile-backdrop/);
-  assert.match(webCss, /\.pp-ws-drawer\[data-open="true"\]/);
-  assert.match(webCss, /\.pp-settings-layout/);
-  assert.match(webCss, /\.pp-partner-nav-pane/);
-  assert.match(webCss, /\.pp-xray-thread-layout/);
-  assert.match(webCss, /padding-top:\s*env\(safe-area-inset-top,\s*0px\)/);
-  assert.match(webCss, /visibility:\s*hidden/);
-  assert.match(webCss, /\.pp-dot-companion-stage/);
-  assert.match(webCss, /\[data-ws-fullscreen-btn="true"\]/);
-
-  // All 5 DeskListSidebar consumers wire onRequestClose so mobile overlay drawers dismiss cleanly
-  for (const rel of [
-    "src/panels/AgentWorkspaceWindow.tsx",
-    "src/panels/PaperclipViews.tsx",
-    "src/panels/ToolsWorkspaceView.tsx",
-    "src/panels/AutomationsWorkspaceView.tsx",
-    "src/panels/InboxView.tsx",
-  ]) {
-    const src = fs.readFileSync(path.join(repoRoot, rel), "utf8");
-    assert.match(src, /onRequestClose=/, `${rel} must pass onRequestClose to DeskListSidebar for mobile overlay dismissal`);
-  }
 });

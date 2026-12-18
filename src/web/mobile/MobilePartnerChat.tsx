@@ -1,0 +1,444 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ConversationMessage,
+  Run,
+  Snapshot,
+} from "../../../packages/agent/protocol.ts";
+import { selectChannelPendingApprovals } from "../../shared/approval-presentation.ts";
+import { useI18n } from "../../shared/i18n.ts";
+import { formatLiveChatPhaseLabel, reconcileEffectiveLiveRuns, resolveChannelLiveChatRun } from "../../panels/partner-sidebar-status.ts";
+import { cloudBridge } from "../cloud-bridge.ts";
+import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
+import { formatMobileTime, resolveAgentAvatarEmoji } from "./mobile-helpers.ts";
+import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
+import {
+  BackChevronIcon,
+  MobileAvatar,
+  MobileComposer,
+  MobileMarkdown,
+  MobileNavBar,
+  RefreshIcon,
+  type MobileUploadedAttachment,
+} from "./MobilePrimitives.tsx";
+import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+
+function RunTraceCollapsible({ run }: { run?: Run }) {
+  const { tr } = useI18n();
+  const [open, setOpen] = useState(false);
+  if (!run) return null;
+  const tools = (run.tools ?? []).filter((t) => t.name !== "capability_overview");
+  const thinking = (run.thinking ?? []).filter((s) => Boolean(s.detail?.trim()));
+  const total = tools.length + thinking.length;
+  if (total === 0) return null;
+
+  return (
+    <div>
+      <button
+        type="button"
+        className="m-trace-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>
+          {open
+            ? tr("收起思考与工具 ({n})", "Hide trace ({n})", { n: total })
+            : tr("查看思考与工具 ({n})", "View trace ({n})", { n: total })}
+        </span>
+      </button>
+      {open && (
+        <div className="m-trace-box">
+          {thinking.map((step) => (
+            <div key={`t-${step.id}`} className="m-trace-step">
+              <span>💭</span>
+              <span>{step.detail}</span>
+            </div>
+          ))}
+          {tools.map((tool) => (
+            <div key={tool.id} className="m-trace-step">
+              <span>{tool.status === "running" ? "⏳" : tool.status === "failed" ? "⚠️" : "✓"}</span>
+              <div>
+                <span className="m-trace-tool-name">{tool.label || tool.name}</span>
+                {tool.error && <div style={{ color: "var(--m-danger)" }}>{tool.error}</div>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MobilePartnerChat({
+  target,
+  store,
+  onBack,
+  onOpenMatter,
+}: {
+  target: MobileChatTarget;
+  store: MobileWorkspaceStore;
+  onBack: () => void;
+  onOpenMatter: (taskId: string) => void;
+}) {
+  const { tr } = useI18n();
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+
+  const agent = target.agentId ? store.agentsById.get(target.agentId) : undefined;
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    endRef.current?.scrollIntoView({ behavior, block: "end" });
+  }, []);
+
+  const loadSnapshot = useCallback(async (silent = false) => {
+    if (!silent) setRefreshing(true);
+    try {
+      const next = await store.fetchChannelSnapshot(target.channelId);
+      setSnapshot(next);
+      setOptimisticMsgs([]);
+    } catch (err) {
+      if (!silent) {
+        store.showToast(
+          err instanceof Error ? err.message : tr("加载对话失败", "Failed to load conversation"),
+          "error",
+        );
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [store, target.channelId, tr]);
+
+  useEffect(() => {
+    setLoading(true);
+    setOptimisticMsgs([]);
+    void loadSnapshot(true);
+  }, [target.channelId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const offAgent = cloudBridge.addEventListener("agent-event", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const snap = payload as Snapshot;
+      if (snap.channelId && snap.channelId !== target.channelId) return;
+      if (Array.isArray(snap.messages)) {
+        setSnapshot(snap);
+        setOptimisticMsgs([]);
+      }
+    });
+    const offWs = cloudBridge.addEventListener("cloud-workspace-updated", () => {
+      void loadSnapshot(true);
+    });
+    return () => {
+      offAgent();
+      offWs();
+    };
+  }, [target.channelId, loadSnapshot]);
+
+  const runsById = useMemo(() => {
+    const map = new Map<string, Run>();
+    for (const r of snapshot?.runs ?? []) {
+      map.set(r.id, r);
+    }
+    return map;
+  }, [snapshot?.runs]);
+
+  const activeRuns = useMemo(
+    () => (snapshot?.runs ?? []).filter((r) => r.status === "running"),
+    [snapshot?.runs],
+  );
+
+  const liveRuns = useMemo(
+    () =>
+      reconcileEffectiveLiveRuns({
+        liveRuns: store.liveRuns,
+        snapshotChannelId: target.channelId,
+        snapshotRuns: snapshot?.runs,
+        fallbackAgentId: target.agentId,
+      }),
+    [store.liveRuns, target.channelId, snapshot?.runs, target.agentId],
+  );
+
+  const activeChatRun = useMemo(
+    () => resolveChannelLiveChatRun(target.channelId, liveRuns),
+    [target.channelId, liveRuns],
+  );
+
+  const isRunning = activeRuns.length > 0 || Boolean(activeChatRun);
+
+  const channelApprovals = useMemo(
+    () => selectChannelPendingApprovals(store.pendingApprovals, target.channelId),
+    [store.pendingApprovals, target.channelId],
+  );
+
+  const messages = useMemo(() => {
+    const base = snapshot?.messages ?? [];
+    if (optimisticMsgs.length === 0) return base;
+    return [...base, ...optimisticMsgs];
+  }, [snapshot?.messages, optimisticMsgs]);
+
+  useEffect(() => {
+    if (nearBottomRef.current) {
+      scrollToBottom(messages.length <= 2 ? "instant" : "smooth");
+    }
+  }, [messages.length, activeRuns[0]?.draftText, scrollToBottom]);
+
+  const handleScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distance < 120;
+    nearBottomRef.current = near;
+    setShowScrollBottom(!near);
+  };
+
+  const handleSend = async (text: string, attachments: MobileUploadedAttachment[]) => {
+    const tempId = `opt_${Date.now()}`;
+    setOptimisticMsgs((prev) => [
+      ...prev,
+      {
+        id: tempId,
+        runId: "",
+        role: "user",
+        text,
+        attachments: attachments.map((a) => ({
+          id: a.cloudAttachmentId,
+          name: a.name,
+          mimeType: a.mimeType,
+          size: a.sizeBytes ?? 0,
+          createdAt: Date.now(),
+        })),
+        createdAt: Date.now(),
+        channelId: target.channelId,
+      },
+    ]);
+    nearBottomRef.current = true;
+    window.setTimeout(() => scrollToBottom("smooth"), 40);
+    try {
+      await store.sendDirectMessage({
+        channelId: target.channelId,
+        agentId: target.agentId,
+        text,
+        attachments,
+      });
+      await loadSnapshot(true);
+    } catch (err) {
+      setOptimisticMsgs((prev) => prev.filter((m) => m.id !== tempId));
+      store.showToast(
+        err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"),
+        "error",
+      );
+    }
+  };
+
+  const quickPrompts = [
+    tr("帮我总结一下当前项目的最近进展", "Summarize recent progress on this project"),
+    tr("检查一下有没有待办或风险需要我拍板", "Check if there are any open items or risks for me"),
+    tr("起草一份简短的今日进度同步", "Draft a short progress sync for today"),
+  ];
+
+  return (
+    <section className="m-pushed-page" aria-label={tr("伙伴对话", "Partner Chat")}>
+      <MobileNavBar
+        left={
+          <button type="button" className="m-nav-back-btn" onClick={onBack}>
+            <BackChevronIcon />
+            <span>{tr("伙伴", "Partners")}</span>
+          </button>
+        }
+        title={target.title}
+        subtitle={
+          <>
+            <span
+              className={`m-live-dot${
+                isRunning
+                  ? " is-busy"
+                  : store.onlineWorkstations.length > 0
+                    ? ""
+                    : " is-off"
+              }`}
+            />
+            <span>
+              {isRunning
+                ? formatLiveChatPhaseLabel(activeChatRun?.phase ?? activeRuns[0]?.phase)
+                : target.subtitle
+                  || (store.onlineWorkstations.length > 0
+                    ? tr("在线就绪", "Ready")
+                    : tr("离线排队", "Queue Mode"))}
+            </span>
+          </>
+        }
+        right={
+          <button
+            type="button"
+            className="m-nav-icon-btn"
+            aria-label={tr("刷新对话", "Refresh chat")}
+            onClick={() => { void loadSnapshot(false); }}
+          >
+            <RefreshIcon spinning={refreshing} />
+          </button>
+        }
+      />
+
+      <div ref={streamRef} className="m-chat-stream" onScroll={handleScroll}>
+        {channelApprovals.map((ap) => (
+          <MobileApprovalCard
+            key={ap.id}
+            approval={ap}
+            store={store}
+            onOpenMatter={onOpenMatter}
+          />
+        ))}
+
+        {loading ? (
+          <div className="m-empty">
+            <span className="m-spinner" />
+            <p>{tr("正在加载对话记录…", "Loading conversation…")}</p>
+          </div>
+        ) : messages.length === 0 && activeRuns.length === 0 ? (
+          <div className="m-empty">
+            <MobileAvatar
+              name={agent?.name ?? target.title}
+              emoji={resolveAgentAvatarEmoji(agent)}
+              color={agent?.avatar?.color}
+              size="lg"
+            />
+            <h3>{target.title}</h3>
+            <p>
+              {agent?.roleTitle || agent?.description
+                || tr(
+                  "直接发消息或上传照片，你电脑上的引擎将立即处理并实时回传。",
+                  "Send a message or photo—your desktop runtime will respond and stream live.",
+                )}
+            </p>
+            <div className="m-quick-prompts">
+              {quickPrompts.map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  className="m-quick-prompt-btn"
+                  onClick={() => { void handleSend(sample, []); }}
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            {messages.map((msg) => {
+              const isUser = msg.role === "user";
+              const run = msg.runId ? runsById.get(msg.runId) : undefined;
+              const senderName = isUser
+                ? tr("你", "You")
+                : (msg.senderAgentId ? store.agentsById.get(msg.senderAgentId)?.name : undefined) || target.title;
+
+              return (
+                <div key={msg.id} className={`m-msg-row ${isUser ? "is-user" : "is-assistant"}`}>
+                  <div className="m-msg-meta">
+                    <span>{senderName}</span>
+                    <span>{formatMobileTime(msg.createdAt)}</span>
+                  </div>
+                  {isUser ? (
+                    <div className="m-bubble-user">
+                      <div>{msg.text}</div>
+                      {(msg.attachments?.length ?? 0) > 0 && (
+                        <div className="m-att-list">
+                          {msg.attachments.map((att) => (
+                            <button
+                              key={att.id}
+                              type="button"
+                              className="m-att-chip"
+                              onClick={() => { void store.downloadArtifact(att.id, att.name); }}
+                            >
+                              <span>📎 {att.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="m-bubble-assistant">
+                      <RunTraceCollapsible run={run} />
+                      <MobileMarkdown text={msg.text} />
+                      {(msg.attachments?.length ?? 0) > 0 && (
+                        <div className="m-att-list">
+                          {msg.attachments.map((att) => (
+                            <button
+                              key={att.id}
+                              type="button"
+                              className="m-att-chip"
+                              onClick={() => { void store.downloadArtifact(att.id, att.name); }}
+                            >
+                              <span>📎 {att.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {activeRuns.map((run) => {
+              const activeTool = [...(run.tools ?? [])].reverse().find((t) => t.status === "running");
+              return (
+                <div key={run.id} className="m-msg-row is-assistant">
+                  <div className="m-msg-meta">
+                    <span>{target.title}</span>
+                    <span>
+                      {formatLiveChatPhaseLabel(run.phase)}
+                      {activeTool ? ` · ${activeTool.label || activeTool.name}` : ""}
+                    </span>
+                  </div>
+                  <div className="m-bubble-assistant">
+                    <RunTraceCollapsible run={run} />
+                    {run.draftText?.trim() ? (
+                      <MobileMarkdown text={run.draftText} streaming />
+                    ) : (
+                      <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                        <span className="m-spinner is-sm" />
+                        <span>{tr("正在思考并处理中…", "Thinking and working…")}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )}
+        <div ref={endRef} />
+      </div>
+
+      {showScrollBottom && (
+        <button
+          type="button"
+          className="m-scroll-bottom-btn"
+          onClick={() => scrollToBottom("smooth")}
+        >
+          ↓ {tr("回到底部", "Latest")}
+        </button>
+      )}
+
+      <MobileComposer
+        placeholder={tr("给 {name} 发消息…", "Message {name}…", { name: target.title })}
+        running={isRunning}
+        hintText={
+          isRunning
+            ? tr("伙伴正在回复中…", "Partner is responding…")
+            : store.onlineWorkstations.length === 0
+              ? tr("无在线电脑 · 消息将入队待上线自动回复", "No desktop online · Messages queue until online")
+              : undefined
+        }
+        onSend={handleSend}
+        onStop={isRunning ? () => { void store.stopDirectRun(target.channelId); } : undefined}
+        onUploadFiles={store.uploadFiles}
+      />
+    </section>
+  );
+}
