@@ -23,17 +23,19 @@ import type {
   AgentProfile,
   ApprovalRequest,
   BackgroundTask,
+  DecisionOption,
   InboxItem,
   LiveRunSummary,
   MatterSummary,
   RunPhase,
+  RuntimeAuthStateInfo,
   RuntimeProviderRecord,
   RuntimeQuotaSnapshot,
   Snapshot,
 } from "../../packages/agent/protocol.ts";
 import { KeylineA2UIRenderer } from "../a2ui/KeylineA2UIRenderer";
 import { copyTextToClipboard } from "../shared/clipboard-text";
-import { formatApprovalDisplayTitle } from "../shared/approval-presentation";
+import { formatApprovalDisplayTitle, isRejectApprovalOption } from "../shared/approval-presentation";
 import { getLocale, subscribeLocale, tr as i18nTr, useI18n } from "../shared/i18n";
 import { isActionableUrgentInboxItem } from "../shared/matter-disposition";
 import { reconcileValue } from "../shared/structural-share";
@@ -447,11 +449,16 @@ const IslandPluginWebviewFrame = memo(function IslandPluginWebviewFrame({
 
 export function DynamicIslandWindow() {
   const { tr } = useI18n();
+  const useNativeShell = useMemo(
+    () => isTauri() && /mac/i.test(navigator.platform || navigator.userAgent),
+    [],
+  );
   const [settings, setSettings] = useState<DynamicIslandSettingsRecord>(() => defaultDynamicIslandSettings());
   const [metrics, setMetrics] = useState<IslandScreenMetrics>(DEFAULT_METRICS);
   const [bundle, setBundle] = useState<GlobalIslandBundle | null>(null);
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
   const [quotas, setQuotas] = useState<RuntimeQuotaSnapshot[]>([]);
+  const [authStates, setAuthStates] = useState<RuntimeAuthStateInfo[]>([]);
   const [pluginSnap, setPluginSnap] = useState<PluginIslandSnapshotResponse>({ widgets: [], alerts: [], updatedAt: 0 });
   const [liveRunsMap, setLiveRunsMap] = useState<Record<string, TrackedLiveRun>>({});
   const [systemAlerts, setSystemAlerts] = useState<IslandUnifiedAlert[]>([]);
@@ -461,7 +468,7 @@ export function DynamicIslandWindow() {
   const [pinned, setPinned] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
@@ -476,10 +483,9 @@ export function DynamicIslandWindow() {
   visualModeRef.current = visualMode;
   const peekAlertActiveRef = useRef(false);
   const stageActiveRef = useRef(true);
-  const stageTransitionSeqRef = useRef(0);
-  const stageCollapseTimerRef = useRef<number | null>(null);
-  const expandRafRef = useRef<number>(0);
-  const expandRaf2Ref = useRef<number>(0);
+  const isMorphingRef = useRef(false);
+  const morphSettleTimerRef = useRef<number | null>(null);
+  const lastMorphSigRef = useRef("");
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
   const editModeRef = useRef(editMode);
@@ -523,7 +529,7 @@ export function DynamicIslandWindow() {
 
   const syncPassiveHover = useCallback(() => {
     const pt = passivePointerRef.current;
-    if (!pt.inside || pt.x < 0 || pt.y < 0 || !visibleRef.current) {
+    if (!pt.inside || pt.x < 0 || pt.y < 0 || !visibleRef.current || visualModeRef.current === "collapsed" || isMorphingRef.current) {
       setPassiveHoverElement(null);
       syncPointerCursor(false);
       return;
@@ -544,12 +550,12 @@ export function DynamicIslandWindow() {
     });
   }, [syncPassiveHover]);
 
-  const showToast = useCallback((text: string, durationMs = 2000) => {
+  const showToast = useCallback((text: string, durationMs = 2000, tone: "ok" | "error" = "ok") => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    setToast(text);
+    setToast({ text, tone });
     toastTimerRef.current = window.setTimeout(() => {
       toastTimerRef.current = null;
-      setToast((curr) => (curr === text ? "" : curr));
+      setToast((curr) => (curr?.text === text ? null : curr));
     }, durationMs);
   }, []);
 
@@ -632,13 +638,15 @@ export function DynamicIslandWindow() {
 
   const loadQuotas = useCallback(async (force = false) => {
     try {
-      const [providerList, quotaList] = await Promise.all([
+      const [providerList, quotaList, authList] = await Promise.all([
         workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
         workspaceRpc<RuntimeQuotaSnapshot[]>("runtime_quota_status", { force }),
+        workspaceRpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { force }).catch(() => [] as RuntimeAuthStateInfo[]),
       ]);
       if (!mountedRef.current) return true;
       if (Array.isArray(providerList)) setProviders(providerList);
       if (Array.isArray(quotaList)) setQuotas(quotaList);
+      if (Array.isArray(authList)) setAuthStates(authList);
       return true;
     } catch (err) {
       console.warn("[DynamicIsland] loadQuotas failed:", err);
@@ -863,24 +871,18 @@ export function DynamicIslandWindow() {
           if (vis) {
             retryAttemptsRef.current = 0;
             lastPillSyncSigRef.current = "";
+            lastMorphSigRef.current = "";
             void loadSettingsAndMetrics();
             hydrateAllWithRetry(true);
           } else {
             clearHoverTimers();
-            if (stageCollapseTimerRef.current !== null) {
-              window.clearTimeout(stageCollapseTimerRef.current);
-              stageCollapseTimerRef.current = null;
+            if (morphSettleTimerRef.current !== null) {
+              window.clearTimeout(morphSettleTimerRef.current);
+              morphSettleTimerRef.current = null;
             }
-            if (expandRafRef.current !== 0) {
-              window.cancelAnimationFrame(expandRafRef.current);
-              expandRafRef.current = 0;
-            }
-            if (expandRaf2Ref.current !== 0) {
-              window.cancelAnimationFrame(expandRaf2Ref.current);
-              expandRaf2Ref.current = 0;
-            }
-            stageTransitionSeqRef.current += 1;
+            isMorphingRef.current = false;
             stageActiveRef.current = false;
+            lastMorphSigRef.current = "";
             setVisualMode("collapsed");
             hoveredRef.current = false;
             passivePointerRef.current = { inside: false, x: -1, y: -1 };
@@ -988,9 +990,7 @@ export function DynamicIslandWindow() {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
       if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
-      if (stageCollapseTimerRef.current !== null) window.clearTimeout(stageCollapseTimerRef.current);
-      if (expandRafRef.current !== 0) window.cancelAnimationFrame(expandRafRef.current);
-      if (expandRaf2Ref.current !== 0) window.cancelAnimationFrame(expandRaf2Ref.current);
+      if (morphSettleTimerRef.current !== null) window.clearTimeout(morphSettleTimerRef.current);
       if (passiveHoverRafRef.current !== 0) {
         window.cancelAnimationFrame(passiveHoverRafRef.current);
         passiveHoverRafRef.current = 0;
@@ -1256,8 +1256,8 @@ export function DynamicIslandWindow() {
   const effectiveLiveCount = Math.max(activeActivityCards.length, totalLiveProgress);
 
   const quotaRings = useMemo(
-    () => summarizeRuntimeQuotaRings(providers, quotas, 6),
-    [providers, quotas],
+    () => summarizeRuntimeQuotaRings(providers, quotas, 6, authStates),
+    [authStates, providers, quotas],
   );
 
   const allWidgets = useMemo<UnifiedIslandWidget[]>(() => {
@@ -1346,9 +1346,15 @@ export function DynamicIslandWindow() {
     const observer = new ResizeObserver(updateHeight);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [editMode, reconciled.items.length, pendingApprovals.length, activeActivityCards.length, quotaRings.length, settings.expandedWidth]);
+  }, [editMode, reconciled.items.length, pendingApprovals.length, activeActivityCards.length, quotaRings.length, settings.expandedWidth, toast]);
 
-  // Keep native AppKit CoreGraphics rest pill (gPillWindow) continuously synced in real time
+  const expandedPanelWidth = Math.min(settings.expandedWidth, stageGeom.expandedStageWidth - ISLAND_STAGE_MARGIN_X * 2);
+  const clampedExpandedHeight = Math.max(
+    176,
+    Math.min(Math.round(expandedMeasuredHeight), stageGeom.expandedStageHeight - 76),
+  );
+
+  // Keep native AppKit CoreGraphics rest pill + remembered expanded size continuously synced in real time
   useEffect(() => {
     if (!isTauri()) return;
     const payload = resolveCompactPillSyncPayload({
@@ -1356,82 +1362,85 @@ export function DynamicIslandWindow() {
       collapsedShellWidth: stageGeom.collapsedShellWidth,
       barHeight: stageGeom.barHeight,
     });
-    const sig = `${payload.pillWidth}:${payload.barHeight}:${payload.leftTone}:${payload.leftText}:${payload.rightTone}:${payload.rightText}:${payload.rightPercent}`;
+    const sig = `${payload.pillWidth}:${payload.barHeight}:${expandedPanelWidth}:${clampedExpandedHeight}:${payload.leftTone}:${payload.leftText}:${payload.rightTone}:${payload.rightText}:${payload.rightPercent}`;
     if (sig === lastPillSyncSigRef.current) return;
     lastPillSyncSigRef.current = sig;
     void invoke("dynamic_island_sync_pill", {
       pillWidth: payload.pillWidth,
       barHeight: payload.barHeight,
+      expandedWidth: expandedPanelWidth,
+      expandedHeight: clampedExpandedHeight,
       leftTone: payload.leftTone,
       leftText: payload.leftText,
       rightTone: payload.rightTone,
       rightText: payload.rightText,
       rightPercent: payload.rightPercent,
     }).catch(() => {});
-  }, [compactPresentation, stageGeom.barHeight, stageGeom.collapsedShellWidth]);
+  }, [clampedExpandedHeight, compactPresentation, expandedPanelWidth, stageGeom.barHeight, stageGeom.collapsedShellWidth]);
 
-  // Two-window ZERO-resize stage handoff:
-  // - WKWebView stage NSWindow NEVER resizes during expand/collapse/peek -> ZERO WebKit flash!
-  // - At rest (collapsed), native CoreGraphics gPillWindow sits flush with the menu bar while
-  //   gIslandWindow is orderOut -> ZERO oversized transparent box in Feishu Screenshot!
+  // Native 120Hz GPU CoreAnimation spring morph (macOS) + GPU-only WebView content cross-fade!
+  // Zero CSS width/height/border-radius/box-shadow transitions -> zero layout stutter & zero harsh pop!
   useEffect(() => {
-    if (stageCollapseTimerRef.current !== null) {
-      window.clearTimeout(stageCollapseTimerRef.current);
-      stageCollapseTimerRef.current = null;
-    }
-    if (expandRafRef.current !== 0) {
-      window.cancelAnimationFrame(expandRafRef.current);
-      expandRafRef.current = 0;
-    }
-    if (expandRaf2Ref.current !== 0) {
-      window.cancelAnimationFrame(expandRaf2Ref.current);
-      expandRaf2Ref.current = 0;
+    const prevMode = visualModeRef.current;
+    setVisualMode(desiredMode);
+
+    if (!isTauri()) return;
+    if (morphSettleTimerRef.current !== null) {
+      window.clearTimeout(morphSettleTimerRef.current);
+      morphSettleTimerRef.current = null;
     }
 
-    const seq = ++stageTransitionSeqRef.current;
+    const modeCode = desiredMode === "expanded" ? 2 : desiredMode === "peek" ? 1 : 0;
+    const targetW = desiredMode === "expanded"
+      ? expandedPanelWidth
+      : desiredMode === "peek"
+        ? stageGeom.peekShellWidth
+        : stageGeom.collapsedShellWidth;
+    const targetH = desiredMode === "expanded"
+      ? clampedExpandedHeight
+      : desiredMode === "peek"
+        ? stageGeom.peekShellHeight
+        : stageGeom.barHeight;
+    const earRadius = desiredMode === "expanded" ? 15 : desiredMode === "peek" ? 12 : 10;
+    const bottomRadius = desiredMode === "expanded" ? 28 : desiredMode === "peek" ? 22 : 13;
+    const animated = modeCode > 0 || prevMode !== "collapsed";
+    const sig = `${modeCode}:${Math.round(targetW)}:${Math.round(targetH)}:${earRadius}:${bottomRadius}:${animated ? 1 : 0}`;
+    if (sig === lastMorphSigRef.current) return;
+    lastMorphSigRef.current = sig;
 
-    if (desiredMode !== "collapsed") {
-      if (!isTauri()) {
-        stageActiveRef.current = true;
-        setVisualMode(desiredMode);
-        return;
-      }
-      if (stageActiveRef.current && visualModeRef.current !== "collapsed") {
-        setVisualMode(desiredMode);
-        return;
-      }
+    if (modeCode > 0) {
       stageActiveRef.current = true;
-      void invoke("dynamic_island_set_stage_active", { mode: 1 })
-        .catch(() => {})
-        .finally(() => {
-          if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
-          expandRafRef.current = window.requestAnimationFrame(() => {
-            expandRafRef.current = 0;
-            if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
-            expandRaf2Ref.current = window.requestAnimationFrame(() => {
-              expandRaf2Ref.current = 0;
-              if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
-              setVisualMode(desiredMode);
-              void invoke("dynamic_island_set_stage_active", { mode: 2 }).catch(() => {});
-            });
-          });
-        });
-      return;
+      if (prevMode !== desiredMode) {
+        isMorphingRef.current = true;
+        morphSettleTimerRef.current = window.setTimeout(() => {
+          morphSettleTimerRef.current = null;
+          isMorphingRef.current = false;
+          if (mountedRef.current) schedulePassiveHoverSync();
+        }, 220);
+      }
+    } else {
+      isMorphingRef.current = false;
+      stageActiveRef.current = false;
     }
 
-    // Collapsing: play the full 260ms pure CSS spring collapse inside fixed WKWebView stage,
-    // then hand off seamlessly to the tiny native gPillWindow and orderOut gIslandWindow.
-    const wasAlreadyCollapsed = visualModeRef.current === "collapsed";
-    setVisualMode("collapsed");
-    if (isTauri() && stageActiveRef.current) {
-      stageCollapseTimerRef.current = window.setTimeout(() => {
-        stageCollapseTimerRef.current = null;
-        if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
-        stageActiveRef.current = false;
-        void invoke("dynamic_island_set_stage_active", { mode: 0 }).catch(() => {});
-      }, wasAlreadyCollapsed ? 140 : 300);
-    }
-  }, [desiredMode]);
+    void invoke("dynamic_island_morph_stage", {
+      mode: modeCode,
+      width: targetW,
+      height: targetH,
+      earRadius,
+      bottomRadius,
+      animated,
+    }).catch(() => {});
+  }, [
+    clampedExpandedHeight,
+    desiredMode,
+    expandedPanelWidth,
+    schedulePassiveHoverSync,
+    stageGeom.barHeight,
+    stageGeom.collapsedShellWidth,
+    stageGeom.peekShellHeight,
+    stageGeom.peekShellWidth,
+  ]);
 
   // Fixed stage size sync: ONLY updates NSWindow when user changes expandedWidth or monitor changes (NEVER on expand/collapse!)
   useEffect(() => {
@@ -1487,22 +1496,45 @@ export function DynamicIslandWindow() {
     setPinned(false);
   }, []);
 
-  const handleResolveApproval = useCallback(async (approval: ApprovalRequest, optionId: string) => {
+  const handleResolveApproval = useCallback(async (approval: ApprovalRequest, option: DecisionOption) => {
+    if (approval.actionKind === "secret_input") {
+      openWorkspaceTarget({ section: "inbox", approvalId: approval.id });
+      return;
+    }
+    const rejectOpt = isRejectApprovalOption(option);
+    const status: "approved" | "rejected" = rejectOpt ? "rejected" : "approved";
     setResolvingApprovalId(approval.id);
     try {
-      await workspaceRpc("approval_resolve", { approvalId: approval.id, optionId });
+      await workspaceRpc("approval_resolve", {
+        approvalId: approval.id,
+        status,
+        chosenOptionId: option.id,
+      });
       setSystemAlerts((prev) => prev.filter((a) => a.approvalId !== approval.id));
       if (isTauri()) {
         void invoke("desktop_pet_dismiss_bubbles", { criteria: { approvalId: approval.id } }).catch(() => {});
       }
-      showToast(tr("审批已提交", "Decision submitted"), 1600);
-      scheduleBundleSync(true);
+      await loadBundle();
+      if (mountedRef.current) {
+        showToast(
+          status === "approved"
+            ? tr("已批准执行", "Approved")
+            : tr("已拒绝该请求", "Rejected"),
+          1600,
+          "ok",
+        );
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr("提交审批失败", "Approval failed"), 2400);
+      const msg = typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : tr("提交审批失败", "Approval failed");
+      showToast(msg || tr("提交审批失败", "Approval failed"), 2600, "error");
     } finally {
       if (mountedRef.current) setResolvingApprovalId(null);
     }
-  }, [scheduleBundleSync, showToast, tr]);
+  }, [loadBundle, openWorkspaceTarget, showToast, tr]);
 
   const executePluginAction = useCallback(async (
     pluginSlug: string,
@@ -1796,8 +1828,8 @@ export function DynamicIslandWindow() {
                       type="button"
                       disabled={busy}
                       className="di-act-pill"
-                      data-tone={opt.tone === "destructive" ? "danger" : opt.tone === "primary" ? "ok" : "neutral"}
-                      onClick={() => void handleResolveApproval(approval, opt.id)}
+                      data-tone={isRejectApprovalOption(opt) ? "danger" : opt.tone === "primary" ? "ok" : "neutral"}
+                      onClick={() => void handleResolveApproval(approval, opt)}
                     >
                       {opt.label}
                     </button>
@@ -1817,14 +1849,14 @@ export function DynamicIslandWindow() {
             <div className="di-live-top">
               <span className="di-row-title">{card.title}</span>
               <span className="di-live-meta">
+                {card.startedAt !== undefined && (
+                  <span className="di-row-meta">{formatIslandElapsedCompact(card.startedAt, nowMs)}</span>
+                )}
                 <span className="di-live-wave" aria-hidden="true">
                   <i />
                   <i />
                   <i />
                 </span>
-                {card.startedAt !== undefined && (
-                  <span className="di-row-meta">{formatIslandElapsedCompact(card.startedAt, nowMs)}</span>
-                )}
               </span>
             </div>
             <div className="di-live-status-row">
@@ -2106,7 +2138,6 @@ export function DynamicIslandWindow() {
   }, [peekApproval]);
   const globalDotTone: IslandTone = urgentCount > 0 ? "danger" : effectiveLiveCount > 0 ? "accent" : "ok";
   const notchSpacerPx = metrics.hasNotch ? Math.max(120, Math.round(metrics.notchWidth)) : 12;
-  const expandedPanelWidth = Math.min(settings.expandedWidth, stageGeom.expandedStageWidth - ISLAND_STAGE_MARGIN_X * 2);
 
   const shellStyle = {
     width: `${stageGeom.shellWidth}px`,
@@ -2114,6 +2145,7 @@ export function DynamicIslandWindow() {
     "--di-notch-w": `${notchSpacerPx}px`,
     "--di-bar-h": `${stageGeom.barHeight}px`,
     "--di-expanded-w": `${expandedPanelWidth}px`,
+    "--di-peek-w": `${stageGeom.peekShellWidth}px`,
     "--di-ear-r": windowMode === "expanded" ? "15px" : windowMode === "peek" ? "12px" : "10px",
   } as CSSProperties;
 
@@ -2128,6 +2160,7 @@ export function DynamicIslandWindow() {
       className="di-root"
       data-mode={windowMode}
       data-has-notch={metrics.hasNotch ? "true" : "false"}
+      data-native-shell={useNativeShell ? "true" : undefined}
     >
       <div
         ref={shellRef}
@@ -2135,49 +2168,56 @@ export function DynamicIslandWindow() {
         data-mode={windowMode}
         data-tone={peekAlert?.tone ?? globalDotTone}
         data-editing={editMode ? "true" : undefined}
+        data-native-shell={useNativeShell ? "true" : undefined}
         style={shellStyle}
         onMouseEnter={handleMouseEnterShell}
         onMouseLeave={handleMouseLeaveShell}
       >
-        {/* Smooth concave top-left & top-right ears seamlessly merging into top screen bezel */}
-        <svg className="di-ear di-ear-left" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M0 0 H16 V16 A16 16 0 0 0 0 0 Z" />
-        </svg>
-        <svg className="di-ear di-ear-right" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M0 0 H16 A16 16 0 0 0 0 16 Z" />
-        </svg>
+        {!useNativeShell && (
+          <>
+            {/* Smooth concave top-left & top-right ears seamlessly merging into top screen bezel */}
+            <svg className="di-ear di-ear-left" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M0 0 H16 V16 A16 16 0 0 0 0 0 Z" />
+            </svg>
+            <svg className="di-ear di-ear-right" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M0 0 H16 A16 16 0 0 0 0 16 Z" />
+            </svg>
 
-        {/* Dedicated GPU-composited shadow layer (opacity 0 when collapsed -> zero shadow; unclipped in expanded) */}
-        <div className="di-shadow-layer" aria-hidden="true" />
+            {/* Dedicated GPU-composited shadow layer (opacity 0 when collapsed -> zero shadow; unclipped in expanded) */}
+            <div className="di-shadow-layer" aria-hidden="true" />
+          </>
+        )}
 
         <div className="di-shell-clip">
-          {/* Layer 1: Collapsed status-bar pill */}
-          <button
-            type="button"
-            className="di-layer-collapsed"
-            aria-label={tr("展开 Keyline 灵动岛", "Expand Keyline Dynamic Island")}
-            tabIndex={windowMode === "collapsed" ? 0 : -1}
-            onMouseDown={(e) => {
-              if (e.button !== 0 || windowMode !== "collapsed") return;
-              e.preventDefault();
-              triggerExpandImmediately();
-            }}
-            onClick={() => {
-              if (!expandedRef.current) triggerExpandImmediately();
-            }}
-          >
-            <span className="di-wing di-wing-left">
-              {compactPresentation.left.map((ind) => (
-                <CompactIndicatorPill key={ind.key} indicator={ind} />
-              ))}
-            </span>
-            <span className="di-notch-gap" aria-hidden="true" />
-            <span className="di-wing di-wing-right">
-              {compactPresentation.right.map((ind) => (
-                <CompactIndicatorPill key={ind.key} indicator={ind} />
-              ))}
-            </span>
-          </button>
+          {/* Layer 1: Collapsed status-bar pill (non-macOS fallback; macOS renders natively at 120Hz) */}
+          {!useNativeShell && (
+            <button
+              type="button"
+              className="di-layer-collapsed"
+              aria-label={tr("展开 Keyline 灵动岛", "Expand Keyline Dynamic Island")}
+              tabIndex={windowMode === "collapsed" ? 0 : -1}
+              onMouseDown={(e) => {
+                if (e.button !== 0 || windowMode !== "collapsed") return;
+                e.preventDefault();
+                triggerExpandImmediately();
+              }}
+              onClick={() => {
+                if (!expandedRef.current) triggerExpandImmediately();
+              }}
+            >
+              <span className="di-wing di-wing-left">
+                {compactPresentation.left.map((ind) => (
+                  <CompactIndicatorPill key={ind.key} indicator={ind} />
+                ))}
+              </span>
+              <span className="di-notch-gap" aria-hidden="true" />
+              <span className="di-wing di-wing-right">
+                {compactPresentation.right.map((ind) => (
+                  <CompactIndicatorPill key={ind.key} indicator={ind} />
+                ))}
+              </span>
+            </button>
+          )}
 
           {/* Layer 2: Peek Alert */}
           {peekAlert && (
@@ -2215,8 +2255,8 @@ export function DynamicIslandWindow() {
                       type="button"
                       disabled={resolvingApprovalId === peekApproval.id}
                       className="di-act-pill"
-                      data-tone="ok"
-                      onClick={() => void handleResolveApproval(peekApproval, peekApprovalPrimaryOpt.id)}
+                      data-tone={isRejectApprovalOption(peekApprovalPrimaryOpt) ? "danger" : "ok"}
+                      onClick={() => void handleResolveApproval(peekApproval, peekApprovalPrimaryOpt)}
                     >
                       {peekApprovalPrimaryOpt.label}
                     </button>
@@ -2357,7 +2397,11 @@ export function DynamicIslandWindow() {
                 </div>
               </header>
 
-              {toast && <div className="di-toast-bar" role="status">{toast}</div>}
+              {toast && (
+                <div className="di-toast-bar" data-tone={toast.tone} role="status">
+                  {toast.text}
+                </div>
+              )}
 
               {editMode && (
                 <div className="di-wing-preview-wrap">

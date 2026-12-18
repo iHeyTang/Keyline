@@ -11,6 +11,7 @@ import type {
   ResolvedIslandWidgetDescriptor,
 } from "../../packages/agent/plugins/types.ts";
 import type {
+  RuntimeAuthStateInfo,
   RuntimeProviderRecord,
   RuntimeQuotaSnapshot,
 } from "../../packages/agent/protocol.ts";
@@ -719,17 +720,30 @@ function cleanPlanLabelForRing(
   return cleaned.length > 8 ? cleaned.slice(0, 8) : cleaned;
 }
 
+const UNAUTHENTICATED_HINT_RE = /\b(?:not\s+logged\s+in|unauthenticated|login\s+required|sign\s+in|auth(?:entication)?\s+required)\b|未登录|请先登录|尚未登录/i;
+
 export function summarizeRuntimeQuotaRings(
   providers: readonly RuntimeProviderRecord[],
   quotas: readonly RuntimeQuotaSnapshot[],
   maxItems = 6,
+  authStates: readonly RuntimeAuthStateInfo[] = [],
 ): IslandQuotaRingSummary[] {
   const quotaById = new Map(quotas.map((q) => [q.providerId, q]));
+  const authById = new Map(authStates.map((a) => [a.providerId, a]));
+
+  const providerRank = (p: RuntimeProviderRecord): number => {
+    const auth = authById.get(p.id)?.status;
+    const hasWin = (quotaById.get(p.id)?.windows ?? []).some((w) => Number.isFinite(w.remainingPercent));
+    return (hasWin ? 8 : 0)
+      + (auth === "authenticated" ? 4 : auth === "unauthenticated" ? 0 : 2)
+      + (p.available ? 1 : 0);
+  };
+
   const dedupedByBrand = new Map<string, RuntimeProviderRecord>();
   for (const p of providers) {
     const groupKey = p.preset || p.id;
     const existing = dedupedByBrand.get(groupKey);
-    if (!existing || (p.available && !existing.available)) {
+    if (!existing || providerRank(p) > providerRank(existing)) {
       dedupedByBrand.set(groupKey, p);
     }
   }
@@ -737,6 +751,7 @@ export function summarizeRuntimeQuotaRings(
   const summaries: IslandQuotaRingSummary[] = [];
   for (const provider of dedupedByBrand.values()) {
     const quota = quotaById.get(provider.id);
+    const auth = authById.get(provider.id);
     const catalog = findRuntimeCatalogEntry(provider);
     const presetKey = (provider.preset || catalog?.preset || "").toLowerCase();
     const shortName = COMPACT_ENGINE_LABELS[presetKey]
@@ -745,6 +760,20 @@ export function summarizeRuntimeQuotaRings(
       || provider.preset
       || provider.id;
     const validWindows = (quota?.windows ?? []).filter((w) => Number.isFinite(w.remainingPercent));
+
+    // Hide engines that are installed/prepared locally but NOT logged in / not ready to use.
+    if (validWindows.length === 0) {
+      if (!provider.available) continue;
+      if (auth?.status === "unauthenticated") continue;
+      const hintText = `${quota?.error ?? ""} ${quota?.note ?? ""}`;
+      if (
+        quota?.billingMode !== "api_key"
+        && !quota?.accountLabel
+        && UNAUTHENTICATED_HINT_RE.test(hintText)
+      ) {
+        continue;
+      }
+    }
 
     let percent: number | undefined;
     let valueText = "";
@@ -880,6 +909,8 @@ export interface IslandStageGeometry {
   expandedStageWidth: number;
   expandedStageHeight: number;
   collapsedShellWidth: number;
+  peekShellWidth: number;
+  peekShellHeight: number;
   barHeight: number;
   shellWidth: number;
   shellHeight: number;
@@ -928,7 +959,7 @@ export function resolveIslandStageGeometry(params: {
     Math.min(clampIslandExpandedWidth(expandedWidth), maxScreenW - ISLAND_STAGE_MARGIN_X * 2),
   );
   const expandedStageWidth = toEvenPx(Math.min(clampedExpandedW + ISLAND_STAGE_MARGIN_X * 2, maxScreenW));
-  const expandedStageHeight = Math.min(660, maxScreenH);
+  const expandedStageHeight = Math.min(740, maxScreenH);
 
   const leftW = Math.max(66, leftIndicatorCount * 68);
   const rightW = Math.max(58, rightIndicatorCount * 66);
@@ -936,6 +967,10 @@ export function resolveIslandStageGeometry(params: {
   const collapsedShellWidth = metrics.hasNotch
     ? toEvenPx(Math.min(Math.max(metrics.notchWidth + leftW + rightW, 280), Math.min(440, clampedExpandedW)))
     : toEvenPx(Math.min(Math.max(196, leftW + rightW + 30), Math.min(340, clampedExpandedW)));
+
+  const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
+  const peekShellWidth = toEvenPx(Math.min(Math.max(410, baseNotch + 220), clampedExpandedW));
+  const peekShellHeight = metrics.hasNotch ? Math.max(barHeight + 58, 92) : Math.max(barHeight + 52, 76);
 
   const compactStageWidth = toEvenPx(Math.min(expandedStageWidth, collapsedShellWidth + ISLAND_COMPACT_EAR_PAD * 2));
   const compactStageHeight = barHeight;
@@ -954,9 +989,8 @@ export function resolveIslandStageGeometry(params: {
       Math.min(Math.round(expandedContentHeight), expandedStageHeight - ISLAND_STAGE_BOTTOM_SHADOW_PAD),
     );
   } else if (mode === "peek") {
-    const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
-    shellWidth = toEvenPx(Math.min(Math.max(410, baseNotch + 220), clampedExpandedW));
-    shellHeight = metrics.hasNotch ? Math.max(barHeight + 58, 92) : Math.max(barHeight + 52, 76);
+    shellWidth = peekShellWidth;
+    shellHeight = peekShellHeight;
   } else {
     shellHeight = barHeight;
     shellWidth = collapsedShellWidth;
@@ -974,6 +1008,8 @@ export function resolveIslandStageGeometry(params: {
     expandedStageWidth,
     expandedStageHeight,
     collapsedShellWidth,
+    peekShellWidth,
+    peekShellHeight,
     barHeight,
     shellWidth,
     shellHeight,

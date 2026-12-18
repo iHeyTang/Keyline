@@ -644,10 +644,51 @@ pub fn set_dynamic_island_stage_active(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn morph_dynamic_island_stage(
+    window: &tauri::WebviewWindow,
+    mode: i32,
+    width: f64,
+    height: f64,
+    ear_radius: f64,
+    bottom_radius: f64,
+    animated: bool,
+) -> tauri::Result<()> {
+    let anim_flag = if animated { 1 } else { 0 };
+    let apply = move |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let pointer = win.ns_window()?;
+        unsafe {
+            keyline_island_morph_stage(
+                pointer.cast(),
+                mode,
+                width,
+                height,
+                ear_radius,
+                bottom_radius,
+                anim_flag,
+            );
+        }
+        Ok(())
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(apply(&win));
+        })?;
+        rx.recv().unwrap_or(Ok(()))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn sync_dynamic_island_pill(
     window: &tauri::WebviewWindow,
     pill_width: f64,
     bar_height: f64,
+    expanded_width: f64,
+    expanded_height: f64,
     left_tone: i32,
     left_text: String,
     right_tone: i32,
@@ -661,6 +702,8 @@ pub fn sync_dynamic_island_pill(
             keyline_island_sync_pill(
                 pill_width,
                 bar_height,
+                expanded_width,
+                expanded_height,
                 left_tone,
                 left_c.as_ptr(),
                 right_tone,
@@ -812,9 +855,20 @@ extern "C" {
         initial_boot: std::os::raw::c_int,
     );
     fn keyline_island_set_stage_active(ns_window_ptr: *mut std::ffi::c_void, mode: std::os::raw::c_int);
+    fn keyline_island_morph_stage(
+        ns_window_ptr: *mut std::ffi::c_void,
+        mode: std::os::raw::c_int,
+        width: f64,
+        height: f64,
+        ear_r: f64,
+        bot_r: f64,
+        animated: std::os::raw::c_int,
+    );
     fn keyline_island_sync_pill(
         pill_width: f64,
         bar_height: f64,
+        expanded_width: f64,
+        expanded_height: f64,
         left_tone: std::os::raw::c_int,
         left_text: *const std::os::raw::c_char,
         right_tone: std::os::raw::c_int,

@@ -384,10 +384,25 @@ pub fn set_dynamic_island_stage_active(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn morph_dynamic_island_stage(
+    _window: &tauri::WebviewWindow,
+    _mode: i32,
+    _width: f64,
+    _height: f64,
+    _ear_radius: f64,
+    _bottom_radius: f64,
+    _animated: bool,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn sync_dynamic_island_pill(
     _window: &tauri::WebviewWindow,
     _pill_width: f64,
     _bar_height: f64,
+    _expanded_width: f64,
+    _expanded_height: f64,
     _left_tone: i32,
     _left_text: String,
     _right_tone: i32,
