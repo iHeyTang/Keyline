@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
-import type { PetConfig } from "@mofli/core";
-import type { BodyMaterial } from "@mofli/grove/rigs/bloub";
+import type { BodyMaterial, HandVariant } from "@mofli/grove/rigs/bloub";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -8,6 +7,7 @@ import {
   MOFLI_ACCESSORY_GROUPS,
   MOFLI_COLOR_OPTIONS,
   MOFLI_EYE_OPTIONS,
+  MOFLI_HANDS_OPTIONS,
   MOFLI_MATERIAL_OPTIONS,
   MOFLI_PRESET_OPTIONS,
   MOFLI_PREVIEW_ACTIONS,
@@ -16,184 +16,30 @@ import {
   MOFLI_TEMPERAMENT_OPTIONS,
   applyMofliColor,
   applyMofliEyes,
+  applyMofliHands,
   applyMofliMaterial,
   applyMofliShape,
   applyMofliSkin,
   applyMofliTemperament,
   clearMofliAccessorySlot,
   exportMofliStudioJson,
+  getMofliAccessoryLabel,
   mofliConfigKey,
   parseMofliStudioJson,
   randomizePartnerMofli,
   toggleMofliAccessory,
+  type MofliConfigValue,
   type PartnerCompanionScene,
 } from "./mofli-partner";
 
 export interface MofliAvatarEditorProps {
-  value: PetConfig;
+  value: MofliConfigValue;
   partnerName?: string;
   actionsLabel?: string;
   hasCustomOverride: boolean;
-  onChange: (next: PetConfig) => void;
+  onChange: (next: MofliConfigValue) => void;
   onResetDefault: () => void;
 }
-
-const ACCESSORY_LABEL_BY_ID = new Map<string, string>(
-  MOFLI_ACCESSORY_GROUPS.flatMap((group) => group.items.map((item) => [item.id, item.label])),
-);
-
-const MOFLI_PREVIEW_ACTION_EN: Record<PartnerCompanionScene, string> = {
-  idle: "Idle",
-  loading: "Preparing",
-  typing: "Listening",
-  thinking: "Thinking",
-  tooling: "Working",
-  responding: "Replying",
-  waiting: "Waiting",
-  completed: "Celebrate",
-  failed: "Oops",
-  interrupted: "Paused",
-};
-
-const MOFLI_PRESET_EN: Record<string, string> = {
-  gentleman: "Gentleman",
-  scholar: "Scholar",
-  artist: "Artist",
-  cool: "Cool",
-  royal: "Royal",
-  sprout: "Sprout",
-  angel: "Halo",
-  "dapper-cat": "Dapper Cat",
-  bunny: "Bunny",
-  puppy: "Puppy",
-  wizard: "Wizard",
-  dj: "DJ",
-  imp: "Imp",
-  cherub: "Cherub",
-  pirate: "Pirate",
-  chef: "Chef",
-  baby: "Baby",
-  kitsune: "Kitsune",
-};
-
-const MOFLI_SKIN_EN: Record<string, string> = {
-  "mofli-dough": "Marshmallow",
-  "mofli-bean": "Bean",
-  "mofli-stone": "Pebble",
-  "bloub-reference": "Classic",
-};
-
-const MOFLI_SHAPE_EN: Record<string, string> = {
-  cercle: "Circle",
-  galet: "Pebble",
-  squircle: "Squircle",
-  capsule: "Capsule",
-  triangle: "Triangle",
-  hexagone: "Hexagon",
-  nuage: "Cloud",
-  goutte: "Droplet",
-  "mofli-dough": "Dough Base",
-  "mofli-bean": "Bean Base",
-  "mofli-stone": "Stone Base",
-};
-
-const MOFLI_COLOR_EN: Record<string, string> = {
-  encre: "Ink Black",
-  brun: "Chestnut",
-  rouge: "Vermilion",
-  orange: "Warm Orange",
-  ambre: "Amber",
-  vert: "Forest Green",
-  turquoise: "Teal",
-  bleu: "Cobalt Blue",
-  violet: "Violet",
-  rose: "Soft Pink",
-  gris: "Mist Gray",
-  creme: "Cream White",
-};
-
-const MOFLI_MATERIAL_EN: Record<BodyMaterial, string> = {
-  matte: "Matte",
-  fluffy: "Fluffy",
-  felt: "Felt",
-  velvet: "Velvet",
-  clay: "Clay",
-  vinyl: "Vinyl",
-  ceramic: "Ceramic",
-  paper: "Paper",
-};
-
-const MOFLI_EYE_EN: Record<string, string> = {
-  solid: "Solid Eyes",
-  socket: "Socket & Pupils",
-};
-
-const MOFLI_TEMPERAMENT_EN: Record<string, string> = {
-  mellow: "Mellow",
-  spry: "Spry",
-  steady: "Steady",
-  classic: "Classic",
-};
-
-const MOFLI_MOUNT_EN: Record<string, string> = {
-  "head.crown": "Hats & Headwear",
-  "head.sides": "Ears & Wings",
-  "head.eyes": "Eyewear",
-  "head.lower.front": "Scarves & Collars",
-  "head.forehead": "Forehead",
-  "head.cheeks": "Cheeks",
-  "head.mouth": "Mouth",
-  "character.orbit": "Orbit Effects",
-};
-
-const MOFLI_ACCESSORY_EN: Record<string, string> = {
-  hat: "Top Hat",
-  beret: "Beret",
-  crown: "Crown",
-  halo: "Halo",
-  sprout: "Sprout",
-  "witch-hat": "Witch Hat",
-  beanie: "Beanie",
-  cap: "Cap",
-  "chef-hat": "Chef Hat",
-  "straw-hat": "Straw Hat",
-  "headband-bow": "Bow Headband",
-  antenna: "Antenna",
-  "cat-ears": "Cat Ears",
-  "bunny-ears": "Bunny Ears",
-  "bear-ears": "Bear Ears",
-  "floppy-ears": "Floppy Ears",
-  "fox-ears": "Fox Ears",
-  "devil-horns": "Devil Horns",
-  "angel-wings": "Angel Wings",
-  headphones: "Headphones",
-  "forehead-star": "Forehead Star",
-  "sleep-mask": "Sleep Mask",
-  headband: "Headband",
-  "square-glasses": "Square Glasses",
-  "round-glasses": "Round Glasses",
-  sunglasses: "Sunglasses",
-  monocle: "Monocle",
-  "star-glasses": "Star Glasses",
-  "heart-glasses": "Heart Glasses",
-  "eye-patch": "Eye Patch",
-  "cheek-blush": "Blush",
-  "band-aid": "Band-Aid",
-  whiskers: "Whiskers",
-  mustache: "Mustache",
-  pacifier: "Pacifier",
-  "leaf-whistle": "Leaf Whistle",
-  "face-mask": "Face Mask",
-  bow: "Bow Tie",
-  necktie: "Necktie",
-  scarf: "Scarf",
-  "bell-collar": "Bell Collar",
-  "cape-collar": "Mini Cape",
-  "pearl-necklace": "Pearl Necklace",
-  "orbit-stars": "Orbiting Stars",
-  "music-notes": "Floating Notes",
-  "orbit-hearts": "Orbiting Hearts",
-};
 
 export function MofliAvatarEditor({
   value,
@@ -225,12 +71,23 @@ export function MofliAvatarEditor({
     () => MOFLI_ACCESSORY_GROUPS.find((g) => g.mount === activeMount) ?? MOFLI_ACCESSORY_GROUPS[0]!,
     [activeMount],
   );
+  const hasCustomEyesWorn = useMemo(() => {
+    const faceEyesGroup = MOFLI_ACCESSORY_GROUPS.find((g) => g.mount === "face.eyes");
+    return Boolean(faceEyesGroup?.items.some((item) => wornSet.has(item.id)));
+  }, [wornSet]);
 
   const currentSkinId = value.skin.id;
   const currentShape = typeof value.rigConfig.shape === "number" ? value.rigConfig.shape : -1;
   const currentBodyColor = (value.skin.colors.body ?? "#0a0a0c").toLowerCase();
   const currentMaterial = (value.skin.variants?.material as BodyMaterial | undefined) ?? "matte";
-  const currentEyes = (value.skin.variants?.eyes === "socket" ? "socket" : "solid") as "solid" | "socket";
+  const currentEyes = (
+    value.skin.variants?.eyes === "socket"
+      ? "socket"
+      : value.skin.variants?.eyes === "none"
+        ? "none"
+        : "solid"
+  ) as "solid" | "socket" | "none";
+  const currentHands: HandVariant = value.skin.variants?.hands === "paws" ? "paws" : "none";
   const currentTemperament = (
     value.skin.variants?.temperament === "spry"
     || value.skin.variants?.temperament === "steady"
@@ -295,7 +152,7 @@ export function MofliAvatarEditor({
               scene={previewScene}
               showSceneBadge
             />
-            <span className="pp-mofli-stage-hint">{tr("支持点击、拖拽与眼神跟随", "Click, drag, or move cursor for eye tracking")}</span>
+            <span className="pp-mofli-stage-hint">{tr("支持点击、抚摸、拖拽与眼神跟随", "Click, pet, drag, or move cursor for eye tracking")}</span>
           </div>
 
           <div className="pp-mofli-stage-controls">
@@ -354,7 +211,7 @@ export function MofliAvatarEditor({
                     data-active={previewScene === act.scene || undefined}
                     onClick={() => setPreviewScene(act.scene)}
                   >
-                    {tr(act.label, MOFLI_PREVIEW_ACTION_EN[act.scene] ?? act.label)}
+                    {act.label}
                   </button>
                 ))}
               </div>
@@ -377,7 +234,7 @@ export function MofliAvatarEditor({
                 setJsonInput(e.target.value);
                 if (jsonError) setJsonError(null);
               }}
-              placeholder={tr("粘贴从 Mofli Studio 导出的 pet.json 内容…", "Paste pet.json exported from Mofli Studio…")}
+              placeholder={tr("粘贴从 Mofli Studio 导出的 pet.json 或 CreatureBundle JSON…", "Paste pet.json or CreatureBundle JSON exported from Mofli Studio…")}
               spellCheck={false}
             />
             {jsonError && <div className="pp-field-error" role="alert">{jsonError}</div>}
@@ -425,7 +282,7 @@ export function MofliAvatarEditor({
         </div>
       )}
 
-      {/* Curated Monochrome Presets */}
+      {/* Curated Character Presets */}
       <div className="pp-set-section">
         <div className="pp-set-section-head">
           <h3>{tr("精选形象预设", "Curated Presets")}</h3>
@@ -446,14 +303,14 @@ export function MofliAvatarEditor({
                 onClick={() => onChange(structuredClone(preset.config))}
               >
                 <PartnerAvatar mofliConfig={preset.config} size="md" />
-                <span>{tr(preset.label, MOFLI_PRESET_EN[preset.id] ?? preset.label)}</span>
+                <span>{preset.label}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Body, Color, Material, Eyes, Temperament */}
+      {/* Body, Color, Material, Eyes, Hands, Temperament */}
       <div className="pp-set-section">
         <div className="pp-set-section-head">
           <h3>{tr("基础外观与材质", "Appearance & Material")}</h3>
@@ -470,7 +327,7 @@ export function MofliAvatarEditor({
                   data-active={currentSkinId === skin.id || undefined}
                   onClick={() => onChange(applyMofliSkin(value, skin.id))}
                 >
-                  {tr(skin.label, MOFLI_SKIN_EN[skin.id] ?? skin.label)}
+                  {skin.label}
                 </button>
               ))}
             </div>
@@ -487,7 +344,7 @@ export function MofliAvatarEditor({
                   data-active={currentShape === shape.index || undefined}
                   onClick={() => onChange(applyMofliShape(value, shape.index))}
                 >
-                  {tr(shape.label, MOFLI_SHAPE_EN[shape.id] ?? shape.label)}
+                  {shape.label}
                 </button>
               ))}
             </div>
@@ -498,15 +355,14 @@ export function MofliAvatarEditor({
             <div className="pp-mofli-swatches" role="radiogroup" aria-label={tr("主色选择", "Primary color selection")}>
               {MOFLI_COLOR_OPTIONS.map((color) => {
                 const active = currentBodyColor === color.hex.toLowerCase();
-                const colorLabel = tr(color.label, MOFLI_COLOR_EN[color.id] ?? color.label);
                 return (
-                  <Tooltip key={color.id} content={colorLabel} placement="up" delay="instant" renderAnchor={(props) => (
+                  <Tooltip key={color.id} content={color.label} placement="up" delay="instant" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      aria-label={colorLabel}
+                      aria-label={color.label}
                       className="pp-mofli-swatch"
                       data-active={active || undefined}
                       onClick={() => onChange(applyMofliColor(value, color.hex))}
@@ -530,7 +386,7 @@ export function MofliAvatarEditor({
                   data-active={currentMaterial === mat.id || undefined}
                   onClick={() => onChange(applyMofliMaterial(value, mat.id))}
                 >
-                  {tr(mat.label, MOFLI_MATERIAL_EN[mat.id] ?? mat.label)}
+                  {mat.label}
                 </button>
               ))}
             </div>
@@ -544,10 +400,27 @@ export function MofliAvatarEditor({
                   key={opt.id}
                   type="button"
                   className="pp-mofli-chip"
-                  data-active={currentEyes === opt.id || undefined}
+                  data-active={(!hasCustomEyesWorn && currentEyes === opt.id) || undefined}
                   onClick={() => onChange(applyMofliEyes(value, opt.id))}
                 >
-                  {tr(opt.label, MOFLI_EYE_EN[opt.id] ?? opt.label)}
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pp-set-row">
+            <span className="pp-set-label">{tr("小手样式", "Hands")}</span>
+            <div className="pp-mofli-chip-row">
+              {MOFLI_HANDS_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="pp-mofli-chip"
+                  data-active={currentHands === opt.id || undefined}
+                  onClick={() => onChange(applyMofliHands(value, opt.id))}
+                >
+                  {opt.label}
                 </button>
               ))}
             </div>
@@ -564,7 +437,7 @@ export function MofliAvatarEditor({
                   data-active={currentTemperament === opt.id || undefined}
                   onClick={() => onChange(applyMofliTemperament(value, opt.id))}
                 >
-                  {tr(opt.label, MOFLI_TEMPERAMENT_EN[opt.id] ?? opt.label)}
+                  {opt.label}
                 </button>
               ))}
             </div>
@@ -572,10 +445,10 @@ export function MofliAvatarEditor({
         </div>
       </div>
 
-      {/* Accessories by Mount Slot */}
+      {/* Accessories & Interactive Props by Mount Slot */}
       <div className="pp-set-section">
         <div className="pp-set-section-head">
-          <h3>{tr("饰品搭配", "Accessories")}</h3>
+          <h3>{tr("饰品与互动道具", "Accessories & Props")}</h3>
           <span className="pp-set-hint">{tr("已佩戴 {count} 件 · 同部位自动替换不冲突", "{count} worn · Same slot auto-replaces without conflict", { count: value.attachments.length })}</span>
         </div>
         <div className="pp-set-card">
@@ -592,7 +465,7 @@ export function MofliAvatarEditor({
                   data-active={activeGroup.mount === group.mount || undefined}
                   onClick={() => setActiveMount(group.mount)}
                 >
-                  <span>{tr(group.label, MOFLI_MOUNT_EN[group.mount] ?? group.label)}</span>
+                  <span>{group.label}</span>
                   {hasWorn && <span className="pp-mofli-acc-tab-dot" aria-hidden="true" />}
                 </button>
               );
@@ -601,7 +474,7 @@ export function MofliAvatarEditor({
 
           <div className="pp-mofli-acc-body">
             <div className="pp-mofli-acc-head">
-              <span className="pp-mofli-sublabel">{tr(activeGroup.label, MOFLI_MOUNT_EN[activeGroup.mount] ?? activeGroup.label)}</span>
+              <span className="pp-mofli-sublabel">{activeGroup.label}</span>
               {activeGroupHasWorn && (
                 <Button
                   type="button"
@@ -624,7 +497,7 @@ export function MofliAvatarEditor({
                     data-active={worn || undefined}
                     onClick={() => onChange(toggleMofliAccessory(value, item.id))}
                   >
-                    {tr(item.label, MOFLI_ACCESSORY_EN[item.id] ?? item.label)}
+                    {item.label}
                   </button>
                 );
               })}
@@ -634,21 +507,18 @@ export function MofliAvatarEditor({
           {value.attachments.length > 0 && (
             <div className="pp-mofli-worn-strip">
               <span>{tr("当前佩戴：", "Currently wearing:")}</span>
-              {value.attachments.map((att) => {
-                const zhLabel = ACCESSORY_LABEL_BY_ID.get(att.type) ?? att.type;
-                return (
-                  <button
-                    key={att.id}
-                    type="button"
-                    className="pp-mofli-worn-tag"
-                    title={tr("点击摘下", "Click to remove")}
-                    onClick={() => onChange(toggleMofliAccessory(value, att.type))}
-                  >
-                    <span>{tr(zhLabel, MOFLI_ACCESSORY_EN[att.type] ?? zhLabel)}</span>
-                    <span aria-hidden="true">×</span>
-                  </button>
-                );
-              })}
+              {value.attachments.map((att) => (
+                <button
+                  key={att.id}
+                  type="button"
+                  className="pp-mofli-worn-tag"
+                  title={tr("点击摘下", "Click to remove")}
+                  onClick={() => onChange(toggleMofliAccessory(value, att.type))}
+                >
+                  <span>{getMofliAccessoryLabel(att.type)}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              ))}
             </div>
           )}
         </div>

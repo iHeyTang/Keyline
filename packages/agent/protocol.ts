@@ -1233,6 +1233,24 @@ export interface RuntimeLoginJob {
   error?: string;
 }
 
+export interface AgentMofliSurfaceStyle {
+  gradient?: {
+    kind: "linear" | "radial";
+    angle?: number;
+    center?: { x: number; y: number };
+    radius?: number;
+    stops: Array<{ offset: number; color: string }>;
+  };
+  params?: {
+    detail?: number;
+    fluff?: number;
+    sheen?: number;
+    shading?: number;
+    outlineWidth?: number;
+    outlineColor?: string;
+  };
+}
+
 export interface AgentMofliConfig {
   version: 1;
   skin: {
@@ -1242,6 +1260,7 @@ export interface AgentMofliConfig {
     rig: string;
     colors: Record<string, string>;
     variants?: Record<string, string>;
+    surface?: AgentMofliSurfaceStyle;
     rigConfig?: Record<string, number>;
     markings?: Array<{
       id: string;
@@ -1249,6 +1268,8 @@ export interface AgentMofliConfig {
       color: string;
       opacity: number;
       points: Array<{ x: number; y: number }>;
+      mode?: "fill" | "stroke";
+      width?: number;
     }>;
     design?: unknown;
   };
@@ -1259,7 +1280,10 @@ export interface AgentMofliConfig {
     type: string;
     version: 1;
     parameters?: Record<string, number>;
+    color?: string;
   }>;
+  /** Optional inline pure-JSON DeclarativeAttachmentData entries imported from a Mofli CreatureBundle. */
+  customAttachments?: Array<Record<string, unknown>>;
 }
 
 export interface AgentAvatar {
