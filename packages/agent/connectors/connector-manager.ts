@@ -841,7 +841,7 @@ export class ConnectorManager {
           ? "user_oauth"
           : params.config?.useRssFallback
             ? "feed_public"
-            : "bot",
+            : (this.listPlatformCatalog().find((m) => m.platform === platform)?.identities?.[0] ?? "bot"),
         label: "测试连接",
         enabled: true,
         credentialKey: "connector:ep:test",
@@ -1400,9 +1400,13 @@ export class ConnectorManager {
     if (sourceKind === "forum_thread" || sourceKind === "feed") return "untrusted_external";
     if (sourceKind === "peer_dm") {
       if (isOwner) return "owner";
-      const allowed = new Set(binding.scope.allowSenderIds ?? []);
+      const allowed = new Set([
+        ...(binding.scope.allowSenderIds ?? []),
+        ...(binding.scope.allowChatIds ?? []),
+      ]);
       const isAllowed = Boolean(
-        (event.senderCanonicalId && allowed.has(event.senderCanonicalId))
+        (event.externalChatId && allowed.has(event.externalChatId))
+        || (event.senderCanonicalId && allowed.has(event.senderCanonicalId))
         || (event.senderOpenId && allowed.has(event.senderOpenId))
         || (event.senderUserId && allowed.has(event.senderUserId)),
       );
