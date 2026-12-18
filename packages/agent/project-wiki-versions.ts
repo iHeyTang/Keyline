@@ -440,6 +440,8 @@ export class ProjectWikiVersionStore {
    * and before staged `wiki_trust_guard` proposal approvals were stored at L2.
    * Only downgrades false-L3 initial external baselines and trust-guard proposal merges, then
    * recomputes affected file heads so genuine manual user edits remain L3-protected.
+   * Uses a SAVEPOINT so it succeeds both inside `AgentStore`'s outer startup transaction
+   * and when `ProjectWikiVersionStore.initialize()` is invoked standalone.
    */
   private migrateLegacyWikiTrustLevels(): void {
     const legacyInitialRevs = this.db
@@ -541,7 +543,9 @@ export class ProjectWikiVersionStore {
       "SELECT project_id, relative_path FROM wiki_file_changes WHERE revision_id = ?",
     );
 
-    this.db.exec("BEGIN IMMEDIATE");
+    // Use a SAVEPOINT instead of BEGIN IMMEDIATE because initialize() runs inside
+    // AgentStore's outer startup transaction (and may also be called standalone).
+    this.db.exec("SAVEPOINT wiki_legacy_trust_migration");
     try {
       const updateInitialRev = this.db.prepare(
         "UPDATE wiki_revisions SET trust_level = 1, reason = '首次补记已有资料库文件基线' WHERE id = ?",
@@ -625,10 +629,10 @@ export class ProjectWikiVersionStore {
         updateHead.run(rebuiltTrust, JSON.stringify(rebuiltLocked), projectId, relativePath);
       }
 
-      this.db.exec("COMMIT");
+      this.db.exec("RELEASE SAVEPOINT wiki_legacy_trust_migration");
     } catch (error) {
       try {
-        this.db.exec("ROLLBACK");
+        this.db.exec("ROLLBACK TO SAVEPOINT wiki_legacy_trust_migration; RELEASE SAVEPOINT wiki_legacy_trust_migration;");
       } catch {
         // Ignore rollback error
       }
