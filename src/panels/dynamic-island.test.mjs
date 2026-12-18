@@ -196,10 +196,10 @@ test("summarizeRuntimeQuotaRings computes independent multi-group pools (Antigra
       billingMode: "subscription",
       planLabel: "Antigravity 账号",
       windows: [
-        { id: "g-5h", group: "Gemini", label: "5 小时", usedPercent: 18.8, remainingPercent: 81.2, status: "ok" },
-        { id: "g-7d", group: "Gemini", label: "7 天", usedPercent: 96.5, remainingPercent: 3.5, status: "warning" },
-        { id: "c-5h", group: "Claude/GPT", label: "5 小时", usedPercent: 0, remainingPercent: 100, status: "ok" },
-        { id: "c-7d", group: "Claude/GPT", label: "7 天", usedPercent: 100, remainingPercent: 0, status: "limit_reached" },
+        { id: "g-5h", group: "Gemini", label: "Gemini · 5 小时", usedPercent: 18.8, remainingPercent: 81.2, status: "ok" },
+        { id: "g-7d", group: "Gemini", label: "Gemini · 7 天", usedPercent: 96.5, remainingPercent: 3.5, status: "warning" },
+        { id: "c-5h", group: "Claude/GPT", label: "Claude/GPT · 5 小时", usedPercent: 0, remainingPercent: 100, status: "ok" },
+        { id: "c-7d", group: "Claude/GPT", label: "Claude/GPT · 7 天", usedPercent: 100, remainingPercent: 0, status: "limit_reached" },
       ],
     },
     {
@@ -235,14 +235,20 @@ test("summarizeRuntimeQuotaRings computes independent multi-group pools (Antigra
   assert.equal(rings[0]?.valueText, "86%");
   assert.equal(rings[0]?.tone, "ok");
 
-  // AGY must NOT falsely collapse to 0% when Gemini pool still has 3.5% (and 81.2% on 5h)!
+  // AGY must NOT falsely collapse to 0% when Gemini pool still has 3.5% (and 81.2% on 5h),
+  // and must NEVER duplicate group prefixes like "Gemini Gemini · 5 小时"!
   assert.equal(rings[1]?.shortName, "AGY");
   assert.equal(rings[1]?.percent, 3.5);
   assert.equal(rings[1]?.valueText, "3.5%");
   assert.equal(rings[1]?.tone, "warn");
   assert.equal(rings[1]?.subLabel, "Gemini");
-  assert.match(rings[1]?.detail ?? "", /Gemini/);
-  assert.match(rings[1]?.detail ?? "", /Claude\/GPT/);
+  assert.match(rings[1]?.detail ?? "", /Gemini 5h 81% \/ 7d 3\.5%/);
+  assert.match(rings[1]?.detail ?? "", /Claude\/GPT 5h 100% \/ 7d 0%/);
+  assert.doesNotMatch(rings[1]?.detail ?? "", /Gemini\s+Gemini/);
+  assert.doesNotMatch(rings[1]?.detail ?? "", /Claude\/GPT\s+Claude\/GPT/);
+  assert.equal(rings[1]?.groups?.length, 2);
+  assert.equal(rings[1]?.groups?.[0]?.windows[0]?.label, "5h");
+  assert.equal(rings[1]?.groups?.[0]?.windows[1]?.label, "7d");
 
   // Claude Max strips redundant "Claude " prefix -> "Max"
   const claude = rings.find((r) => r.providerId === "rt:claude");

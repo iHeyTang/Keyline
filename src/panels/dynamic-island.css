@@ -1025,32 +1025,19 @@
 .di-ring-arc[data-tone="warn"] { stroke: #ff9f0a; }
 .di-ring-arc[data-tone="danger"] { stroke: #ff453a; }
 
-/* Soft machined glass medallion for ready / BYOK / plan engines (no clunky grey circle!) */
-.di-quota-medallion {
-  position: relative;
-  border-radius: 999px;
-  display: block;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.045) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+/* Harmonious thin halo ring for ready / plan / BYOK engines (matches 46px circular dial grammar) */
+.di-ring-halo {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
 }
 
-.di-medallion-dot {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: #8e8e93;
-  border: 1.5px solid #12141a;
-  box-sizing: border-box;
+.di-ring-halo[data-tone="ok"] {
+  stroke: rgba(48, 209, 88, 0.34);
 }
 
-.di-medallion-dot[data-tone="ok"] { background: #30d158; }
-.di-medallion-dot[data-tone="accent"] { background: #0a84ff; }
-.di-medallion-dot[data-tone="warn"] { background: #ff9f0a; }
+.di-ring-halo[data-tone="accent"] {
+  stroke: rgba(100, 210, 255, 0.38);
+}
 
 .di-quota-icon {
   position: absolute;
@@ -1061,15 +1048,16 @@
 }
 
 .di-quota-val {
-  font-size: 13px;
-  font-weight: 660;
-  letter-spacing: -0.02em;
+  font-size: 12.5px;
+  font-weight: 640;
+  letter-spacing: -0.015em;
   line-height: 1.15;
   color: rgba(255, 255, 255, 0.94);
   font-variant-numeric: tabular-nums;
 }
 
 .di-quota-val[data-tone="ok"] { color: rgba(255, 255, 255, 0.95); }
+.di-quota-val[data-tone="ready"] { color: #5ce082; font-size: 11.5px; font-weight: 560; }
 .di-quota-val[data-tone="accent"] { color: #64d2ff; }
 .di-quota-val[data-tone="warn"] { color: #ffd60a; }
 .di-quota-val[data-tone="danger"] { color: #ff6961; }
@@ -1077,7 +1065,7 @@
 .di-quota-name {
   font-size: 10.5px;
   font-weight: 500;
-  color: rgba(235, 235, 245, 0.52);
+  color: rgba(235, 235, 245, 0.5);
   white-space: nowrap;
   max-width: 100%;
   overflow: hidden;
@@ -1087,24 +1075,76 @@
 .di-quota-foot {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   margin-top: 8px;
-  padding: 7px 8px 1px;
+  padding: 7px 6px 1px;
   border-top: 0.5px solid rgba(255, 255, 255, 0.065);
   font-size: 10.5px;
-  color: rgba(235, 235, 245, 0.5);
-  min-height: 15px;
+  color: rgba(235, 235, 245, 0.52);
+  min-height: 16px;
   transition: color 140ms ease;
 }
 
 .di-quota-foot[data-active="true"] {
-  color: rgba(255, 255, 255, 0.88);
+  color: rgba(255, 255, 255, 0.9);
 }
 
 .di-foot-dot {
   width: 5px;
   height: 5px;
 }
+
+.di-quota-telemetry {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.di-tel-engine {
+  font-weight: 620;
+  color: rgba(255, 255, 255, 0.82);
+  flex-shrink: 0;
+}
+
+.di-tel-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1.5px 6.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  flex-shrink: 0;
+}
+
+.di-tel-grp-name {
+  color: rgba(235, 235, 245, 0.56);
+  font-weight: 520;
+}
+
+.di-tel-win {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.di-tel-win-lbl {
+  color: rgba(235, 235, 245, 0.42);
+  font-size: 10px;
+}
+
+.di-tel-win-val {
+  color: rgba(255, 255, 255, 0.86);
+  font-weight: 600;
+}
+
+.di-tel-win-val[data-tone="warn"] { color: #ffd60a; }
+.di-tel-win-val[data-tone="danger"] { color: #ff6961; }
+.di-tel-win-val[data-tone="ok"] { color: rgba(255, 255, 255, 0.88); }
 
 .di-quota-foot-text {
   min-width: 0;
@@ -1177,34 +1217,24 @@
 
 .di-partner-badge {
   position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--di-partner-tint, #0a84ff) 32%, rgba(255, 255, 255, 0.08)) 0%,
-    color-mix(in srgb, var(--di-partner-tint, #0a84ff) 18%, rgba(255, 255, 255, 0.03)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    inset 0 0 0 0.5px color-mix(in srgb, var(--di-partner-tint, #0a84ff) 35%, rgba(255, 255, 255, 0.1));
 }
 
-.di-partner-badge-char {
-  font-size: 13px;
-  font-weight: 660;
-  line-height: 1;
-  color: rgba(255, 255, 255, 0.96);
+.di-partner-orb-svg {
+  display: block;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36));
 }
 
 .di-partner-badge-dot {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
+  right: -1px;
+  bottom: -1px;
   width: 8px;
   height: 8px;
   border-radius: 999px;
@@ -1350,24 +1380,24 @@
 
 .di-capsule-btn {
   border: none;
-  background: rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.075);
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 11.5px;
+  color: rgba(235, 240, 248, 0.86);
+  font-size: 11px;
   font-weight: 540;
-  height: 31px;
-  padding: 0 13px;
+  height: 29px;
+  padding: 0 12px;
   border-radius: 999px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5.5px;
   transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .di-capsule-btn:is(:hover, [data-passive-hover="true"]):not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
 }
 
@@ -1376,18 +1406,23 @@
   cursor: default;
 }
 
+/* Harmonized macOS Luminous Apple Blue primary pill (refined, never glaring white) */
 .di-capsule-primary {
-  background: linear-gradient(180deg, #ffffff 0%, #e7ecf5 100%);
-  color: #090b10;
-  font-weight: 630;
-  padding: 0 15px;
-  box-shadow: 0 2px 12px rgba(255, 255, 255, 0.18);
+  background: linear-gradient(180deg, rgba(10, 132, 255, 0.92) 0%, rgba(0, 113, 227, 0.92) 100%);
+  color: #ffffff;
+  font-weight: 600;
+  padding: 0 14px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 2px 10px rgba(10, 132, 255, 0.28);
 }
 
 .di-capsule-primary:is(:hover, [data-passive-hover="true"]):not(:disabled) {
-  background: #ffffff;
-  color: #000000;
-  box-shadow: 0 4px 16px rgba(255, 255, 255, 0.3);
+  background: linear-gradient(180deg, #2192ff 0%, #0a84ff 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 3px 14px rgba(10, 132, 255, 0.42);
 }
 
 /* ---------------- Plugin Template Renderers ---------------- */
