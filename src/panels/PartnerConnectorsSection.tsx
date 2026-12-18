@@ -235,7 +235,7 @@ type QrUiState =
   | { phase: "loading" }
   | { phase: "waiting"; sessionId: string; verificationUri: string; qrDataUrl: string; userCode?: string; scanned?: boolean }
   | { phase: "success" }
-  | { phase: "error"; message: string };
+  | { phase: "error"; message: string; stage: "begin" | "poll"; status?: "expired" | "denied" | "failed" };
 
 function getPlatformLabels(t: TrFn): Record<string, string> {
   return {
@@ -680,6 +680,15 @@ export function PartnerConnectorsSection({
     setQrNonce((n) => n + 1);
   }, [loadData]);
 
+  const qrCallbacksRef = useRef({
+    catalogByPlatform,
+    loadData,
+  });
+  qrCallbacksRef.current = {
+    catalogByPlatform,
+    loadData,
+  };
+
   useEffect(() => {
     if (!shouldAutoFetchQr || !agentId) {
       setQrState({ phase: "idle" });
@@ -689,7 +698,7 @@ export function PartnerConnectorsSection({
     let timerId: number | null = null;
     let activeSessionId: string | null = null;
     const platform = form.platform;
-    const extMeta = catalogByPlatform.get(platform);
+    const extMeta = qrCallbacksRef.current.catalogByPlatform.get(platform);
     const isExt = isExternalPlatformId(platform);
 
     const run = async () => {
@@ -734,14 +743,16 @@ export function PartnerConnectorsSection({
                 }
                 const nextMs = platform === "wechat"
                   ? (polled.scanned ? 700 : 1000)
-                  : Math.max(2, polled.intervalSeconds || begun.intervalSeconds) * 1000;
+                  : (polled.scanned
+                    ? Math.max(1, Math.min(polled.intervalSeconds || 1, 2)) * 1000
+                    : Math.max(2, polled.intervalSeconds || begun.intervalSeconds) * 1000);
                 schedulePoll(nextMs);
                 return;
               }
               activeSessionId = null;
               if (polled.status === "success") {
                 setQrState({ phase: "success" });
-                await loadData();
+                await qrCallbacksRef.current.loadData();
                 if (!cancelled) {
                   timerId = window.setTimeout(() => {
                     if (!cancelled) setModalOpen(false);
@@ -749,19 +760,19 @@ export function PartnerConnectorsSection({
                 }
                 return;
               }
-              setQrState({ phase: "error", message: polled.error });
+              setQrState({ phase: "error", stage: "poll", status: polled.status, message: polled.error });
             } catch (err) {
               activeSessionId = null;
               if (!cancelled) {
-                setQrState({ phase: "error", message: errorText(err) });
+                setQrState({ phase: "error", stage: "poll", status: "failed", message: errorText(err) });
               }
             }
           }, delayMs);
         };
-        schedulePoll(platform === "wechat" ? 500 : Math.max(2, begun.intervalSeconds) * 1000);
+        schedulePoll(platform === "wechat" ? 500 : Math.max(1, begun.intervalSeconds) * 1000);
       } catch (err) {
         if (!cancelled) {
-          setQrState({ phase: "error", message: errorText(err) });
+          setQrState({ phase: "error", stage: "begin", message: errorText(err) });
         }
       }
     };
@@ -776,7 +787,7 @@ export function PartnerConnectorsSection({
         void workspaceRpc("connector_qr_cancel", { sessionId: sid }).catch(() => {});
       }
     };
-  }, [agentId, catalogByPlatform, feishuRegion, form.platform, loadData, qrNonce, shouldAutoFetchQr]);
+  }, [agentId, feishuRegion, form.platform, qrNonce, shouldAutoFetchQr]);
 
   const openCreateModal = (platform: ConnectorPlatform) => {
     const meta = catalogByPlatform.get(platform);
@@ -1809,7 +1820,15 @@ export function PartnerConnectorsSection({
                   <div className="kplugin-callout" data-tone="error">
                     <div className="kplugin-callout-head">
                       <CalloutAlertIcon tone="error" />
-                      <span>{tr("获取登录二维码失败", "Failed to fetch QR code")}</span>
+                      <span>
+                        {qrState.stage === "poll"
+                          ? qrState.status === "expired"
+                            ? tr("登录二维码已过期", "Login QR code expired")
+                            : qrState.status === "denied"
+                              ? tr("已在手机端取消登录", "Login cancelled on phone")
+                              : tr("扫码登录失败", "QR login failed")
+                          : tr("获取登录二维码失败", "Failed to fetch QR code")}
+                      </span>
                     </div>
                     <div className="kplugin-callout-copy">{qrState.message}</div>
                   </div>
