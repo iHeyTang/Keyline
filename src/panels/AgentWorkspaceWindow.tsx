@@ -335,6 +335,8 @@ export function AgentWorkspaceWindow({
   const [taskWorkbenchView, setTaskWorkbenchView] = useState<TasksWorkbenchView>("my_turn");
   const [projectWikiActive, setProjectWikiActive] = useState(false);
   const [projectToolsActive, setProjectToolsActive] = useState(false);
+  const [taskSidebarOpen, setTaskSidebarOpen] = useState(false);
+  const [taskSidebarExtensionId, setTaskSidebarExtensionId] = useState("overview");
   const [projectToolsLaunchRequest, setProjectToolsLaunchRequest] = useState<ProjectToolsLaunchRequest | null>(null);
   const [companionToolRequest, setCompanionToolRequest] = useState<{
     toolId: string;
@@ -3069,6 +3071,17 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (internal.kind === "wiki") {
+        if (sectionRef.current === "tasks" || sectionRef.current === "automations") {
+          setWikiRevealRequest({
+            projectId: internal.projectId,
+            relativePath: internal.relativePath,
+            nonce: Date.now(),
+          });
+          if (sectionRef.current === "tasks") {
+            setProjectWikiActive(true);
+          }
+          return;
+        }
         openProjectNavRef.current(internal.projectId, {
           openWiki: true,
           wikiPath: internal.relativePath,
@@ -5725,11 +5738,15 @@ export function AgentWorkspaceWindow({
     {
       sidebarToggle,
       headerActions,
+      onToggleProjectWiki,
+      projectWikiActive: matterWikiActive,
       fallbackMatter,
       onBack,
     }: {
       sidebarToggle?: ReactNode;
       headerActions?: ReactNode;
+      onToggleProjectWiki?: (project: TaskProject) => void;
+      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
     },
@@ -5742,6 +5759,12 @@ export function AgentWorkspaceWindow({
       <MatterXrayView
         headerLeading={sidebarToggle}
         headerExtraActions={headerActions}
+        onToggleProjectWiki={onToggleProjectWiki}
+        projectWikiActive={matterWikiActive}
+        sidebarOpen={taskSidebarOpen}
+        onSidebarOpenChange={setTaskSidebarOpen}
+        sidebarExtensionId={taskSidebarExtensionId}
+        onSidebarExtensionChange={setTaskSidebarExtensionId}
         onBack={onBack}
         xray={xrayByMatter[matterId]}
         fallbackMatter={resolvedFallback}
@@ -6611,6 +6634,12 @@ export function AgentWorkspaceWindow({
             }}
             onOpenMatterXray={openMatterXray}
             renderMatterDetail={renderMatterDetailView}
+            wikiRevealRequest={wikiRevealRequest}
+            onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
+            onOpenLink={openExternalLink}
+            onBootstrapProject={handleBootstrapProject}
+            onCreateTaskFromWiki={({ projectId, initialText }) => openNewTaskModal(undefined, initialText, projectId)}
+            onProjectsChanged={() => { void loadBundle(); }}
             onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
             onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
             onRunScheduleNow={(scheduleId, opts) => handleRunScheduleNow(scheduleId, opts)}

@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import {
+  buildPluginDeskHeaderActionDescriptors,
+  formatHeaderFolderTail,
+  partitionDeskHeaderActions,
+  resolveSidebarTransitionOnMatterSwitch,
+  resolveStageContextProject,
+} from "./desk-header-actions.ts";
+
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+test("resolveStageContextProject drives header context from stage subject regardless of navigation entry", () => {
+  const projA = { id: "proj-a", name: "Keyline" };
+  const projB = { id: "proj-b", name: "Superun" };
+  const projectsById = new Map([
+    [projA.id, projA],
+    [projB.id, projB],
+  ]);
+
+  // Task belonging to projA opened from global Tasks or Automations (no scoped project filter)
+  assert.equal(
+    resolveStageContextProject({
+      subjectKind: "matter",
+      matterProjectId: "proj-a",
+      scopedProjectId: undefined,
+      projectsById,
+    }),
+    projA,
+  );
+
+  // Same task opened from Project A nav produces the exact same resolved project
+  assert.equal(
+    resolveStageContextProject({
+      subjectKind: "matter",
+      matterProjectId: "proj-a",
+      scopedProjectId: "proj-a",
+      projectsById,
+    }),
+    projA,
+  );
+
+  // Unassigned task never leaks an unrelated scoped project once loaded
+  assert.equal(
+    resolveStageContextProject({
+      subjectKind: "matter",
+      matterProjectId: null,
+      matterLoaded: true,
+      scopedProjectId: "proj-a",
+      projectsById,
+    }),
+    undefined,
+  );
+
+  // In-place Wiki override takes precedence when explicitly opened
+  assert.equal(
+    resolveStageContextProject({
+      subjectKind: "matter",
+      matterProjectId: "proj-a",
+      wikiOverrideProjectId: "proj-b",
+      projectsById,
+    }),
+    projB,
+  );
+
+  // Non-matter project stages fall back cleanly to scopedProjectId
+  assert.equal(
+    resolveStageContextProject({
+      subjectKind: "tools",
+      scopedProjectId: "proj-b",
+      projectsById,
+    }),
+    projB,
+  );
+});
+
+test("partitionDeskHeaderActions orders primary/plugin/context groups and folds compact overflow from one source of truth", () => {
+  const triggered = [];
+  const pluginDescriptors = buildPluginDeskHeaderActionDescriptors(
+    [
+      {
+        pluginSlug: "worktree-env",
+        pluginName: "Worktree Env",
+        actionId: "restart",
+        label: "重启服务",
+        slot: "desk.header",
+        priority: 10,
+      },
+      {
+        pluginSlug: "terminal",
+        pluginName: "Terminal",
+        actionId: "open",
+        label: "打开终端",
+        slot: "desk.header",
+        priority: 50,
+      },
+    ],
+    (act) => { triggered.push(act.actionId); },
+  );
+
+  const items = [
+    {
+      id: "context.project_wiki",
+      group: "context",
+      priority: 10,
+      collapsible: false,
+      label: "资料库",
+      onSelect: () => {},
+    },
+    {
+      id: "matter.rename",
+      group: "primary",
+      priority: 10,
+      collapsible: true,
+      visibility: "overflow_only",
+      label: "重命名任务",
+      onSelect: () => {},
+    },
+    {
+      id: "matter.shelve",
+      group: "primary",
+      priority: 30,
+      collapsible: true,
+      label: "搁置",
+      onSelect: () => {},
+    },
+    {
+      id: "matter.project",
+      group: "primary",
+      priority: 20,
+      collapsible: true,
+      label: "Keyline",
+      onSelect: () => {},
+    },
+    ...pluginDescriptors,
+  ];
+
+  // Expanded header: primary -> plugin (higher priority first) -> context; overflow_only omitted
+  const expanded = partitionDeskHeaderActions(items, { compact: false });
+  assert.deepEqual(
+    expanded.inline.map((i) => i.id),
+    [
+      "matter.project",
+      "matter.shelve",
+      "plugin:terminal:open",
+      "plugin:worktree-env:restart",
+      "context.project_wiki",
+    ],
+  );
+  assert.deepEqual(expanded.overflow, []);
+
+  // Compact header: collapsible & overflow_only fold into overflow; non-collapsible context stays inline
+  const compact = partitionDeskHeaderActions(items, { compact: true });
+  assert.deepEqual(compact.inline.map((i) => i.id), ["context.project_wiki"]);
+  assert.deepEqual(
+    compact.overflow.map((i) => i.id),
+    [
+      "matter.rename",
+      "matter.project",
+      "matter.shelve",
+      "plugin:terminal:open",
+      "plugin:worktree-env:restart",
+    ],
+  );
+
+  // Triggering a plugin action invokes callback cleanly
+  expanded.inline.find((i) => i.id === "plugin:terminal:open")?.onSelect();
+  assert.deepEqual(triggered, ["open"]);
+});
+
+test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows switched task", () => {
+  // Open overview stays open on overview
+  const stayOverview = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: true,
+    activeExtensionId: "overview",
+  });
+  assert.deepEqual(stayOverview, {
+    nextOpen: true,
+    nextFullscreen: false,
+    nextExtensionId: "overview",
+    resetCompanionTool: true,
+    resetTransientPreviews: true,
+  });
+
+  // Open files stays open on files
+  const stayFiles = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: null,
+    sidebarOpen: true,
+    activeExtensionId: "files",
+  });
+  assert.equal(stayFiles.nextOpen, true);
+  assert.equal(stayFiles.nextExtensionId, "files");
+
+  // Open tools within same project preserves companion tool selection
+  const sameProjectTools = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-a",
+    sidebarOpen: true,
+    activeExtensionId: "tools",
+  });
+  assert.equal(sameProjectTools.nextOpen, true);
+  assert.equal(sameProjectTools.nextExtensionId, "tools");
+  assert.equal(sameProjectTools.resetCompanionTool, false);
+
+  // Open tools switching to a different project keeps sidebar open but resets stale companion tool
+  const diffProjectTools = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: true,
+    activeExtensionId: "tools",
+  });
+  assert.equal(diffProjectTools.nextOpen, true);
+  assert.equal(diffProjectTools.resetCompanionTool, true);
+
+  // Closed sidebar stays closed unless explicitly requested
+  const stayClosed = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: false,
+    activeExtensionId: "overview",
+  });
+  assert.equal(stayClosed.nextOpen, false);
+
+  // Explicit reveal request opens sidebar to requested extension even if previously closed
+  const revealFiles = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: false,
+    activeExtensionId: "overview",
+    explicitOpenExtension: "files",
+  });
+  assert.equal(revealFiles.nextOpen, true);
+  assert.equal(revealFiles.nextExtensionId, "files");
+});
+
+test("formatHeaderFolderTail formats long folder paths cleanly", () => {
+  assert.equal(formatHeaderFolderTail("/Users/alice/CodeRepo/Keyline/"), "…/CodeRepo/Keyline");
+  assert.equal(formatHeaderFolderTail("Keyline"), "Keyline");
+});
+
+test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plugin desk.header, and persistent task sidebar", () => {
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const autoSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationsWorkspaceView.tsx"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WorkspaceBottomDrawer.tsx"), "utf8");
+
+  // MatterXrayView uses DeskHeaderActionBar, renders plugin desk.header actions, and derives Wiki from matterProject
+  assert.match(xraySrc, /<DeskHeaderActionBar/);
+  assert.match(xraySrc, /buildPluginDeskHeaderActionDescriptors\(\s*workspacePlugins\.headerActions/);
+  assert.match(xraySrc, /if \(currentHeaderProj && onToggleProjectWiki\)/);
+  assert.match(xraySrc, /<ProjectWikiHeaderButton/);
+
+  // Switching matterId never collapses an open sidebar
+  const matterSwitchMatch = xraySrc.match(
+    /useEffect\(\(\) => \{\s*if \(prevMatterIdRef\.current === matterId\) return;[\s\S]*?resolveSidebarTransitionOnMatterSwitch\([\s\S]*?\}, \[matterId,/,
+  );
+  assert.ok(matterSwitchMatch, "Expected matterId switch effect using resolveSidebarTransitionOnMatterSwitch");
+  assert.doesNotMatch(matterSwitchMatch[0], /taskSidebar\.setOpen\(false\)/);
+
+  // Both TasksView (global Tasks + Project Tasks) and AutomationsWorkspaceView support in-place Wiki
+  assert.match(viewsSrc, /resolveStageContextProject\(/);
+  assert.match(viewsSrc, /if \(wikiActive && wikiStageProject\) return \{ kind: "wiki", project: wikiStageProject \};/);
+  assert.match(viewsSrc, /onToggleProjectWiki:\s*toggleProjectWiki/);
+  assert.match(autoSrc, /<ProjectWikiView/);
+  assert.match(autoSrc, /onToggleProjectWiki:\s*toggleProjectWiki/);
+  assert.match(autoSrc, /<ProjectWikiHeaderButton/);
+
+  // AgentWorkspaceWindow lifts task sidebar session state (collapsed by default) so sidebar survives task/wiki switches
+  assert.match(workspaceSrc, /const \[taskSidebarOpen, setTaskSidebarOpen\] = useState\(false\);/);
+  assert.match(workspaceSrc, /sidebarOpen=\{taskSidebarOpen\}/);
+  assert.match(workspaceSrc, /sidebarExtensionId=\{taskSidebarExtensionId\}/);
+
+  // WorkspaceBottomDrawer tracks request settlement to avoid flashing stale plugin badges/panels on task switch
+  assert.match(drawerSrc, /const isSettled = state\.key === contextKey;/);
+  assert.match(drawerSrc, /if \(reqSeqRef\.current !== seq\) return;/);
+});

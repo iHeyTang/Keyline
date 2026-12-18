@@ -40,6 +40,8 @@ import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { SystemPermissionsPreferences } from "../settings/SystemPermissionsPreferences";
 import { DeskHeader } from "./DeskHeader";
+import { ProjectWikiHeaderButton } from "./DeskHeaderActionBar";
+import { resolveStageContextProject } from "./desk-header-actions";
 import {
   DeskListSidebar,
   DeskListSidebarToggle,
@@ -637,6 +639,8 @@ export const TasksView = memo(function TasksView({
     ctx: {
       sidebarToggle: ReactNode;
       headerActions?: ReactNode;
+      onToggleProjectWiki?: (project: TaskProject) => void;
+      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
     },
@@ -696,6 +700,7 @@ export const TasksView = memo(function TasksView({
   const [localShowWiki, setLocalShowWiki] = useState(showWiki);
   const wikiActive = onShowWikiChange ? showWiki : localShowWiki;
   const setWikiActive = onShowWikiChange ?? setLocalShowWiki;
+  const [inPlaceWikiProjectId, setInPlaceWikiProjectId] = useState<string | null>(null);
 
   const [localShowTools, setLocalShowTools] = useState(showTools);
   const toolsActive = onShowToolsChange ? showTools : localShowTools;
@@ -1248,6 +1253,7 @@ export const TasksView = memo(function TasksView({
     setAutomationFetchNonce((n) => n + 1);
     if (opts?.focusRule) {
       if (wikiActive) setWikiActive(false);
+      setInPlaceWikiProjectId(null);
       if (toolsActive) setToolsActive(false);
       setSelectedRailAutomationKey(formatAutomationRuleKey("schedule", scheduleId));
       setAutomationStageView("tasks");
@@ -1353,6 +1359,56 @@ export const TasksView = memo(function TasksView({
     [scopedExternalPending, selectedExternalItemId],
   );
 
+  useEffect(() => {
+    if (!wikiActive) setInPlaceWikiProjectId(null);
+  }, [wikiActive]);
+
+  useEffect(() => {
+    setInPlaceWikiProjectId(null);
+  }, [effectiveProjectFilter]);
+
+  useEffect(() => {
+    if (wikiRevealRequest?.projectId) {
+      setInPlaceWikiProjectId(wikiRevealRequest.projectId);
+    }
+  }, [wikiRevealRequest?.nonce, wikiRevealRequest?.projectId]);
+
+  const underlyingMatter = useMemo(() => {
+    if (automationsActive && selectedProject && automationDetailMatterId) {
+      return automationMattersById.get(automationDetailMatterId);
+    }
+    if (selectedMatterId && projectScopedMatterIds.has(selectedMatterId)) {
+      return mattersById.get(selectedMatterId);
+    }
+    if (!selectedExternalItem && scopedExternalPending.length === 0 && firstMatterId) {
+      return mattersById.get(firstMatterId);
+    }
+    return undefined;
+  }, [
+    automationsActive,
+    selectedProject,
+    automationDetailMatterId,
+    automationMattersById,
+    selectedMatterId,
+    projectScopedMatterIds,
+    mattersById,
+    selectedExternalItem,
+    scopedExternalPending.length,
+    firstMatterId,
+  ]);
+
+  const wikiStageProject = useMemo(
+    () => resolveStageContextProject({
+      subjectKind: underlyingMatter ? "matter" : "empty",
+      matterProjectId: underlyingMatter?.task.projectId,
+      matterLoaded: Boolean(underlyingMatter),
+      scopedProjectId: selectedProject?.id,
+      wikiOverrideProjectId: inPlaceWikiProjectId,
+      projectsById,
+    }),
+    [underlyingMatter, selectedProject?.id, inPlaceWikiProjectId, projectsById],
+  );
+
   const activeStage:
     | { kind: "wiki"; project: TaskProject }
     | { kind: "tools"; project: TaskProject }
@@ -1360,7 +1416,7 @@ export const TasksView = memo(function TasksView({
     | { kind: "external"; item: InboxItem }
     | { kind: "matter"; matterId: string }
     | { kind: "empty" } = useMemo(() => {
-    if (wikiActive && selectedProject) return { kind: "wiki", project: selectedProject };
+    if (wikiActive && wikiStageProject) return { kind: "wiki", project: wikiStageProject };
     if (toolsActive && selectedProject) return { kind: "tools", project: selectedProject };
     if (automationsActive && selectedProject) return { kind: "automations" };
     if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
@@ -1374,7 +1430,17 @@ export const TasksView = memo(function TasksView({
       return { kind: "matter", matterId: firstMatterId };
     }
     return { kind: "empty" };
-  }, [wikiActive, toolsActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterId, projectScopedMatterIds, scopedExternalPending, firstMatterId]);
+  }, [wikiActive, wikiStageProject, toolsActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterId, projectScopedMatterIds, scopedExternalPending, firstMatterId]);
+
+  const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
+    if (wikiActive && wikiStageProject?.id === targetProject.id) {
+      setWikiActive(false);
+      setInPlaceWikiProjectId(null);
+      return;
+    }
+    setInPlaceWikiProjectId(targetProject.id);
+    setWikiActive(true);
+  }, [wikiActive, wikiStageProject?.id, setWikiActive]);
 
   const effectiveMatterId = activeStage.kind === "matter" ? activeStage.matterId : null;
 
@@ -1422,6 +1488,7 @@ export const TasksView = memo(function TasksView({
   const handleSelectMatterItem = (matterId: string) => {
     setSelectedExternalItemId(null);
     setAutomationDetailMatterId(null);
+    setInPlaceWikiProjectId(null);
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
     if (toolsActive) setToolsActive(false);
@@ -1431,6 +1498,7 @@ export const TasksView = memo(function TasksView({
 
   const handleSelectExternalItem = (itemId: string) => {
     setAutomationDetailMatterId(null);
+    setInPlaceWikiProjectId(null);
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
     if (toolsActive) setToolsActive(false);
@@ -1779,47 +1847,10 @@ export const TasksView = memo(function TasksView({
   );
 
   const projectWikiHeaderButton = selectedProject ? (
-    <Tooltip
-      content={activeStage.kind === "wiki"
-        ? tr("关闭「{name}」资料库", "Close \"{name}\" Wiki", { name: selectedProject.name })
-        : selectedProject.defaultCwd
-          ? tr("项目资料库 · {path}", "Project Wiki · {path}", { path: shortFolderTail(selectedProject.defaultCwd) })
-          : tr("项目资料库（AGENTS.md & Wiki）", "Project Wiki (AGENTS.md & Wiki)")}
-      placement="down"
-      renderAnchor={(props) => (
-        <button
-          {...props}
-          type="button"
-          className="pp-topbar-icon-btn pp-topbar-wiki-btn"
-          aria-current={activeStage.kind === "wiki" ? "page" : undefined}
-          aria-pressed={activeStage.kind === "wiki"}
-          data-active={activeStage.kind === "wiki" || undefined}
-          onClick={() => {
-            const next = !wikiActive;
-            if (next) {
-              if (automationsActive) setAutomationsActive(false);
-              if (toolsActive) setToolsActive(false);
-            }
-            setWikiActive(next);
-          }}
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
-            <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
-          </svg>
-          <span className="pp-topbar-wiki-label">{tr("资料库", "Wiki")}</span>
-        </button>
-      )}
+    <ProjectWikiHeaderButton
+      project={selectedProject}
+      active={activeStage.kind === "wiki" && activeStage.project.id === selectedProject.id}
+      onToggle={() => toggleProjectWiki(selectedProject)}
     />
   ) : null;
 
@@ -1849,7 +1880,13 @@ export const TasksView = memo(function TasksView({
               <span>AGENTS.md & Wiki</span>
             </span>
           )}
-          actions={projectWikiHeaderButton ?? undefined}
+          actions={(
+            <ProjectWikiHeaderButton
+              project={activeStage.project}
+              active
+              onToggle={() => toggleProjectWiki(activeStage.project)}
+            />
+          )}
         />
       )}
 
@@ -2234,6 +2271,7 @@ export const TasksView = memo(function TasksView({
                 focusKey?: string,
                 mode: AutomationStageViewMode = "tasks",
               ) => {
+                setInPlaceWikiProjectId(null);
                 if (wikiActive) setWikiActive(false);
                 if (toolsActive) setToolsActive(false);
                 setSelectedRailAutomationKey(focusKey ?? null);
@@ -2243,6 +2281,7 @@ export const TasksView = memo(function TasksView({
               };
 
               const openFullToolboxStage = (toolId?: string) => {
+                setInPlaceWikiProjectId(null);
                 if (wikiActive) setWikiActive(false);
                 if (automationsActive) setAutomationsActive(false);
                 if (toolId && onSelectProjectTool) {
@@ -2584,7 +2623,11 @@ export const TasksView = memo(function TasksView({
             onActiveTabChange={setActiveProjectToolsStageTab}
           />
         ) : activeStage.kind === "matter" && renderMatterDetail ? (
-          renderMatterDetail(activeStage.matterId, { sidebarToggle, headerActions: projectWikiHeaderButton })
+          renderMatterDetail(activeStage.matterId, {
+            sidebarToggle,
+            onToggleProjectWiki: toggleProjectWiki,
+            projectWikiActive: false,
+          })
         ) : activeStage.kind === "external" ? (() => {
           const item = activeStage.item;
           const itemAgent = item.agentId ? agentsById.get(item.agentId) : undefined;
@@ -2708,7 +2751,8 @@ export const TasksView = memo(function TasksView({
             );
             return renderMatterDetail(automationDetailMatterId, {
               sidebarToggle: automationDetailLeading,
-              headerActions: projectWikiHeaderButton,
+              onToggleProjectWiki: toggleProjectWiki,
+              projectWikiActive: false,
               fallbackMatter: automationMattersById.get(automationDetailMatterId),
               onBack: () => setAutomationDetailMatterId(null),
             });
