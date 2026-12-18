@@ -852,10 +852,17 @@ export function summarizeRuntimeQuotaRings(
 export const ISLAND_STAGE_MARGIN_X = 56;
 export const ISLAND_STAGE_BOTTOM_SHADOW_PAD = 76;
 export const ISLAND_EAR_HIT_PAD = 14;
+export const ISLAND_COMPACT_EAR_PAD = 12;
+
+export type IslandStageSurface = "compact" | "expanded";
 
 export interface IslandStageGeometry {
   stageWidth: number;
   stageHeight: number;
+  compactStageWidth: number;
+  compactStageHeight: number;
+  expandedStageWidth: number;
+  expandedStageHeight: number;
   barHeight: number;
   shellWidth: number;
   shellHeight: number;
@@ -867,6 +874,11 @@ export interface IslandStageGeometry {
   };
 }
 
+function toEvenPx(raw: number): number {
+  const rounded = Math.ceil(raw);
+  return rounded % 2 === 0 ? rounded : rounded + 1;
+}
+
 export function resolveIslandBarHeight(metrics: IslandScreenMetrics): number {
   const raw = metrics.hasNotch ? metrics.notchHeight : metrics.menuBarHeight;
   if (!Number.isFinite(raw) || raw <= 0) return 24;
@@ -875,23 +887,45 @@ export function resolveIslandBarHeight(metrics: IslandScreenMetrics): number {
 
 export function resolveIslandStageGeometry(params: {
   mode: IslandWindowMode;
+  stageSurface?: IslandStageSurface;
   metrics: IslandScreenMetrics;
   expandedWidth: number;
   expandedContentHeight: number;
   leftIndicatorCount: number;
   rightIndicatorCount: number;
 }): IslandStageGeometry {
-  const { mode, metrics, expandedWidth, expandedContentHeight, leftIndicatorCount, rightIndicatorCount } = params;
+  const {
+    mode,
+    stageSurface = "expanded",
+    metrics,
+    expandedWidth,
+    expandedContentHeight,
+    leftIndicatorCount,
+    rightIndicatorCount,
+  } = params;
   const maxScreenW = Math.max(440, (metrics.screenWidth || 1440) - 16);
   const maxScreenH = Math.max(360, (metrics.screenHeight || 900) - 40);
   const barHeight = resolveIslandBarHeight(metrics);
 
-  const clampedExpandedW = Math.min(clampIslandExpandedWidth(expandedWidth), maxScreenW - ISLAND_STAGE_MARGIN_X * 2);
-  const stageWidth = Math.min(clampedExpandedW + ISLAND_STAGE_MARGIN_X * 2, maxScreenW);
-  const stageHeight = Math.min(660, maxScreenH);
+  const clampedExpandedW = toEvenPx(
+    Math.min(clampIslandExpandedWidth(expandedWidth), maxScreenW - ISLAND_STAGE_MARGIN_X * 2),
+  );
+  const expandedStageWidth = toEvenPx(Math.min(clampedExpandedW + ISLAND_STAGE_MARGIN_X * 2, maxScreenW));
+  const expandedStageHeight = Math.min(660, maxScreenH);
 
   const leftW = Math.max(66, leftIndicatorCount * 68);
   const rightW = Math.max(58, rightIndicatorCount * 66);
+
+  const collapsedShellWidth = metrics.hasNotch
+    ? toEvenPx(Math.min(Math.max(metrics.notchWidth + leftW + rightW, 280), Math.min(440, clampedExpandedW)))
+    : toEvenPx(Math.min(Math.max(196, leftW + rightW + 30), Math.min(340, clampedExpandedW)));
+
+  const compactStageWidth = toEvenPx(Math.min(expandedStageWidth, collapsedShellWidth + ISLAND_COMPACT_EAR_PAD * 2));
+  const compactStageHeight = barHeight;
+
+  const useCompactStage = stageSurface === "compact" && mode === "collapsed";
+  const stageWidth = useCompactStage ? compactStageWidth : expandedStageWidth;
+  const stageHeight = useCompactStage ? compactStageHeight : expandedStageHeight;
 
   let shellWidth: number;
   let shellHeight: number;
@@ -900,28 +934,28 @@ export function resolveIslandStageGeometry(params: {
     shellWidth = clampedExpandedW;
     shellHeight = Math.max(
       176,
-      Math.min(Math.round(expandedContentHeight), stageHeight - ISLAND_STAGE_BOTTOM_SHADOW_PAD),
+      Math.min(Math.round(expandedContentHeight), expandedStageHeight - ISLAND_STAGE_BOTTOM_SHADOW_PAD),
     );
   } else if (mode === "peek") {
     const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
-    shellWidth = Math.min(Math.max(360, baseNotch + 200), clampedExpandedW);
+    shellWidth = toEvenPx(Math.min(Math.max(360, baseNotch + 200), clampedExpandedW));
     shellHeight = metrics.hasNotch ? Math.max(barHeight + 58, 92) : Math.max(barHeight + 52, 76);
   } else {
     shellHeight = barHeight;
-    if (metrics.hasNotch) {
-      shellWidth = Math.min(Math.max(metrics.notchWidth + leftW + rightW, 280), Math.min(440, clampedExpandedW));
-    } else {
-      shellWidth = Math.min(Math.max(196, leftW + rightW + 30), Math.min(340, clampedExpandedW));
-    }
+    shellWidth = collapsedShellWidth;
   }
 
-  const earPad = mode === "collapsed" ? 10 : ISLAND_EAR_HIT_PAD;
+  const earPad = mode === "collapsed" ? ISLAND_COMPACT_EAR_PAD : ISLAND_EAR_HIT_PAD;
   const hitWidth = Math.min(stageWidth, shellWidth + earPad * 2);
   const hitX = Math.max(0, (stageWidth - hitWidth) / 2);
 
   return {
     stageWidth,
     stageHeight,
+    compactStageWidth,
+    compactStageHeight,
+    expandedStageWidth,
+    expandedStageHeight,
     barHeight,
     shellWidth,
     shellHeight,

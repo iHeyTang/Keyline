@@ -1188,13 +1188,12 @@
   border-top: 0.5px solid rgba(255, 255, 255, 0.065);
 }
 
-.di-approval-row,
-.di-live-row {
+.di-approval-row {
   display: flex;
   align-items: center;
   gap: 11px;
   padding: 10px 13px;
-  background: transparent;
+  background: rgba(255, 159, 10, 0.07);
   border: none;
   color: inherit;
   width: 100%;
@@ -1202,67 +1201,116 @@
   text-align: left;
 }
 
-.di-approval-row {
-  background: rgba(255, 159, 10, 0.07);
-}
-
 .di-live-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 10px 13px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
   cursor: pointer;
   transition: background 120ms ease;
 }
 
 .di-live-row:is(:hover, [data-passive-hover="true"]) {
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.068);
 }
 
-.di-partner-badge {
-  position: relative;
-  width: 28px;
-  height: 28px;
+.di-live-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.di-live-top .di-row-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.di-live-status-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* Status-bar style participant pill with real Mofli PartnerAvatar stack */
+.di-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 9px 2px 3px;
   border-radius: 999px;
+  background: rgba(10, 132, 255, 0.13);
+  box-shadow: inset 0 0 0 0.5px rgba(100, 210, 255, 0.24);
+  min-width: 0;
+}
+
+.di-roster-stack {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
+}
+
+.di-roster-avatar {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.di-partner-orb-svg {
-  display: block;
-  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36));
-}
-
-.di-partner-badge-dot {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 8px;
-  height: 8px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
-  background: #0a84ff;
-  border: 1.5px solid #12141a;
-  box-sizing: border-box;
+  background: #f2f4f8;
+  box-shadow: 0 0 0 1.5px #12151d;
+  overflow: hidden;
+  flex: none;
 }
 
-.di-partner-badge-dot[data-tone="ok"] { background: #30d158; }
-.di-partner-badge-dot[data-tone="warn"] { background: #ff9f0a; }
-.di-partner-badge-dot[data-tone="danger"] { background: #ff453a; }
-.di-partner-badge-dot[data-pulse="true"] {
-  animation: diPulse 1.8s ease-in-out infinite;
+.di-roster-avatar + .di-roster-avatar {
+  margin-left: -4px;
 }
 
-.di-live-copy {
-  flex: 1;
+.di-roster-avatar > * {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  min-height: 18px !important;
+}
+
+.di-roster-avatar[data-active="true"] {
+  box-shadow: 0 0 0 1.5px #3898ff;
+  z-index: 1;
+}
+
+.di-roster-overflow {
+  margin-left: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: rgba(147, 197, 253, 0.85);
+  font-variant-numeric: tabular-nums;
+}
+
+.di-status-pill-label {
+  font-size: 11px;
+  font-weight: 540;
+  color: #7cc4ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  text-align: left;
 }
 
 .di-live-meta {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
