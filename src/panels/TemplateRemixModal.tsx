@@ -146,6 +146,9 @@ function renderFormattedDescription(raw: string): ReactNode {
 
 export interface TemplateInspectTarget {
   slug?: string;
+  spaceId?: string;
+  spaceName?: string;
+  preferOverwrite?: boolean;
   archiveBase64?: string;
   filename?: string;
 }
@@ -220,6 +223,7 @@ export function TemplateRemixModal({
 
     void workspaceRpc<InspectRpcResponse>("marketplace_inspect_template", {
       ...(target.slug ? { slug: target.slug } : {}),
+      ...(target.spaceId ? { spaceId: target.spaceId } : {}),
       ...(target.archiveBase64 ? { archiveBase64: target.archiveBase64 } : {}),
     })
       .then((res) => {
@@ -233,7 +237,7 @@ export function TemplateRemixModal({
         setSelectedAutomations(new Set((contents.automations ?? []).map((a) => a.localKey)));
         setSelectedPlugins(new Set((contents.plugins ?? []).map((pl) => pl.slug)));
         setConflictMode(
-          res.preview.isNativeKplugin || res.preview.manifest.kind === "plugin"
+          target.preferOverwrite || res.preview.isNativeKplugin || res.preview.manifest.kind === "plugin"
             ? "overwrite"
             : "rename_copy",
         );
@@ -315,10 +319,15 @@ export function TemplateRemixModal({
     setInstalling(true);
     setError(null);
     try {
+      const resolvedSpaceId = target.spaceId || data.detail?.spaceId;
       const res = await workspaceRpc<InstallKpackResult>("marketplace_install_remix", {
         archiveBase64: data.archiveBase64,
         source: data.source,
         slug: data.detail?.slug || manifest?.slug,
+        ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
+        ...(target.spaceName ? { spaceName: target.spaceName } : {}),
+        ...(data.detail?.id ? { templateId: data.detail.id } : {}),
+        ...(data.detail?.packSha256 ? { packSha256: data.detail.packSha256 } : {}),
         authorName: data.detail?.authorName || manifest?.author?.name,
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         conflictMode,
@@ -341,9 +350,11 @@ export function TemplateRemixModal({
 
   const handleStar = async () => {
     if (!data?.detail?.slug || data.source !== "cloud" || !cloudSignedIn) return;
+    const resolvedSpaceId = target.spaceId || data.detail.spaceId;
     try {
       const res = await workspaceRpc<{ starred: boolean; starCount: number }>("marketplace_toggle_star", {
         slug: data.detail.slug,
+        ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
       });
       setStarred(res.starred);
       setStarCount(res.starCount);

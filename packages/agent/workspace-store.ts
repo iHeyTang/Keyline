@@ -20,6 +20,7 @@ import {
   type BuiltinToolSyncItem,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
+  type CloudSpaceRole,
   type DecisionOption, type ExecutionSafetyMode,
   type MailboxKind, type MailboxMessage, type MailboxMessageInput,
   type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
@@ -799,6 +800,30 @@ export class WorkspaceStore {
     if (!orgCols.some(({ name }) => name === "state_dir")) {
       this.db.exec("ALTER TABLE organizations ADD COLUMN state_dir TEXT");
     }
+    const orgCloudCols = this.db.prepare("PRAGMA table_info(organizations)").all() as { name: string }[];
+    if (!orgCloudCols.some(({ name }) => name === "cloud_space_id")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_id TEXT");
+    }
+    if (!orgCloudCols.some(({ name }) => name === "cloud_server_url")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_server_url TEXT");
+    }
+    if (!orgCloudCols.some(({ name }) => name === "cloud_space_role")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_role TEXT");
+    }
+    if (!orgCloudCols.some(({ name }) => name === "cloud_member_count")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_member_count INTEGER");
+    }
+    if (!orgCloudCols.some(({ name }) => name === "cloud_space_detached")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_detached INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!orgCloudCols.some(({ name }) => name === "cloud_space_synced_at")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_synced_at INTEGER");
+    }
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS organizations_cloud_space_uniq
+        ON organizations(COALESCE(cloud_server_url, ''), cloud_space_id)
+        WHERE cloud_space_id IS NOT NULL AND archived = 0;
+    `);
 
     const mcpCols = this.db.prepare("PRAGMA table_info(mcp_servers)").all() as { name: string }[];
     if (!mcpCols.some(({ name }) => name === "env_json")) {
@@ -1796,6 +1821,124 @@ export class WorkspaceStore {
       this.setActiveOrganizationId(id, at);
     }
     return this.getOrganization(id);
+  }
+
+  findOrganizationByCloudSpace(cloudSpaceId: string, cloudServerUrl?: string): Organization | undefined {
+    const cleanSpaceId = cloudSpaceId.trim();
+    if (!cleanSpaceId) return undefined;
+    const normServer = cloudServerUrl ? cloudServerUrl.trim().replace(/\/+$/, "") : "";
+    const row = (
+      normServer
+        ? this.db.prepare(`SELECT o.*,
+            (SELECT COUNT(*) FROM agents a WHERE a.org_id = o.id AND a.archived = 0) AS member_count,
+            (SELECT COUNT(*) FROM background_tasks t WHERE t.org_id = o.id AND t.task_kind = 'matter'
+              AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled', 'interrupted', 'stopped')) AS active_matter_count
+            FROM organizations o
+            WHERE o.cloud_space_id = ? AND COALESCE(o.cloud_server_url, '') = ? AND o.archived = 0
+            LIMIT 1`).get(cleanSpaceId, normServer)
+        : this.db.prepare(`SELECT o.*,
+            (SELECT COUNT(*) FROM agents a WHERE a.org_id = o.id AND a.archived = 0) AS member_count,
+            (SELECT COUNT(*) FROM background_tasks t WHERE t.org_id = o.id AND t.task_kind = 'matter'
+              AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled', 'interrupted', 'stopped')) AS active_matter_count
+            FROM organizations o
+            WHERE o.cloud_space_id = ? AND o.archived = 0
+            LIMIT 1`).get(cleanSpaceId)
+    ) as OrganizationRow | undefined;
+    return row ? organizationFromRow(row) : undefined;
+  }
+
+  setOrganizationCloudSpaceBinding(
+    orgId: string,
+    binding: {
+      cloudSpaceId: string;
+      cloudServerUrl: string;
+      role?: CloudSpaceRole;
+      memberCount?: number;
+      detached?: boolean;
+      syncedAt?: number;
+    } | null,
+    at = Date.now(),
+  ): Organization {
+    const org = this.getOrganization(orgId);
+    if (!binding) {
+      this.db.prepare(`UPDATE organizations
+        SET cloud_space_id = NULL, cloud_server_url = NULL, cloud_space_role = NULL,
+            cloud_member_count = NULL, cloud_space_detached = 0, cloud_space_synced_at = NULL,
+            updated_at = ?
+        WHERE id = ?`).run(at, org.id);
+      return this.getOrganization(org.id);
+    }
+    const cleanServer = binding.cloudServerUrl.trim().replace(/\/+$/, "");
+    const cleanSpaceId = binding.cloudSpaceId.trim();
+    this.db.prepare(`UPDATE organizations
+      SET cloud_space_id = ?, cloud_server_url = ?, cloud_space_role = ?,
+          cloud_member_count = ?, cloud_space_detached = ?, cloud_space_synced_at = ?,
+          updated_at = ?
+      WHERE id = ?`).run(
+      cleanSpaceId,
+      cleanServer,
+      binding.role ?? org.cloudSpaceRole ?? "member",
+      binding.memberCount !== undefined ? Math.max(0, Math.floor(binding.memberCount)) : (org.cloudMemberCount ?? 1),
+      binding.detached ? 1 : 0,
+      binding.syncedAt ?? at,
+      at,
+      org.id,
+    );
+    return this.getOrganization(org.id);
+  }
+
+  upsertCloudSpaceOrganization(
+    space: {
+      id: string;
+      slug?: string;
+      name: string;
+      mission?: string;
+      icon?: string;
+      color?: string;
+      myRole: CloudSpaceRole;
+      memberCount: number;
+      serverUrl: string;
+      activate?: boolean;
+    },
+    at = Date.now(),
+  ): Organization {
+    const cleanServer = space.serverUrl.trim().replace(/\/+$/, "");
+    const existing = this.findOrganizationByCloudSpace(space.id, cleanServer);
+    const org = existing
+      ? this.upsertOrganization(
+          {
+            id: existing.id,
+            name: space.name,
+            mission: space.mission ?? existing.mission,
+            icon: space.icon ?? existing.icon,
+            color: space.color ?? existing.color,
+            activate: space.activate ?? false,
+          },
+          at,
+        )
+      : this.upsertOrganization(
+          {
+            slug: space.slug,
+            name: space.name,
+            mission: space.mission ?? "",
+            icon: space.icon ?? "sparkles",
+            color: space.color ?? "#18181b",
+            activate: space.activate ?? false,
+          },
+          at,
+        );
+    return this.setOrganizationCloudSpaceBinding(
+      org.id,
+      {
+        cloudSpaceId: space.id,
+        cloudServerUrl: cleanServer,
+        role: space.myRole,
+        memberCount: space.memberCount,
+        detached: false,
+        syncedAt: at,
+      },
+      at,
+    );
   }
 
   deleteOrganization(id: string, at = Date.now()): { deleted: boolean; nextActiveOrgId: string | null } {

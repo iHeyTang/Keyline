@@ -318,6 +318,12 @@ export interface InstallKpackOptions {
   source?: "cloud" | "file";
   sourceSlug?: string;
   sourceAuthorName?: string;
+  originScope?: "public" | "space";
+  originServerUrl?: string;
+  originSpaceId?: string;
+  originSpaceName?: string;
+  templateId?: string;
+  packSha256?: string;
 }
 
 export interface InstallKpackResult {
@@ -344,6 +350,12 @@ export interface InstalledTemplateRecord {
   templateKind: KpackTemplateKind;
   version: string;
   authorName?: string;
+  originScope?: "public" | "space";
+  originServerUrl?: string;
+  originSpaceId?: string;
+  originSpaceName?: string;
+  templateId?: string;
+  packSha256?: string;
   remixedFrom?: KpackRemixedFromRef;
   installedAt: number;
   entityIds: {
@@ -495,6 +507,29 @@ function writeRemixLedger(store: AgentStore, ledger: TemplateRemixLedgerV1): voi
     version: 1,
     records: ledger.records.slice(0, 200),
   });
+}
+
+function upsertRemixLedgerRecord(store: AgentStore, next: InstalledTemplateRecord): void {
+  const ledger = readRemixLedger(store);
+  const filtered = ledger.records.filter((r) => {
+    if (next.originScope === "space" && next.originSpaceId) {
+      return !(
+        r.originScope === "space"
+        && r.originSpaceId === next.originSpaceId
+        && (r.templateSlug === next.templateSlug || (next.templateId && r.templateId === next.templateId))
+      );
+    }
+    if (next.source === "cloud" && next.originScope === "public") {
+      return !(
+        r.source === "cloud"
+        && (r.originScope ?? "public") === "public"
+        && r.templateSlug === next.templateSlug
+      );
+    }
+    return true;
+  });
+  filtered.unshift(next);
+  writeRemixLedger(store, { version: 1, records: filtered });
 }
 
 export function listInstalledTemplates(store: AgentStore): InstalledTemplateRecord[] {
@@ -1801,8 +1836,9 @@ export async function installKpackArchive(
 
     const installedRecordId = randomUUID();
     const templateSlug = options.sourceSlug || preview.slug;
-    const ledger = readRemixLedger(store);
-    ledger.records.unshift({
+    const computedSha = options.packSha256 || sha256Hex(archiveBuf);
+    const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
+    upsertRemixLedgerRecord(store, {
       id: installedRecordId,
       source: options.source ?? "file",
       templateSlug,
@@ -1810,6 +1846,12 @@ export async function installKpackArchive(
       templateKind: "plugin",
       version: preview.version,
       authorName: options.sourceAuthorName || preview.author,
+      ...(resolvedOriginScope ? { originScope: resolvedOriginScope } : {}),
+      ...(options.originServerUrl ? { originServerUrl: options.originServerUrl } : {}),
+      ...(options.originSpaceId ? { originSpaceId: options.originSpaceId } : {}),
+      ...(options.originSpaceName ? { originSpaceName: options.originSpaceName } : {}),
+      ...(options.templateId ? { templateId: options.templateId } : {}),
+      packSha256: computedSha,
       installedAt: Date.now(),
       entityIds: {
         partners: [],
@@ -1820,7 +1862,6 @@ export async function installKpackArchive(
         plugins: created.plugins.map((p) => p.slug),
       },
     });
-    writeRemixLedger(store, ledger);
 
     return {
       installedRecordId,
@@ -2124,8 +2165,9 @@ export async function installKpackArchive(
   // 6. Record installation & Remix genealogy in local ledger
   const installedRecordId = randomUUID();
   const templateSlug = options.sourceSlug || manifest.slug;
-  const ledger = readRemixLedger(store);
-  ledger.records.unshift({
+  const computedSha = options.packSha256 || sha256Hex(archiveBuf);
+  const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
+  upsertRemixLedgerRecord(store, {
     id: installedRecordId,
     source: options.source ?? "file",
     templateSlug,
@@ -2133,6 +2175,12 @@ export async function installKpackArchive(
     templateKind: manifest.kind,
     version: manifest.version,
     authorName: options.sourceAuthorName || manifest.author?.name,
+    ...(resolvedOriginScope ? { originScope: resolvedOriginScope } : {}),
+    ...(options.originServerUrl ? { originServerUrl: options.originServerUrl } : {}),
+    ...(options.originSpaceId ? { originSpaceId: options.originSpaceId } : {}),
+    ...(options.originSpaceName ? { originSpaceName: options.originSpaceName } : {}),
+    ...(options.templateId ? { templateId: options.templateId } : {}),
+    packSha256: computedSha,
     ...(manifest.remixedFrom ? { remixedFrom: manifest.remixedFrom } : {}),
     installedAt: Date.now(),
     entityIds: {
@@ -2144,7 +2192,6 @@ export async function installKpackArchive(
       ...(created.plugins.length > 0 ? { plugins: created.plugins.map((p) => p.slug) } : {}),
     },
   });
-  writeRemixLedger(store, ledger);
 
   return {
     installedRecordId,

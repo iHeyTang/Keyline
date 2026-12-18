@@ -430,6 +430,12 @@ export type OrganizationRow = {
   id: string; slug: string; name: string; mission: string; icon: string; color: string;
   workspace_dir?: string | null;
   state_dir?: string | null;
+  cloud_space_id?: string | null;
+  cloud_server_url?: string | null;
+  cloud_space_role?: string | null;
+  cloud_member_count?: number | null;
+  cloud_space_detached?: number | null;
+  cloud_space_synced_at?: number | null;
   archived: number; member_count?: number; active_matter_count?: number;
   created_at: number; updated_at: number;
 };
@@ -525,6 +531,9 @@ export function providerFromRow(row: ProviderRow): RuntimeProviderRecord {
 }
 
 export function organizationFromRow(row: OrganizationRow): Organization {
+  const role = row.cloud_space_role === "owner" || row.cloud_space_role === "admin" || row.cloud_space_role === "member"
+    ? row.cloud_space_role
+    : undefined;
   return {
     id: row.id,
     slug: row.slug,
@@ -536,6 +545,12 @@ export function organizationFromRow(row: OrganizationRow): Organization {
     ...(row.state_dir ? { stateDir: row.state_dir } : {}),
     ...(typeof row.member_count === "number" ? { memberCount: Number(row.member_count) } : {}),
     ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
+    ...(row.cloud_space_id ? { cloudSpaceId: row.cloud_space_id } : {}),
+    ...(row.cloud_server_url ? { cloudServerUrl: row.cloud_server_url } : {}),
+    ...(role ? { cloudSpaceRole: role } : {}),
+    ...(typeof row.cloud_member_count === "number" ? { cloudMemberCount: Number(row.cloud_member_count) } : {}),
+    ...(row.cloud_space_detached ? { cloudSpaceDetached: true } : {}),
+    ...(typeof row.cloud_space_synced_at === "number" ? { cloudSpaceSyncedAt: Number(row.cloud_space_synced_at) } : {}),
     archived: Boolean(row.archived),
     createdAt: row.created_at,
     updatedAt: row.updated_at,

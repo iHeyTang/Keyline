@@ -8,7 +8,22 @@ import type {
 } from "./template-pack.ts";
 
 export type MarketplaceSortMode = "popular" | "latest" | "remixed" | "featured";
-export type MarketplaceVisibilityMode = "public" | "unlisted";
+export type MarketplaceVisibilityMode = "public" | "unlisted" | "space";
+
+export interface SpaceTemplateUpdateAvailable {
+  templateId: string;
+  spaceId: string;
+  slug: string;
+  title: string;
+  kind: KpackTemplateKind;
+  installedVersion?: string;
+  installedSha256?: string;
+  latestVersion: string;
+  latestSha256: string;
+  updatedAt: number;
+  updatedByName?: string;
+  authorName: string;
+}
 
 export interface MarketplaceCatalogItem {
   id: string;
@@ -23,6 +38,10 @@ export interface MarketplaceCatalogItem {
   icon: string;
   version: string;
   authorName: string;
+  updatedByUserId?: string;
+  updatedByName?: string;
+  spaceId?: string;
+  spacePinned?: boolean;
   visibility: MarketplaceVisibilityMode;
   moderationStatus: "approved" | "pending" | "rejected" | "removed";
   moderationNote?: string;
@@ -42,6 +61,7 @@ export interface MarketplaceCatalogItem {
   starCount: number;
   starredByMe?: boolean;
   isMine?: boolean;
+  canManage?: boolean;
   shareUrl?: string;
   deepLink: string;
   downloadUrl?: string;
@@ -137,6 +157,8 @@ export class TemplateMarketplaceClient {
     tag?: string;
     featuredOnly?: boolean;
     officialOnly?: boolean;
+    pinnedOnly?: boolean;
+    spaceId?: string;
     sort?: MarketplaceSortMode;
     limit?: number;
   } = {}): Promise<MarketplaceCatalogListResult> {
@@ -146,7 +168,11 @@ export class TemplateMarketplaceClient {
     if (params.kind && params.kind !== "all") qs.set("kind", params.kind);
     if (params.category && params.category !== "all") qs.set("category", params.category);
     if (params.tag?.trim()) qs.set("tag", params.tag.trim());
-    if (params.featuredOnly || params.officialOnly) qs.set("featured", "1");
+    if (params.spaceId?.trim()) {
+      if (params.pinnedOnly) qs.set("pinned", "1");
+    } else if (params.featuredOnly || params.officialOnly) {
+      qs.set("featured", "1");
+    }
     if (params.sort) qs.set("sort", params.sort);
     qs.set("limit", String(params.limit ?? 50));
 
@@ -155,9 +181,12 @@ export class TemplateMarketplaceClient {
     let cloudError: string | undefined;
 
     try {
+      const endpoint = params.spaceId?.trim()
+        ? `/v1/spaces/${encodeURIComponent(params.spaceId.trim())}/templates?${qs.toString()}`
+        : `/v1/marketplace/templates?${qs.toString()}`;
       const res = await this.fetchJson<{ ok: boolean; items: Array<Omit<MarketplaceCatalogItem, "source">> }>(
-        `/v1/marketplace/templates?${qs.toString()}`,
-        { auth: "optional", timeoutMs: 8_000 },
+        endpoint,
+        { auth: params.spaceId?.trim() ? "required" : "optional", timeoutMs: 8_000 },
       );
       cloudItems = (res.items ?? []).map((item) => ({ ...item, source: "cloud" as const }));
     } catch (err) {
@@ -165,7 +194,7 @@ export class TemplateMarketplaceClient {
       cloudError = err instanceof Error ? err.message : "暂无法连接云端模板广场，请稍后重试。";
     }
 
-    const items = params.officialOnly
+    const items = !params.spaceId?.trim() && params.officialOnly
       ? cloudItems.filter((i) => i.official || i.featured)
       : cloudItems;
 
@@ -178,12 +207,16 @@ export class TemplateMarketplaceClient {
     };
   }
 
-  async getTemplateDetail(slug: string): Promise<MarketplaceTemplateDetail | null> {
+  async getTemplateDetail(slug: string, opts?: { spaceId?: string }): Promise<MarketplaceTemplateDetail | null> {
     const clean = slug.trim().toLowerCase();
+    const spaceId = opts?.spaceId?.trim();
     try {
+      const endpoint = spaceId
+        ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(clean)}`
+        : `/v1/marketplace/templates/${encodeURIComponent(clean)}`;
       const res = await this.fetchJson<{ ok: boolean; template: Omit<MarketplaceTemplateDetail, "source"> }>(
-        `/v1/marketplace/templates/${encodeURIComponent(clean)}`,
-        { auth: "optional", timeoutMs: 10_000 },
+        endpoint,
+        { auth: spaceId ? "required" : "optional", timeoutMs: 10_000 },
       );
       if (res.template) {
         return { ...res.template, source: "cloud" };
@@ -194,16 +227,25 @@ export class TemplateMarketplaceClient {
     return null;
   }
 
-  async downloadTemplateArchive(slug: string, opts?: { trackInstall?: boolean }): Promise<{
+  async downloadTemplateArchive(
+    slug: string,
+    opts?: { trackInstall?: boolean; spaceId?: string },
+  ): Promise<{
     source: "cloud";
     archiveBuf: Buffer;
     detail?: MarketplaceTemplateDetail;
+    packSha256?: string;
   }> {
     const clean = slug.trim().toLowerCase();
+    const spaceId = opts?.spaceId?.trim();
     const qs = opts?.trackInstall === false ? "?track=0" : "";
     try {
-      const headers = await this.optionalAuthHeaders();
-      const url = `${this.getBaseUrl()}/v1/marketplace/templates/${encodeURIComponent(clean)}/download${qs}`;
+      const headers = spaceId
+        ? { authorization: `Bearer ${await this.cloud.getValidAccessToken()}` }
+        : await this.optionalAuthHeaders();
+      const url = spaceId
+        ? `${this.getBaseUrl()}/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(clean)}/download${qs}`
+        : `${this.getBaseUrl()}/v1/marketplace/templates/${encodeURIComponent(clean)}/download${qs}`;
       const res = await this.fetchImpl(url, {
         method: "GET",
         headers,
@@ -211,11 +253,13 @@ export class TemplateMarketplaceClient {
       });
       if (res.ok) {
         const arrBuf = await res.arrayBuffer();
-        const detail = await this.getTemplateDetail(clean).catch(() => null);
+        const shaHeader = res.headers.get("x-keyline-pack-sha256") || undefined;
+        const detail = await this.getTemplateDetail(clean, { spaceId }).catch(() => null);
         return {
           source: "cloud",
           archiveBuf: Buffer.from(arrBuf),
           ...(detail ? { detail } : {}),
+          ...(shaHeader ? { packSha256: shaHeader } : {}),
         };
       }
     } catch {
@@ -225,11 +269,15 @@ export class TemplateMarketplaceClient {
     throw new Error(`未找到模板「${slug}」，请检查分享链接或网络连接。`);
   }
 
-  async recordCloudInstall(slug: string): Promise<void> {
+  async recordCloudInstall(slug: string, opts?: { spaceId?: string }): Promise<void> {
+    const spaceId = opts?.spaceId?.trim();
     try {
-      await this.fetchJson(`/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}/install`, {
+      const endpoint = spaceId
+        ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(slug.trim().toLowerCase())}/install`
+        : `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}/install`;
+      await this.fetchJson(endpoint, {
         method: "POST",
-        auth: "optional",
+        auth: spaceId ? "required" : "optional",
         timeoutMs: 6_000,
       });
     } catch {
@@ -257,6 +305,8 @@ export class TemplateMarketplaceClient {
     version: string;
     appVersion: string;
     visibility: MarketplaceVisibilityMode;
+    spaceId?: string;
+    spacePinned?: boolean;
     remixedFromSlug?: string;
     remixedFromTitle?: string;
     remixedFromAuthor?: string;
@@ -265,17 +315,22 @@ export class TemplateMarketplaceClient {
     manifest: KpackManifestV1;
     archiveBase64: string;
   }): Promise<{ template: MarketplaceTemplateDetail; updatedExisting: boolean }> {
+    const spaceId = payload.spaceId?.trim();
+    const endpoint = spaceId
+      ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates`
+      : "/v1/marketplace/templates";
+    const { spaceId: _unusedSpaceId, ...body } = payload;
     const res = await this.fetchJson<{
       ok: boolean;
       template: Omit<MarketplaceTemplateDetail, "source">;
       updatedExisting: boolean;
-    }>("/v1/marketplace/templates", {
+    }>(endpoint, {
       method: "POST",
       auth: "required",
-      body: payload,
+      body,
     });
     return {
-      template: { ...res.template, source: "cloud", isMine: true },
+      template: { ...res.template, source: "cloud", isMine: res.template.isMine ?? true },
       updatedExisting: Boolean(res.updatedExisting),
     };
   }
@@ -290,39 +345,69 @@ export class TemplateMarketplaceClient {
       tags?: string[];
       icon?: string;
       visibility?: MarketplaceVisibilityMode;
+      spacePinned?: boolean;
     },
+    opts?: { spaceId?: string },
   ): Promise<MarketplaceTemplateDetail> {
+    const spaceId = opts?.spaceId?.trim();
+    const endpoint = spaceId
+      ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(slug.trim().toLowerCase())}`
+      : `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}`;
     const res = await this.fetchJson<{ ok: boolean; template: Omit<MarketplaceTemplateDetail, "source"> }>(
-      `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}`,
+      endpoint,
       {
         method: "PATCH",
         auth: "required",
         body: patch,
       },
     );
-    return { ...res.template, source: "cloud", isMine: true };
+    return { ...res.template, source: "cloud" };
   }
 
-  async deleteTemplate(slug: string): Promise<{ deleted: boolean }> {
-    const res = await this.fetchJson<{ ok: boolean; deleted: boolean }>(
-      `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}`,
-      {
-        method: "DELETE",
-        auth: "required",
-      },
-    );
+  async deleteTemplate(slug: string, opts?: { spaceId?: string }): Promise<{ deleted: boolean }> {
+    const spaceId = opts?.spaceId?.trim();
+    const endpoint = spaceId
+      ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(slug.trim().toLowerCase())}`
+      : `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}`;
+    const res = await this.fetchJson<{ ok: boolean; deleted: boolean }>(endpoint, {
+      method: "DELETE",
+      auth: "required",
+    });
     return { deleted: Boolean(res.deleted) };
   }
 
-  async toggleStar(slug: string): Promise<{ starred: boolean; starCount: number }> {
-    const res = await this.fetchJson<{ ok: boolean; starred: boolean; starCount: number }>(
-      `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}/star`,
-      {
-        method: "POST",
-        auth: "required",
-      },
-    );
+  async toggleStar(slug: string, opts?: { spaceId?: string }): Promise<{ starred: boolean; starCount: number }> {
+    const spaceId = opts?.spaceId?.trim();
+    const endpoint = spaceId
+      ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(slug.trim().toLowerCase())}/star`
+      : `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}/star`;
+    const res = await this.fetchJson<{ ok: boolean; starred: boolean; starCount: number }>(endpoint, {
+      method: "POST",
+      auth: "required",
+    });
     return { starred: Boolean(res.starred), starCount: Number(res.starCount) || 0 };
+  }
+
+  async checkSpaceUpdates(
+    spaceId: string,
+    items: Array<{ templateId?: string; slug: string; installedVersion?: string; installedSha256?: string }>,
+  ): Promise<{ updates: SpaceTemplateUpdateAvailable[]; missingSlugs: string[] }> {
+    if (!spaceId.trim() || items.length === 0) {
+      return { updates: [], missingSlugs: [] };
+    }
+    const res = await this.fetchJson<{
+      ok: boolean;
+      updates: SpaceTemplateUpdateAvailable[];
+      missingSlugs: string[];
+    }>(`/v1/spaces/${encodeURIComponent(spaceId.trim())}/templates/check-updates`, {
+      method: "POST",
+      auth: "required",
+      body: { items },
+    });
+    return {
+      updates: res.updates ?? [],
+      missingSlugs: res.missingSlugs ?? [],
+    };
   }
 
   async reportTemplate(slug: string, reason: string, detail?: string): Promise<{ reportId: string }> {

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button } from "../../packages/ui/index.js";
+import type { Organization } from "../../packages/agent/protocol.ts";
 import type {
   InstalledTemplateRecord,
   KpackCategory,
@@ -10,6 +11,7 @@ import type {
   MarketplaceCatalogItem,
   MarketplaceCatalogListResult,
   MarketplaceSortMode,
+  SpaceTemplateUpdateAvailable,
 } from "../../packages/agent/template-marketplace-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { getIntlLocale, useI18n } from "../shared/i18n";
@@ -23,7 +25,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
-type MarketplaceTab = "discover" | "official" | "mine" | "installed";
+type MarketplaceTab = "discover" | "official" | "space" | "mine" | "installed";
 
 const KIND_FILTERS: readonly { id: string; zh: string; en: string }[] = [
   { id: "all", zh: "全部", en: "All" },
@@ -103,22 +105,26 @@ function summarizeCountsChips(counts: KpackCounts, tr: ReturnType<typeof useI18n
 
 export interface MarketplaceWorkspaceViewProps {
   cloudSignedIn: boolean;
+  activeOrg?: Organization | null;
   refreshSeq: number;
   initialKind?: string;
   onConsumeInitialKind?: () => void;
   onOpenInspect: (target: TemplateInspectTarget) => void;
   onOpenShare: (initial?: TemplateShareInitialSelection) => void;
   onOpenCloudSignIn?: () => void;
+  onManageSpace?: (org: Organization) => void;
 }
 
 export function MarketplaceWorkspaceView({
   cloudSignedIn,
+  activeOrg,
   refreshSeq,
   initialKind,
   onConsumeInitialKind,
   onOpenInspect,
   onOpenShare,
   onOpenCloudSignIn,
+  onManageSpace,
 }: MarketplaceWorkspaceViewProps) {
   const { tr } = useI18n();
   const [tab, setTab] = useState<MarketplaceTab>("discover");
@@ -136,13 +142,19 @@ export function MarketplaceWorkspaceView({
 
   const [loading, setLoading] = useState(false);
   const [catalog, setCatalog] = useState<MarketplaceCatalogItem[]>([]);
+  const [spaceItems, setSpaceItems] = useState<MarketplaceCatalogItem[]>([]);
   const [mineItems, setMineItems] = useState<MarketplaceCatalogItem[]>([]);
   const [installedRecords, setInstalledRecords] = useState<InstalledTemplateRecord[]>([]);
+  const [availableUpdates, setAvailableUpdates] = useState<SpaceTemplateUpdateAvailable[]>([]);
+  const [detachedSpaceIds, setDetachedSpaceIds] = useState<Set<string>>(() => new Set());
   const [cloudReachable, setCloudReachable] = useState(true);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
+
+  const activeSpaceId = activeOrg?.cloudSpaceId && !activeOrg.cloudSpaceDetached ? activeOrg.cloudSpaceId : undefined;
+  const isSpaceAdmin = activeOrg?.cloudSpaceRole === "owner" || activeOrg?.cloudSpaceRole === "admin";
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -161,6 +173,21 @@ export function MarketplaceWorkspaceView({
         setCatalog(res.items ?? []);
         setCloudReachable(res.cloudReachable !== false);
         setCloudNotice(res.cloudError ?? null);
+      } else if (tab === "space") {
+        if (!cloudSignedIn || !activeSpaceId) {
+          setSpaceItems([]);
+        } else {
+          const res = await workspaceRpc<MarketplaceCatalogListResult>("marketplace_catalog_list", {
+            spaceId: activeSpaceId,
+            q: query.trim() || undefined,
+            kind: kindFilter,
+            category: categoryFilter,
+            sort: sortMode,
+          });
+          setSpaceItems(res.items ?? []);
+          setCloudReachable(res.cloudReachable !== false);
+          setCloudNotice(res.cloudError ?? null);
+        }
       } else if (tab === "mine") {
         const res = await workspaceRpc<{ signedIn: boolean; items: MarketplaceCatalogItem[] }>(
           "marketplace_mine_list",
@@ -169,13 +196,42 @@ export function MarketplaceWorkspaceView({
       } else if (tab === "installed") {
         const res = await workspaceRpc<{ records: InstalledTemplateRecord[] }>("marketplace_installed_list");
         setInstalledRecords(res.records ?? []);
+        if (cloudSignedIn) {
+          const upd = await workspaceRpc<{
+            updates: SpaceTemplateUpdateAvailable[];
+            detachedSpaceIds: string[];
+          }>("marketplace_check_updates").catch(() => null);
+          if (upd) {
+            setAvailableUpdates(upd.updates ?? []);
+            setDetachedSpaceIds(new Set(upd.detachedSpaceIds ?? []));
+          }
+        }
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [tab, query, kindFilter, categoryFilter, sortMode]);
+  }, [tab, query, kindFilter, categoryFilter, sortMode, cloudSignedIn, activeSpaceId]);
+
+  // Background check for space template updates so badge stays fresh
+  useEffect(() => {
+    if (!cloudSignedIn) {
+      setAvailableUpdates([]);
+      return;
+    }
+    let cancelled = false;
+    void workspaceRpc<{ updates: SpaceTemplateUpdateAvailable[]; detachedSpaceIds: string[] }>("marketplace_check_updates")
+      .then((res) => {
+        if (cancelled) return;
+        setAvailableUpdates(res.updates ?? []);
+        setDetachedSpaceIds(new Set(res.detachedSpaceIds ?? []));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudSignedIn, refreshSeq, activeSpaceId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -210,9 +266,37 @@ export function MarketplaceWorkspaceView({
     try {
       const res = await workspaceRpc<{ starred: boolean; starCount: number }>("marketplace_toggle_star", {
         slug: item.slug,
+        ...(item.spaceId ? { spaceId: item.spaceId } : {}),
       });
-      setCatalog((prev) =>
-        prev.map((c) => (c.slug === item.slug ? { ...c, starredByMe: res.starred, starCount: res.starCount } : c)),
+      if (item.spaceId) {
+        setSpaceItems((prev) =>
+          prev.map((c) => (c.slug === item.slug ? { ...c, starredByMe: res.starred, starCount: res.starCount } : c)),
+        );
+      } else {
+        setCatalog((prev) =>
+          prev.map((c) => (c.slug === item.slug ? { ...c, starredByMe: res.starred, starCount: res.starCount } : c)),
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  const handleToggleSpacePin = async (item: MarketplaceCatalogItem) => {
+    if (!item.spaceId) return;
+    setBusySlug(item.slug);
+    try {
+      const res = await workspaceRpc<{ template: MarketplaceCatalogItem }>("marketplace_update_published", {
+        slug: item.slug,
+        spaceId: item.spaceId,
+        spacePinned: !item.spacePinned,
+      });
+      setSpaceItems((prev) =>
+        prev
+          .map((m) => (m.slug === item.slug ? { ...m, ...res.template } : m))
+          .sort((a, b) => Number(Boolean(b.spacePinned)) - Number(Boolean(a.spacePinned))),
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -240,8 +324,15 @@ export function MarketplaceWorkspaceView({
   const handleDeletePublished = async (item: MarketplaceCatalogItem) => {
     setBusySlug(item.slug);
     try {
-      await workspaceRpc("marketplace_delete_published", { slug: item.slug });
-      setMineItems((prev) => prev.filter((m) => m.slug !== item.slug));
+      await workspaceRpc("marketplace_delete_published", {
+        slug: item.slug,
+        ...(item.spaceId ? { spaceId: item.spaceId } : {}),
+      });
+      if (item.spaceId) {
+        setSpaceItems((prev) => prev.filter((m) => m.slug !== item.slug));
+      } else {
+        setMineItems((prev) => prev.filter((m) => m.slug !== item.slug));
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -270,8 +361,14 @@ export function MarketplaceWorkspaceView({
             <Button size="small" variant="glass" onClick={() => fileInputRef.current?.click()}>
               {tr("导入 .kpack / .kplugin", "Import .kpack / .kplugin")}
             </Button>
-            <Button size="small" variant="filled" onClick={() => onOpenShare()}>
-              {tr("+ 打包分享 / 发布", "+ Package & Publish")}
+            <Button
+              size="small"
+              variant="filled"
+              onClick={() => onOpenShare(tab === "space" && activeOrg ? { defaultVisibility: "space" } : undefined)}
+            >
+              {tab === "space" && activeOrg
+                ? tr("+ 发布到本空间", "+ Publish to Space")
+                : tr("+ 打包分享 / 发布", "+ Package & Publish")}
             </Button>
           </div>
         )}
@@ -295,6 +392,16 @@ export function MarketplaceWorkspaceView({
           >
             {tr("官方精选", "Official Picks")}
           </button>
+          {activeOrg && (
+            <button
+              type="button"
+              className="kl-market-tab"
+              data-active={tab === "space" ? "true" : "false"}
+              onClick={() => setTab("space")}
+            >
+              {tr("本空间 · {name}", "Space · {name}", { name: activeOrg.name })}
+            </button>
+          )}
           <button
             type="button"
             className="kl-market-tab"
@@ -309,11 +416,13 @@ export function MarketplaceWorkspaceView({
             data-active={tab === "installed" ? "true" : "false"}
             onClick={() => setTab("installed")}
           >
-            {tr("已装与 Remix", "Installed & Remixes")}
+            {availableUpdates.length > 0
+              ? tr("已装与 Remix ({n} 更新)", "Installed ({n} updates)", { n: availableUpdates.length })
+              : tr("已装与 Remix", "Installed & Remixes")}
           </button>
         </div>
 
-        {(tab === "discover" || tab === "official") && (
+        {(tab === "discover" || tab === "official" || (tab === "space" && Boolean(activeSpaceId) && cloudSignedIn)) && (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <select
               className="kl-market-select"
@@ -339,7 +448,7 @@ export function MarketplaceWorkspaceView({
         )}
       </div>
 
-      {(tab === "discover" || tab === "official") && (
+      {(tab === "discover" || tab === "official" || (tab === "space" && Boolean(activeSpaceId) && cloudSignedIn)) && (
         <div className="kl-market-filters">
           <input
             type="search"
@@ -498,6 +607,181 @@ export function MarketplaceWorkspaceView({
           )
         )}
 
+        {tab === "space" && activeOrg && (
+          !cloudSignedIn ? (
+            <div className="kl-market-empty">
+              <div className="kl-market-empty-title">
+                {tr("登录后浏览并发布「{name}」空间私有资料", "Sign in to browse & publish private resources for \"{name}\"", { name: activeOrg.name })}
+              </div>
+              <p style={{ margin: "6px 0 14px" }}>
+                {tr(
+                  "空间资料仅对当前空间成员可见，公开广场不会展示。未登录时公开广场和离线 .kpack 导入导出仍可正常使用。",
+                  "Space resources are private to members of this space and never appear on the public Marketplace.",
+                )}
+              </p>
+              {onOpenCloudSignIn && (
+                <Button variant="filled" onClick={onOpenCloudSignIn}>
+                  {tr("登录 Keyline 云账号", "Sign in to Keyline Cloud")}
+                </Button>
+              )}
+            </div>
+          ) : !activeSpaceId ? (
+            <div className="kl-market-empty">
+              <div className="kl-market-empty-title">
+                {tr("「{name}」尚未开启空间私有资料库", "\"{name}\" has no private Space Hub yet", { name: activeOrg.name })}
+              </div>
+              <p style={{ margin: "6px 0 14px" }}>
+                {tr(
+                  "向本空间发布第一个伙伴、技能或工具包，或直接邀请成员加入，系统会自动为该空间绑定云端私有资料库（本地对话与密钥永不上传）。",
+                  "Publish your first Partner, Skill, or Tool to this space—or invite teammates—to bind its private Space Hub automatically.",
+                )}
+              </p>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
+                <Button variant="filled" onClick={() => onOpenShare({ defaultVisibility: "space" })}>
+                  {tr("+ 发布第一个空间资料", "+ Publish First Space Resource")}
+                </Button>
+                {onManageSpace && (
+                  <Button variant="glass" onClick={() => onManageSpace(activeOrg)}>
+                    {tr("邀请成员协作…", "Invite Members…")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          ) : loading && spaceItems.length === 0 ? (
+            <div className="kl-market-empty">{tr("正在加载空间私有资料库…", "Loading Space Hub…")}</div>
+          ) : spaceItems.length === 0 ? (
+            <div className="kl-market-empty">
+              <div className="kl-market-empty-title">
+                {tr("空间「{name}」还没有发布任何私有资料", "No private resources published in \"{name}\" yet", { name: activeOrg.name })}
+              </div>
+              <p style={{ margin: "6px 0 14px" }}>
+                {tr(
+                  "可以把团队常用的伙伴、规范 Skill、快捷指令、小工具或入职一键包发布到这里，成员可一键安装并在后续版本更新时收到提醒。",
+                  "Publish your team's Partners, Skills, Quick Actions, Micro-Tools, or onboarding bundles here so teammates can install and stay up to date.",
+                )}
+              </p>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
+                <Button variant="filled" onClick={() => onOpenShare({ defaultVisibility: "space" })}>
+                  {tr("+ 发布到本空间", "+ Publish to This Space")}
+                </Button>
+                {onManageSpace && (
+                  <Button variant="glass" onClick={() => onManageSpace(activeOrg)}>
+                    {tr("管理空间成员与邀请", "Manage Space Members & Invites")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="kl-market-grid">
+              {spaceItems.map((item) => {
+                const chips = summarizeCountsChips(item.counts, tr);
+                return (
+                  <article key={`space:${item.id}`} className="kl-market-card">
+                    <div className="kl-market-card-head">
+                      <div
+                        className="kl-market-card-icon"
+                        data-has-image={item.icon?.startsWith("data:image/") ? "true" : "false"}
+                        aria-hidden="true"
+                      >
+                        {renderMarketplaceIcon(item.icon, item.kind)}
+                      </div>
+                      <div className="kl-market-card-head-main">
+                        <div className="kl-market-card-title-row">
+                          <span className="kl-market-card-title" title={item.title}>{item.title}</span>
+                        </div>
+                        <div className="kl-market-card-meta">
+                          <span className="kl-market-badge" data-tone="accent">
+                            {getKindLabel(item.kind, tr)}
+                          </span>
+                          {item.spacePinned && (
+                            <span className="kl-market-badge" data-tone="official">{tr("空间置顶", "Pinned")}</span>
+                          )}
+                          <span>@{item.updatedByName || item.authorName}</span>
+                          <span>v{item.version}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="kl-market-card-summary">{item.summary}</p>
+
+                    <div className="kl-market-chips">
+                      {chips.map((c) => (
+                        <span key={c} className="kl-market-chip">{c}</span>
+                      ))}
+                      {(item.security.elevatedToolPermissions.length > 0
+                        || item.security.hasPluginDaemon
+                        || item.security.hasPluginSidecar
+                        || (item.security.pluginPermissions?.length ?? 0) > 0) && (
+                        <span className="kl-market-badge" data-tone="warn">{tr("需权限审查", "Permissions Review")}</span>
+                      )}
+                    </div>
+
+                    <div className="kl-market-card-footer">
+                      <div className="kl-market-stats">
+                        <span>↓ {item.installCount}</span>
+                        <button
+                          type="button"
+                          style={{
+                            border: 0,
+                            background: "transparent",
+                            color: item.starredByMe ? "var(--keyline-accent)" : "inherit",
+                            cursor: "pointer",
+                            padding: 0,
+                            fontSize: 11.5,
+                          }}
+                          disabled={busySlug === item.slug}
+                          onClick={() => void handleToggleStar(item)}
+                        >
+                          {item.starredByMe ? "★" : "☆"} {item.starCount}
+                        </button>
+                      </div>
+
+                      <div className="kl-market-card-actions">
+                        {isSpaceAdmin && (
+                          <Button
+                            size="small"
+                            variant="text"
+                            disabled={busySlug === item.slug}
+                            onClick={() => void handleToggleSpacePin(item)}
+                          >
+                            {item.spacePinned ? tr("取消置顶", "Unpin") : tr("置顶", "Pin")}
+                          </Button>
+                        )}
+                        {item.canManage && (
+                          <Button
+                            size="small"
+                            variant="text"
+                            disabled={busySlug === item.slug}
+                            onClick={() => void handleDeletePublished(item)}
+                          >
+                            {tr("下架", "Remove")}
+                          </Button>
+                        )}
+                        <Button size="small" variant="text" onClick={() => void handleCopyShare(item)}>
+                          {copiedSlug === item.slug ? tr("已复制", "Copied") : tr("分享", "Share")}
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="filled"
+                          onClick={() =>
+                            onOpenInspect({
+                              slug: item.slug,
+                              spaceId: activeSpaceId,
+                              spaceName: activeOrg.name,
+                            })
+                          }
+                        >
+                          {item.kind === "plugin" ? tr("查看 & 安装", "Inspect & Install") : tr("查看 & 安装", "Inspect & Install")}
+                        </Button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )
+        )}
+
         {tab === "mine" && (
           !cloudSignedIn ? (
             <div className="kl-market-empty">
@@ -602,7 +886,17 @@ export function MarketplaceWorkspaceView({
             </div>
           ) : (
             <div className="kl-market-grid">
-              {installedRecords.map((rec) => (
+              {installedRecords.map((rec) => {
+                const pendingUpdate =
+                  rec.originScope === "space" && rec.originSpaceId
+                    ? availableUpdates.find(
+                        (u) =>
+                          u.spaceId === rec.originSpaceId
+                          && (u.slug === rec.templateSlug || (rec.templateId && u.templateId === rec.templateId)),
+                      )
+                    : undefined;
+                const isOriginDetached = Boolean(rec.originSpaceId && detachedSpaceIds.has(rec.originSpaceId));
+                return (
                 <article key={rec.id} className="kl-market-card">
                   <div className="kl-market-card-head">
                     <div className="kl-market-card-icon">⑂</div>
@@ -612,6 +906,20 @@ export function MarketplaceWorkspaceView({
                         <span className="kl-market-badge" data-tone="accent">
                           {getKindLabel(rec.templateKind, tr)}
                         </span>
+                        {rec.originScope === "space" && (
+                          <span className="kl-market-badge" data-tone={isOriginDetached ? "warn" : "official"}>
+                            {isOriginDetached
+                              ? tr("原空间已断开", "Space Disconnected")
+                              : tr("来自「{name}」", "From \"{name}\"", {
+                                  name: rec.originSpaceName || tr("团队空间", "Team Space"),
+                                })}
+                          </span>
+                        )}
+                        {pendingUpdate && (
+                          <span className="kl-market-badge" data-tone="warn">
+                            {tr("有新版 v{v}", "Update v{v}", { v: pendingUpdate.latestVersion })}
+                          </span>
+                        )}
                         <span>v{rec.version}</span>
                         {rec.authorName && <span>{tr("· 原作者 {name}", "· by {name}", { name: rec.authorName })}</span>}
                       </div>
@@ -653,31 +961,50 @@ export function MarketplaceWorkspaceView({
                     <span style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)" }}>
                       {tr("安装于 {date}", "Installed {date}", { date: new Date(rec.installedAt).toLocaleDateString(getIntlLocale()) })}
                     </span>
-                    <Button
-                      size="small"
-                      variant="glass"
-                      onClick={() =>
-                        onOpenShare({
-                          agentIds: rec.entityIds.partners,
-                          playbookIds: rec.entityIds.playbooks,
-                          toolIds: rec.entityIds.tools,
-                          skillIds: rec.entityIds.skills,
-                          scheduleIds: rec.entityIds.automations,
-                          pluginSlugs: rec.entityIds.plugins,
-                          remixedFrom: {
-                            slug: rec.templateSlug,
-                            title: rec.templateTitle,
-                            authorName: rec.authorName,
-                            version: rec.version,
-                          },
-                        })
-                      }
-                    >
-                      {tr("二次 Remix 分享", "Remix & Share")}
-                    </Button>
+                    <div className="kl-market-card-actions">
+                      {pendingUpdate && (
+                        <Button
+                          size="small"
+                          variant="filled"
+                          onClick={() =>
+                            onOpenInspect({
+                              slug: pendingUpdate.slug,
+                              spaceId: pendingUpdate.spaceId,
+                              spaceName: rec.originSpaceName,
+                              preferOverwrite: true,
+                            })
+                          }
+                        >
+                          {tr("更新到 v{v}", "Update to v{v}", { v: pendingUpdate.latestVersion })}
+                        </Button>
+                      )}
+                      <Button
+                        size="small"
+                        variant="glass"
+                        onClick={() =>
+                          onOpenShare({
+                            agentIds: rec.entityIds.partners,
+                            playbookIds: rec.entityIds.playbooks,
+                            toolIds: rec.entityIds.tools,
+                            skillIds: rec.entityIds.skills,
+                            scheduleIds: rec.entityIds.automations,
+                            pluginSlugs: rec.entityIds.plugins,
+                            remixedFrom: {
+                              slug: rec.templateSlug,
+                              title: rec.templateTitle,
+                              authorName: rec.authorName,
+                              version: rec.version,
+                            },
+                          })
+                        }
+                      >
+                        {tr("二次 Remix 分享", "Remix & Share")}
+                      </Button>
+                    </div>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )
         )}
