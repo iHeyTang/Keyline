@@ -1,8 +1,8 @@
 /* ============================================================================
-   Keyline Cloud-Native Unified Web & Mobile PWA Workbench Shell
-   - Edge-to-edge 1:1 AgentWorkspaceWindow on Desktop (zero extra top chrome)
-   - Removes macOS traffic-light spacers cleanly
-   - Crisp mobile PWA sliding drawer on <= 840px
+   Keyline Cloud Adaptive Web & Pure Mobile PWA Shell
+   - Desktop (> 840px): Edge-to-edge 1:1 Desktop Workbench (zero extra chrome)
+   - Mobile / PWA (<= 840px): Dedicated MobileWorkbenchApp (see mobile/mobile.css)
+   - Auth Gate: Native mobile-friendly & desktop-ready OTP sign-in
    ============================================================================ */
 
 html[data-web-shell="true"],
@@ -13,7 +13,7 @@ html[data-web-shell="true"] #root {
   width: 100%;
   height: 100dvh;
   overflow: hidden;
-  background: var(--pp-window-bg, #ffffff);
+  background: var(--pp-window-bg, var(--keyline-surface-canvas, #ffffff));
   color: var(--keyline-text-primary, #18191c);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -23,7 +23,7 @@ html[data-web-shell="true"] #root {
   html[data-web-shell="true"]:not([data-keyline-appearance="light"]),
   html[data-web-shell="true"]:not([data-keyline-appearance="light"]) body,
   html[data-web-shell="true"]:not([data-keyline-appearance="light"]) #root {
-    background: var(--pp-window-bg, #1c1c1e);
+    background: var(--pp-window-bg, var(--keyline-surface-canvas, #1c1c1e));
     color: var(--keyline-text-primary, #f3f4f6);
   }
 }
@@ -31,7 +31,7 @@ html[data-web-shell="true"] #root {
 html[data-web-shell="true"][data-keyline-appearance="dark"],
 html[data-web-shell="true"][data-keyline-appearance="dark"] body,
 html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
-  background: var(--pp-window-bg, #1c1c1e);
+  background: var(--pp-window-bg, var(--keyline-surface-canvas, #1c1c1e));
   color: var(--keyline-text-primary, #f3f4f6);
 }
 
@@ -43,7 +43,7 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--pp-window-bg, #ffffff);
+  background: var(--pp-window-bg, var(--keyline-surface-canvas, #ffffff));
 }
 
 .kl-web-shell > .pp-desk {
@@ -52,7 +52,7 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   height: 100%;
 }
 
-/* Strip macOS desktop traffic-light gaps cleanly in browser mode */
+/* Strip macOS desktop traffic-light gaps cleanly in desktop browser mode */
 :root[data-web-shell="true"] .pp-shell-traffic-spacer {
   width: 0 !important;
   display: none !important;
@@ -75,8 +75,9 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--keyline-text-secondary, #6b7280);
+  padding: 24px;
 }
 
 .kl-web-spinner {
@@ -84,7 +85,7 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   height: 24px;
   border-radius: 999px;
   border: 2.5px solid var(--pp-hairline-strong, rgb(0 0 0 / 12%));
-  border-top-color: var(--keyline-text-primary, #18191c);
+  border-top-color: var(--keyline-accent, #007aff);
   animation: kl-web-spin 700ms linear infinite;
 }
 
@@ -92,37 +93,44 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   to { transform: rotate(360deg); }
 }
 
-/* Auth Gate */
+/* ============================================================================
+   Auth Gate (Responsive Desktop Card & Native Mobile PWA Sign-In)
+   ============================================================================ */
+
 .kl-web-auth-page {
   min-height: 100dvh;
+  height: 100dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
-  background: var(--pp-onboarding-bg, #f7f7f8);
+  background: var(--pp-onboarding-bg, var(--keyline-surface-sidebar, #f2f2f7));
   color: var(--keyline-text-primary, #18191c);
 }
 
 .kl-web-auth-topbar {
-  height: 54px;
-  padding: 0 20px;
+  min-height: calc(52px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 16px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex: none;
 }
 
 .kl-web-brand {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 15px;
-  font-weight: 680;
+  font-size: 16px;
+  font-weight: 700;
   text-decoration: none;
   color: inherit;
 }
 
 .kl-web-brand-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
 }
 
 .kl-web-topbar-actions {
@@ -134,13 +142,15 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 .kl-web-locale-select {
   appearance: none;
   -webkit-appearance: none;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--keyline-text-secondary, #6b7280);
   background: transparent;
   border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 12%));
-  border-radius: 8px;
-  padding: 4px 10px;
+  border-radius: 10px;
+  height: 34px;
+  line-height: 32px;
+  padding: 0 11px;
   cursor: pointer;
   outline: none;
 }
@@ -152,11 +162,14 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 }
 
 .kl-web-ghost-link {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--keyline-text-secondary, #6b7280);
   text-decoration: none;
-  padding: 5px 9px;
-  border-radius: 8px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .kl-web-ghost-link:hover {
@@ -169,19 +182,19 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
 }
 
 .kl-web-auth-card {
   width: 100%;
-  max-width: 404px;
-  padding: 28px 26px 22px;
-  border-radius: 18px;
-  background: var(--pp-window-bg, #ffffff);
+  max-width: 410px;
+  padding: 28px 24px 24px;
+  border-radius: 20px;
+  background: var(--pp-window-bg, var(--keyline-surface-dialog, #ffffff));
   box-shadow: 0 16px 40px -16px rgb(15 23 42 / 14%), 0 0 0 0.5px var(--pp-hairline-strong, rgb(0 0 0 / 10%));
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 
 .kl-web-auth-head {
@@ -189,26 +202,26 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
 }
 
 .kl-web-auth-emblem {
-  width: 46px;
-  height: 46px;
-  border-radius: 12px;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
   margin-bottom: 4px;
 }
 
 .kl-web-auth-head h1 {
   margin: 0;
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .kl-web-auth-head p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.55;
   color: var(--keyline-text-secondary, #6b7280);
   text-wrap: pretty;
@@ -218,11 +231,11 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   margin-top: 4px;
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 4px 11px;
   border-radius: 999px;
   background: rgb(217 119 6 / 12%);
   color: #b45309;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
@@ -241,15 +254,15 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 .kl-web-auth-form {
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 14px;
 }
 
 .kl-web-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12.5px;
-  font-weight: 560;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .kl-web-field-row {
@@ -265,20 +278,20 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 
 .kl-web-field input {
   width: 100%;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 10px;
+  height: 44px;
+  padding: 0 13px;
+  border-radius: 12px;
   border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 12%));
-  background: var(--pp-surface-subtle, #f7f7f8);
+  background: var(--pp-surface-subtle, var(--keyline-surface-sidebar, #f4f4f6));
   color: var(--keyline-text-primary, #18191c);
-  font-size: 14px;
+  font-size: 16px;
   outline: none;
   box-sizing: border-box;
 }
 
 .kl-web-field input:focus {
-  border-color: var(--keyline-accent, #2563eb);
-  background: var(--pp-window-bg, #ffffff);
+  border-color: var(--keyline-accent, #007aff);
+  background: var(--pp-window-bg, var(--keyline-surface-dialog, #ffffff));
 }
 
 .kl-web-otp-row {
@@ -288,27 +301,33 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 
 .kl-web-otp-row input {
   flex: 1;
+  min-width: 0;
 }
 
 .kl-web-btn-primary {
   appearance: none;
   border: 0;
-  height: 38px;
+  height: 46px;
   padding: 0 16px;
-  border-radius: 10px;
-  background: var(--pp-primary-bg, #18191c);
+  border-radius: 13px;
+  background: var(--pp-primary-bg, var(--keyline-accent, #007aff));
   color: var(--pp-accent-fg, #ffffff);
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 620;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   text-decoration: none;
+  transition: transform 110ms ease, opacity 110ms ease;
 }
 
 .kl-web-btn-primary:hover:not(:disabled) {
   opacity: 0.92;
+}
+
+.kl-web-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .kl-web-btn-primary:disabled {
@@ -319,13 +338,13 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 .kl-web-btn-secondary {
   appearance: none;
   border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 12%));
-  height: 38px;
+  height: 44px;
   padding: 0 14px;
-  border-radius: 10px;
-  background: var(--pp-window-bg, #ffffff);
+  border-radius: 12px;
+  background: var(--pp-window-bg, var(--keyline-surface-dialog, #ffffff));
   color: var(--keyline-text-primary, #18191c);
-  font-size: 13px;
-  font-weight: 560;
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -340,554 +359,47 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 }
 
 .kl-web-feedback {
-  padding: 9px 11px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
 .kl-web-feedback.is-error {
-  background: rgb(220 38 38 / 10%);
+  background: rgb(220 38 38 / 11%);
   color: #dc2626;
 }
 
 .kl-web-feedback.is-ok {
-  background: rgb(22 163 74 / 10%);
+  background: rgb(22 163 74 / 11%);
   color: #16a34a;
 }
 
 .kl-web-auth-foot {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   text-align: center;
   color: var(--keyline-text-secondary, #6b7280);
   text-wrap: pretty;
 }
 
-/* ============================================================================
-   Mobile PWA Navigation Drawer, Overlay Rails & Responsive Layout (<= 840px)
-   ============================================================================ */
-
-.kl-web-mobile-fab,
-.kl-web-mobile-backdrop,
-.pp-list-rail-mobile-backdrop {
-  display: none;
-}
-
-@media (max-width: 840px) {
-  html[data-web-shell="true"] {
-    overscroll-behavior-x: none;
-  }
-
-  .kl-web-mobile-fab {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 6px);
-    left: 8px;
-    z-index: 48;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border-radius: 8px;
-    border: 0;
-    background: transparent;
-    color: var(--keyline-text-primary, #18191c);
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-    transition: background-color 120ms ease, opacity 140ms ease;
-  }
-
-  .kl-web-mobile-fab:hover,
-  .kl-web-mobile-fab:active {
-    background: var(--pp-row-hover, rgb(0 0 0 / 6%));
-  }
-
-  html[data-web-shell="true"][data-web-nav-open="true"] .kl-web-mobile-fab,
-  html[data-web-shell="true"][data-web-has-sidebar="false"] .kl-web-mobile-fab {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .kl-web-mobile-fab-dot {
-    position: absolute;
-    top: 5px;
-    right: 5px;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--keyline-status-warning, #f59e0b);
-    box-shadow: 0 0 0 1.5px var(--pp-window-bg, #ffffff);
-  }
-
-  /* Single-column main shell + safe-area top header */
-  html[data-web-shell="true"] .pp-desk {
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
-
-  html[data-web-shell="true"] .pp-shell-header {
-    height: calc(44px + env(safe-area-inset-top, 0px)) !important;
-    padding-top: env(safe-area-inset-top, 0px) !important;
-    padding-right: 8px !important;
-    padding-left: 46px !important;
-    background: var(--pp-window-bg, #ffffff);
-    border-bottom: 1px solid var(--pp-hairline, rgb(0 0 0 / 6%));
-  }
-
-  html[data-web-shell="true"][data-web-has-sidebar="false"] .pp-shell-header,
-  html[data-web-shell="true"] .pp-desk[data-full-bleed="true"] .pp-shell-header {
-    padding-left: 12px !important;
-  }
-
-  html[data-web-shell="true"] .pp-shell-main-head {
-    gap: 6px;
-    padding-right: 6px;
-  }
-
-  html[data-web-shell="true"] .pp-shell-main-head[data-has-pinned="true"]:not([data-side-open="true"]) {
-    padding-right: 40px;
-  }
-
-  html[data-web-shell="true"] .pp-shell-pinned-actions {
-    right: 6px;
-  }
-
-  html[data-web-shell="true"] .pp-shell-header-leading {
-    gap: 4px;
-  }
-
-  html[data-web-shell="true"] .pp-shell-drag-spacer {
-    min-width: 4px;
-    flex: 1 1 4px;
-  }
-
-  html[data-web-shell="true"] .pp-shell-title {
-    font-size: 14px;
-  }
-
-  html[data-web-shell="true"] .pp-topbar-wiki-label {
-    display: none;
-  }
-
-  /* Primary Navigation Sidebar Drawer */
-  html[data-web-shell="true"] .pp-sidebar {
-    position: fixed !important;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    height: 100dvh;
-    max-height: 100dvh;
-    width: min(280px, 84vw) !important;
-    max-width: 84vw !important;
-    margin: 0 !important;
-    padding-top: env(safe-area-inset-top, 0px) !important;
-    padding-bottom: env(safe-area-inset-bottom, 0px) !important;
-    box-sizing: border-box;
-    border-radius: 0 18px 18px 0 !important;
-    overflow: hidden !important;
-    z-index: 65;
-    transform: translateX(-100%);
-    visibility: hidden;
-    pointer-events: none;
-    box-shadow: none !important;
-    transition:
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      visibility 0s linear 220ms;
-  }
-
-  html[data-web-shell="true"][data-web-nav-open="true"] .pp-sidebar {
-    transform: translateX(0);
-    visibility: visible;
-    pointer-events: auto;
-    box-shadow:
-      0 16px 48px rgb(0 0 0 / 28%),
-      0 0 0 0.5px var(--pp-hairline-strong, rgb(0 0 0 / 10%)) !important;
-    transition:
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      visibility 0s;
-  }
-
-  html[data-web-shell="true"] .pp-sidebar-traffic-drag {
-    height: 8px !important;
-    padding: 0 !important;
-  }
-
-  html[data-web-shell="true"] .pp-sidebar-nav {
-    overflow-y: auto !important;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  html[data-web-shell="true"] .pp-sidebar-projects {
-    flex: 0 0 auto;
-    overflow-y: visible;
-  }
-
-  html[data-web-shell="true"] .pp-org-popover {
-    left: 10px;
-    right: 10px;
-    width: auto;
-    max-width: calc(100% - 20px);
-    max-height: 60dvh;
-    overflow-y: auto;
-    z-index: 70;
-  }
-
-  .kl-web-mobile-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgb(0 0 0 / 36%);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
-    z-index: 64;
-  }
-
-  /* Secondary List Sidebar Overlay Drawer (Tasks / Partners / Tools / Automations / Inbox) */
-  html[data-web-shell="true"] .pp-chat-layout,
-  html[data-web-shell="true"] .pp-tasks-split-layout,
-  html[data-web-shell="true"] .pp-inbox-layout,
-  html[data-web-shell="true"] .pp-xray-thread-layout {
-    grid-template-columns: minmax(0, 1fr) !important;
-    border-top: 0;
-  }
-
-  html[data-web-shell="true"] .pp-list-rail-mobile-backdrop {
-    display: block;
-    position: absolute;
-    inset: 0;
-    background: rgb(0 0 0 / 28%);
-    backdrop-filter: blur(1.5px);
-    -webkit-backdrop-filter: blur(1.5px);
-    z-index: 41;
-  }
-
-  html[data-web-shell="true"] .pp-list-rail-drawer[data-mobile-overlay="true"] {
-    position: absolute !important;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    height: 100%;
-    --pp-list-rail-width: min(308px, 86vw) !important;
-    width: min(308px, 86vw) !important;
-    max-width: 86vw !important;
-    z-index: 42;
-    opacity: 1;
-    transform: translateX(-100%);
-    visibility: hidden;
-    pointer-events: none;
-    transition:
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      visibility 0s linear 220ms;
-  }
-
-  html[data-web-shell="true"] .pp-list-rail-drawer[data-mobile-overlay="true"][data-open="true"] {
-    transform: translateX(0);
-    visibility: visible;
-    pointer-events: auto;
-    box-shadow:
-      0 12px 36px rgb(0 0 0 / 22%),
-      0 0 0 0.5px var(--pp-hairline-strong, rgb(0 0 0 / 10%));
-    transition:
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      visibility 0s;
-  }
-
-  html[data-web-shell="true"] .pp-list-rail-drawer[data-mobile-overlay="true"] > .pp-list-rail-pane {
-    min-width: 0 !important;
-    width: 100% !important;
-    transform: none !important;
-    border-right: 0;
-    background: var(--pp-window-bg, var(--pp-paper-rail-bg, #ffffff));
-  }
-
-  html[data-web-shell="true"] .pp-list-rail-drawer[data-mobile-overlay="true"] .pp-list-rail-foot {
-    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
-  }
-
-  html[data-web-shell="true"] .pp-list-rail-resize-handle {
-    display: none !important;
-  }
-
-  /* Right-Hand Workspace / Matter Detail Sidebar Sheet */
-  html[data-web-shell="true"] .pp-ws-drawer {
-    position: absolute !important;
-    inset: 0;
-    width: 100% !important;
-    max-width: 100% !important;
-    height: 100%;
-    z-index: 45;
-    background: var(--pp-paper-bg, var(--pp-window-bg, #ffffff));
-    transform: translateX(100%);
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition:
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 180ms ease,
-      visibility 0s linear 220ms;
-  }
-
-  html[data-web-shell="true"] .pp-ws-drawer[data-open="true"] {
-    transform: translateX(0);
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-    transition:
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 180ms ease,
-      visibility 0s;
-  }
-
-  html[data-web-shell="true"] .pp-ws-drawer > .pp-ws-sidebar {
-    min-width: 0 !important;
-    width: 100% !important;
-  }
-
-  html[data-web-shell="true"] .pp-ws-resize-handle,
-  html[data-web-shell="true"] [data-ws-fullscreen-btn="true"] {
-    display: none !important;
-  }
-
-  html[data-web-shell="true"] .pp-shell-side-shell[data-open="true"] {
-    position: absolute !important;
-    inset: 0;
-    width: 100% !important;
-    max-width: none !important;
-    z-index: 5;
-    background: var(--pp-window-bg, #ffffff);
-    border-left: 0 !important;
-    padding: 0 42px 0 4px !important;
-  }
-
-  html[data-web-shell="true"] .pp-ws-split {
-    display: flex !important;
-    flex-direction: column !important;
-  }
-
-  html[data-web-shell="true"] .pp-ws-split-list {
-    width: 100% !important;
-    max-width: none !important;
-    flex: none !important;
-    max-height: 36dvh;
-    border-right: 0 !important;
-    border-bottom: 1px solid var(--pp-hairline);
-  }
-
-  /* Settings & Partner Settings: Top Scrollable Pill Rail + Single Column Stage */
-  html[data-web-shell="true"] .pp-settings-layout,
-  html[data-web-shell="true"] .pp-partner-layout,
-  html[data-web-shell="true"] .pp-chat-layout[data-config-open="true"] {
-    display: flex !important;
-    flex-direction: column !important;
-    border-top: 0;
-  }
-
-  html[data-web-shell="true"] .pp-settings-rail,
-  html[data-web-shell="true"] .pp-partner-rail,
-  html[data-web-shell="true"] .pp-partner-nav-pane {
-    flex: none;
-    width: 100% !important;
-    height: auto !important;
-    border-right: 0 !important;
-    border-bottom: 1px solid var(--pp-hairline);
-  }
-
-  html[data-web-shell="true"] .pp-settings-rail-scroll,
-  html[data-web-shell="true"] .pp-partner-rail-scroll,
-  html[data-web-shell="true"] .pp-partner-nav-scroll {
-    flex-direction: row !important;
-    align-items: center;
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
-    padding: 8px 12px !important;
-    gap: 6px !important;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  html[data-web-shell="true"] .pp-settings-rail-scroll::-webkit-scrollbar,
-  html[data-web-shell="true"] .pp-partner-rail-scroll::-webkit-scrollbar,
-  html[data-web-shell="true"] .pp-partner-nav-scroll::-webkit-scrollbar {
-    display: none;
-  }
-
-  html[data-web-shell="true"] .pp-settings-nav-group,
-  html[data-web-shell="true"] .pp-partner-nav-scroll .pp-conv-group {
-    display: contents !important;
-  }
-
-  html[data-web-shell="true"] .pp-settings-nav-title,
-  html[data-web-shell="true"] .pp-partner-nav-scroll .pp-rail-group-head:not(button) {
-    display: none !important;
-  }
-
-  html[data-web-shell="true"] .pp-settings-nav-item,
-  html[data-web-shell="true"] .pp-partner-nav-item,
-  html[data-web-shell="true"] .pp-partner-nav-collapse-btn {
-    width: auto !important;
-    flex: none;
-    white-space: nowrap;
-    min-height: 30px;
-    padding: 0 11px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    background: var(--pp-surface-subtle, rgb(0 0 0 / 4%));
-  }
-
-  html[data-web-shell="true"] .pp-settings-nav-item[aria-current="page"],
-  html[data-web-shell="true"] .pp-partner-nav-item[aria-current="page"] {
-    background: var(--pp-primary-bg, #18191c);
-    color: var(--pp-accent-fg, #ffffff);
-  }
-
-  html[data-web-shell="true"] .pp-settings-scroll {
-    padding: 14px 14px calc(28px + env(safe-area-inset-bottom, 0px)) !important;
-  }
-
-  html[data-web-shell="true"] .pp-settings-page-head {
-    padding: 0 2px 12px;
-  }
-
-  html[data-web-shell="true"] .settings-shell {
-    grid-template-columns: minmax(0, 1fr) !important;
-    gap: 12px;
-    padding: 10px 12px;
-  }
-
-  html[data-web-shell="true"] .settings-row,
-  html[data-web-shell="true"] .settings-row:has(.settings-control-wide) {
-    grid-template-columns: minmax(0, 1fr) !important;
-    align-items: stretch;
-    gap: 8px;
-    padding: 10px 0;
-  }
-
-  html[data-web-shell="true"] .settings-row-label,
-  html[data-web-shell="true"] .settings-row-label-wrap > .settings-row-label,
-  html[data-web-shell="true"] .pp-set-label-wrap > .pp-set-label {
-    white-space: normal !important;
-    word-break: break-word;
-  }
-
-  html[data-web-shell="true"] .sync-hero {
-    flex-direction: column;
-    align-items: stretch !important;
-    gap: 10px;
-  }
-
-  html[data-web-shell="true"] .sync-hero-actions,
-  html[data-web-shell="true"] .sync-inline-controls,
-  html[data-web-shell="true"] .sync-device-label {
-    flex-wrap: wrap;
-  }
-
-  /* Chat Stream, Task Thread, Approval Dock, Banners & Composer */
-  html[data-web-shell="true"] .pp-dot-companion-stage {
-    display: none !important;
-  }
-
-  html[data-web-shell="true"] .agent-conversation[data-floating-companion="true"] .agent-history-inner {
-    padding-top: 14px !important;
-  }
-
-  html[data-web-shell="true"] .pp-chat-main,
-  html[data-web-shell="true"] .agent-view {
-    --agent-inline: 12px;
-  }
-
-  html[data-web-shell="true"] .agent-history-inner {
-    padding: 14px var(--agent-inline, 12px) 18px;
-    gap: 16px;
-  }
-
-  html[data-web-shell="true"] .agent-composer {
-    padding: 4px var(--agent-inline, 12px) max(10px, env(safe-area-inset-bottom, 0px));
-  }
-
-  html[data-web-shell="true"] .pp-task-thread-stream {
-    padding: 14px 12px 18px !important;
-  }
-
-  html[data-web-shell="true"] .pp-task-thread-composer {
-    padding: 6px 12px max(12px, env(safe-area-inset-bottom, 0px)) !important;
-  }
-
-  html[data-web-shell="true"] .pp-chat-approval-dock-wrap,
-  html[data-web-shell="true"] .pp-cloud-banner-stack,
-  html[data-web-shell="true"] .pp-chat-async-dock-wrap,
-  html[data-web-shell="true"] .pp-cloud-workstation-bar {
-    padding-inline: 12px;
-  }
-
-  html[data-web-shell="true"] .pp-approval-dock-scroll {
-    max-height: 36dvh;
-    padding: 10px 11px;
-  }
-
-  html[data-web-shell="true"] .pp-approval-dock-footer {
-    padding: 8px 11px 10px;
-    gap: 8px;
-  }
-
-  html[data-web-shell="true"] .pp-approval-dock-note-col {
-    flex: 1 1 100%;
-  }
-
-  html[data-web-shell="true"] .pp-approval-dock-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
-
-  html[data-web-shell="true"] .pp-cloud-banner {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
-
-  html[data-web-shell="true"] .pp-cloud-banner-actions {
-    justify-content: flex-end;
-  }
-
-  /* Marketplace & Modals */
-  html[data-web-shell="true"] .kl-market-toolbar,
-  html[data-web-shell="true"] .kl-market-filters {
-    padding: 8px 12px;
-  }
-
-  html[data-web-shell="true"] .kl-market-tabs {
-    max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  html[data-web-shell="true"] .kl-market-scroll {
-    padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px));
-  }
-
-  html[data-web-shell="true"] .keyline-modal,
-  html[data-web-shell="true"] .pp-org-modal.keyline-modal {
-    max-width: calc(100vw - 24px) !important;
-    max-height: calc(100dvh - 32px) !important;
+@media (max-width: 600px) {
+  .kl-web-auth-center {
+    align-items: flex-start;
+    padding-top: 12px;
   }
 
-  html[data-web-shell="true"] .pp-account-popover {
-    max-width: calc(100vw - 20px);
+  .kl-web-auth-card {
+    padding: 24px 18px 20px;
+    border-radius: 18px;
   }
 
-  html[data-web-shell="true"] .agent-composer-wrap,
-  html[data-web-shell="true"] .pp-composer-dock {
-    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  .kl-web-field input,
+  .kl-web-btn-secondary {
+    height: 48px;
   }
-}
 
-/* Prevent iOS Safari auto-zoom on form field focus on touch phones */
-@media (max-width: 840px) and (pointer: coarse) {
-  html[data-web-shell="true"] .kl-web-field input,
-  html[data-web-shell="true"] .agent-composer textarea,
-  html[data-web-shell="true"] .agent-composer-backdrop,
-  html[data-web-shell="true"] .pp-chat-search input,
-  html[data-web-shell="true"] .pp-approval-dock-note {
-    font-size: 16px;
+  .kl-web-btn-primary {
+    height: 48px;
   }
 }
