@@ -13,9 +13,9 @@ import {
 import {
   ChevronRightIcon,
   ComputerIcon,
-  MobileAvatar,
   MobileBottomSheet,
   MobileNavBar,
+  MobileUserAvatar,
   RefreshIcon,
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
@@ -92,33 +92,28 @@ export function MobileMeTab({
         }
       />
 
-      <div className="m-scroll">
-        <div className="m-tab-scroll-pad">
-          {/* Account Hero Card */}
-          {session && (
-            <div className="m-card m-profile-card">
-              <MobileAvatar
-                name={session.user.displayName || session.user.email}
-                size="lg"
-                statusDot={wsStatus === "connected" ? "online" : "warn"}
-              />
-              <div className="m-profile-info">
-                <div className="m-profile-name">
-                  {session.user.displayName || session.user.email}
-                </div>
-                <div className="m-profile-email">{session.user.email}</div>
-                <div className="m-profile-badges">
-                  <span className={`m-pill ${wsStatus === "connected" ? "is-ok" : "is-warn"}`}>
-                    <span className={`m-live-dot${wsStatus === "connected" ? "" : " is-warn"}`} />
-                    {formatCloudWsStatusLabel(wsStatus)}
-                  </span>
-                  <span className="m-pill is-muted">
-                    {formatCloudRegionLabel(session.user.region || store.bridge.meta?.region)}
-                  </span>
-                </div>
+      <div className="m-tab-pad">
+        {/* Account Hero Card */}
+        {session && (
+          <div className="m-card m-profile-card">
+            <MobileUserAvatar name={session.user.displayName || session.user.email} />
+            <div className="m-profile-info">
+              <div className="m-profile-name">
+                {session.user.displayName || session.user.email}
+              </div>
+              <div className="m-profile-email">{session.user.email}</div>
+              <div className="m-profile-badges">
+                <span className={`m-pill ${wsStatus === "connected" ? "is-ok" : "is-warn"}`}>
+                  <span className={`m-live-dot${wsStatus === "connected" ? "" : " is-warn"}`} />
+                  {formatCloudWsStatusLabel(wsStatus)}
+                </span>
+                <span className="m-pill is-muted">
+                  {formatCloudRegionLabel(session.user.region || store.bridge.meta?.region)}
+                </span>
               </div>
             </div>
-          )}
+          </div>
+        )}
 
           {/* Active Workspace / Organization */}
           <div className="m-section-head">
@@ -129,9 +124,9 @@ export function MobileMeTab({
               <span
                 className="m-org-dot"
                 style={{
-                  width: 12,
-                  height: 12,
-                  background: store.activeOrg?.color || "var(--m-accent)",
+                  width: 10,
+                  height: 10,
+                  background: store.activeOrg?.color || "var(--m-text)",
                 }}
               />
               <div className="m-cell-body">
@@ -224,7 +219,7 @@ export function MobileMeTab({
                       <div className="m-cell-top">
                         <span className="m-cell-title">{dev.name}</span>
                         {dev.isCurrentDevice ? (
-                          <span className="m-pill is-accent">{tr("当前设备", "This Device")}</span>
+                          <span className="m-pill is-muted">{tr("当前设备", "This Device")}</span>
                         ) : (
                           <button
                             type="button"
@@ -335,7 +330,6 @@ export function MobileMeTab({
           >
             {tr("退出当前账号", "Sign Out")}
           </button>
-        </div>
       </div>
 
       {/* Confirm Logout Sheet */}

@@ -38,40 +38,38 @@ export function MobileApprovalsTab({
         }
       />
 
-      <div className="m-scroll">
-        <div className="m-tab-scroll-pad">
-          {approvals.length === 0 ? (
-            <div className="m-empty">
-              <div className="m-empty-icon">
-                <ApprovalsTabIcon active />
-              </div>
-              <h3>{tr("暂无待审批事项", "No Pending Approvals")}</h3>
-              <p>
-                {tr(
-                  "当电脑上的 AI 伙伴遇到高风险命令、关键方案拍板或外部发送确认时，会实时推送到这里供你一键审批。",
-                  "When AI Partners on your computer pause for command confirmation, plan decisions, or external sends, they appear here in real time.",
-                )}
-              </p>
-              <button
-                type="button"
-                className="m-btn m-btn-secondary m-btn-sm"
-                style={{ marginTop: 6 }}
-                onClick={() => { void store.refreshWorkspace({ silent: false }); }}
-              >
-                {tr("检查最新状态", "Check for Updates")}
-              </button>
+      <div className="m-tab-pad">
+        {approvals.length === 0 ? (
+          <div className="m-empty">
+            <div className="m-empty-icon">
+              <ApprovalsTabIcon active />
             </div>
-          ) : (
-            approvals.map((ap) => (
-              <MobileApprovalCard
-                key={ap.id}
-                approval={ap}
-                store={store}
-                onOpenMatter={onOpenMatter}
-              />
-            ))
-          )}
-        </div>
+            <h3>{tr("暂无待审批事项", "No Pending Approvals")}</h3>
+            <p>
+              {tr(
+                "当电脑上的 AI 伙伴遇到高风险命令、关键方案拍板或外部发送确认时，会实时推送到这里供你一键审批。",
+                "When AI Partners on your computer pause for command confirmation, plan decisions, or external sends, they appear here in real time.",
+              )}
+            </p>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              style={{ marginTop: 6 }}
+              onClick={() => { void store.refreshWorkspace({ silent: false }); }}
+            >
+              {tr("检查最新状态", "Check for Updates")}
+            </button>
+          </div>
+        ) : (
+          approvals.map((ap) => (
+            <MobileApprovalCard
+              key={ap.id}
+              approval={ap}
+              store={store}
+              onOpenMatter={onOpenMatter}
+            />
+          ))
+        )}
       </div>
     </>
   );

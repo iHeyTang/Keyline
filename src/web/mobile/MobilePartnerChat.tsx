@@ -4,16 +4,16 @@ import type {
   Run,
   Snapshot,
 } from "../../../packages/agent/protocol.ts";
+import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { selectChannelPendingApprovals } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { formatLiveChatPhaseLabel, reconcileEffectiveLiveRuns, resolveChannelLiveChatRun } from "../../panels/partner-sidebar-status.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
-import { formatMobileTime, resolveAgentAvatarEmoji } from "./mobile-helpers.ts";
+import { formatMobileTime } from "./mobile-helpers.ts";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   BackChevronIcon,
-  MobileAvatar,
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
@@ -301,12 +301,7 @@ export function MobilePartnerChat({
           </div>
         ) : messages.length === 0 && activeRuns.length === 0 ? (
           <div className="m-empty">
-            <MobileAvatar
-              name={agent?.name ?? target.title}
-              emoji={resolveAgentAvatarEmoji(agent)}
-              color={agent?.avatar?.color}
-              size="lg"
-            />
+            <PartnerAvatar agent={agent} size="lg" />
             <h3>{target.title}</h3>
             <p>
               {agent?.roleTitle || agent?.description
@@ -333,15 +328,19 @@ export function MobilePartnerChat({
             {messages.map((msg) => {
               const isUser = msg.role === "user";
               const run = msg.runId ? runsById.get(msg.runId) : undefined;
+              const senderAgent = !isUser
+                ? (msg.senderAgentId ? store.agentsById.get(msg.senderAgentId) : agent)
+                : undefined;
               const senderName = isUser
                 ? tr("你", "You")
-                : (msg.senderAgentId ? store.agentsById.get(msg.senderAgentId)?.name : undefined) || target.title;
+                : senderAgent?.name || target.title;
 
               return (
                 <div key={msg.id} className={`m-msg-row ${isUser ? "is-user" : "is-assistant"}`}>
                   <div className="m-msg-meta">
-                    <span>{senderName}</span>
-                    <span>{formatMobileTime(msg.createdAt)}</span>
+                    {!isUser && <PartnerAvatar agent={senderAgent} size="xs" />}
+                    <strong>{senderName}</strong>
+                    <time>{formatMobileTime(msg.createdAt)}</time>
                   </div>
                   {isUser ? (
                     <div className="m-bubble-user">
@@ -390,11 +389,12 @@ export function MobilePartnerChat({
               return (
                 <div key={run.id} className="m-msg-row is-assistant">
                   <div className="m-msg-meta">
-                    <span>{target.title}</span>
-                    <span>
+                    <PartnerAvatar agent={agent} size="xs" dotState="busy" />
+                    <strong>{target.title}</strong>
+                    <time>
                       {formatLiveChatPhaseLabel(run.phase)}
                       {activeTool ? ` · ${activeTool.label || activeTool.name}` : ""}
-                    </span>
+                    </time>
                   </div>
                   <div className="m-bubble-assistant">
                     <RunTraceCollapsible run={run} />

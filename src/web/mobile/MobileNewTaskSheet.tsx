@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
-import { resolveAgentAvatarEmoji } from "./mobile-helpers.ts";
 import {
-  MobileAvatar,
   MobileBottomSheet,
   PaperclipIcon,
   type MobileUploadedAttachment,
@@ -163,7 +162,7 @@ export function MobileNewTaskSheet({
                 className={`m-partner-pick-chip${ownerAgentId === ag.id ? " is-selected" : ""}`}
                 onClick={() => setOwnerAgentId(ag.id)}
               >
-                <MobileAvatar name={ag.name} emoji={resolveAgentAvatarEmoji(ag)} color={ag.avatar?.color} size="sm" />
+                <PartnerAvatar agent={ag} size="xs" />
                 <span>{ag.name}</span>
               </button>
             ))}

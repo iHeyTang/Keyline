@@ -6,25 +6,28 @@ import type {
   ThinkingStep,
   ToolExecution,
 } from "../../../packages/agent/protocol.ts";
+import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
-import { canMarkMatterComplete, resolveMatterInteractionState } from "../../shared/matter-disposition.ts";
+import {
+  canMarkMatterComplete,
+  resolveMatterInteractionState,
+  resolveMatterSidebarStatus,
+} from "../../shared/matter-disposition.ts";
+import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import { buildMatterThreadModel, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
 import {
-  describeMobileMatterStatus,
   findProjectName,
   formatMobileBytes,
   formatMobileTime,
   mergePendingApprovals,
-  resolveAgentAvatarEmoji,
   type MobileMatterDetailTab,
 } from "./mobile-helpers.ts";
 import {
   BackChevronIcon,
   ChevronRightIcon,
   FileIcon,
-  MobileAvatar,
   MobileBottomSheet,
   MobileComposer,
   MobileMarkdown,
@@ -147,10 +150,14 @@ export function MobileMatterDetail({
     return mergePendingApprovals(fromXray, fromStore);
   }, [xray?.decisions, store.pendingApprovals, taskId]);
 
-  const statusInfo = useMemo(
-    () => (matter ? describeMobileMatterStatus(matter, pendingDecisions.length) : null),
-    [matter, pendingDecisions.length],
-  );
+  const sidebarStatus = useMemo(() => {
+    if (!matter) return null;
+    const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
+    return resolveMatterSidebarStatus(matter, phaseFallback, {
+      pendingApprovalCount: pendingDecisions.length,
+      hasActiveLeadTurn: xray?.hasActiveLeadTurn,
+    });
+  }, [matter, pendingDecisions.length, xray?.hasActiveLeadTurn, tr]);
 
   const interactionState = useMemo(
     () =>
@@ -213,21 +220,11 @@ export function MobileMatterDetail({
         }
         title={matter?.task.title || tr("任务详情", "Task Details")}
         subtitle={
-          statusInfo ? (
+          sidebarStatus ? (
             <>
-              <span
-                className={`m-live-dot${
-                  statusInfo.state === "in_progress"
-                    ? " is-busy"
-                    : statusInfo.state === "awaiting_approval"
-                      ? " is-warn"
-                      : statusInfo.state === "closed"
-                        ? ""
-                        : " is-off"
-                }`}
-              />
+              <MatterStatusGlyph kind={sidebarStatus.iconKind} />
               <span>
-                {statusInfo.label}
+                {sidebarStatus.statusLabel}
                 {owner ? ` · ${owner.name}` : ""}
               </span>
             </>
@@ -330,8 +327,9 @@ export function MobileMatterDetail({
                   return (
                     <div key={entry.id} className="m-msg-row is-assistant">
                       <div className="m-msg-meta">
-                        <span>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</span>
-                        <span>{formatMobileTime(entry.at)}</span>
+                        <PartnerAvatar agent={owner} size="xs" />
+                        <strong>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                        <time>{formatMobileTime(entry.at)}</time>
                       </div>
                       <div className="m-bubble-assistant">
                         <MobileTraceDisclosure
@@ -362,8 +360,9 @@ export function MobileMatterDetail({
                   return (
                     <div key={entry.id} className="m-msg-row is-assistant">
                       <div className="m-msg-meta">
-                        <span>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</span>
-                        <span>{statusInfo?.label}</span>
+                        <PartnerAvatar agent={owner} size="xs" />
+                        <strong>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                        <time>{sidebarStatus?.statusLabel}</time>
                       </div>
                       <div className="m-bubble-assistant">
                         <MobileTraceDisclosure
@@ -429,8 +428,9 @@ export function MobileMatterDetail({
                     return (
                       <div key={entry.id} className="m-msg-row is-assistant">
                         <div className="m-msg-meta">
-                          <span>{sender?.name ?? item.title}</span>
-                          <span>{formatMobileTime(item.at)}</span>
+                          <PartnerAvatar agent={sender} size="xs" />
+                          <strong>{sender?.name ?? item.title}</strong>
+                          <time>{formatMobileTime(item.at)}</time>
                         </div>
                         <div className="m-bubble-assistant">
                           <MobileTraceDisclosure
@@ -483,18 +483,23 @@ export function MobileMatterDetail({
           <div className="m-scroll-pad">
             <div className="m-card m-card-pad" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                {statusInfo && <span className={`m-pill is-${statusInfo.tone}`}>{statusInfo.label}</span>}
+                {sidebarStatus && (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+                    <span className={`m-pill is-${sidebarStatus.statusTone}`}>{sidebarStatus.statusLabel}</span>
+                  </span>
+                )}
                 <span className="m-cell-time">
                   {tr("更新于 {time}", "Updated {time}", {
                     time: formatMobileTime(matter.lastDeliveredAt ?? matter.task.updatedAt),
                   })}
                 </span>
               </div>
-              <h2 style={{ margin: 0, fontSize: 17.5, lineHeight: 1.35 }}>{matter.task.title}</h2>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 620, lineHeight: 1.38 }}>{matter.task.title}</h2>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 {owner && (
-                  <div className="m-task-owner" style={{ fontSize: 13 }}>
-                    <MobileAvatar name={owner.name} emoji={resolveAgentAvatarEmoji(owner)} color={owner.avatar?.color} size="sm" />
+                  <div className="m-task-owner" style={{ fontSize: 12.5 }}>
+                    <PartnerAvatar agent={owner} size="xs" />
                     <span>{owner.name}</span>
                   </div>
                 )}

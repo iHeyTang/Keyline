@@ -1,17 +1,17 @@
 import { useMemo, useState } from "react";
+import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
+import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
+import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
-  describeMobileMatterStatus,
   filterMobileMatters,
   findProjectName,
   formatMobileTime,
-  resolveAgentAvatarEmoji,
   type MobileTaskFilter,
 } from "./mobile-helpers.ts";
 import {
   CheckIcon,
   ChevronDownIcon,
-  MobileAvatar,
   MobileBottomSheet,
   MobileNavBar,
   PlusIcon,
@@ -89,7 +89,7 @@ export function MobileTasksTab({
               onClick={onOpenOrgSwitcher}
               aria-label={tr("切换工作空间", "Switch workspace")}
             >
-              <span className="m-org-dot" style={{ background: store.activeOrg.color || "var(--m-accent)" }} />
+              <span className="m-org-dot" style={{ background: store.activeOrg.color || "var(--m-text)" }} />
               <span>{store.activeOrg.name}</span>
               <ChevronDownIcon />
             </button>
@@ -113,7 +113,7 @@ export function MobileTasksTab({
             </button>
             <button
               type="button"
-              className="m-nav-icon-btn is-accent"
+              className="m-nav-icon-btn is-primary"
               aria-label={tr("新建任务", "New task")}
               onClick={() => onOpenNewTask(projectFilter)}
             >
@@ -174,73 +174,71 @@ export function MobileTasksTab({
         ))}
       </div>
 
-      <div className="m-scroll">
-        <div className="m-tab-scroll-pad">
-          {store.loading ? (
-            <div className="m-empty">
-              <span className="m-spinner" />
-              <p>{tr("正在同步云端任务…", "Syncing tasks…")}</p>
-            </div>
-          ) : items.length === 0 ? (
-            <div className="m-empty">
-              <div className="m-empty-icon">
-                <TasksTabIcon active />
-              </div>
-              <h3>
-                {query
-                  ? tr("没有匹配的任务", "No matching tasks")
-                  : filter === "my_turn"
-                    ? tr("当前没有待处理的任务", "Nothing needs your attention")
-                    : tr("还没有任务", "No Tasks Yet")}
-              </h3>
-              <p>
-                {tr(
-                  "点击右上角「+」即可随时布置任务，即使电脑休眠也会排队并在上线后自动执行。",
-                  "Tap + to create a task anytime. Even if your desktop is asleep, it queues and runs once online.",
-                )}
-              </p>
-              <button
-                type="button"
-                className="m-btn m-btn-primary m-btn-sm"
-                style={{ marginTop: 6 }}
-                onClick={() => onOpenNewTask(projectFilter)}
-              >
-                <PlusIcon />
-                <span>{tr("新建任务", "New Task")}</span>
-              </button>
-            </div>
-          ) : (
-            items.map((matter) => {
-              const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
-              const owner = store.agentsById.get(ownerId);
-              const pendingCount = Math.max(
-                matter.pendingDecisionCount ?? 0,
-                pendingApprovalsByMatter.get(matter.task.id) ?? 0,
-              );
-              const status = describeMobileMatterStatus(matter, pendingCount);
-              const projectName = findProjectName(activeProjects, matter.task.projectId);
-              const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
+      {store.loading ? (
+        <div className="m-empty">
+          <span className="m-spinner" />
+          <p>{tr("正在同步云端任务…", "Syncing tasks…")}</p>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="m-empty">
+          <div className="m-empty-icon">
+            <TasksTabIcon active />
+          </div>
+          <h3>
+            {query
+              ? tr("没有匹配的任务", "No matching tasks")
+              : filter === "my_turn"
+                ? tr("当前没有待处理的任务", "Nothing needs your attention")
+                : tr("还没有任务", "No Tasks Yet")}
+          </h3>
+          <p>
+            {tr(
+              "点击右上角「+」即可随时布置任务，即使电脑休眠也会排队并在上线后自动执行。",
+              "Tap + to create a task anytime. Even if your desktop is asleep, it queues and runs once online.",
+            )}
+          </p>
+          <button
+            type="button"
+            className="m-btn m-btn-primary m-btn-sm"
+            style={{ marginTop: 6 }}
+            onClick={() => onOpenNewTask(projectFilter)}
+          >
+            <PlusIcon />
+            <span>{tr("新建任务", "New Task")}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="m-flat-list">
+          {items.map((matter) => {
+            const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
+            const owner = store.agentsById.get(ownerId);
+            const pendingCount = Math.max(
+              matter.pendingDecisionCount ?? 0,
+              pendingApprovalsByMatter.get(matter.task.id) ?? 0,
+            );
+            const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
+            const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
+              pendingApprovalCount: pendingCount,
+            });
+            const projectName = findProjectName(activeProjects, matter.task.projectId);
+            const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
-              return (
-                <button
-                  key={matter.task.id}
-                  type="button"
-                  className="m-task-card"
-                  onClick={() => onOpenMatter(matter.task.id)}
-                >
-                  <div className="m-task-card-top">
-                    <div className="m-task-card-badges">
-                      {status.unseen && <span className="m-unseen-dot" aria-label={tr("未读更新", "Unread")} />}
-                      <span className={`m-pill is-${status.tone}`}>
-                        {status.state === "in_progress" && <span className="m-live-dot is-busy" />}
-                        {status.label}
-                      </span>
-                      {projectName && <span className="m-pill is-muted">{projectName}</span>}
-                    </div>
+            return (
+              <button
+                key={matter.task.id}
+                type="button"
+                className="m-flat-row is-task"
+                onClick={() => onOpenMatter(matter.task.id)}
+              >
+                <span className="m-task-glyph-col">
+                  <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+                </span>
+
+                <div className="m-cell-body">
+                  <div className="m-cell-top" style={{ alignItems: "flex-start" }}>
+                    <h3 className="m-task-title">{matter.task.title || tr("未命名任务", "Untitled Task")}</h3>
                     <span className="m-cell-time">{formatMobileTime(updatedAt)}</span>
                   </div>
-
-                  <h3 className="m-task-title">{matter.task.title || tr("未命名任务", "Untitled Task")}</h3>
 
                   {(matter.bossSummary || matter.task.text) && (
                     <p className="m-task-summary">{matter.bossSummary || matter.task.text}</p>
@@ -248,38 +246,30 @@ export function MobileTasksTab({
 
                   <div className="m-task-foot">
                     <div className="m-task-owner">
-                      {owner && (
-                        <MobileAvatar
-                          name={owner.name}
-                          emoji={resolveAgentAvatarEmoji(owner)}
-                          color={owner.avatar?.color}
-                          size="sm"
-                        />
-                      )}
+                      <PartnerAvatar agent={owner} size="xs" />
                       <span>{owner?.name ?? tr("默认伙伴", "Default Partner")}</span>
+                      {projectName && <span className="m-pill is-muted">{projectName}</span>}
                     </div>
                     <div className="m-task-meta-pills">
+                      {sidebarStatus.railTag && (
+                        <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
+                          {sidebarStatus.railTag.label}
+                        </span>
+                      )}
                       {matter.subtaskCount > 0 && (
                         <span>
-                          {tr("{done}/{total} 子任务", "{done}/{total} subtasks", {
-                            done: matter.progressDone,
-                            total: matter.progressTotal || matter.subtaskCount,
-                          })}
+                          {matter.progressDone}/{matter.progressTotal || matter.subtaskCount}
                         </span>
                       )}
-                      {matter.artifactCount > 0 && (
-                        <span>
-                          📎 {matter.artifactCount}
-                        </span>
-                      )}
+                      {matter.artifactCount > 0 && <span>📎 {matter.artifactCount}</span>}
                     </div>
                   </div>
-                </button>
-              );
-            })
-          )}
+                </div>
+              </button>
+            );
+          })}
         </div>
-      </div>
+      )}
 
       <MobileBottomSheet
         open={projectSheetOpen}

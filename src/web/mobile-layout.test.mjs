@@ -76,12 +76,19 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.doesNotMatch(mainSrc, /panel\.css/);
   assert.match(mainSrc, /tokens\.css/);
 
-  // Mobile PWA design system includes native bottom tab bar, bottom sheet, push page, safe-area & 16px inputs
+  // Mobile PWA matches Keyline desktop opaque paper aesthetic + fixes iOS 26 top blur
+  const partnersSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnersTab.tsx"), "utf8");
+  const tasksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
+  assert.match(partnersSrc, /PartnerAvatar/, "mobile partners list must reuse Desktop Mofli PartnerAvatar");
+  assert.match(tasksSrc, /MatterStatusGlyph/, "mobile tasks list must reuse Desktop MatterStatusGlyph");
   assert.match(mobileCss, /\.m-tabbar\b/);
   assert.match(mobileCss, /\.m-navbar\b/);
   assert.match(mobileCss, /\.m-sheet\b/);
   assert.match(mobileCss, /\.m-pushed-page\b/);
-  assert.match(mobileCss, /\.m-sheet-portal\s*\{[\s\S]*--m-bg-elevated/);
+  assert.match(mobileCss, /\.m-sheet-portal\s*\{[\s\S]*--m-surface-elevated/);
+  assert.match(mobileCss, /--m-primary-bg:\s*var\(--pp-primary-bg,\s*#18191c\)/);
+  assert.match(mobileCss, /html\[data-web-mobile-pwa="true"\]:not\(\[data-mobile-pushed="true"\]\)/);
+  assert.doesNotMatch(mobileCss, /backdrop-filter\s*:/, "mobile navbar/tabbar must stay strictly opaque to prevent iOS 26 top blur");
   assert.match(mobileCss, /:where\(\.m-app,\s*\.m-sheet-portal\)\s*:where\(button/);
   assert.match(mobileCss, /env\(safe-area-inset-bottom/);
   assert.match(mobileCss, /env\(safe-area-inset-top/);
