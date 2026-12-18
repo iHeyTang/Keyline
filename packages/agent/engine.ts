@@ -639,6 +639,8 @@ export class AgentEngine {
   private readonly cloudProjectionEntityHashes = new Map<string, string>();
   private readonly cloudProjectionMsgHashes = new Map<string, string>();
   private readonly cloudProjectionXrayHashes = new Map<string, string>();
+  private readonly cloudProjectionChannelSigs = new Map<string, string>();
+  private readonly cloudProjectionMatterXraySigs = new Map<string, string>();
   private cloudProjectionLiveStateHash = "";
   private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly runtimeQuota: RuntimeQuotaService;
@@ -2242,6 +2244,8 @@ export class AgentEngine {
           this.cloudProjectionEntityHashes.clear();
           this.cloudProjectionMsgHashes.clear();
           this.cloudProjectionXrayHashes.clear();
+          this.cloudProjectionChannelSigs.clear();
+          this.cloudProjectionMatterXraySigs.clear();
           this.cloudProjectionLiveStateHash = "";
           this.cloudProjectionRetryCount = 0;
           this.scheduleCloudWorkspaceProjectionSync(250, 500);
@@ -4230,6 +4234,7 @@ export class AgentEngine {
         const activeChannel = hasRequestedChannel ? channelId : (channels[0]?.id ?? DEFAULT_CHANNEL_ID);
         const hasActiveChannel = channels.some((c) => c.id === activeChannel);
         const secretary = this.store.workspace.findSecretaryAgent(orgScope);
+        const baseMatters = this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 });
         return {
           organizations,
           activeOrgId,
@@ -4242,7 +4247,7 @@ export class AgentEngine {
           quickActions: this.store.workspace.listQuickActions(),
           quickActionRouting: this.store.workspace.getQuickActionRouting(orgScope),
           launcherPins: this.store.workspace.getLauncherPins(),
-          matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }).map((m) => (
+          matters: baseMatters.map((m) => (
             this.curatingOverviewMatterIds.has(m.task.id) ? { ...m, overviewCurating: true } : m
           )),
           projects: orgScope
@@ -4264,7 +4269,7 @@ export class AgentEngine {
           documents: hasActiveChannel
             ? this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), channelId: activeChannel, limit: 60 })
             : [],
-          inbox: this.store.listInboxItems(false, orgScope),
+          inbox: this.store.listInboxItems(false, orgScope, baseMatters),
           activeRunCounts: this.activeCounts(),
           liveRuns: this.liveRunSummaries(),
           activeAsyncCommands: this.asyncCommands.listActiveSummaries(),
@@ -12272,10 +12277,10 @@ export class AgentEngine {
     this.cloudProjectionTimer.unref?.();
   }
 
-  private compactMatterXrayForProjection(xray: MatterXray): Record<string, unknown> {
+  private compactMatterXrayForProjectionWithJson(xray: MatterXray): { payload: Record<string, unknown>; json: string } {
     const raw = xray as unknown as Record<string, unknown>;
     const rawJson = JSON.stringify(raw);
-    if (rawJson.length <= 450_000) return raw;
+    if (rawJson.length <= 450_000) return { payload: raw, json: rawJson };
     const trimStr = (s: unknown, max: number) => (typeof s === "string" && s.length > max ? `${s.slice(0, max)}…` : s);
     const compactTimeline = Array.isArray(xray.timeline)
       ? xray.timeline.slice(-120).map((item) => ({
@@ -12305,11 +12310,16 @@ export class AgentEngine {
         ...(thinking ? { thinking } : {}),
       };
     }
-    return {
+    const payload = {
       ...raw,
       timeline: compactTimeline,
       runsByTask: compactRunsByTask,
     };
+    return { payload, json: JSON.stringify(payload) };
+  }
+
+  private compactMatterXrayForProjection(xray: MatterXray): Record<string, unknown> {
+    return this.compactMatterXrayForProjectionWithJson(xray).payload;
   }
 
   private async pushCloudWorkspaceProjectionNow(): Promise<void> {
@@ -12319,12 +12329,38 @@ export class AgentEngine {
     this.cloudProjectionInFlight = true;
     let pushFailed = false;
     try {
+      // Cooperatively yield to the event loop during collection so heavy projection scans never
+      // starve interactive local desktop RPCs (`matter_xray`, `channel_workspace_bundle`, `send`).
+      let sliceStartedAt = Date.now();
+      const maybeYield = async (): Promise<boolean> => {
+        if (this.closed) return false;
+        if (Date.now() - sliceStartedAt >= 12) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          sliceStartedAt = Date.now();
+        }
+        return !this.closed;
+      };
+
       const organizations = this.store.workspace.listOrganizations(false);
       const activeOrgId = this.store.workspace.getActiveOrganizationId();
       const secretary = this.store.workspace.findSecretaryAgent(activeOrgId ?? undefined);
+      const liveRunsList = this.liveRunSummaries();
+      const liveChannelIds = new Set<string>();
+      const liveMatterRunSigByTaskId = new Map<string, string>();
+      for (const r of liveRunsList) {
+        if (r.channelId) liveChannelIds.add(r.channelId);
+        const taskKey = r.rootTaskId ?? r.backgroundTaskId;
+        if (taskKey) {
+          const prev = liveMatterRunSigByTaskId.get(taskKey);
+          const part = `${r.id}:${r.phase ?? ""}`;
+          liveMatterRunSigByTaskId.set(taskKey, prev ? `${prev},${part}` : part);
+        }
+      }
+
       const entities: Array<{
         key: string;
         hash: string;
+        bytes: number;
         item: {
           entityType: string;
           entityId: string;
@@ -12339,6 +12375,9 @@ export class AgentEngine {
       const messages: Array<{
         messageId: string;
         hash: string;
+        bytes: number;
+        channelId: string;
+        channelSig?: string;
         item: {
           messageId: string;
           channelId: string;
@@ -12357,6 +12396,8 @@ export class AgentEngine {
       const matterXrays: Array<{
         taskId: string;
         hash: string;
+        bytes: number;
+        preSig?: string;
         isActive: boolean;
         item: {
           taskId: string;
@@ -12365,6 +12406,7 @@ export class AgentEngine {
           updatedAt?: number;
         };
       }> = [];
+      const pendingChannelMessageCounts = new Map<string, number>();
 
       const hashStr = (input: string) => createHash("sha256").update(input, "utf8").digest("hex");
       const clampStr = (val: string | null | undefined, max: number): string | undefined => {
@@ -12384,21 +12426,24 @@ export class AgentEngine {
         meta: { orgId?: string | null; parentId?: string | null; title?: string; status?: string | null; updatedAt?: number },
       ) => {
         const key = `${entityType}:${entityId}`;
-        const hash = hashStr(JSON.stringify(payload));
+        const payloadJson = JSON.stringify(payload);
+        const hash = hashStr(payloadJson);
         if (this.cloudProjectionEntityHashes.get(key) === hash) return;
+        const item = {
+          entityType: entityType.slice(0, 64),
+          entityId: entityId.slice(0, 200),
+          orgId: meta.orgId ? meta.orgId.slice(0, 128) : null,
+          parentId: meta.parentId ? meta.parentId.slice(0, 200) : null,
+          title: clampStr(meta.title ?? "", 480) ?? "",
+          status: meta.status ? meta.status.slice(0, 64) : null,
+          payload,
+          updatedAt: meta.updatedAt ?? Date.now(),
+        };
         entities.push({
           key,
           hash,
-          item: {
-            entityType: entityType.slice(0, 64),
-            entityId: entityId.slice(0, 200),
-            orgId: meta.orgId ? meta.orgId.slice(0, 128) : null,
-            parentId: meta.parentId ? meta.parentId.slice(0, 200) : null,
-            title: clampStr(meta.title ?? "", 480) ?? "",
-            status: meta.status ? meta.status.slice(0, 64) : null,
-            payload,
-            updatedAt: meta.updatedAt ?? Date.now(),
-          },
+          bytes: Buffer.byteLength(payloadJson, "utf8") + 256,
+          item,
         });
       };
 
@@ -12415,6 +12460,7 @@ export class AgentEngine {
         : [undefined];
 
       for (const orgScope of orgScopes) {
+        if (!(await maybeYield())) return;
         for (const proj of this.store.workspace.listProjects(true, orgScope)) {
           const decorated = this.decorateProjectWithRuntimeMeta(proj);
           pushIfChanged("project", proj.id, decorated as unknown as Record<string, unknown>, {
@@ -12433,13 +12479,21 @@ export class AgentEngine {
         }
         const channels = this.store.workspace.listChannels(false, orgScope);
         for (const ch of channels) {
+          if (!(await maybeYield())) return;
           pushIfChanged("channel", ch.id, ch as unknown as Record<string, unknown>, {
             orgId: ch.orgId ?? orgScope ?? null,
             title: labelOf(ch),
             updatedAt: ch.updatedAt,
           });
-          // Project recent messages of top channels for offline web browsing
+          // Skip full channel snapshot rebuilds for dormant channels whose runs/activity haven't changed since last ACK
+          const hasLiveRunOnChannel = liveChannelIds.has(ch.id);
+          const channelPreSig = `${ch.updatedAt}|${ch.lastActivityAt}|${this.store.channelRecentRunsSignature(ch.id)}`;
+          if (!hasLiveRunOnChannel && this.cloudProjectionChannelSigs.get(ch.id) === channelPreSig) {
+            continue;
+          }
+          // Project recent messages of active/changed channels for offline web browsing
           const snap = this.snapshot(undefined, ch.id);
+          let pushedForChannel = 0;
           for (const msg of snap.messages.slice(-30)) {
             const msgRec = msg as unknown as Record<string, unknown>;
             const rawText = msg.text ?? "";
@@ -12452,24 +12506,52 @@ export class AgentEngine {
             const authorName = typeof msgRec.agentName === "string"
               ? msgRec.agentName
               : (typeof msgRec.authorName === "string" ? msgRec.authorName : null);
+            const item = {
+              messageId: msg.id.slice(0, 200),
+              channelId: ch.id.slice(0, 200),
+              orgId: (ch.orgId ?? orgScope) ? String(ch.orgId ?? orgScope).slice(0, 128) : null,
+              role: String(msg.role || "assistant").slice(0, 32),
+              authorAgentId: authorAgentId ? authorAgentId.slice(0, 128) : null,
+              authorName: authorName ? authorName.slice(0, 160) : null,
+              text: boundedText,
+              payload: msgRec,
+              createdAt: msg.createdAt,
+              updatedAt: msg.createdAt,
+            };
+            pushedForChannel += 1;
             messages.push({
               messageId: msg.id,
               hash: msgHash,
-              item: {
-                messageId: msg.id.slice(0, 200),
-                channelId: ch.id.slice(0, 200),
-                orgId: (ch.orgId ?? orgScope) ? String(ch.orgId ?? orgScope).slice(0, 128) : null,
-                role: String(msg.role || "assistant").slice(0, 32),
-                authorAgentId: authorAgentId ? authorAgentId.slice(0, 128) : null,
-                authorName: authorName ? authorName.slice(0, 160) : null,
-                text: boundedText,
-                payload: msgRec,
-                createdAt: msg.createdAt,
-                updatedAt: msg.createdAt,
-              },
+              bytes: Buffer.byteLength(JSON.stringify(item), "utf8"),
+              channelId: ch.id,
+              ...(!hasLiveRunOnChannel ? { channelSig: channelPreSig } : {}),
+              item,
             });
           }
+          if (pushedForChannel > 0) {
+            pendingChannelMessageCounts.set(ch.id, (pendingChannelMessageCounts.get(ch.id) ?? 0) + pushedForChannel);
+          } else if (!hasLiveRunOnChannel) {
+            this.cloudProjectionChannelSigs.set(ch.id, channelPreSig);
+          }
         }
+        if (!(await maybeYield())) return;
+        const orgDocs = this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), limit: 60 });
+        const docSigByMatterId = new Map<string, string>();
+        for (const doc of orgDocs) {
+          pushIfChanged("document", doc.id, doc as unknown as Record<string, unknown>, {
+            orgId: doc.orgId ?? orgScope ?? null,
+            parentId: doc.rootTaskId ?? doc.channelId ?? null,
+            title: doc.title,
+            status: doc.status,
+            updatedAt: doc.updatedAt,
+          });
+          if (doc.rootTaskId) {
+            const prev = docSigByMatterId.get(doc.rootTaskId);
+            const part = `${doc.id}:${doc.currentRevision}:${doc.status}:${doc.updatedAt}`;
+            docSigByMatterId.set(doc.rootTaskId, prev ? `${prev}|${part}` : part);
+          }
+        }
+        if (!(await maybeYield())) return;
         const matters = this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 });
         const isActiveMatterForProjection = (m: MatterSummary) => (
           m.matterPhase === "triaged"
@@ -12486,6 +12568,7 @@ export class AgentEngine {
         ].slice(0, 30);
         const xrayCandidateIds = new Set(xrayCandidates.map((m) => m.task.id));
         for (const m of matters) {
+          if (!(await maybeYield())) return;
           pushIfChanged("matter", m.task.id, m as unknown as Record<string, unknown>, {
             orgId: m.task.orgId ?? orgScope ?? null,
             parentId: m.task.projectId ?? null,
@@ -12494,17 +12577,53 @@ export class AgentEngine {
             updatedAt: m.task.updatedAt,
           });
           if (xrayCandidateIds.has(m.task.id)) {
+            const isActive = isActiveMatterForProjection(m);
+            const hasLiveMatterRun = liveMatterRunSigByTaskId.has(m.task.id)
+              || Boolean(m.task.channelId && liveChannelIds.has(m.task.channelId));
+            const matterPreSig = [
+              m.task.updatedAt,
+              m.matterPhase,
+              m.task.status,
+              m.disposition,
+              m.interactionState ?? "",
+              m.progressDone,
+              m.progressTotal,
+              m.subtaskCount,
+              m.artifactCount,
+              m.pendingDecisionCount,
+              m.pendingStagedActionCount ?? 0,
+              m.lastDeliveredAt ?? 0,
+              m.closedAt ?? 0,
+              m.workingLedger?.version ?? 0,
+              m.workingLedger?.updatedAt ?? 0,
+              m.bossSummary?.length ?? 0,
+              (m.activeAsyncCommands ?? []).length,
+              (m.activeWakeupWatches ?? []).length,
+              this.curatingOverviewMatterIds.has(m.task.id) ? 1 : 0,
+              (m.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}`).join(","),
+              docSigByMatterId.get(m.task.id) ?? "",
+              liveMatterRunSigByTaskId.get(m.task.id) ?? "",
+            ].join("|");
+            if (
+              !isActive
+              && !hasLiveMatterRun
+              && this.cloudProjectionMatterXraySigs.get(m.task.id) === matterPreSig
+              && this.cloudProjectionXrayHashes.has(m.task.id)
+            ) {
+              continue;
+            }
             try {
               const xray = this.getMatterXrayWithLiveState(m.task.id);
-              const compactPayload = this.compactMatterXrayForProjection(xray);
-              const xrayJson = JSON.stringify(compactPayload);
+              const { payload: compactPayload, json: xrayJson } = this.compactMatterXrayForProjectionWithJson(xray);
               if (xrayJson.length <= 900_000) {
                 const xrayHash = hashStr(xrayJson);
                 if (this.cloudProjectionXrayHashes.get(m.task.id) !== xrayHash) {
                   matterXrays.push({
                     taskId: m.task.id,
                     hash: xrayHash,
-                    isActive: isActiveMatterForProjection(m),
+                    bytes: Buffer.byteLength(xrayJson, "utf8") + 160,
+                    ...(!isActive && !hasLiveMatterRun ? { preSig: matterPreSig } : {}),
+                    isActive,
                     item: {
                       taskId: m.task.id.slice(0, 200),
                       orgId: (m.task.orgId ?? orgScope) ? String(m.task.orgId ?? orgScope).slice(0, 128) : null,
@@ -12512,6 +12631,8 @@ export class AgentEngine {
                       updatedAt: m.task.updatedAt,
                     },
                   });
+                } else if (!isActive && !hasLiveMatterRun) {
+                  this.cloudProjectionMatterXraySigs.set(m.task.id, matterPreSig);
                 }
               }
             } catch {
@@ -12519,15 +12640,7 @@ export class AgentEngine {
             }
           }
         }
-        for (const doc of this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), limit: 60 })) {
-          pushIfChanged("document", doc.id, doc as unknown as Record<string, unknown>, {
-            orgId: doc.orgId ?? orgScope ?? null,
-            parentId: doc.rootTaskId ?? doc.channelId ?? null,
-            title: doc.title,
-            status: doc.status,
-            updatedAt: doc.updatedAt,
-          });
-        }
+        if (!(await maybeYield())) return;
         for (const sched of this.store.listTaskSchedules(undefined, orgScope)) {
           pushIfChanged("schedule", sched.id, sched as unknown as Record<string, unknown>, {
             orgId: sched.orgId ?? orgScope ?? null,
@@ -12562,6 +12675,7 @@ export class AgentEngine {
         }
       }
 
+      if (!(await maybeYield())) return;
       for (const tool of this.store.workspace.listTools().slice(0, 80)) {
         pushIfChanged("tool", tool.id, tool as unknown as Record<string, unknown>, {
           title: labelOf(tool),
@@ -12620,18 +12734,28 @@ export class AgentEngine {
         };
         const res = await this.cloudService.pushWorkspaceProjection(body);
         for (const e of batchEntities) this.cloudProjectionEntityHashes.set(e.key, e.hash);
-        for (const m of batchMessages) this.cloudProjectionMsgHashes.set(m.messageId, m.hash);
-        for (const x of batchXrays) this.cloudProjectionXrayHashes.set(x.taskId, x.hash);
+        for (const m of batchMessages) {
+          this.cloudProjectionMsgHashes.set(m.messageId, m.hash);
+          const remaining = (pendingChannelMessageCounts.get(m.channelId) ?? 1) - 1;
+          pendingChannelMessageCounts.set(m.channelId, remaining);
+          if (remaining <= 0 && m.channelSig) {
+            this.cloudProjectionChannelSigs.set(m.channelId, m.channelSig);
+          }
+        }
+        for (const x of batchXrays) {
+          this.cloudProjectionXrayHashes.set(x.taskId, x.hash);
+          if (x.preSig) this.cloudProjectionMatterXraySigs.set(x.taskId, x.preSig);
+        }
         if (includeLive) this.cloudProjectionLiveStateHash = liveStateHash;
         if (res.pendingJobCount > 0) totalPendingJobs = Math.max(totalPendingJobs, res.pendingJobCount);
       };
 
-      const chunkByBytes = <T extends { item: unknown }>(list: T[], maxCount: number): T[][] => {
+      const chunkByBytes = <T extends { bytes: number }>(list: T[], maxCount: number): T[][] => {
         const batches: T[][] = [];
         let current: T[] = [];
         let currentBytes = 0;
         for (const entry of list) {
-          const itemBytes = Buffer.byteLength(JSON.stringify(entry.item), "utf8");
+          const itemBytes = entry.bytes;
           if (current.length > 0 && (currentBytes + itemBytes > MAX_BATCH_BYTES || current.length >= maxCount)) {
             batches.push(current);
             current = [];
@@ -12691,7 +12815,7 @@ export class AgentEngine {
           this.scheduleCloudWorkspaceProjectionSync(retryDelayMs, retryDelayMs);
         } else if (this.cloudProjectionNeedsResync) {
           this.cloudProjectionNeedsResync = false;
-          this.scheduleCloudWorkspaceProjectionSync(400, 1500);
+          this.scheduleCloudWorkspaceProjectionSync(1_000, 2_500);
         }
       }
     }

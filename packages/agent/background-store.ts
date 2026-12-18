@@ -592,6 +592,7 @@ export class BackgroundStore {
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS background_tasks_assignee_idx ON background_tasks(assignee_agent_id, status);
       CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
+      CREATE INDEX IF NOT EXISTS background_tasks_root_idx ON background_tasks(root_task_id, task_kind, created_at);
       CREATE INDEX IF NOT EXISTS background_tasks_kind_root_idx ON background_tasks(task_kind, root_task_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_owner_idx ON background_tasks(owner_agent_id, matter_phase);
       CREATE INDEX IF NOT EXISTS background_tasks_disposition_idx ON background_tasks(org_id, task_kind, disposition, updated_at DESC);

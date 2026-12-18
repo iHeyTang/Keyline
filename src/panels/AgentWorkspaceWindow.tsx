@@ -908,6 +908,10 @@ export function AgentWorkspaceWindow({
   const bundleQueuedSyncRef = useRef<{ channel?: string; orgId?: string; silent: boolean } | null>(null);
   const silentBundleFailCountRef = useRef(0);
   const silentBundleRetryTimerRef = useRef<number | null>(null);
+  const xrayInFlightRef = useRef<Map<string, Promise<MatterXray | null>>>(new Map());
+  const xrayQueuedRefreshRef = useRef<Map<string, { silent: boolean }>>(new Map());
+  const xraySilentFailCountRef = useRef<Map<string, number>>(new Map());
+  const xrayRetryTimerRef = useRef<Map<string, number>>(new Map());
   const workspaceMountedRef = useRef(true);
   const lastSnapshotStructSigRef = useRef("");
   const partnerReorderSeqRef = useRef(0);
@@ -920,6 +924,11 @@ export function AgentWorkspaceWindow({
         window.clearTimeout(silentBundleRetryTimerRef.current);
         silentBundleRetryTimerRef.current = null;
       }
+      for (const timer of xrayRetryTimerRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      xrayRetryTimerRef.current.clear();
+      xrayQueuedRefreshRef.current.clear();
     };
   }, []);
 
@@ -2544,18 +2553,79 @@ export function AgentWorkspaceWindow({
     }
   }, []);
 
-  const loadMatterXray = useCallback(async (rootTaskId: string) => {
-    try {
-      const xray = await workspaceRpc<MatterXray>("matter_xray", { taskId: rootTaskId });
-      setXrayByMatter((prev) => {
-        const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
-        const shared = existing ? reconcileValue(existing, xray) : xray;
-        if (prev[xray.matter.task.id] === shared && prev[rootTaskId] === shared) return prev;
-        return { ...prev, [xray.matter.task.id]: shared, [rootTaskId]: shared };
+  const loadMatterXray = useCallback(async (
+    rootTaskId: string,
+    options?: { silent?: boolean },
+  ): Promise<MatterXray | null> => {
+    const silent = options?.silent === true;
+    const existingInFlight = xrayInFlightRef.current.get(rootTaskId);
+    if (existingInFlight) {
+      const prevQueued = xrayQueuedRefreshRef.current.get(rootTaskId);
+      xrayQueuedRefreshRef.current.set(rootTaskId, {
+        silent: prevQueued ? (prevQueued.silent && silent) : silent,
       });
-    } catch (failure) {
-      setError(errorText(failure));
+      return existingInFlight;
     }
+
+    let requestPromise: Promise<MatterXray | null> | null = null;
+    requestPromise = (async (): Promise<MatterXray | null> => {
+      try {
+        const xray = await workspaceRpc<MatterXray>("matter_xray", { taskId: rootTaskId });
+        if (!workspaceMountedRef.current) return null;
+        xraySilentFailCountRef.current.delete(rootTaskId);
+        xraySilentFailCountRef.current.delete(xray.matter.task.id);
+        const existingTimer = xrayRetryTimerRef.current.get(rootTaskId);
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
+          xrayRetryTimerRef.current.delete(rootTaskId);
+        }
+        setXrayByMatter((prev) => {
+          const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
+          const shared = existing ? reconcileValue(existing, xray) : xray;
+          if (prev[xray.matter.task.id] === shared && prev[rootTaskId] === shared) return prev;
+          return { ...prev, [xray.matter.task.id]: shared, [rootTaskId]: shared };
+        });
+        if (!silent) {
+          setError("");
+        }
+        return xray;
+      } catch (failure) {
+        if (workspaceMountedRef.current) {
+          if (silent) {
+            const failCount = (xraySilentFailCountRef.current.get(rootTaskId) ?? 0) + 1;
+            xraySilentFailCountRef.current.set(rootTaskId, failCount);
+            console.warn("[workspace] silent matter_xray refresh failed:", failure);
+            if (failCount < 3) {
+              if (!xrayRetryTimerRef.current.has(rootTaskId)) {
+                const timer = window.setTimeout(() => {
+                  xrayRetryTimerRef.current.delete(rootTaskId);
+                  if (!workspaceMountedRef.current) return;
+                  void loadMatterXray(rootTaskId, { silent: true });
+                }, 2_500);
+                xrayRetryTimerRef.current.set(rootTaskId, timer);
+              }
+            } else {
+              setError(errorText(failure));
+            }
+          } else {
+            setError(errorText(failure));
+          }
+        }
+        return null;
+      } finally {
+        if (xrayInFlightRef.current.get(rootTaskId) === requestPromise) {
+          xrayInFlightRef.current.delete(rootTaskId);
+          const queued = xrayQueuedRefreshRef.current.get(rootTaskId);
+          xrayQueuedRefreshRef.current.delete(rootTaskId);
+          if (queued && workspaceMountedRef.current) {
+            void loadMatterXray(rootTaskId, { silent: queued.silent });
+          }
+        }
+      }
+    })();
+
+    xrayInFlightRef.current.set(rootTaskId, requestPromise);
+    return requestPromise;
   }, []);
 
   const focusCreatedMatter = useCallback(async (created: MatterSummary) => {
@@ -2830,7 +2900,7 @@ export function AgentWorkspaceWindow({
 
   useEffect(() => {
     if ((section !== "tasks" && section !== "automations") || !activeTasksMatterId) return;
-    void loadMatterXray(activeTasksMatterId);
+    void loadMatterXray(activeTasksMatterId, { silent: true });
   }, [section, activeTasksMatterId, activeTasksMatterSig, loadMatterXray]);
 
   const viewedLiveMatterId = (section === "tasks" || section === "automations")
@@ -2864,9 +2934,9 @@ export function AgentWorkspaceWindow({
   useEffect(() => {
     if (!viewedLiveMatterId || !viewedMatterHasActiveWork) return;
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void loadMatterXray(viewedLiveMatterId);
-    }, 1_200);
+      if (document.hidden || xrayInFlightRef.current.has(viewedLiveMatterId)) return;
+      void loadMatterXray(viewedLiveMatterId, { silent: true });
+    }, 2_000);
     return () => window.clearInterval(timer);
   }, [viewedLiveMatterId, viewedMatterHasActiveWork, loadMatterXray]);
 
@@ -2884,7 +2954,7 @@ export function AgentWorkspaceWindow({
         refreshTimer = null;
         lastScheduledAt = Date.now();
         if (mounted && !document.hidden) {
-          void loadMatterXray(viewedLiveMatterId);
+          void loadMatterXray(viewedLiveMatterId, { silent: true });
         }
       }, delayMs);
     };

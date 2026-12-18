@@ -677,9 +677,11 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS agent_mailbox_task_idx ON agent_mailbox(task_id, created_at ASC);
       CREATE INDEX IF NOT EXISTS task_reviews_task_idx ON task_reviews(task_id, round);
       CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
       CREATE INDEX IF NOT EXISTS approval_requests_root_idx ON approval_requests(root_task_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS approval_requests_task_idx ON approval_requests(task_id, status, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_tool_embeds_created_at ON tool_embeds(created_at);
       CREATE INDEX IF NOT EXISTS task_projects_org_idx ON task_projects(org_id, archived, sort_order ASC, created_at ASC);
       CREATE INDEX IF NOT EXISTS tool_registry_source_idx ON tool_registry(source_kind, enabled, updated_at DESC);

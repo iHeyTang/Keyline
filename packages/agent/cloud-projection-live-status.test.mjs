@@ -141,3 +141,72 @@ test("pushCloudWorkspaceProjectionNow never poisons hashes on failure, retries c
     if (prevDisable !== undefined) process.env.KEYLINE_DISABLE_AUTO_SYNC = prevDisable;
   }
 });
+
+test("pushCloudWorkspaceProjectionNow skips unchanged dormant channels and inactive matter xrays on repeat syncs", async () => {
+  const prevDisable = process.env.KEYLINE_DISABLE_AUTO_SYNC;
+  delete process.env.KEYLINE_DISABLE_AUTO_SYNC;
+  const dir = mkdtempSync(join(tmpdir(), "keyline-proj-skip-"));
+  const store = new AgentStore(dir);
+  let engine;
+  try {
+    engine = new AgentEngine(store, async () => null, () => {});
+    engine.cloudService.isSignedIn = () => true;
+    engine.cloudService.pushWorkspaceProjection = async (payload) => ({
+      ok: true,
+      entitiesUpserted: Array.isArray(payload.entities) ? payload.entities.length : 0,
+      messagesUpserted: Array.isArray(payload.messages) ? payload.messages.length : 0,
+      xraysUpserted: Array.isArray(payload.matterXrays) ? payload.matterXrays.length : 0,
+      pendingJobCount: 0,
+    });
+
+    const created = engine.handle("matter_create", {
+      title: "历史已完成事项",
+      text: "验证增量跳过",
+    });
+    const started = store.begin({
+      requestId: "proj-skip-run-1",
+      text: created.task.text,
+      channelId: created.task.channelId,
+      connection: { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+    }, created.task.text, created.task.id);
+    store.saveAssistant(started.id, started.assistantId, "完成总结");
+    store.finish(started.id, "completed");
+    store.updateMatterMeta(created.task.id, { matterPhase: "completed", bossSummary: "已完成" });
+
+    let xrayBuildCount = 0;
+    const origGetXray = engine.getMatterXrayWithLiveState.bind(engine);
+    engine.getMatterXrayWithLiveState = (id) => {
+      xrayBuildCount += 1;
+      return origGetXray(id);
+    };
+
+    let snapshotCount = 0;
+    const origSnapshot = engine.snapshot.bind(engine);
+    engine.snapshot = (beforeRunId, channelId) => {
+      snapshotCount += 1;
+      return origSnapshot(beforeRunId, channelId);
+    };
+
+    // First sync builds xray + snapshots and commits sigs after ACK
+    await engine.pushCloudWorkspaceProjectionNow();
+    assert.equal(xrayBuildCount, 1);
+    assert.ok(snapshotCount >= 1);
+
+    // Second sync with no changes must skip dormant channel snapshots AND unchanged inactive matter xray
+    xrayBuildCount = 0;
+    snapshotCount = 0;
+    await engine.pushCloudWorkspaceProjectionNow();
+    assert.equal(xrayBuildCount, 0, "expected unchanged inactive matter xray to be skipped");
+    assert.equal(snapshotCount, 0, "expected dormant channels to skip full snapshot rebuild");
+
+    // Mutating the matter invalidates its pre-signature and rebuilds xray cleanly
+    store.updateMatterMeta(created.task.id, { bossSummary: "补充结论", touchUpdatedAt: true });
+    await engine.pushCloudWorkspaceProjectionNow();
+    assert.equal(xrayBuildCount, 1, "expected updated matter to rebuild xray");
+  } finally {
+    if (engine) await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    if (prevDisable !== undefined) process.env.KEYLINE_DISABLE_AUTO_SYNC = prevDisable;
+  }
+});

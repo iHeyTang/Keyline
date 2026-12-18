@@ -374,6 +374,15 @@ export class AgentStore {
   readonly wikiVersions: ProjectWikiVersionStore;
   readonly migrationReport: MigrationRunReport;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
+  private readonly completedMatterRunCache = new Map<string, {
+    sig: string;
+    tools: ToolExecution[];
+    cliLogCount: number;
+    thinking: ThinkingStep[];
+    runtimeProviderId?: string;
+    runtimeModel?: string;
+    usage?: RunUsage;
+  }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
   private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
 
@@ -388,10 +397,12 @@ export class AgentStore {
   private invalidateRunCache(runId?: string) {
     if (!runId) {
       this.completedRunCache.clear();
+      this.completedMatterRunCache.clear();
       return;
     }
     this.completedRunCache.delete(`${runId}|0`);
     this.completedRunCache.delete(`${runId}|1`);
+    this.completedMatterRunCache.delete(runId);
   }
 
   constructor(directory: string, options: AgentStoreOptions = {}) {
@@ -2216,10 +2227,26 @@ export class AgentStore {
         : (enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0)));
 
     const artifactIds = new Set<string>((enriched.result?.artifacts ?? []).map((a) => a.id));
-    const childRuns = this.db.prepare(`SELECT run_id AS runId FROM background_tasks
-      WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL`).all(task.id, task.id) as { runId: string }[];
-    for (const { runId } of childRuns) {
-      for (const art of this.taskResult(runId)?.artifacts ?? []) artifactIds.add(art.id);
+    const childArtRows = this.db.prepare(`SELECT a.id AS artifactId, a.run_id AS runId, u.attachments AS attachments
+      FROM artifacts a
+      JOIN runs r ON r.id = a.run_id
+      JOIN messages u ON u.id = r.user_id
+      WHERE a.run_id IN (
+        SELECT run_id FROM background_tasks
+        WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL
+      )`).all(task.id, task.id) as { artifactId: string; runId: string; attachments: string }[];
+    if (childArtRows.length > 0) {
+      const inputIdsByRun = new Map<string, Set<string>>();
+      for (const row of childArtRows) {
+        let inputs = inputIdsByRun.get(row.runId);
+        if (!inputs) {
+          inputs = new Set(unpack<Artifact[]>(row.attachments).map(({ id }) => id));
+          inputIdsByRun.set(row.runId, inputs);
+        }
+        if (!inputs.has(row.artifactId)) {
+          artifactIds.add(row.artifactId);
+        }
+      }
     }
 
     const fallbackSummary = (() => {
@@ -2436,7 +2463,10 @@ export class AgentStore {
     const rootTask = this.background.task(rootId);
     const matter = this.buildMatterSummary(rootTask, false);
     const subtasks = this.background.listSubtasksForMatter(rootTask.id, false).map((s) => this.withTaskResults(s, false));
-    const followups = this.background.listFollowupsForMatter(rootTask.id).map((f) => this.withTaskResults(f, false));
+    const followups = this.background.listFollowupsForMatter(rootTask.id).map((f) => {
+      const result = f.runId && f.finishedAt !== undefined ? this.taskResult(f.runId) : undefined;
+      return result ? { ...f, result } : f;
+    });
     const allIds = [rootTask.id, ...subtasks.map((s) => s.id)];
     const edges = this.workspace.listDependenciesForTasks(allIds);
     const decisions = this.workspace.listApprovals({ rootTaskId: rootTask.id, limit: 50 });
@@ -2455,81 +2485,151 @@ export class AgentStore {
         id: string; taskId: string | null; agentId: string | null; status: RunStatus;
         runtimeKind: RuntimeKind | null; createdAt: number; updatedAt: number; error: string | null;
       }[];
-      const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
-        FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
-        .all(JSON.stringify(runIds)) as {
-          runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
-          error: string | null; input: string | null; output: string | null;
-        }[];
-      const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
-        FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
-        .all(JSON.stringify(runIds)) as { runId: string; count: number }[];
-      const activityRows = this.db.prepare(`SELECT run_id AS runId, seq,
-        CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
-        created_at AS createdAt, payload
-        FROM events
-        WHERE run_id IN (SELECT value FROM json_each(?))
-          AND kind IN ('started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
-        ORDER BY seq ASC`)
-        .all(JSON.stringify(runIds)) as unknown as (ActivityEvent & { runId: string })[];
-      const latestEventRows = this.db.prepare(`SELECT run_id AS runId, MAX(created_at) AS lastEventAt
-        FROM events WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
-        .all(JSON.stringify(runIds)) as { runId: string; lastEventAt: number | null }[];
 
-      const activityEventsByRun = new Map<string, ActivityEvent[]>();
-      for (const row of activityRows) {
-        const list = activityEventsByRun.get(row.runId) ?? [];
-        list.push({
-          seq: row.seq,
-          kind: row.kind,
-          createdAt: row.createdAt,
-          payload: row.payload,
-        });
-        activityEventsByRun.set(row.runId, list);
-      }
-      const activityByRun = new Map<string, ReturnType<typeof timeline>>();
-      for (const [rid, evs] of activityEventsByRun) {
-        activityByRun.set(rid, timeline(evs));
-      }
-      const lastEventAtByRun = new Map<string, number>();
-      for (const row of latestEventRows) {
-        if (typeof row.lastEventAt === "number" && Number.isFinite(row.lastEventAt)) {
-          lastEventAtByRun.set(row.runId, row.lastEventAt);
+      const cachedMetaByRun = new Map<string, {
+        tools: ToolExecution[];
+        cliLogCount: number;
+        thinking: ThinkingStep[];
+        runtimeProviderId?: string;
+        runtimeModel?: string;
+        usage?: RunUsage;
+      }>();
+      const uncachedRunIds: string[] = [];
+      const runningRunIds: string[] = [];
+      for (const r of runRows) {
+        if (r.status === "running") {
+          uncachedRunIds.push(r.id);
+          runningRunIds.push(r.id);
+          continue;
+        }
+        const sig = `${r.status}|${r.updatedAt}|${r.error ?? ""}`;
+        const hit = this.completedMatterRunCache.get(r.id);
+        if (hit && hit.sig === sig) {
+          // Promote to MRU position
+          this.completedMatterRunCache.delete(r.id);
+          this.completedMatterRunCache.set(r.id, hit);
+          cachedMetaByRun.set(r.id, hit);
+        } else {
+          uncachedRunIds.push(r.id);
         }
       }
 
+      const activityByRun = new Map<string, ReturnType<typeof timeline>>();
       const toolsByRun = new Map<string, ToolExecution[]>();
-      for (const tr of toolRows) {
-        const list = toolsByRun.get(tr.runId) ?? [];
-        const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
-        list.push({
-          id: tr.id,
-          name: tr.name,
-          ...(timing ?? {}),
-          ...(tr.label ? { label: tr.label } : {}),
-          status: tr.status,
-          ...(tr.error ? { error: tr.error } : {}),
-          ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
-          ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
-        });
-        toolsByRun.set(tr.runId, list);
+      const cliCountByRun = new Map<string, number>();
+
+      if (uncachedRunIds.length > 0) {
+        const uncachedJson = JSON.stringify(uncachedRunIds);
+        const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
+          CASE WHEN input IS NULL THEN NULL ELSE substr(input, 1, 1601) END AS input,
+          CASE WHEN output IS NULL THEN NULL ELSE substr(output, 1, 2001) END AS output
+          FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
+          .all(uncachedJson) as {
+            runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
+            error: string | null; input: string | null; output: string | null;
+          }[];
+        const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
+          FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
+          .all(uncachedJson) as { runId: string; count: number }[];
+        const activityRows = this.db.prepare(`SELECT run_id AS runId, seq,
+          CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
+          created_at AS createdAt, payload
+          FROM events
+          WHERE run_id IN (SELECT value FROM json_each(?))
+            AND kind IN ('started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+          ORDER BY seq ASC`)
+          .all(uncachedJson) as unknown as (ActivityEvent & { runId: string })[];
+
+        const activityEventsByRun = new Map<string, ActivityEvent[]>();
+        for (const row of activityRows) {
+          const list = activityEventsByRun.get(row.runId) ?? [];
+          list.push({
+            seq: row.seq,
+            kind: row.kind,
+            createdAt: row.createdAt,
+            payload: row.payload,
+          });
+          activityEventsByRun.set(row.runId, list);
+        }
+        for (const [rid, evs] of activityEventsByRun) {
+          activityByRun.set(rid, timeline(evs));
+        }
+
+        for (const tr of toolRows) {
+          const list = toolsByRun.get(tr.runId) ?? [];
+          const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
+          list.push({
+            id: tr.id,
+            name: tr.name,
+            ...(timing ?? {}),
+            ...(tr.label ? { label: tr.label } : {}),
+            status: tr.status,
+            ...(tr.error ? { error: tr.error } : {}),
+            ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
+            ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
+          });
+          toolsByRun.set(tr.runId, list);
+        }
+        for (const c of cliCounts) {
+          cliCountByRun.set(c.runId, Number(c.count ?? 0));
+        }
       }
-      const cliCountByRun = new Map(cliCounts.map((c) => [c.runId, Number(c.count ?? 0)]));
+
+      // Only running runs need the latest event timestamp; use O(log N) reverse index seek on (run_id, seq)
+      // instead of scanning every event row for all historical runs in the Matter.
+      const lastEventAtByRun = new Map<string, number>();
+      if (runningRunIds.length > 0) {
+        const latestEventStmt = this.db.prepare(
+          "SELECT created_at AS lastEventAt FROM events WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
+        );
+        for (const rid of runningRunIds) {
+          const row = latestEventStmt.get(rid) as { lastEventAt: number | null } | undefined;
+          if (typeof row?.lastEventAt === "number" && Number.isFinite(row.lastEventAt)) {
+            lastEventAtByRun.set(rid, row.lastEventAt);
+          }
+        }
+      }
+
       const runById = new Map(runRows.map((r) => [r.id, r]));
+      for (const r of runRows) {
+        if (r.status === "running" || cachedMetaByRun.has(r.id)) continue;
+        const runActivity = activityByRun.get(r.id);
+        const runUsage = runActivity?.usage;
+        const runtimeProviderId = runActivity?.runtimeProviderId;
+        const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
+        const rawThinking = runActivity?.thinking ?? [];
+        const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
+        const entry = {
+          sig: `${r.status}|${r.updatedAt}|${r.error ?? ""}`,
+          tools: toolsByRun.get(r.id) ?? [],
+          cliLogCount: cliCountByRun.get(r.id) ?? 0,
+          thinking,
+          ...(runtimeProviderId ? { runtimeProviderId } : {}),
+          ...(runtimeModel ? { runtimeModel } : {}),
+          ...(runUsage ? { usage: runUsage } : {}),
+        };
+        cachedMetaByRun.set(r.id, entry);
+        this.completedMatterRunCache.set(r.id, entry);
+        if (this.completedMatterRunCache.size > 400) {
+          const oldest = this.completedMatterRunCache.keys().next().value;
+          if (oldest !== undefined) this.completedMatterRunCache.delete(oldest);
+        }
+      }
+
       const now = Date.now();
       for (const t of allTasks) {
         if (!t.runId) continue;
         const r = runById.get(t.runId);
         if (!r) continue;
         const finishedAt = r.status === "running" ? undefined : (t.finishedAt ?? r.updatedAt);
-        const runActivity = activityByRun.get(r.id);
-        const runUsage = runActivity?.usage;
-        const runtimeProviderId = runActivity?.runtimeProviderId;
-        const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
-        const rawThinking = runActivity?.thinking ?? [];
-        const thinking = r.status === "running"
-          ? rawThinking
-          : rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
+        const cached = cachedMetaByRun.get(r.id);
+        const runActivity = cached ? undefined : activityByRun.get(r.id);
+        const runUsage = cached ? cached.usage : runActivity?.usage;
+        const runtimeProviderId = cached ? cached.runtimeProviderId : runActivity?.runtimeProviderId;
+        const runtimeModel = cached ? cached.runtimeModel : (runActivity?.runtimeModel ?? runUsage?.model);
+        const thinking = cached ? cached.thinking : (runActivity?.thinking ?? []);
+        const tools = cached ? cached.tools : (toolsByRun.get(r.id) ?? []);
+        const cliLogCount = cached ? cached.cliLogCount : (cliCountByRun.get(r.id) ?? 0);
         // While a run is still running, runs.updated_at is not updated per tool/log;
         // reflect the latest recorded event timestamp so chronological placement tracks live progress.
         const effectiveUpdatedAt = r.status === "running"
@@ -2550,8 +2650,8 @@ export class AgentStore {
           durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
           ...(r.error ? { error: r.error } : {}),
           ...(thinking.length ? { thinking } : {}),
-          tools: toolsByRun.get(r.id) ?? [],
-          cliLogCount: cliCountByRun.get(r.id) ?? 0,
+          tools,
+          cliLogCount,
         };
       }
     }
@@ -3546,7 +3646,7 @@ export class AgentStore {
     };
   }
 
-  listInboxItems(includeResolved = false, orgId?: string): InboxItem[] {
+  listInboxItems(includeResolved = false, orgId?: string, precomputedMatters?: readonly MatterSummary[]): InboxItem[] {
     const dismissed = this.workspace.listDismissedInboxIds();
     const items: InboxItem[] = [];
 
@@ -3599,7 +3699,14 @@ export class AgentStore {
     }
 
     // 3. Delivered Matters awaiting user action (aligned with `disposition`)
-    const completedMatters = this.listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 40 });
+    const precomputedById = precomputedMatters?.length
+      ? new Map(precomputedMatters.map((m) => [m.task.id, m]))
+      : undefined;
+    const completedMatters = precomputedById
+      ? this.background
+          .listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 40 })
+          .map((t) => precomputedById.get(t.id) ?? this.buildMatterSummary(t, true))
+      : this.listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 40 });
     for (const matter of completedMatters) {
       const updatedAt = matter.lastDeliveredAt ?? matter.task.finishedAt ?? matter.task.updatedAt;
       const id = `inbox:matter:${matter.task.id}`;
@@ -5151,6 +5258,15 @@ export class AgentStore {
     const affected = this.db.prepare("SELECT run_id AS runId FROM run_memory WHERE scope = ? AND key = ?")
       .all(scope, key);
     for (const { runId } of affected) this.excludeFromHistory(String(runId), removeIndex);
+  }
+
+  channelRecentRunsSignature(channelId: string): string {
+    const rows = this.db.prepare(
+      `SELECT id, status, updated_at AS updatedAt, rewound_at AS rewoundAt
+       FROM runs WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`,
+    ).all(channelId) as { id: string; status: string; updatedAt: number; rewoundAt: number | null }[];
+    if (rows.length === 0) return "";
+    return rows.map((r) => `${r.id}:${r.status}:${r.updatedAt}:${r.rewoundAt ?? 0}`).join(",");
   }
 
   snapshot(beforeRunId?: string, channelId = DEFAULT_CHANNEL_ID): Snapshot {

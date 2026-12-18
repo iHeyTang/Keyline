@@ -472,6 +472,8 @@ export function DynamicIslandWindow() {
   const hoverCollapseTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const bundleThrottleRef = useRef<number | null>(null);
+  const bundleInFlightRef = useRef(false);
+  const bundlePendingRef = useRef(false);
   const lastBundleFetchRef = useRef(0);
   const lastStageSigRef = useRef("");
   const lastHitRectSigRef = useRef("");
@@ -519,6 +521,11 @@ export function DynamicIslandWindow() {
   }, []);
 
   const loadBundle = useCallback(async () => {
+    if (bundleInFlightRef.current) {
+      bundlePendingRef.current = true;
+      return;
+    }
+    bundleInFlightRef.current = true;
     lastBundleFetchRef.current = Date.now();
     try {
       const next = await workspaceRpc<GlobalIslandBundle>("channel_workspace_bundle", {
@@ -545,7 +552,15 @@ export function DynamicIslandWindow() {
           return nextMap;
         });
       }
-    } catch { /* ignore */ }
+    } catch { /* ignore */ } finally {
+      bundleInFlightRef.current = false;
+      if (bundlePendingRef.current && mountedRef.current && visibleRef.current && !document.hidden) {
+        bundlePendingRef.current = false;
+        void loadBundle();
+      } else {
+        bundlePendingRef.current = false;
+      }
+    }
   }, []);
 
   const loadQuotas = useCallback(async (force = false) => {
