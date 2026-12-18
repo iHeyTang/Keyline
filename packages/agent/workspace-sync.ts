@@ -34,7 +34,6 @@ import type {
   AgentProfile,
   McpServerRecord,
   QuickAction,
-  ToolRegistryRecord,
 } from "./protocol.ts";
 import {
   canonicalAgentProjection,
@@ -1366,7 +1365,6 @@ export function resolveWorkspaceSyncConflict(
       );
       store.workspace.upsertTool({
         ...imported,
-        ...(p.scopeMode ? { scopeMode: p.scopeMode as ToolRegistryRecord["scopeMode"] } : {}),
         showInLauncher: Boolean(p.showInLauncher),
         enabled: Boolean(p.enabled ?? true),
       });

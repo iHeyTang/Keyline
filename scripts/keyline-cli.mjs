@@ -13,7 +13,7 @@
  *   node scripts/keyline-cli.mjs plugin uninstall <slug> [--purge-data] [--json]
  *   node scripts/keyline-cli.mjs tool list [--json]
  *   node scripts/keyline-cli.mjs tool inspect <file.ktool|dir> [--json]
- *   node scripts/keyline-cli.mjs tool install <file.ktool|dir> [--project <id>] [--scope global|project|project_bound] [--json]
+ *   node scripts/keyline-cli.mjs tool install <file.ktool|dir> [--json]
  *   node scripts/keyline-cli.mjs tool run <slug> [--param key=value] [--json]
  *   node scripts/keyline-cli.mjs pack inspect <file.kpack> [--slug <slug>] [--json]
  *   node scripts/keyline-cli.mjs pack install <file.kpack> [--slug <slug>] [--conflict overwrite|skip|rename_copy] [--json]
@@ -344,7 +344,7 @@ export async function runKeylineCli(argv) {
     if (sub === "inspect" || sub === "install") {
       const rawTarget = positional[2]?.trim() || flags.get("path") || "";
       if (!rawTarget) {
-        throw new Error(`用法：keyline tool ${sub} <file.ktool|dir>${sub === "install" ? " [--project <id>] [--scope global|project|project_bound]" : ""} [--json]`);
+        throw new Error(`用法：keyline tool ${sub} <file.ktool|dir> [--json]`);
       }
       const targetPath = resolveLocalCliPath(rawTarget);
       if (!fs.existsSync(targetPath)) {
@@ -363,13 +363,9 @@ export async function runKeylineCli(argv) {
         ].join("\n");
         return { output: asJson ? JSON.stringify(p, null, 2) : summary, data: p };
       }
-      const extraArgs = {
-        ...(flags.get("project") ? { projectId: flags.get("project") } : {}),
-        ...(flags.get("scope") ? { scopeMode: flags.get("scope") } : {}),
-      };
       const res = await callCliBridge(requireBridge(), "/rpc", {
         method: isDir ? "tool_import_package" : "tool_import_ktool",
-        args: isDir ? { sourceDir: targetPath, ...extraArgs } : { archivePath: targetPath, ...extraArgs },
+        args: isDir ? { sourceDir: targetPath } : { archivePath: targetPath },
       });
       const saved = res.result;
       return {

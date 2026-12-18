@@ -92,7 +92,7 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
       mountedMatterId: "matter-1",
       projects: [PROJECT_KEYLINE, PROJECT_OTHER],
     }),
-    { kind: "matter_sidebar", toolId: "tool:release-check", projectId: "proj:keyline" },
+    { kind: "matter_sidebar", toolId: "tool:release-check" },
   );
 
   assert.deepEqual(
@@ -142,7 +142,7 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
       mountedMatterId: "matter-1",
       projects: [PROJECT_KEYLINE, PROJECT_OTHER],
     }),
-    { kind: "project_tools", projectId: "proj:keyline", toolId: "tool:disabled-one" },
+    { kind: "global_tools", toolId: "tool:disabled-one" },
   );
 
   // Outside a mounted conversation (e.g., Project Wiki / Automations / Partner Config / Tools) -> full page
@@ -155,7 +155,7 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
       mountedMatterId: null,
       projects: [PROJECT_KEYLINE, PROJECT_OTHER],
     }),
-    { kind: "project_tools", projectId: "proj:keyline", toolId: "tool:release-check" },
+    { kind: "global_tools", toolId: "tool:release-check" },
   );
 
   // Inside top-level Automations section: mounted inline matter detail opens side-by-side; list/config opens full page
@@ -179,7 +179,7 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
       mountedMatterId: null,
       projects: [PROJECT_KEYLINE, PROJECT_OTHER],
     }),
-    { kind: "project_tools", projectId: "proj:keyline", toolId: "tool:release-check" },
+    { kind: "global_tools", toolId: "tool:release-check" },
   );
 
   assert.deepEqual(
@@ -206,106 +206,31 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
   );
 });
 
-test("resolveConversationSidebarTools supports global, project, and project_bound tools with or without a current project", () => {
-  const globalTool = makeTool({ id: "tool:download-stats", slug: "download-stats" });
-  const keylineTool = makeTool({
-    id: "tool:release-check",
-    slug: "release-check",
-    projectId: PROJECT_KEYLINE.id,
-    scopeMode: "project",
-  });
-  const otherProjectTool = makeTool({
-    id: "tool:other-tool",
-    slug: "other-tool",
-    projectId: PROJECT_OTHER.id,
-    scopeMode: "project",
-  });
-  const sharedTool = makeTool({
-    id: "tool:git-panel",
-    slug: "git-panel",
-    scopeMode: "project_bound",
-  });
-  const allTools = [globalTool, keylineTool, otherProjectTool, sharedTool];
+test("task projects do not create sidebar tools and only explicit links open a tool", () => {
+  const tools = [
+    makeTool({ projectId: PROJECT_KEYLINE.id, scopeMode: "project" }),
+    makeTool({ id: "other", slug: "other", scopeMode: "project_bound" }),
+    makeTool({ id: "disabled", slug: "disabled", enabled: false }),
+  ];
+  for (const project of [null, PROJECT_KEYLINE, PROJECT_OTHER]) {
+    for (const selectedToolId of [null, "", "disabled", "missing"]) {
+      assert.deepEqual(resolveConversationSidebarTools({ tools, project, selectedToolId }),
+        { activeTool: null, enabledTools: [] });
+    }
+    for (const tool of tools.slice(0, 2)) {
+      assert.deepEqual(resolveConversationSidebarTools({ tools, project, selectedToolId: tool.slug }),
+        { activeTool: tool, enabledTools: [tool] });
+    }
+  }
+});
 
-  // Unassigned task or partner chat (project = null) without explicit selection shows no tools tab
-  const emptyNoProject = resolveConversationSidebarTools({
-    project: null,
-    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
-    tools: allTools,
-    selectedToolId: null,
-  });
-  assert.equal(emptyNoProject.enabledTools.length, 0);
-  assert.equal(emptyNoProject.activeTool, null);
-
-  // Direct chat / unassigned task explicitly opens global tool
-  const chatGlobal = resolveConversationSidebarTools({
-    project: null,
-    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
-    tools: allTools,
-    selectedToolId: "tool:download-stats",
-  });
-  assert.deepEqual(chatGlobal.enabledTools.map((t) => t.id), ["tool:download-stats"]);
-  assert.equal(chatGlobal.activeTool?.id, "tool:download-stats");
-  assert.equal(chatGlobal.activeToolScope, "global");
-  assert.equal(chatGlobal.activeToolProject, null);
-
-  // Direct chat explicitly opens project-dedicated tool -> resolves its owning project context
-  const chatProjectTool = resolveConversationSidebarTools({
-    project: null,
-    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
-    tools: allTools,
-    selectedToolId: "release-check",
-  });
-  assert.equal(chatProjectTool.activeTool?.id, "tool:release-check");
-  assert.equal(chatProjectTool.activeToolScope, "project");
-  assert.equal(chatProjectTool.activeToolProject?.id, PROJECT_KEYLINE.id);
-
-  // Direct chat explicitly opens project_bound tool -> falls back to first active project
-  const chatSharedTool = resolveConversationSidebarTools({
-    project: null,
-    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
-    tools: allTools,
-    selectedToolId: "tool:git-panel",
-  });
-  assert.equal(chatSharedTool.activeTool?.id, "tool:git-panel");
-  assert.equal(chatSharedTool.activeToolScope, "project_bound");
-  assert.equal(chatSharedTool.activeToolProject?.id, PROJECT_KEYLINE.id);
-
-  // Project task opens a global tool -> appends global tool alongside project tools and clears project context
-  const projectTaskWithGlobal = resolveConversationSidebarTools({
-    project: PROJECT_KEYLINE,
-    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
-    tools: allTools,
-    selectedToolId: "tool:download-stats",
-  });
-  assert.deepEqual(
-    projectTaskWithGlobal.enabledTools.map((t) => t.id),
-    ["tool:release-check", "tool:git-panel", "tool:download-stats"],
-  );
-  assert.equal(projectTaskWithGlobal.activeTool?.id, "tool:download-stats");
-  assert.equal(projectTaskWithGlobal.activeToolProject, null);
-
-  // Direct chat explicitly opens project_bound tool with explicit selectedProjectId -> honors selectedProjectId
-  const chatSharedToolExplicitProject = resolveConversationSidebarTools({
-    project: null,
-    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
-    tools: allTools,
-    selectedToolId: "tool:git-panel",
-    selectedProjectId: PROJECT_OTHER.id,
-  });
-  assert.equal(chatSharedToolExplicitProject.activeTool?.id, "tool:git-panel");
-  assert.equal(chatSharedToolExplicitProject.activeToolScope, "project_bound");
-  assert.equal(chatSharedToolExplicitProject.activeToolProject?.id, PROJECT_OTHER.id);
-
-  // Project task opens another project's tool -> resolves that tool's owning project
-  const projectTaskWithOtherProject = resolveConversationSidebarTools({
-    project: PROJECT_KEYLINE,
-    projects: [PROJECT_KEYLINE, PROJECT_OTHER],
-    tools: allTools,
-    selectedToolId: "tool:other-tool",
-  });
-  assert.equal(projectTaskWithOtherProject.activeTool?.id, "tool:other-tool");
-  assert.equal(projectTaskWithOtherProject.activeToolProject?.id, PROJECT_OTHER.id);
+test("no project chooser or project toolbox is offered for micro-tools", () => {
+  for (const file of ["AgentWorkspaceWindow", "ToolsWorkspaceView", "ToolSettingsModal", "PaperclipViews", "ProjectEditorModal", "Launcher", "ContextPanel"]) {
+    const source = readFileSync(join(import.meta.dirname, file + ".tsx"), "utf8");
+    assert.doesNotMatch(source, /按项目使用|使用方式与试用项目|项目工具箱|项目小工具|project_bound|onOpenProjectTools|tool\.projectId|tool_set_scope|onSelectProjectTool/);
+  }
+  const workspace = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
+  assert.match(workspace, /taskModalIntent === "task" && activeProjects.length > 0 && \(\s*<CapsuleSelect\s+id="task-project"/);
 });
 
 test("AgentWorkspaceWindow and MatterXrayView wire tool links to conversation sidebars without closing on re-open", () => {

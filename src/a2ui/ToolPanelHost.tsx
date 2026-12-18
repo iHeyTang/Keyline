@@ -25,8 +25,6 @@ export interface ToolPanelHostProps {
   pluginSlug?: string;
   pluginToolSlug?: string;
   initialInput?: Record<string, unknown>;
-  /** Optional TaskProject ID injected into `tool_a2ui_init` for `project_bound` tools. */
-  projectId?: string;
   /** Rendering mode: full panel/pinned window (default) vs compact inline mini-window inside chat. */
   presentation?: "panel" | "inline";
   /** Called whenever the active A2UI surface changes (e.g. layout switches between compact and split). */
@@ -55,7 +53,6 @@ export function ToolPanelHost({
   pluginSlug,
   pluginToolSlug,
   initialInput,
-  projectId,
   presentation = "panel",
   onSurfaceChange,
   onOpenTool,
@@ -106,18 +103,9 @@ export function ToolPanelHost({
   }, []);
 
   const handleOpenUrl = useCallback(async (rawUrl: string) => {
-    let url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
     if (!url) return;
     if (/^keyline:\/\//i.test(url)) {
-      // Auto-inherit active projectId for keyline://task/new when tool didn't pass one explicitly.
-      if (projectId && /^keyline:\/\/task\/new(?:\?|$)/i.test(url)) {
-        const qIdx = url.indexOf("?");
-        const params = new URLSearchParams(qIdx >= 0 ? url.slice(qIdx + 1) : "");
-        if (!params.get("projectId") && !params.get("project")) {
-          params.set("projectId", projectId);
-          url = `keyline://task/new?${params.toString()}`;
-        }
-      }
       if (onOpenLinkRef.current) {
         onOpenLinkRef.current(url);
         return;
@@ -134,7 +122,7 @@ export function ToolPanelHost({
       return;
     }
     await invoke("agent_open_link", { url });
-  }, [projectId]);
+  }, []);
 
   const runEffects = useCallback(async (effects?: A2UIEffect[]) => {
     if (!effects?.length) return;
@@ -167,7 +155,6 @@ export function ToolPanelHost({
             params.set("text", eff.text.trim().slice(0, 4_000));
           }
           const targetProjectId = (typeof eff.projectId === "string" && eff.projectId.trim())
-            || projectId
             || "";
           if (targetProjectId) params.set("projectId", targetProjectId);
           if (typeof eff.agentId === "string" && eff.agentId.trim()) {
@@ -216,7 +203,6 @@ export function ToolPanelHost({
                 width: def?.defaultWindowSize.width ?? 880,
                 height: def?.defaultWindowSize.height ?? 620,
                 initialInput: eff.initialInput ?? {},
-                ...(projectId ? { projectId } : {}),
               },
             });
           }
@@ -348,7 +334,7 @@ export function ToolPanelHost({
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("操作失败", "Action failed"), "error");
       }
     }
-  }, [handleOpenUrl, projectId, showToast]);
+  }, [handleOpenUrl, showToast]);
 
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
@@ -427,7 +413,6 @@ export function ToolPanelHost({
               input: parsedInput,
               presentation,
               ...(presentation === "inline" ? { silentUsage: true } : {}),
-              ...(projectId ? { projectId } : {}),
             },
           });
           if (cancelled) {
@@ -489,7 +474,7 @@ export function ToolPanelHost({
         }).catch(() => {});
       }
     };
-  }, [applyResponse, controller, inputSignature, isPluginWebview, presentation, projectId, retryNonce, toolId]);
+  }, [applyResponse, controller, inputSignature, isPluginWebview, presentation, retryNonce, toolId]);
 
   const handleUserAction = useCallback(async (action: A2UIUserAction) => {
     setBusy(true);
@@ -554,7 +539,6 @@ export function ToolPanelHost({
     try {
       await invoke("agent_tool_secret_set", {
         toolId,
-        projectId: projectId ?? null,
         key: secretPrompt.key,
         value: trimmed,
       });
@@ -579,7 +563,7 @@ export function ToolPanelHost({
     } finally {
       setSecretSaving(false);
     }
-  }, [handleUserAction, projectId, secretPrompt, secretSaving, secretValue, showToast, toolId, toolSecretCopy.savedToastLabel, toolSecretCopy.submitErrorFallback]);
+  }, [handleUserAction, secretPrompt, secretSaving, secretValue, showToast, toolId, toolSecretCopy.savedToastLabel, toolSecretCopy.submitErrorFallback]);
 
   // Live refresh hook for host-backed tools like Clipboard History
   useEffect(() => {

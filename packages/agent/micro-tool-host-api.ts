@@ -99,7 +99,7 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     method: "keyline.tasks.list",
     permission: "keyline:tasks:read",
     kind: "read",
-    description: "列出并按关键词/状态筛选任务（项目工具默认限定当前项目）",
+    description: "列出任务，可按关键词、状态或指定的项目筛选",
   },
   {
     method: "keyline.tasks.get",
@@ -689,7 +689,7 @@ export function normalizeHostApiMethodName(raw: string): string {
 export interface MicroToolHostApiCall {
   method: string;
   params: Record<string, unknown>;
-  tool: Pick<ToolRegistryRecord, "id" | "slug" | "title" | "scopeMode" | "projectId">;
+  tool: Pick<ToolRegistryRecord, "id" | "slug" | "title">;
   declaredPermissions: ReadonlySet<string>;
   projectContext?: MicroToolProjectContext;
   callStack?: string[];
@@ -752,7 +752,6 @@ export interface MicroToolHostApiRuntimeDeps {
   runTool?: (params: {
     toolId: string;
     input: Record<string, unknown>;
-    projectId?: string;
     callStack: string[];
   }) => Promise<unknown>;
   recordAudit?: (event: SecurityAuditEventInput) => void;
@@ -1154,7 +1153,7 @@ async function dispatchHostMethod(
 
     case "keyline.projects.get": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId）。");
       const all = deps.listProjects(true);
       const found = all.find((p) => p.id === projectId);
       if (!found) throw new Error(`找不到项目：${projectId}`);
@@ -1163,14 +1162,14 @@ async function dispatchHostMethod(
 
     case "keyline.wiki.tree": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId）。");
       return await deps.callEngine("project_wiki_tree", { projectId });
     }
 
     case "keyline.wiki.read": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
       const relativePath = trimmedString(params.relativePath ?? params.path, 2_048);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId）。");
       if (!relativePath) throw new Error("请提供要读取的相对路径（relativePath）。");
       const rootKey = trimmedString(params.rootKey, 64) ?? "wiki";
       return await deps.callEngine("project_wiki_read", { projectId, rootKey, relativePath });
@@ -1259,7 +1258,7 @@ async function dispatchHostMethod(
     case "keyline.wiki.write": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
       const relativePath = trimmedString(params.relativePath ?? params.path, 2_048);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId）。");
       if (!relativePath) throw new Error("请提供文档相对路径（relativePath）。");
       if (typeof params.content !== "string") throw new Error("请提供字符串类型的文档内容（content）。");
       return await deps.callEngine("project_wiki_write", {
@@ -1272,7 +1271,7 @@ async function dispatchHostMethod(
     case "keyline.wiki.mkdir": {
       const projectId = resolveEffectiveProjectId(params, projectContext);
       const relativePath = trimmedString(params.relativePath ?? params.path, 2_048);
-      if (!projectId) throw new Error("请提供项目标识（projectId），或在项目上下文中运行此小工具。");
+      if (!projectId) throw new Error("请提供项目标识（projectId）。");
       if (!relativePath) throw new Error("请提供文件夹相对路径（relativePath）。");
       return await deps.callEngine("project_wiki_mkdir", { projectId, relativePath });
     }
@@ -1342,13 +1341,9 @@ async function dispatchHostMethod(
     case "keyline.tools.list": {
       const enabledOnly = params.enabledOnly !== false;
       const query = trimmedString(params.query, 120);
-      const filterProjectId = trimmedString(params.projectId, 120);
       const tools = deps.listTools({
         enabledOnly,
         ...(query ? { query } : {}),
-      }).filter((t) => {
-        if (!filterProjectId) return true;
-        return t.scopeMode === "project_bound" || t.projectId === filterProjectId;
       });
       return {
         tools: tools.map((t) => ({
@@ -1358,8 +1353,6 @@ async function dispatchHostMethod(
           description: t.description,
           sourceKind: t.sourceKind,
           version: t.version,
-          scopeMode: t.scopeMode ?? (t.projectId ? "project" : "global"),
-          projectId: t.projectId ?? null,
           enabled: t.enabled,
           hasCustomView: t.hasCustomView,
           permissions: t.permissions,
@@ -1821,11 +1814,9 @@ async function dispatchHostMethod(
         throw new Error(`检测到循环调用小工具「${targetTool.title}」，已拒绝执行。`);
       }
       const input = isPlainObject(params.input) ? params.input : {};
-      const projectId = resolveEffectiveProjectId(params, projectContext);
       return await deps.runTool({
         toolId: targetTool.id,
         input,
-        ...(projectId ? { projectId } : {}),
         callStack: [...stack, targetTool.id],
       });
     }

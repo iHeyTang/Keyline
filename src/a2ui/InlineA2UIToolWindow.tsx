@@ -4,7 +4,7 @@ import type { A2UISurfaceState, A2UIToolEmbedSpec } from "../../packages/agent/a
 import { findBuiltinTool, type BuiltinA2UIToolDefinition } from "../../packages/agent/builtin-tools.ts";
 import type { ToolEmbedRecord } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
-import { useKeylineMarkdownWorkspace, useMatterReplyInteraction } from "../panels/AgentSnippetCard";
+import { useKeylineMarkdownWorkspace } from "../panels/AgentSnippetCard";
 import { useI18n } from "../shared/i18n";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
@@ -185,7 +185,6 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
 }: InlineA2UIToolWindowProps) {
   const { tr } = useI18n();
   const workspace = useKeylineMarkdownWorkspace();
-  const interaction = useMatterReplyInteraction();
 
   const initialCached = spec.embedId ? getCachedToolEmbed(spec.embedId) : undefined;
   const [embedRecord, setEmbedRecord] = useState<ToolEmbedRecord | null>(initialCached ?? null);
@@ -296,7 +295,6 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
     () => ({ ...(embedRecord?.input ?? {}), ...(spec.input ?? {}) }),
     [embedRecord?.input, spec.input],
   );
-  const resolvedProjectId = spec.projectId ?? embedRecord?.projectId ?? interaction.projectId;
   const toolDisplayName = builtinDef?.title ?? registeredTool?.title ?? resolvedToolId;
   const customTitle = (spec.title ?? embedRecord?.title ?? "").trim();
   const primaryTitle = customTitle || toolDisplayName;
@@ -319,9 +317,8 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
     openToolInSidebar({
       toolId: resolvedToolId,
       ...(hasInput ? { initialInput: resolvedInput } : {}),
-      ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
     });
-  }, [openToolInSidebar, resolvedInput, resolvedProjectId, resolvedToolId]);
+  }, [openToolInSidebar, resolvedInput, resolvedToolId]);
 
   const handleOpenCrossTool = useCallback((nextToolId: string, nextInput?: Record<string, unknown>, pinned?: boolean) => {
     if (!pinned && openToolInSidebar) {
@@ -329,16 +326,14 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
       openToolInSidebar({
         toolId: nextToolId,
         ...(hasInput ? { initialInput: nextInput } : {}),
-        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
       });
       return;
     }
     void openPinnedToolWindow({
       toolId: nextToolId,
       initialInput: nextInput,
-      ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
     }).catch(() => {});
-  }, [openToolInSidebar, resolvedProjectId]);
+  }, [openToolInSidebar]);
 
   const bodyStyle = useMemo<CSSProperties | undefined>(() => {
     const baseHeight = spec.height ?? (surfaceLayout === "compact" ? 360 : 340);
@@ -435,7 +430,6 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
               toolId={resolvedToolId}
               title={primaryTitle}
               initialInput={resolvedInput}
-              projectId={resolvedProjectId}
               presentation="inline"
               onSurfaceChange={handleSurfaceChange}
               onOpenTool={handleOpenCrossTool}

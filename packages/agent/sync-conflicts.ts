@@ -287,7 +287,7 @@ export function canonicalMicroToolProjection(tool: {
     title: normStr(tool.title),
     description: normStr(tool.description),
     version: normStr(tool.version),
-    scopeMode: normStr(tool.scopeMode),
+    scopeMode: "global",
     permissions: normStrArray(tool.permissions),
     showInLauncher: Boolean(tool.showInLauncher),
     enabled: Boolean(tool.enabled),

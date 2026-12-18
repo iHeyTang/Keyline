@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { build } from "esbuild";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+async function loadViews() {
+  const { outputFiles } = await build({
+    stdin: {
+      contents: [
+        'export { TasksView } from "./PaperclipViews.tsx";',
+        'export { ToolsWorkspaceView } from "./ToolsWorkspaceView.tsx";',
+        'export { ToolSettingsModal } from "./ToolSettingsModal.tsx";',
+      ].join("\n"),
+      resolveDir: import.meta.dirname,
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    jsx: "automatic",
+    external: ["react", "react-dom", "vega*"],
+    loader: { ".css": "empty", ".png": "empty", ".svg": "empty", ".woff2": "empty" },
+    logLevel: "silent",
+    define: { "import.meta.env.DEV": "false" },
+  });
+  const module = { exports: {} };
+  const require = createRequire(import.meta.url);
+  // The test has no charts. Skip Vega's native canvas loader in the Node renderer.
+  const load = (id) => id.startsWith("vega") ? {} : require(id);
+  new Function("require", "module", "exports", outputFiles[0].text)(load, module, module.exports);
+  return module.exports;
+}
+
+const projects = [
+  { id: "current", name: "三月活动", archived: false },
+  { id: "archived", name: "上期活动", archived: true },
+];
+const tools = [
+  { id: "totals", title: "独立统计", scopeMode: "project", projectId: "current" },
+  { id: "results", title: "活动成果", scopeMode: "project", projectId: "archived" },
+  { id: "budget", title: "独立预算表", scopeMode: "project_bound" },
+].map(tool => ({ ...tool, slug: tool.id, sourceKind: "agent_authored", inputSchema: {}, permissions: [], enabled: true }));
+const views = loadViews();
+const render = (component, props) => renderToStaticMarkup(React.createElement(component, props));
+
+test("project task rail only offers Quick Actions and Automations with legacy tools installed", async () => {
+  const { TasksView } = await views;
+  const props = {
+    projects, tools, projectFilter: "current", projectScopedBySidebar: true,
+    onProjectFilterChange() {}, onCreatePlaybook() {},
+    playbooks: [{ id: "qa", title: "活动摘要", projectId: "current", kind: "agent_prompt", promptTemplate: "摘要" }],
+    agents: [], matters: [], schedules: [], approvals: [],
+  };
+  const rail = render(TasksView, props);
+  assert.match(rail, /指令与自动化|Quick Actions &amp; Automations/);
+  assert.doesNotMatch(rail, /工具|独立统计|活动成果|独立预算表|Tools &amp; Automations/);
+  assert.match(render(TasksView, { ...props, showShortcuts: true }), /活动摘要/);
+});
+
+test("legacy tools are available together without a project, including after archival", async () => {
+  const { ToolsWorkspaceView, ToolSettingsModal } = await views;
+  for (const availableProjects of [[], projects]) {
+    const html = render(ToolsWorkspaceView, { tools, projects: availableProjects });
+    for (const tool of tools) assert.ok(html.includes(tool.title));
+    assert.doesNotMatch(html, /按项目使用|当前项目|选择项目|新建项目|Use with Projects|Choose a project/);
+  }
+  const settings = render(ToolSettingsModal, { tool: tools[0], open: true });
+  assert.doesNotMatch(settings, /项目|复用改造|Project|Make Reusable/);
+});

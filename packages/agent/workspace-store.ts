@@ -31,7 +31,7 @@ import {
   type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
-  type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolScopeMode, type ToolSourceKind, type WorkspacePolicy,
+  type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
 } from "./protocol.ts";
 import {
   RUNTIME_KINDS,
@@ -1681,10 +1681,9 @@ export class WorkspaceStore {
     const unlinkedSchedules = Number(this.db.prepare("UPDATE task_schedules SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     const unlinkedWatchers = Number(this.db.prepare("UPDATE folder_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes)
       + Number(this.db.prepare("UPDATE github_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
-    const unlinkedTools = Number(this.db.prepare("UPDATE tool_registry SET project_id = NULL, scope_mode = 'global' WHERE project_id = ?").run(cleanId).changes);
     const unlinkedQuickActions = Number(this.db.prepare("UPDATE quick_actions SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     this.db.prepare("DELETE FROM task_projects WHERE id = ?").run(cleanId);
-    return { deleted: true, unlinkedTasks, unlinkedSchedules, unlinkedWatchers, unlinkedTools, unlinkedQuickActions };
+    return { deleted: true, unlinkedTasks, unlinkedSchedules, unlinkedWatchers, unlinkedTools: 0, unlinkedQuickActions };
   }
 
   // --- Runtime Providers ---
@@ -3166,7 +3165,6 @@ export class WorkspaceStore {
 
   listTools(filter: {
     sourceKind?: ToolSourceKind;
-    projectId?: string | null;
     enabledOnly?: boolean;
     showInLauncherOnly?: boolean;
     query?: string;
@@ -3176,12 +3174,6 @@ export class WorkspaceStore {
     if (filter.sourceKind) {
       clauses.push("source_kind = ?");
       params.push(filter.sourceKind);
-    }
-    if (filter.projectId === null) {
-      clauses.push("project_id IS NULL");
-    } else if (typeof filter.projectId === "string" && filter.projectId.trim()) {
-      clauses.push("project_id = ?");
-      params.push(filter.projectId.trim());
     }
     if (filter.enabledOnly) {
       clauses.push("enabled = 1");
@@ -3255,41 +3247,9 @@ export class WorkspaceStore {
     const id = existing?.id ?? (input.id?.trim() || (sourceKind === "builtin" ? slug : `tool:${slug}`));
     const description = boundText(String(input.description ?? existing?.description ?? "").trim(), 500);
     const version = boundText(String(input.version ?? existing?.version ?? "1.0.0").trim() || "1.0.0", 32);
-    let projectId: string | null = existing?.projectId ?? null;
-    let scopeMode: ToolScopeMode = existing?.scopeMode ?? (existing?.projectId ? "project" : "global");
-    if (sourceKind === "builtin") {
-      projectId = null;
-      scopeMode = "global";
-    } else {
-      if (input.projectId !== undefined) {
-        if (input.projectId === null || (typeof input.projectId === "string" && !input.projectId.trim())) {
-          projectId = null;
-          if (!input.scopeMode && scopeMode === "project") {
-            scopeMode = "global";
-          }
-        } else {
-          const cleanPid = assertId(input.projectId, "所属项目标识");
-          if (!this.findProject(cleanPid)) {
-            throw new Error(`找不到所属项目：${cleanPid}`);
-          }
-          projectId = cleanPid;
-          if (!input.scopeMode) {
-            scopeMode = "project";
-          }
-        }
-      }
-      if (input.scopeMode !== undefined) {
-        if (!["global", "project", "project_bound"].includes(input.scopeMode)) {
-          throw new Error(`不支持的工具归属模式：${String(input.scopeMode)}`);
-        }
-        scopeMode = input.scopeMode;
-        if (scopeMode === "global" || scopeMode === "project_bound") {
-          projectId = null;
-        } else if (scopeMode === "project" && !projectId) {
-          throw new Error("单项目专属工具必须指定所属项目。");
-        }
-      }
-    }
+    // Keep legacy columns for older clients. A tool is installed once, keyed by slug.
+    const scopeMode = "global";
+    const projectId = null;
     const authorAgentId = input.authorAgentId ?? existing?.authorAgentId ?? null;
     const sourceRef = input.sourceRef ?? existing?.sourceRef ?? null;
     const packageDir = input.packageDir ?? existing?.packageDir ?? null;
@@ -3350,40 +3310,6 @@ export class WorkspaceStore {
       );
     }
     return this.getTool(id);
-  }
-
-  setToolProject(id: string, projectId: string | null, at = Date.now()): ToolRegistryRecord {
-    return this.setToolScope(id, projectId && projectId.trim() ? "project" : "global", projectId, at);
-  }
-
-  setToolScope(
-    id: string,
-    scopeMode: ToolScopeMode,
-    projectId?: string | null,
-    at = Date.now(),
-  ): ToolRegistryRecord {
-    const existing = this.getTool(id);
-    if (!["global", "project", "project_bound"].includes(scopeMode)) {
-      throw new Error(`不支持的工具归属模式：${String(scopeMode)}`);
-    }
-    if (existing.sourceKind === "builtin" && scopeMode !== "global") {
-      throw new Error("内置小工具始终为日常通用，不支持改为项目工具。");
-    }
-    let nextProjectId: string | null = null;
-    if (scopeMode === "project") {
-      const candidate = projectId !== undefined ? projectId : existing.projectId ?? null;
-      if (!candidate || !candidate.trim()) {
-        throw new Error("单项目专属工具必须指定所属项目。");
-      }
-      const cleanPid = assertId(candidate, "所属项目标识");
-      if (!this.findProject(cleanPid)) {
-        throw new Error(`找不到所属项目：${cleanPid}`);
-      }
-      nextProjectId = cleanPid;
-    }
-    this.db.prepare("UPDATE tool_registry SET scope_mode = ?, project_id = ?, updated_at = ? WHERE id = ?")
-      .run(scopeMode, nextProjectId, at, existing.id);
-    return this.getTool(existing.id);
   }
 
   setToolEnabled(id: string, enabled: boolean, at = Date.now()): ToolRegistryRecord {
@@ -3471,7 +3397,6 @@ export class WorkspaceStore {
       toolId: string;
       title?: string;
       subtitle?: string;
-      projectId?: string;
       input: Record<string, unknown>;
       fallbackMarkdown?: string;
     },
@@ -3482,7 +3407,6 @@ export class WorkspaceStore {
     if (!toolId) throw new Error("缺少工具标识（toolId）。");
     const title = input.title?.trim() ? input.title.trim().slice(0, 160) : undefined;
     const subtitle = input.subtitle?.trim() ? input.subtitle.trim().slice(0, 240) : undefined;
-    const projectId = input.projectId?.trim() ? input.projectId.trim().slice(0, 120) : undefined;
     const fallbackMarkdown = input.fallbackMarkdown?.trim()
       ? input.fallbackMarkdown.trim().slice(0, 16_000)
       : undefined;
@@ -3510,7 +3434,7 @@ export class WorkspaceStore {
       toolId,
       title ?? null,
       subtitle ?? null,
-      projectId ?? null,
+      null,
       inputJson,
       fallbackMarkdown ?? null,
       at,
@@ -3532,7 +3456,6 @@ export class WorkspaceStore {
       toolId,
       ...(title ? { title } : {}),
       ...(subtitle ? { subtitle } : {}),
-      ...(projectId ? { projectId } : {}),
       input: inputObj,
       ...(fallbackMarkdown ? { fallbackMarkdown } : {}),
       createdAt: at,
@@ -3543,7 +3466,7 @@ export class WorkspaceStore {
     const cleanId = String(id ?? "").trim();
     if (!cleanId) return undefined;
     const row = this.db.prepare(`
-      SELECT id, tool_id, title, subtitle, project_id, input_json, fallback_markdown, created_at
+      SELECT id, tool_id, title, subtitle, input_json, fallback_markdown, created_at
       FROM tool_embeds
       WHERE id = ?
     `).get(cleanId) as {
@@ -3551,7 +3474,6 @@ export class WorkspaceStore {
       tool_id: string;
       title: string | null;
       subtitle: string | null;
-      project_id: string | null;
       input_json: string;
       fallback_markdown: string | null;
       created_at: number;
@@ -3571,7 +3493,6 @@ export class WorkspaceStore {
       toolId: row.tool_id,
       ...(row.title ? { title: row.title } : {}),
       ...(row.subtitle ? { subtitle: row.subtitle } : {}),
-      ...(row.project_id ? { projectId: row.project_id } : {}),
       input: parsedInput,
       ...(row.fallback_markdown ? { fallbackMarkdown: row.fallback_markdown } : {}),
       createdAt: row.created_at,
@@ -4610,13 +4531,6 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
       contextRules = normalizeContextRules(JSON.parse(row.context_rules_json));
     } catch { /* ignore */ }
   }
-  const scopeMode: ToolScopeMode = row.source_kind === "builtin"
-    ? "global"
-    : row.scope_mode === "project_bound"
-      ? "project_bound"
-      : row.project_id
-        ? "project"
-        : "global";
   const keywords = safeJsonStringArray(row.keywords_json);
   const triggers = safeJsonStringArray(row.triggers_json).filter((t): t is MicroToolTriggerIntent =>
     (MICRO_TOOL_TRIGGER_INTENTS as readonly string[]).includes(t),
@@ -4637,8 +4551,7 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
     description: row.description,
     sourceKind: row.source_kind,
     version: row.version,
-    scopeMode,
-    ...(scopeMode === "project" && row.project_id ? { projectId: row.project_id } : {}),
+    scopeMode: "global",
     ...(row.author_agent_id ? { authorAgentId: row.author_agent_id } : {}),
     ...(row.source_ref ? { sourceRef: row.source_ref } : {}),
     ...(row.package_dir ? { packageDir: row.package_dir } : {}),

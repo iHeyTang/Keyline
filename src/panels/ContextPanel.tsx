@@ -22,7 +22,6 @@ const ContextInlineMarkdown = memo(function ContextInlineMarkdown({
 });
 import type { AgentProfile, QuickAction, TaskProject, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
 import {
-  effectiveToolScopeMode,
   matchProjectFromDesktopContext,
   selectPlaybooksForFlash,
   selectToolsForContextPanel,
@@ -587,11 +586,10 @@ export function ContextPanel() {
     });
   }, [microTools, snapshot, locale]);
 
-  // Local Micro-Tools compatible with highlighted content OR active desktop project
+  // Match installed tools to the selected content.
   const matchedMicroTools = useMemo(() => {
     if (!snapshot || microTools.length === 0) return [];
-    const customTools = selectToolsForContextPanel(microTools, projects, {
-      activeProjectId,
+    const customTools = selectToolsForContextPanel(microTools, {
       appName: snapshot.appName,
       appId: snapshot.appId,
       pageUrl: snapshot.page?.url,
@@ -603,24 +601,16 @@ export function ContextPanel() {
     const textLower = (snapshot.selectedText ?? "").toLowerCase();
     return customTools.filter((tool) => {
       if (tool.contextRules?.enabled === false) return false;
-      const mode = effectiveToolScopeMode(tool);
-      const isProjectMatchedTool = Boolean(
-        activeProjectId && (mode === "project_bound" || tool.projectId === activeProjectId),
-      );
       if (tool.contextRules?.resources?.length) {
         if (!tool.contextRules.resources.some((r) => detected.resources.includes(r))) return false;
       }
       if (tool.contextRules?.keywords?.length && hasText) {
         if (!tool.contextRules.keywords.some((kw) => textLower.includes(kw.toLowerCase()))) return false;
       }
-      // Project-scoped or multi-project A2UI tools surface directly when inside that project's desktop context
-      if (isProjectMatchedTool && toolSupportsA2UIPanel(tool)) {
-        return true;
-      }
       if (!hasText && !hasFiles && !hasFolders) return false;
       const props = (tool.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
       const keys = Object.keys(props);
-      if (keys.length === 0) return hasText || isProjectMatchedTool;
+      if (keys.length === 0) return hasText;
       if (hasText && keys.some((k) => /^(?:text|input|content|json|code|query|raw|source)$/i.test(k) || props[k]?.type === "string")) {
         return true;
       }
@@ -629,7 +619,7 @@ export function ContextPanel() {
       }
       return false;
     }).slice(0, 3);
-  }, [activeProjectId, detected.resources, microTools, projects, snapshot]);
+  }, [detected.resources, microTools, snapshot]);
 
   const menuItems = useMemo<UnifiedContextMenuItem[]>(() => {
     const items: UnifiedContextMenuItem[] = [];
@@ -678,16 +668,11 @@ export function ContextPanel() {
       });
     }
     for (const tool of matchedMicroTools) {
-      const mode = effectiveToolScopeMode(tool);
-      const isMatchedProjectTool = Boolean(
-        matchedProj && (mode === "project_bound" || tool.projectId === matchedProj.id),
-      );
       items.push({
         id: `microtool:${tool.id}`,
         kind: "micro_tool",
         title: tool.title,
         tool,
-        ...(isMatchedProjectTool && matchedProj ? { projectBadge: { name: matchedProj.name, color: matchedProj.color } } : {}),
         dividerBefore: markToolDivider(),
       });
     }
@@ -1002,29 +987,13 @@ export function ContextPanel() {
     if (firstFile?.name) {
       input.fileName = firstFile.name;
     }
-    const effectiveProjectId = effectiveToolScopeMode(tool) === "project_bound"
-      ? (matchedDesktopProject?.project.id ?? undefined)
-      : (tool.projectId ?? undefined);
-
-    if (!effectiveProjectId && effectiveToolScopeMode(tool) === "project_bound") {
-      try {
-        await invoke("agent_workspace_open", { target: { section: "tools", toolId: tool.id } });
-        dismiss();
-      } catch (failure) {
-        setError(errorMessage(failure));
-      }
-      return;
-    }
-
     if (toolSupportsA2UIPanel(tool)) {
       setError("");
       try {
-        const matchedProj = effectiveProjectId ? projects.find((p) => p.id === effectiveProjectId) : undefined;
         await openPinnedToolWindow({
           toolId: tool.id,
-          title: matchedProj ? `${matchedProj.name} · ${tool.title}` : tool.title,
+          title: tool.title,
           initialInput: input,
-          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
         });
         dismiss();
       } catch (failure) {
@@ -1062,7 +1031,6 @@ export function ContextPanel() {
           toolId: tool.id,
           input,
           actor: "human",
-          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
         },
       });
       if (!isCurrent()) return;

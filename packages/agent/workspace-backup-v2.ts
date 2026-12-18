@@ -899,8 +899,6 @@ export async function collectWorkspaceBackupV2Entries(
       description: tool.description,
       version: tool.version,
       sourceKind: tool.sourceKind,
-      ...(tool.scopeMode ? { scopeMode: tool.scopeMode } : {}),
-      ...(tool.projectId ? { projectId: tool.projectId } : {}),
       permissions: [...tool.permissions],
       ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
       showInLauncher: tool.showInLauncher,
@@ -2003,7 +2001,6 @@ async function restoreParsedWorkspaceBackupV2(
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
         writeFileSync(target, data, { mode: 0o600 });
       }
-      const mappedProjectId = tool.projectId ? projectIdMap.get(tool.projectId) : undefined;
       const imported = importMicroToolPackage(
         sourceDir,
         rootToolsDir,
@@ -2011,8 +2008,6 @@ async function restoreParsedWorkspaceBackupV2(
       );
       store.workspace.upsertTool({
         ...imported,
-        ...(tool.scopeMode ? { scopeMode: tool.scopeMode } : {}),
-        ...(mappedProjectId ? { projectId: mappedProjectId } : {}),
         showInLauncher: tool.showInLauncher,
         enabled: tool.enabled,
       });

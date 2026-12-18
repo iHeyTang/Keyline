@@ -121,7 +121,6 @@ test("sidebar-scoped project hides redundant project filter badge and chip", () 
 
 test("project wiki entry lives in DeskHeader right actions and rail groups share unified header grammar", () => {
   const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
-  const toolsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectToolsView.tsx"), "utf8");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const headerBarSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DeskHeaderActionBar.tsx"), "utf8");
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
@@ -132,15 +131,15 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.doesNotMatch(viewsSrc, /pp-task-rail-proj-entry/);
   assert.match(headerBarSrc, /pp-topbar-wiki-btn/);
   assert.match(viewsSrc, /<ProjectWikiHeaderButton/);
-  assert.match(viewsSrc, /headerExtraActions=\{projectWikiHeaderButton\}/);
+  assert.match(viewsSrc, /<ShortcutsPanelView/);
   assert.match(viewsSrc, /renderMatterDetail\(activeStage\.matterId,\s*\{[\s\S]*?onToggleProjectWiki:\s*toggleProjectWiki/);
-  assert.match(toolsSrc, /headerExtraActions\?: ReactNode/);
+  assert.doesNotMatch(viewsSrc, /工具与自动化|ProjectToolsView|onCreateMicroTool|onSelectProjectTool|projectEnabledTools/);
   assert.match(xraySrc, /onToggleProjectWiki\?: \(project: TaskProject\) => void/);
   assert.match(xraySrc, /<DeskHeaderActionBar/);
   assert.match(workspaceSrc, /onToggleProjectWiki=\{onToggleProjectWiki\}/);
 
   // Flat two-pane project rail: Tasks pane directly under search/filter/+ header,
-  // followed by draggable horizontal splitter and bottom-docked Tools & Automations (opening add menu upward)
+  // followed by draggable horizontal splitter and bottom-docked Quick Actions & Automations (opening add menu upward)
   assert.match(viewsSrc, /bodyLayout="split"/);
   assert.match(viewsSrc, /className="pp-task-rail-filter-trigger pp-task-rail-create-btn"/);
   assert.match(
@@ -149,7 +148,7 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   );
   assert.match(
     viewsSrc,
-    /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">(?:工具与自动化|\{tr\("工具与自动化",[^}]*\})<\/span>[\s\S]*?placement="up"[\s\S]*?pp-task-rail-tools-add-btn/,
+    /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">(?:指令与自动化|\{tr\("指令与自动化",[^}]*\})<\/span>[\s\S]*?placement="up"[\s\S]*?pp-task-rail-tools-add-btn/,
   );
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tools-toggle/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tasks-section/);

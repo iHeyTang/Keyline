@@ -202,9 +202,10 @@ test("CLI plugin, tool, and pack commands manage local .kplugin/.ktool/.kpack vi
     assert.equal(toolInspected.data.slug, "demo-cli-tool");
     assert.equal(toolInspected.data.checksumVerified, true);
 
-    const toolInstalled = await runKeylineCli(["tool", "install", ktoolPath, "--scope", "global", "--json", "--bridge", bridgePath]);
+    const toolInstalled = await runKeylineCli(["tool", "install", ktoolPath, "--json", "--bridge", bridgePath]);
     assert.equal(toolInstalled.data.slug, "demo-cli-tool");
     assert.equal(toolInstalled.data.scopeMode, "global");
+    assert.equal(toolInstalled.data.projectId, undefined);
 
     const toolsListed = await runKeylineCli(["tool", "list", "--bridge", bridgePath]);
     assert.match(toolsListed.output, /demo-cli-tool/);

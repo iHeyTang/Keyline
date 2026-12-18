@@ -10,11 +10,9 @@ import type {
   ToolExportResult,
   ToolRegistryRecord,
   ToolRunResult,
-  ToolScopeMode,
 } from "../../packages/agent/protocol.ts";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
-import { effectiveToolScopeMode, partitionToolsByScope } from "../shared/capability-scope";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { findToolForTrigger } from "../shared/tool-triggers";
 import { DeskHeader } from "./DeskHeader";
@@ -202,7 +200,6 @@ export function ToolsWorkspaceView({
   openShortcuts,
   onConsumeOpenShortcuts,
   onCreateMicroTool,
-  onGeneralizeMicroTool,
   onToolsChanged,
   onOpenLink,
   onCreatePlaybook,
@@ -211,7 +208,7 @@ export function ToolsWorkspaceView({
   onDeletePlaybook,
   onPlaybookToSchedule,
   onMovePlaybookProject,
-  onOpenProjectTools,
+  onOpenProjectShortcuts,
   onShareTool,
   onSharePlaybook,
 }: {
@@ -224,7 +221,6 @@ export function ToolsWorkspaceView({
   openShortcuts?: boolean;
   onConsumeOpenShortcuts?: () => void;
   onCreateMicroTool: () => void;
-  onGeneralizeMicroTool?: (tool: ToolRegistryRecord, sourceProject?: TaskProject) => void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
   onCreatePlaybook?: () => void;
@@ -233,7 +229,7 @@ export function ToolsWorkspaceView({
   onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
   onPlaybookToSchedule?: (playbook: QuickAction) => void;
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
-  onOpenProjectTools?: (projectId: string, toolId?: string) => void;
+  onOpenProjectShortcuts?: (projectId: string) => void;
   onShareTool?: (tool: ToolRegistryRecord) => void;
   onSharePlaybook?: (playbook: QuickAction) => void;
 }) {
@@ -271,7 +267,6 @@ export function ToolsWorkspaceView({
   const [loading, setLoading] = useState(!externalTools || externalTools.length === 0);
   const [query, setQuery] = useState("");
   const [shortcutsActive, setShortcutsActive] = useState(() => Boolean(openShortcuts));
-  const [previewProjectId, setPreviewProjectId] = useState<string>("");
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readPinnedToolIds());
   const [selectedId, setSelectedId] = useState<string>(() => launchRequest?.toolId || readStoredToolId());
   const [handoffState, setHandoffState] = useState<{
@@ -361,27 +356,15 @@ export function ToolsWorkspaceView({
 
   const tools = localTools;
   const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
-  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
 
-  const partitioned = useMemo(() => partitionToolsByScope(tools, projects), [tools, projects]);
-
-  const matchesToolQuery = useCallback((tool: ToolRegistryRecord, q: string) => {
-    const keywords = [...(tool.keywords ?? []), ...(findBuiltinTool(tool.id)?.keywords ?? [])].join(" ");
-    const projName = tool.projectId ? (projectsById.get(tool.projectId)?.name ?? "") : "";
-    return `${tool.title} ${tool.slug} ${tool.description} ${tool.id} ${keywords} ${projName}`.toLowerCase().includes(q);
-  }, [projectsById]);
-
-  const filteredGlobalTools = useMemo(() => {
+  const filteredTools = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return partitioned.globalTools;
-    return partitioned.globalTools.filter((tool) => matchesToolQuery(tool, q));
-  }, [matchesToolQuery, partitioned.globalTools, query]);
-
-  const filteredProjectTools = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const projectTools = [...partitioned.sharedProjectTools, ...partitioned.activeProjectTools];
-    return q ? projectTools.filter((tool) => matchesToolQuery(tool, q)) : projectTools;
-  }, [matchesToolQuery, partitioned.activeProjectTools, partitioned.sharedProjectTools, query]);
+    if (!q) return tools;
+    return tools.filter((tool) => {
+      const keywords = [...(tool.keywords ?? []), ...(findBuiltinTool(tool.id)?.keywords ?? [])].join(" ");
+      return `${tool.title} ${tool.slug} ${tool.description} ${tool.id} ${keywords}`.toLowerCase().includes(q);
+    });
+  }, [query, tools]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
@@ -396,20 +379,20 @@ export function ToolsWorkspaceView({
   }, []);
 
   const pinnedEnabledTools = useMemo(() => {
-    const byId = new Map(filteredGlobalTools.filter((t) => t.enabled).map((t) => [t.id, t]));
+    const byId = new Map(filteredTools.filter((t) => t.enabled).map((t) => [t.id, t]));
     return pinnedIds
       .map((id) => byId.get(id))
       .filter((tool): tool is ToolRegistryRecord => Boolean(tool));
-  }, [filteredGlobalTools, pinnedIds]);
+  }, [filteredTools, pinnedIds]);
 
   const otherEnabledTools = useMemo(
-    () => filteredGlobalTools.filter((t) => t.enabled && !pinnedSet.has(t.id)),
-    [filteredGlobalTools, pinnedSet],
+    () => filteredTools.filter((t) => t.enabled && !pinnedSet.has(t.id)),
+    [filteredTools, pinnedSet],
   );
 
   const disabledTools = useMemo(
-    () => filteredGlobalTools.filter((t) => !t.enabled),
-    [filteredGlobalTools],
+    () => filteredTools.filter((t) => !t.enabled),
+    [filteredTools],
   );
 
   const selectedTool = useMemo(() => {
@@ -417,30 +400,13 @@ export function ToolsWorkspaceView({
     const direct = tools.find((t) => t.id === selectedId || t.slug === selectedId);
     if (direct) return direct;
     const firstPinned = pinnedIds
-      .map((id) => partitioned.globalTools.find((t) => t.id === id && t.enabled))
+      .map((id) => tools.find((t) => t.id === id && t.enabled))
       .find((t): t is ToolRegistryRecord => Boolean(t));
     return firstPinned
-      ?? partitioned.globalTools.find((t) => t.enabled)
-      ?? partitioned.globalTools[0]
       ?? tools.find((t) => t.enabled)
       ?? tools[0]
       ?? null;
-  }, [partitioned.globalTools, pinnedIds, selectedId, tools]);
-
-  const selectedToolMode = selectedTool ? effectiveToolScopeMode(selectedTool) : "global";
-  const selectedToolProject = useMemo(
-    () => (selectedToolMode === "project" && selectedTool?.projectId ? projectsById.get(selectedTool.projectId) ?? null : null),
-    [projectsById, selectedTool?.projectId, selectedToolMode],
-  );
-  const selectedPreviewProject = useMemo(() => {
-    if (selectedToolMode !== "project_bound") return null;
-    if (previewProjectId) {
-      const matched = activeProjects.find((p) => p.id === previewProjectId);
-      if (matched) return matched;
-    }
-    return activeProjects.length === 1 ? activeProjects[0] : null;
-  }, [activeProjects, previewProjectId, selectedToolMode]);
-  const effectivePreviewProjectId = selectedToolMode === "project_bound" ? selectedPreviewProject?.id : undefined;
+  }, [pinnedIds, selectedId, tools]);
 
   const globalPlaybooksCount = useMemo(
     () => playbooks.filter((pb) => pb.isBuiltin || !pb.projectId || !projectsById.has(pb.projectId)).length,
@@ -473,16 +439,13 @@ export function ToolsWorkspaceView({
         method: "tool_data_info",
         args: {
           toolId: tool.id,
-          ...(effectiveToolScopeMode(tool) === "project_bound" && effectivePreviewProjectId
-            ? { projectId: effectivePreviewProjectId }
-            : {}),
         },
       });
       setToolDataInfo(info);
     } catch {
       setToolDataInfo(null);
     }
-  }, [effectivePreviewProjectId]);
+  }, []);
 
   useEffect(() => {
     if (settingsModalOpen && selectedTool && selectedTool.sourceKind !== "builtin") {
@@ -542,36 +505,6 @@ export function ToolsWorkspaceView({
     }
   };
 
-  const handleSetToolScope = async (
-    tool: ToolRegistryRecord,
-    scopeMode: Exclude<ToolScopeMode, "project">,
-  ) => {
-    setBusyMeta(true);
-    setError("");
-    try {
-      await invoke("agent_workspace_rpc", {
-        method: "tool_set_scope",
-        args: {
-          id: tool.id,
-          scopeMode,
-          projectId: null,
-        },
-      });
-      await loadTools();
-      onToolsChanged?.();
-      setMenuOpen(false);
-      if (scopeMode === "global") {
-        showNotice(tr("已将「{title}」设为日常通用工具", 'Set "{title}" as a general-purpose tool', { title: tool.title }));
-      } else {
-        showNotice(tr("已将「{title}」设为按项目使用", 'Set "{title}" to use project context', { title: tool.title }));
-      }
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : tr("切换工具归属失败。", "Failed to update tool scope."));
-    } finally {
-      setBusyMeta(false);
-    }
-  };
-
   const handleExportKtool = async (tool: ToolRegistryRecord) => {
     setBusyMeta(true);
     setError("");
@@ -599,9 +532,6 @@ export function ToolsWorkspaceView({
     try {
       await invoke("agent_tool_data_reveal", {
         toolId: tool.id,
-        ...(effectiveToolScopeMode(tool) === "project_bound" && effectivePreviewProjectId
-          ? { projectId: effectivePreviewProjectId }
-          : {}),
       });
       setMenuOpen(false);
     } catch (failure) {
@@ -628,25 +558,16 @@ export function ToolsWorkspaceView({
     setBusyMeta(true);
     setError("");
     try {
-      const isBound = effectiveToolScopeMode(tool) === "project_bound" && Boolean(effectivePreviewProjectId);
       const cleared = await invoke<ToolDataInfo>("agent_workspace_rpc", {
         method: "tool_data_clear",
         args: {
           toolId: tool.id,
-          ...(isBound ? { projectId: effectivePreviewProjectId } : {}),
         },
       });
       setToolDataInfo(cleared);
       setMenuOpen(false);
       setSessionResetNonce((n) => n + 1);
-      showNotice(
-        isBound && selectedPreviewProject
-          ? tr("已清空「{title}」在「{project}」下的本地数据", 'Cleared local data for "{title}" in "{project}"', {
-            title: tool.title,
-            project: selectedPreviewProject.name,
-          })
-          : tr("已清空「{title}」的本地数据", 'Cleared local data for "{title}"', { title: tool.title }),
-      );
+      showNotice(tr("已清空「{title}」的本地数据", 'Cleared local data for "{title}"', { title: tool.title }));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("清空本地数据失败。", "Failed to clear local data."));
     } finally {
@@ -760,21 +681,11 @@ export function ToolsWorkspaceView({
     setError("");
     try {
       const initialInput = handoffState?.toolId === tool.id ? handoffState.initialInput : undefined;
-      const usesProject = effectiveToolScopeMode(tool) === "project_bound";
-      const pid = usesProject ? effectivePreviewProjectId : undefined;
-      if (usesProject && !pid) {
-        setError(tr("请先选择本次使用的项目。", "Choose a project before opening this tool."));
-        return;
-      }
-      const title = pid && selectedPreviewProject
-        ? `${selectedPreviewProject.name} · ${tool.title}`
-        : tool.title;
       await openPinnedToolWindow({
         toolId: tool.id,
-        title,
+        title: tool.title,
         initialInput,
         ...(tool.defaultWindowSize ? { width: tool.defaultWindowSize.width, height: tool.defaultWindowSize.height } : {}),
-        ...(pid ? { projectId: pid } : {}),
       });
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("打开独立工具窗口失败。", "Failed to open standalone tool window."));
@@ -792,7 +703,6 @@ export function ToolsWorkspaceView({
           toolId: selectedTool.id,
           input: args,
           actor: "human",
-          ...(effectivePreviewProjectId ? { projectId: effectivePreviewProjectId } : {}),
         },
       });
       setSchemaResult({
@@ -829,7 +739,7 @@ export function ToolsWorkspaceView({
     ? handoffState.initialInput
     : undefined;
   const activeHostKey = selectedTool
-    ? `${selectedTool.id}:${effectivePreviewProjectId ?? "global"}:${handoffState?.toolId === selectedTool.id ? handoffState.nonce : 0}:${sessionResetNonce}`
+    ? `${selectedTool.id}:${handoffState?.toolId === selectedTool.id ? handoffState.nonce : 0}:${sessionResetNonce}`
     : "none";
   const supportsA2UI = selectedTool ? toolSupportsA2UIPanel(selectedTool) : false;
 
@@ -1059,7 +969,7 @@ export function ToolsWorkspaceView({
             <div className="pp-task-rail-empty">
               <span>{tr("正在读取…", "Loading…")}</span>
             </div>
-          ) : filteredGlobalTools.length === 0 && filteredProjectTools.length === 0 ? (
+          ) : filteredTools.length === 0 ? (
             <div className="pp-task-rail-empty">
               <span>{query.trim() ? tr("未找到匹配工具", "No matching tools found") : tr("暂无工具", "No tools yet")}</span>
               {query.trim() && (
@@ -1073,9 +983,8 @@ export function ToolsWorkspaceView({
               {(pinnedEnabledTools.length > 0 || otherEnabledTools.length > 0) && (
                 <div className="pp-rail-group">
                   <DeskRailSectionHeader
-                    title={tr("日常通用", "General")}
+                    title={tr("已启用", "Enabled")}
                     count={pinnedEnabledTools.length + otherEnabledTools.length}
-                    titleAttr={tr("日常通用本地小工具，离线即开即用", "General local Micro-Tools, ready offline")}
                   />
                   <div className="pp-rail-list">
                     {pinnedEnabledTools.map((tool) => {
@@ -1148,31 +1057,6 @@ export function ToolsWorkspaceView({
                 </div>
               )}
 
-              {filteredProjectTools.length > 0 && (
-                <div className="pp-rail-group" data-separated="true">
-                  <DeskRailSectionHeader
-                    title={tr("按项目使用", "Use with Projects")}
-                    count={filteredProjectTools.length}
-                  />
-                  <div className="pp-rail-list">
-                    {filteredProjectTools.map((tool) => {
-                      const active = !shortcutsActive && selectedTool?.id === tool.id;
-                      return (
-                        <DeskRailItem
-                          key={tool.id}
-                          icon={<ToolGlyph tool={tool} />}
-                          label={tool.title}
-                          active={active}
-                          muted={!tool.enabled}
-                          ariaCurrent={active ? "page" : undefined}
-                          onClick={() => selectTool(tool.id)}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
               {disabledTools.length > 0 && (
                 <div className="pp-rail-group" data-separated="true">
                   <DeskRailSectionHeader title={tr("已停用", "Disabled")} count={disabledTools.length} />
@@ -1212,65 +1096,11 @@ export function ToolsWorkspaceView({
               onDeletePlaybook={onDeletePlaybook}
               onPlaybookToSchedule={onPlaybookToSchedule}
               onMovePlaybookProject={onMovePlaybookProject}
-              onOpenProjectTools={onOpenProjectTools ? ((pid) => onOpenProjectTools(pid)) : undefined}
+              onOpenProjectShortcuts={onOpenProjectShortcuts}
               onSharePlaybook={onSharePlaybook}
             />
           ) : selectedTool ? (
             <>
-              {selectedToolProject && (
-                <div className="tools-ws-scope-bar">
-                  <span className="tools-ws-scope-bar-lead">
-                    <span className="pp-project-dot-xs" style={{ background: selectedToolProject.color }} aria-hidden="true" />
-                    <span>{tr("当前项目 · {name}", 'Current project · {name}', { name: selectedToolProject.name })}</span>
-                  </span>
-                  <span className="tools-ws-scope-bar-actions">
-                    {onOpenProjectTools && (
-                      <button
-                        type="button"
-                        className="pp-text-link"
-                        onClick={() => onOpenProjectTools(selectedToolProject.id, selectedTool.id)}
-                      >
-                        {tr("在项目工具箱中打开 →", "Open in Project Toolbox →")}
-                      </button>
-                    )}
-                  </span>
-                </div>
-              )}
-              {selectedToolMode === "project_bound" && (
-                <div className="tools-ws-scope-bar">
-                  <span className="tools-ws-scope-bar-lead">
-                    <span>{tr("按项目使用 · 数据独立", "Project context · Separate data")}</span>
-                    {activeProjects.length > 0 && (
-                      <label className="tools-ws-scope-picker">
-                        <span>{tr("当前项目：", "Current project: ")}</span>
-                        <select
-                          aria-label={tr("选择本次使用的项目", "Choose a project for this run")}
-                          value={selectedPreviewProject?.id ?? ""}
-                          onChange={(e) => setPreviewProjectId(e.target.value)}
-                        >
-                          <option value="" disabled>{tr("选择项目", "Choose a project")}</option>
-                          {activeProjects.map((proj) => (
-                            <option key={proj.id} value={proj.id}>{proj.name}</option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                  </span>
-                  <span className="tools-ws-scope-bar-actions">
-                    {selectedPreviewProject && onOpenProjectTools ? (
-                      <button
-                        type="button"
-                        className="pp-text-link"
-                        onClick={() => onOpenProjectTools(selectedPreviewProject.id, selectedTool.id)}
-                      >
-                        {tr("在「{name}」打开 →", 'Open in "{name}" →', { name: selectedPreviewProject.name })}
-                      </button>
-                    ) : (
-                      <span className="tools-ws-scope-bar-hint">{tr("新建项目后，会自动出现在每个项目的工具箱中", "Once you create a project, this tool will appear automatically in its toolbox")}</span>
-                    )}
-                  </span>
-                </div>
-              )}
               {notice && <div className="tools-ws-banner" data-tone="ok" role="status">{notice}</div>}
               {error && <div className="tools-ws-banner" data-tone="error" role="alert">{error}</div>}
 
@@ -1287,14 +1117,6 @@ export function ToolsWorkspaceView({
                       {tr("重新启用", "Re-enable")}
                     </Button>
                   </div>
-                ) : selectedToolMode === "project_bound" && !effectivePreviewProjectId ? (
-                  <div className="tools-ws-empty-stage">
-                    <div className="tools-ws-empty-title">
-                      {activeProjects.length > 0
-                        ? tr("选择本次使用的项目", "Choose a project for this run")
-                        : tr("创建项目后即可使用此工具", "Create a project to use this tool")}
-                    </div>
-                  </div>
                 ) : supportsA2UI ? (
                   <div className="tools-ws-a2ui-frame">
                     <ToolPanelHost
@@ -1305,7 +1127,6 @@ export function ToolsWorkspaceView({
                       pluginSlug={selectedTool.pluginSlug}
                       pluginToolSlug={selectedTool.pluginToolSlug}
                       initialInput={activeInitialInput}
-                      projectId={effectivePreviewProjectId}
                       onOpenTool={handleOpenToolFromA2UI}
                       onOpenLink={onOpenLink}
                       onUsageChanged={() => {
@@ -1358,12 +1179,7 @@ export function ToolsWorkspaceView({
       <ToolSettingsModal
         open={settingsModalOpen}
         tool={selectedTool}
-        projects={projects}
-        currentProject={selectedToolProject ?? selectedPreviewProject ?? undefined}
         dataInfo={toolDataInfo}
-        dataScopeLabel={selectedToolMode === "project_bound" && selectedPreviewProject
-          ? tr("「{name}」本地数据", 'Local data for "{name}"', { name: selectedPreviewProject.name })
-          : tr("本地数据与文件", "Local data & files")}
         busy={busyMeta}
         pinned={selectedTool ? pinnedSet.has(selectedTool.id) : false}
         onClose={() => setSettingsModalOpen(false)}
@@ -1374,12 +1190,6 @@ export function ToolsWorkspaceView({
         onToggleLauncher={(visible) => {
           if (selectedTool) return handleToggleLauncher(selectedTool, visible);
         }}
-        onSetScope={(scopeMode) => {
-          if (selectedTool && scopeMode !== selectedToolMode) return handleSetToolScope(selectedTool, scopeMode);
-        }}
-        onGeneralize={onGeneralizeMicroTool && selectedTool
-          ? (sourceProject) => onGeneralizeMicroTool(selectedTool, sourceProject)
-          : undefined}
         onRevealSource={() => {
           if (selectedTool) return handleRevealToolSource(selectedTool);
         }}

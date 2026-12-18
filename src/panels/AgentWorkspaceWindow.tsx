@@ -197,7 +197,6 @@ import { TemplateShareModal, type TemplateShareInitialSelection } from "./Templa
 import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
-import type { ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -329,18 +328,15 @@ export function AgentWorkspaceWindow({
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
   const [taskWorkbenchView, setTaskWorkbenchView] = useState<TasksWorkbenchView>("my_turn");
   const [projectWikiActive, setProjectWikiActive] = useState(false);
-  const [projectToolsActive, setProjectToolsActive] = useState(false);
+  const [projectShortcutsActive, setProjectShortcutsActive] = useState(false);
   const [taskSidebarOpen, setTaskSidebarOpen] = useState(false);
   const [taskSidebarExtensionId, setTaskSidebarExtensionId] = useState("overview");
-  const [projectToolsLaunchRequest, setProjectToolsLaunchRequest] = useState<ProjectToolsLaunchRequest | null>(null);
   const [companionToolRequest, setCompanionToolRequest] = useState<{
     toolId: string;
-    projectId?: string;
     initialInput?: Record<string, unknown>;
     toggle?: boolean;
     nonce: number;
   } | null>(null);
-  const [activeCompanionToolId, setActiveCompanionToolId] = useState<string | null>(null);
   const [mountedMatterId, setMountedMatterId] = useState<string | null>(null);
   const mountedMatterIdRef = useRef<string | null>(null);
   mountedMatterIdRef.current = mountedMatterId;
@@ -1629,8 +1625,7 @@ export function AgentWorkspaceWindow({
     setTaskAgentFilter("all");
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
-    setProjectToolsActive(false);
-    setProjectToolsLaunchRequest(null);
+    setProjectShortcutsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -1706,8 +1701,7 @@ export function AgentWorkspaceWindow({
     setTaskAgentFilter("all");
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
-    setProjectToolsActive(false);
-    setProjectToolsLaunchRequest(null);
+    setProjectShortcutsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -2643,7 +2637,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
-    setProjectToolsActive(false);
+    setProjectShortcutsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterDocId(null);
     setSelectedTaskId(created.task.id);
@@ -2673,7 +2667,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
-    setProjectToolsActive(false);
+    setProjectShortcutsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterDocId(null);
     setSelectedTaskId(taskId);
@@ -2707,7 +2701,7 @@ export function AgentWorkspaceWindow({
     setXrayMatterId(rootTaskId);
     setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
-    setProjectToolsActive(false);
+    setProjectShortcutsActive(false);
     setFocusedApprovalId(opts?.approvalId ?? null);
     setFocusedMatterDocId(opts?.documentId ?? null);
     setSection("tasks");
@@ -2766,11 +2760,10 @@ export function AgentWorkspaceWindow({
     setPartnerSidebarToolId(toolId);
     const hasInitialInput = Boolean(opts?.initialInput && Object.keys(opts.initialInput).length > 0);
     setPartnerSidebarToolHandoff(
-      hasInitialInput || opts?.projectId
+      hasInitialInput
         ? {
             toolId,
             ...(hasInitialInput ? { initialInput: opts?.initialInput } : {}),
-            ...(opts?.projectId ? { projectId: opts?.projectId } : {}),
             nonce: opts?.nonce ?? Date.now(),
           }
         : null,
@@ -2787,11 +2780,10 @@ export function AgentWorkspaceWindow({
     setPartnerSidebarToolId(toolId);
     const hasInitialInput = Boolean(handoff?.initialInput && Object.keys(handoff.initialInput).length > 0);
     setPartnerSidebarToolHandoff(
-      hasInitialInput || handoff?.projectId
+      hasInitialInput
         ? {
             toolId,
             ...(hasInitialInput ? { initialInput: handoff?.initialInput } : {}),
-            ...(handoff?.projectId ? { projectId: handoff?.projectId } : {}),
             nonce: handoff?.nonce ?? Date.now(),
           }
         : null,
@@ -3183,7 +3175,7 @@ export function AgentWorkspaceWindow({
 
   const openProjectNavRef = useRef<(
     projectId: string,
-    opts?: { openWiki?: boolean; openTools?: boolean; toolId?: string; toolsTab?: "shortcuts"; openMoveModal?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
   ) => void>(() => {});
 
   const openExternalLink = useCallback((url: string) => {
@@ -3201,41 +3193,26 @@ export function AgentWorkspaceWindow({
       if (destination.kind === "partner_sidebar") {
         openToolInPartnerSidebar(destination.toolId, {
           ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
-          ...(request.projectId ? { projectId: request.projectId } : {}),
           nonce: Date.now(),
         });
         return;
       }
       if (destination.kind === "matter_sidebar") {
-        const effectiveProjectId = request.projectId ?? destination.projectId;
         setCompanionToolRequest({
           toolId: destination.toolId,
-          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
           ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
           toggle: false,
           nonce: Date.now(),
         });
         return;
       }
-      if (destination.kind === "project_tools") {
-        setPartnerConfigMode(null);
-        setTaskProjectFilter(destination.projectId);
-        setTaskWorkbenchView("my_turn");
-        setProjectWikiActive(false);
-        setProjectToolsActive(true);
-        setProjectToolsLaunchRequest({
-          projectId: destination.projectId,
+      setSection("tools");
+      if (destination.toolId) {
+        setToolsLaunchRequest({
           toolId: destination.toolId,
           ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
           nonce: Date.now(),
         });
-        setTasksRailRevealSeq((n) => n + 1);
-        setSection("tasks");
-        return;
-      }
-      setSection("tools");
-      if (destination.toolId) {
-        setToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
       }
     };
 
@@ -3249,13 +3226,11 @@ export function AgentWorkspaceWindow({
         section: sectionRef.current,
         partnerConfigOpen: partnerConfigOpenRef.current,
         mountedMatterId: mountedMatterIdRef.current,
-        projects,
       }));
       return;
     }
     void loadBundle().then((fresh) => {
       const freshTools = fresh?.tools ?? [];
-      const freshProjects = fresh?.projects ?? projects;
       const refreshedTool = freshTools.find(
         (t) => t.id === targetId || t.slug === targetId,
       );
@@ -3265,7 +3240,6 @@ export function AgentWorkspaceWindow({
         section: sectionRef.current,
         partnerConfigOpen: partnerConfigOpenRef.current,
         mountedMatterId: mountedMatterIdRef.current,
-        projects: freshProjects,
       }));
     });
   };
@@ -3946,7 +3920,7 @@ export function AgentWorkspaceWindow({
       setTaskAgentFilter("all");
       setTaskWorkbenchView("my_turn");
       setProjectWikiActive(false);
-      setProjectToolsActive(false);
+      setProjectShortcutsActive(false);
       if (created?.task?.id) {
         setSelectedTaskId(created.task.id);
         setXrayMatterId(created.task.id);
@@ -3994,7 +3968,7 @@ export function AgentWorkspaceWindow({
             setTaskAgentFilter("all");
             setTaskWorkbenchView("my_turn");
             setProjectWikiActive(false);
-            setProjectToolsActive(false);
+            setProjectShortcutsActive(false);
             if (created?.task?.id) {
               setSelectedTaskId(created.task.id);
               setXrayMatterId(created.task.id);
@@ -4020,7 +3994,7 @@ export function AgentWorkspaceWindow({
         setTaskAgentFilter("all");
         setTaskWorkbenchView("my_turn");
         setProjectWikiActive(false);
-        setProjectToolsActive(false);
+        setProjectShortcutsActive(false);
         if (assignedExistingMatter && assignMatterId) {
           setSelectedTaskId(assignMatterId);
           setXrayMatterId(assignMatterId);
@@ -4119,12 +4093,11 @@ export function AgentWorkspaceWindow({
       if (taskProjectFilter === project.id) {
         setTaskProjectFilter("all");
         setProjectWikiActive(false);
-        setProjectToolsActive(false);
-        setProjectToolsLaunchRequest(null);
+        setProjectShortcutsActive(false);
         setWikiRevealRequest(null);
       }
       await loadBundle();
-      showDotWhisper(tr("已删除项目「{name}」，原有任务与工具已保留", "Deleted project \"{name}\"; existing tasks and tools were kept", { name: project.name }));
+      showDotWhisper(tr("已删除项目「{name}」，原有任务已保留", "Deleted project \"{name}\". Existing tasks were kept", { name: project.name }));
     } catch (failure) {
       setError(errorText(failure));
       throw failure;
@@ -4303,7 +4276,6 @@ export function AgentWorkspaceWindow({
     brief?: string;
     sourceContext?: string;
     authorAgentId?: string;
-    projectId?: string;
   }) => {
     if (activeAgents.length === 0) {
       showDotWhisper(tr("请先添加一位伙伴，才能帮你制作小工具", "Add a Partner first so they can build a Micro-Tool for you"));
@@ -4316,11 +4288,7 @@ export function AgentWorkspaceWindow({
     setTaskModalClosing(false);
     setTaskModalIntent("micro_tool");
     setTaskModalSourceContext(seed?.sourceContext?.trim() ?? "");
-    const targetProjectId = seed?.projectId && activeProjects.some((p) => p.id === seed.projectId)
-      ? seed.projectId
-      : "";
-    setTaskProjectId(targetProjectId);
-    const targetProject = targetProjectId ? activeProjects.find((p) => p.id === targetProjectId) : undefined;
+    setTaskProjectId("");
     const trimmedBrief = seed?.brief?.trim() ?? "";
     if (trimmedBrief) {
       composerDraftCache.set(
@@ -4335,35 +4303,9 @@ export function AgentWorkspaceWindow({
     }
     setNewTaskSafetyOverride(null);
     const preferredCoder = activeAgents.find((a) => /coder|dev|eng|开发|研发/i.test(`${a.slug} ${a.name}`));
-    const projectAgent = targetProject?.defaultAgentId && activeAgents.some((a) => a.id === targetProject.defaultAgentId)
-      ? targetProject.defaultAgentId
-      : undefined;
-    setTaskAssigneeId(seed?.authorAgentId || projectAgent || preferredCoder?.id || "");
+    setTaskAssigneeId(seed?.authorAgentId || preferredCoder?.id || "");
     setSubmittingTask(false);
     setModal("task");
-  };
-
-  const openGeneralizeMicroToolTask = (tool: ToolRegistryRecord, sourceProject?: TaskProject) => {
-    const projectLabel = sourceProject?.name
-      ? tr("项目「{name}」", "project \"{name}\"", { name: sourceProject.name })
-      : tr("原项目", "the original project");
-    const brief = [
-      tr("请帮我把{projectLabel}专属工具「{title}」改造为可复用的通用工具：", "Please refactor the Micro-Tool \"{title}\" from {projectLabel} into a reusable general tool:", { projectLabel, title: tool.title }),
-      tr("1. 去掉里面只针对{projectLabel}写死的路径、名称或业务配置；", "1. Remove any hardcoded paths, names, or business config specific to {projectLabel};", { projectLabel }),
-      tr("2. 如果它适合在任意项目里使用（比如分支管理、文档检查），改为「所有项目复用」，按当前项目自动切换目录并各自保存独立数据；如果与项目无关，则改为「日常通用」；", "2. If it works across any project (e.g., branch management, doc checks), change its scope to \"All Projects\" so it switches directories per project with isolated data; if project-independent, change it to \"General\";"),
-      tr("3. 改完后自动测试并原地更新，切换使用方式前先核对旧数据的读取和保留。", "3. Verify automatically and update in place. Check access to the existing data before changing usage."),
-    ].join("\n");
-    const sourceContext = [
-      `待改造工具：${tool.title} (${tool.id} / slug=${tool.slug})`, // i18n-audit-ignore (internal LLM prompt)
-      sourceProject ? `原所属项目：${sourceProject.name} (${sourceProject.id})` : "", // i18n-audit-ignore (internal LLM prompt)
-      sourceProject?.defaultCwd ? `原项目工作目录：${sourceProject.defaultCwd}` : "", // i18n-audit-ignore (internal LLM prompt)
-      `【改造技术要求】先用 keyline_list_tools 定位 ${tool.slug} 的 sourceDir；项目相关路径改为运行时读取 ctx.project（ctx.project?.defaultCwd / ctx.project?.name / ctx.exec(..., { cwd: "project" })）；测试通过后原地升级并通过 keyline_manage_tool(action: "set_scope", scopeMode: "project_bound" | "global") 切换作用域。`, // i18n-audit-ignore (internal LLM prompt)
-    ].filter(Boolean).join("\n");
-    openNewMicroToolTask({
-      brief,
-      sourceContext,
-      authorAgentId: tool.authorAgentId,
-    });
   };
 
   const openNewScheduleModal = (agentId?: string, initialText = "", explicitProjectId?: string) => {
@@ -4741,21 +4683,12 @@ export function AgentWorkspaceWindow({
       || tr("新任务", "New Task");
 
     const isMicroToolTask = taskModalIntent === "micro_tool";
-    const isProjectBoundMicroTool = isMicroToolTask && taskProjectId === "__project_bound__";
-    const resolvedMicroToolProject = isMicroToolTask && taskProjectId && taskProjectId !== "auto" && !isProjectBoundMicroTool
-      ? activeProjects.find((p) => p.id === taskProjectId)
-      : undefined;
     const finalTitle = isMicroToolTask
       ? tr("制作小工具：{title}", "Build Micro-Tool: {title}", { title: deriveTaskTitleFromText(titleSource) })
       : deriveTaskTitleFromText(titleSource);
     const finalText = isMicroToolTask
       ? [
-          isProjectBoundMicroTool || resolvedMicroToolProject
-            ? [
-                "请严格遵循内置技能 `keyline-micro-tools`，制作一个按当前项目使用的 Keyline 小工具。安装时用 scopeMode: \"project_bound\"，不要给工具指定 projectId。运行时通过 ctx.project 获取当前项目与目录，各项目的数据由宿主分别保存。", // i18n-audit-ignore (internal LLM prompt)
-                resolvedMicroToolProject ? "以当前制作任务的项目「" + resolvedMicroToolProject.name + "」为试用场景，测试时可以传此项目 ID，工具代码和配置不要写死项目目录或业务数据。" : "", // i18n-audit-ignore (internal LLM prompt)
-              ].filter(Boolean).join("\n")
-            : "请严格遵循内置技能 `keyline-micro-tools`，制作并在工具台安装一个日常通用工具（scopeMode: \"global\"）。", // i18n-audit-ignore (internal LLM prompt)
+          "请严格遵循内置技能 `keyline-micro-tools`，制作、测试并安装一个独立的 Keyline 小工具。需要的文件、目录或其他输入由用户在工具中选择。", // i18n-audit-ignore (internal LLM prompt)
           "",
           `【工具需求】\n${composedText}`, // i18n-audit-ignore (internal LLM prompt)
           ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []), // i18n-audit-ignore (internal LLM prompt)
@@ -4767,7 +4700,7 @@ export function AgentWorkspaceWindow({
     setSubmittingTask(true);
     try {
       const attachments = await encodeDraftAttachments(submission.attachments);
-      const matterProjectId = isProjectBoundMicroTool ? "" : taskProjectId;
+      const matterProjectId = isMicroToolTask ? "" : taskProjectId;
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         ...(matterProjectId ? { projectId: matterProjectId } : {}),
@@ -5519,22 +5452,13 @@ export function AgentWorkspaceWindow({
 
   const openProjectNav = useCallback((
     projectId: string,
-    opts?: { openWiki?: boolean; openTools?: boolean; toolId?: string; toolsTab?: "shortcuts"; openMoveModal?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
   ) => {
     setPartnerConfigMode(null);
     setTaskProjectFilter(projectId);
     setTaskWorkbenchView("my_turn");
     setProjectWikiActive(Boolean(opts?.openWiki));
-    setProjectToolsActive(Boolean(opts?.openTools));
-    if (opts?.openTools && (opts?.toolsTab === "shortcuts" || opts?.toolId || opts?.openMoveModal)) {
-      setProjectToolsLaunchRequest({
-        projectId,
-        ...(opts.toolsTab === "shortcuts" ? { tab: "shortcuts" } : {}),
-        ...(opts.toolId ? { toolId: opts.toolId } : {}),
-        ...(opts.openMoveModal ? { openMoveModal: true } : {}),
-        nonce: Date.now(),
-      });
-    }
+    setProjectShortcutsActive(Boolean(opts?.openShortcuts));
     if (opts?.wikiPath) {
       setWikiRevealRequest({
         projectId,
@@ -5562,14 +5486,11 @@ export function AgentWorkspaceWindow({
   }, [setSection]);
 
   const partnerToolsExt = useConversationToolsExtension({
-    project: null,
-    projects,
     tools: bundle?.tools ?? [],
     selectedToolId: partnerSidebarToolId,
     toolHandoff: partnerSidebarToolHandoff,
     reloadNonce: partnerSidebarToolReloadSeq,
     onSelectToolId: handleSelectPartnerSidebarTool,
-    onOpenProjectTools: (projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId }),
     onOpenGlobalTools: openGlobalToolsPage,
     onToolsChanged: () => { void loadBundle(); },
     onOpenLink: openExternalLink,
@@ -5723,7 +5644,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
-    setProjectToolsActive(false);
+    setProjectShortcutsActive(false);
     if (section !== "tasks") {
       if (tasksNavBadge.total > 0) {
         setXrayMatterId(null);
@@ -5788,7 +5709,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setTaskWorkbenchView("all");
     setProjectWikiActive(false);
-    setProjectToolsActive(false);
+    setProjectShortcutsActive(false);
     setXrayMatterId(null);
     setSelectedTaskId(null);
     setTasksRailRevealSeq((n) => n + 1);
@@ -5994,12 +5915,10 @@ export function AgentWorkspaceWindow({
         tools={bundle?.tools ?? []}
         companionToolRequest={companionToolRequest}
         onConsumeCompanionToolRequest={() => setCompanionToolRequest(null)}
-        onCompanionToolStateChange={({ toolId }) => setActiveCompanionToolId(toolId)}
         onMountedMatterChange={(mountedId) => {
           mountedMatterIdRef.current = mountedId;
           setMountedMatterId(mountedId);
         }}
-        onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
         onOpenGlobalTools={openGlobalToolsPage}
         onToolsChanged={() => { void loadBundle(); }}
       />
@@ -6514,7 +6433,6 @@ export function AgentWorkspaceWindow({
           <TasksView
             matters={matters}
             projects={projects}
-            tools={bundle?.tools ?? []}
             playbooks={agentPlaybooks}
             agents={bundle?.agents ?? []}
             channels={bundle?.channels ?? []}
@@ -6536,29 +6454,12 @@ export function AgentWorkspaceWindow({
             onShowAutomationsChange={(show) => setTaskWorkbenchView(show ? "automations" : "my_turn")}
             showWiki={projectWikiActive}
             onShowWikiChange={(show) => setProjectWikiActive(show)}
-            showTools={projectToolsActive}
-            onShowToolsChange={(show) => setProjectToolsActive(show)}
-            projectToolsLaunchRequest={projectToolsLaunchRequest}
-            activeCompanionToolId={activeCompanionToolId}
-            onSelectProjectTool={(projectId, toolId, mode) => {
-              if (mode === "companion") {
-                setCompanionToolRequest({ toolId, projectId, toggle: true, nonce: Date.now() });
-                return;
-              }
-              openProjectNav(projectId, { openTools: true, toolId });
-            }}
-            onOpenProjectShortcuts={(projectId) => {
-              openProjectNav(projectId, { openTools: true, toolsTab: "shortcuts" });
-            }}
-            onOpenProjectToolsMove={(projectId) => {
-              openProjectNav(projectId, { openTools: true, openMoveModal: true });
-            }}
+            showShortcuts={projectShortcutsActive}
+            onShowShortcutsChange={setProjectShortcutsActive}
             wikiRevealRequest={wikiRevealRequest}
             onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
             onOpenLink={openExternalLink}
             onCreateTaskFromWiki={({ projectId, initialText }) => openNewTaskModal(undefined, initialText, projectId)}
-            onCreateMicroTool={(projectId) => openNewMicroToolTask({ projectId })}
-            onGeneralizeMicroTool={(tool, sourceProject) => openGeneralizeMicroToolTask(tool, sourceProject)}
             onCreatePlaybook={(projectId) => {
               setPlaybookEditorDraft({
                 projectId,
@@ -6572,7 +6473,6 @@ export function AgentWorkspaceWindow({
             onDeletePlaybook={handleDeletePlaybook}
             onPlaybookToSchedule={(playbook) => openScheduleFromPlaybook(playbook)}
             onMovePlaybookProject={handleMovePlaybookProject}
-            onToolsChanged={() => { void loadBundle(); }}
             onProjectsChanged={() => { void loadBundle(); }}
             emptyGuide={!quickStartState.dismissed ? (
               <QuickStartGuideCard
@@ -6718,7 +6618,6 @@ export function AgentWorkspaceWindow({
             openShortcuts={pendingToolsShortcuts}
             onConsumeOpenShortcuts={() => setPendingToolsShortcuts(false)}
             onCreateMicroTool={() => openNewMicroToolTask()}
-            onGeneralizeMicroTool={(tool, sourceProject) => openGeneralizeMicroToolTask(tool, sourceProject)}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
             onCreatePlaybook={() => {
@@ -6734,7 +6633,7 @@ export function AgentWorkspaceWindow({
             onDeletePlaybook={handleDeletePlaybook}
             onPlaybookToSchedule={(playbook) => openScheduleFromPlaybook(playbook)}
             onMovePlaybookProject={handleMovePlaybookProject}
-            onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
+            onOpenProjectShortcuts={(projectId) => openProjectNav(projectId, { openShortcuts: true })}
             onShareTool={(tool) => openTemplateShareModal({ toolIds: [tool.id] })}
             onSharePlaybook={(playbook) => openTemplateShareModal({ playbookIds: [playbook.id] })}
           />
@@ -8360,11 +8259,7 @@ export function AgentWorkspaceWindow({
             submitLabel={submittingTask ? tr("派发中…", "Dispatching…") : (taskModalIntent === "micro_tool" ? tr("交给伙伴制作", "Assign to Partner") : tr("派发任务", "Dispatch Task"))}
             label={taskModalIntent === "micro_tool" ? tr("小工具需求", "Micro-Tool Spec") : tr("任务内容", "Task Details")}
             placeholder={taskModalIntent === "micro_tool"
-              ? (taskProjectId === "__project_bound__"
-                ? tr("描述你想做的小工具（可附样例文件或截图），伙伴完成后会自动出现在每个项目的「工具箱」，且各项目数据独立…", "Describe the Micro-Tool you want (attach sample files or screenshots). Once built, it appears in every project's Toolbox with isolated data per project…")
-                : selectedTaskProject
-                  ? tr("描述你想做的小工具（可附样例或截图），伙伴会在「{project}」的场景里试用…", "Describe the Micro-Tool (attach samples or screenshots). Your Partner will use {project} to test it…", { project: selectedTaskProject.name })
-                  : tr("描述你想做的本地小工具（可附样例文件或截图），伙伴会开发、测试并直接放进「工具」…", "Describe the local Micro-Tool you want (attach samples or screenshots). Your Partner will build, test, and add it directly to Tools…"))
+              ? tr("描述你想做的本地小工具（可附样例文件或截图），伙伴会开发、测试并直接放进「工具」…", "Describe the local Micro-Tool you want (attach samples or screenshots). Your Partner will build, test, and add it directly to Tools…")
               : tr("直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…", "Describe the task, background, or deliverables. Type / or @ to reference partners, files, and skills…")}
             pending={submittingTask}
             available={Boolean(bundle && activeAgents.length > 0 && !submittingTask)}
@@ -8388,34 +8283,18 @@ export function AgentWorkspaceWindow({
                     {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </CapsuleSelect>
                 )}
-                {activeProjects.length > 0 && (
+                {taskModalIntent === "task" && activeProjects.length > 0 && (
                   <CapsuleSelect
                     id="task-project"
                     className="pp-quick-task-chip"
                     variant="compact"
-                    aria-label={taskModalIntent === "micro_tool" ? tr("使用方式与试用项目", "Usage and Test Project") : tr("所属项目", "Project")}
-                    selectedLabel={
-                      taskModalIntent === "micro_tool" && taskProjectId === "__project_bound__"
-                        ? tr("按项目使用", "Use with Projects")
-                        : selectedTaskProject
-                          ? (taskModalIntent === "micro_tool" ? tr("在「{name}」试用", "Test in {name}", { name: selectedTaskProject.name }) : selectedTaskProject.name)
-                          : taskModalIntent === "micro_tool"
-                            ? tr("日常通用", "General")
-                            : taskProjectId === "auto"
-                              ? tr("自动归类", "Auto-categorize")
-                              : tr("未分类", "Unassigned")
-                    }
-                    value={
-                      taskModalIntent === "micro_tool" && taskProjectId === "__project_bound__"
-                        ? "__project_bound__"
-                        : selectedTaskProject
-                          ? taskProjectId
-                          : (taskModalIntent === "micro_tool" ? "" : (taskProjectId === "auto" ? "auto" : ""))
-                    }
+                    aria-label={tr("所属项目", "Project")}
+                    selectedLabel={selectedTaskProject?.name ?? (taskProjectId === "auto" ? tr("自动归类", "Auto-categorize") : tr("未分类", "Unassigned"))}
+                    value={selectedTaskProject ? taskProjectId : (taskProjectId === "auto" ? "auto" : "")}
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setTaskProjectId(nextId);
-                      if (nextId && nextId !== "auto" && nextId !== "__project_bound__" && !taskAssigneeId) {
+                      if (nextId && nextId !== "auto" && !taskAssigneeId) {
                         const chosen = activeProjects.find((p) => p.id === nextId);
                         if (chosen?.defaultAgentId && activeAgents.some((a) => a.id === chosen.defaultAgentId)) {
                           setTaskAssigneeId(chosen.defaultAgentId);
@@ -8423,23 +8302,11 @@ export function AgentWorkspaceWindow({
                       }
                     }}
                   >
-                    {taskModalIntent === "micro_tool" ? (
-                      <>
-                        <option value="">{tr("日常通用", "General")}</option>
-                        <option value="__project_bound__">{tr("按项目使用（数据独立）", "Use with Projects (separate data)")}</option>
-                        {activeProjects.map((p) => (
-                          <option key={p.id} value={p.id}>{tr("在「{name}」试用", "Test in {name}", { name: p.name })}</option>
-                        ))}
-                      </>
-                    ) : (
-                      <>
-                        <option value="auto">{tr("自动归类", "Auto-categorize")}</option>
-                        <option value="">{tr("未分类", "Unassigned")}</option>
-                        {activeProjects.map((p) => (
-                          <option key={p.id} value={p.id}>{p.name}</option>
-                        ))}
-                      </>
-                    )}
+                    <option value="auto">{tr("自动归类", "Auto-categorize")}</option>
+                    <option value="">{tr("未分类", "Unassigned")}</option>
+                    {activeProjects.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
                   </CapsuleSelect>
                 )}
                 {(() => {
@@ -9508,9 +9375,7 @@ export function AgentWorkspaceWindow({
             });
           }}
           onRunTool={(tool) => {
-            if (tool.projectId && projects.some((p) => p.id === tool.projectId)) {
-              openProjectNav(tool.projectId, { openTools: true, toolId: tool.id });
-            } else if (section === "tools") {
+            if (section === "tools") {
               setToolsLaunchRequest({ toolId: tool.id, nonce: Date.now() });
             } else {
               setActiveMicroToolId(tool.id);
@@ -9603,7 +9468,7 @@ export function AgentWorkspaceWindow({
           const proj = saved.projectId ? projects.find((p) => p.id === saved.projectId) : undefined;
           showDotWhisper(
             proj
-              ? tr("项目指令已保存到「{name} · 工具箱」", "Project Quick Action saved to \"{name} · Toolbox\"", { name: proj.name })
+              ? tr("已保存「{name}」的快捷指令", "Project Quick Action saved to \"{name} · Quick Actions\"", { name: proj.name })
               : tr("快捷指令已保存，在对话 / 与闪派中均可调用", "Quick Action saved — available in chat (/) and Quick Dispatch"),
           );
         }}

@@ -47,17 +47,14 @@ metadata:
    - **多文件插件包 / Python / 外部命令白名单 / 自定义图标**：必须在 `{{micro_tool_sources_dir}}/<slug>/` 内按 `.ktool` v2 规范组织 `manifest.json`、`command.mjs` 及附属脚本。A2UI 工具建议同时导出 `export default async function run(input, ctx)` 以支持伙伴无头调用。
 3. **编写清单与实现**：参照 `references/manifest-and-runtime.md` 写好 `manifest.json`（`schemaVersion: 2`、最小权限与 `exec` 白名单）和 `command.mjs`；需要交互面板时参照 `references/a2ui-components.md`。
 4. **沙箱自测**：
-   - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction?, waitForUpdateMs?, projectId? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（确认 `init` 为同步秒开、如需验证后台 `ctx.update(...)` 异步推送可传 `waitForUpdateMs`；只读 `ctx.keyline.*` 接口在沙盒试跑中实时可用，写操作会被安全拦截提示直至安装；同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
+   - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction?, waitForUpdateMs? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（确认 `init` 为同步秒开、如需验证后台 `ctx.update(...)` 异步推送可传 `waitForUpdateMs`；只读 `ctx.keyline.*` 接口在沙盒试跑中实时可用，写操作会被安全拦截提示直至安装；同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
    - 单文件草稿：传 `slug`、`title`、`code` 调用 `keyline_test_micro_tool`。
 5. **校验、安装到工作台与提交**：
-   - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir, projectId? })` 原生安装或升级（含高风险权限如 `process:exec` / `fs:write` / `net:write` / `keyline:*:write` / `keyline:tools:call` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
-   - 单文件包：调 `keyline_save_micro_tool({ ..., projectId? })` 直接上架（含高风险权限时同样自动走原生审批卡）。
-   - **工具使用方式**：
-     - `scopeMode: "project_bound"`：安装一次，在各项目中复用。安装时不传 `projectId`，运行或测试时传入当前项目。通过 `ctx.project` 获取项目上下文，本地数据由宿主按项目隔离。
-     - `scopeMode: "global"`（默认）：用于计算、格式转换等日常操作。
-     - 维护旧工具时保留其现有范围与数据路径。新工具使用上述两种方式，项目工具箱中的入口由用户管理。
+   - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir })` 原生安装或升级（含高风险权限如 `process:exec` / `fs:write` / `net:write` / `keyline:*:write` / `keyline:tools:call` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
+   - 单文件包：调 `keyline_save_micro_tool({ slug, title, code, ... })` 直接上架（含高风险权限时同样自动走原生审批卡）。
+   - 小工具独立安装，数据保存在工具自己的目录。需要处理指定任务、项目或文件时，使用用户选择的输入和获准的宿主接口，不依赖当前对话或项目。
    - 在 `{{micro_tool_sources_dir}}/<slug>/` 内做好该版本的 Git 提交。
 6. **交付、对话流嵌入与日常管理**：
-   - 导出可分享 `.ktool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示、切换使用方式（`set_scope`）或卸载调 `keyline_manage_tool`。
-   - 所有 A2UI 面板工具都可通过 `keyline_render_tool({ toolId, input, title?, projectId? })` 直接以交互小窗嵌入对话流（运行时 `ctx.presentation` 为 `"inline"`，独立面板/置顶窗为 `"panel"`），将返回的 `embedSnippet` 原样放入正文对应位置即可。
+   - 导出可分享 `.ktool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示或卸载调 `keyline_manage_tool`。
+   - 所有 A2UI 面板工具都可通过 `keyline_render_tool({ toolId, input, title? })` 直接以交互小窗嵌入对话流（运行时 `ctx.presentation` 为 `"inline"`，独立面板/置顶窗为 `"panel"`），将返回的 `embedSnippet` 原样放入正文对应位置即可。
    - 安装/升级后回复用户时附上返回的 `cardSnippet`（或 `[工具名](keyline://tool/<id>)`），并简明交代用法、源码目录和托管数据目录。

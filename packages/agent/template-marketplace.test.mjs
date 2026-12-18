@@ -254,9 +254,9 @@ test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RP
     /未找到模板/,
   );
 
-  // 3. Offline .kpack keeps reusable tool usage without a project association
+  // 3. Offline .kpack installs a standalone tool, even when the source uses an older registry.
   const tool = createSampleCustomMicroTool(store, dir);
-  store.workspace.setToolScope(tool.id, "project_bound");
+  store.db.prepare("UPDATE tool_registry SET scope_mode = 'project_bound' WHERE id = ?").run(tool.id);
   const exported = await engine.handle("marketplace_export_kpack", {
     title: "本地小工具包",
     summary: "离线导出的示例小工具",
@@ -288,7 +288,7 @@ test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RP
   assert.equal(installRes.created.tools.length, 1);
   assert.equal(installRes.created.tools[0].slug, "hello-calc");
   const installedTool = targetStore.workspace.getTool(installRes.created.tools[0].id);
-  assert.equal(installedTool.scopeMode, "project_bound");
+  assert.equal(installedTool.scopeMode, "global");
   assert.equal(installedTool.projectId, undefined);
 
   const installedList = await targetEngine.handle("marketplace_installed_list", {});

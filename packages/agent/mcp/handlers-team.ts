@@ -947,22 +947,13 @@ export async function handleTeamMcpTool(
           for (const field of fields) {
             validateToolSecretKeyName(field.targetKey ?? field.id);
           }
-          const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
-            ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
-          const explicitProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
-          const projectScope = tool.scopeMode === "project_bound"
-            ? (explicitProjectId ?? grantProjectId ?? undefined)
-            : undefined;
           target = {
             kind: "tool_secret",
             toolId: tool.id,
             toolSlug: tool.slug,
             toolTitle: tool.title,
-            ...(projectScope ? { projectScope } : {}),
           };
-          targetSummary = projectScope
-            ? `Keyline 工具密钥库 · ${tool.title}（${tool.slug} · 项目隔离）`
-            : `Keyline 工具密钥库 · ${tool.title}（${tool.slug}）`;
+          targetSummary = `Keyline 工具密钥库 · ${tool.title}（${tool.slug}）`;
         } else if (targetKind === "keychain_generic") {
           const service = String(args.service ?? "").trim();
           const account = String(args.account ?? "").trim();

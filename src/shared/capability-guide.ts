@@ -65,8 +65,8 @@ export const CAPABILITY_GUIDE_ITEMS: readonly CapabilityGuideItem[] = [
     },
     get summary() {
       return tr(
-        "把常用 AI 提问存成一键模板；支持日常通用、限定飞书等指定应用，或归入项目工具箱。",
-        "Save frequent AI prompts as one-click templates—general use, app-specific (such as Feishu), or in a project's toolbox.",
+        "把常用 AI 提问存成一键模板，可以限定应用或项目。",
+        "Save frequent AI prompts as one-click templates for any app or a specific app or project.",
       );
     },
     get examples(): readonly CapabilityGuideExample[] {
@@ -100,21 +100,21 @@ export const CAPABILITY_GUIDE_ITEMS: readonly CapabilityGuideItem[] = [
     },
     get summary() {
       return tr(
-        "离线秒开的本地小工具，不消耗 AI 额度；支持日常通用、单项目专属和多项目复用。",
-        "Instant offline local micro-tools using zero AI quota—available globally, per-project, or shared across projects.",
+        "本地运行的小工具，不消耗 AI 额度。安装一次，随时从工具台、浮窗或对话中打开。",
+        "Local tools use no AI quota. Install once and open from Tools, the Launcher, or a conversation.",
       );
     },
     get examples(): readonly CapabilityGuideExample[] {
       return [
-        { scope: tr("日常通用", "Everyday"), label: tr("JSON 格式化 / 剪贴板历史", "JSON Formatter / Clipboard History") },
-        { scope: tr("单项目专属", "Single-Project"), label: tr("业务项目的发布前检查面板", "Pre-release checklist panel for a project") },
-        { scope: tr("多项目复用", "Multi-Project"), label: tr("Git 分支管理看板（各项目数据独立）", "Git branch board (isolated data per project)") },
+        { scope: tr("文本", "Text"), label: tr("JSON 格式化", "JSON formatter") },
+        { scope: tr("运营", "Operations"), label: tr("活动报名统计", "Event registration tracker") },
+        { scope: tr("开发", "Development"), label: tr("Git 分支管理看板", "Git branch board") },
       ];
     },
     get entryItems(): readonly (readonly CapabilityGuideEntrySegment[])[] {
       return [
         [{ text: tr("工具台", "Tools Hub") }],
-        [{ text: tr("项目工具箱", "Project Toolbox") }],
+        [{ text: tr("对话中的小工具链接", "Micro-Tool links in conversations") }],
         [{ text: tr("浮窗自动命中", "Launcher Auto-Match") }],
         [{ text: tr("置顶小窗", "Pinned Mini-Window") }],
       ];
