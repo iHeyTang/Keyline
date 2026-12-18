@@ -577,6 +577,13 @@ export function WorkspaceDiffPanel({
           <div className="pp-diff-header">
             <div className="pp-diff-header-lead">
               <span className="pp-diff-title">{panelTitle}</span>
+              {summary?.isMultiRepo && summary.repos && summary.repos.length > 0 && (
+                <span className="pp-diff-status-tag" data-tone="mod" title={summary.repos.map((r) => `${r.name}${r.branch ? ` (${r.branch})` : ""}`).join(" · ")}>
+                  {tr("多仓 · {count} 仓", "Multi-repo · {count}", {
+                    count: summary.repos.filter((r) => r.fileCount > 0).length || summary.repos.length,
+                  })}
+                </span>
+              )}
               {summary && summary.files.length > 0 && (
                 <span className="pp-diff-stats">
                   <span>{tr("{count} 个文件", summary.files.length === 1 ? "{count} file" : "{count} files", { count: summary.files.length })}</span>
@@ -784,8 +791,15 @@ export function WorkspaceDiffPanel({
                           onClick={() => toggleExpand(file.path)}
                         >
                           <span className="pp-diff-chev" data-open={isExpanded || undefined} aria-hidden="true">›</span>
+                          {file.repoName && (
+                            <span className="pp-diff-status-tag" data-tone="mod" title={file.repoName}>{file.repoName}</span>
+                          )}
                           <span className="pp-diff-status-tag" data-tone={meta.tone}>{meta.label}</span>
-                          <span className="pp-diff-file-path" title={file.path}>{file.path}</span>
+                          <span className="pp-diff-file-path" title={file.path}>
+                            {file.repoName && file.path.startsWith(`${file.repoName}/`)
+                              ? file.path.slice(file.repoName.length + 1)
+                              : file.path}
+                          </span>
                           {fileNoteCount > 0 && (
                             <span
                               className="kl-review-dock-count"

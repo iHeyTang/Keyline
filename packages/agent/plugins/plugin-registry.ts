@@ -516,11 +516,17 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
       const id = typeof item.id === "string" ? item.id.trim() : "";
       if (!SAFE_ID_RE.test(id)) throw new Error(`statusBadges.id 非法：${id}`);
       const slot = item.slot === "matter.header" ? "matter.header" : "desk.header";
+      const targetPanelId = typeof item.targetPanelId === "string" && SAFE_ID_RE.test(item.targetPanelId.trim())
+        ? item.targetPanelId.trim()
+        : undefined;
+      const tone = item.tone === "ok" || item.tone === "warn" || item.tone === "accent" ? item.tone : undefined;
       return {
         id,
         slot,
         ...(typeof item.label === "string" && item.label.trim() ? { label: item.label.trim().slice(0, 48) } : {}),
         ...(typeof item.when === "string" && item.when.trim() ? { when: item.when.trim().slice(0, 256) } : {}),
+        ...(targetPanelId ? { targetPanelId } : {}),
+        ...(tone ? { tone } : {}),
       };
     });
     contributes.statusBadges = badges;
@@ -1162,6 +1168,32 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
     },
     closeDrawer: function() {
       postHost({ type: "host_action", action: "close_drawer" });
+    },
+    openPanel: function(targetSlug, targetPanelId) {
+      postHost({
+        type: "host_action",
+        action: "open_panel",
+        targetSlug: String(targetSlug || PLUGIN_SLUG),
+        targetPanelId: String(targetPanelId || "")
+      });
+    },
+    revealPath: function(targetPath) {
+      postHost({ type: "host_action", action: "reveal_path", path: String(targetPath || "") });
+    },
+    refreshWorkspace: function() {
+      postHost({ type: "host_action", action: "refresh_workspace" });
+    },
+    bindMatterWorkspace: function(workspacePath) {
+      var id = seq++;
+      return new Promise(function(resolve, reject) {
+        pending.set(id, { resolve: resolve, reject: reject });
+        postHost({
+          type: "host_request",
+          id: id,
+          action: "bind_matter_workspace",
+          workspacePath: workspacePath === null || workspacePath === undefined ? null : String(workspacePath)
+        });
+      });
     }
   };
 
@@ -2329,6 +2361,33 @@ export class KeylinePluginRegistry {
           targetPanelId: act.targetPanelId,
           rpcMethod: act.rpcMethod ?? "action.invoke",
           tone: act.tone ?? "default",
+        });
+      }
+
+      for (const badge of manifest.contributes.statusBadges ?? []) {
+        if (!badge.targetPanelId) continue;
+        if (!evaluateWhenClause(badge.when, snapshot)) continue;
+        const alreadyDynamic = badges.some(
+          (existing) => existing.pluginSlug === slug && (existing.id === badge.id || existing.id.startsWith(`${badge.id}:`)),
+        );
+        if (alreadyDynamic) continue;
+        const rawLabel = badge.label || manifest.shortName || manifest.name;
+        const label = rawLabel
+          .replaceAll("{worktreeGroup}", snapshot.worktreeGroupName || "")
+          .replaceAll("{subRepoCount}", snapshot.subRepoCount ? String(snapshot.subRepoCount) : "")
+          .replace(/\s+·\s*$/, "")
+          .trim();
+        if (!label) continue;
+        badges.push({
+          id: badge.id,
+          pluginSlug: slug,
+          label,
+          tone: badge.tone ?? (snapshot.usedWorktree ? "accent" : "neutral"),
+          action: {
+            kind: "open_panel",
+            pluginSlug: slug,
+            panelId: badge.targetPanelId,
+          },
         });
       }
     }

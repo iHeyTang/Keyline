@@ -753,6 +753,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "matter_workspace_diff"
         | "matter_workspace_apply"
         | "matter_workspace_discard"
+        | "matter_set_workspace_path"
         | "matter_workspace_delivery_profile"
         | "matter_workspace_create_pr"
         | "matter_workspace_ci_checks"
@@ -2297,6 +2298,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_workspace_diff",
     "matter_workspace_apply",
     "matter_workspace_discard",
+    "matter_set_workspace_path",
     "matter_workspace_delivery_profile",
     "matter_workspace_create_pr",
     "matter_workspace_ci_checks",

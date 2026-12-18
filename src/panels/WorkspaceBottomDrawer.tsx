@@ -34,6 +34,7 @@ export interface UseWorkspacePluginContributionsOptions {
   channelId?: string;
   hasDiffConflicts?: boolean;
   refreshSeq?: number;
+  onOpenSidebarPanel?: (pluginSlug: string, panelId: string) => void;
 }
 
 export function useWorkspacePluginContributions({
@@ -43,6 +44,7 @@ export function useWorkspacePluginContributions({
   channelId,
   hasDiffConflicts = false,
   refreshSeq = 0,
+  onOpenSidebarPanel,
 }: UseWorkspacePluginContributionsOptions) {
   const locale = useLocale();
   const [data, setData] = useState<WorkspacePluginContributionsResponse | null>(null);
@@ -125,10 +127,15 @@ export function useWorkspacePluginContributions({
   }, [bottomPanels.length]);
 
   const openPanel = useCallback((pluginSlug: string, panelId: string) => {
+    const isSidebar = sidebarPanels.some((p) => p.pluginSlug === pluginSlug && p.panelId === panelId);
+    if (isSidebar && onOpenSidebarPanel) {
+      onOpenSidebarPanel(pluginSlug, panelId);
+      return;
+    }
     const key = `${pluginSlug}:${panelId}`;
     setActiveBottomPanelKey(key);
     setDrawerOpen(true);
-  }, []);
+  }, [sidebarPanels, onOpenSidebarPanel]);
 
   const triggerContextAction = useCallback(async (
     action: ResolvedContextActionContribution,
@@ -251,6 +258,9 @@ export interface WorkspaceBottomDrawerProps {
   onToggleOpen: (next: boolean) => void;
   onSelectPanelKey: (key: string) => void;
   onOpenBrowserUrl?: (url: string, title?: string) => void;
+  onOpenPanel?: (pluginSlug: string, panelId: string) => void;
+  onBindMatterWorkspace?: (workspacePath: string | null) => Promise<unknown>;
+  onRefreshWorkspace?: () => void;
 }
 
 export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
@@ -261,6 +271,9 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
   onToggleOpen,
   onSelectPanelKey,
   onOpenBrowserUrl,
+  onOpenPanel,
+  onBindMatterWorkspace,
+  onRefreshWorkspace,
 }: WorkspaceBottomDrawerProps) {
   const { tr } = useI18n();
   const defaultHeight = panels[0]?.defaultHeight ?? 310;
@@ -418,6 +431,9 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
                   visible={isVisible}
                   onOpenBrowserUrl={onOpenBrowserUrl}
                   onCloseDrawer={() => onToggleOpen(false)}
+                  onOpenPanel={onOpenPanel}
+                  onBindMatterWorkspace={onBindMatterWorkspace}
+                  onRefreshWorkspace={onRefreshWorkspace}
                 />
               </div>
             );

@@ -131,6 +131,8 @@ export function buildWhenContext(snapshot: WorkspaceContextSnapshot): Record<str
     "backend.isRemote": isRemote,
     "backend.isContainer": snapshot.backendIsolation === "container",
     "workspace.hasCwd": hasCwd,
+    "workspace.isMultiRepo": Boolean(snapshot.isMultiRepo),
+    "workspace.hasWorktreeGroup": Boolean(snapshot.worktreeGroupName),
     "workspace.hasEnv": Object.keys(snapshot.env ?? {}).length > 0,
     "workspace.hasBadges": snapshot.statusBadges.length > 0,
   };

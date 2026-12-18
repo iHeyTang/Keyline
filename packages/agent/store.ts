@@ -2267,6 +2267,23 @@ export class AgentStore {
     return this.buildMatterSummary(updated, true);
   }
 
+  setMatterWorkspacePath(taskOrRootId: string, workspacePath: string | null): MatterSummary {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const cleanPath = workspacePath && workspacePath.trim() ? resolve(workspacePath.trim()) : null;
+    if (cleanPath) {
+      if (!existsSync(cleanPath)) {
+        throw new Error(`目标工作区目录不存在：${cleanPath}`);
+      }
+      if (!statSync(cleanPath).isDirectory()) {
+        throw new Error(`目标路径不是目录：${cleanPath}`);
+      }
+    }
+    const updated = this.background.setMatterWorkspacePath(rootId, cleanPath);
+    if (!updated) throw new Error("找不到这项任务。");
+    return this.buildMatterSummary(updated, true);
+  }
+
   renameMatter(taskOrRootId: string, title: string): MatterSummary {
     const target = this.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
