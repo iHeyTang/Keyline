@@ -15,6 +15,7 @@ import {
   groupPendingInboxItems,
   resolveInboxItemSource,
   type ApprovalResolveExtra,
+  type ApprovalResolveOutcome,
   type InboxPendingGroup,
   type InboxSourceKind,
   type InboxSourceMeta,
@@ -158,7 +159,7 @@ export function InboxView({
     chosenOptionId?: string,
     note?: string,
     extra?: ApprovalResolveExtra,
-  ) => Promise<void> | void;
+  ) => Promise<ApprovalResolveOutcome | void> | void;
   onOpenMatter: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string }) => void;
   onOpenChannel: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onOpenLink: (url: string) => void;

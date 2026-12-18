@@ -1829,4 +1829,108 @@ describe("Part D: Unified Delayed Single-Channel Remote Approval Routing", () =>
       store.close();
     }
   });
+
+  it("keeps external_send approval pending when outbound delivery fails and allows retrying approve_and_auto_send", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kl-ext-send-atomic-"));
+    const dbPath = join(dir, "agent.sqlite");
+    const store = new AgentStore(dbPath);
+    const engine = new AgentEngine(store, async () => { throw new Error("unused"); }, () => {});
+    try {
+      let shouldFailSend = true;
+      const sentFeishu = [];
+      await withMockFetch(async (url, init) => {
+        if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+          return new Response(JSON.stringify({ code: 0, tenant_access_token: "tok_atomic", expire: 7200 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.pathname === "/open-apis/im/v1/messages") {
+          if (shouldFailSend) {
+            return new Response(JSON.stringify({ code: 40001, msg: "idempotency_key_required" }), {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          sentFeishu.push(JSON.parse(String(init?.body ?? "{}")));
+          return new Response(JSON.stringify({ code: 0, data: { message_id: `om_atomic_${sentFeishu.length}` } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ code: 0, data: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }, async () => {
+        const partner = store.workspace.listAgents(false)[0];
+        const conn = await engine.connectors.upsertPartnerConnector({
+          agentId: partner.id,
+          platform: "feishu",
+          identityKind: "bot",
+          label: "飞书原子重试通道",
+          enabled: false,
+          config: { domain: "https://open.feishu.cn", ownerOpenIds: ["ou_boss"] },
+          secrets: { appId: "cli_atomic", appSecret: "sec_atomic" },
+          scope: { allowDm: true, dmPolicy: "open" },
+          outboundPolicy: "require_approval",
+        });
+
+        const approval = await engine.handle("approval_create", {
+          channelId: "channel:general",
+          agentId: partner.id,
+          actionKind: "external_send",
+          title: "确认发送回复：余闲",
+          summary: "你好，有什么可以帮你？",
+          options: [
+            { id: "approve_send", label: "批准发送", tone: "primary" },
+            { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
+            { id: "reject", label: "取消发送", tone: "destructive" },
+          ],
+          detail: {
+            endpointId: conn.endpoint.id,
+            bindingId: conn.binding.id,
+            externalChatId: "oc_peer_dm",
+            sourceKind: "peer_dm",
+            text: "你好，有什么可以帮你？",
+          },
+        });
+
+        // 1. First attempt fails -> error propagates, approval MUST stay pending, binding stays require_approval
+        await assert.rejects(
+          () => engine.handle("approval_resolve", {
+            approvalId: approval.id,
+            status: "approved",
+            chosenOptionId: "approve_and_auto_send",
+          }),
+          /idempotency_key_required|400/,
+        );
+        const afterFailure = store.workspace.getApproval(approval.id);
+        assert.equal(afterFailure.status, "pending", "failed external send must not finalize approval as approved");
+        assert.equal(store.connectors.getBinding(conn.binding.id)?.outboundPolicy, "require_approval");
+
+        // 2. Retry after send recovers -> delivers, resolves approval, and enables auto_in_allowlist
+        shouldFailSend = false;
+        const retryResult = await engine.handle("approval_resolve", {
+          approvalId: approval.id,
+          status: "approved",
+          chosenOptionId: "approve_and_auto_send",
+        });
+        assert.equal(retryResult.status, "approved");
+        assert.equal(retryResult.chosenOptionId, "approve_and_auto_send");
+        assert.equal(retryResult.delivery?.autoSendEnabled, true);
+        assert.equal(sentFeishu.length, 1);
+        assert.equal(store.workspace.getApproval(approval.id).status, "approved");
+        assert.equal(store.connectors.getBinding(conn.binding.id)?.outboundPolicy, "auto_in_allowlist");
+
+        // 3. Also verify channel_workspace_bundle includes connectorPlatforms metadata
+        const bundle = await engine.handle("channel_workspace_bundle", { channelId: "channel:general" });
+        assert.ok(Array.isArray(bundle.connectorPlatforms), "channel_workspace_bundle must expose connectorPlatforms");
+        assert.ok(bundle.connectorPlatforms.some((m) => m.platform === "feishu"));
+      });
+    } finally {
+      engine.close();
+      store.close();
+    }
+  });
 });

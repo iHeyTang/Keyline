@@ -1801,7 +1801,8 @@
   border-color: rgba(14, 124, 123, 0.2);
 }
 
-.pp-origin-pill[data-platform="wechat"] {
+.pp-origin-pill[data-platform="wechat"],
+.pp-origin-pill[data-platform="ext:agent-wechat"] {
   color: #06964b;
   background: rgba(7, 193, 96, 0.1);
   border-color: rgba(7, 193, 96, 0.22);
@@ -1874,7 +1875,8 @@
   border-color: rgba(22, 104, 220, 0.16);
 }
 
-.pp-conv-scope-tag[data-platform="wechat"] {
+.pp-conv-scope-tag[data-platform="wechat"],
+.pp-conv-scope-tag[data-platform="ext:agent-wechat"] {
   color: #06964b;
   background: rgba(7, 193, 96, 0.1);
   border-color: rgba(7, 193, 96, 0.22);
@@ -2183,7 +2185,8 @@
   border-color: rgba(14, 124, 123, 0.22);
 }
 
-.pp-ext-switcher-trigger[data-platform="wechat"] {
+.pp-ext-switcher-trigger[data-platform="wechat"],
+.pp-ext-switcher-trigger[data-platform="ext:agent-wechat"] {
   color: #06964b;
   background: rgba(7, 193, 96, 0.1);
   border-color: rgba(7, 193, 96, 0.24);
@@ -2515,8 +2518,11 @@
   }
 
   :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="wechat"],
+  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="ext:agent-wechat"],
   :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="wechat"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wechat"] {
+  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="ext:agent-wechat"],
+  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wechat"],
+  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="ext:agent-wechat"] {
     color: #4ade80;
     background: rgba(34, 197, 94, 0.16);
     border-color: rgba(74, 222, 128, 0.3);
@@ -2606,8 +2612,11 @@
 }
 
 :root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="wechat"],
+:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="ext:agent-wechat"],
 :root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="wechat"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wechat"] {
+:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="ext:agent-wechat"],
+:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wechat"],
+:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="ext:agent-wechat"] {
   color: #4ade80;
   background: rgba(34, 197, 94, 0.16);
   border-color: rgba(74, 222, 128, 0.3);

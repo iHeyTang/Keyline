@@ -120,6 +120,8 @@ const PLATFORM_LOGOS: Record<string, string> = {
   github: githubLogoUrl,
   feishu: feishuLogoUrl,
   wechat: wechatLogoUrl,
+  "ext:agent-wechat": wechatLogoUrl,
+  "ext:keyline-connector-agent-wechat": wechatLogoUrl,
   wecom: wecomLogoUrl,
   dingtalk: dingtalkLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,

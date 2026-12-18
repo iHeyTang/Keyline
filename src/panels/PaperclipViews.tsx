@@ -72,6 +72,7 @@ import {
   resolveApprovalOptions,
   resolveInboxItemSource,
   type ApprovalResolveExtra,
+  type ApprovalResolveOutcome,
 } from "../shared/approval-presentation";
 import { StreamCard, StreamCardPill } from "../shared/StreamCard";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
@@ -226,7 +227,7 @@ export function DecisionCard({
     chosenOptionId?: string,
     note?: string,
     extra?: ApprovalResolveExtra,
-  ) => Promise<void> | void;
+  ) => Promise<ApprovalResolveOutcome | void> | void;
   onOpenMatter?: (rootTaskId: string) => void;
   onOpenLink?: (href: string) => void;
 }) {
@@ -280,7 +281,10 @@ export function DecisionCard({
       ? { rememberPreference: true }
       : undefined;
     try {
-      await onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote, extra);
+      const outcome = await onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote, extra);
+      if (outcome && typeof outcome === "object" && "ok" in outcome && !outcome.ok) {
+        return;
+      }
       setNote("");
       setRememberPreference(false);
       setEditingDraft(false);
@@ -379,7 +383,7 @@ export function DecisionCard({
         <SecretBlindInputForm
           approval={approval}
           secretMeta={meta.secretInput}
-          onCancel={() => onResolve(approval.id, "rejected", "cancel")}
+          onCancel={async () => { await onResolve(approval.id, "rejected", "cancel"); }}
           onOpenLink={onOpenLink}
         />
       ) : (
@@ -670,7 +674,7 @@ export const TasksView = memo(function TasksView({
     chosenOptionId?: string,
     note?: string,
     extra?: ApprovalResolveExtra,
-  ) => void;
+  ) => Promise<ApprovalResolveOutcome | void> | void;
   onCreateTask: (assigneeId?: string, projectId?: string) => void;
   onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;

@@ -315,6 +315,7 @@ export const AgentComposer = memo(function AgentComposer({
   runActions,
   showStop,
   notice,
+  onDismissNotice,
   recipient,
   mentionAgents = [],
   mentionPartnerMap,
@@ -352,6 +353,7 @@ export const AgentComposer = memo(function AgentComposer({
   runActions?: ReactNode;
   showStop: boolean;
   notice?: string;
+  onDismissNotice?: () => void;
   recipient?: string;
   mentionAgents?: MentionableAgent[];
   mentionPartnerMap?: ReadonlyMap<string, Partial<PartnerIdentityLike>>;
@@ -1334,7 +1336,7 @@ export const AgentComposer = memo(function AgentComposer({
         <div className="agent-composer-notice-card" role="alert">
           <span className="agent-composer-notice-dot" aria-hidden="true" />
           <span className="agent-composer-notice-text">{activeNoticeText}</span>
-          {error && (
+          {(error || (notice && onDismissNotice)) && (
             <Tooltip content={tr("关闭提示", "Dismiss notice")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
@@ -1345,6 +1347,7 @@ export const AgentComposer = memo(function AgentComposer({
                 onClick={() => {
                   setError("");
                   voice.clearError();
+                  onDismissNotice?.();
                 }}
               >
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">

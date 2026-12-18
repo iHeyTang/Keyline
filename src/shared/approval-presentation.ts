@@ -28,6 +28,10 @@ export interface ApprovalResolveExtra {
   preferenceText?: string;
 }
 
+export type ApprovalResolveOutcome =
+  | { ok: true }
+  | { ok: false; error: string };
+
 export const DECISION_QUESTION_KIND_LABELS: Record<DecisionQuestionKind, string> = {
   get judgment() {
     return tr("判断题", "Yes/No");

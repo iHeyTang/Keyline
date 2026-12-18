@@ -29,6 +29,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type {
   ConnectorPlatform,
+  ConnectorPlatformMeta,
   ExternalChannelLink,
   PartnerConnectorRecord,
 } from "../../packages/agent/connectors/types.ts";
@@ -76,6 +77,7 @@ export interface WorkspaceBundle {
   githubWatchers?: GitHubWatcher[];
   signalFlows?: SignalFlowRule[];
   connectors?: PartnerConnectorRecord[];
+  connectorPlatforms?: ConnectorPlatformMeta[];
   endpoints?: PlatformEndpoint[];
   externalChannelLinks?: ExternalChannelLink[];
   tools?: ToolRegistryRecord[];
@@ -295,6 +297,8 @@ export const CONNECTOR_PLATFORM_LOGO_URLS: Record<string, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
+  "ext:agent-wechat": wechatLogoUrl,
+  "ext:keyline-connector-agent-wechat": wechatLogoUrl,
   wecom: wecomLogoUrl,
   github: githubLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
@@ -318,13 +322,15 @@ export function ExternalPlatformIcon({
   platformKey,
   scopeKind,
   size = 14,
+  iconUrl,
 }: {
   platformKey: ConnectorPlatform | "external";
   scopeKind: ExternalOriginScopeKind;
   size?: number;
+  iconUrl?: string;
 }) {
   if (platformKey !== "external") {
-    const logoSrc = CONNECTOR_PLATFORM_LOGO_URLS[platformKey] ?? makeExtensionMonogramSvg(platformKey);
+    const logoSrc = iconUrl || CONNECTOR_PLATFORM_LOGO_URLS[platformKey] || makeExtensionMonogramSvg(platformKey);
     return (
       <img
         src={logoSrc}

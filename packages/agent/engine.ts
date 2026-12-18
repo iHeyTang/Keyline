@@ -658,6 +658,7 @@ export class AgentEngine {
   private lastAdaptivePolicyCurateAt = 0;
   private readonly quickRuntimeHealth = new Map<string, { consecutiveFailures: number; cooldownUntil: number; reason?: string }>();
   private readonly runEphemeralSecretHandles = new Map<string, Set<string>>();
+  private readonly inFlightExternalSendApprovals = new Set<string>();
   private readonly curatingOverviewMatterIds = new Set<string>();
   private readonly overviewCurationControllers = new Map<string, AbortController>();
   private readonly pendingOverviewRecurate = new Map<string, { sourceTaskId?: string; fullHistory?: boolean; userInstruction?: string; allowModifyUserLocked?: boolean }>();
@@ -4228,6 +4229,7 @@ export class AgentEngine {
           githubWatchers: this.store.background.listGitHubWatchers(orgScope),
           signalFlows: this.store.signalFlows.listFlows({ orgId: orgScope }),
           connectors: this.store.connectors.listPartnerConnectors(),
+          connectorPlatforms: this.connectors.listPlatformCatalog({ includeSidecarProbe: false }),
           endpoints: this.store.connectors.listEndpoints(),
           externalChannelLinks: this.store.connectors.listChannelLinksByChannelIds(channels.map((c) => c.id)),
           activity: this.store.workspace.listActivityFeed(40, orgScope),
@@ -13876,6 +13878,66 @@ export class AgentEngine {
       }
     }
     const safeNote = isSecretInput ? undefined : params.note;
+    const isConnectorExternalSendBefore = pendingBefore?.actionKind === "external_send"
+      && typeof pendingBefore.detail?.endpointId === "string"
+      && Boolean(pendingBefore.detail.endpointId.trim())
+      && typeof pendingBefore.detail?.externalChatId === "string"
+      && Boolean(pendingBefore.detail.externalChatId.trim());
+    if (
+      isConnectorExternalSendBefore
+      && pendingBefore.status === "pending"
+      && params.status === "approved"
+      && params.chosenOptionId !== "reject"
+    ) {
+      if (this.inFlightExternalSendApprovals.has(params.approvalId)) {
+        throw new Error("正在发送这条审批消息，请稍候…");
+      }
+      this.inFlightExternalSendApprovals.add(params.approvalId);
+      // On desktop, the approval modal lets users edit the message body via `note` / `overrideText`.
+      // On mobile, `note` is an approval comment (e.g. "批准 没问题") so preserve the drafted outbound text unless overrideText is explicit.
+      const overrideText = params.overrideText?.trim()
+        || (source === "desktop" && params.note?.trim() ? params.note.trim() : undefined);
+      const enableAutoSend = params.chosenOptionId === "approve_and_auto_send";
+      return this.connectors.handleApprovedExternalSend(
+        pendingBefore.detail,
+        overrideText,
+        { enableAutoSend, agentId: pendingBefore.agentId },
+      ).then((delivery) => {
+        const resolved = this.orchestrator.resolveApproval(
+          params.approvalId,
+          params.status,
+          safeNote,
+          params.chosenOptionId,
+          source,
+          rememberedPreference ? { rememberedPreference } : undefined,
+        );
+        this.recordMcpElicitationApprovalSideEffect(resolved, source);
+        this.recordRuntimeCommandApprovalSideEffect(resolved, source);
+        this.learnFromResolvedApproval(resolved);
+        this.store.audit.record({
+          category: "external_send",
+          action: `${resolved.actionKind}:${params.status}`,
+          actorType: "user",
+          actorId: resolved.agentId,
+          taskId: resolved.taskId,
+          runId: resolved.runId,
+          target: resolved.title,
+          riskLevel: "medium",
+          outcome: "approved",
+          detail: {
+            approvalId: resolved.id,
+            source,
+            ...(params.chosenOptionId ? { chosenOptionId: params.chosenOptionId } : {}),
+            ...(delivery.externalMessageId ? { externalMessageId: delivery.externalMessageId } : {}),
+            ...(delivery.autoSendEnabled ? { autoSendEnabled: true } : {}),
+          },
+        });
+        this.publish(this.snapshot(undefined, resolved.channelId));
+        return { ...resolved, delivery, ...(rememberedPreference ? { rememberedPreference } : {}) };
+      }).finally(() => {
+        this.inFlightExternalSendApprovals.delete(params.approvalId);
+      });
+    }
     const hadAnyWaiter = this.orchestrator.hasWaiter(params.approvalId);
     const hadLiveWaiter = this.orchestrator.hasLiveWaiter(params.approvalId);
     const resolved = this.orchestrator.resolveApproval(
@@ -14029,30 +14091,6 @@ export class AgentEngine {
       scheduleDetachedChatResume();
       return resolved;
     }
-    const isConnectorExternalSend = resolved.actionKind === "external_send"
-      && typeof resolved.detail?.endpointId === "string"
-      && Boolean(resolved.detail.endpointId.trim())
-      && typeof resolved.detail?.externalChatId === "string"
-      && Boolean(resolved.detail.externalChatId.trim());
-    if (
-      isConnectorExternalSend
-      && resolved.status === "approved"
-      && resolved.chosenOptionId !== "reject"
-    ) {
-      // On desktop, the approval modal lets users edit the message body via `note` / `overrideText`.
-      // On mobile, `note` is an approval comment (e.g. "批准 没问题") so preserve the drafted outbound text unless overrideText is explicit.
-      const overrideText = params.overrideText?.trim()
-        || (source === "desktop" && params.note?.trim() ? params.note.trim() : undefined);
-      const enableAutoSend = resolved.chosenOptionId === "approve_and_auto_send";
-      return this.connectors.handleApprovedExternalSend(
-        resolved.detail,
-        overrideText,
-        { enableAutoSend, agentId: resolved.agentId },
-      ).then((delivery) => {
-        this.publish(this.snapshot(undefined, resolved.channelId));
-        return { ...resolved, delivery, ...(rememberedPreference ? { rememberedPreference } : {}) };
-      });
-    }
     if (resolved.actionKind === "owner_escalation" && resolved.status === "approved") {
       this.tickBackground();
     }
@@ -14082,8 +14120,12 @@ export class AgentEngine {
 
     const platName = platformDisplayName(payload.event.platform);
     const senderLabel = payload.event.senderName || payload.event.senderOpenId || "外部用户";
-    const cleanChatTitle = payload.channelLink.externalTitle
-      .replace(/^\[(?:飞书|钉钉|Reddit|Lark|Feishu|DingTalk)\]\s*/i, "")
+    const rawExternalTitle = payload.channelLink.externalTitle.trim();
+    const withoutDynamicPrefix = platName && rawExternalTitle.startsWith(`[${platName}]`)
+      ? rawExternalTitle.slice(platName.length + 2).trim()
+      : rawExternalTitle;
+    const cleanChatTitle = withoutDynamicPrefix
+      .replace(/^\[(?:飞书|钉钉|微信(?:插件)?|企业微信|企微|Reddit|Lark|Feishu|DingTalk|WeChat(?:\s+Plugin)?|WeCom)\]\s*/i, "")
       .trim();
     const externalOrigin: MessageExternalOrigin = {
       platform: payload.event.platform,
