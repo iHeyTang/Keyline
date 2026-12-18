@@ -5,7 +5,18 @@
  * Usage:
  *   node scripts/keyline-cli.mjs status [--json]
  *   node scripts/keyline-cli.mjs task "帮我检查生产日志" [--title "..."] [--project "<id>"] [--json]
+ *   node scripts/keyline-cli.mjs plugin list [--json]
+ *   node scripts/keyline-cli.mjs plugin inspect <file.kplugin|dir> [--json]
+ *   node scripts/keyline-cli.mjs plugin install <file.kplugin|dir> [--disable] [--json]
+ *   node scripts/keyline-cli.mjs plugin enable <slug> [--json]
+ *   node scripts/keyline-cli.mjs plugin disable <slug> [--json]
+ *   node scripts/keyline-cli.mjs plugin uninstall <slug> [--purge-data] [--json]
+ *   node scripts/keyline-cli.mjs tool list [--json]
+ *   node scripts/keyline-cli.mjs tool inspect <file.ktool|dir> [--json]
+ *   node scripts/keyline-cli.mjs tool install <file.ktool|dir> [--project <id>] [--scope global|project|project_bound] [--json]
  *   node scripts/keyline-cli.mjs tool run <slug> [--param key=value] [--json]
+ *   node scripts/keyline-cli.mjs pack inspect <file.kpack> [--slug <slug>] [--json]
+ *   node scripts/keyline-cli.mjs pack install <file.kpack> [--slug <slug>] [--conflict overwrite|skip|rename_copy] [--json]
  *   node scripts/keyline-cli.mjs backup [--out <file.keyline-backup>] [--passphrase "..."]
  *   node scripts/keyline-cli.mjs diagnostics [--out <file.zip>]
  *   node scripts/keyline-cli.mjs audit [--limit 20] [--json]
@@ -89,7 +100,7 @@ export function buildKeylineDeepLink(argv) {
     return { url: `keyline://open?${query.toString()}`, printOnly };
   }
 
-  throw new Error(`未知子命令：${command}。支持：status | task | tool | backup | diagnostics | audit | rpc | run | open`);
+  throw new Error(`未知子命令：${command}。支持：status | task | plugin | tool | pack | backup | diagnostics | audit | rpc | wake | run | open`);
 }
 
 export function candidateCliBridgePaths(explicitPath) {
@@ -144,7 +155,7 @@ export async function callCliBridge(bridge, endpoint, body) {
       ...(body !== undefined ? { "Content-Type": "application/json; charset=utf-8" } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(60_000),
   });
   const payload = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
   if (!resp.ok || payload?.ok === false) {
@@ -153,13 +164,54 @@ export async function callCliBridge(bridge, endpoint, body) {
   return payload;
 }
 
+const CLI_BOOLEAN_FLAGS = new Set([
+  "--print-url",
+  "--json",
+  "--wait",
+  "--disable",
+  "--enable",
+  "--purge-data",
+]);
+
+function resolveLocalCliPath(rawPath) {
+  const trimmed = String(rawPath || "").trim();
+  if (!trimmed) return "";
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.resolve(os.homedir(), trimmed.slice(2));
+  }
+  return path.resolve(trimmed);
+}
+
+function formatContributionCounts(summary) {
+  if (!summary || typeof summary !== "object") return "无";
+  const labels = [
+    ["connectors", "连接器"],
+    ["workspaceHooks", "工作区钩子"],
+    ["workspaceDiff", "Diff提供者"],
+    ["workspacePanels", "面板"],
+    ["contextActions", "上下文动作"],
+    ["statusBadges", "状态徽章"],
+    ["projectSettings", "项目配置"],
+    ["executionBackends", "执行后端"],
+    ["agentTools", "Agent工具"],
+    ["microTools", "小工具"],
+  ];
+  const parts = [];
+  for (const [key, label] of labels) {
+    const count = Number(summary[key] || 0);
+    if (count > 0) parts.push(`${label}×${count}`);
+  }
+  return parts.length > 0 ? parts.join("、") : "基础能力";
+}
+
 function parseCliArgs(argv) {
   const positional = [];
   const flags = new Map();
   const params = {};
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === "--print-url" || token === "--json" || token === "--wait") {
+    if (CLI_BOOLEAN_FLAGS.has(token)) {
       flags.set(token.slice(2), "true");
     } else if (token === "--param" && i + 1 < argv.length) {
       const raw = argv[++i];
@@ -200,14 +252,190 @@ export async function runKeylineCli(argv) {
     return { output: JSON.stringify(res.result, null, 2), data: res.result };
   }
 
-  if (cmd === "tool" && (positional[1] || "").toLowerCase() === "run") {
-    const slug = positional[2]?.trim();
-    if (!slug) throw new Error("用法：keyline tool run <slug> [--param key=value]");
-    const res = await callCliBridge(requireBridge(), "/rpc", {
-      method: "tool_run",
-      args: { toolId: slug, input: params },
-    });
-    return { output: JSON.stringify(res.result, null, 2), data: res.result };
+  if (cmd === "plugin") {
+    const sub = (positional[1] || "list").toLowerCase();
+    if (sub === "list") {
+      const res = await callCliBridge(requireBridge(), "/rpc", { method: "plugins_list", args: {} });
+      const plugins = Array.isArray(res.result) ? res.result : [];
+      const lines = plugins.length === 0
+        ? ["当前未安装任何插件。"]
+        : plugins.map((p) => {
+            const state = p.enabled ? (p.running ? "enabled/running" : "enabled") : "disabled";
+            const name = p.manifest?.name || p.slug;
+            const version = p.manifest?.version || "?";
+            const risk = p.manifest?.riskLevel === "elevated" ? " [elevated]" : "";
+            return `[${state}] ${p.slug} v${version}${risk} — ${name}`;
+          });
+      return { output: asJson ? JSON.stringify(plugins, null, 2) : lines.join("\n"), data: plugins };
+    }
+    if (sub === "inspect" || sub === "install") {
+      const rawTarget = positional[2]?.trim() || flags.get("path") || "";
+      if (!rawTarget) {
+        throw new Error(`用法：keyline plugin ${sub} <file.kplugin|dir>${sub === "install" ? " [--disable]" : ""} [--json]`);
+      }
+      const targetPath = resolveLocalCliPath(rawTarget);
+      if (!fs.existsSync(targetPath)) {
+        throw new Error(`找不到指定的插件路径：${targetPath}`);
+      }
+      const isDir = fs.statSync(targetPath).isDirectory();
+      const sourceArgs = isDir ? { directoryPath: targetPath } : { archivePath: targetPath };
+      if (sub === "inspect") {
+        const res = await callCliBridge(requireBridge(), "/rpc", {
+          method: "plugin_inspect",
+          args: sourceArgs,
+        });
+        const p = res.result;
+        const summary = [
+          `插件：${p.name} (${p.slug} v${p.version})${p.isUpgrade ? ` [升级自 v${p.existingVersion || "?"}]` : ""}`,
+          `风险等级：${p.riskLevel} | 权限：${(p.permissions || []).join(", ") || "无"}`,
+          `能力：${formatContributionCounts(p.contributionSummary)} | 校验：${p.checksumVerified ? "SHA-256 通过" : "未含校验和"}`,
+        ].join("\n");
+        return { output: asJson ? JSON.stringify(p, null, 2) : summary, data: p };
+      }
+      const enable = flags.get("disable") !== "true";
+      const res = await callCliBridge(requireBridge(), "/rpc", {
+        method: "plugin_import",
+        args: { ...sourceArgs, enable },
+      });
+      const saved = res.result;
+      const summary = `已安装插件：${saved.manifest?.name || saved.slug} (${saved.slug} v${saved.manifest?.version || "?"}) [${saved.enabled ? "已启用" : "已禁用"}]${saved.checksumVerified ? " (SHA-256 校验通过)" : ""}`;
+      return { output: asJson ? JSON.stringify(saved, null, 2) : summary, data: saved };
+    }
+    if (sub === "enable" || sub === "disable") {
+      const slug = positional[2]?.trim();
+      if (!slug) throw new Error(`用法：keyline plugin ${sub} <slug> [--json]`);
+      const enabled = sub === "enable";
+      const res = await callCliBridge(requireBridge(), "/rpc", {
+        method: "plugin_toggle",
+        args: { slug, enabled },
+      });
+      const updated = res.result;
+      return {
+        output: asJson ? JSON.stringify(updated, null, 2) : `已${enabled ? "启用" : "停用"}插件：${updated.slug} (v${updated.manifest?.version || "?"})`,
+        data: updated,
+      };
+    }
+    if (sub === "uninstall" || sub === "remove") {
+      const slug = positional[2]?.trim();
+      if (!slug) throw new Error("用法：keyline plugin uninstall <slug> [--purge-data] [--json]");
+      const purgeData = flags.get("purge-data") === "true";
+      const res = await callCliBridge(requireBridge(), "/rpc", {
+        method: "plugin_uninstall",
+        args: { slug, purgeData },
+      });
+      return {
+        output: asJson ? JSON.stringify(res.result, null, 2) : `已卸载插件：${slug}${purgeData ? "（并清空托管数据）" : ""}`,
+        data: res.result,
+      };
+    }
+    throw new Error(`未知 plugin 子命令：${sub}。支持：list | inspect | install | enable | disable | uninstall`);
+  }
+
+  if (cmd === "tool") {
+    const sub = (positional[1] || "list").toLowerCase();
+    if (sub === "list") {
+      const res = await callCliBridge(requireBridge(), "/rpc", { method: "tools_list", args: {} });
+      const tools = Array.isArray(res.result) ? res.result : [];
+      const lines = tools.length === 0
+        ? ["当前未安装任何小工具。"]
+        : tools.map((t) => `[${t.enabled ? "enabled" : "disabled"}] ${t.slug} v${t.version || "?"} (${t.sourceKind || "custom"}) — ${t.title}`);
+      return { output: asJson ? JSON.stringify(tools, null, 2) : lines.join("\n"), data: tools };
+    }
+    if (sub === "inspect" || sub === "install") {
+      const rawTarget = positional[2]?.trim() || flags.get("path") || "";
+      if (!rawTarget) {
+        throw new Error(`用法：keyline tool ${sub} <file.ktool|dir>${sub === "install" ? " [--project <id>] [--scope global|project|project_bound]" : ""} [--json]`);
+      }
+      const targetPath = resolveLocalCliPath(rawTarget);
+      if (!fs.existsSync(targetPath)) {
+        throw new Error(`找不到指定的小工具路径：${targetPath}`);
+      }
+      const isDir = fs.statSync(targetPath).isDirectory();
+      if (sub === "inspect") {
+        const res = await callCliBridge(requireBridge(), "/rpc", {
+          method: "tool_inspect_import",
+          args: isDir ? { sourceDir: targetPath } : { archivePath: targetPath },
+        });
+        const p = res.result;
+        const summary = [
+          `小工具：${p.title} (${p.slug} v${p.version})${p.isUpgrade ? ` [升级自 v${p.existingVersion || "?"}]` : ""}`,
+          `风险等级：${p.riskLevel} | 权限：${(p.permissions || []).join(", ") || "标准沙盒"} | 校验：${p.checksumVerified ? "SHA-256 通过" : "未含校验和"}`,
+        ].join("\n");
+        return { output: asJson ? JSON.stringify(p, null, 2) : summary, data: p };
+      }
+      const extraArgs = {
+        ...(flags.get("project") ? { projectId: flags.get("project") } : {}),
+        ...(flags.get("scope") ? { scopeMode: flags.get("scope") } : {}),
+      };
+      const res = await callCliBridge(requireBridge(), "/rpc", {
+        method: isDir ? "tool_import_package" : "tool_import_ktool",
+        args: isDir ? { sourceDir: targetPath, ...extraArgs } : { archivePath: targetPath, ...extraArgs },
+      });
+      const saved = res.result;
+      return {
+        output: asJson ? JSON.stringify(saved, null, 2) : `已安装小工具：${saved.title} (${saved.slug} v${saved.version || "?"})`,
+        data: saved,
+      };
+    }
+    if (sub === "run") {
+      const slug = positional[2]?.trim();
+      if (!slug) throw new Error("用法：keyline tool run <slug> [--param key=value]");
+      const res = await callCliBridge(requireBridge(), "/rpc", {
+        method: "tool_run",
+        args: { toolId: slug, input: params },
+      });
+      return { output: JSON.stringify(res.result, null, 2), data: res.result };
+    }
+    throw new Error(`未知 tool 子命令：${sub}。支持：list | inspect | install | run`);
+  }
+
+  if (cmd === "pack") {
+    const sub = (positional[1] || "").toLowerCase();
+    if (sub === "inspect" || sub === "install") {
+      const rawTarget = positional[2]?.trim() || flags.get("path") || "";
+      const cloudSlug = flags.get("slug")?.trim() || "";
+      if (!rawTarget && !cloudSlug) {
+        throw new Error(`用法：keyline pack ${sub} <file.kpack> [--slug <slug>]${sub === "install" ? " [--conflict overwrite|skip|rename_copy]" : ""} [--json]`);
+      }
+      let sourceArgs;
+      if (rawTarget) {
+        const targetPath = resolveLocalCliPath(rawTarget);
+        if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+          throw new Error(`找不到指定的 .kpack 文件：${targetPath}`);
+        }
+        sourceArgs = { archivePath: targetPath };
+      } else {
+        sourceArgs = { slug: cloudSlug };
+      }
+      if (sub === "inspect") {
+        const res = await callCliBridge(requireBridge(), "/rpc", {
+          method: "marketplace_inspect_template",
+          args: sourceArgs,
+        });
+        const preview = res.result?.preview;
+        const m = preview?.manifest;
+        const counts = m?.counts || {};
+        const summary = [
+          `合集包：${m?.title || "?"} (${m?.slug || "?"} v${m?.version || "?"})`,
+          `包含内容：插件 ${counts.plugins || 0} · 小工具 ${counts.tools || 0} · 伙伴 ${counts.partners || 0} · 快捷流程 ${counts.playbooks || 0} · 技能 ${counts.skills || 0} · 自动化 ${counts.automations || 0}`,
+          `校验：${preview?.checksumVerified ? "SHA-256 通过" : "未含校验和"}`,
+        ].join("\n");
+        return { output: asJson ? JSON.stringify(res.result, null, 2) : summary, data: res.result };
+      }
+      const conflictMode = flags.get("conflict") || "rename_copy";
+      if (!["overwrite", "skip", "rename_copy"].includes(conflictMode)) {
+        throw new Error(`无效的 --conflict 参数：${conflictMode}（支持 overwrite | skip | rename_copy）`);
+      }
+      const res = await callCliBridge(requireBridge(), "/rpc", {
+        method: "marketplace_install_remix",
+        args: { ...sourceArgs, conflictMode },
+      });
+      const installed = res.result;
+      const c = installed?.created || {};
+      const summary = `已安装合集包：${installed?.templateTitle || installed?.templateSlug || "ok"}（插件 ${c.plugins?.length || 0} · 小工具 ${c.tools?.length || 0} · 伙伴 ${c.partners?.length || 0} · 流程 ${c.playbooks?.length || 0} · 技能 ${c.skills?.length || 0} · 自动化 ${c.automations?.length || 0}）`;
+      return { output: asJson ? JSON.stringify(installed, null, 2) : summary, data: installed };
+    }
+    throw new Error(`未知 pack 子命令：${sub || "(空)"}。支持：inspect | install`);
   }
 
   if (cmd === "backup") {

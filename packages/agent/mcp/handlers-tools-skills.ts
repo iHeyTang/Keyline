@@ -88,6 +88,13 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
+import {
+  KEYLINE_PLUGIN_ELEVATED_PERMISSIONS,
+  type KeylinePluginImportPreview,
+  type KeylinePluginRecord,
+} from "../plugins/types.ts";
+import type { KeylinePluginImportSource } from "../plugins/plugin-registry.ts";
+import type { KpackConflictMode, KpackInstallPreview } from "../template-pack.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
 import type { PartnerCapabilityProfile } from "../partner-capabilities.ts";
@@ -1024,6 +1031,313 @@ export async function handleToolsAndSkillsMcpTool(
         throw new Error(`不支持的工具管理动作：${action}`);
       }
 
+      case "keyline_list_plugins": {
+        if (!ctx.callbacks.onListPlugins) {
+          throw new Error("当前宿主环境未启用插件管理能力。");
+        }
+        const plugins = ctx.callbacks.onListPlugins().map((p) => formatMcpPluginSummary(p));
+        return { count: plugins.length, plugins };
+      }
+
+      case "keyline_inspect_plugin": {
+        if (!ctx.callbacks.onInspectPlugin) {
+          throw new Error("当前宿主环境未启用插件管理能力。");
+        }
+        const { source, displayPath } = resolveMcpPluginSource(grant, args);
+        const preview = ctx.callbacks.onInspectPlugin(source);
+        return {
+          ...(displayPath ? { sourcePath: displayPath } : {}),
+          preview: formatMcpPluginPreview(preview),
+        };
+      }
+
+      case "keyline_install_plugin": {
+        if (!ctx.callbacks.onInspectPlugin || !ctx.callbacks.onInstallPlugin) {
+          throw new Error("当前宿主环境未启用插件管理能力。");
+        }
+        const { source, displayPath } = resolveMcpPluginSource(grant, args);
+        const enable = args.enable !== false;
+        const userReason = typeof args.reason === "string" && args.reason.trim()
+          ? boundText(args.reason.trim(), 240)
+          : undefined;
+        const preview = ctx.callbacks.onInspectPlugin(source);
+        const approvalReasonParts: string[] = [];
+        if (userReason) approvalReasonParts.push(userReason);
+        approvalReasonParts.push(
+          preview.isUpgrade
+            ? `升级现有插件（v${preview.existingVersion ?? "?"} → v${preview.version}）`
+            : `全新安装插件（v${preview.version}）`,
+        );
+        approvalReasonParts.push(
+          preview.permissions.length > 0
+            ? `申请权限：${preview.permissions.join("、")}`
+            : "申请权限：无额外权限",
+        );
+        if (preview.elevatedPermissions.length > 0) {
+          approvalReasonParts.push(`高权限：${preview.elevatedPermissions.join("、")}`);
+        }
+        if (preview.riskNotice) {
+          approvalReasonParts.push(`风险说明：${preview.riskNotice}`);
+        }
+        approvalReasonParts.push(
+          `包内文件：${preview.fileCount} 个 · ${preview.checksumVerified ? "SHA-256 校验通过" : "未含 SHA-256 校验"} · 安装后${enable ? "立即启用" : "暂不启用"}`,
+        );
+
+        const decision = await ctx.callbacks.requestApproval({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "tool_publish",
+          title: preview.isUpgrade
+            ? `允许「${grant.agent.name}」升级插件「${preview.name}」(v${preview.version})？`
+            : `允许「${grant.agent.name}」安装插件「${preview.name}」(v${preview.version})？`,
+          detail: {
+            toolName: `${preview.name} (${preview.slug})`,
+            pluginSlug: preview.slug,
+            pluginName: preview.name,
+            version: preview.version,
+            format: preview.format,
+            isUpgrade: preview.isUpgrade,
+            ...(preview.existingVersion ? { existingVersion: preview.existingVersion } : {}),
+            riskLevel: preview.riskLevel,
+            permissions: preview.permissions,
+            elevatedPermissions: preview.elevatedPermissions,
+            ...(preview.riskNotice ? { riskNotice: preview.riskNotice } : {}),
+            checksumVerified: preview.checksumVerified,
+            supportsSidecar: preview.supportsSidecar,
+            ...(preview.sidecarCommand ? { sidecarCommand: preview.sidecarCommand } : {}),
+            contributionSummary: preview.contributionSummary,
+            enable,
+            ...(displayPath ? { paths: [displayPath] } : {}),
+            reason: approvalReasonParts.join("；"),
+          },
+        });
+        if (decision !== "approved") {
+          return {
+            installed: false,
+            approved: false,
+            preview: formatMcpPluginPreview(preview),
+            message: "用户未批准安装该插件，已取消安装。",
+          };
+        }
+
+        const saved = await ctx.callbacks.onInstallPlugin({ ...source, enable });
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          installed: true,
+          approved: true,
+          upgraded: preview.isUpgrade,
+          plugin: formatMcpPluginSummary(saved),
+        };
+      }
+
+      case "keyline_toggle_plugin": {
+        if (!ctx.callbacks.onListPlugins || !ctx.callbacks.onTogglePlugin) {
+          throw new Error("当前宿主环境未启用插件管理能力。");
+        }
+        const slug = String(args.slug ?? "").trim();
+        if (!slug) throw new Error("请提供插件标识（slug）。");
+        if (typeof args.enabled !== "boolean") {
+          throw new Error("请提供布尔参数 enabled（true 启用 / false 停用）。");
+        }
+        const existing = ctx.callbacks.onListPlugins().find((p) => p.slug === slug);
+        if (!existing) {
+          throw new Error(`未找到已安装的插件：${slug}`);
+        }
+        const userReason = typeof args.reason === "string" && args.reason.trim()
+          ? boundText(args.reason.trim(), 240)
+          : undefined;
+        const isElevated = existing.manifest.riskLevel === "elevated"
+          || existing.manifest.runtime.permissions.some((perm) => KEYLINE_PLUGIN_ELEVATED_PERMISSIONS.includes(perm));
+        if (args.enabled && !existing.enabled && isElevated) {
+          const decision = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "tool_publish",
+            title: `允许「${grant.agent.name}」启用高权限插件「${existing.manifest.name}」(v${existing.manifest.version})？`,
+            detail: {
+              toolName: `${existing.manifest.name} (${existing.slug})`,
+              pluginSlug: existing.slug,
+              pluginName: existing.manifest.name,
+              version: existing.manifest.version,
+              riskLevel: existing.manifest.riskLevel,
+              permissions: existing.manifest.runtime.permissions,
+              ...(existing.manifest.riskNotice ? { riskNotice: existing.manifest.riskNotice } : {}),
+              reason: userReason
+                ? `${userReason}；启用高权限插件将启动其宿主进程与声明能力`
+                : `启用高权限插件「${existing.manifest.name}」（权限：${existing.manifest.runtime.permissions.join("、") || "无"}）`,
+            },
+          });
+          if (decision !== "approved") {
+            return {
+              updated: false,
+              approved: false,
+              plugin: formatMcpPluginSummary(existing),
+              message: "用户未批准启用该高权限插件。",
+            };
+          }
+        }
+        const updated = await ctx.callbacks.onTogglePlugin(slug, args.enabled);
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          updated: true,
+          approved: true,
+          plugin: formatMcpPluginSummary(updated),
+        };
+      }
+
+      case "keyline_uninstall_plugin": {
+        if (!ctx.callbacks.onListPlugins || !ctx.callbacks.onUninstallPlugin) {
+          throw new Error("当前宿主环境未启用插件管理能力。");
+        }
+        const slug = String(args.slug ?? "").trim();
+        if (!slug) throw new Error("请提供要卸载的插件标识（slug）。");
+        const existing = ctx.callbacks.onListPlugins().find((p) => p.slug === slug);
+        if (!existing) {
+          throw new Error(`未找到已安装的插件：${slug}`);
+        }
+        const purgeData = args.purgeData === true;
+        const userReason = typeof args.reason === "string" && args.reason.trim()
+          ? boundText(args.reason.trim(), 240)
+          : undefined;
+        const decision = await ctx.callbacks.requestApproval({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "tool_publish",
+          title: `允许「${grant.agent.name}」卸载插件「${existing.manifest.name}」？`,
+          detail: {
+            toolName: `${existing.manifest.name} (${existing.slug})`,
+            pluginSlug: existing.slug,
+            pluginName: existing.manifest.name,
+            version: existing.manifest.version,
+            purgeData,
+            reason: [
+              ...(userReason ? [userReason] : []),
+              purgeData
+                ? `将停止并卸载插件「${existing.manifest.name}」，并永久清空其托管数据目录`
+                : `将停止并卸载插件「${existing.manifest.name}」（保留插件数据目录）`,
+            ].join("；"),
+          },
+        });
+        if (decision !== "approved") {
+          return {
+            uninstalled: false,
+            approved: false,
+            slug,
+            message: "用户未批准卸载该插件。",
+          };
+        }
+        const res = await ctx.callbacks.onUninstallPlugin(slug, { purgeData });
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          uninstalled: res.removed,
+          approved: true,
+          slug,
+          purgedData: Boolean(res.removed && purgeData),
+        };
+      }
+
+      case "keyline_inspect_pack": {
+        if (!ctx.callbacks.onInspectPack) {
+          throw new Error("当前宿主环境未启用合集包管理能力。");
+        }
+        const { source, displayPath } = resolveMcpPackSource(grant, args);
+        const inspected = await ctx.callbacks.onInspectPack(source);
+        return {
+          source: inspected.source,
+          ...(displayPath || inspected.archivePath ? { archivePath: displayPath ?? inspected.archivePath } : {}),
+          preview: formatMcpPackPreview(inspected.preview),
+        };
+      }
+
+      case "keyline_install_pack": {
+        if (!ctx.callbacks.onInspectPack || !ctx.callbacks.onInstallPack) {
+          throw new Error("当前宿主环境未启用合集包管理能力。");
+        }
+        const { source, displayPath } = resolveMcpPackSource(grant, args);
+        const conflictMode: KpackConflictMode = args.conflictMode === "overwrite" || args.conflictMode === "skip"
+          ? args.conflictMode
+          : "rename_copy";
+        const toOptStrList = (v: unknown) =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : undefined;
+        const userReason = typeof args.reason === "string" && args.reason.trim()
+          ? boundText(args.reason.trim(), 240)
+          : undefined;
+
+        const inspected = await ctx.callbacks.onInspectPack(source);
+        const previewSummary = formatMcpPackPreview(inspected.preview);
+        const m = inspected.preview.manifest;
+        const c = m.counts;
+        const sec = m.securitySummary;
+        const reasonParts: string[] = [];
+        if (userReason) reasonParts.push(userReason);
+        reasonParts.push(
+          `包含：插件 ${c.plugins ?? 0} · 小工具 ${c.tools} · 伙伴 ${c.partners} · 流程 ${c.playbooks} · 技能 ${c.skills} · 自动化 ${c.automations}`,
+        );
+        if ((sec.pluginPermissions?.length ?? 0) > 0) {
+          reasonParts.push(`插件权限：${sec.pluginPermissions!.join("、")}`);
+        }
+        if (sec.elevatedToolPermissions.length > 0) {
+          reasonParts.push(`小工具高权限：${sec.elevatedToolPermissions.join("、")}`);
+        }
+        if (sec.toolExecCommands.length > 0) {
+          reasonParts.push(`外部命令白名单：${sec.toolExecCommands.join("、")}`);
+        }
+        reasonParts.push(`冲突策略：${conflictMode} · ${inspected.preview.checksumVerified ? "SHA-256 校验通过" : "未含 SHA-256 校验"}`);
+
+        const decision = await ctx.callbacks.requestApproval({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "tool_publish",
+          title: `允许「${grant.agent.name}」安装合集包「${m.title}」(v${m.version})？`,
+          detail: {
+            toolName: `${m.title} (${m.slug})`,
+            packSlug: m.slug,
+            packTitle: m.title,
+            version: m.version,
+            counts: c,
+            securitySummary: sec,
+            conflicts: inspected.preview.conflicts,
+            conflictMode,
+            checksumVerified: inspected.preview.checksumVerified,
+            ...(displayPath ? { paths: [displayPath] } : {}),
+            reason: reasonParts.join("；"),
+          },
+        });
+        if (decision !== "approved") {
+          return {
+            installed: false,
+            approved: false,
+            preview: previewSummary,
+            message: "用户未批准安装该合集包，已取消安装。",
+          };
+        }
+
+        const result = await ctx.callbacks.onInstallPack({
+          ...source,
+          conflictMode,
+          selectedPartnerKeys: toOptStrList(args.selectedPartnerKeys),
+          selectedPlaybookKeys: toOptStrList(args.selectedPlaybookKeys),
+          selectedToolSlugs: toOptStrList(args.selectedToolSlugs),
+          selectedSkillIds: toOptStrList(args.selectedSkillIds),
+          selectedAutomationKeys: toOptStrList(args.selectedAutomationKeys),
+          selectedPluginSlugs: toOptStrList(args.selectedPluginSlugs),
+        });
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          installed: true,
+          approved: true,
+          result,
+        };
+      }
+
       case "skill_list": {
         const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
         const selfSkills = new Set(latestAgent.skillIds);
@@ -1497,4 +1811,132 @@ export async function handleToolsAndSkillsMcpTool(
     default:
       return UNHANDLED_MCP_TOOL;
   }
+}
+
+function resolveMcpPluginSource(
+  grant: McpRunGrant,
+  args: Record<string, unknown>,
+): { source: KeylinePluginImportSource; displayPath?: string } {
+  if (typeof args.directoryPath === "string" && args.directoryPath.trim()) {
+    const resolvedDir = resolveGrantPath(grant, args.directoryPath);
+    return { source: { directoryPath: resolvedDir }, displayPath: resolvedDir };
+  }
+  if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+    const resolvedFile = resolveGrantPath(grant, args.archivePath);
+    return { source: { archivePath: resolvedFile }, displayPath: resolvedFile };
+  }
+  if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+    return { source: { archiveBase64: args.archiveBase64.trim() } };
+  }
+  throw new Error("请提供 archivePath（.kplugin 文件路径）、directoryPath（本地插件目录）或 archiveBase64。");
+}
+
+function resolveMcpPackSource(
+  grant: McpRunGrant,
+  args: Record<string, unknown>,
+): { source: { archivePath?: string; archiveBase64?: string; slug?: string }; displayPath?: string } {
+  if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+    const resolvedFile = resolveGrantPath(grant, args.archivePath);
+    return { source: { archivePath: resolvedFile }, displayPath: resolvedFile };
+  }
+  if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+    return { source: { archiveBase64: args.archiveBase64.trim() } };
+  }
+  if (typeof args.slug === "string" && args.slug.trim()) {
+    return { source: { slug: args.slug.trim() } };
+  }
+  throw new Error("请提供 archivePath（.kpack 文件路径）、archiveBase64 或云端模板 slug。");
+}
+
+function formatMcpPluginSummary(record: KeylinePluginRecord) {
+  const c = record.manifest.contributes;
+  return {
+    slug: record.slug,
+    name: record.manifest.name,
+    version: record.manifest.version,
+    category: record.manifest.category,
+    tagline: record.manifest.tagline,
+    enabled: record.enabled,
+    running: record.running,
+    riskLevel: record.manifest.riskLevel,
+    permissions: record.manifest.runtime.permissions,
+    checksumVerified: record.checksumVerified,
+    packageDir: record.packageDir,
+    dataDir: record.dataDir,
+    contributionSummary: {
+      connectors: c.connectors?.length ?? 0,
+      workspaceHooks: c.workspaceHooks?.length ?? 0,
+      workspaceDiff: c.workspaceDiff?.length ?? 0,
+      projectSettings: c.projectSettings?.length ?? 0,
+      statusBadges: c.statusBadges?.length ?? 0,
+      workspacePanels: c.workspacePanels?.length ?? 0,
+      contextActions: c.contextActions?.length ?? 0,
+      executionBackends: c.executionBackends?.length ?? 0,
+      agentTools: c.agentTools?.length ?? 0,
+      microTools: c.microTools?.length ?? 0,
+    },
+    ...(record.sidecar ? {
+      sidecar: {
+        configured: record.sidecar.configured,
+        installed: record.sidecar.installed,
+        running: record.sidecar.running,
+        ...(record.sidecar.command ? { command: record.sidecar.command } : {}),
+        ...(record.sidecar.lastError ? { lastError: record.sidecar.lastError } : {}),
+      },
+    } : {}),
+    ...(record.lastError ? { lastError: record.lastError } : {}),
+  };
+}
+
+function formatMcpPluginPreview(preview: KeylinePluginImportPreview) {
+  return {
+    format: preview.format,
+    slug: preview.slug,
+    name: preview.name,
+    version: preview.version,
+    ...(preview.author ? { author: preview.author } : {}),
+    category: preview.category,
+    tagline: preview.tagline,
+    runtimeMode: preview.runtimeMode,
+    riskLevel: preview.riskLevel,
+    ...(preview.riskNotice ? { riskNotice: preview.riskNotice } : {}),
+    permissions: preview.permissions,
+    elevatedPermissions: preview.elevatedPermissions,
+    contributionSummary: preview.contributionSummary,
+    supportsSidecar: preview.supportsSidecar,
+    ...(preview.sidecarCommand ? { sidecarCommand: preview.sidecarCommand } : {}),
+    fileCount: preview.fileCount,
+    totalBytes: preview.totalBytes,
+    hasChecksums: preview.hasChecksums,
+    checksumVerified: preview.checksumVerified,
+    isUpgrade: preview.isUpgrade,
+    ...(preview.existingVersion ? { existingVersion: preview.existingVersion } : {}),
+  };
+}
+
+function formatMcpPackPreview(preview: KpackInstallPreview) {
+  return {
+    slug: preview.manifest.slug,
+    title: preview.manifest.title,
+    kind: preview.manifest.kind,
+    version: preview.manifest.version,
+    summary: preview.manifest.summary,
+    counts: preview.manifest.counts,
+    securitySummary: preview.manifest.securitySummary,
+    conflicts: preview.conflicts,
+    checksumVerified: preview.checksumVerified,
+    sizeBytes: preview.sizeBytes,
+    ...(preview.isNativeKplugin ? { isNativeKplugin: true } : {}),
+    plugins: Object.values(preview.pluginPreviews).map((p) => formatMcpPluginPreview(p)),
+    tools: Object.values(preview.toolPreviews).map((t) => ({
+      slug: t.slug,
+      title: t.title,
+      version: t.version,
+      riskLevel: t.riskLevel,
+      permissions: t.permissions,
+      isUpgrade: t.isUpgrade,
+      checksumVerified: t.checksumVerified,
+    })),
+    warnings: preview.warnings,
+  };
 }

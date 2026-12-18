@@ -1134,7 +1134,7 @@ export async function handleTeamMcpTool(
         }> = {
           extensions: {
             label: "Keyline 小工具与扩展",
-            description: "开发、沙箱自测、安装、运行和管理 Keyline 本地小工具",
+            description: "开发、沙箱自测、安装、运行和管理 Keyline 本地小工具、插件 (.kplugin) 与合集包 (.kpack)",
             unlockedTools: [
               "keyline_list_tools",
               "keyline_run_tool",
@@ -1144,6 +1144,13 @@ export async function handleTeamMcpTool(
               "keyline_import_tool_package",
               "keyline_export_tool_package",
               "keyline_manage_tool",
+              "keyline_list_plugins",
+              "keyline_inspect_plugin",
+              "keyline_install_plugin",
+              "keyline_toggle_plugin",
+              "keyline_uninstall_plugin",
+              "keyline_inspect_pack",
+              "keyline_install_pack",
             ],
           },
           partner_admin: {

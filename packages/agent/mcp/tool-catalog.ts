@@ -66,6 +66,10 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "keyline_save_micro_tool",
   "keyline_import_tool_package",
   "keyline_manage_tool",
+  "keyline_install_plugin",
+  "keyline_toggle_plugin",
+  "keyline_uninstall_plugin",
+  "keyline_install_pack",
   "async_command_start",
   "async_command_cancel",
 ]);
@@ -2017,6 +2021,133 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               purgeData: { type: "boolean" },
             },
             required: ["toolId", "action"],
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeMicroToolDev, toolset: "micro_tool_dev" },
+      );
+
+      register(
+        {
+          name: "keyline_list_plugins",
+          description: "List installed Keyline `.kplugin` plugins with enabled/running status, version, riskLevel, permissions, sidecar status, and contribution counts.",
+          inputSchema: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeMicroToolDev, toolset: "micro_tool_dev" },
+      );
+
+      register(
+        {
+          name: "keyline_inspect_plugin",
+          description: "Inspect and validate a `.kplugin` archive (`archivePath` / `archiveBase64`) or local plugin directory (`directoryPath`) before installing, returning permissions, riskLevel, SHA-256 verification, upgrade diff, and contribution summary.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              archivePath: { type: "string" },
+              directoryPath: { type: "string" },
+              archiveBase64: { type: "string" },
+            },
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeMicroToolDev, toolset: "micro_tool_dev" },
+      );
+
+      register(
+        {
+          name: "keyline_install_plugin",
+          description: "Install or upgrade a Keyline `.kplugin` archive (`archivePath` / `archiveBase64`) or local plugin directory (`directoryPath`). Always previews manifest/checksums and requests explicit owner approval before installing. Blocking: await directly without yield_time_ms or 1s polling.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              archivePath: { type: "string" },
+              directoryPath: { type: "string" },
+              archiveBase64: { type: "string" },
+              enable: { type: "boolean", default: true },
+              reason: { type: "string" },
+            },
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeMicroToolDev, toolset: "micro_tool_dev" },
+      );
+
+      register(
+        {
+          name: "keyline_toggle_plugin",
+          description: "Enable or disable an installed Keyline plugin by `slug`. Enabling an elevated plugin requires explicit owner approval. Blocking: await directly without yield_time_ms or 1s polling.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              slug: { type: "string" },
+              enabled: { type: "boolean" },
+              reason: { type: "string" },
+            },
+            required: ["slug", "enabled"],
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeMicroToolDev, toolset: "micro_tool_dev" },
+      );
+
+      register(
+        {
+          name: "keyline_uninstall_plugin",
+          description: "Uninstall an installed Keyline plugin by `slug` (optionally setting `purgeData: true` to wipe its plugin data directory). Always requires explicit owner approval. Blocking: await directly without yield_time_ms or 1s polling.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              slug: { type: "string" },
+              purgeData: { type: "boolean", default: false },
+              reason: { type: "string" },
+            },
+            required: ["slug"],
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeMicroToolDev, toolset: "micro_tool_dev" },
+      );
+
+      register(
+        {
+          name: "keyline_inspect_pack",
+          description: "Inspect a `.kpack` template/bundle archive (`archivePath` / `archiveBase64`) or cloud marketplace `slug` before installing, returning contained plugins, micro-tools, partners, playbooks, skills, automations, conflicts, and security summary.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              archivePath: { type: "string" },
+              archiveBase64: { type: "string" },
+              slug: { type: "string" },
+            },
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeMicroToolDev, toolset: "micro_tool_dev" },
+      );
+
+      register(
+        {
+          name: "keyline_install_pack",
+          description: "Install a `.kpack` template/bundle archive (`archivePath` / `archiveBase64`) or cloud marketplace `slug`. Always previews contents & security summary and requests explicit owner approval before installing. Blocking: await directly without yield_time_ms or 1s polling.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              archivePath: { type: "string" },
+              archiveBase64: { type: "string" },
+              slug: { type: "string" },
+              conflictMode: { type: "string", enum: ["rename_copy", "overwrite", "skip"] },
+              selectedPartnerKeys: { type: "array", items: { type: "string" } },
+              selectedPlaybookKeys: { type: "array", items: { type: "string" } },
+              selectedToolSlugs: { type: "array", items: { type: "string" } },
+              selectedSkillIds: { type: "array", items: { type: "string" } },
+              selectedAutomationKeys: { type: "array", items: { type: "string" } },
+              selectedPluginSlugs: { type: "array", items: { type: "string" } },
+              reason: { type: "string" },
+            },
             additionalProperties: false,
           },
         },
