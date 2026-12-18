@@ -2770,7 +2770,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             },
             runtimeProviderId: { type: "string" },
             model: { type: "string" },
-            fallbackRuntimeProviderIds: { type: "array", items: { type: "string" } },
             skillIds: { type: "array", items: { type: "string" } },
             extensionIds: { type: "array", items: { type: "string" } },
             mcpServerIds: { type: "array", items: { type: "string" } },

@@ -72,7 +72,7 @@ function friendlyEngineLabel(providerId: string, provider?: RuntimeProviderRecor
  *   3. Explicitly use a local alternative for this single turn only.
  */
 export function evaluatePartnerEngineConsistency(params: {
-  agent: Pick<AgentProfile, "id" | "name" | "runtimeProviderId" | "fallbackRuntimeProviderIds">;
+  agent: Pick<AgentProfile, "id" | "name" | "runtimeProviderId">;
   localProviders: readonly RuntimeProviderRecord[];
   remoteDevices: readonly KeylineCloudDevice[];
 }): PartnerEngineConsistencyReport {

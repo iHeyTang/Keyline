@@ -146,7 +146,6 @@ export function canonicalAgentProjection(agent: {
   description?: string;
   systemPrompt?: string;
   runtimeProviderId?: string;
-  fallbackRuntimeProviderIds?: string[];
   runtimeModel?: string;
   runtimeOverride?: { model?: string };
   workspacePolicy?: unknown;
@@ -165,7 +164,6 @@ export function canonicalAgentProjection(agent: {
     description: normStr(agent.description),
     systemPrompt: normStr(agent.systemPrompt),
     runtimeProviderId: normStr(agent.runtimeProviderId),
-    fallbackRuntimeProviderIds: normStrArray(agent.fallbackRuntimeProviderIds),
     runtimeModel: normStr(agent.runtimeModel ?? agent.runtimeOverride?.model),
     workspacePolicy: agent.workspacePolicy ?? null,
     executionSafetyMode: normStr(agent.executionSafetyMode),
@@ -367,7 +365,6 @@ const FIELD_LABELS: Record<string, string> = {
   description: "简介",
   systemPrompt: "系统提示词",
   runtimeProviderId: "绑定引擎",
-  fallbackRuntimeProviderIds: "备选引擎",
   runtimeModel: "模型设置",
   executionSafetyMode: "执行安全等级",
   memoryMode: "记忆模式",

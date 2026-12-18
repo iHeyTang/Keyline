@@ -542,6 +542,11 @@ test("RuntimeQuotaService probes Antigravity live quota via agy usage --json and
   const refreshed = await service.getQuotaStatus(agyProvider, { force: true });
   assert.equal(probeCalls, 2);
   assert.equal(refreshed.windows[0]?.remainingPercent, 60);
+  assert.equal(service.getQuickHealth(agyProvider).maxUsedPercent, 40);
+
+  now = Date.parse("2026-12-11T08:00:01Z");
+  assert.equal(service.getQuickHealth(agyProvider).maxUsedPercent, undefined, "a reset window cannot keep routing on old quota");
+
 });
 
 test("RuntimeQuotaService classifies Hermes and OpenClaw billing modes cleanly", async () => {

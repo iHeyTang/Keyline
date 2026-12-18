@@ -42,15 +42,10 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
-  groupRuntimeProvidersByEngine,
-  isBindOnlyOAuthSlot,
   isExternalRuntimeProvider,
-  isOAuthLikeSlot,
-  providerDisplayLabel,
   providerSupportsMcp,
   readAgentModelOverride,
   readAgentPinProviderSlot,
-  readProviderSlotLabel,
   revealInFileManagerLabel,
   runtimeCapabilityBadges,
   sortRuntimeProvidersByReadiness,
@@ -277,7 +272,6 @@ interface PartnerDraft {
   avatarMofli: AgentMofliConfig | null | undefined;
   providerId: string;
   pinProviderSlot: boolean;
-  fallbackRuntimeProviderIds: string[];
   cliModel: string;
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
@@ -316,7 +310,6 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     avatarMofli: agent.avatar?.mofli ?? undefined,
     providerId: agent.runtimeProviderId || fallbackProviderId,
     pinProviderSlot: readAgentPinProviderSlot(agent),
-    fallbackRuntimeProviderIds: [...(agent.fallbackRuntimeProviderIds ?? [])],
     cliModel: readAgentModelOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
@@ -347,7 +340,6 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     avatarMofli: undefined,
     providerId: fallbackProviderId,
     pinProviderSlot: false,
-    fallbackRuntimeProviderIds: [],
     cliModel: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
@@ -600,7 +592,6 @@ export interface PartnerSavePayload {
     description: string;
     avatarMofli?: AgentMofliConfig | null;
     runtimeProviderId: string;
-    fallbackRuntimeProviderIds?: string[];
     runtimeOverride?: Record<string, unknown>;
     defaultCwd?: string;
     workspacePolicy: WorkspacePolicy;
@@ -1036,7 +1027,6 @@ export function PartnerSettingsView({
         || draft.description !== baselineDraft.description
         || draft.providerId !== baselineDraft.providerId
         || draft.pinProviderSlot !== baselineDraft.pinProviderSlot
-        || !sameStringList(draft.fallbackRuntimeProviderIds, baselineDraft.fallbackRuntimeProviderIds)
         || draft.cliModel !== baselineDraft.cliModel
       ),
       appearance: !sameMofliConfig(draft.avatarMofli, baselineDraft.avatarMofli),
@@ -1287,7 +1277,6 @@ export function PartnerSettingsView({
           description: draft.description.trim(),
           ...(persistedAvatarMofli !== undefined ? { avatarMofli: persistedAvatarMofli } : {}),
           runtimeProviderId: draft.providerId,
-          fallbackRuntimeProviderIds: draft.fallbackRuntimeProviderIds.filter((id) => id !== draft.providerId),
           ...(nextRuntimeOverride ? { runtimeOverride: nextRuntimeOverride } : {}),
           defaultCwd: draft.defaultCwd.trim() || undefined,
           workspacePolicy: draft.workspacePolicy,
@@ -1962,97 +1951,10 @@ export function PartnerSettingsView({
                             ...prev,
                             providerId: nextProviderId,
                             pinProviderSlot: nextPinProviderSlot ?? false,
-                            fallbackRuntimeProviderIds: prev.fallbackRuntimeProviderIds.filter((id) => id !== nextProviderId),
                             cliModel: nextModelId,
                           }));
                         }}
                       />
-                      {(() => {
-                        const selectedProv = externalProviders.find((p) => p.id === draft.providerId);
-                        const selectedPreset = selectedProv?.preset?.toLowerCase();
-                        const selectedIsOAuthLike = isOAuthLikeSlot(selectedProv);
-                        const groups = groupRuntimeProvidersByEngine(externalProviders);
-                        const backupCandidates: Array<{ id: string; label: string }> = [];
-                        for (const group of groups) {
-                          const availableSlots = group.slots.filter((s) => s.available);
-                          if (availableSlots.length === 0) continue;
-                          const samePresetAsSelected = Boolean(selectedPreset && group.preset && group.preset === selectedPreset);
-                          if (samePresetAsSelected && !draft.pinProviderSlot && !isBindOnlyOAuthSlot(selectedProv)) {
-                            continue;
-                          }
-                          if (group.hasAutoPool && !samePresetAsSelected) {
-                            const rep = group.primary.available ? group.primary : availableSlots[0]!;
-                            if (rep.id !== draft.providerId) {
-                              backupCandidates.push({
-                                id: rep.id,
-                                label: tr("{name}（{count} 槽位）", "{name} ({count} slots)", {
-                                  name: providerDisplayLabel(group.primary),
-                                  count: group.poolEligibleSlots.length,
-                                }),
-                              });
-                            }
-                          } else {
-                            for (const slot of availableSlots) {
-                              if (slot.id === draft.providerId) continue;
-                              // Strict compliance: never allow chaining two OAuth slots of the same vendor as fallback.
-                              if (samePresetAsSelected && (isBindOnlyOAuthSlot(slot) || (selectedIsOAuthLike && isOAuthLikeSlot(slot)))) {
-                                continue;
-                              }
-                              backupCandidates.push({
-                                id: slot.id,
-                                label: group.hasMultiSlots
-                                  ? `${providerDisplayLabel(group.primary)} · ${readProviderSlotLabel(slot)}`
-                                  : providerDisplayLabel(slot),
-                              });
-                            }
-                          }
-                        }
-                        if (backupCandidates.length === 0) return null;
-                        return (
-                          <div className="pp-set-row" style={{ alignItems: "flex-start" }}>
-                            <div className="pp-set-label-wrap">
-                              <span className="pp-set-label">{tr("跨引擎备选", "Fallback Runtimes")}</span>
-                              <SettingsInfoTip content={tr("主引擎（含同引擎所有轮换槽位）触发限流或不可用时，按选定顺序自动切换到备选引擎继续执行，并保留工作区文件进展。", "When the primary runtime (and all of its rotation slots) is rate-limited or unavailable, automatically fail over to fallback runtimes in order while preserving workspace file progress.")} />
-                              <span className="pp-set-hint">{tr("按点击顺序自动接力，不选则不切换", "Fails over in selection order; leave unselected to disable failover")}</span>
-                            </div>
-                            <div className="pp-set-control" style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "flex-end", maxWidth: 360 }}>
-                              {backupCandidates.map((cand) => {
-                                const orderIdx = draft.fallbackRuntimeProviderIds.indexOf(cand.id);
-                                const selected = orderIdx >= 0;
-                                return (
-                                  <button
-                                    key={cand.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setDraft((prev) => ({
-                                        ...prev,
-                                        fallbackRuntimeProviderIds: selected
-                                          ? prev.fallbackRuntimeProviderIds.filter((id) => id !== cand.id)
-                                          : [...prev.fallbackRuntimeProviderIds, cand.id],
-                                      }));
-                                    }}
-                                    style={{
-                                      fontSize: 12,
-                                      padding: "4px 10px",
-                                      borderRadius: 999,
-                                      cursor: "pointer",
-                                      border: selected
-                                        ? "1px solid var(--accent, #2563eb)"
-                                        : "1px solid var(--border-subtle, rgba(127,127,127,0.28))",
-                                      background: selected
-                                        ? "color-mix(in srgb, var(--accent, #2563eb) 14%, transparent)"
-                                        : "transparent",
-                                      color: "var(--ink)",
-                                    }}
-                                  >
-                                    {selected ? tr("备选 {n} · ", "Fallback {n} · ", { n: orderIdx + 1 }) : "+ "}{cand.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })()}
                       {(() => {
                         const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
                         const engineHint = resolveSafetyModeEngineHint(draft.executionSafetyMode, boundProvider);

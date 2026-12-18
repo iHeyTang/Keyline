@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   RuntimeAuthStateInfo,
+  RuntimeEngineFailoverPolicy,
   RuntimeKind,
   RuntimeLoginJob,
   RuntimeModelCatalog,
@@ -60,6 +61,7 @@ import {
   shouldShowPlanBadge,
 } from "./runtime-quota-presentation";
 import "../../packages/ui/modal.css";
+import { RuntimeEngineFailoverModal } from "./RuntimeEngineFailoverModal";
 import "./agent-runtime-settings.css";
 
 type ExternalRuntimeKind = RuntimeKind;
@@ -268,6 +270,7 @@ export default function AgentRuntimeSettings({
 }: AgentRuntimeSettingsProps = {}) {
   const { tr } = useI18n();
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
+  const [failoverTargetKey, setFailoverTargetKey] = useState<string | null>(null);
   const [poolState, setPoolState] = useState<RuntimePoolStateResponse | null>(null);
   const [poolSavingPreset, setPoolSavingPreset] = useState<string | null>(null);
   const [updatesById, setUpdatesById] = useState<Record<string, RuntimeUpdateInfo>>({});
@@ -563,6 +566,14 @@ export default function AgentRuntimeSettings({
       .sort((a, b) => (a.bestRank - b.bestRank) || (a.index - b.index))
       .map((item) => item.group);
   }, [providers, authById]);
+
+  const failoverTarget = engineGroups.find((group) => group.key === failoverTargetKey);
+  const backupChoices = engineGroups
+    .filter((group) => group.key !== failoverTargetKey && group.poolEligibleSlots.length > 0)
+    .map((group) => ({
+      key: group.key,
+      name: findCatalogForProvider(group.primary)?.shortName ?? providerDisplayLabel(group.primary),
+    }));
 
   const outdatedEntries = useMemo(() => {
     const list: RuntimeCatalogEntry[] = [];
@@ -1367,6 +1378,35 @@ export default function AgentRuntimeSettings({
           const failedResultThis = catalogEntry ? findFailedResultForPreset(installState, catalogEntry.preset) : undefined;
           const canAddSlot = Boolean(catalogEntry && multiSlotSpec.supported && group.slots.some((s) => s.available));
 
+          const failover = poolState?.settings.failoverByEngine?.[group.key];
+          const backupName = (key: string) => backupChoices.find((choice) => choice.key === key)?.name
+            ?? tr("已停用或移除", "Disabled or removed");
+          const backupOrder = failover?.backupEngineKeys.map(backupName).join(" → ");
+          const failoverStatus = failover?.preferredEngineKey
+            ? tr("已手动切换至 {name}", "Manually switched to {name}", { name: backupName(failover.preferredEngineKey) })
+            : failover?.reservePercent
+              ? tr("剩余 ≤ {percent}% 时切换", "Switch at ≤ {percent}% remaining", { percent: failover.reservePercent })
+              : null;
+          const failoverRow = (
+            <div className="rt-engine-failover-row">
+              <div className="rt-engine-failover-copy">
+                <span className="rt-slot-row-label">{tr("备用引擎", "Backup Engines")}</span>
+                <span className="rt-slot-row-sub">
+                  {[backupOrder || tr("未配置", "Not configured"), failoverStatus].filter(Boolean).join(" · ")}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="rt-pill-btn"
+                aria-label={tr("配置 {name} 的备用引擎", "Configure backup engines for {name}", { name: displayTitle })}
+                disabled={!poolState}
+                onClick={() => setFailoverTargetKey(group.key)}
+              >
+                {tr("配置", "Configure")}
+              </button>
+            </div>
+          );
+
           const renderQuotaAndNote = (slot: RuntimeProviderRecord, slotDisplayTitle: string, compact = false) => {
             const quota = quotaById[slot.id];
             const isRefreshingQuota = refreshingQuotaId === slot.id;
@@ -1848,6 +1888,7 @@ export default function AgentRuntimeSettings({
 
                   {renderQuotaAndNote(provider, displayTitle, false)}
                 </div>
+                {failoverRow}
               </Card>
             );
           }
@@ -2042,6 +2083,8 @@ export default function AgentRuntimeSettings({
                     </div>
                   </div>
                 </div>
+
+                {failoverRow}
 
                 {/* Slot rows */}
                 <div className="rt-slots-list">
@@ -2797,6 +2840,28 @@ export default function AgentRuntimeSettings({
           }
         }}
       />
+
+      {failoverTarget && (
+        <RuntimeEngineFailoverModal
+          key={failoverTarget.key}
+          engineName={findCatalogForProvider(failoverTarget.primary)?.shortName ?? providerDisplayLabel(failoverTarget.primary)}
+          policy={poolState?.settings.failoverByEngine?.[failoverTarget.key]}
+          quotaReadable={failoverTarget.slots.some((slot) =>
+            poolState?.slotStates[slot.id]?.maxUsedPercent !== undefined
+            || Boolean(quotaById[slot.id]?.windows.length),
+          )}
+          choices={backupChoices}
+          onClose={() => setFailoverTargetKey(null)}
+          onSave={async (policy: RuntimeEngineFailoverPolicy) => {
+            const updated = await workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_update", {
+              engineKey: failoverTarget.key,
+              failoverPolicy: policy,
+            });
+            setPoolState(updated);
+            setStatus(tr("已更新备用引擎配置。", "Backup engines updated."));
+          }}
+        />
+      )}
 
       {/* 4. Pool Rotation & Cooldown Policy Modal */}
       <RuntimePoolPolicyModal

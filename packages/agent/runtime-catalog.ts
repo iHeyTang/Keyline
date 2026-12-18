@@ -1055,3 +1055,9 @@ export function findRuntimeCatalogEntry(provider?: {
   }
   return undefined;
 }
+
+/** A vendor preset groups its credential slots; custom and ACP records are configured independently. */
+export function runtimeEngineKey(provider: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command">): string {
+  const preset = (provider.preset ?? findRuntimeCatalogEntry(provider)?.preset)?.toLowerCase();
+  return preset && preset !== "custom" && preset !== "acp" ? `preset:${preset}` : `id:${provider.id}`;
+}

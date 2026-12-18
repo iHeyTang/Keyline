@@ -205,6 +205,7 @@ import {
   GEMINI_CLI_FALLBACK_MODELS,
   RUNTIME_CATALOG_BY_PRESET,
   findRuntimeCatalogEntry,
+  runtimeEngineKey,
   getRuntimeMultiSlotSpec,
 } from "./runtime-catalog.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
@@ -227,6 +228,8 @@ import {
   isPrimaryCatalogProvider,
   mergePreservedProviderConfig,
   mergeRuntimePoolPolicyPatch,
+  normalizeEngineFailoverPolicy,
+  isEngineBackupSlot,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
   sanitizeEnvMap,
@@ -695,6 +698,7 @@ export class AgentEngine {
   private stagedUpdate: StagedUpdateManifest | null = null;
   private drainMode = false;
   private drainRequestedAt?: number;
+  private engineReserveQuotaTimer?: ReturnType<typeof setInterval>;
   private drainCheckTimer?: ReturnType<typeof setInterval>;
   private plannedResumeTimer?: ReturnType<typeof setTimeout>;
   private updateApplyTriggered = false;
@@ -881,6 +885,13 @@ export class AgentEngine {
       this.asyncWakeups.listActiveSummaries({ rootTaskId }),
     );
     this.orchestrator = new TeamOrchestrator(store, {
+      hasAvailableRuntime: (agent) => {
+        try {
+          return this.resolveExternalProviderChain(agent, undefined, { advanceCursor: false }).chain.some((provider) => provider.available);
+        } catch {
+          return false;
+        }
+      },
       onStateChange: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       scheduleTick: () => setImmediate(() => {
         if (!this.closed) this.tickBackground();
@@ -2291,6 +2302,7 @@ export class AgentEngine {
         }
         void this.cloudService.init().catch(() => {});
         this.initAutoWorkspaceSync();
+        this.updateEngineReserveQuotaRefresh();
         void this.bootstrapRuntimeBrokerAndPlannedResume(
           reattach.reattachedRunning + reattach.finalizedOnReattach,
         );
@@ -8686,6 +8698,29 @@ export class AgentEngine {
     return normalizeRuntimePoolSettings(saved);
   }
 
+  private updateEngineReserveQuotaRefresh() {
+    clearInterval(this.engineReserveQuotaTimer);
+    this.engineReserveQuotaTimer = undefined;
+    const policies = this.readRuntimePoolSettings().failoverByEngine ?? {};
+    if (!Object.values(policies).some((policy) => policy.reservePercent > 0)) return;
+
+    const refresh = () => {
+      if (this.closed) return;
+      // These adapters support a passive numeric quota probe. Other adapters can supply stream quota.
+      const providers = this.listExternalProviders().filter((provider) => {
+        const preset = provider.preset ?? findRuntimeCatalogEntry(provider)?.preset;
+        return (preset === "codex" || preset === "agy")
+          && policies[runtimeEngineKey(provider)]?.reservePercent > 0
+          && provider.available
+          && getProviderSlotMeta(provider).poolRole !== "disabled";
+      });
+      if (providers.length) void this.runtimeQuota.getQuotaStatuses(providers).catch(() => {});
+    };
+    refresh();
+    this.engineReserveQuotaTimer = setInterval(refresh, 60_000);
+    this.engineReserveQuotaTimer.unref();
+  }
+
   private getRuntimePoolState() {
     const settings = this.readRuntimePoolSettings();
     const providers = this.listExternalProviders();
@@ -9012,8 +9047,32 @@ export class AgentEngine {
   }
 
   private updateRuntimePoolSettings(args: Record<string, unknown>) {
-    const preset = validation(args.preset, "引擎预设", 48).trim().toLowerCase();
     const current = this.readRuntimePoolSettings();
+    if (args.engineKey !== undefined) {
+      const key = validation(args.engineKey, "主引擎标识", 144);
+      const providers = this.listExternalProviders();
+      if (!providers.some((provider) => runtimeEngineKey(provider) === key)) {
+        throw new Error("找不到主执行引擎。");
+      }
+      const policy = normalizeEngineFailoverPolicy(args.failoverPolicy, key);
+      if (policy.backupEngineKeys.some((backup) =>
+        !providers.some((provider) => runtimeEngineKey(provider) === backup && isEngineBackupSlot(provider)),
+      )) {
+        throw new Error("备用名单包含已移除或停用的执行引擎。");
+      }
+      const failoverByEngine = { ...current.failoverByEngine };
+      if (policy.backupEngineKeys.length) {
+        failoverByEngine[key] = policy;
+      } else {
+        delete failoverByEngine[key];
+      }
+      this.store.workspace.setWorkspaceSettingJson(RUNTIME_POOL_SETTING_KEY, { ...current, failoverByEngine });
+      this.updateEngineReserveQuotaRefresh();
+      this.publish(this.snapshot());
+      return this.getRuntimePoolState();
+    }
+
+    const preset = validation(args.preset, "引擎预设", 48).trim().toLowerCase();
     const patch: Record<string, unknown> = {};
     if (typeof args.strategy === "string") patch.strategy = args.strategy;
     if (typeof args.stickySession === "boolean") patch.stickySession = args.stickySession;
@@ -9064,10 +9123,9 @@ export class AgentEngine {
   ): PooledProviderChainResolution {
     const allProviders = this.listExternalProviders();
     const poolSettings = this.readRuntimePoolSettings();
-    const resolved = this.runtimePool.resolvePooledProviderChain({
+    const resolved = this.runtimePool.resolveEngineProviderChain({
       primaryProviderId: agent.runtimeProviderId,
       pinProviderSlot: isAgentSlotPinned(agent),
-      fallbackProviderIds: agent.fallbackRuntimeProviderIds,
       overrideProviderId,
       stickyProviderId: options?.stickyProviderId,
       allProviders,
@@ -9076,6 +9134,10 @@ export class AgentEngine {
       advanceCursor: options?.advanceCursor ?? true,
     });
     if (resolved.chain.length === 0) {
+      const bound = allProviders.find((provider) => provider.id === agent.runtimeProviderId);
+      if (bound && poolSettings.failoverByEngine?.[runtimeEngineKey(bound)]?.preferredEngineKey) {
+        throw new Error(`伙伴「${agent.name}」的备用引擎已移除或停用，请在「设置 → 执行引擎」更新备用配置或恢复自动切换。`);
+      }
       throw new Error(`伙伴「${agent.name}」尚未绑定外部执行引擎，请先前往「设置 → 执行引擎」安装并在伙伴设置中绑定本地 CLI / ACP 引擎。`);
     }
     return resolved;
@@ -14969,8 +15031,8 @@ export class AgentEngine {
             rootTaskId,
             fromAgentId: agent.id,
             kind: "status",
-            subject: `引擎自动接力：已切换至 ${preflightSwitch.toProvider.name}`,
-            body: `主引擎「${preflightSwitch.fromProvider.name}」当前${preflightSwitch.reason}，已自动改用备选引擎「${preflightSwitch.toProvider.name}」执行。`,
+            subject: `引擎接力：已切换至 ${preflightSwitch.toProvider.name}`,
+            body: `主引擎「${preflightSwitch.fromProvider.name}」（${preflightSwitch.reason}），已改用备选引擎「${preflightSwitch.toProvider.name}」执行。`,
             metadata: {
               failoverStage: "preflight",
               fromProviderId: preflightSwitch.fromProvider.id,
@@ -20022,6 +20084,7 @@ export class AgentEngine {
 
   close(opts?: { preserveAsyncCommands?: boolean }) {
     this.closed = true;
+    clearInterval(this.engineReserveQuotaTimer);
     clearImmediate(this.memoryJob);
     this.stopDrainTimer();
     if (this.plannedResumeTimer) {

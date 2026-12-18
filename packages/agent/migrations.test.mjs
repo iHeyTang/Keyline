@@ -115,6 +115,8 @@ test("upgrading an existing pre-v11 database creates a rolling pre-migration bac
   for (let i = 0; i < MAX_PRE_MIGRATION_BACKUPS + 2; i += 1) {
     const raw = new DatabaseSync(dbPath);
     raw.exec("PRAGMA user_version = 10;");
+    raw.prepare("UPDATE agents SET fallback_runtime_provider_ids_json = ? WHERE org_id = ?")
+      .run(JSON.stringify(["rt:codex"]), org.id);
     raw.exec("DROP TABLE IF EXISTS schema_migrations;");
     raw.exec("DROP TABLE IF EXISTS schema_meta;");
     raw.close();
@@ -126,6 +128,9 @@ test("upgrading an existing pre-v11 database creates a rolling pre-migration bac
       assert.ok(upgraded.migrationReport.backupPath);
       assert.equal(upgraded.db.prepare("PRAGMA foreign_key_check").all().length, 0);
       assert.equal(upgraded.workspace.findOrganization(org.id)?.name, "老版本工作区");
+      const legacyAgent = upgraded.db.prepare("SELECT fallback_runtime_provider_ids_json FROM agents WHERE org_id = ?").get(org.id);
+      assert.equal(legacyAgent.fallback_runtime_provider_ids_json, "[]");
+      assert.equal(upgraded.workspace.listAgents(false, org.id)[0]?.fallbackRuntimeProviderIds, undefined);
     } finally {
       upgraded.close();
     }

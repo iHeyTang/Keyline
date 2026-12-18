@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_CHANNEL_ID, boundText,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
-  type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
+  type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
   type MatterSummary, type MatterXray, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
@@ -31,6 +31,7 @@ import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export interface OrchestratorCallbacks {
+  hasAvailableRuntime?: (agent: AgentProfile) => boolean;
   onStateChange: (channelId: string) => void;
   scheduleTick: () => void;
   isRunActive?: (runId: string) => boolean;
@@ -1945,12 +1946,9 @@ export class TeamOrchestrator {
     const withinConvergenceCap = convergenceRound <= TeamOrchestrator.MAX_WAVE_CONVERGENCE_ROUNDS;
     const ownerId = updated.ownerAgentId ?? updated.assigneeAgentId;
     const owner = ownerId ? this.store.workspace.findAgent(ownerId) : undefined;
-    const ownerPrimaryProvider = owner?.runtimeProviderId
-      ? this.store.workspace.findProvider(owner.runtimeProviderId)
-      : undefined;
-    const ownerHasAvailableProvider = Boolean(
-      ownerPrimaryProvider?.available
-      || owner?.fallbackRuntimeProviderIds?.some((id) => this.store.workspace.findProvider(id)?.available),
+    const ownerHasAvailableProvider = owner && (
+      this.callbacks.hasAvailableRuntime?.(owner)
+      ?? Boolean(this.store.workspace.findProvider(owner.runtimeProviderId)?.available)
     );
     const canTrigger = Boolean(
       synthesisSubtasks.length > 0

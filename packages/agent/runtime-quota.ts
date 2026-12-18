@@ -1289,8 +1289,11 @@ export class RuntimeQuotaService {
     const alert = activeRateLimitAlert(streamState, now);
     const streamWindows = activeStreamWindows(streamState, now);
     const cached = this.snapshotCache.get(provider.id);
-    const cachedWindows = cached?.windows ?? [];
+    const cachedWindows = cached?.windows.filter((window) =>
+      window.resetsAt !== undefined ? window.resetsAt > now : now - cached.checkedAt < QUOTA_CACHE_TTL_MS,
+    ) ?? [];
     const mergedWindows = streamWindows.length > 0 ? streamWindows : cachedWindows;
+    const cachedLimitWithoutWindow = cached?.limitReached && !cached.windows.length && now - cached.checkedAt < QUOTA_CACHE_TTL_MS;
 
     let maxUsedPercent: number | undefined;
     let earliestReset: number | undefined = alert?.resetsAt;
@@ -1307,7 +1310,7 @@ export class RuntimeQuotaService {
       }
     }
 
-    if (alert || cached?.limitReached || limitWindow) {
+    if (alert || cachedLimitWithoutWindow || limitWindow) {
       return {
         providerId: provider.id,
         providerName: provider.name,

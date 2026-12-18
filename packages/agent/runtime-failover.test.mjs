@@ -9,6 +9,8 @@ import {
   isFailoverEligibleError,
   resolveProviderChain,
 } from "./runtime-failover.ts";
+import { RuntimePoolScheduler } from "./runtime-pool.ts";
+import { runtimeEngineKey } from "./runtime-catalog.ts";
 import { RuntimeQuotaService } from "./runtime-quota.ts";
 import { AgentStore } from "./store.ts";
 
@@ -59,7 +61,53 @@ describe("runtime failover & retry-with-runtime", () => {
     assert.match(handoff, /实现登录接口/);
   });
 
-  it("persists fallbackRuntimeProviderIds, fails over mid-run on 429 keeping workspace state, and supports matter_retry_with_runtime", async () => {
+  it("honors manual selection and quota reservation for all slots in the main engine", () => {
+    const provider = (id, preset, config = {}) => ({
+      id, preset, config, name: id, kind: "cli_process", available: true, createdAt: 1, updatedAt: 1,
+    });
+    const main = provider("rt:gemini", "gemini");
+    const extra = provider("rt:gemini:paid", "gemini", { authMode: "api_key" });
+    const firstBackup = provider("rt:codex", "codex");
+    const otherBackup = provider("rt:claude", "claude");
+    const health = new Map();
+    const scheduler = new RuntimePoolScheduler();
+    const policy = {
+      backupEngineKeys: ["preset:codex", "preset:claude"],
+      reservePercent: 5,
+    };
+    const resolve = (overrides = {}, failoverPolicy = policy) => scheduler.resolveEngineProviderChain({
+      primaryProviderId: main.id,
+      allProviders: [main, extra, firstBackup, otherBackup],
+      poolSettings: { byPreset: {}, failoverByEngine: { "preset:gemini": failoverPolicy } },
+      getHealth: (runtime) => health.get(runtime.id),
+      advanceCursor: false,
+      ...overrides,
+    });
+
+    assert.equal(resolve().chain[0].id, main.id, "missing quota data does not enable the threshold");
+    health.set(main.id, { status: "warning", maxUsedPercent: 95 });
+    assert.equal(resolve().chain[0].id, extra.id, "a sibling above the threshold remains eligible");
+    health.set(extra.id, { status: "warning", maxUsedPercent: 96 });
+    const reserved = resolve();
+    assert.deepEqual(reserved.chain.map((runtime) => runtime.id), [firstBackup.id, otherBackup.id]);
+    assert.match(reserved.preflightSwitch.reason, /5%/);
+    assert.equal(resolve({ primaryProviderId: extra.id, pinProviderSlot: true }).chain[0].id, firstBackup.id);
+
+    health.set(main.id, { status: "ok", maxUsedPercent: 10 });
+    assert.equal(resolve().chain[0].id, main.id, "automatic routing returns after quota recovers");
+    const manualPolicy = { ...policy, preferredEngineKey: "preset:claude" };
+    assert.deepEqual(resolve({}, manualPolicy).chain.map((runtime) => runtime.id), [otherBackup.id, firstBackup.id]);
+    assert.equal(resolve({ overrideProviderId: main.id }, manualPolicy).chain[0].id, main.id);
+
+    health.set(firstBackup.id, { status: "rate_limited" });
+    health.set(otherBackup.id, { status: "unavailable" });
+    assert.ok(resolve({}, manualPolicy).chain.every((runtime) => runtime.preset !== "gemini"),
+      "manual mode preserves the main quota even if all backups are unavailable");
+    health.set(main.id, { status: "warning", maxUsedPercent: 95 });
+    assert.equal(resolve().chain[0].preset, "gemini", "automatic routing can still run when neither backup is healthy");
+  });
+
+  it("uses the engine settings for mid-run 429 and subsequent agents while preserving explicit retries", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keyline-failover-"));
     const store = new AgentStore(dir);
     const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
@@ -97,14 +145,21 @@ describe("runtime failover & retry-with-runtime", () => {
         available: true,
       });
 
+      const engineKey = runtimeEngineKey(p1);
+      const backupKey = runtimeEngineKey(p2);
+      const settings = await engine.handle("runtime_pool_settings_update", {
+        engineKey,
+        failoverPolicy: { backupEngineKeys: [backupKey], reservePercent: 5 },
+      });
+      assert.deepEqual(settings.settings.failoverByEngine[engineKey], { backupEngineKeys: [backupKey], reservePercent: 5 });
+
       const agent = store.workspace.upsertAgent({
         id: "agent:failover-dev",
         name: "接力测试伙伴",
         runtimeProviderId: p1.id,
-        fallbackRuntimeProviderIds: [p2.id],
         workspacePolicy: "isolated_dir",
       });
-      assert.deepEqual(store.workspace.getAgent(agent.id).fallbackRuntimeProviderIds, [p2.id]);
+      assert.equal(store.workspace.getAgent(agent.id).fallbackRuntimeProviderIds, undefined);
 
       const matter = await engine.handle("matter_create", {
         title: "测试限流接力",
@@ -126,6 +181,25 @@ describe("runtime failover & retry-with-runtime", () => {
       // Verify failover mail logged on timeline
       const mails = store.workspace.listMail({ rootTaskId: rootId, limit: 20 });
       assert.ok(mails.some((m) => m.subject.includes("引擎自动接力")), "Expected failover status mail on timeline");
+
+      const secondAgent = store.workspace.upsertAgent({
+        name: "同引擎伙伴",
+        runtimeProviderId: p1.id,
+        workspacePolicy: "isolated_dir",
+      });
+      const second = await engine.handle("matter_create", {
+        title: "测试其他伙伴共用引擎冷却状态",
+        text: "请完成另一个测试",
+        ownerAgentId: secondAgent.id,
+      });
+      const secondDeadline = Date.now() + 12_000;
+      let secondTask = store.getMatterXray(second.task.id).matter.task;
+      while (Date.now() < secondDeadline && !["completed", "failed"].includes(secondTask.status)) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        secondTask = store.getMatterXray(second.task.id).matter.task;
+      }
+      assert.equal(secondTask.status, "completed", secondTask.error);
+      assert.match(secondTask.result?.text ?? "", /BACKUP_COMPLETED:fresh/);
 
       // Now test explicit "换引擎重做" (matter_retry_with_runtime)
       const retried = await engine.handle("matter_retry_with_runtime", {
