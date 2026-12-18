@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
   applyA2UIMessages,
@@ -11,8 +10,6 @@ import {
   resolveA2UIValue,
   setDataAtPath,
 } from "./a2ui.ts";
-import { BUILTIN_A2UI_TOOLS } from "./builtin-tools.ts";
-import { encodeQrSvg } from "./qr-encode.ts";
 import { AgentEngine } from "./engine.ts";
 import { transformJson } from "./json-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -84,78 +81,6 @@ test("Text diff engine computes LCS stats, unified patch, and ignoreWhitespace c
 
   const wsSame = computeTextDiff("  hello   world \n", "hello world\n", { ignoreWhitespace: true });
   assert.equal(wsSame.stats.identical, true);
-});
-
-test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and prune retired builtins on upgrade", () => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-a2ui-builtins-"));
-  try {
-    const store = new AgentStore(dir);
-    try {
-      const tools = store.workspace.listTools({ sourceKind: "builtin" });
-      assert.equal(tools.length, BUILTIN_A2UI_TOOLS.length);
-      assert.deepEqual(
-        tools.map((t) => t.id).sort(),
-        ["keyline.clipboard-history"],
-      );
-
-      // Disabling a builtin tool is preserved across re-sync
-      store.workspace.setToolEnabled("keyline.clipboard-history", false);
-      store.workspace.syncBuiltinTools(
-        BUILTIN_A2UI_TOOLS.map((t) => ({ id: t.id, title: t.title, description: t.description, enabled: true })),
-      );
-      assert.equal(store.workspace.getTool("keyline.clipboard-history").enabled, false);
-
-      // Simulate an upgraded DB with stale extracted/legacy builtin rows
-      store.workspace.syncBuiltinTools([
-        { id: "keyline.hosts", title: "Hosts", enabled: true },
-        { id: "keyline.diff", title: "文本对比", enabled: true },
-        { id: "keyline.json-viewer", title: "JSON 工具", enabled: true },
-        { id: "keyline.clipboard-history", title: "剪贴板历史", enabled: true },
-      ]);
-      store.workspace.setToolEnabled("keyline.clipboard-history", false);
-      store.workspace.setToolLauncherVisibility("keyline.clipboard-history", false);
-    } finally {
-      store.close();
-    }
-
-    // Reopening the upgraded DB must keep core builtin tools,
-    // prune retired/extracted legacy builtins, and preserve user toggles.
-    const reopened = new AgentStore(dir);
-    try {
-      const reopenedTools = reopened.workspace.listTools({ sourceKind: "builtin" });
-      assert.deepEqual(
-        reopenedTools.map((t) => t.id).sort(),
-        BUILTIN_A2UI_TOOLS.map((t) => t.id).sort(),
-      );
-      assert.equal(reopened.workspace.findTool("keyline.hosts"), undefined);
-      assert.equal(reopened.workspace.findTool("keyline.diff"), undefined);
-      assert.equal(reopened.workspace.findTool("keyline.json-viewer"), undefined);
-      assert.equal(reopened.workspace.getTool("keyline.clipboard-history").enabled, false);
-      assert.equal(reopened.workspace.getTool("keyline.clipboard-history").showInLauncher, false);
-    } finally {
-      reopened.close();
-    }
-
-    // Also verify an upgraded DB whose tool_registry was completely empty is auto-seeded
-    const rawDb = new DatabaseSync(join(dir, "agent.sqlite"));
-    try {
-      rawDb.exec("DELETE FROM tool_registry;");
-    } finally {
-      rawDb.close();
-    }
-    const reopenedEmpty = new AgentStore(dir);
-    try {
-      assert.equal(reopenedEmpty.workspace.listTools({ sourceKind: "builtin" }).length, BUILTIN_A2UI_TOOLS.length);
-    } finally {
-      reopenedEmpty.close();
-    }
-
-    // Shared pure-TS QR SVG utility remains available for connector onboarding
-    const qrSvg = encodeQrSvg("https://keyline.dev");
-    assert.match(qrSvg, /<svg/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("Interactive A2UI micro-tool runs stateful 0-Token init -> userAction -> close inside --permission sandbox", async () => {

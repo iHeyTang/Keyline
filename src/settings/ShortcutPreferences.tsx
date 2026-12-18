@@ -147,23 +147,9 @@ export function ShortcutPreferences() {
   const [pttSaving, setPttSaving] = useState(false);
   const [pttError, setPttError] = useState("");
 
-  const [clipSettings, setClipSettings] = useState<ScreenshotShortcutSettings | null>(null);
-  const [clipDraftAccel, setClipDraftAccel] = useState("");
-  const [clipEditing, setClipEditing] = useState(false);
-  const [clipRecording, setClipRecording] = useState(false);
-  const [clipSaving, setClipSaving] = useState(false);
-  const [clipError, setClipError] = useState("");
-  const clipEditingRef = useRef(false);
-  clipEditingRef.current = clipEditing;
-
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [autostartSaving, setAutostartSaving] = useState(false);
   const [autostartError, setAutostartError] = useState("");
-
-  const [ignoredApps, setIgnoredApps] = useState<string[]>([]);
-  const [ignoredAppInput, setIgnoredAppInput] = useState("");
-  const [ignoredAppsSaving, setIgnoredAppsSaving] = useState(false);
-  const [ignoredAppsError, setIgnoredAppsError] = useState("");
 
   const { settings, draft } = form ?? {};
   const caps = usePlatformCapabilities();
@@ -194,32 +180,13 @@ export function ShortcutPreferences() {
 
   useEffect(() => {
     let mounted = true;
-    const sub = listen<ScreenshotShortcutSettings>("clipboard-shortcut-changed", ({ payload }) => {
-      if (!mounted) return;
-      setClipSettings(payload);
-      if (!clipEditingRef.current) setClipDraftAccel(payload.accelerator);
-    });
-    void sub.catch(() => {});
-    void invoke<ScreenshotShortcutSettings>("clipboard_shortcut_settings")
-      .then((loaded) => {
-        if (!mounted) return;
-        setClipSettings(loaded);
-        setClipDraftAccel(loaded.accelerator);
-      })
-      .catch(() => {});
     void invoke<AutostartStatus>("autostart_status")
       .then((loaded) => {
         if (mounted) setAutostart(loaded);
       })
       .catch(() => {});
-    void invoke<string[]>("clipboard_ignored_apps_get")
-      .then((loaded) => {
-        if (mounted && Array.isArray(loaded)) setIgnoredApps(loaded);
-      })
-      .catch(() => {});
     return () => {
       mounted = false;
-      void sub.then((cleanup) => cleanup()).catch(() => {});
     };
   }, []);
 
@@ -235,106 +202,6 @@ export function ShortcutPreferences() {
     } finally {
       setAutostartSaving(false);
     }
-  }
-
-  async function saveIgnoredApps(nextList: string[]) {
-    if (ignoredAppsSaving) return;
-    setIgnoredAppsSaving(true);
-    setIgnoredAppsError("");
-    try {
-      const saved = await invoke<string[]>("clipboard_ignored_apps_set", { apps: nextList });
-      setIgnoredApps(Array.isArray(saved) ? saved : nextList);
-    } catch (failure) {
-      setIgnoredAppsError(reason(failure, tr("无法保存剪贴板忽略列表。", "Unable to save clipboard ignore list.")));
-    } finally {
-      setIgnoredAppsSaving(false);
-    }
-  }
-
-  function recordClip(event: KeyboardEvent<HTMLButtonElement>) {
-    if (!clipRecording) return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      event.stopPropagation();
-      return;
-    }
-    if (event.code === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) return;
-    event.preventDefault();
-    event.stopPropagation();
-
-    const modifiers = [];
-    if (event.ctrlKey) modifiers.push("Ctrl");
-    if (event.shiftKey) modifiers.push("Shift");
-    if (event.altKey) modifiers.push("Alt");
-    if (event.metaKey) modifiers.push("Super");
-    if (event.code === "Escape" && !modifiers.length) {
-      setClipRecording(false);
-      setClipError("");
-      return;
-    }
-    if (event.repeat || /^(Alt|Control|Meta|Shift)(Left|Right)$/.test(event.code)) return;
-    if (!event.code || event.code === "Unidentified") {
-      setClipError(tr("未识别到按键，请重新录入。", "Key not recognized. Please record again."));
-      return;
-    }
-    if (!modifiers.length && !/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(event.code)) {
-      setClipError(tr("请按住修饰键再按其他按键，或直接按功能键。", "Hold a modifier key with another key, or press a function key."));
-      return;
-    }
-    setClipDraftAccel([...modifiers, event.code].join("+"));
-    setClipRecording(false);
-    setClipError("");
-  }
-
-  async function toggleClipboardShortcut(nextEnabled: boolean) {
-    if (!clipSettings || clipSaving) return;
-    setClipSaving(true);
-    setClipError("");
-    try {
-      const saved = await invoke<ScreenshotShortcutSettings>("set_clipboard_shortcut", {
-        enabled: nextEnabled,
-        accelerator: clipSettings.accelerator,
-      });
-      setClipSettings(saved);
-      setClipDraftAccel(saved.accelerator);
-    } catch (failure) {
-      setClipError(reason(failure, tr("无法切换剪贴板快捷键。", "Unable to toggle clipboard hotkey.")));
-    } finally {
-      setClipSaving(false);
-    }
-  }
-
-  async function saveClip(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!clipSettings || !clipEditing || !clipDraftAccel || clipRecording || clipSaving) return;
-    setClipSaving(true);
-    setClipError("");
-    try {
-      const saved = await invoke<ScreenshotShortcutSettings>("set_clipboard_shortcut", {
-        enabled: true,
-        accelerator: clipDraftAccel,
-      });
-      setClipSettings(saved);
-      setClipDraftAccel(saved.accelerator);
-      setClipEditing(false);
-    } catch (failure) {
-      setClipError(reason(failure, tr("无法保存剪贴板快捷键，请重试。", "Unable to save clipboard hotkey. Please try again.")));
-    } finally {
-      setClipSaving(false);
-    }
-  }
-
-  function cancelClipEditing() {
-    if (clipSettings) setClipDraftAccel(clipSettings.accelerator);
-    setClipRecording(false);
-    setClipError("");
-    setClipEditing(false);
-  }
-
-  function handleClipEditorKeys(event: KeyboardEvent<HTMLFormElement>) {
-    if (!clipEditing || event.key !== "Escape" || event.defaultPrevented
-      || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    if (!event.repeat && !clipSaving) cancelClipEditing();
   }
 
   useEffect(() => {
@@ -485,10 +352,6 @@ export function ShortcutPreferences() {
   const shotPreset = shotSettings
     ? shotSettings.presets.findIndex(({ accelerator }) => accelerator === shotDraftAccel)
     : -1;
-  const clipPreset = clipSettings
-    ? clipSettings.presets.findIndex(({ accelerator }) => accelerator === clipDraftAccel)
-    : -1;
-
   function recordShot(event: KeyboardEvent<HTMLButtonElement>) {
     if (!shotRecording) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) {
@@ -586,8 +449,8 @@ export function ShortcutPreferences() {
               description={
                 autostart.reason
                   ?? tr(
-                    "登录系统后自动在后台启动，确保全局快捷键、定时自动化、文件夹监听与剪贴板历史随时就绪。",
-                    "Start automatically in the background at login so global hotkeys, scheduled Automations, folder watchers, and clipboard history stay ready.",
+                    "登录系统后自动在后台启动，确保全局快捷键、定时自动化和文件夹监听随时就绪。",
+                    "Start automatically in the background at login so global hotkeys, scheduled Automations, and folder watchers stay ready.",
                   )
               }
             >
@@ -786,112 +649,6 @@ export function ShortcutPreferences() {
               )}
             </SettingsRow>
           )}
-          {clipSettings && (
-            <SettingsRow
-              className="shortcut-settings-row"
-              label={tr("剪贴板历史", "Clipboard History")}
-              tooltip={tr(
-                "在任意应用中直达剪贴板历史浮窗，搜索、置顶并回车直接粘贴回原窗口。",
-                "Open the Clipboard History popup from any app to search, pin, and press Enter to paste directly into the active window.",
-              )}
-              description={clipSettings.enabled && !clipSettings.ready
-                ? tr("快捷键被其他应用占用，请点击编辑更换组合键。", "Hotkey is in use by another app. Click Edit to choose a different combination.")
-                : undefined}
-            >
-              {clipEditing ? (
-                <form
-                  className="shortcut-settings-editor"
-                  onSubmit={(event) => { void saveClip(event); }}
-                  onKeyDown={handleClipEditorKeys}
-                >
-                  <SettingsSelect
-                    autoFocus
-                    id="clipboard-shortcut-preset"
-                    aria-label={tr("剪贴板快捷键预设", "Clipboard hotkey presets")}
-                    disabled={clipSaving}
-                    selectedLabel={compactBindingLabel({ kind: "chord", accelerator: clipDraftAccel }, isMac, tr)}
-                    value={clipPreset < 0 ? "custom" : String(clipPreset)}
-                    onChange={(event) => {
-                      const opt = clipSettings.presets[Number(event.target.value)];
-                      if (opt) {
-                        setClipRecording(false);
-                        setClipError("");
-                        setClipDraftAccel(opt.accelerator);
-                      }
-                    }}
-                  >
-                    {clipPreset < 0 && (
-                      <option value="custom" disabled>
-                        {compactBindingLabel({ kind: "chord", accelerator: clipDraftAccel }, isMac, tr)}
-                      </option>
-                    )}
-                    {clipSettings.presets.map((option, index) => (
-                      <option
-                        value={index}
-                        key={option.accelerator}
-                        aria-label={tr(option.label, acceleratorKeys(option.accelerator, isMac, tr).join(" + "))}
-                      >
-                        {compactBindingLabel({ kind: "chord", accelerator: option.accelerator }, isMac, tr)}
-                      </option>
-                    ))}
-                  </SettingsSelect>
-                  <Button
-                    variant="capsule"
-                    aria-pressed={clipRecording}
-                    title={clipRecording ? tr("按下组合键，Esc 取消录入", "Press a key combination, or Esc to cancel") : tr("录入自定义组合键", "Record custom key combination")}
-                    disabled={clipSaving}
-                    onKeyDown={recordClip}
-                    onBlur={() => { if (clipRecording) setClipRecording(false); }}
-                    onClick={(event) => {
-                      if (clipRecording) setClipRecording(false);
-                      else {
-                        event.currentTarget.focus();
-                        setClipError("");
-                        setClipRecording(true);
-                      }
-                    }}
-                  >
-                    {clipRecording ? tr("录入中…", "Recording…") : tr("录入", "Record")}
-                  </Button>
-                  <Button
-                    variant="capsule"
-                    type="submit"
-                    disabled={clipRecording || clipSaving || (clipDraftAccel === clipSettings.accelerator && clipSettings.enabled && clipSettings.ready)}
-                  >
-                    {clipSaving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
-                  </Button>
-                  <Button variant="text" disabled={clipSaving} onClick={cancelClipEditing}>
-                    {tr("取消", "Cancel")}
-                  </Button>
-                </form>
-              ) : (
-                <div className="shortcut-settings-current">
-                  {clipSettings.enabled && (
-                    <output aria-label={tr("当前剪贴板快捷键", "Current clipboard hotkey")}>
-                      <ShortcutKeys keys={acceleratorKeys(clipSettings.accelerator, isMac, tr)} />
-                    </output>
-                  )}
-                  <Button
-                    variant="capsule"
-                    disabled={clipSaving}
-                    onClick={() => {
-                      setClipDraftAccel(clipSettings.accelerator);
-                      setClipError("");
-                      setClipEditing(true);
-                    }}
-                  >
-                    {tr("编辑", "Edit")}
-                  </Button>
-                  <Switch
-                    checked={clipSettings.enabled}
-                    disabled={clipSaving}
-                    aria-label={tr("启用全局剪贴板快捷键", "Enable global clipboard hotkey")}
-                    onChange={(event) => { void toggleClipboardShortcut(event.target.checked); }}
-                  />
-                </div>
-              )}
-            </SettingsRow>
-          )}
           {pttSettings && pttSettings.supported && (
             <SettingsRow
               label={tr("按住说话直达桌宠", "Push-to-Talk to Desktop Pet")}
@@ -994,95 +751,9 @@ export function ShortcutPreferences() {
         </SettingsRow>
       </SettingsGroup>
 
-      {isMac && (
-        <>
-          <SettingsHeading title={tr("剪贴板隐私保护", "Clipboard Privacy")} />
-          <SettingsGroup>
-            <SettingsRow
-              label={tr("自动跳过密码管理器", "Auto-Skip Password Managers")}
-              description={tr(
-                "已内置保护 1Password、Bitwarden、钥匙串访问、KeePassXC 与系统隐私标记内容，绝不写入历史。",
-                "Built-in protection automatically excludes 1Password, Bitwarden, Keychain Access, KeePassXC, and system-marked concealed items from history.",
-              )}
-            >
-              <span className="settings-note">{tr("始终生效", "Always On")}</span>
-            </SettingsRow>
-            <SettingsRow
-              label={tr("自定义忽略应用", "Custom Ignored Apps")}
-              description={tr(
-                "输入应用名称或 Bundle ID（如 微信、com.tencent.xinWeChat），在这些应用中复制的内容不会被记录。",
-                "Enter an app name or Bundle ID (e.g., WeChat, com.tencent.xinWeChat). Content copied in these apps will not be recorded.",
-              )}
-            >
-              <form
-                style={{ display: "flex", alignItems: "center", gap: 6 }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const next = ignoredAppInput.trim();
-                  if (!next) return;
-                  setIgnoredAppInput("");
-                  void saveIgnoredApps([...ignoredApps, next]);
-                }}
-              >
-                <input
-                  type="text"
-                  className="keyline-input"
-                  style={{ width: 176, height: 28, fontSize: 12 }}
-                  value={ignoredAppInput}
-                  disabled={ignoredAppsSaving}
-                  placeholder={tr("应用名或 Bundle ID…", "App name or Bundle ID…")}
-                  onChange={(e) => setIgnoredAppInput(e.target.value)}
-                />
-                <Button variant="capsule" type="submit" disabled={ignoredAppsSaving || !ignoredAppInput.trim()}>
-                  {tr("添加", "Add")}
-                </Button>
-              </form>
-            </SettingsRow>
-            {ignoredApps.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "8px 14px 12px" }}>
-                {ignoredApps.map((appRule) => (
-                  <span
-                    key={appRule}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      padding: "3px 9px",
-                      borderRadius: 999,
-                      fontSize: 12,
-                      background: "var(--surface-subtle, rgba(15, 23, 42, 0.06))",
-                    }}
-                  >
-                    <span>{appRule}</span>
-                    <button
-                      type="button"
-                      disabled={ignoredAppsSaving}
-                      aria-label={tr("移除忽略规则 {app}", "Remove ignore rule {app}", { app: appRule })}
-                      style={{
-                        border: "none",
-                        background: "transparent",
-                        cursor: "pointer",
-                        padding: 0,
-                        fontSize: 13,
-                        lineHeight: 1,
-                        opacity: 0.65,
-                        color: "inherit",
-                      }}
-                      onClick={() => { void saveIgnoredApps(ignoredApps.filter((item) => item !== appRule)); }}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </SettingsGroup>
-        </>
-      )}
-
-      {(loadError || error || shotError || clipError || pttError || autostartError || ignoredAppsError) && (
+      {(loadError || error || shotError || pttError || autostartError) && (
         <p className="settings-error keyline-error-text" role="alert">
-          {loadError || error || shotError || clipError || pttError || autostartError || ignoredAppsError}
+          {loadError || error || shotError || pttError || autostartError}
         </p>
       )}
     </section>

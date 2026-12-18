@@ -59,9 +59,7 @@ export const TRANSFORM_LABELS: Record<QuickActionTransform, string> = {
   get url_encode() { return getTransformLabel("url_encode"); },
 };
 
-export const CURATED_DEFAULT_TOOL_IDS = [
-  "keyline.clipboard-history",
-];
+export const CURATED_DEFAULT_TOOL_IDS: string[] = [];
 
 export function formatExtensionStateForAgent(title: string, state: JsonValue | undefined): string {
   if (state === undefined || state === null) return tr("关于「{title}」：", "About \"{title}\":", { title });

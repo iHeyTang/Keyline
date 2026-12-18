@@ -201,7 +201,7 @@ test("End-to-End Desktop Workbench Regression: Org/Project/Memory/BuiltinTools/W
 
     // 3. Core built-in tools list stays stable and supports 0-Token local tool chain piping
     const listedTools = await engineA.handle("tools_list", {});
-    assert.ok(listedTools.some((t) => t.id === "keyline.clipboard-history"));
+    assert.ok(listedTools.every((t) => t.id !== "keyline.clipboard-history"));
     const demoPkgDir = path.join(dirA, "e2e-json-tool");
     fs.mkdirSync(demoPkgDir, { recursive: true });
     fs.writeFileSync(path.join(demoPkgDir, "manifest.json"), JSON.stringify({

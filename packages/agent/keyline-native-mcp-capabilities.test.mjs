@@ -891,7 +891,7 @@ export default async function run(input, ctx) {
 
     assert.throws(
       () => engine.handle("tool_source_resolve_dir", { toolId: "keyline.clipboard-history" }),
-      /内置工具/,
+      /(?:找不到|未找到).*工具/,
     );
   } finally {
     await bridge.close();

@@ -3449,12 +3449,12 @@ export class WorkspaceStore {
     return { deleted: true };
   }
 
-  syncBuiltinTools(items: BuiltinToolSyncItem[], at = Date.now()): ToolRegistryRecord[] {
+  syncBuiltinTools(items: BuiltinToolSyncItem[], at = Date.now(), pruneMissing = items.length > 0): ToolRegistryRecord[] {
     const seen = new Set<string>();
     for (const item of items) {
       const id = String(item.id ?? "").trim();
       const title = String(item.title ?? "").trim();
-      if (!id || !title) continue;
+      if (!id || !title || id === "keyline.clipboard-history") continue;
       seen.add(id);
       const existing = this.findTool(id);
       this.upsertTool({
@@ -3474,7 +3474,7 @@ export class WorkspaceStore {
         enabled: existing ? existing.enabled : (item.enabled ?? true),
       }, at);
     }
-    if (seen.size > 0) {
+    if (pruneMissing) {
       const currentBuiltins = this.listTools({ sourceKind: "builtin" });
       for (const tool of currentBuiltins) {
         if (!seen.has(tool.id)) {

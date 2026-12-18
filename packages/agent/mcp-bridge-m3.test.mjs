@@ -184,7 +184,7 @@ export default async function run(input) {
       arguments: { toolId: "keyline.clipboard-history", input: {} },
     },
   });
-  assert.match(deniedTool.json.error.message, /未被授权/);
+  assert.match(deniedTool.json.error.message, /(?:找不到|未找到).*工具/);
 
   // 6. Test stdio bridge forwarding (runtime/mcp-stdio-bridge.mjs)
   const bridgeScript = fileURLToPath(new URL("../../runtime/mcp-stdio-bridge.mjs", import.meta.url));

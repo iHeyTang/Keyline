@@ -114,8 +114,12 @@ test("listTools keeps canonical builtin order and stable custom order even after
   const dir = makeTempDir("keyline-tools-order-");
   const store = new AgentStore(dir);
   try {
+    store.workspace.syncBuiltinTools([
+      { id: "test.first", title: "First test tool" },
+      { id: "test.second", title: "Second test tool" },
+    ]);
     const initialIds = store.workspace.listTools({ sourceKind: "builtin" }).map((t) => t.id);
-    assert.deepEqual(initialIds, ["keyline.clipboard-history"]);
+    assert.deepEqual(initialIds, ["test.first", "test.second"]);
 
     // Clicking/running tools later in the list must NOT make them jump ahead in listTools()
     const targetId = initialIds[initialIds.length - 1];

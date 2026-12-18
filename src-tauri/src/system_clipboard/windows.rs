@@ -67,10 +67,6 @@ pub(super) fn sequence() -> Option<u64> {
     (result != 0).then_some(u64::from(result))
 }
 
-pub(super) fn frontmost_app_identity() -> Option<(Option<String>, Option<String>)> {
-    None
-}
-
 fn format_id(name: &str) -> u32 {
     let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
     unsafe { RegisterClipboardFormatW(name.as_ptr()) }

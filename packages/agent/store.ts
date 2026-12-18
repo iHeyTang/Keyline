@@ -460,7 +460,7 @@ export class AgentStore {
       // Idempotent runtime catalog sync (not schema migrations): keeps built-in 0-Token A2UI tools,
       // unified quick actions, and built-in read-only skills in sync on every boot.
       const now = Date.now();
-      this.workspace.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, now);
+      this.workspace.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, now, true);
       this.workspace.seedQuickActions(now);
       this.skills.syncBuiltinSkills();
     });

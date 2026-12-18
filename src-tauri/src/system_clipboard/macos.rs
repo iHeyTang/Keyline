@@ -3,7 +3,7 @@ use std::io::Cursor;
 use image::{codecs::tiff::TiffDecoder, DynamicImage, ImageDecoder, Limits};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSWorkspace,
+    NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
 
 use super::{
@@ -21,15 +21,6 @@ const EXCLUDED_TYPES: &[&str] = &[
 
 pub(super) fn sequence() -> Option<u64> {
     autoreleasepool(|_| Some(NSPasteboard::generalPasteboard().changeCount() as u64))
-}
-
-pub(super) fn frontmost_app_identity() -> Option<(Option<String>, Option<String>)> {
-    autoreleasepool(|_| {
-        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        let bundle_id = app.bundleIdentifier().map(|s| s.to_string());
-        let name = app.localizedName().map(|s| s.to_string());
-        Some((bundle_id, name))
-    })
 }
 
 fn decode_tiff(bytes: &[u8]) -> Option<ClipboardImage> {

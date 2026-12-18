@@ -899,7 +899,7 @@ fn coexistence_menu_label(yielding: bool) -> &'static str {
     if yielding {
         crate::i18n::tr(
             "共存模式：正式版运行中（热键/随境/剪贴板已避让）",
-            "Coexistence: Release Running (Hotkeys/Context/Clipboard Yielded)",
+            "Coexistence: Release Running (Hotkeys/Context Yielded)",
         )
     } else {
         crate::i18n::tr("共存模式：独立运行中", "Coexistence: Running Standalone")
@@ -4157,46 +4157,6 @@ fn resize_launcher(
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn request_global_clipboard(app: &AppHandle) {
-    let handle = app.clone();
-    *handle.state::<PreviousFocus>().0.lock().unwrap() = platform::capture_focus();
-    tauri::async_runtime::spawn(async move {
-        let launch = serde_json::json!({
-            "toolId": "keyline.clipboard-history",
-            "title": crate::i18n::tr("剪贴板历史", "Clipboard History"),
-            "width": 860,
-            "height": 560,
-            "initialInput": { "invokedFromGlobalShortcut": true }
-        });
-        if let Err(error) = pinned::open_or_toggle_tool_window(&handle, launch, true).await {
-            eprintln!("Could not open global clipboard window: {error}");
-        }
-    });
-}
-
-pub(crate) async fn paste_into_previous_focus(
-    app: &AppHandle,
-    close_window: Option<WebviewWindow>,
-) -> bool {
-    let focus = app.state::<PreviousFocus>().0.lock().unwrap().take();
-    if let Some(win) = close_window {
-        let _ = win.close();
-    }
-    let Some(target_focus) = focus else {
-        return false;
-    };
-    let handle = app.clone();
-    let _ = handle.run_on_main_thread(move || {
-        platform::restore_focus(target_focus);
-    });
-    tauri::async_runtime::spawn_blocking(|| {
-        std::thread::sleep(std::time::Duration::from_millis(90));
-        platform::synthesize_paste()
-    })
-    .await
-    .unwrap_or(false)
-}
-
 #[tauri::command]
 fn trigger_launcher_open(app: AppHandle) {
     request_show(&app);
@@ -4272,7 +4232,6 @@ pub fn run() {
         .manage(geometry::LauncherGeometry::default())
         .manage(shortcut::LauncherShortcut::default())
         .manage(shortcut::ScreenshotShortcut::default())
-        .manage(shortcut::ClipboardShortcut::default())
         .manage(shortcut::PttShortcut::default())
         .manage(PendingScreenshot::default())
         .manage(ScreenshotOverlayState::default())
@@ -4293,9 +4252,7 @@ pub fn run() {
         .manage(pinned::PinnedTools::default())
         .manage(agent::AgentState::default())
         .manage(crate::html_preview::HtmlPreviewStore::default())
-        .manage(records::RecordStore::default())
         .manage(file_dialogs::FileSaveState::default())
-        .manage(crate::system_clipboard::SystemClipboard::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
@@ -4306,8 +4263,6 @@ pub fn run() {
                             request_show(app);
                         } else if shortcut::matches_screenshot(app, shortcut) {
                             request_global_screenshot(app);
-                        } else if shortcut::matches_clipboard(app, shortcut) {
-                            request_global_clipboard(app);
                         }
                     }
                 })
@@ -4348,8 +4303,6 @@ pub fn run() {
             shortcut::set_launcher_shortcut,
             shortcut::screenshot_shortcut_settings,
             shortcut::set_screenshot_shortcut,
-            shortcut::clipboard_shortcut_settings,
-            shortcut::set_clipboard_shortcut,
             shortcut::ptt_shortcut_settings,
             shortcut::set_ptt_shortcut,
             crate::autostart::autostart_status,
@@ -4374,10 +4327,6 @@ pub fn run() {
             copy_text,
             crate::system_clipboard::launcher_clipboard_preview,
             crate::system_clipboard::read_clipboard_text,
-            crate::system_clipboard::clipboard_capture_status,
-            crate::system_clipboard::clipboard_set_capture,
-            crate::system_clipboard::clipboard_ignored_apps_get,
-            crate::system_clipboard::clipboard_ignored_apps_set,
             context_snapshot,
             context_image,
             open_context_in_launcher,
@@ -4512,14 +4461,6 @@ pub fn run() {
             file_dialogs::tool_save_file,
             file_dialogs::tool_pick_image,
             qr_decode::decode_qr_image,
-            records::quick_list_clipboard,
-            records::quick_read_clipboard_image,
-            records::clipboard_history_list,
-            records::clipboard_history_copy,
-            records::clipboard_history_paste,
-            records::clipboard_history_toggle_pin,
-            records::clipboard_history_delete,
-            records::clipboard_history_clear,
             records::copy_image_base64,
             crate::browser::browser_viewport_sync,
             crate::browser::browser_popup_bookmark_menu,
@@ -4936,7 +4877,6 @@ pub fn run() {
                     geometry::observe(&window);
                 }
                 geometry::flush(app);
-                crate::system_clipboard::shutdown(app);
                 app.state::<agent::AgentState>().shutdown();
             }
             RunEvent::Ready => {
@@ -4944,9 +4884,6 @@ pub fn run() {
                     let _ = crate::credentials::ephemeral_secret_cleanup_stale();
                 });
                 crate::coexistence::start_monitor(app);
-                if let Err(error) = crate::system_clipboard::start(app) {
-                    eprintln!("Could not start system clipboard monitoring: {error}");
-                }
                 if let Err(error) = app
                     .state::<agent::AgentState>()
                     .start_background_scheduler(app)

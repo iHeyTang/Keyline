@@ -719,6 +719,10 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     if (!permissions.includes(perm)) permissions.push(perm);
   }
   const sidecar = parseSidecarSpec(rt.sidecar, permissions);
+  const startOnEnable = rt.startOnEnable === true;
+  if (startOnEnable && (mode !== "daemon" || !sidecar || sidecar.detached || sidecar.autoStart === false)) {
+    throw new Error("runtime.startOnEnable requires an automatically started, managed sidecar.");
+  }
 
   if (!isPlainObject(raw.contributes)) {
     throw new Error("manifest.json 缺少 contributes 能力贡献块。");
@@ -1113,6 +1117,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
       entry,
       permissions,
       ...(sidecar ? { sidecar } : {}),
+      ...(startOnEnable ? { startOnEnable } : {}),
     },
     contributes,
     ...(i18n ? { i18n } : {}),
@@ -1998,6 +2003,11 @@ export class KeylinePluginRegistry {
     });
     this.hosts.set(slug, host);
     this.manifests.set(slug, manifest);
+    if (manifest.runtime.startOnEnable) {
+      void host.ensureStarted().catch((error) => {
+        this.onLog?.(slug, "warn", error instanceof Error ? error.message : String(error));
+      });
+    }
     return host;
   }
 

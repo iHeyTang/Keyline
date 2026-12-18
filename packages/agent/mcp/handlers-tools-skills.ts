@@ -141,8 +141,6 @@ const RENDER_TOOL_SLUG_ALIASES: Record<string, readonly string[]> = {
   calculator: ["calc-converter", "keyline.calc-converter"],
   "calc-converter": ["calc-converter", "keyline.calc-converter"],
   "keyline.calc-converter": ["calc-converter", "keyline.calc-converter"],
-  clipboard: ["keyline.clipboard-history", "clipboard-history"],
-  "clipboard-history": ["keyline.clipboard-history", "clipboard-history"],
   image: ["image-compressor", "keyline.image-compressor"],
   "image-compressor": ["image-compressor", "keyline.image-compressor"],
   "keyline.image-compressor": ["image-compressor", "keyline.image-compressor"],
