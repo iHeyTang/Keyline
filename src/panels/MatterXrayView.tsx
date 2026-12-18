@@ -135,7 +135,7 @@ import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { selectMoveTargetProjects } from "./task-project-move-model";
-import { selectMatterPendingApprovals, type ApprovalResolveExtra } from "../shared/approval-presentation";
+import { selectMatterPendingApprovals, type ApprovalResolveExtra, type ApprovalResolveOutcome } from "../shared/approval-presentation";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
@@ -555,7 +555,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     chosenOptionId?: string,
     note?: string,
     extra?: ApprovalResolveExtra,
-  ) => Promise<void> | void;
+  ) => Promise<ApprovalResolveOutcome | void> | void;
   onInstructMatter: (
     rootTaskId: string,
     instruction: string,

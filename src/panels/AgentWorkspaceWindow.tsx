@@ -17,12 +17,6 @@ import type {
   ToolRegistryRecord, VibeMicroToolDraft, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
-import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
-import feishuLogoUrl from "./assets/connectors/feishu.svg";
-import githubLogoUrl from "./assets/connectors/github.svg";
-import redditLogoUrl from "./assets/connectors/reddit.svg";
-import wechatLogoUrl from "./assets/connectors/wechat.svg";
-import wecomLogoUrl from "./assets/connectors/wecom.svg";
 import {
   AccountAuthModal,
   subscribeKeylineAccountAuthModal,
@@ -125,6 +119,7 @@ import {
   pickRemoteRejectOptionId,
   selectChannelPendingApprovals,
   type ApprovalResolveExtra,
+  type ApprovalResolveOutcome,
 } from "../shared/approval-presentation";
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
@@ -470,6 +465,27 @@ export function AgentWorkspaceWindow({
   const [stopping, setStopping] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
+  const [workspaceNotice, setWorkspaceNotice] = useState<{ text: string; tone: "success" | "info" | "warn" } | null>(null);
+  const workspaceNoticeTimerRef = useRef<number | null>(null);
+  const showWorkspaceNotice = useCallback((text: string, tone: "success" | "info" | "warn" = "success", durationMs = 4000) => {
+    if (workspaceNoticeTimerRef.current !== null) {
+      window.clearTimeout(workspaceNoticeTimerRef.current);
+      workspaceNoticeTimerRef.current = null;
+    }
+    setWorkspaceNotice({ text, tone });
+    if (durationMs > 0) {
+      workspaceNoticeTimerRef.current = window.setTimeout(() => {
+        workspaceNoticeTimerRef.current = null;
+        setWorkspaceNotice(null);
+      }, durationMs);
+    }
+  }, []);
+  useEffect(() => () => {
+    if (workspaceNoticeTimerRef.current !== null) {
+      window.clearTimeout(workspaceNoticeTimerRef.current);
+      workspaceNoticeTimerRef.current = null;
+    }
+  }, []);
   const [probing, setProbing] = useState(false);
   const autoDiscoveredRef = useRef(false);
   const discoveringRef = useRef(false);
@@ -958,7 +974,9 @@ export function AgentWorkspaceWindow({
               return changed && updated ? updated : prev;
             });
           }
-          setError("");
+          if (!silent) {
+            setError("");
+          }
         }
         return next;
       } catch (failure) {
@@ -3187,14 +3205,18 @@ export function AgentWorkspaceWindow({
     chosenOptionId?: string,
     note?: string,
     extra?: ApprovalResolveExtra,
-  ) => {
+  ): Promise<ApprovalResolveOutcome> => {
     const cleanApprovalId = (approvalId || "").trim();
     if (!cleanApprovalId) {
-      setError(tr("审批标识缺失，请刷新后重试。", "Approval ID is missing. Please refresh and try again."));
-      return;
+      const msg = tr("审批标识缺失，请刷新后重试。", "Approval ID is missing. Please refresh and try again.");
+      setError(msg);
+      return { ok: false, error: msg };
     }
+    setError("");
     try {
-      await workspaceRpc("approval_resolve", {
+      const res = await workspaceRpc<ApprovalRequest & {
+        delivery?: { externalMessageId?: string; chunksSent?: number; autoSendEnabled?: boolean };
+      }>("approval_resolve", {
         approvalId: cleanApprovalId,
         status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
@@ -3206,8 +3228,44 @@ export function AgentWorkspaceWindow({
       await loadBundle();
       if (selectedTaskId) await loadMatterXray(selectedTaskId);
       if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
+      if (status === "approved" && chosenOptionId === "approve_and_auto_send") {
+        if (res?.delivery?.autoSendEnabled) {
+          showWorkspaceNotice(
+            tr(
+              "已发送回复，并已为该连接开启以后自动发送（后续外部消息将直接发送，可在「伙伴设置 → 外部连接」中改回审批）",
+              "Reply sent and auto-send enabled for this connector (future messages will send automatically; switch back anytime in Partner Settings → Connections).",
+            ),
+            "success",
+            5500,
+          );
+        } else {
+          showWorkspaceNotice(
+            tr(
+              "已发送本次回复，但未找到对应连接绑定，未能开启自动发送。",
+              "Reply sent, but the connector binding was not found so auto-send could not be enabled.",
+            ),
+            "warn",
+            5000,
+          );
+        }
+      } else if (status === "approved" && (chosenOptionId === "approve_send" || Boolean(res?.delivery))) {
+        showWorkspaceNotice(
+          tr("已发送回复到外部会话", "Reply sent to external chat"),
+          "success",
+          3200,
+        );
+      } else if (status === "rejected" && res?.actionKind === "external_send") {
+        showWorkspaceNotice(
+          tr("已取消外发，回复仅保留在本地", "External send cancelled; reply kept locally"),
+          "info",
+          3000,
+        );
+      }
+      return { ok: true };
     } catch (failure) {
-      setError(errorText(failure));
+      const msg = errorText(failure);
+      setError(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -4903,6 +4961,18 @@ export function AgentWorkspaceWindow({
     () => new Map((bundle?.externalChannelLinks ?? []).map((link) => [link.channelId, link])),
     [bundle?.externalChannelLinks],
   );
+  const connectorPlatformsByKey = useMemo(
+    () => new Map((bundle?.connectorPlatforms ?? []).map((meta) => [meta.platform, meta])),
+    [bundle?.connectorPlatforms],
+  );
+  const formatChannelExternalBadge = useCallback(
+    (channel: { id: string; title: string }) => {
+      const link = externalChannelLinksById.get(channel.id);
+      const meta = link ? connectorPlatformsByKey.get(link.platform) : undefined;
+      return formatExternalChannelBadge(channel, link, meta);
+    },
+    [connectorPlatformsByKey, externalChannelLinksById, locale],
+  );
   const externalChannelsByAgentId = useMemo(() => {
     const grouped = new Map<string, Channel[]>();
     for (const ch of externalChannels) {
@@ -4916,9 +4986,9 @@ export function AgentWorkspaceWindow({
   const currentExternalLink = currentChannel ? externalChannelLinksById.get(currentChannel.id) : undefined;
   const currentExternalHeaderBadge = useMemo(
     () => (currentChannel && isExternalChannel(currentChannel)
-      ? formatExternalChannelBadge(currentChannel, currentExternalLink)
+      ? formatChannelExternalBadge(currentChannel)
       : null),
-    [currentChannel, currentExternalLink, locale],
+    [currentChannel, formatChannelExternalBadge],
   );
   const canManualSendToExternal = Boolean(
     currentExternalLink
@@ -4926,7 +4996,8 @@ export function AgentWorkspaceWindow({
     && (currentExternalLink.platform === "feishu"
       || currentExternalLink.platform === "dingtalk"
       || currentExternalLink.platform === "wechat"
-      || currentExternalLink.platform === "wecom"),
+      || currentExternalLink.platform === "wecom"
+      || connectorPlatformsByKey.get(currentExternalLink.platform)?.role === "im_chat"),
   );
   const currentExternalBotLabel = useMemo(() => {
     if (!currentExternalLink) return "";
@@ -6459,9 +6530,9 @@ export function AgentWorkspaceWindow({
             draggingMatterId={taskProjectDrag.draggingMatterId}
             onTaskRowPointerDown={taskProjectDrag.handleTaskPointerDown}
             consumeSuppressedTaskClick={taskProjectDrag.consumeSuppressedClick}
-            onResolveApproval={(id, status, chosenOptionId, note, extra) => {
-              void resolveApproval(id, status, chosenOptionId, note, extra);
-            }}
+            onResolveApproval={(id, status, chosenOptionId, note, extra) =>
+              resolveApproval(id, status, chosenOptionId, note, extra)
+            }
             onCreateTask={(assigneeId, projectId) => openNewTaskModal(assigneeId, undefined, projectId)}
             onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
             onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
@@ -6794,6 +6865,7 @@ export function AgentWorkspaceWindow({
                         <ExternalPlatformIcon
                           platformKey={currentExternalHeaderBadge.platformKey}
                           scopeKind={currentExternalHeaderBadge.scopeKind}
+                          iconUrl={currentExternalHeaderBadge.platformKey !== "external" ? connectorPlatformsByKey.get(currentExternalHeaderBadge.platformKey)?.iconDataUrl : undefined}
                           size={13}
                         />
                         <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
@@ -6825,7 +6897,7 @@ export function AgentWorkspaceWindow({
                       </button>
                       <div className="pp-ext-switcher-sep" role="separator" />
                       {activePartnerExternalChannels.map((ch) => {
-                        const info = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                        const info = formatChannelExternalBadge(ch);
                         const isCur = currentChannel?.id === ch.id;
                         return (
                           <button
@@ -6842,7 +6914,12 @@ export function AgentWorkspaceWindow({
                             }}
                           >
                             <span className="pp-partner-ext-icon" data-platform={info.platformKey} data-scope={info.scopeKind} aria-hidden="true">
-                              <ExternalPlatformIcon platformKey={info.platformKey} scopeKind={info.scopeKind} size={14} />
+                              <ExternalPlatformIcon
+                                platformKey={info.platformKey}
+                                scopeKind={info.scopeKind}
+                                iconUrl={info.platformKey !== "external" ? connectorPlatformsByKey.get(info.platformKey)?.iconDataUrl : undefined}
+                                size={14}
+                              />
                             </span>
                             <span className="pp-ext-switcher-item-copy">
                               <span className="pp-ext-switcher-item-title">{info.cleanTitle}</span>
@@ -6870,6 +6947,7 @@ export function AgentWorkspaceWindow({
                     <ExternalPlatformIcon
                       platformKey={currentExternalHeaderBadge.platformKey}
                       scopeKind={currentExternalHeaderBadge.scopeKind}
+                      iconUrl={currentExternalHeaderBadge.platformKey !== "external" ? connectorPlatformsByKey.get(currentExternalHeaderBadge.platformKey)?.iconDataUrl : undefined}
                       size={12}
                     />
                     <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
@@ -7150,7 +7228,7 @@ export function AgentWorkspaceWindow({
                           });
                           const extPlatSummary = agentExts.length > 0
                             ? [...new Set(agentExts.map((ch) =>
-                                formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id)).platformLabel,
+                                formatChannelExternalBadge(ch).platformLabel,
                               ))].join(" / ")
                             : "";
                           const directCh = findCanonicalDirectChannel(bundle?.channels ?? [], ag.id);
@@ -7274,7 +7352,7 @@ export function AgentWorkspaceWindow({
                                 <div className="pp-partner-ext-list" role="group" aria-label={tr("{name} 的外部平台对话", "External platform conversations for {name}", { name: ag.name })}>
                                   {agentExts.map((ch) => {
                                     const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
-                                    const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                                    const extInfo = formatChannelExternalBadge(ch);
                                     const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
                                     const extChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
                                     return (
@@ -7298,6 +7376,7 @@ export function AgentWorkspaceWindow({
                                           <ExternalPlatformIcon
                                             platformKey={extInfo.platformKey}
                                             scopeKind={extInfo.scopeKind}
+                                            iconUrl={extInfo.platformKey !== "external" ? connectorPlatformsByKey.get(extInfo.platformKey)?.iconDataUrl : undefined}
                                             size={14}
                                           />
                                         </span>
@@ -7339,7 +7418,7 @@ export function AgentWorkspaceWindow({
                       </div>
                       {unassignedExternalChannels.map((ch) => {
                         const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
-                        const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                        const extInfo = formatChannelExternalBadge(ch);
                         const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
                         const extChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
                         return (
@@ -7358,6 +7437,7 @@ export function AgentWorkspaceWindow({
                                 <ExternalPlatformIcon
                                   platformKey={extInfo.platformKey}
                                   scopeKind={extInfo.scopeKind}
+                                  iconUrl={extInfo.platformKey !== "external" ? connectorPlatformsByKey.get(extInfo.platformKey)?.iconDataUrl : undefined}
                                   size={16}
                                 />
                               </span>
@@ -8057,6 +8137,7 @@ export function AgentWorkspaceWindow({
                 pending={sending}
                 available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
                 notice={error || undefined}
+                onDismissNotice={() => setError("")}
                 showStop={Boolean(runningRun)}
                 onSubmit={handleComposerSubmit}
                 onOpenTask={(taskId) => openMatterInSidebar(taskId)}
@@ -8116,6 +8197,20 @@ export function AgentWorkspaceWindow({
               className="pp-workspace-error-toast-close"
               aria-label={tr("关闭提示", "Dismiss notice")}
               onClick={() => setError("")}
+            >
+              ×
+            </button>
+          </div>
+        )}
+        {bundle && workspaceNotice && !(error && section !== "chat") && (
+          <div className="pp-workspace-notice-toast" data-tone={workspaceNotice.tone} role="status" aria-live="polite">
+            <span className="pp-workspace-notice-toast-dot" aria-hidden="true" />
+            <span className="pp-workspace-error-toast-text">{workspaceNotice.text}</span>
+            <button
+              type="button"
+              className="pp-workspace-error-toast-close"
+              aria-label={tr("关闭提示", "Dismiss notice")}
+              onClick={() => setWorkspaceNotice(null)}
             >
               ×
             </button>

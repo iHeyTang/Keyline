@@ -38,6 +38,9 @@ const KNOWN_PLATFORMS: Record<string, ConnectorPlatform> = {
   dingtalk: "dingtalk",
   "微信": "wechat",
   "个人微信": "wechat",
+  "微信插件": "ext:agent-wechat",
+  "wechat plugin": "ext:agent-wechat",
+  "agent-wechat": "ext:agent-wechat",
   wechat: "wechat",
   weixin: "wechat",
   "企业微信": "wecom",
@@ -63,17 +66,24 @@ export function isOpaqueExternalId(value?: string | null): boolean {
 export function cleanExternalChannelTitle(rawTitle?: string | null, platformLabel?: string): string {
   const trimmed = (rawTitle ?? "").trim();
   if (!trimmed) return "";
-  const stripped = trimmed
-    .replace(/^\[(?:飞书|钉钉|微信|企业微信|企微|Reddit|Lark|Feishu|DingTalk|WeChat|WeCom)\]\s*/i, "")
+  let stripped = trimmed
+    .replace(/^\[(?:飞书|钉钉|微信(?:插件)?|企业微信|企微|Reddit|Lark|Feishu|DingTalk|WeChat(?:\s+Plugin)?|WeCom)\]\s*/i, "")
     .trim();
-  if (platformLabel && stripped.startsWith(`${platformLabel} · `)) {
-    return stripped.slice(platformLabel.length + 3).trim();
+  const cleanPlat = platformLabel?.trim();
+  if (cleanPlat) {
+    if (stripped.startsWith(`[${cleanPlat}]`)) {
+      stripped = stripped.slice(cleanPlat.length + 2).trim();
+    }
+    if (stripped.startsWith(`${cleanPlat} · `)) {
+      stripped = stripped.slice(cleanPlat.length + 3).trim();
+    }
   }
   return stripped;
 }
 
 function formatExtPlatformLabel(extKey: string): string {
   const clean = extKey.replace(/^ext:/, "").replace(/^keyline-connector-/, "");
+  if (clean === "agent-wechat") return tr("微信插件", "WeChat Plugin");
   if (clean === "slack") return "Slack";
   if (clean === "telegram") return "Telegram";
   if (clean === "reddit") return "Reddit";
@@ -122,10 +132,12 @@ function localizePlatformLabel(
     || trimmed === "钉钉"
     || trimmed === "微信"
     || trimmed === "个人微信"
+    || trimmed === "微信插件"
     || trimmed === "企业微信"
     || trimmed === "企微"
     || trimmed === "外部"
     || trimmed.toLowerCase() === "通用 webhook"
+    || trimmed.toLowerCase() === "wechat plugin"
   ) {
     return canonical;
   }
@@ -345,6 +357,7 @@ export function resolveExternalMessageDisplay(
 export function formatExternalChannelBadge(
   channel: { id: string; title: string },
   channelLink?: ExternalChannelLink,
+  platformMeta?: { shortName?: string; name?: string },
 ): {
   platformKey: ConnectorPlatform | "external";
   platformLabel: string;
@@ -358,6 +371,9 @@ export function formatExternalChannelBadge(
 } {
   const fromId = platformLabelFromId(channel.id);
   const platformKey = channelLink?.platform ?? fromId.platformKey;
+  const dynamicExtLabel = typeof platformKey === "string" && platformKey.startsWith("ext:")
+    ? (platformMeta?.shortName?.trim() || platformMeta?.name?.trim())
+    : undefined;
   const platformLabel = platformKey === "feishu"
     ? tr("飞书", "Feishu")
     : platformKey === "dingtalk"
@@ -369,7 +385,7 @@ export function formatExternalChannelBadge(
           : platformKey === "webhook"
             ? "Webhook"
             : typeof platformKey === "string" && platformKey.startsWith("ext:")
-              ? formatExtPlatformLabel(platformKey)
+              ? localizePlatformLabel(platformKey, dynamicExtLabel)
               : fromId.platformLabel;
   const rawCleanTitle = cleanExternalChannelTitle(channelLink?.externalTitle || channel.title, platformLabel)
     || channel.title;

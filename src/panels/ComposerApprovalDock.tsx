@@ -15,6 +15,7 @@ import {
   resolveApprovalOptions,
   type ApprovalDetailSummary,
   type ApprovalResolveExtra,
+  type ApprovalResolveOutcome,
 } from "../shared/approval-presentation.ts";
 import { ApprovalExternalUrlLink, ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
@@ -360,7 +361,7 @@ export function ComposerApprovalDock({
     chosenOptionId?: string,
     note?: string,
     extra?: ApprovalResolveExtra,
-  ) => Promise<void> | void;
+  ) => Promise<ApprovalResolveOutcome | void> | void;
   onSecretSubmitted?: () => Promise<void> | void;
   onOpenLink?: (href: string) => void;
   contextTitle?: string | null;
@@ -376,6 +377,8 @@ export function ComposerApprovalDock({
   const [editingDraft, setEditingDraft] = useState(false);
   const [draftText, setDraftText] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyOptionId, setBusyOptionId] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState("");
   const prevCountRef = useRef(0);
 
   // Auto-expand when approvals transition from empty to non-empty.
@@ -416,6 +419,7 @@ export function ComposerApprovalDock({
     setRememberPreference(false);
     setEditingDraft(false);
     setDraftText(meta?.initialDraftText ?? "");
+    setSubmitError("");
   }, [current?.id, meta?.initialDraftText]);
 
   if (!current || !meta) return null;
@@ -445,6 +449,8 @@ export function ComposerApprovalDock({
   const handleChoose = async (opt: DecisionOption) => {
     if (busy) return;
     setBusyId(current.id);
+    setBusyOptionId(opt.id);
+    setSubmitError("");
     const isReject = isRejectApprovalOption(opt);
     const resolvedNote = meta.isConnectorExternalSend
       ? (editingDraft && draftText.trim() && draftText.trim() !== meta.initialDraftText ? draftText.trim() : undefined)
@@ -453,18 +459,32 @@ export function ComposerApprovalDock({
       ? { rememberPreference: true }
       : undefined;
     try {
-      await onResolve(
+      const outcome = await onResolve(
         current.id,
         isReject ? "rejected" : "approved",
         opt.id,
         resolvedNote,
         extra,
       );
+      if (outcome && typeof outcome === "object" && "ok" in outcome && !outcome.ok) {
+        setSubmitError(outcome.error || tr("提交审批失败，请稍后重试。", "Failed to submit approval. Please try again."));
+        return;
+      }
       setNote("");
       setRememberPreference(false);
       setEditingDraft(false);
+      setSubmitError("");
+    } catch (failure) {
+      setSubmitError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : (typeof failure === "string" && failure.trim()
+            ? failure.trim()
+            : tr("提交审批失败，请稍后重试。", "Failed to submit approval. Please try again.")),
+      );
     } finally {
       setBusyId((prev) => (prev === current.id ? null : prev));
+      setBusyOptionId(null);
     }
   };
 
@@ -619,7 +639,7 @@ export function ComposerApprovalDock({
                 secretMeta={meta.secretInput}
                 compact
                 onSubmitted={onSecretSubmitted}
-                onCancel={() => onResolve(current.id, "rejected", "cancel")}
+                onCancel={async () => { await onResolve(current.id, "rejected", "cancel"); }}
                 onOpenLink={onOpenLink}
               />
             ) : (
@@ -673,6 +693,20 @@ export function ComposerApprovalDock({
               </div>
             )}
           </div>
+
+          {submitError && (
+            <div className="pp-approval-dock-error" role="alert">
+              <span className="pp-approval-dock-error-text">{submitError}</span>
+              <button
+                type="button"
+                className="pp-approval-dock-error-close"
+                aria-label={tr("关闭错误提示", "Dismiss error")}
+                onClick={() => setSubmitError("")}
+              >
+                ×
+              </button>
+            </div>
+          )}
 
           {!(current.actionKind === "secret_input" && meta.secretInput) && (
             <div className="pp-approval-dock-footer">
@@ -730,8 +764,12 @@ export function ComposerApprovalDock({
                       {tr("前往内置浏览器", "Open Built-in Browser")}
                     </Button>
                   )}
-                  {orderedOptions.map((opt) => (
-                    opt.tone === "primary" ? (
+                  {orderedOptions.map((opt) => {
+                    const isThisOptionBusy = busy && busyOptionId === opt.id;
+                    const busyLabel = meta.isConnectorExternalSend && !isRejectApprovalOption(opt)
+                      ? tr("发送中…", "Sending…")
+                      : tr("提交中…", "Submitting…");
+                    return opt.tone === "primary" ? (
                       <button
                         key={opt.id}
                         type="button"
@@ -740,8 +778,8 @@ export function ComposerApprovalDock({
                         title={opt.description}
                         onClick={() => { void handleChoose(opt); }}
                       >
-                        {busy
-                          ? tr("提交中…", "Submitting…")
+                        {isThisOptionBusy
+                          ? busyLabel
                           : (opt.id === meta.recommendedOptionId
                             ? tr("推荐 · {label}", "Recommended · {label}", { label: opt.label })
                             : opt.label)}
@@ -755,10 +793,10 @@ export function ComposerApprovalDock({
                         title={opt.description}
                         onClick={() => { void handleChoose(opt); }}
                       >
-                        {opt.label}
+                        {isThisOptionBusy ? busyLabel : opt.label}
                       </Button>
-                    )
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

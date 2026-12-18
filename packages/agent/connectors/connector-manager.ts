@@ -468,7 +468,8 @@ export class ConnectorManager {
     return this.platformMeta.get(platform);
   }
 
-  listPlatformCatalog(): ConnectorPlatformMeta[] {
+  listPlatformCatalog(options?: { includeSidecarProbe?: boolean }): ConnectorPlatformMeta[] {
+    const includeSidecarProbe = options?.includeSidecarProbe !== false;
     const builtinOrder = BUILTIN_CONNECTOR_PLATFORM_CATALOG.map((item) => item.platform);
     const ordered: ConnectorPlatformMeta[] = [];
     for (const platform of builtinOrder) {
@@ -478,7 +479,7 @@ export class ConnectorManager {
     const externals = [...this.platformMeta.values()]
       .filter((item) => !item.isBuiltin && this.plugins.has(item.platform))
       .map((item) => {
-        if (!item.supportsSidecar) return item;
+        if (!includeSidecarProbe || !item.supportsSidecar) return item;
         const sidecarStatus = this.plugins.get(item.platform)?.getSidecarStatus?.();
         if (!sidecarStatus) return item;
         return {
@@ -3828,7 +3829,17 @@ export class ConnectorManager {
     if (!link) {
       throw new Error("当前会话未关联任何外部平台通道。");
     }
-    if (link.platform !== "feishu" && link.platform !== "dingtalk" && link.platform !== "wechat" && link.platform !== "wecom") {
+    const plugin = this.plugins.get(link.platform);
+    const supportsManualSend = link.platform === "feishu"
+      || link.platform === "dingtalk"
+      || link.platform === "wechat"
+      || link.platform === "wecom"
+      || Boolean(
+        plugin
+        && plugin.capabilities.role === "im_chat"
+        && (plugin.capabilities.outbound.canSendProactive || plugin.capabilities.outbound.canReply),
+      );
+    if (!supportsManualSend) {
       throw new Error(`${platformDisplayName(link.platform)} 当前不支持手动回发聊天消息。`);
     }
     const endpoint = this.store.getEndpoint(link.endpointId);

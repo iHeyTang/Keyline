@@ -212,6 +212,8 @@ const PLATFORM_LOGOS: Record<string, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
+  "ext:agent-wechat": wechatLogoUrl,
+  "ext:keyline-connector-agent-wechat": wechatLogoUrl,
   wecom: wecomLogoUrl,
   github: githubLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
@@ -1843,6 +1845,7 @@ export function PartnerConnectorsSection({
                                 lastMessageAt: th.lastActivityAt,
                               }
                             : undefined,
+                          th.platform !== "desktop" ? catalogByPlatform.get(th.platform) : undefined,
                         );
                         const logoUrl = th.platform !== "desktop" ? getLogo(th.platform) : undefined;
                         return (

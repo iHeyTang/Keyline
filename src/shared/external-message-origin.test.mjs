@@ -160,3 +160,64 @@ test("cleans external channel titles and labels group vs dm badges for sidebar/h
   assert.equal(wecomGroup.channelScopeLabel, "企业微信群聊");
   assert.equal(wecomGroup.cleanTitle, "产品研发群");
 });
+
+test("formats ext:agent-wechat and dynamic plugin channel badges with clean titles and localized labels", () => {
+  assert.equal(cleanExternalChannelTitle("[微信插件] 余闲", "微信插件"), "余闲");
+  assert.equal(cleanExternalChannelTitle("[自定义IM] 项目组", "自定义IM"), "项目组");
+
+  const agentWechatWithMeta = formatExternalChannelBadge(
+    { id: "ext:ext:agent-wechat:175e3b0d6d6b98", title: "[微信插件] 余闲" },
+    {
+      id: "extlink:wx1",
+      channelId: "ext:ext:agent-wechat:175e3b0d6d6b98",
+      agentId: "agent:1",
+      endpointId: "ep:ext:agent-wechat:1",
+      platform: "ext:agent-wechat",
+      externalChatId: "wxid_7156541565211",
+      sourceKind: "peer_dm",
+      trustScope: "trusted_external",
+      externalTitle: "[微信插件] 余闲",
+      metadata: {},
+      createdAt: 0,
+      lastMessageAt: 0,
+    },
+    { shortName: "微信插件", name: "微信（Agent WeChat）" },
+  );
+  assert.equal(agentWechatWithMeta.platformKey, "ext:agent-wechat");
+  assert.equal(agentWechatWithMeta.platformLabel, "微信插件");
+  assert.equal(agentWechatWithMeta.channelScopeLabel, "微信插件私聊");
+  assert.equal(agentWechatWithMeta.cleanTitle, "余闲");
+
+  // Even without runtime platformMeta (e.g. plugin disabled), ext:agent-wechat does not leak raw slug
+  const agentWechatFallback = formatExternalChannelBadge(
+    { id: "ext:ext:agent-wechat:175e3b0d6d6b98", title: "[微信插件] 余闲" },
+  );
+  assert.equal(agentWechatFallback.platformKey, "ext:agent-wechat");
+  assert.equal(agentWechatFallback.platformLabel, "微信插件");
+  assert.equal(agentWechatFallback.channelScopeLabel, "微信插件私聊");
+  assert.equal(agentWechatFallback.cleanTitle, "余闲");
+
+  // Arbitrary community connector plugin uses its dynamic shortName
+  const customPlugin = formatExternalChannelBadge(
+    { id: "ext:ext:custom-im:abc", title: "[飞鸽] 协作群" },
+    {
+      id: "extlink:custom1",
+      channelId: "ext:ext:custom-im:abc",
+      agentId: "agent:1",
+      endpointId: "ep:ext:custom-im:1",
+      platform: "ext:custom-im",
+      externalChatId: "room_1",
+      sourceKind: "group",
+      trustScope: "trusted_external",
+      externalTitle: "[飞鸽] 协作群",
+      metadata: {},
+      createdAt: 0,
+      lastMessageAt: 0,
+    },
+    { shortName: "飞鸽", name: "飞鸽即时通讯" },
+  );
+  assert.equal(customPlugin.platformKey, "ext:custom-im");
+  assert.equal(customPlugin.platformLabel, "飞鸽");
+  assert.equal(customPlugin.channelScopeLabel, "飞鸽群聊");
+  assert.equal(customPlugin.cleanTitle, "协作群");
+});
