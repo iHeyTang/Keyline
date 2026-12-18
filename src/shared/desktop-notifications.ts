@@ -3,6 +3,8 @@ import { tr } from "./i18n.ts";
 export type NativeNotificationDeliveryStatus =
   | "delivered"
   | "delivered_to_pet"
+  | "delivered_to_island"
+  | "delivered_to_both"
   | "banners_disabled"
   | "delivered_quietly"
   | "denied"
@@ -11,7 +13,7 @@ export type NativeNotificationDeliveryStatus =
 
 export interface NativeNotificationDeliveryReport {
   status: NativeNotificationDeliveryStatus;
-  alertStyle: "none" | "banner" | "alert" | "pet_bubble" | "unknown";
+  alertStyle: "none" | "banner" | "alert" | "pet_bubble" | "dynamic_island" | "both_overlays" | "unknown";
   displayMirrored: boolean;
   detail?: string | null;
 }
@@ -33,6 +35,10 @@ export function formatNotificationTestReport(
       return { notice: tr("已送达系统通知", "Delivered to system notifications") };
     case "delivered_to_pet":
       return { notice: tr("已在桌面宠物弹出测试提醒", "Test alert shown on Desktop Pet") };
+    case "delivered_to_island":
+      return { notice: tr("已在灵动岛弹出测试提醒", "Test alert shown on Dynamic Island") };
+    case "delivered_to_both":
+      return { notice: tr("已同步在灵动岛与桌面宠物弹出提醒", "Test alert synced to Dynamic Island & Desktop Pet") };
     case "banners_disabled":
       return {
         notice: tr("已送达通知中心", "Delivered to Notification Center"),

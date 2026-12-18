@@ -327,6 +327,73 @@ pub fn set_desktop_pet_frame_atomic(
     Ok(())
 }
 
+pub fn configure_dynamic_island_window(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    Ok(())
+}
+
+pub fn query_island_screen_metrics(
+    app: &tauri::AppHandle,
+    _follow_cursor: bool,
+) -> super::IslandScreenMetrics {
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let size = monitor.size();
+        return super::IslandScreenMetrics {
+            has_notch: false,
+            notch_width: 0.0,
+            notch_height: 30.0,
+            menu_bar_height: 0.0,
+            screen_width: size.width as f64 / scale.max(1.0),
+            screen_height: size.height as f64 / scale.max(1.0),
+            scale,
+        };
+    }
+    super::IslandScreenMetrics {
+        has_notch: false,
+        notch_width: 0.0,
+        notch_height: 30.0,
+        menu_bar_height: 0.0,
+        screen_width: 1920.0,
+        screen_height: 1080.0,
+        scale: 1.0,
+    }
+}
+
+pub fn set_dynamic_island_frame_top_center(
+    window: &tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+    top_offset: f64,
+    follow_cursor: bool,
+) -> tauri::Result<super::IslandScreenMetrics> {
+    let monitor = if follow_cursor {
+        cursor_monitor(window).ok().flatten()
+    } else {
+        None
+    }
+    .or_else(|| window.primary_monitor().ok().flatten());
+    window.set_size(tauri::LogicalSize::new(width, height))?;
+    if let Some(m) = monitor {
+        let scale = m.scale_factor();
+        let pos = m.position();
+        let size = m.size();
+        let phys_w = (width * scale).round() as i32;
+        let x = pos.x + ((size.width as i32 - phys_w) / 2);
+        let y = pos.y + (top_offset * scale).round() as i32;
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        return Ok(super::IslandScreenMetrics {
+            has_notch: false,
+            notch_width: 0.0,
+            notch_height: 30.0,
+            menu_bar_height: 0.0,
+            screen_width: size.width as f64 / scale.max(1.0),
+            screen_height: size.height as f64 / scale.max(1.0),
+            scale,
+        });
+    }
+    Ok(query_island_screen_metrics(window.app_handle(), follow_cursor))
+}
+
 pub fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + 'static) {
     done(screenshot::sample_cursor_color_hex());
 }

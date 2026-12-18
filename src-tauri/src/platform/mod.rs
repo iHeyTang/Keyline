@@ -57,11 +57,25 @@ pub struct SystemColors {
     pub selection_text: String,
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandScreenMetrics {
+    pub has_notch: bool,
+    pub notch_width: f64,
+    pub notch_height: f64,
+    pub menu_bar_height: f64,
+    pub screen_width: f64,
+    pub screen_height: f64,
+    pub scale: f64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeNotificationDeliveryStatus {
     Delivered,
     DeliveredToPet,
+    DeliveredToIsland,
+    DeliveredToBoth,
     BannersDisabled,
     DeliveredQuietly,
     Denied,

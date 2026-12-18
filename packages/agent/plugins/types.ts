@@ -8,6 +8,7 @@ import type {
   PluginSidecarInstallJob,
 } from "../connectors/types.ts";
 import type { ApplyWorkspaceChangesResult, WorkspaceDiffSummary } from "../workspace-diff.ts";
+import type { A2UISurfaceState } from "../a2ui.ts";
 import type { MicroToolTriggerIntent, ToolRegistryRecord } from "../protocol.ts";
 
 export const KEYLINE_PLUGIN_SCHEMA_VERSION = 1 as const;
@@ -52,6 +53,7 @@ export interface PluginManifestLocaleOverlay {
   executionBackends?: Record<string, { label?: string; description?: string }>;
   agentTools?: Record<string, { description?: string }>;
   microTools?: Record<string, { title?: string; description?: string }>;
+  islandWidgets?: Record<string, { title?: string; description?: string }>;
 }
 
 export type KeylinePluginPermission =
@@ -229,6 +231,181 @@ export interface ResolvedPluginMicroTool {
   record: ToolRegistryRecord;
 }
 
+export type IslandCompactKind = "dot" | "ring" | "metric" | "progress" | "ticker";
+export type IslandExpandedUiMode = "template" | "a2ui" | "webview";
+export type IslandWidgetSpan = "half" | "full";
+export type IslandWidgetHeight = "sm" | "md";
+export type IslandTone = "neutral" | "accent" | "ok" | "warn" | "danger";
+
+export type IslandActionDescriptor =
+  | { kind: "rpc"; method: string; params?: Record<string, unknown> }
+  | { kind: "open_workspace"; target?: Record<string, unknown> }
+  | { kind: "open_panel"; pluginSlug?: string; panelId: string; payload?: Record<string, unknown> }
+  | { kind: "open_url"; url: string; title?: string }
+  | { kind: "copy"; text: string }
+  | { kind: "reveal_path"; path: string };
+
+export interface IslandCompactState {
+  kind?: IslandCompactKind;
+  icon?: string;
+  label?: string;
+  value?: string;
+  percent?: number;
+  tone?: IslandTone;
+  pulse?: boolean;
+  tooltip?: string;
+}
+
+export interface IslandActionButton {
+  id: string;
+  label: string;
+  icon?: string;
+  tone?: IslandTone;
+  action: IslandActionDescriptor;
+}
+
+export type IslandExpandedTemplatePayload =
+  | {
+      template: "ring-grid";
+      rings: Array<{
+        id: string;
+        label: string;
+        valueText: string;
+        percent?: number;
+        tone?: IslandTone;
+        icon?: string;
+        detail?: string;
+        action?: IslandActionDescriptor;
+      }>;
+    }
+  | {
+      template: "metric-tiles";
+      tiles: Array<{
+        id: string;
+        label: string;
+        value: string;
+        sublabel?: string;
+        tone?: IslandTone;
+        action?: IslandActionDescriptor;
+      }>;
+    }
+  | {
+      template: "status-list";
+      items: Array<{
+        id: string;
+        title: string;
+        subtitle?: string;
+        badge?: string;
+        tone?: IslandTone;
+        actionLabel?: string;
+        action?: IslandActionDescriptor;
+      }>;
+      emptyText?: string;
+    }
+  | {
+      template: "media-bar";
+      title: string;
+      subtitle?: string;
+      progress?: number;
+      tone?: IslandTone;
+      actions?: IslandActionButton[];
+    };
+
+export type IslandExpandedState =
+  | {
+      ui: "template";
+      payload: IslandExpandedTemplatePayload;
+      footerActions?: IslandActionButton[];
+    }
+  | {
+      ui: "a2ui";
+      surface: A2UISurfaceState;
+    }
+  | {
+      ui: "webview";
+      data?: Record<string, unknown>;
+    };
+
+export interface PluginIslandWidgetContribution {
+  id: string;
+  title: string;
+  description?: string;
+  icon?: string;
+  compact?: {
+    preferredSide?: "left" | "right";
+    kind: IslandCompactKind;
+  };
+  expanded?: {
+    ui: IslandExpandedUiMode;
+    entry?: string;
+    defaultSpan?: IslandWidgetSpan;
+    supportedSpans?: readonly IslandWidgetSpan[];
+    height?: IslandWidgetHeight;
+  };
+  supportsAlerts?: boolean;
+  when?: "always" | "when_active";
+  priority?: number;
+}
+
+export interface IslandWidgetRuntimeState {
+  pluginSlug: string;
+  widgetId: string;
+  active: boolean;
+  updatedAt: number;
+  expiresAt?: number;
+  priority?: number;
+  compact?: IslandCompactState;
+  expanded?: IslandExpandedState;
+}
+
+export interface IslandPluginAlert {
+  id: string;
+  pluginSlug: string;
+  widgetId: string;
+  title: string;
+  subtitle?: string;
+  body?: string;
+  icon?: string;
+  tone: IslandTone;
+  priority?: number;
+  durationMs?: number;
+  actions?: IslandActionButton[];
+  createdAt: number;
+}
+
+export interface ResolvedIslandWidgetDescriptor {
+  key: string;
+  pluginSlug: string;
+  pluginName: string;
+  pluginIconDataUrl?: string;
+  widgetId: string;
+  title: string;
+  description?: string;
+  icon?: string;
+  compact?: {
+    preferredSide: "left" | "right";
+    kind: IslandCompactKind;
+  };
+  expanded?: {
+    ui: IslandExpandedUiMode;
+    entry?: string;
+    defaultSpan: IslandWidgetSpan;
+    supportedSpans: IslandWidgetSpan[];
+    height: IslandWidgetHeight;
+  };
+  supportsAlerts: boolean;
+  when: "always" | "when_active";
+  priority: number;
+  running: boolean;
+  state?: IslandWidgetRuntimeState;
+}
+
+export interface PluginIslandSnapshotResponse {
+  widgets: ResolvedIslandWidgetDescriptor[];
+  alerts: IslandPluginAlert[];
+  updatedAt: number;
+}
+
 export interface KeylinePluginContributes {
   connectors?: readonly PluginConnectorContribution[];
   workspaceHooks?: readonly PluginWorkspaceHookContribution[];
@@ -240,6 +417,7 @@ export interface KeylinePluginContributes {
   executionBackends?: readonly PluginExecutionBackendContribution[];
   agentTools?: readonly PluginAgentToolContribution[];
   microTools?: readonly PluginMicroToolContribution[];
+  islandWidgets?: readonly PluginIslandWidgetContribution[];
 }
 
 export interface KeylinePluginManifest {
@@ -288,6 +466,7 @@ export interface KeylinePluginImportPreview {
     executionBackends: number;
     agentTools: number;
     microTools: number;
+    islandWidgets?: number;
   };
   supportsSidecar: boolean;
   sidecarCommand?: string;

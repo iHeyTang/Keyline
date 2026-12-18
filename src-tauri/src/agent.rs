@@ -1528,6 +1528,13 @@ impl Client {
                     payload.clone(),
                 );
             }
+            if is_visible(crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL) || !has_running {
+                let _ = self.app.emit_to(
+                    crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+                    "agent-event",
+                    payload.clone(),
+                );
+            }
             if is_visible(crate::launcher::DESKTOP_PET_WINDOW_LABEL) || !has_running {
                 let _ = self.app.emit_to(
                     crate::launcher::DESKTOP_PET_WINDOW_LABEL,
@@ -1597,6 +1604,14 @@ impl Client {
                 event_name,
                 payload.clone(),
             );
+            if event_name == "plugin-event" {
+                let _ = self.app.emit_to(
+                    crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+                    event_name,
+                    payload.clone(),
+                );
+                let _ = self.app.emit_to("settings", event_name, payload.clone());
+            }
             let _ = self.app.emit_to("launcher", event_name, payload);
             return true;
         }
@@ -2167,6 +2182,10 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "plugin_project_settings_set",
     "plugin_workspace_contributions",
     "plugin_panel_html",
+    "plugin_island_snapshot",
+    "plugin_island_refresh",
+    "plugin_island_action",
+    "plugin_island_widget_html",
     "plugin_readme",
     "plugin_micro_tool_html",
     "host_locale_set",

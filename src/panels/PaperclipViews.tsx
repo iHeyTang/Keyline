@@ -100,6 +100,9 @@ const BrowserSettings = lazy(() =>
 const DesktopPetSettings = lazy(() =>
   import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
 );
+const DynamicIslandSettings = lazy(() =>
+  import("../settings/DynamicIslandSettings").then(({ DynamicIslandSettings }) => ({ default: DynamicIslandSettings })),
+);
 const UsageAnalyticsPreferences = lazy(() =>
   import("../settings/UsageBackupSettings").then(({ UsageAnalyticsPreferences }) => ({ default: UsageAnalyticsPreferences })),
 );
@@ -132,6 +135,7 @@ export type SettingsPageId =
   | "context"
   | "notifications"
   | "desktop-pet"
+  | "dynamic-island"
   | "permissions"
   | "security"
   | "usage"
@@ -3434,6 +3438,7 @@ function getSettingsGroups(locale: ResolvedLocale): readonly { title: string; it
         { id: "shortcuts", label: t("快捷键", "Hotkeys"), summary: t("自定义浮窗闪派与截屏闪派的系统快捷键。", "Customize global hotkeys for Launcher Dispatch and Screenshot Dispatch.") },
         { id: "context", label: t("闪派", "Quick Dispatch"), summary: t("统一管理右键、截屏、浮窗三种闪派形态、默认承接伙伴与展示内容。", "Configure Context Panel, Screenshot, and Launcher dispatch modes, default partner routing, and visible actions.") },
         { id: "notifications", label: t("通知与提醒", "Notifications"), summary: t("管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。", "Manage system banner notifications and remote mobile approval fallback channels.") },
+        { id: "dynamic-island", label: t("灵动岛", "Dynamic Island"), summary: t("管理贴合刘海的全局灵动岛开关、悬停交互、模块布局排序及插件扩展槽位。", "Manage the notch-hugging Dynamic Island visibility, hover behavior, module layout, and plugin widget slots.") },
         { id: "desktop-pet", label: t("桌面宠物", "Desktop Pet"), summary: t("管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。", "Manage the floating Keyline Desktop Pet visibility, launch behavior, and avatar.") },
         { id: "permissions", label: t("系统权限", "System Permissions"), summary: t("统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。", "View and manage microphone, speech recognition, screen recording, accessibility, input monitoring, and notification permissions.") },
         { id: "security", label: t("安全沙箱与审计", "Security & Audit"), summary: t("管理「帮我批准」动态策略、已记住的持久授权、内核级硬沙箱与统一安全审计时间线。", "Manage adaptive approval policies, persistent grants, kernel-level sandbox, and the unified security audit timeline.") },
@@ -3530,6 +3535,14 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M8 2.4a3.6 3.6 0 0 1 3.6 3.6v2.6l1.1 1.7H3.3l1.1-1.7V6A3.6 3.6 0 0 1 8 2.4Z" />
           <path d="M6.6 12.2a1.4 1.4 0 0 0 2.8 0" />
+        </svg>
+      );
+    case "dynamic-island":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2" y="4.2" width="12" height="7.6" rx="3.8" />
+          <circle cx="5.4" cy="8" r="1.2" fill="currentColor" stroke="none" />
+          <path d="M8.5 8h2.6" />
         </svg>
       );
     case "desktop-pet":
@@ -3722,6 +3735,16 @@ export function SettingsView({
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载安全沙箱与审计日志…", "Loading Security Sandbox & Audit Logs…")}</p>}>
                   <SecurityAuditSettings />
                 </Suspense>
+              )}
+              {activePage === "dynamic-island" && (
+                <section className="settings-page">
+                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载灵动岛设定…", "Loading Dynamic Island Settings…")}</p>}>
+                    <DynamicIslandSettings
+                      onOpenNotifications={() => onChangePage("notifications")}
+                      onOpenPlugins={() => onChangePage("plugins")}
+                    />
+                  </Suspense>
+                </section>
               )}
               {activePage === "desktop-pet" && (
                 <section className="settings-page">

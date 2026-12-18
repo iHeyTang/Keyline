@@ -77,6 +77,18 @@ import {
   type ExecutionBackendSpawnResult,
   type ExecutionBackendSpawnSpec,
   type ExecutionIsolationStrength,
+  type IslandActionButton,
+  type IslandActionDescriptor,
+  type IslandCompactKind,
+  type IslandCompactState,
+  type IslandExpandedState,
+  type IslandExpandedTemplatePayload,
+  type IslandExpandedUiMode,
+  type IslandPluginAlert,
+  type IslandTone,
+  type IslandWidgetHeight,
+  type IslandWidgetRuntimeState,
+  type IslandWidgetSpan,
   type KeylinePluginContributes,
   type KeylinePluginImportPreview,
   type KeylinePluginManifest,
@@ -90,6 +102,8 @@ import {
   type PluginContextActionContribution,
   type PluginContextActionSlot,
   type PluginExecutionBackendContribution,
+  type PluginIslandSnapshotResponse,
+  type PluginIslandWidgetContribution,
   type PluginLocale,
   type PluginMicroToolContribution,
   type PluginProjectSettingsContribution,
@@ -102,6 +116,7 @@ import {
   type PluginWorkspacePanelSlot,
   type ProjectExecutionBinding,
   type ResolvedContextActionContribution,
+  type ResolvedIslandWidgetDescriptor,
   type ResolvedPluginMicroTool,
   type ResolvedProjectSettingsSection,
   type ResolvedWorkspacePanelContribution,
@@ -162,6 +177,228 @@ const ALLOWED_ACTION_SLOTS = new Set<PluginContextActionSlot>([
 ]);
 const ALLOWED_ISOLATION = new Set<ExecutionIsolationStrength>(["process", "container", "remote_vm"]);
 const ALLOWED_CONNECTOR_ROLES = new Set<ConnectorPlatformRole>(["im_chat", "account_bridge", "feed"]);
+const ALLOWED_ISLAND_COMPACT_KINDS = new Set<IslandCompactKind>(["dot", "ring", "metric", "progress", "ticker"]);
+const ALLOWED_ISLAND_EXPANDED_UI = new Set<IslandExpandedUiMode>(["template", "a2ui", "webview"]);
+const ALLOWED_ISLAND_SPANS = new Set<IslandWidgetSpan>(["half", "full"]);
+const ALLOWED_ISLAND_HEIGHTS = new Set<IslandWidgetHeight>(["sm", "md"]);
+const ALLOWED_ISLAND_TONES = new Set<IslandTone>(["neutral", "accent", "ok", "warn", "danger"]);
+const MAX_ISLAND_ALERTS = 32;
+const MAX_ISLAND_EXPANDED_BYTES = 128 * 1024;
+
+function normalizeIslandTone(raw: unknown, fallback: IslandTone = "neutral"): IslandTone {
+  return typeof raw === "string" && ALLOWED_ISLAND_TONES.has(raw as IslandTone)
+    ? (raw as IslandTone)
+    : fallback;
+}
+
+function sanitizeIslandAction(raw: unknown): IslandActionDescriptor | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const kind = typeof raw.kind === "string" ? raw.kind.trim() : "";
+  if (kind === "rpc") {
+    const method = typeof raw.method === "string" ? raw.method.trim().slice(0, 80) : "";
+    if (!method) return undefined;
+    const params = isPlainObject(raw.params) ? raw.params : undefined;
+    return { kind: "rpc", method, ...(params ? { params } : {}) };
+  }
+  if (kind === "open_workspace") {
+    const target = isPlainObject(raw.target) ? raw.target : undefined;
+    return { kind: "open_workspace", ...(target ? { target } : {}) };
+  }
+  if (kind === "open_panel") {
+    const panelId = typeof raw.panelId === "string" && SAFE_ID_RE.test(raw.panelId.trim()) ? raw.panelId.trim() : "";
+    if (!panelId) return undefined;
+    const pluginSlug = typeof raw.pluginSlug === "string" && SLUG_RE.test(raw.pluginSlug.trim().toLowerCase())
+      ? raw.pluginSlug.trim().toLowerCase()
+      : undefined;
+    const payload = isPlainObject(raw.payload) ? raw.payload : undefined;
+    return { kind: "open_panel", ...(pluginSlug ? { pluginSlug } : {}), panelId, ...(payload ? { payload } : {}) };
+  }
+  if (kind === "open_url") {
+    const url = typeof raw.url === "string" ? raw.url.trim().slice(0, 1024) : "";
+    if (!/^https?:\/\//i.test(url)) return undefined;
+    const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim().slice(0, 80) : undefined;
+    return { kind: "open_url", url, ...(title ? { title } : {}) };
+  }
+  if (kind === "copy") {
+    const text = typeof raw.text === "string" ? raw.text.slice(0, 4096) : "";
+    if (!text) return undefined;
+    return { kind: "copy", text };
+  }
+  if (kind === "reveal_path") {
+    const path = typeof raw.path === "string" ? raw.path.trim().slice(0, 1024) : "";
+    if (!path) return undefined;
+    return { kind: "reveal_path", path };
+  }
+  return undefined;
+}
+
+function sanitizeIslandActionButtons(raw: unknown, maxLen = 4): IslandActionButton[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: IslandActionButton[] = [];
+  for (const item of raw) {
+    if (out.length >= maxLen || !isPlainObject(item)) continue;
+    const action = sanitizeIslandAction(item.action);
+    const label = typeof item.label === "string" ? item.label.trim().slice(0, 32) : "";
+    if (!action || !label) continue;
+    const id = typeof item.id === "string" && SAFE_ID_RE.test(item.id.trim())
+      ? item.id.trim()
+      : `act_${out.length + 1}`;
+    const icon = typeof item.icon === "string" && item.icon.trim() ? item.icon.trim().slice(0, 32) : undefined;
+    out.push({
+      id,
+      label,
+      ...(icon ? { icon } : {}),
+      tone: normalizeIslandTone(item.tone, "neutral"),
+      action,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeIslandCompactState(raw: unknown): IslandCompactState | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const kind = typeof raw.kind === "string" && ALLOWED_ISLAND_COMPACT_KINDS.has(raw.kind as IslandCompactKind)
+    ? (raw.kind as IslandCompactKind)
+    : undefined;
+  const icon = typeof raw.icon === "string" && raw.icon.trim() ? raw.icon.trim().slice(0, 32) : undefined;
+  const label = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim().slice(0, 28) : undefined;
+  const value = typeof raw.value === "string" && raw.value.trim() ? raw.value.trim().slice(0, 20) : undefined;
+  const percent = typeof raw.percent === "number" && Number.isFinite(raw.percent)
+    ? Math.max(0, Math.min(100, Math.round(raw.percent)))
+    : undefined;
+  const tone = raw.tone !== undefined ? normalizeIslandTone(raw.tone, "neutral") : undefined;
+  const pulse = typeof raw.pulse === "boolean" ? raw.pulse : undefined;
+  const tooltip = typeof raw.tooltip === "string" && raw.tooltip.trim() ? raw.tooltip.trim().slice(0, 140) : undefined;
+  if (!kind && !icon && !label && !value && percent === undefined) return undefined;
+  return {
+    ...(kind ? { kind } : {}),
+    ...(icon ? { icon } : {}),
+    ...(label ? { label } : {}),
+    ...(value ? { value } : {}),
+    ...(percent !== undefined ? { percent } : {}),
+    ...(tone ? { tone } : {}),
+    ...(pulse !== undefined ? { pulse } : {}),
+    ...(tooltip ? { tooltip } : {}),
+  };
+}
+
+function sanitizeIslandExpandedTemplate(raw: unknown): IslandExpandedTemplatePayload | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const template = typeof raw.template === "string" ? raw.template.trim() : "";
+  if (template === "ring-grid" && Array.isArray(raw.rings)) {
+    const rings = raw.rings
+      .filter((r): r is Record<string, unknown> => isPlainObject(r))
+      .slice(0, 12)
+      .map((r, idx) => {
+        const label = typeof r.label === "string" && r.label.trim() ? r.label.trim().slice(0, 24) : `#${idx + 1}`;
+        const valueText = typeof r.valueText === "string" ? r.valueText.trim().slice(0, 20) : "";
+        const percent = typeof r.percent === "number" && Number.isFinite(r.percent)
+          ? Math.max(0, Math.min(100, Math.round(r.percent)))
+          : undefined;
+        const icon = typeof r.icon === "string" && r.icon.trim() ? r.icon.trim().slice(0, 32) : undefined;
+        const detail = typeof r.detail === "string" && r.detail.trim() ? r.detail.trim().slice(0, 120) : undefined;
+        const action = sanitizeIslandAction(r.action);
+        return {
+          id: typeof r.id === "string" && r.id.trim() ? r.id.trim().slice(0, 48) : `ring_${idx + 1}`,
+          label,
+          valueText,
+          ...(percent !== undefined ? { percent } : {}),
+          tone: normalizeIslandTone(r.tone, "neutral"),
+          ...(icon ? { icon } : {}),
+          ...(detail ? { detail } : {}),
+          ...(action ? { action } : {}),
+        };
+      });
+    return { template: "ring-grid", rings };
+  }
+  if (template === "metric-tiles" && Array.isArray(raw.tiles)) {
+    const tiles = raw.tiles
+      .filter((t): t is Record<string, unknown> => isPlainObject(t))
+      .slice(0, 8)
+      .map((t, idx) => {
+        const action = sanitizeIslandAction(t.action);
+        return {
+          id: typeof t.id === "string" && t.id.trim() ? t.id.trim().slice(0, 48) : `tile_${idx + 1}`,
+          label: typeof t.label === "string" ? t.label.trim().slice(0, 32) : "",
+          value: typeof t.value === "string" ? t.value.trim().slice(0, 32) : "",
+          ...(typeof t.sublabel === "string" && t.sublabel.trim() ? { sublabel: t.sublabel.trim().slice(0, 48) } : {}),
+          tone: normalizeIslandTone(t.tone, "neutral"),
+          ...(action ? { action } : {}),
+        };
+      })
+      .filter((t) => t.label || t.value);
+    return { template: "metric-tiles", tiles };
+  }
+  if (template === "status-list" && Array.isArray(raw.items)) {
+    const items = raw.items
+      .filter((item): item is Record<string, unknown> => isPlainObject(item))
+      .slice(0, 12)
+      .map((item, idx) => {
+        const action = sanitizeIslandAction(item.action);
+        return {
+          id: typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 48) : `item_${idx + 1}`,
+          title: typeof item.title === "string" ? item.title.trim().slice(0, 72) : "",
+          ...(typeof item.subtitle === "string" && item.subtitle.trim() ? { subtitle: item.subtitle.trim().slice(0, 100) } : {}),
+          ...(typeof item.badge === "string" && item.badge.trim() ? { badge: item.badge.trim().slice(0, 24) } : {}),
+          tone: normalizeIslandTone(item.tone, "neutral"),
+          ...(typeof item.actionLabel === "string" && item.actionLabel.trim() ? { actionLabel: item.actionLabel.trim().slice(0, 24) } : {}),
+          ...(action ? { action } : {}),
+        };
+      })
+      .filter((item) => item.title);
+    const emptyText = typeof raw.emptyText === "string" && raw.emptyText.trim() ? raw.emptyText.trim().slice(0, 120) : undefined;
+    return { template: "status-list", items, ...(emptyText ? { emptyText } : {}) };
+  }
+  if (template === "media-bar") {
+    const title = typeof raw.title === "string" ? raw.title.trim().slice(0, 72) : "";
+    if (!title) return undefined;
+    const subtitle = typeof raw.subtitle === "string" && raw.subtitle.trim() ? raw.subtitle.trim().slice(0, 96) : undefined;
+    const progress = typeof raw.progress === "number" && Number.isFinite(raw.progress)
+      ? Math.max(0, Math.min(100, Math.round(raw.progress)))
+      : undefined;
+    const actions = sanitizeIslandActionButtons(raw.actions, 4);
+    return {
+      template: "media-bar",
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(progress !== undefined ? { progress } : {}),
+      tone: normalizeIslandTone(raw.tone, "accent"),
+      ...(actions ? { actions } : {}),
+    };
+  }
+  return undefined;
+}
+
+function sanitizeIslandExpandedState(
+  raw: unknown,
+  allowedUi: IslandExpandedUiMode | undefined,
+): IslandExpandedState | undefined {
+  if (!isPlainObject(raw) || !allowedUi) return undefined;
+  const ui = typeof raw.ui === "string" ? raw.ui.trim() : allowedUi;
+  if (ui !== allowedUi) return undefined;
+  try {
+    if (Buffer.byteLength(JSON.stringify(raw), "utf8") > MAX_ISLAND_EXPANDED_BYTES) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  if (ui === "template") {
+    const payload = sanitizeIslandExpandedTemplate(raw.payload);
+    if (!payload) return undefined;
+    const footerActions = sanitizeIslandActionButtons(raw.footerActions, 4);
+    return { ui: "template", payload, ...(footerActions ? { footerActions } : {}) };
+  }
+  if (ui === "a2ui") {
+    if (!isPlainObject(raw.surface)) return undefined;
+    return { ui: "a2ui", surface: raw.surface as unknown as IslandExpandedState extends { ui: "a2ui"; surface: infer S } ? S : never };
+  }
+  if (ui === "webview") {
+    const data = isPlainObject(raw.data) ? raw.data : undefined;
+    return { ui: "webview", ...(data ? { data } : {}) };
+  }
+  return undefined;
+}
 
 function currentOsTag(): KeylinePluginOs {
   if (process.platform === "darwin") return "macos";
@@ -744,6 +981,98 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     contributes.microTools = microTools;
   }
 
+  if (Array.isArray(rawC.islandWidgets) && rawC.islandWidgets.length > 0) {
+    if (rawC.islandWidgets.length > 8) {
+      throw new Error("contributes.islandWidgets 数量超过上限（8）。");
+    }
+    const seenWidgetIds = new Set<string>();
+    const islandWidgets: PluginIslandWidgetContribution[] = rawC.islandWidgets.map((item) => {
+      if (!isPlainObject(item)) throw new Error("islandWidgets 条目格式非法。");
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!SAFE_ID_RE.test(id)) throw new Error(`islandWidgets.id 非法：${id}`);
+      if (seenWidgetIds.has(id)) throw new Error(`islandWidgets.id 重复：${id}`);
+      seenWidgetIds.add(id);
+      const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 48) : id;
+      const description = typeof item.description === "string" && item.description.trim()
+        ? item.description.trim().slice(0, 200)
+        : undefined;
+      const icon = typeof item.icon === "string" && item.icon.trim() ? item.icon.trim().slice(0, 32) : undefined;
+
+      let compact: PluginIslandWidgetContribution["compact"];
+      if (item.compact !== undefined) {
+        if (!isPlainObject(item.compact)) throw new Error(`islandWidgets[${id}].compact 必须是对象。`);
+        const kind = typeof item.compact.kind === "string" && ALLOWED_ISLAND_COMPACT_KINDS.has(item.compact.kind as IslandCompactKind)
+          ? (item.compact.kind as IslandCompactKind)
+          : null;
+        if (!kind) {
+          throw new Error(`不支持的 islandWidgets[${id}].compact.kind：${String(item.compact.kind)}`);
+        }
+        const preferredSide = item.compact.preferredSide === "left" ? "left" : "right";
+        compact = { preferredSide, kind };
+      }
+
+      let expanded: PluginIslandWidgetContribution["expanded"];
+      if (item.expanded !== undefined) {
+        if (!isPlainObject(item.expanded)) throw new Error(`islandWidgets[${id}].expanded 必须是对象。`);
+        const ui = typeof item.expanded.ui === "string" && ALLOWED_ISLAND_EXPANDED_UI.has(item.expanded.ui as IslandExpandedUiMode)
+          ? (item.expanded.ui as IslandExpandedUiMode)
+          : null;
+        if (!ui) {
+          throw new Error(`不支持的 islandWidgets[${id}].expanded.ui：${String(item.expanded.ui)}`);
+        }
+        let widgetEntry: string | undefined;
+        if (ui === "webview") {
+          if (!permissions.includes("ui:webview")) {
+            throw new Error("声明 webview 类型 islandWidgets 需要申请 \"ui:webview\" 权限。");
+          }
+          widgetEntry = typeof item.expanded.entry === "string" ? item.expanded.entry.trim() : "";
+          if (!safeRelativePath(widgetEntry) || !/\.html$/i.test(widgetEntry)) {
+            throw new Error(`webview 类型 islandWidgets[${id}].expanded.entry 必须是包内 .html 文件：${widgetEntry}`);
+          }
+        }
+        const rawSupported = Array.isArray(item.expanded.supportedSpans)
+          ? [...new Set(item.expanded.supportedSpans.filter((s): s is IslandWidgetSpan => typeof s === "string" && ALLOWED_ISLAND_SPANS.has(s as IslandWidgetSpan)))]
+          : [];
+        const defaultSpan: IslandWidgetSpan = item.expanded.defaultSpan === "full" ? "full" : "half";
+        const supportedSpans: IslandWidgetSpan[] = rawSupported.length > 0
+          ? (rawSupported.includes(defaultSpan) ? rawSupported : [defaultSpan, ...rawSupported])
+          : [defaultSpan, defaultSpan === "full" ? "half" : "full"];
+        const height: IslandWidgetHeight = typeof item.expanded.height === "string" && ALLOWED_ISLAND_HEIGHTS.has(item.expanded.height as IslandWidgetHeight)
+          ? (item.expanded.height as IslandWidgetHeight)
+          : "sm";
+        expanded = {
+          ui,
+          ...(widgetEntry ? { entry: widgetEntry } : {}),
+          defaultSpan,
+          supportedSpans,
+          height,
+        };
+      }
+
+      const supportsAlerts = Boolean(item.supportsAlerts);
+      if (!compact && !expanded && !supportsAlerts) {
+        throw new Error(`islandWidgets[${id}] 至少需声明 compact、expanded 或 supportsAlerts 之一。`);
+      }
+      const when = item.when === "when_active" ? "when_active" : "always";
+      const priority = typeof item.priority === "number" && Number.isFinite(item.priority)
+        ? Math.max(-100, Math.min(1000, Math.round(item.priority)))
+        : undefined;
+
+      return {
+        id,
+        title,
+        ...(description ? { description } : {}),
+        ...(icon ? { icon } : {}),
+        ...(compact ? { compact } : {}),
+        ...(expanded ? { expanded } : {}),
+        ...(supportsAlerts ? { supportsAlerts: true } : {}),
+        when,
+        ...(priority !== undefined ? { priority } : {}),
+      };
+    });
+    contributes.islandWidgets = islandWidgets;
+  }
+
   const hasElevated = Boolean(sidecar) || permissions.some((p) => ELEVATED_PERM_SET.has(p));
   const riskLevel: "standard" | "elevated" = hasElevated || raw.riskLevel === "elevated" ? "elevated" : "standard";
   const riskNotice = typeof raw.riskNotice === "string" && raw.riskNotice.trim()
@@ -1291,6 +1620,8 @@ export class KeylinePluginRegistry {
   private readonly manifests = new Map<string, KeylinePluginManifest>();
   private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<PluginSidecarInstallJob>>();
   private readonly eventListeners = new Set<(event: PluginRuntimeEvent) => void>();
+  private readonly islandStates = new Map<string, IslandWidgetRuntimeState>();
+  private islandAlerts: IslandPluginAlert[] = [];
   private currentLocale: PluginLocale = normalizePluginLocale(process.env.KEYLINE_LOCALE);
   private bindings: PersistedProjectBindingsFile = {
     version: 1,
@@ -1423,6 +1754,9 @@ export class KeylinePluginRegistry {
   }
 
   private emitPluginEvent(ev: PluginRuntimeEvent): void {
+    if (ev.pluginSlug !== "__host__" && (ev.event === "island.state" || ev.event === "island.alert" || ev.event === "island.clearAlert")) {
+      this.handlePluginIslandEvent(ev.pluginSlug, ev.event, ev.payload);
+    }
     this.onEvent?.(ev);
     for (const listener of this.eventListeners) {
       try {
@@ -1533,6 +1867,22 @@ export class KeylinePluginRegistry {
       return this.getProjectPluginSettings(projectId, pluginSlug);
     }
 
+    if (method === "host.islandUpdate") {
+      const accepted = this.ingestIslandState(_slug, params);
+      return { ok: accepted };
+    }
+
+    if (method === "host.islandAlert") {
+      const alert = this.ingestIslandAlert(_slug, params);
+      return { ok: Boolean(alert), ...(alert ? { id: alert.id } : {}) };
+    }
+
+    if (method === "host.islandClearAlert") {
+      const alertId = typeof params.id === "string" ? params.id.trim() : "";
+      const cleared = this.clearIslandAlert(_slug, alertId || undefined);
+      return { ok: cleared };
+    }
+
     throw new Error(`未知宿主回调方法：${method}`);
   }
 
@@ -1564,7 +1914,8 @@ export class KeylinePluginRegistry {
       || c.executionBackends?.length
       || c.agentTools?.length
       || c.microTools?.length
-      || c.statusBadges?.length,
+      || c.statusBadges?.length
+      || c.islandWidgets?.length,
     );
     return hasOther || !hasConnectors;
   }
@@ -1759,6 +2110,11 @@ export class KeylinePluginRegistry {
         throw new Error(`插件包缺少小工具入口文件：${mt.entry}`);
       }
     }
+    for (const widget of manifest.contributes.islandWidgets ?? []) {
+      if (widget.expanded?.ui === "webview" && widget.expanded.entry && !entries.some((e) => e.name === widget.expanded!.entry)) {
+        throw new Error(`插件包缺少灵动岛 WebView 文件：${widget.expanded.entry}`);
+      }
+    }
 
     const hasChecksums = entries.some((e) => e.name === KTOOL_CHECKSUMS_FILE);
     let checksumVerified = false;
@@ -1820,6 +2176,7 @@ export class KeylinePluginRegistry {
         executionBackends: c.executionBackends?.length ?? 0,
         agentTools: c.agentTools?.length ?? 0,
         microTools: c.microTools?.length ?? 0,
+        islandWidgets: c.islandWidgets?.length ?? 0,
       },
       supportsSidecar: Boolean(manifest.runtime.sidecar),
       ...(manifest.runtime.sidecar ? {
@@ -1896,6 +2253,9 @@ export class KeylinePluginRegistry {
         this.registerPluginConnectors(manifest.slug, manifest, { restartEndpoints: true });
       }
     }
+    if (manifest.contributes.islandWidgets?.length) {
+      this.notifyIslandSnapshotChanged(manifest.slug, undefined, "plugin_installed");
+    }
 
     const record = this.getPlugin(manifest.slug);
     if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
@@ -1926,6 +2286,10 @@ export class KeylinePluginRegistry {
         this.hosts.delete(slug);
       }
       await this.unregisterPluginConnectors(slug);
+      this.purgePluginIslandState(slug);
+    }
+    if (manifest.contributes.islandWidgets?.length) {
+      this.notifyIslandSnapshotChanged(slug, undefined, enabled ? "plugin_enabled" : "plugin_disabled");
     }
     return this.getPlugin(slug)!;
   }
@@ -1945,12 +2309,17 @@ export class KeylinePluginRegistry {
       this.hosts.delete(slug);
     }
     await this.unregisterPluginConnectors(slug);
+    this.purgePluginIslandState(slug);
+    const hadIsland = Boolean(this.manifests.get(slug)?.contributes.islandWidgets?.length);
     this.manifests.delete(slug);
     const existed = this.state.delete(slug);
     this.saveRegistryFile();
     rmSync(this.packageDirFor(slug), { recursive: true, force: true });
     if (options?.purgeData) {
       rmSync(this.dataDirFor(slug), { recursive: true, force: true });
+    }
+    if (hadIsland) {
+      this.notifyIslandSnapshotChanged(slug, undefined, "plugin_uninstalled");
     }
     return { removed: existed };
   }
@@ -2795,6 +3164,355 @@ export class KeylinePluginRegistry {
       html,
       title: panel.title,
       slot: panel.slot,
+    };
+  }
+
+  // ── Dynamic Island Plugin SPI ──
+
+  private notifyIslandSnapshotChanged(
+    sourceSlug: string,
+    widgetId: string | undefined,
+    kind: string,
+  ): void {
+    this.emitPluginEvent({
+      pluginSlug: "__host__",
+      event: "island.snapshot_changed",
+      payload: {
+        sourceSlug,
+        ...(widgetId ? { widgetId } : {}),
+        kind,
+      },
+      timestamp: Date.now(),
+    });
+  }
+
+  private purgePluginIslandState(slug: string): void {
+    const prefix = `${slug}:`;
+    for (const key of this.islandStates.keys()) {
+      if (key.startsWith(prefix)) {
+        this.islandStates.delete(key);
+      }
+    }
+    this.islandAlerts = this.islandAlerts.filter((item) => item.pluginSlug !== slug);
+  }
+
+  private pruneExpiredIslandEntries(now = Date.now()): void {
+    for (const [key, state] of this.islandStates.entries()) {
+      if (state.expiresAt !== undefined && state.expiresAt <= now) {
+        this.islandStates.delete(key);
+      }
+    }
+    this.islandAlerts = this.islandAlerts.filter((alert) => {
+      const ttl = alert.durationMs ?? 12_000;
+      // Keep alert in store slightly longer than auto-dismiss so freshly opened windows can reconcile
+      return alert.createdAt + Math.max(ttl, 60_000) > now;
+    });
+  }
+
+  private handlePluginIslandEvent(slug: string, eventName: string, payload: unknown): void {
+    if (!isPlainObject(payload)) return;
+    if (eventName === "island.state") {
+      this.ingestIslandState(slug, payload);
+      return;
+    }
+    if (eventName === "island.alert") {
+      this.ingestIslandAlert(slug, payload);
+      return;
+    }
+    if (eventName === "island.clearAlert") {
+      const id = typeof payload.id === "string" ? payload.id.trim() : undefined;
+      this.clearIslandAlert(slug, id || undefined);
+    }
+  }
+
+  ingestIslandState(slug: string, raw: Record<string, unknown>): boolean {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry?.enabled || !manifest?.contributes.islandWidgets?.length) return false;
+    const rawWidgetId = typeof raw.widgetId === "string" ? raw.widgetId.trim() : "";
+    const widget = rawWidgetId
+      ? manifest.contributes.islandWidgets.find((w) => w.id === rawWidgetId)
+      : (manifest.contributes.islandWidgets.length === 1 ? manifest.contributes.islandWidgets[0] : undefined);
+    if (!widget) return false;
+
+    const now = Date.now();
+    const compact = widget.compact ? sanitizeIslandCompactState(raw.compact) : undefined;
+    const expanded = widget.expanded ? sanitizeIslandExpandedState(raw.expanded, widget.expanded.ui) : undefined;
+    const active = typeof raw.active === "boolean" ? raw.active : Boolean(compact || expanded);
+    const ttlMs = typeof raw.ttlMs === "number" && Number.isFinite(raw.ttlMs)
+      ? Math.max(3_000, Math.min(24 * 60 * 60 * 1_000, Math.round(raw.ttlMs)))
+      : undefined;
+    const priority = typeof raw.priority === "number" && Number.isFinite(raw.priority)
+      ? Math.max(-100, Math.min(1000, Math.round(raw.priority)))
+      : widget.priority;
+
+    const nextState: IslandWidgetRuntimeState = {
+      pluginSlug: slug,
+      widgetId: widget.id,
+      active,
+      updatedAt: now,
+      ...(ttlMs !== undefined ? { expiresAt: now + ttlMs } : {}),
+      ...(priority !== undefined ? { priority } : {}),
+      ...(compact ? { compact } : {}),
+      ...(expanded ? { expanded } : {}),
+    };
+    this.islandStates.set(`${slug}:${widget.id}`, nextState);
+    this.notifyIslandSnapshotChanged(slug, widget.id, "state");
+    return true;
+  }
+
+  ingestIslandAlert(slug: string, raw: Record<string, unknown>): IslandPluginAlert | null {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry?.enabled || !manifest?.contributes.islandWidgets?.length) return null;
+    const rawWidgetId = typeof raw.widgetId === "string" ? raw.widgetId.trim() : "";
+    const widget = rawWidgetId
+      ? manifest.contributes.islandWidgets.find((w) => w.id === rawWidgetId && w.supportsAlerts)
+      : manifest.contributes.islandWidgets.find((w) => w.supportsAlerts);
+    if (!widget) return null;
+
+    const title = typeof raw.title === "string" ? raw.title.trim().slice(0, 80) : "";
+    if (!title) return null;
+    const id = typeof raw.id === "string" && raw.id.trim()
+      ? `${slug}:${raw.id.trim().slice(0, 64)}`
+      : `${slug}:${widget.id}:${Date.now()}`;
+    const subtitle = typeof raw.subtitle === "string" && raw.subtitle.trim() ? raw.subtitle.trim().slice(0, 80) : undefined;
+    const body = typeof raw.body === "string" && raw.body.trim() ? raw.body.trim().slice(0, 180) : undefined;
+    const icon = typeof raw.icon === "string" && raw.icon.trim() ? raw.icon.trim().slice(0, 32) : widget.icon;
+    const tone = normalizeIslandTone(raw.tone, "accent");
+    const priority = typeof raw.priority === "number" && Number.isFinite(raw.priority)
+      ? Math.max(0, Math.min(1000, Math.round(raw.priority)))
+      : (widget.priority ?? 50);
+    const durationMs = typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs)
+      ? Math.max(2_000, Math.min(60_000, Math.round(raw.durationMs)))
+      : 8_000;
+    const actions = sanitizeIslandActionButtons(raw.actions, 3);
+
+    const alert: IslandPluginAlert = {
+      id,
+      pluginSlug: slug,
+      widgetId: widget.id,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(body ? { body } : {}),
+      ...(icon ? { icon } : {}),
+      tone,
+      priority,
+      durationMs,
+      ...(actions ? { actions } : {}),
+      createdAt: Date.now(),
+    };
+    this.islandAlerts = [
+      alert,
+      ...this.islandAlerts.filter((item) => item.id !== alert.id),
+    ].slice(0, MAX_ISLAND_ALERTS);
+    this.notifyIslandSnapshotChanged(slug, widget.id, "alert");
+    return alert;
+  }
+
+  clearIslandAlert(slug: string, alertId?: string): boolean {
+    const before = this.islandAlerts.length;
+    if (alertId) {
+      const qualified = alertId.startsWith(`${slug}:`) ? alertId : `${slug}:${alertId}`;
+      this.islandAlerts = this.islandAlerts.filter(
+        (item) => !(item.pluginSlug === slug && (item.id === alertId || item.id === qualified)),
+      );
+    } else {
+      this.islandAlerts = this.islandAlerts.filter((item) => item.pluginSlug !== slug);
+    }
+    const changed = this.islandAlerts.length !== before;
+    if (changed) {
+      this.notifyIslandSnapshotChanged(slug, undefined, "clearAlert");
+    }
+    return changed;
+  }
+
+  listIslandWidgetsSnapshot(): PluginIslandSnapshotResponse {
+    const now = Date.now();
+    this.pruneExpiredIslandEntries(now);
+    const widgets: ResolvedIslandWidgetDescriptor[] = [];
+
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const rawManifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+      if (!rawManifest?.contributes.islandWidgets?.length) continue;
+      if (rawManifest.os && !rawManifest.os.includes(currentOsTag())) continue;
+      const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+      const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
+      const running = Boolean(this.hosts.get(slug)?.isRunning());
+
+      for (const spec of manifest.contributes.islandWidgets ?? []) {
+        const key = `plugin:${slug}:${spec.id}`;
+        const state = this.islandStates.get(`${slug}:${spec.id}`);
+        widgets.push({
+          key,
+          pluginSlug: slug,
+          pluginName: manifest.shortName?.trim() || manifest.name,
+          ...(iconDataUrl ? { pluginIconDataUrl: iconDataUrl } : {}),
+          widgetId: spec.id,
+          title: spec.title,
+          ...(spec.description ? { description: spec.description } : {}),
+          ...(spec.icon ? { icon: spec.icon } : {}),
+          ...(spec.compact ? {
+            compact: {
+              preferredSide: spec.compact.preferredSide ?? "right",
+              kind: spec.compact.kind,
+            },
+          } : {}),
+          ...(spec.expanded ? {
+            expanded: {
+              ui: spec.expanded.ui,
+              ...(spec.expanded.entry ? { entry: spec.expanded.entry } : {}),
+              defaultSpan: spec.expanded.defaultSpan ?? "half",
+              supportedSpans: [...(spec.expanded.supportedSpans ?? [spec.expanded.defaultSpan ?? "half"])],
+              height: spec.expanded.height ?? "sm",
+            },
+          } : {}),
+          supportsAlerts: Boolean(spec.supportsAlerts),
+          when: spec.when ?? "always",
+          priority: spec.priority ?? 0,
+          running,
+          ...(state ? { state } : {}),
+        });
+      }
+    }
+
+    widgets.sort((a, b) => b.priority - a.priority || a.key.localeCompare(b.key));
+    return {
+      widgets,
+      alerts: [...this.islandAlerts].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || b.createdAt - a.createdAt),
+      updatedAt: now,
+    };
+  }
+
+  async refreshIslandWidgets(target?: { pluginSlug?: string; widgetId?: string }): Promise<PluginIslandSnapshotResponse> {
+    const targets: Array<{ slug: string; widgetIds: string[] }> = [];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      if (target?.pluginSlug && slug !== target.pluginSlug) continue;
+      const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+      if (!manifest?.contributes.islandWidgets?.length) continue;
+      if (manifest.os && !manifest.os.includes(currentOsTag())) continue;
+      const widgetIds = manifest.contributes.islandWidgets
+        .map((w) => w.id)
+        .filter((id) => !target?.widgetId || id === target.widgetId);
+      if (widgetIds.length > 0) {
+        targets.push({ slug, widgetIds });
+      }
+    }
+
+    await Promise.allSettled(
+      targets.map(async ({ slug, widgetIds }) => {
+        try {
+          const res = await this.invokePluginRpc(slug, "island.refresh", { widgetIds, locale: this.currentLocale }, 5_000);
+          if (!isPlainObject(res)) return;
+          if (Array.isArray(res.states)) {
+            for (const item of res.states) {
+              if (isPlainObject(item)) this.ingestIslandState(slug, item);
+            }
+          } else if (isPlainObject(res.state)) {
+            this.ingestIslandState(slug, res.state);
+          } else if (typeof res.widgetId === "string" || res.compact !== undefined || res.expanded !== undefined) {
+            this.ingestIslandState(slug, res);
+          }
+          if (Array.isArray(res.alerts)) {
+            for (const alert of res.alerts) {
+              if (isPlainObject(alert)) this.ingestIslandAlert(slug, alert);
+            }
+          }
+        } catch (err) {
+          this.onLog?.(slug, "debug", `island.refresh 跳过或失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }),
+    );
+
+    return this.listIslandWidgetsSnapshot();
+  }
+
+  async invokeIslandWidgetAction(
+    slug: string,
+    widgetId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<{ result: unknown; snapshot: PluginIslandSnapshotResponse }> {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry?.enabled || !manifest) {
+      throw new Error(`插件「${slug}」未安装或未启用。`);
+    }
+    const widget = manifest.contributes.islandWidgets?.find((w) => w.id === widgetId);
+    if (!widget) {
+      throw new Error(`插件「${slug}」未注册灵动岛组件：${widgetId}`);
+    }
+    const rpcMethod = method.trim() || "island.action";
+    const result = await this.invokePluginRpc(slug, rpcMethod, { widgetId, ...params }, 12_000);
+    if (isPlainObject(result)) {
+      if (isPlainObject(result.state)) {
+        this.ingestIslandState(slug, { widgetId, ...result.state });
+      }
+      if (isPlainObject(result.alert)) {
+        this.ingestIslandAlert(slug, { widgetId, ...result.alert });
+      }
+    }
+    return {
+      result,
+      snapshot: this.listIslandWidgetsSnapshot(),
+    };
+  }
+
+  buildPluginIslandWidgetHtml(
+    slug: string,
+    widgetId: string,
+  ): { html: string; title: string; height: IslandWidgetHeight } {
+    const entry = this.state.get(slug);
+    const rawManifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
+    if (!entry?.enabled || !rawManifest) {
+      throw new Error(`插件「${slug}」未安装或未启用。`);
+    }
+    const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+    const widget = manifest.contributes.islandWidgets?.find((w) => w.id === widgetId);
+    if (!widget || widget.expanded?.ui !== "webview" || !widget.expanded.entry) {
+      throw new Error(`插件「${slug}」不存在 WebView 类型灵动岛组件：${widgetId}`);
+    }
+
+    const pkgRoot = realpathSync(this.packageDirFor(slug));
+    const entryFull = realpathSync(join(pkgRoot, widget.expanded.entry));
+    if (!entryFull.startsWith(pkgRoot + "/") && entryFull !== pkgRoot) {
+      throw new Error("灵动岛 WebView 入口路径越界。");
+    }
+    const entryDir = dirname(entryFull);
+    let html = readFileSync(entryFull, "utf8");
+
+    const readSafeLocalAsset = (href: string): string | null => {
+      if (!href || /^https?:|^data:|^\/\//i.test(href)) return null;
+      const clean = href.split(/[?#]/)[0]!.trim();
+      const target = resolve(entryDir, clean);
+      if (!existsSync(target)) return null;
+      const real = realpathSync(target);
+      if (!real.startsWith(pkgRoot + "/")) return null;
+      return readFileSync(real, "utf8");
+    };
+
+    html = html.replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi, (match, href: string) => {
+      const css = readSafeLocalAsset(href);
+      return css !== null ? `<style>\n${css.replace(/<\/style/gi, "<\\/style")}\n</style>` : match;
+    });
+    html = html.replace(/<script\b[^>]*src=["']([^"']+)["'][^>]*>\s*<\/script>/gi, (match, src: string) => {
+      const js = readSafeLocalAsset(src);
+      return js !== null ? `<script>\n${js.replace(/<\/script/gi, "<\\/script")}\n</script>` : match;
+    });
+
+    const bridgeTag = buildWebviewBridgeScript(slug, `island:${widgetId}`);
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${bridgeTag}`);
+    } else {
+      html = `${bridgeTag}\n${html}`;
+    }
+
+    return {
+      html,
+      title: widget.title,
+      height: widget.expanded.height ?? "sm",
     };
   }
 
