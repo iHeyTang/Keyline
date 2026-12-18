@@ -26,6 +26,14 @@ import {
   type ConversationSidebarExtension,
 } from "./ConversationSidebar";
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
+import {
+  filterSharedEntriesByOrigin,
+  resolveDocumentOrigin,
+  resolveFilterForDocCreate,
+  resolveFilterForRevealedOrigin,
+  type FileFilterTab,
+  type SharedFileOrigin,
+} from "./conversation-files-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
 import { useI18n, tr as globalTr } from "../shared/i18n";
 
@@ -36,21 +44,18 @@ export interface SharedArtifactItem {
   timestamp?: number;
 }
 
-type FileFilterTab = "all" | "doc" | "media" | "other" | "local";
-type SharedFileCategory = "doc" | "media" | "other";
-
 type SharedFileEntry =
   | {
       key: string;
       kind: "doc";
-      category: "doc";
+      origin: SharedFileOrigin;
       timestamp: number;
       doc: MatterDocument;
     }
   | {
       key: string;
       kind: "artifact";
-      category: SharedFileCategory;
+      origin: SharedFileOrigin;
       previewKind: ArtifactPreviewKind;
       timestamp: number;
       item: SharedArtifactItem;
@@ -67,32 +72,6 @@ function getDocKindLabel(kind: MatterDocumentKind): string {
     case "doc":
       return globalTr("文档", "Doc");
   }
-}
-
-const OFFICE_DOC_EXT_RE = /\.(?:docx?|dotx|docm|rtf|pptx?|ppsx|potx|xlsx?|xlsm|xltx|pages|numbers|key|odt|ods|odp|epub|eml)$/i;
-
-function classifyArtifactCategory(art: Pick<Artifact, "name">, previewKind: ArtifactPreviewKind): SharedFileCategory {
-  if (previewKind === "image" || previewKind === "video" || previewKind === "audio") {
-    return "media";
-  }
-  if (
-    previewKind === "pdf"
-    || previewKind === "docx"
-    || previewKind === "rtf"
-    || previewKind === "legacy-doc"
-    || previewKind === "spreadsheet"
-    || previewKind === "presentation"
-    || previewKind === "iwork"
-    || previewKind === "epub"
-    || previewKind === "email"
-    || previewKind === "markdown"
-    || previewKind === "text"
-    || previewKind === "csv"
-    || OFFICE_DOC_EXT_RE.test(art.name)
-  ) {
-    return "doc";
-  }
-  return "other";
 }
 
 function shortenWorkspacePath(raw: string): string {
@@ -336,7 +315,7 @@ export function useConversationFilesExtension({
         entries.push({
           key: `doc:${doc.id}`,
           kind: "doc",
-          category: "doc",
+          origin: resolveDocumentOrigin(doc),
           timestamp: doc.updatedAt || doc.createdAt || 0,
           doc,
         });
@@ -347,7 +326,7 @@ export function useConversationFilesExtension({
       entries.push({
         key: `art:${item.artifact.id}`,
         kind: "artifact",
-        category: classifyArtifactCategory(item.artifact, previewKind),
+        origin: item.origin,
         previewKind,
         timestamp: item.timestamp ?? item.artifact.createdAt ?? 0,
         item,
@@ -357,21 +336,10 @@ export function useConversationFilesExtension({
     return entries;
   }, [showDocs, documents, resolvedSharedArtifacts]);
 
-  const otherCount = useMemo(
-    () => sharedEntries.filter((e) => e.category === "other").length,
-    [sharedEntries],
+  const filteredSharedEntries = useMemo(
+    () => filterSharedEntriesByOrigin(sharedEntries, fileFilter),
+    [sharedEntries, fileFilter],
   );
-
-  const filteredSharedEntries = useMemo(() => {
-    if (fileFilter === "all" || fileFilter === "local") return sharedEntries;
-    return sharedEntries.filter((e) => e.category === fileFilter);
-  }, [sharedEntries, fileFilter]);
-
-  useEffect(() => {
-    if (fileFilter === "other" && otherCount === 0) {
-      setFileFilter("all");
-    }
-  }, [fileFilter, otherCount]);
 
   useEffect(() => {
     if (scope !== "matter" || userPickedFileFilterRef.current) return;
@@ -430,12 +398,14 @@ export function useConversationFilesExtension({
         setInlineDocCreate(false);
         setInlineFileOpen(false);
         setFallbackArtifact(null);
-        setFileFilter((curr) => (curr === "all" || curr === "doc" ? curr : "all"));
+        const matchedDoc = documents.find((d) => d.id === activeDocId);
+        const docOrigin: SharedFileOrigin = matchedDoc ? resolveDocumentOrigin(matchedDoc) : "agent";
+        setFileFilter((curr) => resolveFilterForRevealedOrigin(curr, docOrigin));
         setSelectedSharedKey(`doc:${activeDocId}`);
         setInlineSharedOpen(true);
       }
     }
-  }, [docOpenSeq, activeDocId]);
+  }, [docOpenSeq, activeDocId, documents]);
 
   const prevArtifactOpenSeqRef = useRef(artifactOpenSeq ?? 0);
   useEffect(() => {
@@ -446,15 +416,15 @@ export function useConversationFilesExtension({
         userPickedFileFilterRef.current = true;
         setInlineDocCreate(false);
         setInlineFileOpen(false);
-        const previewKind = detectArtifactPreviewKind(activeArtifact);
-        const category = classifyArtifactCategory(activeArtifact, previewKind);
-        setFileFilter((curr) => (curr === "all" || curr === category ? curr : "all"));
+        const matchedItem = resolvedSharedArtifacts.find((item) => item.artifact.id === activeArtifact.id);
+        const artOrigin: SharedFileOrigin = matchedItem?.origin ?? "agent";
+        setFileFilter((curr) => resolveFilterForRevealedOrigin(curr, artOrigin));
         setFallbackArtifact(activeArtifact);
         setSelectedSharedKey(`art:${activeArtifact.id}`);
         setInlineSharedOpen(true);
       }
     }
-  }, [artifactOpenSeq, activeArtifact]);
+  }, [artifactOpenSeq, activeArtifact, resolvedSharedArtifacts]);
 
   const loadFiles = useCallback(async (opts?: {
     overrideRootKey?: string;
@@ -579,7 +549,7 @@ export function useConversationFilesExtension({
         return {
           key: selectedSharedKey,
           kind: "artifact",
-          category: classifyArtifactCategory(fallbackArtifact, previewKind),
+          origin: "agent",
           previewKind,
           timestamp: 0,
           item: {
@@ -652,14 +622,12 @@ export function useConversationFilesExtension({
 
   const startInlineDocCreate = useCallback(() => {
     userPickedFileFilterRef.current = true;
-    if (fileFilter === "local" || fileFilter === "media" || fileFilter === "other") {
-      setFileFilter("doc");
-    }
+    setFileFilter((curr) => resolveFilterForDocCreate(curr));
     setInlineDocCreate(true);
     if (!isSplitView) {
       setInlineSharedOpen(true);
     }
-  }, [fileFilter, isSplitView]);
+  }, [isSplitView]);
 
   const handleSharedEntryClick = useCallback((entry: SharedFileEntry) => {
     setInlineDocCreate(false);
@@ -703,7 +671,7 @@ export function useConversationFilesExtension({
 
   const renderFileFilterBar = () => (
     <div className="pp-ws-file-bar">
-      <div className="pp-ws-file-filters" role="group" aria-label={tr("按类型筛选文件", "Filter files by type")}>
+      <div className="pp-ws-file-filters" role="group" aria-label={tr("按来源筛选文件", "Filter files by source")}>
         <button
           type="button"
           className="pp-ws-file-pill"
@@ -715,29 +683,19 @@ export function useConversationFilesExtension({
         <button
           type="button"
           className="pp-ws-file-pill"
-          data-active={fileFilter === "doc" || undefined}
-          onClick={() => selectFileFilter("doc")}
+          data-active={fileFilter === "agent" || undefined}
+          onClick={() => selectFileFilter("agent")}
         >
-          {tr("文档", "Docs")}
+          {tr("伙伴交付", "Delivered")}
         </button>
         <button
           type="button"
           className="pp-ws-file-pill"
-          data-active={fileFilter === "media" || undefined}
-          onClick={() => selectFileFilter("media")}
+          data-active={fileFilter === "user" || undefined}
+          onClick={() => selectFileFilter("user")}
         >
-          {tr("媒体", "Media")}
+          {tr("我发送", "Sent by Me")}
         </button>
-        {otherCount > 0 && (
-          <button
-            type="button"
-            className="pp-ws-file-pill"
-            data-active={fileFilter === "other" || undefined}
-            onClick={() => selectFileFilter("other")}
-          >
-            {tr("其他", "Other")}
-          </button>
-        )}
         {hasLocalDirectory && (
           <>
             <span className="pp-ws-file-divider" aria-hidden="true" />
@@ -1037,20 +995,16 @@ export function useConversationFilesExtension({
   );
 
   const renderSharedFilesListContent = () => {
-    const emptyTitle = fileFilter === "doc"
-      ? tr("暂无文档", "No documents yet")
-      : fileFilter === "media"
-        ? tr("暂无媒体文件", "No media files yet")
-        : fileFilter === "other"
-          ? tr("暂无其他文件", "No other files yet")
-          : tr("暂无文件", "No files yet");
-    const emptyDesc = fileFilter === "doc"
-      ? tr("对话中的文档附件与协作文档会汇总在这里。", "Document attachments and collaborative docs from the conversation will be collected here.")
-      : fileFilter === "media"
-        ? tr("发送或交付的图片、视频和音频会汇总在这里。", "Sent or delivered images, videos, and audio files will be collected here.")
-        : fileFilter === "other"
-          ? tr("代码、压缩包等其他文件会汇总在这里。", "Code, archives, and other files will be collected here.")
-          : tr("对话中发送的文件、交付产物与协作文档会自动汇总在这里。", "Files shared in conversation, delivered artifacts, and collaborative docs are collected here automatically.");
+    const emptyTitle = fileFilter === "agent"
+      ? tr("暂无伙伴交付", "No partner deliverables yet")
+      : fileFilter === "user"
+        ? tr("暂无我发送的文件", "No files from you yet")
+        : tr("暂无文件", "No files yet");
+    const emptyDesc = fileFilter === "agent"
+      ? tr("伙伴生成的方案文档、图片与交付产物会汇总在这里。", "Documents, images, and artifacts delivered by your Partner will be collected here.")
+      : fileFilter === "user"
+        ? tr("你在对话中发送的附件、截图以及手动创建的文档会汇总在这里。", "Attachments and screenshots you send in conversation, along with docs you create, will be collected here.")
+        : tr("对话中发送的文件、交付产物与协作文档会自动汇总在这里。", "Files shared in conversation, delivered artifacts, and collaborative docs are collected here automatically.");
 
     return (
       <>
@@ -1061,7 +1015,7 @@ export function useConversationFilesExtension({
               <div className="pp-ws-empty-title">{emptyTitle}</div>
               <p className="pp-ws-empty-desc">{emptyDesc}</p>
               <div className="pp-ws-empty-actions">
-                {showDocs && (fileFilter === "all" || fileFilter === "doc") && (
+                {showDocs && (fileFilter === "all" || fileFilter === "user") && (
                   <Button variant="glass" size="small" onClick={startInlineDocCreate}>
                     {tr("+ 新建文档", "+ New Document")}
                   </Button>
