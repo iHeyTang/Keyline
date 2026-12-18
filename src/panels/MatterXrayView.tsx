@@ -105,6 +105,15 @@ import {
 import type { WikiHistoryRpcResponse } from "./ProjectWikiHistoryDrawer";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { DeskHeader } from "./DeskHeader";
+import {
+  DeskHeaderActionBar,
+  ProjectWikiHeaderButton,
+  type DeskHeaderActionItem,
+} from "./DeskHeaderActionBar";
+import {
+  buildPluginDeskHeaderActionDescriptors,
+  resolveSidebarTransitionOnMatterSwitch,
+} from "./desk-header-actions";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
@@ -454,6 +463,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   onCreateProject,
   headerLeading,
   headerExtraActions,
+  onToggleProjectWiki,
+  projectWikiActive = false,
+  sidebarOpen,
+  onSidebarOpenChange,
+  sidebarExtensionId,
+  onSidebarExtensionChange,
   onBack,
   onOpenFullPage,
   onRefresh,
@@ -524,6 +539,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   onCreateProject?: () => void;
   headerLeading?: ReactNode;
   headerExtraActions?: ReactNode;
+  onToggleProjectWiki?: (project: TaskProject) => void;
+  projectWikiActive?: boolean;
+  sidebarOpen?: boolean;
+  onSidebarOpenChange?: (open: boolean) => void;
+  sidebarExtensionId?: string;
+  onSidebarExtensionChange?: (extensionId: string) => void;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
@@ -614,7 +635,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   const headerProjectBtnRef = useRef<HTMLButtonElement | null>(null);
   const closeHeaderProjectPicker = useCallback(() => setHeaderProjectPickerOpen(false), []);
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
-  const headerMoreRef = useRef<HTMLDivElement | null>(null);
   const headerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
   const [actionConfirm, setActionConfirm] = useState<{
     kind: TaskConfirmActionKind;
@@ -693,27 +713,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   }, [currentMatterForViewHook, onRenameMatter]);
 
-  useEffect(() => {
-    if (!headerMoreOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (headerMoreRef.current && !headerMoreRef.current.contains(event.target as Node)) {
-        setHeaderMoreOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setHeaderMoreOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [headerMoreOpen]);
-
   const [windowFocused, setWindowFocused] = useState<boolean>(
     () => (typeof document !== "undefined" ? !document.hidden && document.hasFocus() : true),
   );
@@ -784,6 +783,10 @@ export const MatterXrayView = memo(function MatterXrayView({
     defaultWidth: 360,
     minWidth: 280,
     defaultExtensionId: "overview",
+    open: sidebarOpen,
+    onOpenChange: onSidebarOpenChange,
+    activeExtensionId: sidebarExtensionId,
+    onActiveExtensionChange: onSidebarExtensionChange,
   });
   const [threadLayoutRef, threadLayoutWidth] = useContainerWidth<HTMLDivElement>();
   const [mainHeadRef, mainHeadWidth] = useContainerWidth<HTMLDivElement>();
@@ -841,20 +844,27 @@ export const MatterXrayView = memo(function MatterXrayView({
     setStoppingTaskId(null);
     setBusyFollowupId(null);
     setActionConfirm(null);
-    taskSidebar.setFullscreen(false);
-    const keepProjectCompanionTool = Boolean(
-      taskSidebarOpenRef.current
-      && taskSidebarExtRef.current === "tools"
-      && prevProjId
-      && prevProjId === matterProjectId,
-    );
-    if (!browserRevealRequest && !initialDocumentId && !companionToolRequest && !keepProjectCompanionTool) {
+    setHeaderMoreOpen(false);
+    setHeaderProjectPickerOpen(false);
+    const transition = resolveSidebarTransitionOnMatterSwitch({
+      prevProjectId: prevProjId,
+      nextProjectId: matterProjectId,
+      sidebarOpen: taskSidebarOpenRef.current,
+      activeExtensionId: taskSidebarExtRef.current,
+      explicitOpenExtension: browserRevealRequest
+        ? "browser"
+        : initialDocumentId
+          ? "files"
+          : companionToolRequest
+            ? "tools"
+            : null,
+    });
+    taskSidebar.setFullscreen(transition.nextFullscreen);
+    if (transition.resetCompanionTool) {
       setCompanionToolId(null);
       setCompanionToolHandoff(null);
-      taskSidebar.setOpen(false);
-      taskSidebar.setActiveExtensionId("overview");
     }
-  }, [matterId, matterProjectId, browserRevealRequest, initialDocumentId, companionToolRequest, taskSidebar.setFullscreen, taskSidebar.setOpen, taskSidebar.setActiveExtensionId]);
+  }, [matterId, matterProjectId, browserRevealRequest, initialDocumentId, companionToolRequest, taskSidebar.setFullscreen]);
 
   useEffect(() => {
     if (!taskSwitcherOpen) return;
@@ -1275,6 +1285,22 @@ export const MatterXrayView = memo(function MatterXrayView({
     refreshSeq: workspaceRefreshSeq + (((xray?.activeAsyncCommands ?? matter?.activeAsyncCommands)?.length ?? 0) > 0 ? 1000 : 0),
     onOpenSidebarPanel: handleOpenPluginSidebarPanel,
   });
+
+  useEffect(() => {
+    if (!taskSidebar.activeExtensionId.startsWith("plugin:")) return;
+    if (!workspacePlugins.isSettled) return;
+    const panelExists = workspacePlugins.sidebarPanels.some(
+      (p) => `plugin:${p.pluginSlug}:${p.panelId}` === taskSidebar.activeExtensionId,
+    );
+    if (!panelExists) {
+      taskSidebar.setActiveExtensionId("overview");
+    }
+  }, [
+    taskSidebar.activeExtensionId,
+    taskSidebar.setActiveExtensionId,
+    workspacePlugins.isSettled,
+    workspacePlugins.sidebarPanels,
+  ]);
 
   const handleRefreshWorkspaceFromPlugin = useCallback(() => {
     setWorkspaceRefreshSeq((seq) => seq + 1);
@@ -4812,190 +4838,41 @@ export const MatterXrayView = memo(function MatterXrayView({
           );
           const showReopenClosedAction = interactionState === "closed" && Boolean(onSetDisposition);
           const showMarkCompleteAction = canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
-          const currentHeaderProj = matter.task.projectId
-            ? projects.find((p) => p.id === matter.task.projectId)
-            : undefined;
+          const currentHeaderProj = matterProject ?? undefined;
           const selectableHeaderProjects = selectMoveTargetProjects(projects, matter.task.projectId ?? null);
           const showHeaderProjectBtn = Boolean(
             onChangeProject && (selectableHeaderProjects.length > 0 || currentHeaderProj || onCreateProject),
           );
-          const hasOverflowTaskActions = showHeaderProjectBtn
-            || showShelveAction
-            || showResumeWaitingAction
-            || showEditWaitingAction
-            || showReopenClosedAction
-            || showMarkCompleteAction
-            || matterDocs.length > 0;
-          if (compactHeaderActions) {
-            return (
-              <>
-                {hasOverflowTaskActions && (
-                  <div className="pp-header-more" ref={headerMoreRef}>
-                    <Tooltip content={tr("更多任务操作", "More task actions")} placement="down" renderAnchor={(props) => (
-                      <button
-                        {...props}
-                        ref={headerMoreBtnRef}
-                        type="button"
-                        className="pp-topbar-icon-btn"
-                        data-active={headerMoreOpen || undefined}
-                        aria-label={tr("更多任务操作", "More task actions")}
-                        aria-haspopup="menu"
-                        aria-expanded={headerMoreOpen}
-                        onClick={() => {
-                          setActionConfirm(null);
-                          setHeaderMoreOpen((open) => !open);
-                        }}
-                      >
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                          <circle cx="8" cy="4.25" r="1.05" />
-                          <circle cx="8" cy="8" r="1.05" />
-                          <circle cx="8" cy="11.75" r="1.05" />
-                        </svg>
-                      </button>
-                    )} />
-                    {headerMoreOpen && (
-                      <div className="pp-header-menu" role="menu" aria-label={tr("任务操作", "Task actions")}>
-                        {onRenameMatter && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              setHeaderMoreOpen(false);
-                              startTitleEdit();
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">{tr("重命名任务", "Rename task")}</span>
-                            </span>
-                          </button>
-                        )}
-                        {showHeaderProjectBtn && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              setHeaderMoreOpen(false);
-                              setHeaderProjectPickerOpen(true);
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">
-                                {currentHeaderProj
-                                  ? tr("所属项目：{name}", "Project: {name}", { name: currentHeaderProj.name })
-                                  : tr("移入项目", "Move to project")}
-                              </span>
-                            </span>
-                          </button>
-                        )}
-                        {showShelveAction && onSetDisposition && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              openActionConfirm("shelve", headerMoreBtnRef.current);
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">{tr("搁置任务", "Shelve task")}</span>
-                            </span>
-                          </button>
-                        )}
-                        {showResumeWaitingAction && onSetDisposition && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              openActionConfirm("resume", headerMoreBtnRef.current);
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">{tr("恢复任务", "Resume task")}</span>
-                            </span>
-                          </button>
-                        )}
-                        {showEditWaitingAction && onRequestWait && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              setHeaderMoreOpen(false);
-                              onRequestWait(matter);
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">
-                                {hasHeaderWaitingCondition ? tr("修改搁置条件", "Edit shelve conditions") : tr("设置搁置条件", "Set shelve conditions")}
-                              </span>
-                            </span>
-                          </button>
-                        )}
-                        {showReopenClosedAction && onSetDisposition && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              openActionConfirm("reopen", headerMoreBtnRef.current);
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">{tr("重新打开", "Reopen")}</span>
-                            </span>
-                          </button>
-                        )}
-                        {showMarkCompleteAction && onSetDisposition && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              openActionConfirm("complete", headerMoreBtnRef.current);
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">{tr("标记完成", "Mark complete")}</span>
-                            </span>
-                          </button>
-                        )}
-                        {matterDocs.length > 0 && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="pp-header-menu-item"
-                            onClick={() => {
-                              setHeaderMoreOpen(false);
-                              const target = matterDocs.find((d) => d.id === activeDocId) ?? matterDocs[0];
-                              if (target) openMatterDoc(target);
-                            }}
-                          >
-                            <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">{tr("文档 ({count})", "Docs ({count})", { count: matterDocs.length })}</span>
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {workspacePlugins.statusBadges.length > 0 && (
-                <WorkspacePluginBadges
-                  badges={workspacePlugins.statusBadges}
-                  onOpenBrowserUrl={openPluginPreviewUrl}
-                  onOpenPanel={workspacePlugins.openPanel}
-                />
-              )}
-              {headerExtraActions}
-              </>
-            );
+
+          const headerActionItems: DeskHeaderActionItem[] = [];
+
+          if (onRenameMatter) {
+            headerActionItems.push({
+              id: "matter.rename",
+              group: "primary",
+              priority: 10,
+              collapsible: true,
+              visibility: "overflow_only",
+              label: tr("重命名任务", "Rename task"),
+              onSelect: () => { startTitleEdit(); },
+            });
           }
-          return (
-            <>
-              {showHeaderProjectBtn && (
+
+          if (showHeaderProjectBtn) {
+            headerActionItems.push({
+              id: "matter.project",
+              group: "primary",
+              priority: 20,
+              collapsible: true,
+              label: currentHeaderProj ? currentHeaderProj.name : tr("移入项目", "Move to project"),
+              menuLabel: currentHeaderProj
+                ? tr("所属项目：{name}", "Project: {name}", { name: currentHeaderProj.name })
+                : tr("移入项目", "Move to project"),
+              onSelect: () => {
+                setActionConfirm(null);
+                setHeaderProjectPickerOpen(true);
+              },
+              renderInline: () => (
                 <Tooltip
                   content={currentHeaderProj
                     ? tr("所属项目：{name}（点击切换）", "Project: {name} (click to switch)", { name: currentHeaderProj.name })
@@ -5064,67 +4941,138 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </button>
                   )}
                 />
-              )}
-              {showShelveAction && onSetDisposition && (
-                <Button
-                  variant="glass"
-                  aria-haspopup="dialog"
-                  aria-expanded={actionConfirm?.kind === "shelve"}
-                  onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
-                >
-                  {tr("搁置", "Shelve")}
-                </Button>
-              )}
-              {showResumeWaitingAction && onSetDisposition && (
-                <Button
-                  variant="glass"
-                  aria-haspopup="dialog"
-                  aria-expanded={actionConfirm?.kind === "resume"}
-                  onClick={(e) => { openActionConfirm("resume", e.currentTarget); }}
-                >
-                  {tr("恢复", "Resume")}
-                </Button>
-              )}
-              {showReopenClosedAction && onSetDisposition && (
-                <Button
-                  variant="glass"
-                  aria-haspopup="dialog"
-                  aria-expanded={actionConfirm?.kind === "reopen"}
-                  onClick={(e) => { openActionConfirm("reopen", e.currentTarget); }}
-                >
-                  {tr("重新打开", "Reopen")}
-                </Button>
-              )}
-              {showMarkCompleteAction && onSetDisposition && (
-                <Button
-                  variant="glass"
-                  aria-haspopup="dialog"
-                  aria-expanded={actionConfirm?.kind === "complete"}
-                  onClick={(e) => { openActionConfirm("complete", e.currentTarget); }}
-                >
-                  {tr("标记完成", "Mark complete")}
-                </Button>
-              )}
-              {matterDocs.length > 0 && (
-                <Button
-                  variant="glass"
-                  onClick={() => {
-                    const target = matterDocs.find((d) => d.id === activeDocId) ?? matterDocs[0];
-                    if (target) openMatterDoc(target);
-                  }}
-                >
-                  {tr("文档 ({count})", "Docs ({count})", { count: matterDocs.length })}
-                </Button>
-              )}
-              {workspacePlugins.statusBadges.length > 0 && (
+              ),
+            });
+          }
+
+          if (showShelveAction && onSetDisposition) {
+            headerActionItems.push({
+              id: "matter.shelve",
+              group: "primary",
+              priority: 30,
+              collapsible: true,
+              label: tr("搁置", "Shelve"),
+              menuLabel: tr("搁置任务", "Shelve task"),
+              ariaHaspopup: "dialog",
+              ariaExpanded: actionConfirm?.kind === "shelve",
+              onSelect: (anchorEl) => { openActionConfirm("shelve", anchorEl ?? headerMoreBtnRef.current); },
+            });
+          }
+
+          if (showResumeWaitingAction && onSetDisposition) {
+            headerActionItems.push({
+              id: "matter.resume",
+              group: "primary",
+              priority: 35,
+              collapsible: true,
+              label: tr("恢复", "Resume"),
+              menuLabel: tr("恢复任务", "Resume task"),
+              ariaHaspopup: "dialog",
+              ariaExpanded: actionConfirm?.kind === "resume",
+              onSelect: (anchorEl) => { openActionConfirm("resume", anchorEl ?? headerMoreBtnRef.current); },
+            });
+          }
+
+          if (showEditWaitingAction && onRequestWait) {
+            headerActionItems.push({
+              id: "matter.edit_waiting",
+              group: "primary",
+              priority: 38,
+              collapsible: true,
+              visibility: "overflow_only",
+              label: hasHeaderWaitingCondition
+                ? tr("修改搁置条件", "Edit shelve conditions")
+                : tr("设置搁置条件", "Set shelve conditions"),
+              onSelect: () => { onRequestWait(matter); },
+            });
+          }
+
+          if (showReopenClosedAction && onSetDisposition) {
+            headerActionItems.push({
+              id: "matter.reopen",
+              group: "primary",
+              priority: 40,
+              collapsible: true,
+              label: tr("重新打开", "Reopen"),
+              ariaHaspopup: "dialog",
+              ariaExpanded: actionConfirm?.kind === "reopen",
+              onSelect: (anchorEl) => { openActionConfirm("reopen", anchorEl ?? headerMoreBtnRef.current); },
+            });
+          }
+
+          if (showMarkCompleteAction && onSetDisposition) {
+            headerActionItems.push({
+              id: "matter.complete",
+              group: "primary",
+              priority: 50,
+              collapsible: true,
+              label: tr("标记完成", "Mark complete"),
+              ariaHaspopup: "dialog",
+              ariaExpanded: actionConfirm?.kind === "complete",
+              onSelect: (anchorEl) => { openActionConfirm("complete", anchorEl ?? headerMoreBtnRef.current); },
+            });
+          }
+
+          if (matterDocs.length > 0) {
+            headerActionItems.push({
+              id: "matter.docs",
+              group: "primary",
+              priority: 60,
+              collapsible: true,
+              label: tr("文档 ({count})", "Docs ({count})", { count: matterDocs.length }),
+              onSelect: () => {
+                const target = matterDocs.find((d) => d.id === activeDocId) ?? matterDocs[0];
+                if (target) openMatterDoc(target);
+              },
+            });
+          }
+
+          if (workspacePlugins.headerActions.length > 0) {
+            headerActionItems.push(
+              ...buildPluginDeskHeaderActionDescriptors(
+                workspacePlugins.headerActions,
+                (act) => { void workspacePlugins.triggerContextAction(act); },
+              ),
+            );
+          }
+
+          if (currentHeaderProj && onToggleProjectWiki) {
+            headerActionItems.push({
+              id: "context.project_wiki",
+              group: "context",
+              priority: 10,
+              collapsible: false,
+              label: tr("资料库", "Wiki"),
+              active: projectWikiActive,
+              pressed: projectWikiActive,
+              onSelect: () => { onToggleProjectWiki(currentHeaderProj); },
+              renderInline: () => (
+                <ProjectWikiHeaderButton
+                  project={currentHeaderProj}
+                  active={projectWikiActive}
+                  onToggle={() => { onToggleProjectWiki(currentHeaderProj); }}
+                />
+              ),
+            });
+          }
+
+          return (
+            <DeskHeaderActionBar
+              actions={headerActionItems}
+              compact={compactHeaderActions}
+              overflowOpen={headerMoreOpen}
+              onOverflowOpenChange={setHeaderMoreOpen}
+              overflowTriggerRef={headerMoreBtnRef}
+              onBeforeOverflowToggle={() => setActionConfirm(null)}
+              badges={workspacePlugins.statusBadges.length > 0 ? (
                 <WorkspacePluginBadges
                   badges={workspacePlugins.statusBadges}
                   onOpenBrowserUrl={openPluginPreviewUrl}
                   onOpenPanel={workspacePlugins.openPanel}
                 />
-              )}
-              {headerExtraActions}
-            </>
+              ) : null}
+              extraActions={headerExtraActions}
+            />
           );
         })()}
         sidePane={{

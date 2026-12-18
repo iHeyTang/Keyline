@@ -123,18 +123,21 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
   const toolsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectToolsView.tsx"), "utf8");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const headerBarSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DeskHeaderActionBar.tsx"), "utf8");
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const cssSrc = readDeskCss(path.join(repoRoot, "src/panels/paperclip-desk.css"));
 
-  // Wiki entry removed from task rail and placed in DeskHeader right actions across all project stages
+  // Wiki entry removed from task rail and placed in unified DeskHeader right actions across all project & task stages
   assert.doesNotMatch(viewsSrc, /pp-task-rail-project-nav/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-proj-entry/);
-  assert.match(viewsSrc, /pp-topbar-wiki-btn/);
+  assert.match(headerBarSrc, /pp-topbar-wiki-btn/);
+  assert.match(viewsSrc, /<ProjectWikiHeaderButton/);
   assert.match(viewsSrc, /headerExtraActions=\{projectWikiHeaderButton\}/);
-  assert.match(viewsSrc, /renderMatterDetail\(activeStage\.matterId,\s*\{\s*sidebarToggle,\s*headerActions:\s*projectWikiHeaderButton\s*\}\)/);
+  assert.match(viewsSrc, /renderMatterDetail\(activeStage\.matterId,\s*\{[\s\S]*?onToggleProjectWiki:\s*toggleProjectWiki/);
   assert.match(toolsSrc, /headerExtraActions\?: ReactNode/);
-  assert.match(xraySrc, /headerExtraActions\?: ReactNode/);
-  assert.match(workspaceSrc, /headerExtraActions=\{headerActions\}/);
+  assert.match(xraySrc, /onToggleProjectWiki\?: \(project: TaskProject\) => void/);
+  assert.match(xraySrc, /<DeskHeaderActionBar/);
+  assert.match(workspaceSrc, /onToggleProjectWiki=\{onToggleProjectWiki\}/);
 
   // Flat two-pane project rail: Tasks pane directly under search/filter/+ header,
   // followed by draggable horizontal splitter and bottom-docked Tools & Automations (opening add menu upward)
@@ -199,11 +202,11 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
 
   // Task topbar, Info tab status label, two-step confirmation for task state mutations, WaitMatterModal dropdown/input polish, and distinct shelved/completed composer borders
   const waitModalSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WaitMatterModal.tsx"), "utf8");
-  assert.match(xraySrc, /\{showShelveAction && onSetDisposition && \(/);
+  assert.match(xraySrc, /if \(showShelveAction && onSetDisposition\)/);
   assert.match(xraySrc, /onSetDisposition\(matter\.task\.id,\s*"waiting"\)/);
   assert.match(viewsSrc, /runQuickDisposition\(confirmMatter\.task\.id,\s*"waiting"\)/);
   assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id,\s*"shelve"/);
-  assert.match(xraySrc, /openActionConfirm\("shelve",\s*e\.currentTarget\)/);
+  assert.match(xraySrc, /openActionConfirm\("shelve",\s*(?:e\.currentTarget|anchorEl \?\? headerMoreBtnRef\.current)\)/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">(?:设置搁置条件…|\{tr\("设置搁置条件…",[^}]*\})<\/span>/);
   assert.match(waitModalSrc, /className="pp-wait-dep-trigger"/);
   assert.match(waitModalSrc, /role="listbox"/);

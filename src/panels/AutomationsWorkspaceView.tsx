@@ -37,6 +37,8 @@ import {
   type UnifiedAutomationRule,
 } from "./automation-view-model";
 import { DeskHeader } from "./DeskHeader";
+import { ProjectWikiHeaderButton } from "./DeskHeaderActionBar";
+import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 import {
   DeskListSidebar,
   DeskListSidebarToggle,
@@ -77,10 +79,18 @@ export interface AutomationsWorkspaceViewProps {
     opts: {
       sidebarToggle?: ReactNode;
       headerActions?: ReactNode;
+      onToggleProjectWiki?: (project: TaskProject) => void;
+      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
     },
   ) => ReactNode;
+  wikiRevealRequest?: ProjectWikiRevealRequest | null;
+  onConsumeWikiRevealRequest?: () => void;
+  onOpenLink?: (url: string) => void;
+  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
+  onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
+  onProjectsChanged?: () => void;
   onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
   onRunScheduleNow?: (
@@ -160,6 +170,12 @@ export function AutomationsWorkspaceView({
   onSelectMatter,
   onOpenMatterXray,
   renderMatterDetail,
+  wikiRevealRequest,
+  onConsumeWikiRevealRequest,
+  onOpenLink,
+  onBootstrapProject,
+  onCreateTaskFromWiki,
+  onProjectsChanged,
   onCreateSchedule,
   onEditSchedule,
   onRunScheduleNow,
@@ -189,6 +205,7 @@ export function AutomationsWorkspaceView({
   ));
   const [selectedRuleKey, setSelectedRuleKey] = useState<string | null>(() => launchRequest?.ruleKey ?? null);
   const [detailMatterId, setDetailMatterId] = useState<string | null>(null);
+  const [wikiProjectId, setWikiProjectId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
   const [fetchedScopeMatters, setFetchedScopeMatters] = useState<MatterSummary[]>([]);
@@ -226,6 +243,7 @@ export function AutomationsWorkspaceView({
       setViewMode(resolveInitialAutomationStageView(totalRuleCount));
     }
     setDetailMatterId(null);
+    setWikiProjectId(null);
     onSelectMatter?.(null);
     onConsumeLaunchRequest?.();
   }, [launchRequest, totalRuleCount, onSelectMatter, onConsumeLaunchRequest]);
@@ -412,6 +430,7 @@ export function AutomationsWorkspaceView({
   }, [selectedMatterId, detailMatterId]);
 
   const openMatterDetail = useCallback((matterId: string) => {
+    setWikiProjectId(null);
     if (renderMatterDetail && onSelectMatter) {
       setDetailMatterId(matterId);
       onSelectMatter(matterId);
@@ -421,9 +440,22 @@ export function AutomationsWorkspaceView({
   }, [renderMatterDetail, onSelectMatter, onOpenMatterXray]);
 
   const closeMatterDetail = useCallback(() => {
+    setWikiProjectId(null);
     setDetailMatterId(null);
     onSelectMatter?.(null);
   }, [onSelectMatter]);
+
+  const activeWikiProject = wikiProjectId ? projectsById.get(wikiProjectId) : undefined;
+
+  const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
+    setWikiProjectId((curr) => (curr === targetProject.id ? null : targetProject.id));
+  }, []);
+
+  useEffect(() => {
+    if (wikiRevealRequest?.projectId && projectsById.has(wikiRevealRequest.projectId)) {
+      setWikiProjectId(wikiRevealRequest.projectId);
+    }
+  }, [wikiRevealRequest?.nonce, wikiRevealRequest?.projectId, projectsById]);
 
   const runScheduleInWorkspace = useCallback(async (
     scheduleId: string,
@@ -601,7 +633,27 @@ export function AutomationsWorkspaceView({
 
   return (
     <div className="pp-view-shell">
-      {!detailMatterId && (
+      {activeWikiProject && (
+        <DeskHeader
+          leading={sidebarToggle}
+          title={tr("{name} · 资料库", "{name} · Wiki", { name: activeWikiProject.name })}
+          badge={(
+            <span className="pp-phase-pill">
+              <span className="pp-project-dot-xs" style={{ background: activeWikiProject.color }} aria-hidden="true" />
+              <span>AGENTS.md & Wiki</span>
+            </span>
+          )}
+          actions={(
+            <ProjectWikiHeaderButton
+              project={activeWikiProject}
+              active
+              onToggle={() => setWikiProjectId(null)}
+            />
+          )}
+        />
+      )}
+
+      {!activeWikiProject && !detailMatterId && (
         <DeskHeader
           leading={sidebarToggle}
           title={
@@ -642,6 +694,13 @@ export function AutomationsWorkspaceView({
                 </Button>
               </SegmentedCapsule>
               <Button variant="glass" onClick={openUnifiedCreateModal}>{tr("+ 新建", "+ New")}</Button>
+              {focusedRuleProject && (
+                <ProjectWikiHeaderButton
+                  project={focusedRuleProject}
+                  active={false}
+                  onToggle={() => toggleProjectWiki(focusedRuleProject)}
+                />
+              )}
             </div>
           )}
         />
@@ -828,9 +887,23 @@ export function AutomationsWorkspaceView({
 
         <section
           className="pp-tasks-md-stage"
-          aria-label={detailMatterId ? tr("自动化任务详情", "Automation task details") : (viewMode === "config" ? tr("自动化配置", "Automation settings") : tr("自动化运行任务", "Automated task runs"))}
+          aria-label={activeWikiProject
+            ? tr("项目资料库", "Project Wiki")
+            : detailMatterId
+              ? tr("自动化任务详情", "Automation task details")
+              : (viewMode === "config" ? tr("自动化配置", "Automation settings") : tr("自动化运行任务", "Automated task runs"))}
         >
-          {detailMatterId && renderMatterDetail ? (() => {
+          {activeWikiProject ? (
+            <ProjectWikiView
+              project={activeWikiProject}
+              revealRequest={wikiRevealRequest}
+              onConsumeRevealRequest={onConsumeWikiRevealRequest}
+              onOpenLink={onOpenLink ?? (() => {})}
+              onBootstrapProject={onBootstrapProject}
+              onCreateTaskFromDoc={onCreateTaskFromWiki}
+              onProjectsChanged={onProjectsChanged}
+            />
+          ) : detailMatterId && renderMatterDetail ? (() => {
             const backLabel = focusedRuleTitle ?? tr("自动化", "Automations");
             const detailIndex = triggeredMatters.findIndex((m) => m.task.id === detailMatterId);
             const prevMatter = detailIndex > 0 ? triggeredMatters[detailIndex - 1] : undefined;
@@ -884,6 +957,8 @@ export function AutomationsWorkspaceView({
             );
             return renderMatterDetail(detailMatterId, {
               sidebarToggle: automationDetailLeading,
+              onToggleProjectWiki: toggleProjectWiki,
+              projectWikiActive: false,
               fallbackMatter: automationMattersById.get(detailMatterId),
               onBack: closeMatterDetail,
             });

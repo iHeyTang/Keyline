@@ -47,11 +47,18 @@ export function useWorkspacePluginContributions({
   onOpenSidebarPanel,
 }: UseWorkspacePluginContributionsOptions) {
   const locale = useLocale();
-  const [data, setData] = useState<WorkspacePluginContributionsResponse | null>(null);
+  const contextKey = `${taskId ?? ""}|${rootTaskId ?? ""}|${projectId ?? ""}|${channelId ?? ""}`;
+  const [state, setState] = useState<{
+    key: string;
+    data: WorkspacePluginContributionsResponse | null;
+  }>({ key: "", data: null });
+  const reqSeqRef = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeBottomPanelKey, setActiveBottomPanelKey] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
+    const reqKey = contextKey;
     try {
       const res = await workspaceRpc<WorkspacePluginContributionsResponse>("plugin_workspace_contributions", {
         ...(taskId ? { taskId } : {}),
@@ -60,11 +67,16 @@ export function useWorkspacePluginContributions({
         ...(channelId ? { channelId } : {}),
         hasDiffConflicts,
       });
-      setData(res);
+      if (reqSeqRef.current !== seq) return;
+      setState({ key: reqKey, data: res });
     } catch {
-      setData(null);
+      if (reqSeqRef.current !== seq) return;
+      setState({ key: reqKey, data: null });
     }
-  }, [taskId, rootTaskId, projectId, channelId, hasDiffConflicts]);
+  }, [contextKey, taskId, rootTaskId, projectId, channelId, hasDiffConflicts]);
+
+  const isSettled = state.key === contextKey;
+  const data = isSettled ? state.data : null;
 
   useEffect(() => {
     void reload();
@@ -112,6 +124,7 @@ export function useWorkspacePluginContributions({
 
   // Register Cmd+J / Ctrl+J toggle ONLY when at least one bottom drawer panel matches the current workspace
   useEffect(() => {
+    if (!isSettled) return;
     if (bottomPanels.length === 0) {
       setDrawerOpen(false);
       return;
@@ -124,7 +137,7 @@ export function useWorkspacePluginContributions({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bottomPanels.length]);
+  }, [bottomPanels.length, isSettled]);
 
   const openPanel = useCallback((pluginSlug: string, panelId: string) => {
     const isSidebar = sidebarPanels.some((p) => p.pluginSlug === pluginSlug && p.panelId === panelId);
@@ -171,6 +184,7 @@ export function useWorkspacePluginContributions({
   }, [data?.context, openPanel]);
 
   return {
+    isSettled,
     context: data?.context ?? null,
     bottomPanels,
     sidebarPanels,

@@ -293,6 +293,10 @@ export interface UseConversationSidebarOptions {
   minWidth?: number;
   maxWidth?: number;
   defaultExtensionId: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  activeExtensionId?: string;
+  onActiveExtensionChange?: (extensionId: string) => void;
 }
 
 export function useConversationSidebar({
@@ -301,9 +305,13 @@ export function useConversationSidebar({
   minWidth = 280,
   maxWidth = Number.POSITIVE_INFINITY,
   defaultExtensionId,
+  open: controlledOpen,
+  onOpenChange,
+  activeExtensionId: controlledExtensionId,
+  onActiveExtensionChange,
 }: UseConversationSidebarOptions) {
   const [open, setOpenState] = useState(false);
-  const [activeExtensionId, setActiveExtensionId] = useState(defaultExtensionId);
+  const [activeExtensionId, setActiveExtensionIdState] = useState(defaultExtensionId);
   const [fullscreen, setFullscreen] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
@@ -317,15 +325,24 @@ export function useConversationSidebar({
     return defaultWidth;
   });
 
+  const resolvedOpen = controlledOpen ?? open;
+  const resolvedExtensionId = controlledExtensionId ?? activeExtensionId;
+
   const setOpen = useCallback((nextOpen: boolean) => {
-    setOpenState(nextOpen);
+    if (onOpenChange) onOpenChange(nextOpen);
+    else setOpenState(nextOpen);
     if (!nextOpen) setFullscreen(false);
-  }, []);
+  }, [onOpenChange]);
+
+  const setActiveExtensionId = useCallback((nextId: string) => {
+    if (onActiveExtensionChange) onActiveExtensionChange(nextId);
+    else setActiveExtensionIdState(nextId);
+  }, [onActiveExtensionChange]);
 
   const openExtension = useCallback((extensionId: string) => {
     setActiveExtensionId(extensionId);
-    setOpenState(true);
-  }, []);
+    setOpen(true);
+  }, [setActiveExtensionId, setOpen]);
 
   const persistWidth = useCallback((nextWidth: number, ceiling = maxWidth) => {
     const upper = typeof ceiling === "number" && Number.isFinite(ceiling)
@@ -347,9 +364,9 @@ export function useConversationSidebar({
   }, []);
 
   return {
-    open,
+    open: resolvedOpen,
     setOpen,
-    activeExtensionId,
+    activeExtensionId: resolvedExtensionId,
     setActiveExtensionId,
     openExtension,
     fullscreen,
