@@ -2380,7 +2380,7 @@ export class KeylinePluginRegistry {
     if (hookPlugins.length === 0) {
       return { contextVars: {}, statusBadges: [] };
     }
-    const cacheKey = `${this.currentLocale}|${input.projectId ?? ""}|${input.baseCwd ?? ""}|${input.cwd ?? ""}`;
+    const cacheKey = `${this.currentLocale}|${input.projectId ?? ""}|${input.rootTaskId ?? input.taskId ?? ""}|${input.baseCwd ?? ""}|${input.cwd ?? ""}|${input.activity?.signature ?? ""}`;
     const cached = this.workspaceContextCache.get(cacheKey);
     if (!opts?.bypassCache && cached && Date.now() - cached.at < 10_000) {
       return {

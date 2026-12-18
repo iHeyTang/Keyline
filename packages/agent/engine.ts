@@ -18015,12 +18015,13 @@ export class AgentEngine {
     cwd?: string;
   }) {
     let best: ReturnType<typeof this.workspaceSessions.get> | undefined;
+    const hasTaskScope = Boolean(query.taskId || query.rootTaskId || query.matterId);
     for (const session of this.workspaceSessions.values()) {
       const matches =
         (query.taskId && (session.taskId === query.taskId || session.rootTaskId === query.taskId))
         || (query.rootTaskId && (session.rootTaskId === query.rootTaskId || session.taskId === query.rootTaskId))
         || (query.matterId && (session.rootTaskId === query.matterId || session.taskId === query.matterId))
-        || (query.channelId && session.channelId === query.channelId)
+        || (!hasTaskScope && query.channelId && session.channelId === query.channelId)
         || (query.cwd && (session.cwd === query.cwd || session.remoteCwd === query.cwd));
       if (!matches) continue;
       if (!best || session.updatedAt >= best.updatedAt) {
@@ -18080,6 +18081,11 @@ export class AgentEngine {
       session?.usedWorktree
       || (cwd && baseCwd && cwd !== baseCwd && cwd.includes("/worktrees/")),
     );
+    const activity = this.store.collectWorkspaceTaskActivity({
+      taskId: query.taskId,
+      rootTaskId: resolvedRootTaskId,
+      channelId: query.channelId ?? taskRecord?.channelId,
+    });
 
     return {
       ...(resolvedRootTaskId ? { matterId: resolvedRootTaskId, rootTaskId: resolvedRootTaskId } : {}),
@@ -18092,6 +18098,7 @@ export class AgentEngine {
       ...(session?.remoteCwd ? { remoteCwd: session.remoteCwd } : {}),
       usedWorktree,
       ...(session?.pluginContext ? { pluginContext: { ...session.pluginContext } } : {}),
+      ...(activity ? { activity } : {}),
       backendId: effectiveBackendId,
       backendIsolation,
       ...(session?.backendHandleId ? { backendHandleId: session.backendHandleId } : {}),
@@ -18121,6 +18128,7 @@ export class AgentEngine {
       channelId: base.channelId,
       cwd: base.cwd,
       baseCwd: base.baseCwd,
+      ...(base.activity ? { activity: base.activity } : {}),
     });
     const mergedPluginContext = {
       ...(base.pluginContext ?? {}),

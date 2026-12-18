@@ -358,6 +358,53 @@ test("Full SPI closed-loop with Keyline-Worktree-Env v0.4.0: multi-repo detectio
     assert.equal(discarded.discarded, true);
     assert.equal(discarded.removedWorktree, false);
     assert.equal(existsSync(join(created.groupDir, "push-service")), true);
+
+    // 5. Generic WorkspaceTaskActivity SPI collects run commands, touched paths, and referenced tokens
+    //    and forwards them into `plugin_workspace_contributions` -> `workspace.onContext`!
+    const activityMatter = store.background.createTask({
+      orgId: org.id,
+      requestId: "req-e2e-activity-1",
+      channelId: defaultChannelId,
+      title: "验证活动追踪",
+      text: "请检查 `feat/auto-trace` 分支改动",
+      taskKind: "matter",
+      projectId: project.id,
+      workspaceMode: "shared",
+    }, Date.now());
+    const autoWtDir = join(umbrellaDir, ".worktrees", "auto-trace", "web-client");
+    mkdirSync(dirname(autoWtDir), { recursive: true });
+    execFileSync("git", ["-C", repoA, "worktree", "add", "-b", "feat/auto-trace", autoWtDir, "dev"], { stdio: "ignore" });
+    const run = store.begin(
+      { requestId: "req-run-activity-1", channelId: defaultChannelId, text: "执行 worktree 创建" },
+      "执行 worktree 创建",
+      activityMatter.id,
+    );
+    store.toolStart(
+      run.id,
+      "tool-cmd-1",
+      "Bash",
+      "create worktree",
+      JSON.stringify({ command: `git -C ${repoA} worktree add -b feat/auto-trace ${autoWtDir} dev` }),
+    );
+    store.toolStart(
+      run.id,
+      "tool-edit-1",
+      "Edit",
+      "edit file",
+      JSON.stringify({ file_path: join(autoWtDir, "main.ts") }),
+    );
+
+    const activityContribs = await engine.handle("plugin_workspace_contributions", {
+      taskId: activityMatter.id,
+      rootTaskId: activityMatter.id,
+      projectId: project.id,
+    });
+    assert.ok(activityContribs.context.activity, "WorkspaceContextSnapshot should expose generic activity");
+    assert.ok(activityContribs.context.activity.commands.some((c) => c.includes("worktree add")));
+    assert.ok(activityContribs.context.activity.touchedPaths.some((p) => p.includes("auto-trace")));
+    assert.ok(activityContribs.context.activity.referencedTokens.includes("feat/auto-trace"));
+    assert.equal(activityContribs.context.pluginContext?.["worktree.taskGroup"], "auto-trace");
+    assert.ok(activityContribs.badges.some((b) => b.id === "worktree-task-detected" && b.label.includes("auto-trace")));
   } finally {
     engine.close();
     store.close();
