@@ -104,6 +104,7 @@ function countPluginCapabilities(manifest: KeylinePluginRecord["manifest"]): num
     (c.connectors?.length ?? 0)
     + (c.workspacePanels?.length ?? 0)
     + (c.workspaceHooks?.length ?? 0)
+    + (c.workspaceDiff?.length ?? 0)
     + (c.executionBackends?.length ?? 0)
     + (c.contextActions?.length ?? 0)
     + (c.projectSettings?.length ?? 0)
@@ -128,7 +129,8 @@ function summarizeContributions(manifest: KeylinePluginRecord["manifest"], tr: T
   const tags: string[] = [];
   if (c.connectors?.length) tags.push(tr("外部连接器 ×{count}", "Connectors ×{count}", { count: c.connectors.length }));
   if (c.workspacePanels?.length) tags.push(tr("工作区面板 ×{count}", "Workspace Panels ×{count}", { count: c.workspacePanels.length }));
-  if (c.workspaceHooks?.length) tags.push(tr("Worktree 钩子 ×{count}", "Worktree Hooks ×{count}", { count: c.workspaceHooks.length }));
+  if (c.workspaceHooks?.length) tags.push(tr("工作区钩子 ×{count}", "Workspace Hooks ×{count}", { count: c.workspaceHooks.length }));
+  if (c.workspaceDiff?.length) tags.push(tr("变更审查 ×{count}", "Diff Providers ×{count}", { count: c.workspaceDiff.length }));
   if (c.executionBackends?.length) tags.push(tr("执行后端 ×{count}", "Execution Backends ×{count}", { count: c.executionBackends.length }));
   if (c.contextActions?.length) tags.push(tr("上下文接管 ×{count}", "Context Actions ×{count}", { count: c.contextActions.length }));
   if (c.projectSettings?.length) tags.push(tr("项目设置 ×{count}", "Project Settings ×{count}", { count: c.projectSettings.length }));
@@ -145,7 +147,8 @@ function summarizePreviewContributions(
   const tags: string[] = [];
   if (summary.connectors > 0) tags.push(tr("外部连接器 ×{count}", "Connectors ×{count}", { count: summary.connectors }));
   if (summary.workspacePanels > 0) tags.push(tr("工作区面板 ×{count}", "Workspace Panels ×{count}", { count: summary.workspacePanels }));
-  if (summary.workspaceHooks > 0) tags.push(tr("Worktree 钩子 ×{count}", "Worktree Hooks ×{count}", { count: summary.workspaceHooks }));
+  if (summary.workspaceHooks > 0) tags.push(tr("工作区钩子 ×{count}", "Workspace Hooks ×{count}", { count: summary.workspaceHooks }));
+  if ((summary.workspaceDiff ?? 0) > 0) tags.push(tr("变更审查 ×{count}", "Diff Providers ×{count}", { count: summary.workspaceDiff ?? 0 }));
   if (summary.executionBackends > 0) tags.push(tr("执行后端 ×{count}", "Execution Backends ×{count}", { count: summary.executionBackends }));
   if (summary.contextActions > 0) tags.push(tr("上下文接管 ×{count}", "Context Actions ×{count}", { count: summary.contextActions }));
   if (summary.projectSettings > 0) tags.push(tr("项目设置 ×{count}", "Project Settings ×{count}", { count: summary.projectSettings }));

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   buildSkillMarkdown,
   discoverLocalFilesystemSkills,
@@ -222,11 +222,6 @@ import {
   inspectWorkspaceDiff,
   isGitWorktreeOfTarget,
 } from "./workspace-diff.ts";
-import {
-  inspectWorkspaceTopologySync,
-  isMultiRepoWorktreeContainer,
-  isSafeBoundWorkspaceForProject,
-} from "./multi-repo-git.ts";
 import {
   createWorkspacePullRequest,
   inspectWorkspaceCiChecks,
@@ -577,6 +572,7 @@ export class AgentEngine {
     backendHandleId?: string;
     env: Record<string, string>;
     metadata: Record<string, unknown>;
+    pluginContext?: Record<string, string | number | boolean>;
     statusBadges: WorkspaceStatusBadge[];
     updatedAt: number;
   }>();
@@ -2813,6 +2809,7 @@ export class AgentEngine {
           ? (args.values as Record<string, unknown>)
           : {};
         const saved = this.plugins.setProjectPluginSettings(projectId, slug, sectionId, values);
+        this.plugins.invalidateWorkspaceContextCache();
         this.publish(this.snapshot());
         return saved;
       }
@@ -2822,17 +2819,20 @@ export class AgentEngine {
         const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
         const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
         const hasDiffConflicts = args.hasDiffConflicts === true;
-        const snapshot = this.buildWorkspaceContextSnapshot({
-          taskId,
-          rootTaskId,
-          projectId,
-          channelId,
-          hasDiffConflicts,
-        });
-        return this.plugins.resolveWorkspaceContributions(snapshot);
+        return (async () => {
+          const snapshot = await this.buildWorkspaceContextSnapshotAsync({
+            taskId,
+            rootTaskId,
+            projectId,
+            channelId,
+            hasDiffConflicts,
+          });
+          return this.plugins.resolveWorkspaceContributions(snapshot);
+        })();
       }
       case "host_locale_set": {
         const locale = this.plugins.setLocale(args.locale);
+        this.plugins.invalidateWorkspaceContextCache();
         this.publish(this.snapshot());
         return { ok: true, locale };
       }
@@ -2865,7 +2865,12 @@ export class AgentEngine {
         const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
           ? Math.max(1_000, Math.min(120_000, Math.round(args.timeoutMs)))
           : undefined;
-        return this.plugins.invokePluginRpc(slug, rpcMethod, params, timeoutMs);
+        return this.plugins.invokePluginRpc(slug, rpcMethod, params, timeoutMs).then((res) => {
+          if (!/(?:^|\.)(?:scan|status|list|read)$/i.test(rpcMethod)) {
+            this.plugins.invalidateWorkspaceContextCache();
+          }
+          return res;
+        });
       }
       case "plugin_action_invoke": {
         const slug = validation(args.pluginSlug ?? args.slug, "插件标识", 80);
@@ -4593,11 +4598,29 @@ export class AgentEngine {
           const projectBase = project?.defaultCwd?.trim() || undefined;
           const cleanNext = rawPath ? resolve(rawPath) : null;
           const effectivePath = cleanNext && projectBase && cleanNext === resolve(projectBase) ? null : cleanNext;
-          if (effectivePath && !isSafeBoundWorkspaceForProject(effectivePath, projectBase)) {
-            throw new Error(`工作区目录不在当前项目或关联 Worktree 范围内：${effectivePath}`);
+
+          let resolvedSpi: Awaited<ReturnType<KeylinePluginRegistry["runWorkspaceResolveHooks"]>> | undefined;
+          if (effectivePath) {
+            if (!existsSync(effectivePath) || !statSync(effectivePath).isDirectory()) {
+              throw new Error(`工作区目录不存在：${effectivePath}`);
+            }
+            resolvedSpi = await this.plugins.runWorkspaceResolveHooks({
+              runId: `bind-${rootId}`,
+              taskId: rootId,
+              rootTaskId: rootId,
+              projectId: rootTask.projectId ?? undefined,
+              projectName: project?.name,
+              channelId: rootTask.channelId,
+              baseCwd: projectBase,
+              boundWorkspacePath: effectivePath,
+              policy: "isolated_dir",
+            });
+            if (!resolvedSpi.handled && !this.isBoundPathWithinAllowedScope(effectivePath, projectBase)) {
+              throw new Error(`工作区目录不在当前项目允许范围内：${effectivePath}`);
+            }
           }
 
-          // Release previous bound-workspace plugin session leases (without deleting user worktree files)
+          // Release previous bound-workspace plugin session leases (without deleting user directories)
           for (const [sessKey, sess] of [...this.workspaceSessions.entries()]) {
             if (sess.rootTaskId === rootId || sess.taskId === rootId) {
               if (sess.cwd !== effectivePath) {
@@ -4621,10 +4644,14 @@ export class AgentEngine {
           }
 
           const updated = this.store.setMatterWorkspacePath(rootId, effectivePath);
+          this.plugins.invalidateWorkspaceContextCache();
 
           if (effectivePath) {
-            const topo = inspectWorkspaceTopologySync(effectivePath, projectBase);
-            const isBoundWorktree = topo.isWorktree || Boolean(projectBase && effectivePath !== resolve(projectBase));
+            const resolvedBase = resolvedSpi?.baseCwd ?? projectBase;
+            const resolvedCwd = resolvedSpi?.cwd ?? effectivePath;
+            const isBoundIsolated = resolvedSpi?.handled
+              ? Boolean(resolvedSpi.usedWorktree)
+              : Boolean(resolvedBase && resolve(resolvedCwd) !== resolve(resolvedBase));
             const hookSessionId = `bound-${rootId}`;
             try {
               const hookRes = await this.plugins.runWorkspacePrepareHooks({
@@ -4634,25 +4661,32 @@ export class AgentEngine {
                 projectId: rootTask.projectId ?? undefined,
                 projectName: project?.name,
                 channelId: rootTask.channelId,
-                baseCwd: projectBase,
-                cwd: effectivePath,
-                policy: isBoundWorktree ? "git_worktree" : "shared",
-                usedWorktree: isBoundWorktree,
+                baseCwd: resolvedBase,
+                cwd: resolvedCwd,
+                policy: isBoundIsolated ? "git_worktree" : "shared",
+                usedWorktree: isBoundIsolated,
                 backendId: LOCAL_EXECUTION_BACKEND_ID,
               });
+              const mergedBadges = this.mergeStatusBadges(
+                resolvedSpi?.statusBadges ?? [],
+                hookRes.statusBadges,
+              );
               this.workspaceSessions.set(hookSessionId, {
                 runId: hookSessionId,
                 taskId: rootId,
                 rootTaskId: rootId,
                 projectId: rootTask.projectId ?? undefined,
                 channelId: rootTask.channelId ?? "",
-                cwd: effectivePath,
-                baseCwd: projectBase,
-                usedWorktree: isBoundWorktree,
+                cwd: resolvedCwd,
+                baseCwd: resolvedBase,
+                usedWorktree: isBoundIsolated,
                 backendId: LOCAL_EXECUTION_BACKEND_ID,
                 env: { ...hookRes.env },
                 metadata: { ...hookRes.metadata },
-                statusBadges: [...hookRes.statusBadges],
+                ...(resolvedSpi?.contextVars && Object.keys(resolvedSpi.contextVars).length > 0
+                  ? { pluginContext: { ...resolvedSpi.contextVars } }
+                  : {}),
+                statusBadges: mergedBadges,
                 updatedAt: Date.now(),
               });
             } catch { /* non-fatal; workspace path is still bound cleanly */ }
@@ -7581,8 +7615,8 @@ export class AgentEngine {
               }
             } catch { /* fall back to local diff inspection */ }
           }
-          const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
-          return inspectWorkspaceDiff(workspaceDir, targetDir);
+          const { workspaceDir, targetDir, projectId } = await this.resolveMatterDiffDirs(taskId);
+          return this.inspectMatterDiffWithPlugins(workspaceDir, targetDir, projectId);
         })();
       }
       case "matter_workspace_apply": {
@@ -7598,7 +7632,7 @@ export class AgentEngine {
         const commitMessage = typeof args.commitMessage === "string" && args.commitMessage.trim() ? args.commitMessage.trim() : undefined;
         const cleanupWorktree = args.cleanupWorktree !== false;
         return (async () => {
-          const { workspaceDir, targetDir: resolvedTarget } = await this.resolveMatterDiffDirs(taskId);
+          const { workspaceDir, targetDir: resolvedTarget, projectId } = await this.resolveMatterDiffDirs(taskId);
           const targetDir = rawTargetDir ?? resolvedTarget;
           if (!targetDir) throw new Error("未找到可应用改动的目标目录。");
 
@@ -7607,7 +7641,7 @@ export class AgentEngine {
           let preSnapshotPaths: string[] = [];
           if (!branchName) {
             try {
-              const preview = await inspectWorkspaceDiff(workspaceDir, targetDir);
+              const preview = await this.inspectMatterDiffWithPlugins(workspaceDir, targetDir, projectId);
               const selectedSet = selectedPaths && selectedPaths.length > 0 ? new Set(selectedPaths) : null;
               preSnapshotPaths = (selectedSet
                 ? preview.files.filter((f) => selectedSet.has(f.path))
@@ -7627,14 +7661,24 @@ export class AgentEngine {
             } catch { /* non-fatal; apply still proceeds */ }
           }
 
-          const result = await applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths, {
+          const pluginApplied = await this.plugins.runWorkspaceDiffApplyProvider({
+            workspaceDir,
+            targetDir,
+            projectId,
+            ...(selectedPaths ? { paths: selectedPaths } : {}),
             force,
             ...(branchName ? { branchName } : {}),
             ...(commitMessage ? { commitMessage } : {}),
           });
-          // Only auto-clean detached worktree when applied directly without conflicts and without creating a branch
+          const result = pluginApplied ?? await applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths, {
+            force,
+            ...(branchName ? { branchName } : {}),
+            ...(commitMessage ? { commitMessage } : {}),
+          });
+          // Only auto-clean core-managed detached worktrees when applied directly without conflicts or branch creation
           if (
-            !result.conflicts?.length
+            !pluginApplied
+            && !result.conflicts?.length
             && !result.branchName
             && cleanupWorktree
             && (!selectedPaths || selectedPaths.length === 0)
@@ -7654,7 +7698,15 @@ export class AgentEngine {
       case "matter_workspace_discard": {
         const taskId = validation(args.taskId, "任务标识", 64);
         return (async () => {
-          const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
+          const { workspaceDir, targetDir, projectId } = await this.resolveMatterDiffDirs(taskId);
+          const pluginDiscarded = await this.plugins.runWorkspaceDiffDiscardProvider({
+            workspaceDir,
+            targetDir,
+            projectId,
+          });
+          if (pluginDiscarded) {
+            return pluginDiscarded;
+          }
           await this.runTeardownForWorkspacePath(taskId, workspaceDir, targetDir);
           return discardWorkspaceChanges(workspaceDir, targetDir);
         })();
@@ -12807,11 +12859,10 @@ export class AgentEngine {
     const taskProject = taskProjectId ? this.store.workspace.findProject(taskProjectId) : undefined;
     const projectBaseCwd = taskProject?.defaultCwd ?? channel.defaultCwd ?? agent.defaultCwd;
     const taskExplicitWorkspacePath = task?.workspacePath ?? rootTaskEarly?.workspacePath;
-    const boundWorktreeTopo = taskExplicitWorkspacePath && projectBaseCwd && resolve(taskExplicitWorkspacePath) !== resolve(projectBaseCwd)
-      ? inspectWorkspaceTopologySync(taskExplicitWorkspacePath, projectBaseCwd)
+    const boundWorkspacePath = taskExplicitWorkspacePath && projectBaseCwd && resolve(taskExplicitWorkspacePath) !== resolve(projectBaseCwd)
+      ? taskExplicitWorkspacePath
       : undefined;
-    const boundWorktreeCwd = boundWorktreeTopo?.isWorktree ? taskExplicitWorkspacePath : undefined;
-    const explicitBaseCwd = boundWorktreeCwd
+    const explicitBaseCwd = boundWorkspacePath
       ? projectBaseCwd
       : (taskExplicitWorkspacePath ?? projectBaseCwd);
     const sessionTaskScope = backgroundTaskId ? (rootTaskIdEarly ?? backgroundTaskId) : undefined;
@@ -12935,7 +12986,7 @@ export class AgentEngine {
         sessionExchangeKey,
         policy,
         baseCwd,
-        ...(boundWorktreeCwd ? { boundWorktreeCwd } : {}),
+        ...(boundWorkspacePath ? { boundWorkspacePath } : {}),
         taskId: backgroundTaskId,
         rootTaskId,
         projectId: earlyProjectId,
@@ -12948,6 +12999,7 @@ export class AgentEngine {
         })),
         executionBackend: resolvedExecutionBackend,
         executionBackendConfig: executionBinding.backendConfig,
+        runResolveHooks: (hookInput) => this.plugins.runWorkspaceResolveHooks(hookInput),
         runPrepareHooks: (hookInput) => this.plugins.runWorkspacePrepareHooks(hookInput),
         runTeardownHooks: (hookInput) => this.plugins.runWorkspaceTeardownHooks(hookInput),
       });
@@ -12965,6 +13017,7 @@ export class AgentEngine {
         backendHandleId: executionWorkspace.backendHandleId,
         env: { ...(executionWorkspace.env ?? {}) },
         metadata: { ...(executionWorkspace.pluginMetadata ?? {}) },
+        ...(executionWorkspace.pluginContext ? { pluginContext: { ...executionWorkspace.pluginContext } } : {}),
         statusBadges: [...(executionWorkspace.statusBadges ?? [])],
         updatedAt: Date.now(),
       });
@@ -12985,12 +13038,17 @@ export class AgentEngine {
         if (oldestKey) this.workspaceSessions.delete(oldestKey);
       }
       workspaceCleanup = async () => {
-        if (executionWorkspace.persistentWorktree) {
-          // User-managed named worktree or multi-repo worktree group: keep live session, ports & badges intact across turns
+        if (executionWorkspace.persistentWorkspace) {
+          // Persistent user-bound or plugin-resolved workspace: keep live session, ports & badges intact across turns
           return;
         }
-        if (executionWorkspace.usedWorktree && await hasMeaningfulWorkspaceChanges(executionWorkspace.cwd, baseCwd)) {
-          // Keep dirty isolated git worktree alive so the user can review Diff & apply/discard cleanly
+        const pluginHasChanges = await this.plugins.runWorkspaceDiffHasChangesProvider({
+          workspaceDir: executionWorkspace.cwd,
+          targetDir: baseCwd,
+          projectId: earlyProjectId,
+        });
+        if (executionWorkspace.usedWorktree && (pluginHasChanges ?? await hasMeaningfulWorkspaceChanges(executionWorkspace.cwd, baseCwd))) {
+          // Keep dirty isolated workspace alive so the user can review Diff & apply/discard cleanly
           return;
         }
         await executionWorkspace.cleanup();
@@ -14762,10 +14820,53 @@ export class AgentEngine {
     throw new Error(`工具「${tool.title}」的来源类型（${tool.sourceKind}）暂未配置运行器。`);
   }
 
-  private async resolveMatterDiffDirs(taskId: string): Promise<{ workspaceDir: string; targetDir?: string }> {
+  private isBoundPathWithinAllowedScope(candidatePath: string, projectBase?: string): boolean {
+    if (!projectBase || !existsSync(projectBase)) return true;
+    const rc = (() => { try { return realpathSync(candidatePath); } catch { return resolve(candidatePath); } })();
+    const rb = (() => { try { return realpathSync(projectBase); } catch { return resolve(projectBase); } })();
+    if (rc === rb || rc.startsWith(rb + sep)) return true;
+    const baseParent = dirname(rb);
+    // Allow sibling worktree folders (e.g. `../superun-worktrees/<group>`) under the same parent directory
+    if (dirname(rc) === baseParent || dirname(dirname(rc)) === baseParent) return true;
+    return false;
+  }
+
+  private mergeStatusBadges(
+    primary: readonly WorkspaceStatusBadge[],
+    secondary: readonly WorkspaceStatusBadge[],
+  ): WorkspaceStatusBadge[] {
+    const out: WorkspaceStatusBadge[] = [];
+    const seen = new Set<string>();
+    for (const badge of [...primary, ...secondary]) {
+      const key = `${badge.pluginSlug}:${badge.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(badge);
+    }
+    return out;
+  }
+
+  private async inspectMatterDiffWithPlugins(
+    workspaceDir: string,
+    targetDir?: string,
+    projectId?: string,
+  ) {
+    if (workspaceDir && existsSync(workspaceDir)) {
+      const pluginDiff = await this.plugins.runWorkspaceDiffProvider({
+        workspaceDir,
+        targetDir,
+        projectId,
+      });
+      if (pluginDiff) return pluginDiff;
+    }
+    return inspectWorkspaceDiff(workspaceDir, targetDir);
+  }
+
+  private async resolveMatterDiffDirs(taskId: string): Promise<{ workspaceDir: string; targetDir?: string; projectId?: string }> {
     const target = this.store.background.task(taskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const rootTask = this.store.background.task(rootId);
+    const projectId = rootTask.projectId ?? undefined;
     let projectBaseDir: string | undefined;
     if (rootTask.projectId) {
       projectBaseDir = this.store.workspace.findProject(rootTask.projectId)?.defaultCwd?.trim() || undefined;
@@ -14789,38 +14890,39 @@ export class AgentEngine {
       && existsSync(boundTaskDir)
       && existsSync(projectBaseDir)
       && resolve(boundTaskDir) !== resolve(projectBaseDir)
-      && (
-        await isGitWorktreeOfTarget(boundTaskDir, projectBaseDir)
-        || await isMultiRepoWorktreeContainer(boundTaskDir, projectBaseDir)
-      )
     ) {
-      return { workspaceDir: boundTaskDir, targetDir: projectBaseDir };
+      if (this.plugins.hasWorkspaceDiffProviders() || await isGitWorktreeOfTarget(boundTaskDir, projectBaseDir)) {
+        return { workspaceDir: boundTaskDir, targetDir: projectBaseDir, projectId };
+      }
     }
 
     const targetDir = boundTaskDir || projectBaseDir;
 
     const runWorkspaces = this.store.listMatterRunWorkspaces(rootTask.id);
-    // Prefer the latest existing isolated Git worktree (single- or multi-repo) of targetDir that actually has changes
     for (const rw of runWorkspaces) {
+      if (!rw.workspacePath || !existsSync(rw.workspacePath)) continue;
+      const pluginChanged = await this.plugins.runWorkspaceDiffHasChangesProvider({
+        workspaceDir: rw.workspacePath,
+        targetDir,
+        projectId,
+      });
+      if (pluginChanged === true) {
+        return { workspaceDir: rw.workspacePath, targetDir, projectId };
+      }
       if (
-        rw.workspacePath
-        && existsSync(rw.workspacePath)
-        && (await isGitWorktreeOfTarget(rw.workspacePath, targetDir) || await isMultiRepoWorktreeContainer(rw.workspacePath, targetDir))
+        pluginChanged === null
+        && await isGitWorktreeOfTarget(rw.workspacePath, targetDir)
         && await hasMeaningfulWorkspaceChanges(rw.workspacePath, targetDir)
       ) {
-        return { workspaceDir: rw.workspacePath, targetDir };
+        return { workspaceDir: rw.workspacePath, targetDir, projectId };
       }
     }
     for (const rw of runWorkspaces) {
-      if (
-        rw.workspacePath
-        && existsSync(rw.workspacePath)
-        && (await isGitWorktreeOfTarget(rw.workspacePath, targetDir) || await isMultiRepoWorktreeContainer(rw.workspacePath, targetDir))
-      ) {
-        return { workspaceDir: rw.workspacePath, targetDir };
+      if (rw.workspacePath && existsSync(rw.workspacePath) && await isGitWorktreeOfTarget(rw.workspacePath, targetDir)) {
+        return { workspaceDir: rw.workspacePath, targetDir, projectId };
       }
     }
-    return { workspaceDir: "", targetDir };
+    return { workspaceDir: "", targetDir, projectId };
   }
 
   private readRemoteApprovalSettings(): RemoteApprovalDeliverySettings {
@@ -17342,17 +17444,10 @@ export class AgentEngine {
       : taskRecord;
     const cwd = session?.cwd ?? taskRecord?.workspacePath ?? rootTaskRecord?.workspacePath ?? project?.defaultCwd ?? undefined;
     const baseCwd = session?.baseCwd ?? project?.defaultCwd ?? undefined;
-    const topo = inspectWorkspaceTopologySync(cwd, baseCwd);
-    const baseTopo = baseCwd && baseCwd !== cwd ? inspectWorkspaceTopologySync(baseCwd) : topo;
     const usedWorktree = Boolean(
       session?.usedWorktree
-      || topo.isWorktree
-      || (cwd && baseCwd && cwd !== baseCwd && (cwd.includes("/worktrees/") || cwd.includes("/.worktrees/"))),
+      || (cwd && baseCwd && cwd !== baseCwd && cwd.includes("/worktrees/")),
     );
-    const isMultiRepo = topo.isMultiRepo || baseTopo.isMultiRepo;
-    const subRepoCount = topo.isMultiRepo
-      ? topo.subRepoNames.length
-      : (baseTopo.isMultiRepo ? baseTopo.subRepoNames.length : 0);
 
     return {
       ...(resolvedRootTaskId ? { matterId: resolvedRootTaskId, rootTaskId: resolvedRootTaskId } : {}),
@@ -17364,9 +17459,7 @@ export class AgentEngine {
       ...(baseCwd ? { baseCwd } : {}),
       ...(session?.remoteCwd ? { remoteCwd: session.remoteCwd } : {}),
       usedWorktree,
-      ...(isMultiRepo ? { isMultiRepo: true } : {}),
-      ...(topo.worktreeGroupName ? { worktreeGroupName: topo.worktreeGroupName } : {}),
-      ...(subRepoCount > 0 ? { subRepoCount } : {}),
+      ...(session?.pluginContext ? { pluginContext: { ...session.pluginContext } } : {}),
       backendId: effectiveBackendId,
       backendIsolation,
       ...(session?.backendHandleId ? { backendHandleId: session.backendHandleId } : {}),
@@ -17376,6 +17469,36 @@ export class AgentEngine {
       activeAsyncCommands,
       hasDiffConflicts: Boolean(query.hasDiffConflicts),
       locale: this.plugins.getLocale(),
+    };
+  }
+
+  private async buildWorkspaceContextSnapshotAsync(query: {
+    taskId?: string;
+    rootTaskId?: string;
+    projectId?: string;
+    channelId?: string;
+    hasDiffConflicts?: boolean;
+  }): Promise<WorkspaceContextSnapshot> {
+    const base = this.buildWorkspaceContextSnapshot(query);
+    if (!base.cwd && !base.baseCwd) return base;
+    const enriched = await this.plugins.runWorkspaceContextHooks({
+      taskId: base.taskId,
+      rootTaskId: base.rootTaskId,
+      projectId: base.projectId,
+      projectName: base.projectName,
+      channelId: base.channelId,
+      cwd: base.cwd,
+      baseCwd: base.baseCwd,
+    });
+    const mergedPluginContext = {
+      ...(base.pluginContext ?? {}),
+      ...enriched.contextVars,
+    };
+    return {
+      ...base,
+      usedWorktree: base.usedWorktree || Boolean(enriched.usedWorktree),
+      ...(Object.keys(mergedPluginContext).length > 0 ? { pluginContext: mergedPluginContext } : {}),
+      statusBadges: this.mergeStatusBadges(base.statusBadges, enriched.statusBadges),
     };
   }
 
