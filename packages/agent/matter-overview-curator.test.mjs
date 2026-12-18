@@ -77,6 +77,8 @@ test("parseCuratedOverviewOutput extracts JSON cleanly from fenced or prose-wrap
       ],
       "deliverables": [
         { "id": "del-ios-30", "kind": "mr", "label": "iOS !30", "status": "draft", "href": "https://gitlab.example.com/team/ios/-/merge_requests/30" },
+        { "id": "doc:local-1", "kind": "doc", "label": "本地设计方案", "status": "draft", "href": "keyline://doc/local-1" },
+        { "id": "del-commit-1", "kind": "commit", "label": "本地提交 5e94d32", "status": "ready" },
         { "id": "bad-link", "kind": "link", "label": "恶意链接", "status": "open", "href": "javascript:alert(1)" },
       ],
       "deltaSummary": "收敛为 1 项核心推进并关联 iOS !30",
@@ -89,7 +91,7 @@ test("parseCuratedOverviewOutput extracts JSON cleanly from fenced or prose-wrap
   assert.equal(parsed.goalSummary, "推进 App Store 拒审 3 项整改并跟踪 MR 合入");
   assert.equal(parsed.items.length, 1);
   assert.equal(parsed.items[0]?.status, "partial");
-  assert.equal(parsed.deliverables.length, 2);
+  assert.equal(parsed.deliverables.length, 2, "local keyline://doc and git commit deliverables must be filtered out");
   assert.equal(parsed.deliverables[0]?.href, "https://gitlab.example.com/team/ios/-/merge_requests/30");
   assert.equal(parsed.deliverables[1]?.href, undefined, "javascript: URL must be stripped");
 });

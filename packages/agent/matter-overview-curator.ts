@@ -17,10 +17,22 @@ import type {
 import { clipLedgerText, isTransientProcessDecision } from "./matter-ledger.ts";
 import { stripAgentDirectives } from "./text-sanitize.ts";
 
-const MAX_CURATED_ITEMS = 12;
-const MAX_CURATED_DELIVERABLES = 12;
+const MAX_CURATED_ITEMS = 8;
+const MAX_CURATED_DELIVERABLES = 8;
 const MAX_TURN_DELTAS = 24;
 const SAFE_HREF_RE = /^(?:keyline:\/\/|https?:\/\/)/i;
+const EXTERNAL_HTTP_RE = /^https?:\/\//i;
+const LOCAL_KEYLINE_DOC_OR_ART_RE = /^keyline:\/\/(?:doc|artifact)\//i;
+
+function isRedundantLocalDeliverable(del: { id?: string; kind: MatterLedgerDeliverableKind; href?: string }): boolean {
+  const href = del.href?.trim();
+  if (href && LOCAL_KEYLINE_DOC_OR_ART_RE.test(href)) return true;
+  if (del.id && (del.id.startsWith("doc:") || del.id.startsWith("art:"))) return true;
+  if (del.kind === "commit") return true;
+  if (del.kind === "branch" && (!href || !EXTERNAL_HTTP_RE.test(href))) return true;
+  if ((del.kind === "doc" || del.kind === "artifact") && (!href || !EXTERNAL_HTTP_RE.test(href))) return true;
+  return false;
+}
 
 const VALID_ITEM_STATUS = new Set<MatterLedgerItemStatus>([
   "todo",
@@ -253,17 +265,18 @@ export const OVERVIEW_CURATOR_SYSTEM_PROMPT = [
   "",
   "严格遵守以下整理准则：",
   "1. 【事项 items — 宁缺毋滥，必须收敛】",
-  "   - 只保留真正需要推进、交付或追踪的**顶层工作项**（通常 2~6 条，最多不超过 10 条）。",
+  "   - 只保留真正需要跟进的**顶层工作项**（理想 2~5 条，最多不超过 8 条），优先聚焦仍未收口或阻塞的事项。",
   "   - **严禁**把正文里的普通对比分析表、调研维度、排查过程中的细碎中间步骤、解释性条目拆成事项。",
   "   - **必须合并去重**：语义相同或属于同一工作项的条目必须合并为一条，尽量复用已有 `id`；已经过时、被取代或拆得过细的旧条目请直接合并或删掉，不要只增不减。",
-  "   - 标题简短明确（≤ 24 字）；`summary` 最多 1 句（≤ 90 字）说清当前进展与剩余待办，无补充信息可省略。",
+  "   - 标题简短明确（≤ 24 字）；`summary` 最多 1 句（≤ 70 字）说清当前状态或卡点，无必要补充可省略。",
   "   - 状态必须诚实准确：`done`（明确完成）、`in_progress`（正在推进）、`partial`（只完成一部分且明确有剩余）、`todo`（明确列为待做但未开始）、`deferred`（用户明确说暂缓/先不做）、`blocked`（卡在待确认或外部依赖）。",
   "   - **严禁误收未采纳的偏题分流轮次**：如果最新一轮回复带有「分流暂停轮次」标记（即伙伴判断用户新诉求偏离当前任务目标、已停手建议另开新任务，且用户尚未回复“就在本任务继续”），**绝对不要**把该偏题诉求写进 `items` 或改写 `goalSummary`，保持原有主线概览干净无污染。",
   "   - 如果整个任务只是一次普通问答/单轮咨询，没有需要追踪的工作项，请让 `items` 返回 `[]`，切勿为了凑数强行拆项。",
-  "2. 【产出 deliverables — 只收本任务真正负责的产出】",
-  "   - 只收录本任务实际创建、修改、推进或直接处置的核心外部产出（MR/PR、分支、提交、版本化文档 `keyline://doc/...`、明确交付链接），最多 10 条。",
-  "   - **严禁误抓**：正文中仅作为背景参考、顺口提及的他人 PR/MR/文档链接，**不要**放进 `deliverables`。",
-  "   - 同一个 MR/PR 或文档必须合并为一条，保留最新状态（`draft`/`open`/`merged`/`closed`/`ready`/`unknown`）和原样 `href`，绝不编造不存在的链接。",
+  "2. 【外部链接 deliverables — 仅收真正需要跳转或跟踪的外部交付，严禁与「文件」/Git 重复】",
+  "   - 只收录本任务实际推进或交付的**外部远端项**：远端 MR/PR（`mr`/`pr`）或外部网页链接（如飞书文档、Figma、Jira、线上预览 URL，带 `https://` 的 `link`），最多 8 条。",
+  "   - **严禁收录本地文档、本地附件、本地 Git commit 或本地分支名**：Keyline 内部文档（`keyline://doc/...`）、交付附件（`keyline://artifact/...`）已有专门的「文件」面板管理；本地提交与分支已有 Git / Worktree 面板管理，**不要**抄进 `deliverables`。",
+  "   - **严禁误抓**：正文中仅作为背景参考、顺口提及的他人 PR/MR/链接，**不要**放进 `deliverables`。",
+  "   - 同一个 MR/PR 或外部链接必须合并为一条，保留最新状态（`draft`/`open`/`merged`/`closed`/`ready`/`unknown`）和原样 `href`，绝不编造不存在的链接。",
   "3. 【尊重用户手动编辑】",
   "   - 已有概览中标记 `userLocked: true` 的事项或产出，必须保留其 `id`、`title`/`label` 与 `status`（除非用户在最新对话里明确要求修改）。",
   "4. 【简洁目标摘要 goalSummary】",
@@ -317,34 +330,29 @@ export function buildOverviewCuratorUserPrompt(ctx: OverviewCuratorContext): str
         ...(it.deliverableIds?.length ? { deliverableIds: it.deliverableIds } : {}),
         ...(it.source === "user" ? { userLocked: true } : {}),
       })),
-      deliverables: ctx.existingLedger.deliverables.map((d) => ({
-        id: d.id,
-        kind: d.kind,
-        label: d.label,
-        ...(d.scope ? { scope: d.scope } : {}),
-        status: d.status,
-        ...(d.href ? { href: d.href } : {}),
-        ...(d.note ? { note: d.note } : {}),
-        ...(d.itemIds?.length ? { itemIds: d.itemIds } : {}),
-        ...(d.source === "user" ? { userLocked: true } : {}),
-      })),
+      deliverables: ctx.existingLedger.deliverables
+        .filter((d) => d.source === "user" || !isRedundantLocalDeliverable(d))
+        .map((d) => ({
+          id: d.id,
+          kind: d.kind,
+          label: d.label,
+          ...(d.scope ? { scope: d.scope } : {}),
+          status: d.status,
+          ...(d.href ? { href: d.href } : {}),
+          ...(d.note ? { note: d.note } : {}),
+          ...(d.itemIds?.length ? { itemIds: d.itemIds } : {}),
+          ...(d.source === "user" ? { userLocked: true } : {}),
+        })),
     };
     sections.push(`【当前已有概览（请在此基础上收敛、去重、更新状态并淘汰噪音）】\n${JSON.stringify(compactExisting, null, 2)}`);
   } else {
     sections.push("【当前已有概览】\n（尚无概览，请首次提炼；若为简单问答请保持 items/deliverables 为空）");
   }
 
-  const activeDocs = (ctx.documents ?? []).filter((d) => d.status !== "archived").slice(0, 8);
-  const artifactNames = (ctx.artifacts ?? []).slice(0, 8);
-  if (activeDocs.length > 0 || artifactNames.length > 0) {
-    const factLines: string[] = ["【系统记录的真实文档与产物（可信事实）】"];
-    for (const doc of activeDocs) {
-      factLines.push(`- 文档 id="doc:${doc.id}" title="${clipLedgerText(doc.title, 72)}" status="${doc.status === "draft" ? "draft" : "ready"}" href="keyline://doc/${doc.id}" note="v${doc.currentRevision}"`);
-    }
-    for (const art of artifactNames) {
-      factLines.push(`- 产物 id="art:${art.id}" name="${clipLedgerText(art.name, 72)}" href="keyline://artifact/${art.id}"`);
-    }
-    sections.push(factLines.join("\n"));
+  const activeDocs = (ctx.documents ?? []).filter((d) => d.status !== "archived").slice(0, 6);
+  if (activeDocs.length > 0) {
+    const docTitles = activeDocs.map((doc) => `「${clipLedgerText(doc.title, 48)}」(${doc.status === "draft" ? "草稿" : "已定稿"})`).join("、");
+    sections.push(`【已由「文件」面板管理的本地文档（仅供理解上下文，勿抄入 deliverables）】\n${docTitles}`);
   }
 
   if (ctx.subtasks && ctx.subtasks.length > 0) {
@@ -526,6 +534,7 @@ export function parseCuratedOverviewOutput(rawText: string): CuratedOverviewSnap
       const kind = typeof entry.kind === "string" && VALID_DELIVERABLE_KIND.has(entry.kind as MatterLedgerDeliverableKind)
         ? (entry.kind as MatterLedgerDeliverableKind)
         : inferDeliverableKind(label, href);
+      if (isRedundantLocalDeliverable({ id, kind, href })) continue;
       const status = typeof entry.status === "string" && VALID_DELIVERABLE_STATUS.has(entry.status as MatterLedgerDeliverableStatus)
         ? (entry.status as MatterLedgerDeliverableStatus)
         : (kind === "doc" || kind === "artifact" ? "ready" : kind === "mr" || kind === "pr" ? "open" : "unknown");

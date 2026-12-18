@@ -1,24 +1,21 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   MatterLedgerDeliverable,
   MatterLedgerDeliverableStatus,
   MatterLedgerItem,
-  MatterLedgerItemStatus,
   MatterLedgerPatchInput,
   MatterScopeDriftSuggestion,
   MatterWorkingLedger,
 } from "../../packages/agent/protocol.ts";
 import {
   LEDGER_DELIVERABLE_STATUS_META,
-  LEDGER_DELIVERABLE_STATUS_ORDER,
-  LEDGER_ITEM_STATUS_META,
-  LEDGER_ITEM_STATUS_ORDER,
   buildContinueItemPrompt,
   buildVerifyDeliverablesPrompt,
+  isOpenMergeDeliverable,
   summarizeLedgerPresentation,
   type LedgerTone,
-  type MatterOverviewTabId,
+  type MatterOverviewSectionId,
 } from "../shared/matter-ledger-presentation";
 import { useI18n } from "../shared/i18n";
 import "./styles/matter-ledger.css";
@@ -42,47 +39,49 @@ function LedgerStatusIndicator({ tone }: { tone: LedgerTone }) {
   return <span className="pp-ledger-dot" data-tone={tone} aria-hidden="true" />;
 }
 
-function DeliverableStatusChip({
-  deliverable,
-  onOpenDeliverable,
-}: {
-  deliverable: MatterLedgerDeliverable;
-  onOpenDeliverable: (deliverable: MatterLedgerDeliverable) => void;
-}) {
-  const { tr } = useI18n();
-  const meta = LEDGER_DELIVERABLE_STATUS_META[deliverable.status] ?? LEDGER_DELIVERABLE_STATUS_META.unknown;
-  const tooltipLines = [
-    deliverable.label,
-    tr("状态：{status}{scope}", "Status: {status}{scope}", {
-      status: meta.label,
-      scope: deliverable.scope ? ` · ${deliverable.scope}` : "",
-    }),
-    ...(deliverable.note ? [deliverable.note] : []),
-    ...(deliverable.href ? [tr("点击打开链接", "Click to open link")] : []),
-  ].join("\n");
+function MoreDotsGlyph() {
   return (
-    <Tooltip content={tooltipLines} placement="down" renderAnchor={(props) => (
-      <button
-        {...props}
-        type="button"
-        className="pp-ledger-del-chip"
-        onClick={() => onOpenDeliverable(deliverable)}
-      >
-        <LedgerStatusIndicator tone={meta.tone} />
-        <span className="pp-ledger-del-chip-label">{deliverable.label}</span>
-      </button>
-    )} />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3.75" cy="8" r="1.15" />
+      <circle cx="8" cy="8" r="1.15" />
+      <circle cx="12.25" cy="8" r="1.15" />
+    </svg>
   );
+}
+
+function DisclosureChevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      className="pp-ov-chev"
+      data-open={open || undefined}
+      width="11"
+      height="11"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.2 2.6 7.8 6 4.2 9.4" />
+    </svg>
+  );
+}
+
+interface OpenMenuState {
+  key: string;
+  placement: "down" | "up";
 }
 
 export interface MatterLedgerOverviewBoardProps {
   matterKey?: string;
   ledger?: MatterWorkingLedger;
-  activeTab: MatterOverviewTabId;
-  onSelectTab: (tab: MatterOverviewTabId) => void;
+  focusSection?: { section: MatterOverviewSectionId; seq: number } | null;
   subtaskCount: number;
   subtaskCountLabel?: string;
   hasRunningSubtask?: boolean;
+  taskInfoSummary?: string;
   renderSubtasks: () => ReactNode;
   renderTaskInfo: () => ReactNode;
   busy?: boolean;
@@ -101,17 +100,18 @@ export interface MatterLedgerOverviewBoardProps {
 }
 
 /**
- * Clean tabbed Matter Overview panel for the right sidebar:
- * Goal summary & open-loop status header + secondary segmented tabs (事项 / 产出 / 子任务 / 信息).
+ * Single-page minimalist Matter Overview for the right sidebar:
+ * Goal summary -> Open checklist (completed/deferred collapsed) -> External links (deduped)
+ * -> Subtasks (when present) -> Collapsible Task Info.
  */
 export function MatterLedgerOverviewBoard({
   matterKey,
   ledger,
-  activeTab,
-  onSelectTab,
+  focusSection,
   subtaskCount,
   subtaskCountLabel,
   hasRunningSubtask = false,
+  taskInfoSummary,
   renderSubtasks,
   renderTaskInfo,
   busy = false,
@@ -129,48 +129,121 @@ export function MatterLedgerOverviewBoard({
   onOpenDeliverable,
 }: MatterLedgerOverviewBoardProps) {
   const { tr, locale } = useI18n();
-  const [itemFilter, setItemFilter] = useState<"all" | "open" | "deferred">("all");
-  const [deliverableFilter, setDeliverableFilter] = useState<"all" | "open" | null>(null);
   const [addingItem, setAddingItem] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newSummary, setNewSummary] = useState("");
-  const [newStatus, setNewStatus] = useState<MatterLedgerItemStatus>("todo");
+  const [doneExpanded, setDoneExpanded] = useState(false);
+  const [deferredExpanded, setDeferredExpanded] = useState(false);
+  const [subtasksExpanded, setSubtasksExpanded] = useState(() => hasRunningSubtask);
+  const [infoExpandedOverride, setInfoExpandedOverride] = useState<boolean | null>(null);
+  const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
 
-  useEffect(() => {
-    setItemFilter("all");
-    setDeliverableFilter(null);
-    setAddingItem(false);
-  }, [matterKey]);
+  const itemsSectionRef = useRef<HTMLElement | null>(null);
+  const linksSectionRef = useRef<HTMLElement | null>(null);
+  const subtasksSectionRef = useRef<HTMLElement | null>(null);
+  const infoSectionRef = useRef<HTMLElement | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const addInputRef = useRef<HTMLInputElement | null>(null);
 
   const stats = useMemo(() => summarizeLedgerPresentation(ledger), [ledger, locale]);
+
   const delById = useMemo(
-    () => new Map((ledger?.deliverables ?? []).map((d) => [d.id, d])),
-    [ledger?.deliverables],
+    () => new Map(stats.externalDeliverables.map((d) => [d.id, d])),
+    [stats.externalDeliverables],
   );
 
-  const visibleItems = useMemo(() => {
-    if (!ledger) return [];
-    if (itemFilter === "open") {
-      return ledger.items.filter((it) => it.status !== "done" && it.status !== "deferred");
+  const { openItems, doneItems, deferredItems } = useMemo(() => {
+    const open: MatterLedgerItem[] = [];
+    const done: MatterLedgerItem[] = [];
+    const deferred: MatterLedgerItem[] = [];
+    for (const item of ledger?.items ?? []) {
+      if (item.status === "done") done.push(item);
+      else if (item.status === "deferred") deferred.push(item);
+      else open.push(item);
     }
-    if (itemFilter === "deferred") {
-      return ledger.items.filter((it) => it.status === "deferred");
-    }
-    return ledger.items;
-  }, [ledger, itemFilter]);
+    // Surface blocked items at the top of the open checklist
+    open.sort((a, b) => {
+      const aBlocked = a.status === "blocked" ? 0 : 1;
+      const bBlocked = b.status === "blocked" ? 0 : 1;
+      return aBlocked - bBlocked;
+    });
+    return { openItems: open, doneItems: done, deferredItems: deferred };
+  }, [ledger?.items]);
 
-  const hasMixedDeliverables = stats.openDeliverableCount > 0
-    && stats.openDeliverableCount < stats.totalDeliverables;
-  const effectiveDeliverableFilter: "all" | "open" = deliverableFilter
-    ?? (hasMixedDeliverables && stats.totalDeliverables >= 6 ? "open" : "all");
+  const orderedLinks = useMemo(() => {
+    const active = stats.externalDeliverables.filter((d) => isOpenMergeDeliverable(d));
+    const rest = stats.externalDeliverables.filter((d) => !isOpenMergeDeliverable(d));
+    return [...active, ...rest];
+  }, [stats.externalDeliverables]);
 
-  const visibleDeliverables = useMemo(() => {
-    if (!ledger) return [];
-    if (effectiveDeliverableFilter === "open") {
-      return ledger.deliverables.filter((d) => d.status === "open" || d.status === "draft");
+  const hasPrimaryContent = stats.hasContent || Boolean(ledger?.goalSummary) || Boolean(ledger?.scopeDrift) || subtaskCount > 0;
+  const infoExpanded = infoExpandedOverride ?? !hasPrimaryContent;
+
+  useEffect(() => {
+    setAddingItem(false);
+    setNewTitle("");
+    setNewSummary("");
+    setDoneExpanded(false);
+    setDeferredExpanded(false);
+    setSubtasksExpanded(hasRunningSubtask);
+    setInfoExpandedOverride(null);
+    setOpenMenu(null);
+  }, [matterKey]);
+
+  useEffect(() => {
+    if (hasRunningSubtask) {
+      setSubtasksExpanded(true);
     }
-    return ledger.deliverables;
-  }, [ledger, effectiveDeliverableFilter]);
+  }, [hasRunningSubtask]);
+
+  useEffect(() => {
+    if (!focusSection) return;
+    const { section } = focusSection;
+    if (section === "subtasks") setSubtasksExpanded(true);
+    if (section === "info") setInfoExpandedOverride(true);
+    const targetRef = section === "links"
+      ? linksSectionRef
+      : section === "subtasks"
+        ? subtasksSectionRef
+        : section === "info"
+          ? infoSectionRef
+          : itemsSectionRef;
+    requestAnimationFrame(() => {
+      targetRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }, [focusSection]);
+
+  useEffect(() => {
+    if (!addingItem) return;
+    requestAnimationFrame(() => addInputRef.current?.focus());
+  }, [addingItem]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openMenu]);
+
+  const toggleMenu = (key: string, anchor: HTMLElement) => {
+    setOpenMenu((prev) => {
+      if (prev?.key === key) return null;
+      const rect = anchor.getBoundingClientRect();
+      const placement: "down" | "up" = rect.bottom + 210 > window.innerHeight ? "up" : "down";
+      return { key, placement };
+    });
+  };
 
   const handleAddItem = async () => {
     const cleanTitle = newTitle.trim();
@@ -178,13 +251,12 @@ export function MatterLedgerOverviewBoard({
     await onPatchLedger({
       upsertItems: [{
         title: cleanTitle,
-        status: newStatus,
+        status: "todo",
         ...(newSummary.trim() ? { summary: newSummary.trim() } : {}),
       }],
     });
     setNewTitle("");
     setNewSummary("");
-    setNewStatus("todo");
     setAddingItem(false);
   };
 
@@ -193,121 +265,228 @@ export function MatterLedgerOverviewBoard({
         ? `${ledger.curatedBy.providerName ? `${ledger.curatedBy.providerName} · ` : ""}${ledger.curatedBy.model}`
         : (ledger.curatedBy.providerName || tr("系统辅助模型", "System Assistant Model")))
     : null;
-  const showSummaryHeader = Boolean(ledger?.goalSummary)
-    || Boolean(stats.openLoopWarning)
-    || Boolean(curatorLabel)
+
+  const showTopHeader = Boolean(ledger?.goalSummary)
     || curating
-    || Boolean(curateError);
+    || Boolean(curateError)
+    || Boolean(curatorLabel);
 
-  const tabs: Array<{
-    id: MatterOverviewTabId;
-    label: string;
-    badge?: string;
-    dotTone?: "accent" | "warn" | "busy";
-  }> = [
-    {
-      id: "items",
-      label: tr("事项", "Matters"),
-      ...(stats.totalItems > 0 ? { badge: String(stats.totalItems) } : {}),
-      ...((stats.blockedCount > 0 || Boolean(ledger?.scopeDrift)) ? { dotTone: "warn" as const } : {}),
-    },
-    {
-      id: "deliverables",
-      label: tr("产出", "Deliverables"),
-      ...(stats.totalDeliverables > 0 ? { badge: String(stats.totalDeliverables) } : {}),
-      ...(stats.openDeliverableCount > 0 ? { dotTone: "busy" as const } : {}),
-    },
-    ...(subtaskCount > 0
-      ? [{
-          id: "subtasks" as const,
-          label: tr("子任务", "Subtasks"),
-          badge: subtaskCountLabel || String(subtaskCount),
-          ...(hasRunningSubtask ? { dotTone: "busy" as const } : {}),
-        }]
-      : []),
-    {
-      id: "info",
-      label: tr("信息", "Info"),
-    },
-  ];
+  const drift = ledger?.scopeDrift;
+  const driftedItems = drift?.itemIds?.length && ledger
+    ? drift.itemIds
+        .map((id) => ledger.items.find((it) => it.id === id))
+        .filter((it): it is MatterLedgerItem => Boolean(it))
+    : [];
 
-  const effectiveTab: MatterOverviewTabId = tabs.some((t) => t.id === activeTab)
-    ? activeTab
-    : (tabs[0]?.id ?? "info");
+  const renderItemRow = (item: MatterLedgerItem, variant: "open" | "done" | "deferred") => {
+    const menuKey = `item:${item.id}`;
+    const isMenuOpen = openMenu?.key === menuKey;
+    const isBlocked = item.status === "blocked";
+    const isDone = variant === "done";
+    const isDeferred = variant === "deferred";
 
-  const addItemFormNode = (
-    <div className="pp-ledger-add-form">
-      <input
-        type="text"
-        className="pp-ledger-input"
-        placeholder={tr("新增事项名称…", "New matter title…")}
-        value={newTitle}
-        onChange={(e) => setNewTitle(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && newTitle.trim()) {
-            e.preventDefault();
-            void handleAddItem();
-          } else if (e.key === "Escape") {
-            setAddingItem(false);
-          }
-        }}
-      />
-      <input
-        type="text"
-        className="pp-ledger-input"
-        placeholder={tr("进展或待处理说明（可选）", "Progress or follow-up notes (optional)")}
-        value={newSummary}
-        onChange={(e) => setNewSummary(e.target.value)}
-      />
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-        <select
-          className="pp-ledger-status-select"
-          value={newStatus}
-          onChange={(e) => setNewStatus(e.target.value as MatterLedgerItemStatus)}
+    return (
+      <div
+        key={item.id}
+        className="pp-ov-item"
+        data-variant={variant}
+        data-blocked={isBlocked || undefined}
+        data-menu-open={isMenuOpen || undefined}
+      >
+        <button
+          type="button"
+          className="pp-ov-check"
+          data-checked={isDone || undefined}
+          data-blocked={isBlocked || undefined}
+          data-deferred={isDeferred || undefined}
+          disabled={busy}
+          aria-label={isDone
+            ? tr("将「{title}」标为未完成", "Mark \"{title}\" as open", { title: item.title })
+            : tr("将「{title}」标为已完成", "Mark \"{title}\" as done", { title: item.title })}
+          onClick={() => {
+            void onPatchLedger({
+              upsertItems: [{
+                id: item.id,
+                title: item.title,
+                status: isDone ? "in_progress" : "done",
+              }],
+            });
+          }}
         >
-          {LEDGER_ITEM_STATUS_ORDER.map((st) => (
-            <option key={st} value={st}>{LEDGER_ITEM_STATUS_META[st].label}</option>
-          ))}
-        </select>
-        <div style={{ display: "inline-flex", gap: 6 }}>
-          <Button variant="text" size="small" onClick={() => setAddingItem(false)}>{tr("取消", "Cancel")}</Button>
-          <Button variant="filled" size="small" disabled={!newTitle.trim() || busy} onClick={() => { void handleAddItem(); }}>
-            {tr("添加", "Add")}
-          </Button>
+          {isDone ? (
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.4 6.2 4.9 8.7 9.6 3.5" />
+            </svg>
+          ) : isBlocked ? (
+            <span className="pp-ov-check-dot" aria-hidden="true" />
+          ) : null}
+        </button>
+
+        <div className="pp-ov-item-body">
+          <div className="pp-ov-item-head">
+            <span className="pp-ov-item-title">{item.title}</span>
+            {isBlocked && (
+              <span className="pp-ov-item-flag" data-tone="error">{tr("阻塞", "Blocked")}</span>
+            )}
+          </div>
+          {!isDone && item.summary && (
+            <p className="pp-ov-item-summary" title={item.summary}>{item.summary}</p>
+          )}
+        </div>
+
+        <div
+          className="pp-ov-row-menu-wrap"
+          ref={isMenuOpen ? menuContainerRef : undefined}
+        >
+          <button
+            type="button"
+            className="pp-ov-more-btn"
+            aria-label={tr("「{title}」更多操作", "More actions for \"{title}\"", { title: item.title })}
+            aria-haspopup="menu"
+            aria-expanded={isMenuOpen}
+            disabled={busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleMenu(menuKey, e.currentTarget);
+            }}
+          >
+            <MoreDotsGlyph />
+          </button>
+
+          {isMenuOpen && (
+            <div
+              className="pp-ov-menu"
+              data-placement={openMenu.placement}
+              role="menu"
+              aria-label={tr("事项操作", "Item actions")}
+            >
+              {!isDone && onContinueItem && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pp-ov-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onContinueItem(item, buildContinueItemPrompt(item, delById));
+                  }}
+                >
+                  {isDeferred ? tr("解除暂缓并继续", "Resume & Continue") : tr("继续推进", "Continue")}
+                </button>
+              )}
+              {item.sourceTaskId && onJumpToTurn && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pp-ov-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onJumpToTurn(item.sourceTaskId!);
+                  }}
+                >
+                  {tr("定位对话", "Jump to Turn")}
+                </button>
+              )}
+              {!isDone && onSplitItem && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pp-ov-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSplitItem(item);
+                  }}
+                >
+                  {tr("拆为新任务", "Split into Task")}
+                </button>
+              )}
+              <div className="pp-ov-menu-sep" role="separator" />
+              {!isDone && !isDeferred && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pp-ov-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    void onPatchLedger({
+                      upsertItems: [{
+                        id: item.id,
+                        title: item.title,
+                        status: isBlocked ? "in_progress" : "blocked",
+                      }],
+                    });
+                  }}
+                >
+                  {isBlocked ? tr("取消阻塞", "Clear Blocked") : tr("标记阻塞", "Mark Blocked")}
+                </button>
+              )}
+              {!isDone && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pp-ov-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    void onPatchLedger({
+                      upsertItems: [{
+                        id: item.id,
+                        title: item.title,
+                        status: isDeferred ? "todo" : "deferred",
+                      }],
+                    });
+                  }}
+                >
+                  {isDeferred ? tr("恢复待办", "Move to Open") : tr("暂缓处理", "Defer")}
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="pp-ov-menu-item"
+                data-destructive="true"
+                onClick={() => {
+                  setOpenMenu(null);
+                  void onPatchLedger({ removeItemIds: [item.id] });
+                }}
+              >
+                {tr("移除", "Remove")}
+              </button>
+            </div>
+          )}
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
-    <div className="pp-overview-shell">
-      {showSummaryHeader && (
-        <div className="pp-overview-summary-head">
+    <div className="pp-ov-shell">
+      {/* 1. Compact Goal Summary + Curator Status */}
+      {showTopHeader && (
+        <header className="pp-ov-head">
           {ledger?.goalSummary && (
-            <p className="pp-overview-goal-summary">{ledger.goalSummary}</p>
+            <p className="pp-ov-goal">{ledger.goalSummary}</p>
           )}
-          {(curating || stats.openLoopWarning || curatorLabel) && (
-            <div className="pp-overview-summary-meta">
+          {(curating || curatorLabel || Boolean(ledger?.goalSummary)) && (
+            <div className="pp-ov-meta-row">
               {curating ? (
                 <span className="pp-overview-curating-note">
                   <span className="pp-overview-curating-dot" aria-hidden="true" />
-                  <span>{tr("正在由系统辅助模型整理概览…", "Organizing overview with system assistant model…")}</span>
+                  <span>{tr("正在整理概览…", "Organizing overview…")}</span>
                 </span>
-              ) : stats.openLoopWarning ? (
-                <span className="pp-ledger-open-loop-note">{stats.openLoopWarning}</span>
               ) : (
                 <span className="pp-overview-derived-note">
-                  {tr("系统辅助整理", "Curated by assistant")}{curatorLabel ? ` · ${curatorLabel}` : ""}
+                  {curatorLabel
+                    ? tr("自动整理 · {model}", "Auto-curated · {model}", { model: curatorLabel })
+                    : tr("自动整理", "Auto-curated")}
                 </span>
               )}
-              {!curating && (stats.hasContent || Boolean(ledger?.goalSummary)) && (
+              {!curating && (
                 <button
                   type="button"
-                  className="pp-ledger-strip-btn"
+                  className="pp-ov-text-action"
                   disabled={busy}
                   onClick={() => { void onReconcileFromHistory(); }}
                 >
-                  {tr("重新整理", "Re-organize")}
+                  {tr("重新整理", "Refresh")}
                 </button>
               )}
             </div>
@@ -315,403 +494,355 @@ export function MatterLedgerOverviewBoard({
           {curateError && (
             <div className="pp-overview-curate-error">{curateError}</div>
           )}
+        </header>
+      )}
+
+      {/* Scope Drift Split Banner (only when genuinely drifted) */}
+      {drift && (
+        <div className="pp-ledger-drift-card" role="region" aria-label={tr("偏离主线拆分建议", "Scope drift split suggestion")}>
+          <div className="pp-ledger-drift-head">
+            <span className="pp-ledger-drift-badge">{tr("检测到支线偏离", "Scope Drift Detected")}</span>
+            <strong className="pp-ledger-drift-title">{drift.suggestedTitle}</strong>
+          </div>
+          <p className="pp-ledger-drift-reason">{drift.reason}</p>
+          {driftedItems.length > 0 && (
+            <div className="pp-ledger-drift-items" aria-label={tr("涉及事项", "Related items")}>
+              {driftedItems.map((it) => (
+                <span key={it.id} className="pp-ledger-scope-tag">{it.title}</span>
+              ))}
+            </div>
+          )}
+          <div className="pp-ledger-drift-actions">
+            {onSplitDrift && (
+              <Button
+                variant="filled"
+                size="small"
+                disabled={busy}
+                onClick={() => onSplitDrift(drift)}
+              >
+                {tr("拆为新任务", "Split into New Task")}
+              </Button>
+            )}
+            <Button
+              variant="text"
+              size="small"
+              disabled={busy}
+              onClick={() => { void onPatchLedger({ dismissScopeDrift: true }); }}
+            >
+              {tr("留在当前任务", "Keep Here")}
+            </Button>
+          </div>
         </div>
       )}
 
-      <div className="pp-overview-tabs" role="tablist" aria-label={tr("任务概览分类", "Task overview sections")}>
-        {tabs.map((tab) => {
-          const isActive = effectiveTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              className="pp-overview-tab"
-              data-active={isActive || undefined}
-              onClick={() => onSelectTab(tab.id)}
-            >
-              {tab.dotTone && (
-                <span className="pp-overview-tab-dot" data-tone={tab.dotTone} aria-hidden="true" />
-              )}
-              <span>{tab.label}</span>
-              {tab.badge && (
-                <span className="pp-overview-tab-badge">{tab.badge}</span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Tab 1: 事项 */}
-      {effectiveTab === "items" && (() => {
-        const drift = ledger?.scopeDrift;
-        const driftedItemIdSet = new Set(drift?.itemIds ?? []);
-        const driftedItems = drift?.itemIds?.length && ledger
-          ? drift.itemIds
-              .map((id) => ledger.items.find((it) => it.id === id))
-              .filter((it): it is MatterLedgerItem => Boolean(it))
-          : [];
-        const driftBannerNode = drift ? (
-          <div className="pp-ledger-drift-card" role="region" aria-label={tr("偏离主线拆分建议", "Scope drift split suggestion")}>
-            <div className="pp-ledger-drift-head">
-              <span className="pp-ledger-drift-badge">{tr("检测到支线偏离", "Scope Drift Detected")}</span>
-              <strong className="pp-ledger-drift-title">{drift.suggestedTitle}</strong>
-            </div>
-            <p className="pp-ledger-drift-reason">{drift.reason}</p>
-            {driftedItems.length > 0 && (
-              <div className="pp-ledger-drift-items" aria-label={tr("涉及事项", "Related matters")}>
-                {driftedItems.map((it) => (
-                  <span key={it.id} className="pp-ledger-scope-tag">{it.title}</span>
-                ))}
-              </div>
+      {/* 2. Minimalist Checklist Section */}
+      <section className="pp-ov-section" ref={itemsSectionRef} aria-label={tr("待办清单", "Checklist")}>
+        <div className="pp-ov-sec-head">
+          <div className="pp-ov-sec-title-wrap">
+            <span className="pp-ov-sec-title">{tr("待办", "To-Do")}</span>
+            {openItems.length > 0 && (
+              <span className="pp-ov-sec-count">{openItems.length}</span>
             )}
-            <div className="pp-ledger-drift-actions">
-              {onSplitDrift && (
-                <Button
-                  variant="filled"
-                  size="small"
-                  disabled={busy}
-                  onClick={() => onSplitDrift(drift)}
-                >
-                  {tr("拆为新任务", "Split into New Task")}
-                </Button>
-              )}
-              <Button
-                variant="text"
-                size="small"
+          </div>
+          <div className="pp-ov-sec-actions">
+            {!showTopHeader && !curating && (
+              <button
+                type="button"
+                className="pp-ov-text-action"
                 disabled={busy}
-                onClick={() => { void onPatchLedger({ dismissScopeDrift: true }); }}
+                onClick={() => { void onReconcileFromHistory(); }}
               >
-                {tr("留在当前任务", "Keep in Current Task")}
+                {tr("整理概览", "Organize")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="pp-ov-text-action"
+              disabled={busy}
+              onClick={() => setAddingItem((v) => !v)}
+            >
+              {addingItem ? tr("取消", "Cancel") : tr("+ 添加", "+ Add")}
+            </button>
+          </div>
+        </div>
+
+        {addingItem && (
+          <div className="pp-ov-add-form">
+            <input
+              ref={addInputRef}
+              type="text"
+              className="pp-ledger-input"
+              placeholder={tr("输入待办事项，按回车添加…", "Add a to-do item, press Enter…")}
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && newTitle.trim()) {
+                  e.preventDefault();
+                  void handleAddItem();
+                } else if (e.key === "Escape") {
+                  setAddingItem(false);
+                }
+              }}
+            />
+            <div className="pp-ov-add-row">
+              <input
+                type="text"
+                className="pp-ledger-input"
+                placeholder={tr("备注（可选）", "Note (optional)")}
+                value={newSummary}
+                onChange={(e) => setNewSummary(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && newTitle.trim()) {
+                    e.preventDefault();
+                    void handleAddItem();
+                  } else if (e.key === "Escape") {
+                    setAddingItem(false);
+                  }
+                }}
+              />
+              <Button variant="filled" size="small" disabled={!newTitle.trim() || busy} onClick={() => { void handleAddItem(); }}>
+                {tr("添加", "Add")}
               </Button>
             </div>
           </div>
-        ) : null;
+        )}
 
-        return (
-        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("事项", "Matters")}>
-          {!ledger || ledger.items.length === 0 ? (
-            <div className="pp-overview-pane-stack">
-              {driftBannerNode}
-              <div className="pp-xray-card pp-ledger-board">
-                <p className="pp-ledger-empty-hint">
-                  {tr(
-                    "每轮任务交付后，系统辅助模型会在后台自动提炼并去重核心事项与产出，你也可以随时手动整理或添加。",
-                    "After each task turn, the system assistant model automatically extracts and deduplicates key matters and deliverables. You can also organize or add them manually at any time.",
-                  )}
-                </p>
-                {addingItem ? addItemFormNode : (
-                  <div className="pp-ledger-empty-actions">
-                    <Button
-                      variant="glass"
-                      size="small"
-                      disabled={busy || curating}
-                      onClick={() => { void onReconcileFromHistory(); }}
-                    >
-                      {curating ? tr("整理中…", "Organizing…") : tr("整理概览", "Organize Overview")}
-                    </Button>
-                    <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
-                      {tr("+ 添加事项", "+ Add Matter")}
-                    </Button>
-                  </div>
-                )}
+        {openItems.length > 0 ? (
+          <div className="pp-ov-list">
+            {openItems.map((item) => renderItemRow(item, "open"))}
+          </div>
+        ) : (
+          !addingItem && (
+            <p className="pp-ov-empty-line">
+              {doneItems.length > 0 || deferredItems.length > 0
+                ? tr("当前待办已全部收口", "All open items are complete")
+                : tr("暂无待办事项", "No open items")}
+            </p>
+          )
+        )}
+
+        {doneItems.length > 0 && (
+          <div className="pp-ov-fold">
+            <button
+              type="button"
+              className="pp-ov-fold-toggle"
+              aria-expanded={doneExpanded}
+              onClick={() => setDoneExpanded((v) => !v)}
+            >
+              <DisclosureChevron open={doneExpanded} />
+              <span>{tr("已完成 {count}", "Completed {count}", { count: doneItems.length })}</span>
+            </button>
+            {doneExpanded && (
+              <div className="pp-ov-list pp-ov-list-folded">
+                {doneItems.map((item) => renderItemRow(item, "done"))}
               </div>
+            )}
+          </div>
+        )}
+
+        {deferredItems.length > 0 && (
+          <div className="pp-ov-fold">
+            <button
+              type="button"
+              className="pp-ov-fold-toggle"
+              aria-expanded={deferredExpanded}
+              onClick={() => setDeferredExpanded((v) => !v)}
+            >
+              <DisclosureChevron open={deferredExpanded} />
+              <span>{tr("已暂缓 {count}", "Deferred {count}", { count: deferredItems.length })}</span>
+            </button>
+            {deferredExpanded && (
+              <div className="pp-ov-list pp-ov-list-folded">
+                {deferredItems.map((item) => renderItemRow(item, "deferred"))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 3. External Links Section (Deduped: only external MR/PR & web URLs; hidden when empty) */}
+      {orderedLinks.length > 0 && (
+        <section className="pp-ov-section" ref={linksSectionRef} aria-label={tr("外部链接", "External Links")}>
+          <div className="pp-ov-sec-head">
+            <div className="pp-ov-sec-title-wrap">
+              <span className="pp-ov-sec-title">{tr("外部链接", "External Links")}</span>
+              <span className="pp-ov-sec-count">{orderedLinks.length}</span>
             </div>
-          ) : (
-            <div className="pp-overview-pane-stack">
-              {driftBannerNode}
-              {stats.totalItems >= 4 && (
-                <div className="pp-overview-pane-toolbar">
-                  <div className="pp-ledger-board-filters" role="tablist" aria-label={tr("按状态筛选事项", "Filter matters by status")}>
-                    <button
-                      type="button"
-                      className="pp-ledger-filter-btn"
-                      data-active={itemFilter === "all" || undefined}
-                      onClick={() => setItemFilter("all")}
-                    >
-                      {tr("全部 {count}", "All {count}", { count: stats.totalItems })}
-                    </button>
-                    <button
-                      type="button"
-                      className="pp-ledger-filter-btn"
-                      data-active={itemFilter === "open" || undefined}
-                      onClick={() => setItemFilter("open")}
-                    >
-                      {tr("待办 {count}", "Open {count}", { count: stats.unfinishedCount })}
-                    </button>
-                    {stats.deferredCount > 0 && (
-                      <button
-                        type="button"
-                        className="pp-ledger-filter-btn"
-                        data-active={itemFilter === "deferred" || undefined}
-                        onClick={() => setItemFilter("deferred")}
-                      >
-                        {tr("暂缓 {count}", "Deferred {count}", { count: stats.deferredCount })}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
+            {stats.openDeliverableCount > 0 && canSendPrompt && onSendLedgerPrompt && (
+              <button
+                type="button"
+                className="pp-ov-text-action"
+                disabled={busy}
+                onClick={() => { void onSendLedgerPrompt(buildVerifyDeliverablesPrompt(orderedLinks)); }}
+              >
+                {tr("核对远端", "Verify Remote")}
+              </button>
+            )}
+          </div>
 
-              {visibleItems.map((item) => {
-                const meta = LEDGER_ITEM_STATUS_META[item.status] ?? LEDGER_ITEM_STATUS_META.in_progress;
-                const isFocused = ledger.activeFocusItemId === item.id;
-                const isDrifted = driftedItemIdSet.has(item.id);
-                const linkedDels = (item.deliverableIds ?? [])
-                  .map((id) => delById.get(id))
-                  .filter((d): d is MatterLedgerDeliverable => Boolean(d));
-                return (
-                  <div
-                    key={item.id}
-                    className="pp-ledger-item-card"
-                    data-focused={isFocused || undefined}
-                    data-drifted={isDrifted || undefined}
-                    data-status={item.status}
-                  >
-                    <div className="pp-ledger-item-card-top">
-                      <div className="pp-ledger-row-head" style={{ flex: 1, minWidth: 0 }}>
-                        <LedgerStatusIndicator tone={meta.tone} />
-                        <span className="pp-ledger-row-title">{item.title}</span>
-                        {isFocused && <span className="pp-ledger-focus-tag">{tr("聚焦", "Focus")}</span>}
-                        {isDrifted && <span className="pp-ledger-drift-item-tag">{tr("支线", "Side Track")}</span>}
-                      </div>
-                      <select
-                        className="pp-ledger-status-select"
-                        data-tone={meta.tone}
-                        aria-label={tr("修改「{title}」状态", "Change status of \"{title}\"", { title: item.title })}
-                        disabled={busy}
-                        value={item.status}
-                        onChange={(e) => {
-                          const nextStatus = e.target.value as MatterLedgerItemStatus;
-                          void onPatchLedger({
-                            upsertItems: [{ id: item.id, title: item.title, status: nextStatus }],
-                          });
-                        }}
-                      >
-                        {LEDGER_ITEM_STATUS_ORDER.map((st) => (
-                          <option key={st} value={st}>{LEDGER_ITEM_STATUS_META[st].label}</option>
-                        ))}
-                      </select>
-                    </div>
+          <div className="pp-ov-list">
+            {orderedLinks.map((del) => {
+              const meta = LEDGER_DELIVERABLE_STATUS_META[del.status] ?? LEDGER_DELIVERABLE_STATUS_META.unknown;
+              const menuKey = `link:${del.id}`;
+              const isMenuOpen = openMenu?.key === menuKey;
+              const isMergeKind = del.kind === "mr" || del.kind === "pr";
+              const linkTooltip = [
+                del.label,
+                ...(del.scope ? [del.scope] : []),
+                ...(del.note ? [del.note] : []),
+                ...(del.href ? [del.href] : []),
+              ].join("\n");
 
-                    {item.summary && (
-                      <p className="pp-ledger-row-summary">{item.summary}</p>
-                    )}
+              const statusOptions: Array<{ status: MatterLedgerDeliverableStatus; label: string }> = isMergeKind
+                ? [
+                    { status: "open", label: tr("标记为未合入", "Mark Open") },
+                    { status: "merged", label: tr("标记为已合入", "Mark Merged") },
+                    { status: "closed", label: tr("标记为已关闭", "Mark Closed") },
+                  ]
+                : [
+                    { status: "ready", label: tr("标记为就绪", "Mark Ready") },
+                    { status: "closed", label: tr("标记为已关闭", "Mark Closed") },
+                  ];
 
-                    {((item.scopes?.length ?? 0) > 0 || linkedDels.length > 0) && (
-                      <div className="pp-ledger-row-chips">
-                        {(item.scopes ?? []).map((sc) => (
-                          <span key={sc} className="pp-ledger-scope-tag">{sc}</span>
-                        ))}
-                        {linkedDels.map((del) => (
-                          <DeliverableStatusChip
-                            key={del.id}
-                            deliverable={del}
-                            onOpenDeliverable={onOpenDeliverable}
-                          />
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="pp-ledger-item-card-actions">
-                      {item.sourceTaskId && onJumpToTurn && (
-                        <button
-                          type="button"
-                          className="pp-ledger-strip-btn"
-                          onClick={() => onJumpToTurn(item.sourceTaskId!)}
-                        >
-                          {tr("定位对话", "Jump to Turn")}
-                        </button>
-                      )}
-                      {onContinueItem && (
-                        <button
-                          type="button"
-                          className="pp-ledger-strip-btn"
-                          onClick={() => {
-                            if (!isFocused) {
-                              void onPatchLedger({ activeFocusItemId: item.id });
-                            }
-                            onContinueItem(item, buildContinueItemPrompt(item, delById));
-                          }}
-                        >
-                          {tr("聚焦继续", "Focus & Continue")}
-                        </button>
-                      )}
-                      {onSplitItem && item.status !== "done" && (
-                        <button
-                          type="button"
-                          className="pp-ledger-strip-btn"
-                          title={tr("将该事项拆出为独立新任务", "Split this matter into a standalone task")}
-                          onClick={() => onSplitItem(item)}
-                        >
-                          {tr("拆新任务", "Split Task")}
-                        </button>
-                      )}
-                      {!isFocused && (
-                        <button
-                          type="button"
-                          className="pp-ledger-strip-btn"
-                          disabled={busy}
-                          onClick={() => { void onPatchLedger({ activeFocusItemId: item.id }); }}
-                        >
-                          {tr("设为焦点", "Set Focus")}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="pp-ledger-strip-btn"
-                        style={{ marginLeft: "auto" }}
-                        disabled={busy}
-                        title={tr("移除此项", "Remove this item")}
-                        onClick={() => { void onPatchLedger({ removeItemIds: [item.id] }); }}
-                      >
-                        {tr("移除", "Remove")}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {addingItem ? addItemFormNode : (
-                <div className="pp-overview-pane-foot-actions">
-                  <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
-                    {tr("+ 添加事项", "+ Add Matter")}
-                  </Button>
-                  <Button
-                    variant="text"
-                    size="small"
-                    disabled={busy || curating}
-                    onClick={() => { void onReconcileFromHistory(); }}
-                  >
-                    {curating ? tr("整理中…", "Organizing…") : tr("重新整理", "Re-organize")}
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-        );
-      })()}
-
-      {/* Tab 2: 产出（外部 MR/PR/分支/文档活状态） */}
-      {effectiveTab === "deliverables" && (
-        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("产出", "Deliverables")}>
-          {!ledger || ledger.deliverables.length === 0 ? (
-            <div className="pp-xray-card pp-ledger-board">
-              <p className="pp-ledger-empty-hint">
-                {tr(
-                  "任务实际创建或直接推进的 MR / PR、分支与版本化文档，会由系统辅助模型自动汇聚并去重。",
-                  "MRs/PRs, branches, and versioned documents created or advanced by this task are automatically collected and deduplicated by the system assistant model.",
-                )}
-              </p>
-              <div className="pp-ledger-empty-actions">
-                <Button
-                  variant="glass"
-                  size="small"
-                  disabled={busy || curating}
-                  onClick={() => { void onReconcileFromHistory(); }}
+              return (
+                <div
+                  key={del.id}
+                  className="pp-ov-link-row"
+                  data-menu-open={isMenuOpen || undefined}
                 >
-                  {curating ? tr("整理中…", "Organizing…") : tr("整理概览", "Organize Overview")}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="pp-overview-pane-stack">
-              <div className="pp-overview-pane-toolbar">
-                {hasMixedDeliverables ? (
-                  <div className="pp-ledger-board-filters" role="tablist" aria-label={tr("筛选外部产出", "Filter external deliverables")}>
-                    <button
-                      type="button"
-                      className="pp-ledger-filter-btn"
-                      data-active={effectiveDeliverableFilter === "open" || undefined}
-                      onClick={() => setDeliverableFilter("open")}
-                    >
-                      {tr("未合入 {count}", "Open {count}", { count: stats.openDeliverableCount })}
-                    </button>
-                    <button
-                      type="button"
-                      className="pp-ledger-filter-btn"
-                      data-active={effectiveDeliverableFilter === "all" || undefined}
-                      onClick={() => setDeliverableFilter("all")}
-                    >
-                      {tr("全部 {count}", "All {count}", { count: stats.totalDeliverables })}
-                    </button>
-                  </div>
-                ) : (
-                  <span className="pp-overview-toolbar-count">
-                    {tr("共 {count} 项产出", stats.totalDeliverables === 1 ? "{count} deliverable" : "{count} deliverables", { count: stats.totalDeliverables })}
-                  </span>
-                )}
-                {canSendPrompt && onSendLedgerPrompt && (
-                  <button
-                    type="button"
-                    className="pp-ledger-strip-btn"
-                    disabled={busy}
-                    onClick={() => { void onSendLedgerPrompt(buildVerifyDeliverablesPrompt(ledger.deliverables)); }}
-                  >
-                    {tr("核对远端", "Verify Remote")}
-                  </button>
-                )}
-              </div>
-
-              {visibleDeliverables.map((del) => {
-                const meta = LEDGER_DELIVERABLE_STATUS_META[del.status] ?? LEDGER_DELIVERABLE_STATUS_META.unknown;
-                return (
-                  <div key={del.id} className="pp-ledger-deliverable-row">
-                    <div className="pp-ledger-deliverable-main">
+                  <Tooltip
+                    content={linkTooltip}
+                    placement="down"
+                    delay="slow"
+                    renderAnchor={(props) => (
                       <button
+                        {...props}
                         type="button"
-                        className="pp-ledger-deliverable-link"
+                        className="pp-ov-link-main"
                         data-clickable={Boolean(del.href) || undefined}
                         onClick={() => onOpenDeliverable(del)}
                       >
                         <LedgerStatusIndicator tone={meta.tone} />
-                        <span className="pp-ledger-del-chip-label">{del.label}</span>
-                        {del.scope && <span className="pp-ledger-scope-tag">{del.scope}</span>}
+                        <span className="pp-ov-link-label">{del.label}</span>
+                        {del.scope && (
+                          <span className="pp-ov-link-scope">{del.scope}</span>
+                        )}
                       </button>
-                      {del.note && <span className="pp-ledger-deliverable-note">{del.note}</span>}
-                    </div>
-                    <select
-                      className="pp-ledger-status-select"
-                      data-tone={meta.tone}
-                      aria-label={tr("修改「{label}」状态", "Change status of \"{label}\"", { label: del.label })}
+                    )}
+                  />
+                  <span className="pp-ov-link-status" data-tone={meta.tone}>
+                    {meta.label}
+                  </span>
+                  <div
+                    className="pp-ov-row-menu-wrap"
+                    ref={isMenuOpen ? menuContainerRef : undefined}
+                  >
+                    <button
+                      type="button"
+                      className="pp-ov-more-btn"
+                      aria-label={tr("「{label}」更多操作", "More actions for \"{label}\"", { label: del.label })}
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
                       disabled={busy}
-                      value={del.status}
-                      onChange={(e) => {
-                        const nextStatus = e.target.value as MatterLedgerDeliverableStatus;
-                        void onPatchLedger({
-                          upsertDeliverables: [{ id: del.id, label: del.label, status: nextStatus }],
-                        });
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleMenu(menuKey, e.currentTarget);
                       }}
                     >
-                      {LEDGER_DELIVERABLE_STATUS_ORDER.map((st) => (
-                        <option key={st} value={st}>{LEDGER_DELIVERABLE_STATUS_META[st].label}</option>
-                      ))}
-                    </select>
+                      <MoreDotsGlyph />
+                    </button>
+                    {isMenuOpen && (
+                      <div
+                        className="pp-ov-menu"
+                        data-placement={openMenu.placement}
+                        role="menu"
+                        aria-label={tr("外部链接操作", "External link actions")}
+                      >
+                        {statusOptions
+                          .filter((opt) => opt.status !== del.status)
+                          .map((opt) => (
+                            <button
+                              key={opt.status}
+                              type="button"
+                              role="menuitem"
+                              className="pp-ov-menu-item"
+                              onClick={() => {
+                                setOpenMenu(null);
+                                void onPatchLedger({
+                                  upsertDeliverables: [{ id: del.id, label: del.label, status: opt.status }],
+                                });
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        <div className="pp-ov-menu-sep" role="separator" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="pp-ov-menu-item"
+                          data-destructive="true"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            void onPatchLedger({ removeDeliverableIds: [del.id] });
+                          }}
+                        >
+                          {tr("移除", "Remove")}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                );
-              })}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 4. Subtasks Section (only shown when multi-agent subtasks exist) */}
+      {subtaskCount > 0 && (
+        <section className="pp-ov-section" ref={subtasksSectionRef} aria-label={tr("子任务", "Subtasks")}>
+          <button
+            type="button"
+            className="pp-ov-fold-header"
+            aria-expanded={subtasksExpanded}
+            onClick={() => setSubtasksExpanded((v) => !v)}
+          >
+            <DisclosureChevron open={subtasksExpanded} />
+            <span className="pp-ov-sec-title">{tr("子任务", "Subtasks")}</span>
+            <span className="pp-ov-sec-count">{subtaskCountLabel || String(subtaskCount)}</span>
+            {hasRunningSubtask && (
+              <span className="pp-ledger-dot" data-tone="busy" aria-hidden="true" />
+            )}
+          </button>
+          {subtasksExpanded && (
+            <div className="pp-ov-subtasks-body">
+              {renderSubtasks()}
             </div>
           )}
-        </div>
+        </section>
       )}
 
-      {/* Tab 3: 子任务 */}
-      {effectiveTab === "subtasks" && (
-        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("子任务", "Subtasks")}>
-          <div className="pp-xray-card">
-            {renderSubtasks()}
+      {/* 5. Collapsible Task Info Section */}
+      <section className="pp-ov-section" ref={infoSectionRef} aria-label={tr("任务信息", "Task Info")}>
+        <button
+          type="button"
+          className="pp-ov-fold-header"
+          aria-expanded={infoExpanded}
+          onClick={() => setInfoExpandedOverride(!infoExpanded)}
+        >
+          <DisclosureChevron open={infoExpanded} />
+          <span className="pp-ov-sec-title">{tr("任务信息", "Task Info")}</span>
+          {!infoExpanded && taskInfoSummary && (
+            <span className="pp-ov-fold-preview">{taskInfoSummary}</span>
+          )}
+        </button>
+        {infoExpanded && (
+          <div className="pp-ov-info-body">
+            {renderTaskInfo()}
           </div>
-        </div>
-      )}
-
-      {/* Tab 4: 信息（任务元数据与管理操作） */}
-      {effectiveTab === "info" && (
-        <div className="pp-overview-pane" role="tabpanel" aria-label={tr("信息", "Info")}>
-          {renderTaskInfo()}
-        </div>
-      )}
+        )}
+      </section>
     </div>
   );
 }
