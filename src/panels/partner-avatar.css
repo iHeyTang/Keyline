@@ -6,6 +6,8 @@
   position: relative;
   flex: none;
   display: inline-grid;
+  grid-template-columns: 100%;
+  grid-template-rows: 100%;
   place-items: center;
   border-radius: 9px;
   background: var(--pp-mofli-badge-bg, #f4f4f1);
@@ -21,6 +23,8 @@
   display: block;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   overflow: visible;
   pointer-events: none;
 }
@@ -155,8 +159,115 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent);
 }
 
-.pp-mofli-avatar .pp-conv-dot {
+/* Self-contained status indicator dot & fallback monogram so PartnerAvatar never
+   depends on desktop desk-shell.css (prevents .pp-conv-dot from entering grid flow). */
+.pp-conv-avatar {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--pp-surface-subtle, var(--m-surface-subtle, #f4f4f1));
+  color: var(--keyline-text-secondary, #686a70);
+  font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, sans-serif);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  box-sizing: border-box;
+  vertical-align: middle;
+}
+
+.pp-conv-avatar[data-size="xs"] {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 9px;
+}
+
+.pp-conv-avatar[data-size="sm"] {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+.pp-conv-avatar[data-size="md"] {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.pp-conv-avatar[data-size="lg"] {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  font-size: 20px;
+}
+
+.pp-mofli-avatar .pp-conv-dot,
+.pp-conv-avatar .pp-conv-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--pp-paper-bg, var(--m-canvas, #ffffff));
+  background: var(--keyline-text-secondary, #686a70);
   z-index: 2;
+  pointer-events: none;
+}
+
+.pp-mofli-avatar .pp-conv-dot[data-state="ready"],
+.pp-conv-avatar .pp-conv-dot[data-state="ready"] {
+  display: none;
+}
+
+.pp-mofli-avatar .pp-conv-dot[data-state="busy"],
+.pp-conv-avatar .pp-conv-dot[data-state="busy"] {
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  box-shadow:
+    0 0 0 1.5px var(--pp-paper-bg, var(--m-canvas, #ffffff)),
+    0 0 0 3px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6)) 22%, transparent);
+}
+
+.pp-mofli-avatar .pp-conv-dot[data-state="busy"]::after,
+.pp-conv-avatar .pp-conv-dot[data-state="busy"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  opacity: 0;
+  animation: pp-mofli-dot-pulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes pp-mofli-dot-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.52;
+  }
+  72%,
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-mofli-avatar .pp-conv-dot[data-state="busy"]::after,
+  .pp-conv-avatar .pp-conv-dot[data-state="busy"]::after {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+.pp-mofli-avatar .pp-conv-dot[data-state="offline"],
+.pp-conv-avatar .pp-conv-dot[data-state="offline"] {
+  background: var(--pp-ink-faint, rgba(104, 106, 112, 0.48));
 }
 
 .pp-mofli-scene-badge {

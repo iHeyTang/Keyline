@@ -11,6 +11,7 @@ import {
   buildMobilePartnerRows,
   computeMobileSheetStatusBarColor,
   describeMobileMatterStatus,
+  detectMobileInstallEnvironment,
   filterMobileMatters,
   formatMobileBytes,
   formatMobileTime,
@@ -83,6 +84,8 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(partnersSrc, /PartnerAvatar/, "mobile partners list must reuse Desktop Mofli PartnerAvatar");
   assert.match(tasksSrc, /MatterStatusGlyph/, "mobile tasks list must reuse Desktop MatterStatusGlyph");
   const primitivesSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePrimitives.tsx"), "utf8");
+  const approvalsTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileApprovalsTab.tsx"), "utf8");
+  const partnerAvatarCss = fs.readFileSync(path.join(repoRoot, "src/panels/partner-avatar.css"), "utf8");
   const themeRuntimeSrc = fs.readFileSync(path.join(repoRoot, "src/shared/theme-runtime.ts"), "utf8");
   assert.match(mobileCss, /\.m-tabbar\b/);
   assert.match(mobileCss, /\.m-tab-btn\.is-active\s*\{\s*color:\s*var\(--m-accent\);\s*\}/, "active tab must use crisp theme accent color with zero background tile");
@@ -91,6 +94,10 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(primitivesSrc, /setMetaThemeColorOverride/, "bottom sheet must sync iOS status bar theme-color with its backdrop scrim");
   assert.match(themeRuntimeSrc, /el\.remove\(\)/, "theme-runtime must remove static duplicate meta[name=theme-color] tags so iOS honors live updates");
   assert.match(mobileCss, /data-mobile-sheet-open="true"/, "root html/body must sync overscroll & status-bar color when a sheet is open");
+  assert.match(partnerAvatarCss, /\.pp-mofli-avatar\s+\.pp-conv-dot[\s\S]*position:\s*absolute/, "PartnerAvatar dot must be self-contained position:absolute so busy avatars never squish");
+  assert.match(partnerAvatarCss, /grid-template-rows:\s*100%/, "PartnerAvatar grid must lock row height so children cannot compress the Mofli canvas");
+  assert.match(approvalsTabSrc, /MobileBottomSheet/, "Approvals tab must list compact rows and open details in a Bottom Sheet on demand");
+  assert.match(approvalsTabSrc, /m-flat-list/, "Approvals tab must render a compact flat list instead of expanded detail cards");
   assert.match(mobileCss, /\.m-navbar\b/);
   assert.match(mobileCss, /\.m-sheet\b/);
   assert.match(mobileCss, /\.m-pushed-page\b/);
@@ -221,6 +228,11 @@ test("mobile formatting and URL sanitization helpers handle edge cases safely", 
   assert.equal(computeMobileSheetStatusBarColor("#ffffff", false), "#a4a5a6");
   assert.equal(computeMobileSheetStatusBarColor("#1c1c1e", true), "#0d0d0e");
   assert.equal(computeMobileSheetStatusBarColor("#f7f4ee", false), "#9f9e9c");
+  assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", true), "standalone");
+  assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50", false), "in_app_browser");
+  assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", false), "ios_safari");
+  assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.0.0 Mobile/15E148 Safari/604.1", false), "ios_other");
+  assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36", false), "android_browser");
 });
 
 test("legacy shared mobile drawer helpers remain intact for desktop components", () => {

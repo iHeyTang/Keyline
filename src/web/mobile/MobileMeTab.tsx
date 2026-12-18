@@ -7,9 +7,8 @@ import type { CloudDevice } from "../cloud-bridge.ts";
 import {
   formatMobileTime,
   formatPlatformLabel,
-  isIosSafariBrowser,
-  isStandalonePwaDisplay,
 } from "./mobile-helpers.ts";
+import type { MobilePwaInstallGuideState } from "./MobileInstallGuide.tsx";
 import {
   ChevronRightIcon,
   ComputerIcon,
@@ -22,9 +21,11 @@ import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileMeTab({
   store,
+  installGuide,
   onOpenOrgSwitcher,
 }: {
   store: MobileWorkspaceStore;
+  installGuide: MobilePwaInstallGuideState;
   onOpenOrgSwitcher: () => void;
 }) {
   const { tr, preference, setPreference } = useI18n();
@@ -35,8 +36,6 @@ export function MobileMeTab({
 
   const session = store.bridge.session;
   const wsStatus = store.bridge.wsStatus;
-  const standalone = isStandalonePwaDisplay();
-  const iosSafari = isIosSafariBrowser();
 
   const handleConfirmLogout = async () => {
     setBusyAction(true);
@@ -305,21 +304,34 @@ export function MobileMeTab({
           </div>
 
           {/* PWA Add to Home Screen Tip */}
-          {!standalone && (
-            <div className="m-pwa-card">
-              <strong>{tr("添加到手机主屏幕（推荐）", "Install as Mobile App")}</strong>
-              <p>
-                {iosSafari
-                  ? tr(
-                      "在 iPhone Safari 点击底部「分享」按钮，选择「添加到主屏幕」，即可全屏启动并获得原生 App 体验。",
-                      "In iPhone Safari, tap Share → Add to Home Screen for a full-screen native app experience.",
-                    )
-                  : tr(
-                      "在浏览器菜单中选择「添加到主屏幕 / 安装应用」，即可全屏免地址栏使用 Keyline 移动工作台。",
-                      "Choose “Add to Home Screen” or “Install App” from your browser menu to launch full-screen.",
-                    )}
-              </p>
-            </div>
+          {!installGuide.isStandalone && (
+            <button
+              type="button"
+              className="m-pwa-card is-interactive"
+              onClick={() => {
+                if (installGuide.canNativeInstall) {
+                  void installGuide.triggerNativeInstall();
+                } else {
+                  installGuide.openGuide();
+                }
+              }}
+            >
+              <div className="m-pwa-card-body">
+                <strong>{tr("添加到手机桌面（推荐）", "Add to Home Screen")}</strong>
+                <p>
+                  {installGuide.canNativeInstall
+                    ? tr(
+                        "一键将 Keyline 安装到手机桌面，全屏免地址栏启动。",
+                        "Install Keyline to your Home Screen in one tap for a full-screen experience.",
+                      )
+                    : tr(
+                        "查看添加步骤，将 Keyline 放到手机桌面像原生 App 一样全屏使用。",
+                        "See quick steps to add Keyline to your Home Screen and launch full-screen.",
+                      )}
+                </p>
+              </div>
+              <ChevronRightIcon />
+            </button>
           )}
 
           {/* Sign Out */}

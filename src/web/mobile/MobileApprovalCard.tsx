@@ -18,12 +18,16 @@ export function MobileApprovalCard({
   approval,
   store,
   compact = false,
+  inSheet = false,
   onOpenMatter,
+  onResolved,
 }: {
   approval: ApprovalRequest;
   store: MobileWorkspaceStore;
   compact?: boolean;
+  inSheet?: boolean;
   onOpenMatter?: (taskId: string) => void;
+  onResolved?: () => void;
 }) {
   const { tr } = useI18n();
   const detail = useMemo(() => extractApprovalDetailSummary(approval), [approval]);
@@ -77,6 +81,7 @@ export function MobileApprovalCard({
         ...(chosenOptionId ? { chosenOptionId } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
       });
+      onResolved?.();
     } catch (err) {
       store.showToast(
         err instanceof Error ? err.message : tr("提交审批失败，请稍后重试", "Failed to resolve approval"),
@@ -88,7 +93,7 @@ export function MobileApprovalCard({
   };
 
   return (
-    <article className="m-approval-card">
+    <article className={`m-approval-card${inSheet ? " is-in-sheet" : ""}`}>
       <div className="m-approval-top">
         <div className="m-approval-tags">
           <span className={`m-pill ${isSecretInput ? "is-danger" : "is-warn"}`}>{kindLabel}</span>
