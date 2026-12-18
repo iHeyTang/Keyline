@@ -336,6 +336,12 @@ export class WorkspaceStore {
         color TEXT NOT NULL DEFAULT '#18181b',
         workspace_dir TEXT,
         state_dir TEXT,
+        cloud_space_id TEXT,
+        cloud_server_url TEXT,
+        cloud_space_role TEXT,
+        cloud_member_count INTEGER,
+        cloud_space_detached INTEGER NOT NULL DEFAULT 0,
+        cloud_space_synced_at INTEGER,
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -363,6 +369,7 @@ export class WorkspaceStore {
         avatar_json TEXT NOT NULL,
         runtime_provider_id TEXT NOT NULL DEFAULT '',
         runtime_override_json TEXT,
+        fallback_runtime_provider_ids_json TEXT NOT NULL DEFAULT '[]',
         system_prompt TEXT NOT NULL DEFAULT '',
         default_cwd TEXT,
         workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
@@ -378,6 +385,12 @@ export class WorkspaceStore {
         sort_order INTEGER,
         is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+        role_title TEXT NOT NULL DEFAULT '',
+        reports_to_agent_id TEXT,
+        context_rules_json TEXT NOT NULL DEFAULT '{}',
+        is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
+        monthly_budget_usd REAL,
+        org_id TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
@@ -392,6 +405,7 @@ export class WorkspaceStore {
         guardrails_json TEXT NOT NULL,
         pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+        org_id TEXT,
         last_activity_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -486,8 +500,11 @@ export class WorkspaceStore {
         title TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         kind TEXT NOT NULL CHECK(kind IN ('agent_prompt', 'extension', 'transform_copy')),
+        slash_slug TEXT,
+        default_mode TEXT NOT NULL DEFAULT 'chat',
         agent_id TEXT,
         channel_id TEXT,
+        project_id TEXT,
         prompt_template TEXT,
         auto_send INTEGER NOT NULL DEFAULT 1,
         extension_id TEXT,
@@ -497,6 +514,8 @@ export class WorkspaceStore {
         show_in_context INTEGER NOT NULL DEFAULT 1,
         accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'folder', 'none')),
         accept_extensions_json TEXT NOT NULL DEFAULT '[]',
+        match_apps_json TEXT NOT NULL DEFAULT '[]',
+        match_url_patterns_json TEXT NOT NULL DEFAULT '[]',
         pinned INTEGER NOT NULL DEFAULT 1,
         sort_order INTEGER NOT NULL DEFAULT 100,
         is_builtin INTEGER NOT NULL DEFAULT 0,
@@ -504,143 +523,6 @@ export class WorkspaceStore {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
-      CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
-
-      CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
-      CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
-      CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
-      CREATE INDEX IF NOT EXISTS task_reviews_task_idx ON task_reviews(task_id, round);
-      CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
-    `);
-    const agentCols = this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[];
-    const quickActionCols = this.db.prepare("PRAGMA table_info(quick_actions)").all() as { name: string }[];
-    if (!quickActionCols.some(({ name }) => name === "slash_slug")) {
-      this.db.exec("ALTER TABLE quick_actions ADD COLUMN slash_slug TEXT");
-    }
-    if (!quickActionCols.some(({ name }) => name === "default_mode")) {
-      this.db.exec("ALTER TABLE quick_actions ADD COLUMN default_mode TEXT NOT NULL DEFAULT 'chat'");
-    }
-    if (!quickActionCols.some(({ name }) => name === "accept_extensions_json")) {
-      this.db.exec("ALTER TABLE quick_actions ADD COLUMN accept_extensions_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    const quickActionsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'quick_actions'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (quickActionsDdl && (!quickActionsDdl.includes("'file'") || !quickActionsDdl.includes("'folder'"))) {
-      this.db.exec(`
-        CREATE TABLE quick_actions_v3 (
-          id TEXT PRIMARY KEY,
-          title TEXT NOT NULL,
-          description TEXT NOT NULL DEFAULT '',
-          kind TEXT NOT NULL CHECK(kind IN ('agent_prompt', 'extension', 'transform_copy')),
-          slash_slug TEXT,
-          default_mode TEXT NOT NULL DEFAULT 'chat',
-          agent_id TEXT,
-          channel_id TEXT,
-          prompt_template TEXT,
-          auto_send INTEGER NOT NULL DEFAULT 1,
-          extension_id TEXT,
-          open_in_window INTEGER NOT NULL DEFAULT 0,
-          transform TEXT,
-          show_in_launcher INTEGER NOT NULL DEFAULT 1,
-          show_in_context INTEGER NOT NULL DEFAULT 1,
-          accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'folder', 'none')),
-          accept_extensions_json TEXT NOT NULL DEFAULT '[]',
-          pinned INTEGER NOT NULL DEFAULT 1,
-          sort_order INTEGER NOT NULL DEFAULT 100,
-          is_builtin INTEGER NOT NULL DEFAULT 0,
-          created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
-        ) STRICT;
-        INSERT INTO quick_actions_v3
-          (id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
-           extension_id, open_in_window, transform, show_in_launcher, show_in_context,
-           accepts_input, accept_extensions_json, pinned, sort_order, is_builtin, created_at, updated_at)
-        SELECT id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
-           extension_id, open_in_window, transform, show_in_launcher, show_in_context,
-           accepts_input, accept_extensions_json, pinned, sort_order, is_builtin, created_at, updated_at
-        FROM quick_actions;
-        DROP TABLE quick_actions;
-        ALTER TABLE quick_actions_v3 RENAME TO quick_actions;
-        CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
-      `);
-    }
-    if (!agentCols.some(({ name }) => name === "role_title")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN role_title TEXT NOT NULL DEFAULT ''");
-    }
-    if (!agentCols.some(({ name }) => name === "reports_to_agent_id")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN reports_to_agent_id TEXT");
-    }
-    if (!agentCols.some(({ name }) => name === "context_rules_json")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN context_rules_json TEXT NOT NULL DEFAULT '{}'");
-    }
-    if (!agentCols.some(({ name }) => name === "is_secretary")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1))");
-    }
-    if (!agentCols.some(({ name }) => name === "monthly_budget_usd")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN monthly_budget_usd REAL");
-    }
-
-    // Upgrade legacy agent_mailbox table to v5 CHECK constraint & root_task_id/metadata_json columns.
-    const mailboxDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_mailbox'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (mailboxDdl && (!mailboxDdl.includes("failure_report") || !mailboxDdl.includes("root_task_id"))) {
-      this.db.exec(`
-        CREATE TABLE agent_mailbox_v5 (
-          id TEXT PRIMARY KEY,
-          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-          task_id TEXT REFERENCES background_tasks(id),
-          root_task_id TEXT REFERENCES background_tasks(id),
-          from_agent_id TEXT REFERENCES agents(id),
-          to_agent_id TEXT REFERENCES agents(id),
-          kind TEXT NOT NULL CHECK(kind IN ('delegate', 'question', 'answer', 'handoff', 'review_request', 'review_verdict', 'status', 'failure_report', 'recovery_action', 'escalation', 'boss_instruction')),
-          subject TEXT NOT NULL,
-          body TEXT NOT NULL,
-          artifact_ids_json TEXT NOT NULL DEFAULT '[]',
-          metadata_json TEXT NOT NULL DEFAULT '{}',
-          read_at INTEGER,
-          hop_count INTEGER NOT NULL DEFAULT 0,
-          created_at INTEGER NOT NULL
-        ) STRICT;
-        INSERT INTO agent_mailbox_v5
-          (id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, metadata_json, read_at, hop_count, created_at)
-        SELECT id, channel_id, task_id, NULL, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, '{}', read_at, hop_count, created_at
-        FROM agent_mailbox;
-        DROP TABLE agent_mailbox;
-        ALTER TABLE agent_mailbox_v5 RENAME TO agent_mailbox;
-      `);
-    }
-
-    // Upgrade legacy approval_requests table to v5 structured Decision Cards.
-    const approvalDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (approvalDdl && (!approvalDdl.includes("owner_escalation") || !approvalDdl.includes("options_json"))) {
-      this.db.exec(`
-        CREATE TABLE approval_requests_v5 (
-          id TEXT PRIMARY KEY,
-          channel_id TEXT NOT NULL REFERENCES channels(id),
-          task_id TEXT REFERENCES background_tasks(id),
-          root_task_id TEXT REFERENCES background_tasks(id),
-          run_id TEXT REFERENCES runs(id),
-          agent_id TEXT NOT NULL REFERENCES agents(id),
-          action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input', 'capability_grant')),
-          title TEXT NOT NULL,
-          summary TEXT NOT NULL DEFAULT '',
-          attempted_json TEXT NOT NULL DEFAULT '[]',
-          options_json TEXT NOT NULL DEFAULT '[]',
-          chosen_option_id TEXT,
-          detail_json TEXT NOT NULL,
-          status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
-          decision_note TEXT,
-          created_at INTEGER NOT NULL,
-          resolved_at INTEGER
-        ) STRICT;
-        INSERT INTO approval_requests_v5
-          (id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title, summary, attempted_json, options_json, chosen_option_id, detail_json, status, decision_note, created_at, resolved_at)
-        SELECT id, channel_id, task_id, NULL, run_id, agent_id, action_kind, title, '', '[]', '[]', NULL, detail_json, status, decision_note, created_at, resolved_at
-        FROM approval_requests;
-        DROP TABLE approval_requests;
-        ALTER TABLE approval_requests_v5 RENAME TO approval_requests;
-      `);
-    }
-
-    this.db.exec(`
       CREATE TABLE IF NOT EXISTS tool_registry (
         id TEXT PRIMARY KEY,
         slug TEXT NOT NULL UNIQUE,
@@ -656,6 +538,11 @@ export class WorkspaceStore {
         output_schema_json TEXT NOT NULL DEFAULT '{}',
         permissions_json TEXT NOT NULL DEFAULT '[]',
         context_rules_json TEXT,
+        project_id TEXT,
+        scope_mode TEXT NOT NULL DEFAULT 'global',
+        keywords_json TEXT,
+        triggers_json TEXT,
+        default_window_size_json TEXT,
         show_in_launcher INTEGER NOT NULL DEFAULT 1 CHECK(show_in_launcher IN (0, 1)),
         enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
         human_run_count INTEGER NOT NULL DEFAULT 0,
@@ -691,7 +578,6 @@ export class WorkspaceStore {
         fallback_markdown TEXT,
         created_at INTEGER NOT NULL
       ) STRICT;
-      CREATE INDEX IF NOT EXISTS idx_tool_embeds_created_at ON tool_embeds(created_at);
 
       CREATE TABLE IF NOT EXISTS mcp_servers (
         id TEXT PRIMARY KEY,
@@ -731,6 +617,7 @@ export class WorkspaceStore {
         scope_key TEXT NOT NULL,
         channel_id TEXT REFERENCES channels(id),
         root_task_id TEXT REFERENCES background_tasks(id),
+        org_id TEXT,
         doc_key TEXT NOT NULL,
         title TEXT NOT NULL,
         kind TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('plan', 'review', 'spec', 'doc')),
@@ -766,10 +653,16 @@ export class WorkspaceStore {
       CREATE TABLE IF NOT EXISTS task_projects (
         id TEXT PRIMARY KEY,
         org_id TEXT NOT NULL,
+        slug TEXT NOT NULL DEFAULT '',
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
+        instructions TEXT NOT NULL DEFAULT '',
         color TEXT NOT NULL DEFAULT '#2563eb',
         default_cwd TEXT,
+        wiki_dir TEXT,
+        reference_paths_json TEXT NOT NULL DEFAULT '[]',
+        context_urls_json TEXT NOT NULL DEFAULT '[]',
+        pinned_doc_ids_json TEXT NOT NULL DEFAULT '[]',
         default_agent_id TEXT,
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         sort_order INTEGER NOT NULL DEFAULT 0,
@@ -777,437 +670,34 @@ export class WorkspaceStore {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
-      CREATE INDEX IF NOT EXISTS task_projects_org_idx ON task_projects(org_id, archived, sort_order ASC, created_at ASC);
-
+      CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
+      CREATE INDEX IF NOT EXISTS quick_actions_project_idx ON quick_actions(project_id, pinned DESC, sort_order ASC, created_at ASC);
+      CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
+      CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
+      CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS task_reviews_task_idx ON task_reviews(task_id, round);
       CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
       CREATE INDEX IF NOT EXISTS approval_requests_root_idx ON approval_requests(root_task_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_tool_embeds_created_at ON tool_embeds(created_at);
+      CREATE INDEX IF NOT EXISTS task_projects_org_idx ON task_projects(org_id, archived, sort_order ASC, created_at ASC);
       CREATE INDEX IF NOT EXISTS tool_registry_source_idx ON tool_registry(source_kind, enabled, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS tool_registry_project_idx ON tool_registry(project_id, enabled, updated_at DESC);
       CREATE INDEX IF NOT EXISTS tool_drafts_status_idx ON tool_drafts(status, updated_at DESC);
       CREATE INDEX IF NOT EXISTS usage_ledger_root_idx ON usage_ledger(root_task_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS matter_docs_channel_idx ON matter_documents(channel_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS matter_docs_root_idx ON matter_documents(root_task_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS matter_docs_status_idx ON matter_documents(kind, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS matter_docs_org_idx ON matter_documents(org_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS matter_doc_revs_idx ON matter_document_revisions(document_id, revision DESC);
       CREATE INDEX IF NOT EXISTS organizations_order_idx ON organizations(archived, updated_at DESC);
-    `);
-
-    const orgCols = this.db.prepare("PRAGMA table_info(organizations)").all() as { name: string }[];
-    if (!orgCols.some(({ name }) => name === "workspace_dir")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN workspace_dir TEXT");
-    }
-    if (!orgCols.some(({ name }) => name === "state_dir")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN state_dir TEXT");
-    }
-    const orgCloudCols = this.db.prepare("PRAGMA table_info(organizations)").all() as { name: string }[];
-    if (!orgCloudCols.some(({ name }) => name === "cloud_space_id")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_id TEXT");
-    }
-    if (!orgCloudCols.some(({ name }) => name === "cloud_server_url")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_server_url TEXT");
-    }
-    if (!orgCloudCols.some(({ name }) => name === "cloud_space_role")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_role TEXT");
-    }
-    if (!orgCloudCols.some(({ name }) => name === "cloud_member_count")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_member_count INTEGER");
-    }
-    if (!orgCloudCols.some(({ name }) => name === "cloud_space_detached")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_detached INTEGER NOT NULL DEFAULT 0");
-    }
-    if (!orgCloudCols.some(({ name }) => name === "cloud_space_synced_at")) {
-      this.db.exec("ALTER TABLE organizations ADD COLUMN cloud_space_synced_at INTEGER");
-    }
-    this.db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS organizations_cloud_space_uniq
         ON organizations(COALESCE(cloud_server_url, ''), cloud_space_id)
         WHERE cloud_space_id IS NOT NULL AND archived = 0;
-    `);
-
-    const mcpCols = this.db.prepare("PRAGMA table_info(mcp_servers)").all() as { name: string }[];
-    if (!mcpCols.some(({ name }) => name === "env_json")) {
-      this.db.exec("ALTER TABLE mcp_servers ADD COLUMN env_json TEXT NOT NULL DEFAULT '{}'");
-    }
-    if (!mcpCols.some(({ name }) => name === "headers_json")) {
-      this.db.exec("ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'");
-    }
-
-    const ensureOrgCol = (table: string) => {
-      const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-      if (!cols.some(({ name }) => name === "org_id")) {
-        this.db.exec(`ALTER TABLE ${table} ADD COLUMN org_id TEXT`);
-      }
-    };
-    ensureOrgCol("agents");
-    ensureOrgCol("channels");
-    ensureOrgCol("matter_documents");
-    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'goals'").get()) {
-      this.db.exec("UPDATE goals SET parent_goal_id = NULL; DROP TABLE IF EXISTS goals;");
-    }
-    this.db.exec(`
       CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
       CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
-      CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
-      CREATE INDEX IF NOT EXISTS matter_docs_org_idx ON matter_documents(org_id, updated_at DESC);
-      UPDATE matter_documents
-      SET status = 'draft'
-      WHERE kind != 'plan' AND status IN ('proposed', 'approved', 'changes_requested');
     `);
-    const agentSafetyCols = this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[];
-    if (!agentSafetyCols.some(({ name }) => name === "fallback_runtime_provider_ids_json")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN fallback_runtime_provider_ids_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    const projectCols = this.db.prepare("PRAGMA table_info(task_projects)").all() as { name: string }[];
-    if (!projectCols.some(({ name }) => name === "slug")) {
-      this.db.exec("ALTER TABLE task_projects ADD COLUMN slug TEXT NOT NULL DEFAULT ''");
-    }
-    if (!projectCols.some(({ name }) => name === "instructions")) {
-      this.db.exec("ALTER TABLE task_projects ADD COLUMN instructions TEXT NOT NULL DEFAULT ''");
-    }
-    if (!projectCols.some(({ name }) => name === "wiki_dir")) {
-      this.db.exec("ALTER TABLE task_projects ADD COLUMN wiki_dir TEXT");
-    }
-    if (!projectCols.some(({ name }) => name === "reference_paths_json")) {
-      this.db.exec("ALTER TABLE task_projects ADD COLUMN reference_paths_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    if (!projectCols.some(({ name }) => name === "context_urls_json")) {
-      this.db.exec("ALTER TABLE task_projects ADD COLUMN context_urls_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    if (!projectCols.some(({ name }) => name === "pinned_doc_ids_json")) {
-      this.db.exec("ALTER TABLE task_projects ADD COLUMN pinned_doc_ids_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    if (!agentSafetyCols.some(({ name }) => name === "execution_safety_mode")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'");
-    }
-    if (!agentSafetyCols.some(({ name }) => name === "sort_order")) {
-      this.db.exec("ALTER TABLE agents ADD COLUMN sort_order INTEGER");
-    }
-    const toolCols = this.db.prepare("PRAGMA table_info(tool_registry)").all() as { name: string }[];
-    if (!toolCols.some(({ name }) => name === "project_id")) {
-      this.db.exec("ALTER TABLE tool_registry ADD COLUMN project_id TEXT");
-    }
-    if (!toolCols.some(({ name }) => name === "scope_mode")) {
-      this.db.exec("ALTER TABLE tool_registry ADD COLUMN scope_mode TEXT NOT NULL DEFAULT 'global'");
-    }
-    if (!toolCols.some(({ name }) => name === "keywords_json")) {
-      this.db.exec("ALTER TABLE tool_registry ADD COLUMN keywords_json TEXT");
-    }
-    if (!toolCols.some(({ name }) => name === "triggers_json")) {
-      this.db.exec("ALTER TABLE tool_registry ADD COLUMN triggers_json TEXT");
-    }
-    if (!toolCols.some(({ name }) => name === "default_window_size_json")) {
-      this.db.exec("ALTER TABLE tool_registry ADD COLUMN default_window_size_json TEXT");
-    }
-    this.db.exec(`
-      UPDATE tool_registry SET scope_mode = 'project' WHERE project_id IS NOT NULL AND scope_mode = 'global';
-      UPDATE tool_registry SET scope_mode = 'global', project_id = NULL WHERE source_kind = 'builtin' AND (scope_mode != 'global' OR project_id IS NOT NULL);
-    `);
-    const qaScopedCols = this.db.prepare("PRAGMA table_info(quick_actions)").all() as { name: string }[];
-    if (!qaScopedCols.some(({ name }) => name === "project_id")) {
-      this.db.exec("ALTER TABLE quick_actions ADD COLUMN project_id TEXT");
-    }
-    if (!qaScopedCols.some(({ name }) => name === "match_apps_json")) {
-      this.db.exec("ALTER TABLE quick_actions ADD COLUMN match_apps_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    if (!qaScopedCols.some(({ name }) => name === "match_url_patterns_json")) {
-      this.db.exec("ALTER TABLE quick_actions ADD COLUMN match_url_patterns_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    this.db.exec(`
-      CREATE INDEX IF NOT EXISTS tool_registry_project_idx ON tool_registry(project_id, enabled, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS quick_actions_project_idx ON quick_actions(project_id, pinned DESC, sort_order ASC, created_at ASC);
-    `);
-  }
-
-  /**
-   * Executes a table-rebuild migration with `PRAGMA foreign_keys = OFF` outside any
-   * transaction and restores the previous pragma value afterwards.
-   */
-  private withForeignKeysDisabled(fn: () => void) {
-    const row = this.db.prepare("PRAGMA foreign_keys").get() as { foreign_keys?: number } | undefined;
-    const wasEnabled = Number(row?.foreign_keys ?? 0) !== 0;
-    if (wasEnabled) this.db.exec("PRAGMA foreign_keys = OFF;");
-    try {
-      fn();
-    } finally {
-      if (wasEnabled) this.db.exec("PRAGMA foreign_keys = ON;");
-    }
-  }
-
-  /**
-   * Rebuilds legacy `runtime_providers` and `agents` tables to drop `builtin_api`
-   * and allow unbound `runtime_provider_id = ''` on agents without FK breakage.
-   * Must be called outside an active transaction.
-   */
-  ensureExternalOnlyRuntimeSchema() {
-    this.withForeignKeysDisabled(() => {
-      const provDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runtime_providers'").get() as { sql?: string } | undefined)?.sql ?? "");
-      if (provDdl && provDdl.includes("builtin_api")) {
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_sessions'").get()) {
-            this.db.exec(`
-              DELETE FROM channel_sessions
-              WHERE runtime_provider_id = 'builtin-api'
-                 OR runtime_provider_id IN (SELECT id FROM runtime_providers WHERE kind = 'builtin_api')
-            `);
-          }
-          this.db.exec(`
-            DROP TABLE IF EXISTS runtime_providers_v12;
-            CREATE TABLE runtime_providers_v12 (
-              id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              kind TEXT NOT NULL CHECK(kind IN ('acp_local', 'cli_process')),
-              preset TEXT,
-              command TEXT,
-              config_json TEXT NOT NULL,
-              available INTEGER NOT NULL DEFAULT 0 CHECK(available IN (0, 1)),
-              detected_version TEXT,
-              last_checked_at INTEGER,
-              created_at INTEGER NOT NULL,
-              updated_at INTEGER NOT NULL
-            ) STRICT;
-            INSERT INTO runtime_providers_v12 (
-              id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
-            )
-            SELECT
-              id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
-            FROM runtime_providers
-            WHERE kind IN ('acp_local', 'cli_process') AND id != 'builtin-api';
-            DROP TABLE runtime_providers;
-            ALTER TABLE runtime_providers_v12 RENAME TO runtime_providers;
-          `);
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
-      }
-
-      const hasProvidersTable = Boolean(
-        this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_providers'").get(),
-      );
-      const agentsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
-      const needsAgentsRebuild = Boolean(
-        agentsDdl && (
-          /REFERENCES\s+runtime_providers\s*\(\s*id\s*\)/i.test(agentsDdl)
-          || (agentsDdl.includes("execution_safety_mode") && !agentsDdl.includes("'auto_approve'"))
-        ),
-      );
-      if (needsAgentsRebuild) {
-        const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
-        const has = (name: string) => cols.includes(name);
-        const providerExpr = hasProvidersTable
-          ? `CASE
-              WHEN runtime_provider_id = 'builtin-api'
-                OR (runtime_provider_id != '' AND runtime_provider_id NOT IN (SELECT id FROM runtime_providers))
-              THEN ''
-              ELSE runtime_provider_id
-            END`
-          : `CASE WHEN runtime_provider_id = 'builtin-api' THEN '' ELSE runtime_provider_id END`;
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          this.db.exec(`
-            DROP TABLE IF EXISTS agents_v12;
-            CREATE TABLE agents_v12 (
-              id TEXT PRIMARY KEY,
-              slug TEXT NOT NULL,
-              name TEXT NOT NULL,
-              description TEXT NOT NULL,
-              avatar_json TEXT NOT NULL,
-              runtime_provider_id TEXT NOT NULL DEFAULT '',
-              runtime_override_json TEXT,
-              system_prompt TEXT NOT NULL DEFAULT '',
-              default_cwd TEXT,
-              workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
-                CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
-              skill_ids_json TEXT NOT NULL DEFAULT '[]',
-              extension_ids_json TEXT NOT NULL DEFAULT '[]',
-              mcp_policy_json TEXT NOT NULL,
-              memory_mode TEXT NOT NULL DEFAULT 'shared_global'
-                CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
-              execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
-                CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'auto_approve', 'full_auto')),
-              max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
-              is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
-              archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
-              created_at INTEGER NOT NULL,
-              updated_at INTEGER NOT NULL,
-              role_title TEXT NOT NULL DEFAULT '',
-              reports_to_agent_id TEXT,
-              context_rules_json TEXT NOT NULL DEFAULT '{}',
-              is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
-              monthly_budget_usd REAL,
-              sort_order INTEGER,
-              org_id TEXT
-            ) STRICT;
-            INSERT INTO agents_v12 (
-              id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
-              system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-              mcp_policy_json, memory_mode, execution_safety_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
-              role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, sort_order, org_id
-            )
-            SELECT
-              id, slug, name, description, avatar_json,
-              ${providerExpr},
-              runtime_override_json,
-              system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-              mcp_policy_json, memory_mode,
-              ${has("execution_safety_mode") ? "COALESCE(execution_safety_mode, 'approve_high_risk')" : "'approve_high_risk'"},
-              max_concurrency, is_builtin, archived, created_at, updated_at,
-              ${has("role_title") ? "COALESCE(role_title, '')" : "''"},
-              ${has("reports_to_agent_id") ? "reports_to_agent_id" : "NULL"},
-              ${has("context_rules_json") ? "COALESCE(context_rules_json, '{}')" : "'{}'"},
-              ${has("is_secretary") ? "COALESCE(is_secretary, 0)" : "0"},
-              ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
-              ${has("sort_order") ? "sort_order" : "NULL"},
-              ${has("org_id") ? "org_id" : "NULL"}
-            FROM agents;
-            DROP TABLE agents;
-            ALTER TABLE agents_v12 RENAME TO agents;
-            CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
-            CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
-          `);
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
-      } else if (agentsDdl) {
-        this.db.exec("UPDATE agents SET runtime_provider_id = '' WHERE runtime_provider_id = 'builtin-api'");
-      }
-    });
-  }
-
-  /**
-   * Rebuilds legacy `approval_requests` tables whose CHECK constraint predates
-   * `'external_send'`, `'cross_channel_history'`, `'browser_takeover'`, `'secret_input'`, and `'capability_grant'`. Must run outside an active transaction.
-   */
-  ensureApprovalActionKindsSchema() {
-    this.withForeignKeysDisabled(() => {
-      const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql?: string } | undefined)?.sql ?? "");
-      if (!ddl || ddl.includes("capability_grant")) return;
-      const cols = (this.db.prepare("PRAGMA table_info(approval_requests)").all() as { name: string }[]).map((c) => c.name);
-      const has = (name: string) => cols.includes(name);
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
-        this.db.exec(`
-          DROP TABLE IF EXISTS approval_requests_v10;
-          CREATE TABLE approval_requests_v10 (
-            id TEXT PRIMARY KEY,
-            channel_id TEXT NOT NULL REFERENCES channels(id),
-            task_id TEXT REFERENCES background_tasks(id),
-            root_task_id TEXT REFERENCES background_tasks(id),
-            run_id TEXT REFERENCES runs(id),
-            agent_id TEXT NOT NULL REFERENCES agents(id),
-            action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input', 'capability_grant')),
-            title TEXT NOT NULL,
-            summary TEXT NOT NULL DEFAULT '',
-            attempted_json TEXT NOT NULL DEFAULT '[]',
-            options_json TEXT NOT NULL DEFAULT '[]',
-            chosen_option_id TEXT,
-            detail_json TEXT NOT NULL,
-            status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
-            decision_note TEXT,
-            created_at INTEGER NOT NULL,
-            resolved_at INTEGER
-          ) STRICT;
-          INSERT INTO approval_requests_v10 (
-            id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title,
-            summary, attempted_json, options_json, chosen_option_id, detail_json, status,
-            decision_note, created_at, resolved_at
-          )
-          SELECT
-            id, channel_id, task_id, ${has("root_task_id") ? "root_task_id" : "NULL"}, run_id, agent_id, action_kind, title,
-            ${has("summary") ? "COALESCE(summary, '')" : "''"}, ${has("attempted_json") ? "COALESCE(attempted_json, '[]')" : "'[]'"},
-            ${has("options_json") ? "COALESCE(options_json, '[]')" : "'[]'"}, ${has("chosen_option_id") ? "chosen_option_id" : "NULL"},
-            detail_json, status, decision_note, created_at, resolved_at
-          FROM approval_requests;
-          DROP TABLE approval_requests;
-          ALTER TABLE approval_requests_v10 RENAME TO approval_requests;
-          CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
-          CREATE INDEX IF NOT EXISTS approval_requests_root_idx ON approval_requests(root_task_id, status, created_at DESC);
-        `);
-        this.db.exec("COMMIT");
-      } catch (error) {
-        this.db.exec("ROLLBACK");
-        throw error;
-      }
-    });
-  }
-
-  /**
-   * Rebuilds legacy `agents` tables that still have a global `slug TEXT NOT NULL UNIQUE`
-   * constraint so each organization can independently use clean slugs like `@lead` or `@coder`.
-   * Must be called outside an active transaction.
-   */
-  ensurePerOrgAgentSlugSchema() {
-    this.withForeignKeysDisabled(() => {
-      const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
-      if (!ddl || !/\bslug\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b/i.test(ddl)) return;
-      const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
-      const has = (name: string) => cols.includes(name);
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
-        this.db.exec(`
-          DROP TABLE IF EXISTS agents_v7;
-          CREATE TABLE agents_v7 (
-            id TEXT PRIMARY KEY,
-            slug TEXT NOT NULL,
-            name TEXT NOT NULL,
-            description TEXT NOT NULL,
-            avatar_json TEXT NOT NULL,
-            runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
-            runtime_override_json TEXT,
-            system_prompt TEXT NOT NULL DEFAULT '',
-            default_cwd TEXT,
-            workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
-              CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
-            skill_ids_json TEXT NOT NULL DEFAULT '[]',
-            extension_ids_json TEXT NOT NULL DEFAULT '[]',
-            mcp_policy_json TEXT NOT NULL,
-            memory_mode TEXT NOT NULL DEFAULT 'shared_global'
-              CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
-            max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
-            is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
-            archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            role_title TEXT NOT NULL DEFAULT '',
-            reports_to_agent_id TEXT,
-            context_rules_json TEXT NOT NULL DEFAULT '{}',
-            is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
-            monthly_budget_usd REAL,
-            org_id TEXT
-          ) STRICT;
-          INSERT INTO agents_v7 (
-            id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
-            system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-            mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
-            role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, org_id
-          )
-          SELECT
-            id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
-            system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-            mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
-            ${has("role_title") ? "COALESCE(role_title, '')" : "''"},
-            ${has("reports_to_agent_id") ? "reports_to_agent_id" : "NULL"},
-            ${has("context_rules_json") ? "COALESCE(context_rules_json, '{}')" : "'{}'"},
-            ${has("is_secretary") ? "COALESCE(is_secretary, 0)" : "0"},
-            ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
-            ${has("org_id") ? "org_id" : "NULL"}
-          FROM agents;
-          DROP TABLE agents;
-          ALTER TABLE agents_v7 RENAME TO agents;
-          CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
-          CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
-        `);
-        this.db.exec("COMMIT");
-      } catch (error) {
-        this.db.exec("ROLLBACK");
-        throw error;
-      }
-    });
   }
 
   migrateLegacyDataToDefaultOrgIfNeeded(at = Date.now()) {

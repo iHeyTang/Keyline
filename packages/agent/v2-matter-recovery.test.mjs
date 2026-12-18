@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
+import { LATEST_LOCAL_SCHEMA_VERSION } from "./migrations/index.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../../src/shared/matter-dag-layout.ts";
@@ -74,7 +75,7 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
   }
 
   const check = new DatabaseSync(dbPath);
-  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 10);
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, LATEST_LOCAL_SCHEMA_VERSION);
   const tables = new Set(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   assert.ok(tables.has("tool_registry"));
   assert.ok(tables.has("tool_drafts"));

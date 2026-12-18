@@ -158,6 +158,15 @@ async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: num
   if (!headers.has("X-Keyline-Locale")) {
     headers.set("X-Keyline-Locale", getLocale());
   }
+  if (!headers.has("X-Keyline-Client-Kind")) {
+    headers.set("X-Keyline-Client-Kind", "web");
+  }
+  if (!headers.has("X-Keyline-Client-Version")) {
+    headers.set("X-Keyline-Client-Version", "web-0.4.0");
+  }
+  if (!headers.has("X-Keyline-Protocol-Version")) {
+    headers.set("X-Keyline-Protocol-Version", "1");
+  }
   if (restInit.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -761,7 +770,7 @@ export class CloudWebBridge {
     }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}`;
+    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.0&protocolVersion=1`;
     let socket: WebSocket;
     try {
       socket = new WebSocket(wsUrl);

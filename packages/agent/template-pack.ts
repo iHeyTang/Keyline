@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { KEYLINE_APP_VERSION, scrubDiagnosticText } from "./diagnostics-updater.ts";
+import { assertAppVersionCompatible } from "./version-compat.ts";
 import {
   createZipArchive,
   extractZipArchive,
@@ -169,6 +170,9 @@ export interface KpackAutomationDraftEntry {
 
 export interface KpackManifestV1 {
   format: typeof KPACK_FORMAT_V1;
+  schemaVersion?: number;
+  minAppVersion?: string;
+  engines?: { keyline?: string };
   id: string;
   slug: string;
   kind: KpackTemplateKind;
@@ -1565,6 +1569,16 @@ function parseKpackZip(archiveBuf: Buffer): {
   if (manifest.format !== KPACK_FORMAT_V1 || !manifest.contents) {
     throw new Error(`不支持的模板包格式：${String((manifest as { format?: unknown }).format ?? "unknown")}。`);
   }
+  if (manifest.schemaVersion !== undefined && manifest.schemaVersion !== 1) {
+    throw new Error(
+      `该模板包需要更新版本的 Keyline（模板包格式 v${String(manifest.schemaVersion)}，当前最高支持 v1），请先升级 Keyline 后再安装。`,
+    );
+  }
+  assertAppVersionCompatible({
+    minAppVersion: manifest.minAppVersion,
+    enginesKeyline: manifest.engines?.keyline,
+    itemLabel: manifest.title || manifest.slug || "模板包",
+  });
 
   let checksumVerified = false;
   const checksumRaw = entryMap.get(KTOOL_CHECKSUMS_FILE);

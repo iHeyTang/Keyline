@@ -28,6 +28,7 @@ import {
   sidecarManagedToolsDir,
 } from "../connectors/external-connector-adapter.ts";
 import { buildExternalPlatformMeta } from "../connectors/platform-catalog.ts";
+import { assertAppVersionCompatible } from "../version-compat.ts";
 import type { ConnectorManager } from "../connectors/connector-manager.ts";
 import type {
   ConnectorDefaultPolicies,
@@ -408,6 +409,11 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     throw new Error("manifest.json 必须是合法的 JSON 对象。");
   }
 
+  if (typeof raw.schemaVersion === "number" && raw.schemaVersion > 1) {
+    throw new Error(
+      `该插件需要更新版本的 Keyline（插件格式 v${raw.schemaVersion}，当前最高支持 v1），请先升级 Keyline 后再安装。`,
+    );
+  }
   if (raw.schemaVersion !== 1) {
     throw new Error("不支持的 Keyline Plugin schemaVersion（当前仅支持 1）。");
   }
@@ -745,6 +751,18 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     : undefined;
   const i18n = sanitizePluginManifestI18n(raw.i18n);
 
+  const enginesKeyline = isPlainObject(raw.engines) && typeof raw.engines.keyline === "string"
+    ? raw.engines.keyline.trim()
+    : undefined;
+  const minAppVersion = typeof raw.minAppVersion === "string" && raw.minAppVersion.trim()
+    ? raw.minAppVersion.trim()
+    : undefined;
+  assertAppVersionCompatible({
+    minAppVersion,
+    enginesKeyline,
+    itemLabel: name,
+  });
+
   return {
     schemaVersion: 1,
     kind: "plugin",
@@ -757,9 +775,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     tagline,
     ...(icon ? { icon } : {}),
     ...(osList ? { os: osList } : {}),
-    ...(isPlainObject(raw.engines) && typeof raw.engines.keyline === "string"
-      ? { engines: { keyline: raw.engines.keyline.trim() } }
-      : {}),
+    ...(enginesKeyline ? { engines: { keyline: enginesKeyline } } : {}),
     riskLevel,
     ...(riskNotice ? { riskNotice } : {}),
     runtime: {

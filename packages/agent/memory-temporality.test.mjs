@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { MemoryStore, searchMemory } from "./memory.ts";
+import { ensureLegacyColumnsForExistingTables } from "./migrations/index.ts";
 import { calendarReference } from "./memory-time.ts";
 
 function openMemory(t) {
@@ -74,8 +75,8 @@ test("migrates prior versions without assigning a duration to an end date", (t) 
     INSERT INTO memory_items (id, scope, scope_id, key, key_id, kind) VALUES ('legacy', 'global', 'global', 'format', 'format', 'rule');
     INSERT INTO memory_versions (item_id, value, source, valid_from, valid_until, recorded_at)
       VALUES ('legacy', '旧规则', 'user', 10, 20, 15)`);
-  memory.initialize();
-  memory.initialize();
+  ensureLegacyColumnsForExistingTables(db);
+  ensureLegacyColumnsForExistingTables(db);
   const [historical] = memory.graphVersions("legacy");
   assert.equal(historical.temporality, "unspecified");
   assert.equal(historical.reportedAt, 15);

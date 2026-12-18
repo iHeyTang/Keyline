@@ -7,6 +7,7 @@ import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { describeMemoryScope } from "./memory-scope.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID } from "./protocol.ts";
+import { LATEST_LOCAL_SCHEMA_VERSION } from "./migrations/index.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
@@ -121,9 +122,9 @@ test("migrates a populated v1 agent.sqlite to v2 without data loss and stays ide
     store.close();
   }
 
-  // Re-opening must be idempotent and report user_version = 10.
+  // Re-opening must be idempotent and report LATEST_LOCAL_SCHEMA_VERSION.
   const verify = new DatabaseSync(dbPath);
-  assert.equal(verify.prepare("PRAGMA user_version").get().user_version, 10);
+  assert.equal(verify.prepare("PRAGMA user_version").get().user_version, LATEST_LOCAL_SCHEMA_VERSION);
   verify.close();
   const reopened = new AgentStore(dir);
   assert.equal(reopened.snapshot().runs.length, 1);

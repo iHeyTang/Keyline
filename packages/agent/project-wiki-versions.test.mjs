@@ -872,7 +872,9 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
     provenance: { actorType: "user", trustLevel: 3, reason: "手动编辑 wiki/old-hand-edited.md" },
   });
 
-  // Close and reopen AgentStore so wikiVersions.initialize() runs inside AgentStore's outer startup transaction
+  // Rewind to pre-v11 (user_version = 10), close, and reopen AgentStore so MigrationRunner
+  // runs the legacy wiki trust migration cleanly inside its managed transaction.
+  store.db.exec("PRAGMA user_version = 10;");
   store.close();
   store = new AgentStore(dir);
 
@@ -888,18 +890,11 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
   assert.equal(headC?.trustLevel, 3);
   assert.deepEqual(headC?.lockedHeadings, ["二"]);
 
-  // Running standalone initialize() a second time is completely idempotent, and also works
-  // outside AgentStore's outer transaction when another legacy row needs migration.
-  store.wikiVersions.applyChangeset({
-    orgWorkspaceDir: orgWsDir,
-    project,
-    mutations: [{ op: "write_text", relativePath: "wiki/old-standalone.md", content: "# Standalone\n\n## 段落\n- v1\n" }],
-    provenance: { actorType: "external", trustLevel: 3, reason: "检测到外部编辑器或本地直接变更（自动补记基线）" },
-  });
-  store.wikiVersions.initialize();
+  // Reopening a second time at v11 is a zero-migration idempotent no-op.
+  store.close();
+  store = new AgentStore(dir);
+  assert.deepEqual(store.migrationReport.appliedVersions, []);
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md")?.trustLevel, 1);
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-approved-loop.md")?.trustLevel, 2);
   assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-hand-edited.md")?.lockedHeadings, ["二"]);
-  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-standalone.md")?.trustLevel, 1);
-  assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-standalone.md")?.lockedHeadings, []);
 });

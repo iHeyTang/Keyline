@@ -11,6 +11,8 @@ import { StagedActionStore } from "./staged-action-store.ts";
 import { ProjectWikiVersionStore } from "./project-wiki-versions.ts";
 import { WebWatcherStore } from "./web-watcher.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
+import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
+import { runLocalMigrations, type MigrationRunReport } from "./migrations/index.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
 import { WorkspaceFtsIndex } from "./fts-search.ts";
 import { collectProjectWikiIndexEntries, searchProjectWikiDirect } from "./project-wiki.ts";
@@ -370,6 +372,7 @@ export class AgentStore {
   readonly signalFlows: SignalFlowStore;
   readonly stagedActions: StagedActionStore;
   readonly wikiVersions: ProjectWikiVersionStore;
+  readonly migrationReport: MigrationRunReport;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
   private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
@@ -396,7 +399,8 @@ export class AgentStore {
     this.blobs = join(directory, "artifacts");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     mkdirSync(this.blobs, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(join(directory, "agent.sqlite"));
+    const dbPath = join(directory, "agent.sqlite");
+    this.db = new DatabaseSync(dbPath);
     this.db.function("history_safe", { deterministic: true }, (text) => Number(!CREDENTIAL_IN_MEMORY.test(String(text ?? ""))));
     this.memory = new MemoryStore(this.db);
     this.skills = new SkillStore(this.db, join(directory, "skills"));
@@ -419,35 +423,64 @@ export class AgentStore {
       PRAGMA cache_size = -32000;
       PRAGMA mmap_size = 134217728;
     `);
-    // Node.js `node:sqlite` enables `PRAGMA foreign_keys = 1` by default.
-    // Table-rebuild migrations (`DROP TABLE` + `ALTER TABLE ... RENAME TO`) must run
-    // with foreign keys explicitly disabled outside a transaction so referencing tables
-    // neither fail with FOREIGN KEY constraint errors nor trigger ON DELETE CASCADE wipes.
-    this.db.exec("PRAGMA foreign_keys = OFF;");
     try {
-      this.workspace.ensurePerOrgAgentSlugSchema();
-      this.workspace.ensureApprovalActionKindsSchema();
-      this.workspace.ensureExternalOnlyRuntimeSchema();
-    } finally {
-      this.db.exec("PRAGMA foreign_keys = ON;");
+      this.migrationReport = runLocalMigrations({
+        db: this.db,
+        dbPath,
+        dataDir: directory,
+        currentAppVersion: KEYLINE_APP_VERSION,
+        ensureLatestBaseSchema: () => this.ensureLatestBaseSchema(),
+        stores: {
+          workspace: this.workspace,
+          memory: this.memory,
+          skills: this.skills,
+          wikiVersions: this.wikiVersions,
+        },
+      });
+    } catch (error) {
+      try {
+        this.db.close();
+      } catch {
+        // Ignore close error on startup failure
+      }
+      throw error;
     }
+    this.transaction(() => {
+      // Idempotent runtime catalog sync (not schema migrations): keeps built-in 0-Token A2UI tools,
+      // unified quick actions, and built-in read-only skills in sync on every boot.
+      const now = Date.now();
+      this.workspace.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, now);
+      this.workspace.seedQuickActions(now);
+      this.skills.syncBuiltinSkills();
+    });
+    this.recover(options);
+    this.cleanupStaleStagedUploads();
+  }
+
+  private ensureLatestBaseSchema(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
         status TEXT NOT NULL, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
         reinject INTEGER NOT NULL DEFAULT 1, background_task_id TEXT, background_only INTEGER NOT NULL DEFAULT 0,
-        foreground_task_id TEXT, topic_id TEXT REFERENCES background_tasks(id)
+        foreground_task_id TEXT, topic_id TEXT REFERENCES background_tasks(id),
+        channel_id TEXT REFERENCES channels(id), agent_id TEXT REFERENCES agents(id),
+        runtime_kind TEXT, external_session_id TEXT, workspace_path TEXT,
+        parent_run_id TEXT REFERENCES runs(id), rewound_at INTEGER
       ) STRICT;
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL,
-        text TEXT NOT NULL, attachments TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to TEXT
+        text TEXT NOT NULL, attachments TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to TEXT,
+        channel_id TEXT REFERENCES channels(id), sender_type TEXT NOT NULL DEFAULT 'user',
+        sender_agent_id TEXT REFERENCES agents(id), mentions_json TEXT NOT NULL DEFAULT '[]',
+        external_origin_json TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS conversation_restarts (
         after_run_id TEXT PRIMARY KEY REFERENCES runs(id), created_at INTEGER NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS artifacts (
         id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id), name TEXT NOT NULL,
-        mime_type TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL
+        mime_type TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL, org_id TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS search_result_archives (
         run_id TEXT NOT NULL REFERENCES runs(id), tool_call_id TEXT NOT NULL,
@@ -473,195 +506,41 @@ export class AgentStore {
         run_id TEXT NOT NULL REFERENCES runs(id), version INTEGER NOT NULL,
         PRIMARY KEY (run_id, version)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS sync_entity_unknown_fields (
+        entity_type TEXT NOT NULL,
+        logical_key TEXT NOT NULL,
+        extra_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (entity_type, logical_key)
+      ) STRICT;
       CREATE INDEX IF NOT EXISTS run_memory_versions_lookup ON run_memory_versions(version);
       CREATE INDEX IF NOT EXISTS runs_created_idx ON runs(created_at);
+      CREATE INDEX IF NOT EXISTS runs_background_task_idx ON runs(background_task_id);
+      CREATE INDEX IF NOT EXISTS runs_foreground_task_idx ON runs(foreground_task_id);
+      CREATE INDEX IF NOT EXISTS runs_topic_idx ON runs(topic_id);
+      CREATE INDEX IF NOT EXISTS runs_channel_idx ON runs(channel_id, created_at);
+      CREATE INDEX IF NOT EXISTS runs_agent_idx ON runs(agent_id, status);
       CREATE INDEX IF NOT EXISTS messages_run_idx ON messages(run_id);
+      CREATE INDEX IF NOT EXISTS messages_channel_idx ON messages(channel_id, created_at);
       CREATE INDEX IF NOT EXISTS artifacts_run_idx ON artifacts(run_id);
+      CREATE INDEX IF NOT EXISTS artifacts_org_idx ON artifacts(org_id);
       CREATE INDEX IF NOT EXISTS events_run_idx ON events(run_id, seq);
       CREATE INDEX IF NOT EXISTS events_run_kind_seq_idx ON events(run_id, kind, seq);
       CREATE INDEX IF NOT EXISTS checkpoints_run_idx ON checkpoints(run_id, kind, seq);
       CREATE INDEX IF NOT EXISTS run_memory_lookup_idx ON run_memory(scope, key);
     `);
-    this.transaction(() => {
-      const columns = this.db.prepare("PRAGMA table_info(tool_executions)").all();
-      this.memory.initialize();
-      this.skills.initialize();
-      if (!columns.some(({ name }) => name === "input")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN input TEXT");
-      if (!columns.some(({ name }) => name === "output")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN output TEXT");
-      const runColumns = this.db.prepare("PRAGMA table_info(runs)").all();
-      if (!runColumns.some(({ name }) => name === "background_task_id")) this.db.exec("ALTER TABLE runs ADD COLUMN background_task_id TEXT");
-      if (!runColumns.some(({ name }) => name === "background_only")) this.db.exec("ALTER TABLE runs ADD COLUMN background_only INTEGER NOT NULL DEFAULT 0");
-      if (!runColumns.some(({ name }) => name === "foreground_task_id")) this.db.exec("ALTER TABLE runs ADD COLUMN foreground_task_id TEXT");
-      const migrateTopics = !runColumns.some(({ name }) => name === "topic_id");
-      if (migrateTopics) this.db.exec("ALTER TABLE runs ADD COLUMN topic_id TEXT REFERENCES background_tasks(id)");
-      const messageColumns = this.db.prepare("PRAGMA table_info(messages)").all();
-      if (!messageColumns.some(({ name }) => name === "reply_to")) this.db.exec("ALTER TABLE messages ADD COLUMN reply_to TEXT");
-      this.db.exec(`
-        CREATE INDEX IF NOT EXISTS runs_background_task_idx ON runs(background_task_id);
-        CREATE INDEX IF NOT EXISTS runs_foreground_task_idx ON runs(foreground_task_id);
-        CREATE INDEX IF NOT EXISTS runs_topic_idx ON runs(topic_id);
-      `);
-      this.background.initialize();
-      this.workspace.initialize();
-      this.connectors.initialize();
-      this.fts.initialize();
-      this.audit.initialize();
-      this.webWatchers.initialize();
-      this.asyncWakeups.initialize();
-      this.signalFlows.initialize();
-      this.stagedActions.initialize();
-      this.wikiVersions.initialize();
-      const runsV2Columns: [string, string][] = [
-        ["channel_id", "TEXT REFERENCES channels(id)"],
-        ["agent_id", "TEXT REFERENCES agents(id)"],
-        ["runtime_kind", "TEXT"],
-        ["external_session_id", "TEXT"],
-        ["workspace_path", "TEXT"],
-        ["parent_run_id", "TEXT REFERENCES runs(id)"],
-        ["rewound_at", "INTEGER"],
-      ];
-      for (const [col, def] of runsV2Columns) {
-        if (!runColumns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${col} ${def}`);
-      }
-      const messagesV2Columns: [string, string][] = [
-        ["channel_id", "TEXT REFERENCES channels(id)"],
-        ["sender_type", "TEXT NOT NULL DEFAULT 'user'"],
-        ["sender_agent_id", "TEXT REFERENCES agents(id)"],
-        ["mentions_json", "TEXT NOT NULL DEFAULT '[]'"],
-        ["external_origin_json", "TEXT"],
-      ];
-      for (const [col, def] of messagesV2Columns) {
-        if (!messageColumns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${col} ${def}`);
-      }
-      this.db.exec(`
-        CREATE INDEX IF NOT EXISTS runs_channel_idx ON runs(channel_id, created_at);
-        CREATE INDEX IF NOT EXISTS runs_agent_idx ON runs(agent_id, status);
-        CREATE INDEX IF NOT EXISTS messages_channel_idx ON messages(channel_id, created_at);
-      `);
-      if (migrateTopics) this.db.exec(`UPDATE runs AS r SET topic_id = foreground_task_id
-        WHERE foreground_task_id IS NOT NULL AND background_task_id IS NULL AND background_only = 0
-          AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.foreground_task_id AND t.mode = 'foreground'
-            AND r.id != COALESCE(t.source_run_id, (SELECT run_id FROM messages WHERE id = t.source_message_id), t.run_id))`);
-      const version = Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
-      if (version === 0) {
-        // An explicit reply to a completed foreground task advances its run_id and updated_at.
-        // The old automatic matcher could set both links on a later turn without touching that task.
-        this.db.exec(`UPDATE runs AS r SET topic_id = NULL, foreground_task_id = NULL
-          WHERE r.topic_id IS NOT NULL AND r.topic_id = r.foreground_task_id
-            AND r.background_only = 0 AND r.background_task_id IS NULL
-            AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.topic_id
-              AND t.mode = 'foreground' AND t.request_id = 'foreground:' || t.source_run_id
-              AND t.run_id = t.source_run_id AND t.run_id != r.id AND t.status = 'completed'
-              AND t.finished_at < r.created_at AND t.updated_at < r.created_at);
-          PRAGMA user_version = 1;`);
-      }
-      if (version < 2) {
-        const at = Date.now();
-        this.workspace.seedDefaults(at);
-        this.db.prepare(`UPDATE runs SET channel_id = COALESCE(channel_id, ?),
-          agent_id = COALESCE(agent_id, ?), runtime_kind = COALESCE(runtime_kind, 'cli_process')
-          WHERE channel_id IS NULL OR agent_id IS NULL OR runtime_kind IS NULL`)
-          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
-        this.db.prepare(`UPDATE messages SET channel_id = COALESCE(channel_id, ?),
-          sender_type = CASE WHEN role = 'assistant' THEN 'agent' ELSE 'user' END,
-          sender_agent_id = CASE WHEN role = 'assistant' THEN COALESCE(sender_agent_id, ?) ELSE sender_agent_id END
-          WHERE channel_id IS NULL`)
-          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
-        this.db.prepare(`UPDATE background_tasks SET channel_id = COALESCE(channel_id, ?),
-          assignee_agent_id = COALESCE(assignee_agent_id, ?)
-          WHERE channel_id IS NULL`)
-          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
-        this.db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?),
-          target_agent_id = COALESCE(target_agent_id, ?)
-          WHERE channel_id IS NULL`)
-          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
-        const latestActivity = this.db.prepare("SELECT MAX(updated_at) AS latest FROM runs WHERE channel_id = ?")
-          .get(DEFAULT_CHANNEL_ID) as { latest: number | null } | undefined;
-        if (latestActivity?.latest) this.workspace.touchChannel(DEFAULT_CHANNEL_ID, latestActivity.latest);
-        this.db.exec("PRAGMA user_version = 2;");
-      }
-      if (version < 3) {
-        this.workspace.seedQuickActions(Date.now(), true);
-        this.db.exec("PRAGMA user_version = 3;");
-      }
-      if (version < 4) {
-        this.workspace.backfillPaperclipFields();
-        this.db.exec("PRAGMA user_version = 4;");
-      }
-      if (version < 5) {
-        this.workspace.backfillV2SecretaryAndMatters(Date.now());
-        this.db.exec("PRAGMA user_version = 5;");
-      }
-      if (version < 6) {
-        this.db.exec("PRAGMA user_version = 6;");
-      }
-      const artifactColumns = this.db.prepare("PRAGMA table_info(artifacts)").all();
-      if (!artifactColumns.some(({ name }) => name === "org_id")) {
-        this.db.exec("ALTER TABLE artifacts ADD COLUMN org_id TEXT");
-      }
-      this.db.exec("CREATE INDEX IF NOT EXISTS artifacts_org_idx ON artifacts(org_id);");
-      if (version < 7) {
-        this.workspace.migrateLegacyDataToDefaultOrgIfNeeded(Date.now());
-        this.db.exec("PRAGMA user_version = 7;");
-      }
-      if (version < 8) {
-        this.workspace.backfillOrgWorkspaceDirs(Date.now());
-        this.db.exec(`
-          UPDATE artifacts
-          SET org_id = (
-            SELECT COALESCE(c.org_id, a.org_id)
-            FROM runs r
-            LEFT JOIN channels c ON c.id = r.channel_id
-            LEFT JOIN agents a ON a.id = r.agent_id
-            WHERE r.id = artifacts.run_id
-          )
-          WHERE org_id IS NULL AND run_id IS NOT NULL;
-          PRAGMA user_version = 8;
-        `);
-      }
-      if (version < 9) {
-        this.workspace.backfillOrgWorkspaceDirs(Date.now());
-        this.db.exec("PRAGMA user_version = 9;");
-      }
-      if (version < 10) {
-        this.db.exec(`
-          UPDATE background_tasks
-          SET task_kind = 'followup'
-          WHERE substr(request_id, 1, 14) = 'boss-instruct:' AND task_kind != 'followup';
-          UPDATE background_tasks
-          SET matter_phase = 'completed'
-          WHERE task_kind = 'matter'
-            AND matter_phase = 'running'
-            AND status = 'completed'
-            AND EXISTS (
-              SELECT 1 FROM background_tasks f
-              WHERE f.root_task_id = background_tasks.id AND f.id != background_tasks.id
-                AND f.task_kind = 'followup' AND f.status = 'completed'
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM background_tasks c
-              WHERE c.root_task_id = background_tasks.id AND c.id != background_tasks.id
-                AND c.task_kind IN ('subtask', 'review', 'recovery', 'followup')
-                AND c.status IN ('queued', 'running', 'failed', 'interrupted', 'stopped')
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM approval_requests a
-              WHERE (a.root_task_id = background_tasks.id OR a.task_id = background_tasks.id)
-                AND a.status = 'pending'
-            );
-          PRAGMA user_version = 10;
-        `);
-      }
-      // Always keep official built-in 0-Token A2UI tools synced on boot for both
-      // fresh and upgraded databases (preserves user enabled/launcher/run counters
-      // and prunes retired legacy builtin extension entries).
-      this.workspace.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, Date.now());
-      // Ensure unified quick actions & legacy per-action routing migration run once
-      // on both fresh and upgraded databases (idempotent via quick_actions.unified_v1_migrated).
-      this.workspace.seedQuickActions(Date.now());
-    });
-    this.recover(options);
-    this.cleanupStaleStagedUploads();
+    this.memory.initialize();
+    this.skills.initialize();
+    this.background.initialize();
+    this.workspace.initialize();
+    this.connectors.initialize();
+    this.fts.initialize();
+    this.audit.initialize();
+    this.webWatchers.initialize();
+    this.asyncWakeups.initialize();
+    this.signalFlows.initialize();
+    this.stagedActions.initialize();
+    this.wikiVersions.initialize();
   }
 
   private cleanupStaleStagedUploads(maxAgeMs = 60 * 60 * 1000) {
@@ -5982,6 +5861,7 @@ export class AgentStore {
       );
       shards.push({
         schemaVersion: 3,
+        minReaderVersion: 3,
         threadId: `task_${rootId}`,
         kind: "matter",
         updatedAt,
@@ -6030,6 +5910,7 @@ export class AgentStore {
       const safeChannelKey = ch.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "default";
       shards.push({
         schemaVersion: 3,
+        minReaderVersion: 3,
         threadId: `direct_${safeChannelKey}`,
         kind: "direct",
         updatedAt,
@@ -6724,7 +6605,8 @@ export interface SyncThreadDocumentRevisionRow {
 }
 
 export interface SyncThreadShardV3 {
-  schemaVersion: 3;
+  schemaVersion: number;
+  minReaderVersion?: number;
   threadId: string;
   kind: "matter" | "direct";
   updatedAt: number;

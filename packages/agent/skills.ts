@@ -656,9 +656,17 @@ export class SkillStore {
       bundled_preset INTEGER NOT NULL DEFAULT 0 CHECK(bundled_preset IN (0, 1))
     ) STRICT`);
 
-    this.ensureSkillSourcesKindSchema();
+    if (this.skillsDir) {
+      mkdirSync(this.skillsDir, { recursive: true, mode: 0o700 });
+    }
+    this.syncBuiltinSkills();
+  }
 
-    // Built-in skills are read-only and always enabled for every partner.
+  /**
+   * Idempotent runtime sync ensuring built-in skills remain read-only/enabled and retired
+   * built-in preference rows are cleaned up. Called on boot after migrations complete.
+   */
+  syncBuiltinSkills() {
     const clearPromotedDoc = this.db.prepare(
       "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1 WHERE id = ?",
     );
@@ -667,7 +675,6 @@ export class SkillStore {
       clearPromotedDoc.run(builtinId);
       deletePromotedSource.run(builtinId);
     }
-    // Remove stale preference-only rows for retired built-in skill IDs.
     const staleBuiltinRows = this.db
       .prepare("SELECT id FROM agent_skills WHERE instructions IS NULL")
       .all() as { id: string }[];
@@ -677,84 +684,26 @@ export class SkillStore {
         deleteStaleBuiltin.run(row.id);
       }
     }
-
-    if (this.skillsDir) {
-      mkdirSync(this.skillsDir, { recursive: true, mode: 0o700 });
-      // Migrate any legacy DB-only custom skills to real `<skillsDir>/<id>/SKILL.md` directories.
-      const rows = this.db
-        .prepare("SELECT * FROM agent_skills WHERE instructions IS NOT NULL")
-        .all() as unknown as SkillRow[];
-      for (const row of rows) {
-        if (builtins.has(row.id) || !row.instructions) continue;
-        this.ensureSkillDocOnDisk({
-          id: row.id,
-          name: row.name || row.id,
-          description: row.description || "",
-          instructions: row.instructions,
-        });
-      }
-    }
   }
 
   /**
-   * Migrates existing `agent_skill_sources` tables created before `skillhub` kind existed.
-   * Uses a SAVEPOINT so it succeeds both inside `AgentStore`'s outer startup transaction
-   * and when `SkillStore.initialize()` is invoked standalone.
+   * Called exclusively by `packages/agent/migrations/` during legacy DB upgrades to materialize
+   * old DB-only custom skills into `<skillsDir>/<id>/SKILL.md` directories.
    */
-  private ensureSkillSourcesKindSchema() {
-    const schemaRow = this.db
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_skill_sources'")
-      .get() as { sql?: string } | undefined;
-    if (!schemaRow?.sql || schemaRow.sql.includes("'skillhub'")) return;
-    this.db.exec("SAVEPOINT skill_sources_kind_migration");
-    try {
-      this.db.exec(`
-        DROP TABLE IF EXISTS agent_skill_sources_v2;
-        CREATE TABLE agent_skill_sources_v2 (
-          skill_id TEXT PRIMARY KEY,
-          kind TEXT NOT NULL CHECK(kind IN ('github', 'git', 'skillhub')),
-          repo_url TEXT NOT NULL,
-          repo_slug TEXT,
-          ref TEXT NOT NULL,
-          subpath TEXT NOT NULL,
-          installed_tree_sha TEXT NOT NULL,
-          installed_commit_sha TEXT NOT NULL,
-          installed_commit_message TEXT,
-          installed_updated_at TEXT,
-          installed_content_hash TEXT NOT NULL,
-          installed_at INTEGER NOT NULL,
-          upstream_tree_sha TEXT,
-          upstream_commit_sha TEXT,
-          upstream_commit_message TEXT,
-          upstream_updated_at TEXT,
-          last_checked_at INTEGER,
-          last_check_error TEXT,
-          license TEXT,
-          bundled_preset INTEGER NOT NULL DEFAULT 0 CHECK(bundled_preset IN (0, 1))
-        ) STRICT;
-        INSERT INTO agent_skill_sources_v2 (
-          skill_id, kind, repo_url, repo_slug, ref, subpath,
-          installed_tree_sha, installed_commit_sha, installed_commit_message, installed_updated_at,
-          installed_content_hash, installed_at,
-          upstream_tree_sha, upstream_commit_sha, upstream_commit_message, upstream_updated_at,
-          last_checked_at, last_check_error, license, bundled_preset
-        )
-        SELECT
-          skill_id, kind, repo_url, repo_slug, ref, subpath,
-          installed_tree_sha, installed_commit_sha, installed_commit_message, installed_updated_at,
-          installed_content_hash, installed_at,
-          upstream_tree_sha, upstream_commit_sha, upstream_commit_message, upstream_updated_at,
-          last_checked_at, last_check_error, license, bundled_preset
-        FROM agent_skill_sources;
-        DROP TABLE agent_skill_sources;
-        ALTER TABLE agent_skill_sources_v2 RENAME TO agent_skill_sources;
-      `);
-      this.db.exec("RELEASE SAVEPOINT skill_sources_kind_migration");
-    } catch (err) {
-      try {
-        this.db.exec("ROLLBACK TO SAVEPOINT skill_sources_kind_migration; RELEASE SAVEPOINT skill_sources_kind_migration;");
-      } catch { /* ignore */ }
-      throw err;
+  migrateDbOnlySkillsToDisk() {
+    if (!this.skillsDir) return;
+    mkdirSync(this.skillsDir, { recursive: true, mode: 0o700 });
+    const rows = this.db
+      .prepare("SELECT * FROM agent_skills WHERE instructions IS NOT NULL")
+      .all() as unknown as SkillRow[];
+    for (const row of rows) {
+      if (builtins.has(row.id) || !row.instructions) continue;
+      this.ensureSkillDocOnDisk({
+        id: row.id,
+        name: row.name || row.id,
+        description: row.description || "",
+        instructions: row.instructions,
+      });
     }
   }
 

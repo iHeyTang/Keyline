@@ -164,6 +164,7 @@ test("legacy SQLite agents table without sort_order column migrates cleanly", ()
     const raw = new DatabaseSync(dbPath);
     raw.exec("PRAGMA foreign_keys = OFF;");
     raw.exec("ALTER TABLE agents DROP COLUMN sort_order;");
+    raw.exec("PRAGMA user_version = 10;");
     raw.exec("PRAGMA foreign_keys = ON;");
     raw.close();
 

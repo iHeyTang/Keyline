@@ -101,7 +101,6 @@ export class MemoryStore {
   }
 
   initialize() {
-    const backfill = !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_episodes'").get();
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS memory_items (
         id TEXT PRIMARY KEY, scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL,
@@ -139,23 +138,16 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS memory_episodes_task ON memory_episodes(task_id);
       CREATE VIRTUAL TABLE IF NOT EXISTS memory_episode_index USING fts5(run_id UNINDEXED, body, tokenize=trigram);
     `);
-    const columns = this.db.prepare("PRAGMA table_info(memory_versions)").all();
-    if (!columns.some(({ name }) => name === "temporality")) {
-      this.db.exec(`ALTER TABLE memory_versions ADD COLUMN temporality TEXT NOT NULL DEFAULT 'unspecified'
-        CHECK (temporality IN ('unspecified','recent','ongoing'))`);
-    }
-    if (!columns.some(({ name }) => name === "time_expression")) {
-      this.db.exec("ALTER TABLE memory_versions ADD COLUMN time_expression TEXT");
-    }
+  }
+
+  /** Called exclusively by `packages/agent/migrations/` during legacy DB upgrades. */
+  migrateLegacyFlatTable() {
     if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory'").get()) {
       const oldRows = this.db.prepare("SELECT scope, key, value, source, updated_at AS updatedAt FROM memory ORDER BY updated_at")
         .all() as unknown as Memory[];
       for (const row of oldRows) this.write({ ...row, operation: "save", effectiveAt: row.updatedAt }, row.updatedAt);
       this.db.exec("DROP TABLE memory");
     }
-    if (backfill) this.db.exec(`INSERT OR IGNORE INTO memory_jobs
-      SELECT id FROM runs WHERE status != 'running'
-        AND NOT EXISTS (SELECT 1 FROM memory_episodes WHERE run_id = runs.id) ORDER BY rowid`);
   }
 
   item(scope: string, key: string) {

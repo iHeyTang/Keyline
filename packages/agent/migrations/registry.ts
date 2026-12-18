@@ -1,0 +1,167 @@
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
+import { runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
+import type { LocalMigration } from "./types.ts";
+
+/**
+ * Single ordered registry of all local SQLite migrations for Keyline.
+ *
+ * Rules:
+ * - Versions MUST be strictly contiguous integers starting at 1 (`1..LATEST_LOCAL_SCHEMA_VERSION`).
+ * - Never start or commit a top-level transaction (`BEGIN` / `COMMIT` / `ROLLBACK`) inside `up(ctx)`;
+ *   `MigrationRunner` owns transaction and `PRAGMA foreign_keys` lifecycle according to `mode`.
+ * - Every new persisted schema/data change MUST append a new entry here and bump `LATEST_LOCAL_SCHEMA_VERSION`.
+ */
+export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
+  {
+    version: 1,
+    name: "0001_fix_foreground_topic_links",
+    mode: "transactional",
+    up({ db }) {
+      // An explicit reply to a completed foreground task advances its run_id and updated_at.
+      // The old automatic matcher could set both links on a later turn without touching that task.
+      db.exec(`UPDATE runs AS r SET topic_id = NULL, foreground_task_id = NULL
+        WHERE r.topic_id IS NOT NULL AND r.topic_id = r.foreground_task_id
+          AND r.background_only = 0 AND r.background_task_id IS NULL
+          AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.topic_id
+            AND t.mode = 'foreground' AND t.request_id = 'foreground:' || t.source_run_id
+            AND t.run_id = t.source_run_id AND t.run_id != r.id AND t.status = 'completed'
+            AND t.finished_at < r.created_at AND t.updated_at < r.created_at);`);
+    },
+  },
+  {
+    version: 2,
+    name: "0002_seed_v2_workspace_defaults_and_backfill_links",
+    mode: "transactional",
+    up({ db, now, stores }) {
+      stores.workspace.seedDefaults(now);
+      db.prepare(`UPDATE runs SET channel_id = COALESCE(channel_id, ?),
+        agent_id = COALESCE(agent_id, ?), runtime_kind = COALESCE(runtime_kind, 'cli_process')
+        WHERE channel_id IS NULL OR agent_id IS NULL OR runtime_kind IS NULL`)
+        .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      db.prepare(`UPDATE messages SET channel_id = COALESCE(channel_id, ?),
+        sender_type = CASE WHEN role = 'assistant' THEN 'agent' ELSE 'user' END,
+        sender_agent_id = CASE WHEN role = 'assistant' THEN COALESCE(sender_agent_id, ?) ELSE sender_agent_id END
+        WHERE channel_id IS NULL`)
+        .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      db.prepare(`UPDATE background_tasks SET channel_id = COALESCE(channel_id, ?),
+        assignee_agent_id = COALESCE(assignee_agent_id, ?)
+        WHERE channel_id IS NULL`)
+        .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?),
+        target_agent_id = COALESCE(target_agent_id, ?)
+        WHERE channel_id IS NULL`)
+        .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      const latestActivity = db.prepare("SELECT MAX(updated_at) AS latest FROM runs WHERE channel_id = ?")
+        .get(DEFAULT_CHANNEL_ID) as { latest: number | null } | undefined;
+      if (latestActivity?.latest) stores.workspace.touchChannel(DEFAULT_CHANNEL_ID, latestActivity.latest);
+    },
+  },
+  {
+    version: 3,
+    name: "0003_seed_quick_actions",
+    mode: "transactional",
+    up({ now, stores }) {
+      stores.workspace.seedQuickActions(now, true);
+    },
+  },
+  {
+    version: 4,
+    name: "0004_backfill_paperclip_fields",
+    mode: "transactional",
+    up({ stores }) {
+      stores.workspace.backfillPaperclipFields();
+    },
+  },
+  {
+    version: 5,
+    name: "0005_backfill_secretary_and_matters",
+    mode: "transactional",
+    up({ now, stores }) {
+      stores.workspace.backfillV2SecretaryAndMatters(now);
+    },
+  },
+  {
+    version: 6,
+    name: "0006_v6_checkpoint",
+    mode: "transactional",
+    up() {
+      // Historical checkpoint version
+    },
+  },
+  {
+    version: 7,
+    name: "0007_migrate_legacy_data_to_default_org",
+    mode: "transactional",
+    up({ now, stores }) {
+      stores.workspace.migrateLegacyDataToDefaultOrgIfNeeded(now);
+    },
+  },
+  {
+    version: 8,
+    name: "0008_backfill_org_workspace_dirs_and_artifact_orgs",
+    mode: "transactional",
+    up({ db, now, stores }) {
+      stores.workspace.backfillOrgWorkspaceDirs(now);
+      db.exec(`
+        UPDATE artifacts
+        SET org_id = (
+          SELECT COALESCE(c.org_id, a.org_id)
+          FROM runs r
+          LEFT JOIN channels c ON c.id = r.channel_id
+          LEFT JOIN agents a ON a.id = r.agent_id
+          WHERE r.id = artifacts.run_id
+        )
+        WHERE org_id IS NULL AND run_id IS NOT NULL;
+      `);
+    },
+  },
+  {
+    version: 9,
+    name: "0009_reconcile_org_workspace_dirs",
+    mode: "transactional",
+    up({ now, stores }) {
+      stores.workspace.backfillOrgWorkspaceDirs(now);
+    },
+  },
+  {
+    version: 10,
+    name: "0010_fix_boss_instruct_followup_phases",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(`
+        UPDATE background_tasks
+        SET task_kind = 'followup'
+        WHERE substr(request_id, 1, 14) = 'boss-instruct:' AND task_kind != 'followup';
+        UPDATE background_tasks
+        SET matter_phase = 'completed'
+        WHERE task_kind = 'matter'
+          AND matter_phase = 'running'
+          AND status = 'completed'
+          AND EXISTS (
+            SELECT 1 FROM background_tasks f
+            WHERE f.root_task_id = background_tasks.id AND f.id != background_tasks.id
+              AND f.task_kind = 'followup' AND f.status = 'completed'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM background_tasks c
+            WHERE c.root_task_id = background_tasks.id AND c.id != background_tasks.id
+              AND c.task_kind IN ('subtask', 'review', 'recovery', 'followup')
+              AND c.status IN ('queued', 'running', 'failed', 'interrupted', 'stopped')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM approval_requests a
+            WHERE (a.root_task_id = background_tasks.id OR a.task_id = background_tasks.id)
+              AND a.status = 'pending'
+          );
+      `);
+    },
+  },
+  {
+    version: 11,
+    name: "0011_consolidate_legacy_data_repairs_and_sync_ext",
+    mode: "transactional",
+    up(ctx) {
+      runConsolidatedLegacyDataRepairs(ctx);
+    },
+  },
+];
