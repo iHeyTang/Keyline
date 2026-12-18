@@ -219,6 +219,7 @@ import {
   getPresetPoolSlots,
   getProviderSlotMeta,
   isAgentSlotPinned,
+  isPoolableRuntimePreset,
   isPrimaryCatalogProvider,
   mergePreservedProviderConfig,
   mergeRuntimePoolPolicyPatch,
@@ -14115,7 +14116,10 @@ export class AgentEngine {
         const currentProviderPreset = (
           currentProvider.preset ?? findRuntimeCatalogEntry(currentProvider)?.preset
         )?.toLowerCase();
-        const samePresetAsAgent = Boolean(boundProviderPreset && currentProviderPreset && boundProviderPreset === currentProviderPreset);
+        const samePresetAsAgent = Boolean(
+          isPoolableRuntimePreset(boundProviderPreset)
+          && boundProviderPreset === currentProviderPreset,
+        );
         const baseAttemptAgent: AgentProfile = currentProvider.id === currentAgent.runtimeProviderId
           ? currentAgent
           : samePresetAsAgent

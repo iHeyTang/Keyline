@@ -287,6 +287,26 @@ describe("RuntimePoolScheduler rotation & failover strategies", () => {
       getHealth: (p) => ({ providerId: p.id, status: "ok" }),
     });
     assert.deepEqual(pinned.chain.map((p) => p.id), [slot2.id]);
+
+    // Unrelated custom / generic acp providers must NEVER be auto-pooled together by shared generic preset
+    const customA = makeProvider("rt:custom-a", "custom", { name: "Custom A" });
+    const customB = makeProvider("rt:custom-b", "custom", { name: "Custom B" });
+    const customRes1 = scheduler.resolvePooledProviderChain({
+      primaryProviderId: customA.id,
+      fallbackProviderIds: [customB.id],
+      allProviders: [customA, customB],
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    const customRes2 = scheduler.resolvePooledProviderChain({
+      primaryProviderId: customA.id,
+      fallbackProviderIds: [customB.id],
+      allProviders: [customA, customB],
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    assert.deepEqual(customRes1.chain.map((p) => p.id), [customA.id, customB.id]);
+    assert.deepEqual(customRes2.chain.map((p) => p.id), [customA.id, customB.id]);
   });
 });
 

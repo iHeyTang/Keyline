@@ -196,12 +196,17 @@ export function sortPresetPoolSlots<
   });
 }
 
+export function isPoolableRuntimePreset(preset?: string | null): boolean {
+  const clean = preset?.trim().toLowerCase();
+  return Boolean(clean && clean !== "custom" && clean !== "acp");
+}
+
 export function getPresetPoolSlots(
   allProviders: readonly RuntimeProviderRecord[],
   preset?: string | null,
 ): RuntimeProviderRecord[] {
   const clean = preset?.trim().toLowerCase();
-  if (!clean) return [];
+  if (!isPoolableRuntimePreset(clean)) return [];
   const matching = allProviders.filter((p) => {
     const pPreset = (p.preset ?? findRuntimeCatalogEntry(p)?.preset)?.toLowerCase();
     return pPreset === clean;
@@ -561,7 +566,8 @@ export class RuntimePoolScheduler {
     }
 
     const poolSettings = params.poolSettings ?? { byPreset: {} };
-    const primaryPreset = (primary.preset ?? findRuntimeCatalogEntry(primary)?.preset)?.toLowerCase();
+    const rawPrimaryPreset = (primary.preset ?? findRuntimeCatalogEntry(primary)?.preset)?.toLowerCase();
+    const primaryPreset = isPoolableRuntimePreset(rawPrimaryPreset) ? rawPrimaryPreset : undefined;
     const allPresetSlots = primaryPreset ? getPresetPoolSlots(params.allProviders, primaryPreset) : [primary];
     const enabledPresetSlots = allPresetSlots.filter((slot) => getProviderSlotMeta(slot).poolRole !== "disabled");
     const policy = getPresetPoolPolicy(poolSettings, primaryPreset);
@@ -670,7 +676,8 @@ export class RuntimePoolScheduler {
       if (!cleanId || seenIds.has(cleanId)) continue;
       const fbProvider = byId.get(cleanId);
       if (!fbProvider) continue;
-      const fbPreset = (fbProvider.preset ?? findRuntimeCatalogEntry(fbProvider)?.preset)?.toLowerCase();
+      const rawFbPreset = (fbProvider.preset ?? findRuntimeCatalogEntry(fbProvider)?.preset)?.toLowerCase();
+      const fbPreset = isPoolableRuntimePreset(rawFbPreset) ? rawFbPreset : undefined;
       const fbPolicy = getPresetPoolPolicy(poolSettings, fbPreset);
       const fbSiblings = fbPreset && fbPreset !== primaryPreset && fbPolicy.strategy !== "off"
         ? getPresetPoolSlots(params.allProviders, fbPreset).filter((s) => getProviderSlotMeta(s).poolRole !== "disabled")
