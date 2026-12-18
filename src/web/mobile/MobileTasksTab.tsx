@@ -250,18 +250,11 @@ export function MobileTasksTab({
                       <span>{owner?.name ?? tr("默认伙伴", "Default Partner")}</span>
                       {projectName && <span className="m-pill is-muted">{projectName}</span>}
                     </div>
-                    <div className="m-task-meta-pills">
-                      {matter.subtaskCount > 0 && (
-                        <span>
-                          {matter.progressDone}/{matter.progressTotal || matter.subtaskCount}
-                        </span>
-                      )}
-                      {sidebarStatus.railTag && (
-                        <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
-                          {sidebarStatus.railTag.label}
-                        </span>
-                      )}
-                    </div>
+                    {sidebarStatus.railTag && (
+                      <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
+                        {sidebarStatus.railTag.label}
+                      </span>
+                    )}
                   </div>
                 </div>
               </button>
