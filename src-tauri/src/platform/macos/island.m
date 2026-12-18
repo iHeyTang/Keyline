@@ -449,13 +449,13 @@ static CGPathRef keylineCreateIslandPath(
         : self.pillOverlayView.layer.opacity;
     float toPillOp = expandedStyle ? 0.0f : 1.0f;
 
-    // Critically-damped native Apple spring (zeta ~ 0.96 expand, ~ 0.99 collapse):
+    // Critically-damped native Apple spring (zeta ~ 0.96 expand, ~ 0.995 collapse):
     // 100% GPU WindowServer thread (60/120Hz ProMotion), zero harsh overshoot pop, zero layout stutter!
     CASpringAnimation *(^makePathSpring)(NSString *, CGPathRef) = ^CASpringAnimation *(NSString *keyPath, CGPathRef fromP) {
         CASpringAnimation *anim = [CASpringAnimation animationWithKeyPath:keyPath];
         anim.mass = 1.0;
-        anim.stiffness = isCollapse ? 340.0 : 285.0;
-        anim.damping = isCollapse ? 36.5 : 32.5;
+        anim.stiffness = isCollapse ? 500.0 : 295.0;
+        anim.damping = isCollapse ? 44.5 : 33.2;
         anim.initialVelocity = 0.0;
         anim.fromValue = (__bridge id)fromP;
         anim.toValue = (__bridge id)toPath;
@@ -501,11 +501,11 @@ static CGPathRef keylineCreateIslandPath(
     pillOpAnim.fromValue = @(fromPillOp);
     pillOpAnim.toValue = @(toPillOp);
     if (expandedStyle) {
-        pillOpAnim.duration = 0.085;
+        pillOpAnim.duration = 0.08;
         pillOpAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     } else {
-        pillOpAnim.beginTime = CACurrentMediaTime() + 0.10;
-        pillOpAnim.duration = 0.13;
+        pillOpAnim.beginTime = CACurrentMediaTime() + 0.14;
+        pillOpAnim.duration = 0.14;
         pillOpAnim.fillMode = kCAFillModeBackwards;
         pillOpAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     }
@@ -533,6 +533,7 @@ static BOOL gStageActive = NO;
 static int gCurMorphMode = 0; // 0 = collapsed, 1 = peek, 2 = expanded
 static uint64_t gStageToken = 0;
 static uint64_t gHoverTimerToken = 0;
+static CFTimeInterval gSuppressHoverUntil = 0.0;
 
 static double gHitX = 0.0;
 static double gHitY = 0.0;
@@ -576,9 +577,58 @@ static KeylineIslandHoverExpandCallback gHoverExpandCallback = NULL;
 static KeylineIslandScreenChangedCallback gScreenChangedCallback = NULL;
 
 static NSMutableDictionary<NSString *, NSValue *> *gOrigAcceptsFirstMouseMap = nil;
+static NSMutableDictionary<NSString *, NSValue *> *gOrigConstrainFrameMap = nil;
 
 static void keylineUpdateIslandHitState(BOOL forceSync);
 void keyline_island_morph_stage(void *ns_window_ptr, int mode, double width, double height, double ear_r, double bot_r, int animated);
+
+static NSRect keylineDynamicConstrainFrameRect(id self, SEL _cmd, NSRect frameRect, NSScreen *screen) {
+    if (gIslandWindow && self == gIslandWindow) {
+        return frameRect;
+    }
+    NSString *clsName = NSStringFromClass(object_getClass(self));
+    NSValue *origVal = gOrigConstrainFrameMap[clsName];
+    if (origVal) {
+        NSRect (*origFn)(id, SEL, NSRect, NSScreen *) = (NSRect (*)(id, SEL, NSRect, NSScreen *))[origVal pointerValue];
+        if (origFn) return origFn(self, _cmd, frameRect, screen);
+    }
+    Class superCls = class_getSuperclass(object_getClass(self));
+    if (superCls) {
+        Method superMethod = class_getInstanceMethod(superCls, _cmd);
+        if (superMethod) {
+            NSRect (*superFn)(id, SEL, NSRect, NSScreen *) = (NSRect (*)(id, SEL, NSRect, NSScreen *))method_getImplementation(superMethod);
+            if (superFn && superFn != keylineDynamicConstrainFrameRect) {
+                return superFn(self, _cmd, frameRect, screen);
+            }
+        }
+    }
+    return frameRect;
+}
+
+static void keylineSwizzleConstrainFrameOnWindow(NSWindow *win) {
+    if (!win) return;
+    Class cls = object_getClass(win);
+    if (!cls || cls == [NSObject class]) return;
+    if (!gOrigConstrainFrameMap) {
+        gOrigConstrainFrameMap = [NSMutableDictionary dictionary];
+    }
+    NSString *clsName = NSStringFromClass(cls);
+    if (!clsName || gOrigConstrainFrameMap[clsName]) return;
+
+    SEL sel = @selector(constrainFrameRect:toScreen:);
+    Method existing = class_getInstanceMethod(cls, sel);
+    IMP origImp = existing ? method_getImplementation(existing) : NULL;
+    if (origImp == (IMP)keylineDynamicConstrainFrameRect) return;
+
+    const char *types = existing ? method_getTypeEncoding(existing) : "{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@";
+    BOOL added = class_addMethod(cls, sel, (IMP)keylineDynamicConstrainFrameRect, types);
+    if (added) {
+        gOrigConstrainFrameMap[clsName] = [NSValue valueWithPointer:(void *)origImp];
+    } else if (existing) {
+        gOrigConstrainFrameMap[clsName] = [NSValue valueWithPointer:(void *)origImp];
+        method_setImplementation(existing, (IMP)keylineDynamicConstrainFrameRect);
+    }
+}
 
 static BOOL keylineDynamicAcceptsFirstMouse(id self, SEL _cmd, NSEvent *event) {
     NSView *view = (NSView *)self;
@@ -699,6 +749,7 @@ static void keylineEnsurePillWindow(void) {
     gPillWindow.opaque = NO;
     gPillWindow.backgroundColor = [NSColor clearColor];
     gPillWindow.hasShadow = NO;
+    gPillWindow.animationBehavior = NSWindowAnimationBehaviorNone;
     gPillWindow.hidesOnDeactivate = NO;
     gPillWindow.excludedFromWindowsMenu = YES;
     gPillWindow.movableByWindowBackground = NO;
@@ -955,10 +1006,12 @@ static void keylineEmitPointerIfNeeded(BOOL inside, double localX, double localY
 
 static void keylineScheduleNativeHoverExpandIfNeeded(void) {
     if (!gIslandEnabled || gStageActive || !gHoverToExpand || !gMouseInside) return;
+    if (CACurrentMediaTime() < gSuppressHoverUntil) return;
     uint64_t tok = ++gHoverTimerToken;
     int delayMs = MAX(60, MIN(gHoverDelayMs, 1500));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (tok != gHoverTimerToken || !gMouseInside || gStageActive || !gIslandEnabled) return;
+        if (CACurrentMediaTime() < gSuppressHoverUntil) return;
         // Start native 120Hz GPU CoreAnimation spring immediately at t=0 BEFORE notifying JS!
         keyline_island_morph_stage(NULL, 2, gRememberedExpandedW, gRememberedExpandedH, 15.0, 28.0, 1);
         if (gHoverExpandCallback) {
@@ -1275,6 +1328,7 @@ void keyline_island_morph_stage(
 
         if (!wasStageActive) {
             // Start from pixel-exact pill geometry on frame 0 so handoff from gPillWindow is 100% invisible!
+            uint64_t expandTok = gStageToken;
             [gBackdropView animateToBodyW:gPillWidth
                                     bodyH:gPillBarH
                                      earR:gPillEarR
@@ -1282,11 +1336,17 @@ void keyline_island_morph_stage(
                             expandedStyle:NO
                                isCollapse:NO
                                  animated:NO];
+            gIslandWindow.animationBehavior = NSWindowAnimationBehaviorNone;
             gIslandWindow.level = NSMainMenuWindowLevel + 4;
             [gIslandWindow orderFrontRegardless];
-            if (gPillWindow) {
-                [gPillWindow orderOut:nil];
-            }
+            // Keep gPillWindow underneath for 1 frame (16ms) while WindowServer commits gIslandWindow -> 0 blank frames!
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                if (expandTok != gStageToken || !gStageActive) return;
+                if (gPillWindow) {
+                    gPillWindow.animationBehavior = NSWindowAnimationBehaviorNone;
+                    [gPillWindow orderOut:nil];
+                }
+            });
         }
 
         [gBackdropView animateToBodyW:width
@@ -1306,9 +1366,17 @@ void keyline_island_morph_stage(
     gCurMorphMode = 0;
     gIslandExpanded = NO;
     gPointerInteractive = NO;
+    if (prevMode == 1) {
+        // After a Peek notification dismisses/finishes, briefly suppress auto-hover-expand so a cursor
+        // resting near the Peek banner doesn't accidentally pop open the full dashboard.
+        gSuppressHoverUntil = CACurrentMediaTime() + 0.65;
+    }
 
     if (!gStageActive) {
-        if (gPillWindow) [gPillWindow orderFrontRegardless];
+        if (gPillWindow) {
+            gPillWindow.animationBehavior = NSWindowAnimationBehaviorNone;
+            [gPillWindow orderFrontRegardless];
+        }
         return;
     }
 
@@ -1329,7 +1397,9 @@ void keyline_island_morph_stage(
     gHitX = MAX(0.0, floor((stageW - gHitW) * 0.5));
     keylineUpdateIslandHitState(YES);
 
-    int settleMs = shouldAnimate ? 310 : 16;
+    // Wait until the critically-damped collapse spring (stiffness 500, damping 44.5) has settled to <0.2px
+    // before silently swapping to gPillWindow with animationBehavior=None -> 0.000px visual discontinuity!
+    int settleMs = shouldAnimate ? 390 : 16;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)settleMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (tok != gStageToken || gCurMorphMode > 0 || !gIslandEnabled) return;
         gStageActive = NO;
@@ -1338,6 +1408,7 @@ void keyline_island_morph_stage(
             keylineAnchorPillToScreen(screen);
         }
         keylineEnsurePillWindow();
+        gPillWindow.animationBehavior = NSWindowAnimationBehaviorNone;
         [gPillWindow orderFrontRegardless];
         [gPillWindow displayIfNeeded];
         keylineUpdateIslandHitState(YES);
@@ -1345,6 +1416,7 @@ void keyline_island_morph_stage(
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(24 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             if (tok != gStageToken || gStageActive || gCurMorphMode > 0) return;
             if (gIslandWindow) {
+                gIslandWindow.animationBehavior = NSWindowAnimationBehaviorNone;
                 [gIslandWindow orderOut:nil];
             }
             if (gFollowCursorDisplay) {
@@ -1429,12 +1501,14 @@ void keyline_island_configure_window(void *ns_window_ptr) {
     win.opaque = NO;
     win.backgroundColor = [NSColor clearColor];
     win.hasShadow = NO;
+    win.animationBehavior = NSWindowAnimationBehaviorNone;
     win.hidesOnDeactivate = NO;
     win.excludedFromWindowsMenu = YES;
     win.movableByWindowBackground = NO;
     win.acceptsMouseMovedEvents = YES;
     win.ignoresMouseEvents = YES;
 
+    keylineSwizzleConstrainFrameOnWindow(win);
     keylineEnsurePillWindow();
     keylineEnsureBackdropHierarchy(win);
     keylineInstallAcceptsFirstMouseForViewTree(win.contentView);

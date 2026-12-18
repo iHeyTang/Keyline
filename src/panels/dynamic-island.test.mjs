@@ -367,6 +367,9 @@ test("resolveIslandStageGeometry keeps fixed stage dimensions across modes, matc
   assert.equal(expandedNonNotch.shellHeight, 280);
   assert.ok(expandedNonNotch.stageHeight - expandedNonNotch.shellHeight >= 76);
 
+  // Peek height stays compact without empty bottom void (<= 58px on 25pt menu bar)
+  assert.ok(collapsedNonNotch.peekShellHeight >= 50 && collapsedNonNotch.peekShellHeight <= 58);
+
   // Notched MacBook Pro
   const notched = {
     hasNotch: true,
@@ -434,7 +437,10 @@ test("formatIslandElapsedCompact, shouldAutoExpandOnHover, and resolveCompactPil
 test("DynamicIslandWindow and CSS support passive hover without window focus, zero-resize two-window sync, Bento quota board, and clean approval styling", () => {
   const tsx = fs.readFileSync(new URL("./DynamicIslandWindow.tsx", import.meta.url), "utf8");
   const css = fs.readFileSync(new URL("./dynamic-island.css", import.meta.url), "utf8");
+  const objc = fs.readFileSync(new URL("../../src-tauri/src/platform/macos/island.m", import.meta.url), "utf8");
 
+  assert.match(objc, /NSWindowAnimationBehaviorNone/);
+  assert.match(objc, /constrainFrameRect:toScreen:/);
   assert.match(tsx, /"dynamic-island-pointer"/);
   assert.match(tsx, /"dynamic-island-metrics"/);
   assert.match(tsx, /"dynamic-island-hover-expand"/);
@@ -456,7 +462,8 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   assert.match(tsx, /di-status-pill/);
   assert.match(tsx, /di-quota-board/);
   assert.match(tsx, /di-qb-tile/);
-  assert.match(tsx, /di-qb-strip/);
+  assert.doesNotMatch(tsx, /di-qb-strip/);
+  assert.doesNotMatch(tsx, /di-dismiss-btn/);
   assert.match(tsx, /shouldAutoExpandOnHover/);
   // Time readout must precede the animated waveform so the waveform aligns cleanly down the right rail
   const timeIdx = tsx.indexOf("formatIslandElapsedCompact(card.startedAt");
