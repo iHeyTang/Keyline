@@ -474,10 +474,12 @@ fn is_desktop_pet_visible(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+static DYNAMIC_ISLAND_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn is_dynamic_island_visible(app: &AppHandle) -> bool {
-    app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL)
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
+    DYNAMIC_ISLAND_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+        && app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL).is_some()
 }
 
 fn is_workspace_focused(app: &AppHandle) -> bool {
@@ -1462,6 +1464,11 @@ fn store_dynamic_island_settings(
     let _ = app.emit_to("settings", "dynamic-island-config", &settings);
     let _ = app.emit_to(DYNAMIC_ISLAND_WINDOW_LABEL, "dynamic-island-config", &settings);
     if let Some(window) = app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+        let _ = platform::set_dynamic_island_hover_config(
+            &window,
+            settings.hover_to_expand,
+            settings.hover_delay_ms,
+        );
         let _ = platform::set_dynamic_island_follow_cursor(&window, settings.follow_cursor_display);
     }
     Ok(settings)
@@ -3145,18 +3152,27 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
     } else {
         metrics.menu_bar_height.clamp(22.0, 40.0).round()
     };
+    let max_screen_w = (metrics.screen_width - 16.0).max(440.0);
+    let max_screen_h = (metrics.screen_height - 40.0).max(360.0);
+    let stage_w = {
+        let raw = ((settings.expanded_width as f64) + 112.0).min(max_screen_w).ceil() as i32;
+        (if raw % 2 == 0 { raw } else { raw + 1 }) as f64
+    };
+    let stage_h = 660.0f64.min(max_screen_h);
     let raw_pill_w = if metrics.has_notch {
         (metrics.notch_width + 136.0).clamp(280.0, 420.0)
     } else {
         220.0
     };
-    let even_stage_w = {
-        let rounded = (raw_pill_w + 24.0).ceil() as i32;
+    let even_pill_hit_w = {
+        let rounded = (raw_pill_w + 20.0).ceil() as i32;
         (if rounded % 2 == 0 { rounded } else { rounded + 1 }) as f64
     };
+    let init_hit_x = ((stage_w - even_pill_hit_w) / 2.0).max(0.0);
+
     let window = WebviewWindowBuilder::new(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 灵动岛", "Keyline Dynamic Island"))
-        .inner_size(even_stage_w, bar_h)
+        .inner_size(stage_w, stage_h)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -3171,18 +3187,23 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
         let _ = window.destroy();
         return Err(error);
     }
+    let _ = platform::set_dynamic_island_hover_config(
+        &window,
+        settings.hover_to_expand,
+        settings.hover_delay_ms,
+    );
     let _ = platform::set_dynamic_island_frame_top_center(
         &window,
-        even_stage_w,
-        bar_h,
+        stage_w,
+        stage_h,
         0.0,
         settings.follow_cursor_display,
     );
     let _ = platform::set_dynamic_island_hit_rect(
         &window,
+        init_hit_x,
         0.0,
-        0.0,
-        even_stage_w,
+        even_pill_hit_w,
         bar_h,
         false,
     );
@@ -3192,32 +3213,37 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
 
 fn show_dynamic_island_window(app: &AppHandle) -> tauri::Result<()> {
     let settings = load_dynamic_island_settings(app);
-    let window = match app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
-        Some(window) => window,
-        None => build_dynamic_island_window(app)?,
+    let (window, was_newly_built) = match app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+        Some(window) => (window, false),
+        None => (build_dynamic_island_window(app)?, true),
     };
+    DYNAMIC_ISLAND_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = platform::configure_dynamic_island_window(&window);
-    window.show()?;
+    let _ = platform::set_dynamic_island_hover_config(
+        &window,
+        settings.hover_to_expand,
+        settings.hover_delay_ms,
+    );
     let _ = platform::set_dynamic_island_follow_cursor(&window, settings.follow_cursor_display);
+    platform::set_dynamic_island_enabled(&window, true, was_newly_built)?;
     emit_dynamic_island_state(app, true);
     Ok(())
 }
 
 fn hide_dynamic_island_window(app: &AppHandle) -> tauri::Result<()> {
+    DYNAMIC_ISLAND_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Some(window) = app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
         let _ = platform::set_dynamic_island_pointer_cursor(&window, false);
-        window.hide()?;
+        let _ = platform::set_dynamic_island_enabled(&window, false, false);
     }
     emit_dynamic_island_state(app, false);
     Ok(())
 }
 
 fn toggle_dynamic_island_window(app: &AppHandle) -> tauri::Result<bool> {
-    if let Some(window) = app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
-        if window.is_visible().unwrap_or(false) {
-            hide_dynamic_island_window(app)?;
-            return Ok(false);
-        }
+    if is_dynamic_island_visible(app) {
+        hide_dynamic_island_window(app)?;
+        return Ok(false);
     }
     show_dynamic_island_window(app)?;
     Ok(true)
@@ -3325,8 +3351,8 @@ fn dynamic_island_resize(
         .into());
     }
     let settings = load_dynamic_island_settings(window.app_handle());
-    let clamped_w = width.clamp(160.0, 860.0);
-    let clamped_h = height.clamp(22.0, 780.0);
+    let clamped_w = width.clamp(360.0, 860.0);
+    let clamped_h = height.clamp(120.0, 780.0);
     let offset = top_offset.unwrap_or(0.0).clamp(0.0, 32.0);
     platform::set_dynamic_island_frame_top_center(
         &window,
@@ -3364,6 +3390,46 @@ fn dynamic_island_set_pointer_cursor(
     }
     platform::set_dynamic_island_pointer_cursor(&window, interactive)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dynamic_island_set_stage_active(
+    window: WebviewWindow,
+    mode: i32,
+) -> Result<(), String> {
+    if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
+        return Ok(());
+    }
+    platform::set_dynamic_island_stage_active(&window, mode)
+        .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+fn dynamic_island_sync_pill(
+    window: WebviewWindow,
+    pill_width: f64,
+    bar_height: f64,
+    left_tone: i32,
+    left_text: String,
+    right_tone: i32,
+    right_text: String,
+    right_percent: f64,
+) -> Result<(), String> {
+    if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
+        return Ok(());
+    }
+    platform::sync_dynamic_island_pill(
+        &window,
+        pill_width,
+        bar_height,
+        left_tone,
+        left_text,
+        right_tone,
+        right_text,
+        right_percent,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -4321,6 +4387,8 @@ pub fn run() {
             dynamic_island_resize,
             dynamic_island_set_hit_rect,
             dynamic_island_set_pointer_cursor,
+            dynamic_island_set_stage_active,
+            dynamic_island_sync_pill,
             dynamic_island_open_launcher,
             desktop_notify,
             desktop_notification_settings,

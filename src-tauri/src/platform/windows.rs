@@ -356,6 +356,47 @@ pub fn set_dynamic_island_follow_cursor(
     Ok(())
 }
 
+pub fn set_dynamic_island_hover_config(
+    _window: &tauri::WebviewWindow,
+    _hover_to_expand: bool,
+    _hover_delay_ms: u32,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
+pub fn set_dynamic_island_enabled(
+    window: &tauri::WebviewWindow,
+    enabled: bool,
+    _initial_boot: bool,
+) -> tauri::Result<()> {
+    if enabled {
+        window.show()
+    } else {
+        window.hide()
+    }
+}
+
+pub fn set_dynamic_island_stage_active(
+    _window: &tauri::WebviewWindow,
+    _mode: i32,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sync_dynamic_island_pill(
+    _window: &tauri::WebviewWindow,
+    _pill_width: f64,
+    _bar_height: f64,
+    _left_tone: i32,
+    _left_text: String,
+    _right_tone: i32,
+    _right_text: String,
+    _right_percent: f64,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
 pub fn query_island_screen_metrics(
     app: &tauri::AppHandle,
     _follow_cursor: bool,

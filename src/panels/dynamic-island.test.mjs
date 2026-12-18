@@ -9,12 +9,15 @@ import {
   convertPluginAlertToIslandAlert,
   convertSystemNotificationToIslandAlert,
   defaultDynamicIslandLayout,
+  formatIslandElapsedCompact,
   reconcileIslandLayout,
   reorderIslandWidgets,
+  resolveCompactPillSyncPayload,
   resolveCompactPresentation,
   resolveIslandBarHeight,
   resolveIslandStageGeometry,
   resolveIslandWindowSize,
+  shouldAutoExpandOnHover,
   summarizeRuntimeQuotaRings,
   toggleCompactWingPin,
 } from "./dynamic-island-model.ts";
@@ -247,8 +250,14 @@ test("summarizeRuntimeQuotaRings computes independent multi-group pools (Antigra
   assert.doesNotMatch(rings[1]?.detail ?? "", /Gemini\s+Gemini/);
   assert.doesNotMatch(rings[1]?.detail ?? "", /Claude\/GPT\s+Claude\/GPT/);
   assert.equal(rings[1]?.groups?.length, 2);
+  assert.equal(rings[1]?.groups?.[0]?.effectivePercent, 3.5);
+  assert.equal(rings[1]?.groups?.[0]?.tone, "warn");
   assert.equal(rings[1]?.groups?.[0]?.windows[0]?.label, "5h");
+  assert.equal(rings[1]?.groups?.[0]?.windows[0]?.percent, 81.2);
   assert.equal(rings[1]?.groups?.[0]?.windows[1]?.label, "7d");
+  assert.equal(rings[1]?.groups?.[0]?.windows[1]?.percent, 3.5);
+  assert.equal(rings[1]?.groups?.[1]?.effectivePercent, 0);
+  assert.equal(rings[1]?.groups?.[1]?.tone, "danger");
 
   // Claude Max strips redundant "Claude " prefix -> "Max"
   const claude = rings.find((r) => r.providerId === "rt:claude");
@@ -364,13 +373,58 @@ test("resolveIslandStageGeometry keeps fixed stage dimensions across modes, matc
   assert.equal(collapsedNotch.height, 37);
 });
 
-test("DynamicIslandWindow and CSS support passive hover without window focus and expose direct settings entry", () => {
+test("formatIslandElapsedCompact, shouldAutoExpandOnHover, and resolveCompactPillSyncPayload handle edge cases cleanly", () => {
+  const base = 1_700_000_000_000;
+  assert.equal(formatIslandElapsedCompact(base, base + 42_000), "42s");
+  assert.equal(formatIslandElapsedCompact(base, base + 377_000), "6m 17s");
+  assert.equal(formatIslandElapsedCompact(base, base + 360_000), "6m");
+  assert.equal(formatIslandElapsedCompact(base, base + (72 * 60) * 1000), "1h 12m");
+  assert.equal(formatIslandElapsedCompact(base, base + (27 * 3600) * 1000), "1d 3h");
+
+  // Hovering an active Peek alert must NEVER auto-expand into the full expanded dashboard
+  assert.equal(shouldAutoExpandOnHover({ expanded: false, hoverToExpand: true, peekAlertActive: true }), false);
+  assert.equal(shouldAutoExpandOnHover({ expanded: false, hoverToExpand: true, peekAlertActive: false }), true);
+  assert.equal(shouldAutoExpandOnHover({ expanded: false, hoverToExpand: false, peekAlertActive: false }), false);
+  assert.equal(shouldAutoExpandOnHover({ expanded: true, hoverToExpand: true, peekAlertActive: false }), false);
+
+  const builtins = buildBuiltinIslandWidgets({
+    liveProgressCount: 2,
+    urgentCount: 0,
+    topQuotaRing: {
+      providerId: "rt:codex",
+      provider: { id: "rt:codex", name: "Codex", preset: "codex", kind: "cli_process", command: "codex", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+      shortName: "Codex",
+      valueText: "85%",
+      percent: 85,
+      tone: "ok",
+      detail: "Codex · 7d 85%",
+      isAvailable: true,
+    },
+  });
+  const presentation = resolveCompactPresentation(defaultDynamicIslandLayout(), builtins, []);
+  const sync = resolveCompactPillSyncPayload({
+    presentation,
+    collapsedShellWidth: 220,
+    barHeight: 25,
+  });
+  assert.equal(sync.pillWidth, 220);
+  assert.equal(sync.barHeight, 25);
+  assert.equal(sync.leftTone, 2); // accent
+  assert.equal(sync.rightTone, 1); // ok
+  assert.equal(sync.rightText, "85%");
+  assert.equal(sync.rightPercent, 85);
+});
+
+test("DynamicIslandWindow and CSS support passive hover without window focus, zero-resize two-window sync, Bento quota board, and clean approval styling", () => {
   const tsx = fs.readFileSync(new URL("./DynamicIslandWindow.tsx", import.meta.url), "utf8");
   const css = fs.readFileSync(new URL("./dynamic-island.css", import.meta.url), "utf8");
 
   assert.match(tsx, /"dynamic-island-pointer"/);
   assert.match(tsx, /"dynamic-island-metrics"/);
+  assert.match(tsx, /"dynamic-island-hover-expand"/);
   assert.match(tsx, /"dynamic_island_set_pointer_cursor"/);
+  assert.match(tsx, /"dynamic_island_set_stage_active"/);
+  assert.match(tsx, /"dynamic_island_sync_pill"/);
   assert.match(tsx, /data-passive-hover/);
   assert.match(tsx, /settingsPage:\s*"dynamic-island"/);
   assert.match(tsx, /di-card-remove-btn/);
@@ -380,7 +434,13 @@ test("DynamicIslandWindow and CSS support passive hover without window focus and
   assert.match(tsx, /di-live-wave/);
   assert.match(tsx, /<PartnerAvatar\s+agent=/);
   assert.match(tsx, /di-status-pill/);
+  assert.match(tsx, /di-quota-board/);
+  assert.match(tsx, /di-qb-tile/);
+  assert.match(tsx, /di-qb-strip/);
+  assert.match(tsx, /shouldAutoExpandOnHover/);
+  assert.doesNotMatch(tsx, /hoveredQuotaId/);
   assert.doesNotMatch(tsx, /section:\s*"partners"/);
+  assert.doesNotMatch(css, /rgba\(255,\s*159,\s*10,\s*0\.07\)/);
 
   // Every :hover rule in dynamic-island.css must also respond to [data-passive-hover="true"]
   const bareHoverMatches = [...css.matchAll(/:hover\b/g)].filter((m) => {
