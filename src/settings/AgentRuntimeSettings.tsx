@@ -6,9 +6,13 @@ import type {
   RuntimeKind,
   RuntimeLoginJob,
   RuntimeModelCatalog,
+  RuntimePoolStateResponse,
   RuntimePreset,
+  RuntimePresetPoolPolicy,
   RuntimeProviderRecord,
   RuntimeQuotaSnapshot,
+  RuntimeRotationStrategy,
+  RuntimeSlotRole,
   RuntimeUpdateInfo,
   SystemAssistantState,
 } from "../../packages/agent/protocol.ts";
@@ -16,14 +20,28 @@ import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import {
   RUNTIME_CATALOG_BY_PRESET,
   RUNTIME_ENGINE_CATALOG,
+  getRuntimeMultiSlotSpec,
   type RuntimeCatalogEntry,
 } from "../../packages/agent/runtime-catalog.ts";
-import { providerDisplayLabel, sortRuntimeProvidersByReadiness } from "../panels/runtime-provider-picker";
+import {
+  groupRuntimeProvidersByEngine,
+  providerDisplayLabel,
+  readProviderSlotLabel,
+  readProviderSlotRole,
+  runtimeProviderReadinessRank,
+  sortRuntimeProvidersByReadiness,
+} from "../panels/runtime-provider-picker";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { tr, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
 import { BudgetRoutingGuardrailSection } from "./UsageBackupSettings";
+import {
+  RuntimePoolPolicyModal,
+  RuntimeSlotEditorModal,
+  type RuntimePoolPolicyTarget,
+  type RuntimeSlotEditorTarget,
+} from "./RuntimeSlotModals";
 import {
   findFailedResultForPreset,
   isPresetQueued,
@@ -187,12 +205,78 @@ function ExternalLinkIcon() {
   );
 }
 
+function SlidersIcon() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+      <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="10.5" cy="8" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+const DEFAULT_POOL_POLICY: RuntimePresetPoolPolicy = {
+  strategy: "smart_balance",
+  stickySession: true,
+  lowQuotaThresholdPct: 5,
+  defaultCooldownMinutes: 10,
+};
+
+function readProviderAuthMode(provider: RuntimeProviderRecord, isPrimary: boolean): "default" | "oauth_isolated" | "api_key" | "custom_env" {
+  const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  const raw = typeof cfg?.authMode === "string" ? cfg.authMode : "";
+  if (raw === "oauth_isolated" || raw === "api_key" || raw === "custom_env" || raw === "default") return raw;
+  return isPrimary ? "default" : "custom_env";
+}
+
+function readProviderModelOverride(provider: RuntimeProviderRecord): string {
+  const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  return typeof cfg?.model === "string" ? cfg.model.trim() : "";
+}
+
+function readProviderIsolationEnvVar(provider: RuntimeProviderRecord): string {
+  const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  return typeof cfg?.isolationEnvVar === "string" ? cfg.isolationEnvVar.trim() : "";
+}
+
+function formatCooldownRemaining(cooldownUntil?: number): string {
+  if (!cooldownUntil || !Number.isFinite(cooldownUntil)) return "";
+  const diffMs = cooldownUntil - Date.now();
+  if (diffMs <= 0) return "";
+  const mins = Math.max(1, Math.ceil(diffMs / 60_000));
+  if (mins >= 60) {
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `${hours}h${rem}m` : `${hours}h`;
+  }
+  return `${mins}m`;
+}
+
 export default function AgentRuntimeSettings({
   pendingLoginRequest,
   onConsumePendingLogin,
 }: AgentRuntimeSettingsProps = {}) {
   const { tr } = useI18n();
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
+  const [poolState, setPoolState] = useState<RuntimePoolStateResponse | null>(null);
+  const [poolSavingPreset, setPoolSavingPreset] = useState<string | null>(null);
   const [updatesById, setUpdatesById] = useState<Record<string, RuntimeUpdateInfo>>({});
   const [authById, setAuthById] = useState<Record<string, RuntimeAuthStateInfo>>({});
   const [quotaById, setQuotaById] = useState<Record<string, RuntimeQuotaSnapshot>>({});
@@ -202,6 +286,10 @@ export default function AgentRuntimeSettings({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+
+  // Multi-slot editor & pool policy modals
+  const [slotEditorTarget, setSlotEditorTarget] = useState<RuntimeSlotEditorTarget | null>(null);
+  const [poolPolicyTarget, setPoolPolicyTarget] = useState<RuntimePoolPolicyTarget | null>(null);
 
   // Software-level System Assistant (Overview Curator & auxiliary lightweight tasks)
   const [systemAssistant, setSystemAssistant] = useState<SystemAssistantState | null>(null);
@@ -238,6 +326,12 @@ export default function AgentRuntimeSettings({
   // Terminal-free login modal
   const [loginTarget, setLoginTarget] = useState<LoginModalTarget | null>(null);
   const [loginJob, setLoginJob] = useState<RuntimeLoginJob | null>(null);
+  const [loginTerminalCmd, setLoginTerminalCmd] = useState<{
+    executable: string;
+    args: string[];
+    display: string;
+    env?: Record<string, string>;
+  } | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState("");
   const openedAuthUrlRef = useRef<string>("");
@@ -293,7 +387,13 @@ export default function AgentRuntimeSettings({
         setQuotaLoading(false);
       });
 
-    const [updates, auths, quotas] = await Promise.all([updatesTask, authTask, quotaTask]);
+    const [updates, auths, quotas, nextPool] = await Promise.all([
+      updatesTask,
+      authTask,
+      quotaTask,
+      workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_get").catch(() => null),
+    ]);
+    if (nextPool) setPoolState(nextPool);
     return { updates, auths, quotas };
   }, []);
 
@@ -301,10 +401,13 @@ export default function AgentRuntimeSettings({
     setOpenMenuKey(null);
     setRefreshingQuotaId(providerId);
     try {
-      const list = await workspaceRpc<RuntimeQuotaSnapshot[]>("runtime_quota_status", {
-        force: true,
-        providerId,
-      });
+      const [list, nextPool] = await Promise.all([
+        workspaceRpc<RuntimeQuotaSnapshot[]>("runtime_quota_status", {
+          force: true,
+          providerId,
+        }),
+        workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_get").catch(() => null),
+      ]);
       if (list.length > 0) {
         setQuotaById((prev) => {
           const next = { ...prev };
@@ -312,6 +415,7 @@ export default function AgentRuntimeSettings({
           return next;
         });
       }
+      if (nextPool) setPoolState(nextPool);
     } catch {
       // Non-fatal quota refresh error
     } finally {
@@ -321,12 +425,14 @@ export default function AgentRuntimeSettings({
 
   const load = useCallback(async (refreshMeta = false, forceMeta = false) => {
     try {
-      const [list, auxState] = await Promise.all([
+      const [list, auxState, nextPool] = await Promise.all([
         workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
         workspaceRpc<SystemAssistantState>("system_assistant_settings_get").catch(() => null),
+        workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_get").catch(() => null),
       ]);
       setProviders(list);
       if (auxState) setSystemAssistant(auxState);
+      if (nextPool) setPoolState(nextPool);
       setError("");
       if (refreshMeta) {
         void refreshMetadata(forceMeta);
@@ -454,13 +560,28 @@ export default function AgentRuntimeSettings({
     [providers, authById],
   );
 
+  const engineGroups = useMemo(() => {
+    const groups = groupRuntimeProvidersByEngine(providers);
+    return groups
+      .map((group, index) => {
+        const bestRank = Math.min(...group.slots.map((s) => runtimeProviderReadinessRank(s, authById)));
+        return { group, index, bestRank };
+      })
+      .sort((a, b) => (a.bestRank - b.bestRank) || (a.index - b.index))
+      .map((item) => item.group);
+  }, [providers, authById]);
+
   const outdatedEntries = useMemo(() => {
     const list: RuntimeCatalogEntry[] = [];
+    const seenPresets = new Set<string>();
     for (const p of sortedProviders) {
       const update = updatesById[p.id];
       if (!update?.updateAvailable || !update.canAutoUpgrade) continue;
       const entry = findCatalogForProvider(p);
-      if (entry) list.push(entry);
+      if (entry && !seenPresets.has(entry.preset)) {
+        seenPresets.add(entry.preset);
+        list.push(entry);
+      }
     }
     return list;
   }, [sortedProviders, updatesById]);
@@ -598,10 +719,108 @@ export default function AgentRuntimeSettings({
     });
   }
 
+  function getPolicyForPreset(preset?: string): RuntimePresetPoolPolicy {
+    if (!preset) return DEFAULT_POOL_POLICY;
+    return poolState?.settings.byPreset[preset.toLowerCase()] ?? DEFAULT_POOL_POLICY;
+  }
+
+  async function savePoolPolicy(
+    preset: string,
+    patch: Partial<RuntimePresetPoolPolicy>,
+    slotOrder?: string[],
+  ) {
+    setPoolSavingPreset(preset);
+    setError("");
+    try {
+      const updated = await workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_update", {
+        preset,
+        ...patch,
+        ...(slotOrder ? { slotOrder } : {}),
+      });
+      setPoolState(updated);
+      if (slotOrder) {
+        await load(false, false);
+      }
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setPoolSavingPreset((prev) => (prev === preset ? null : prev));
+    }
+  }
+
+  async function updateSlotRole(providerId: string, poolRole: RuntimeSlotRole) {
+    setOpenMenuKey(null);
+    setBusy(true);
+    setError("");
+    try {
+      await workspaceRpc<RuntimeProviderRecord>("runtime_slot_update", {
+        providerId,
+        poolRole,
+      });
+      await load(false, false);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveSlotOrder(preset: string, slots: RuntimeProviderRecord[], index: number, delta: -1 | 1) {
+    setOpenMenuKey(null);
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= slots.length) return;
+    const ids = slots.map((s) => s.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(nextIdx, 0, moved!);
+    await savePoolPolicy(preset, {}, ids);
+  }
+
+  async function deleteAdditionalSlot(provider: RuntimeProviderRecord) {
+    setOpenMenuKey(null);
+    setBusy(true);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ id: string; migratedAgentCount: number }>("runtime_slot_delete", {
+        providerId: provider.id,
+      });
+      await load(true, false);
+      setStatus(
+        res.migratedAgentCount > 0
+          ? tr("已移除槽位「{name}」，并将 {count} 位伙伴自动迁回默认槽位。", "Removed slot \"{name}\" and migrated {count} partner(s) back to the default slot.", {
+            name: readProviderSlotLabel(provider),
+            count: res.migratedAgentCount,
+          })
+          : tr("已移除槽位「{name}」。", "Removed slot \"{name}\".", {
+            name: readProviderSlotLabel(provider),
+          }),
+      );
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearSlotCooldown(providerId: string) {
+    setOpenMenuKey(null);
+    setError("");
+    try {
+      const updated = await workspaceRpc<RuntimePoolStateResponse>("runtime_slot_clear_cooldown", {
+        providerId,
+      });
+      setPoolState(updated);
+      await refreshProviderQuota(providerId);
+      setStatus(tr("已解除该槽位的限流冷却状态。", "Cleared rate-limit cooldown for this slot."));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }
+
   async function openLoginModal(entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord) {
     setOpenMenuKey(null);
     setLoginTarget({ entry, provider });
     setLoginJob(null);
+    setLoginTerminalCmd(null);
     setLoginError("");
     openedAuthUrlRef.current = "";
 
@@ -611,6 +830,7 @@ export default function AgentRuntimeSettings({
       try {
         const started = await workspaceRpc<RuntimeLoginJob>("runtime_login_start", {
           preset: entry.preset,
+          ...(provider?.id ? { providerId: provider.id } : {}),
         });
         setLoginJob(started);
         if (started.authUrl && openedAuthUrlRef.current !== started.authUrl) {
@@ -622,6 +842,16 @@ export default function AgentRuntimeSettings({
       } finally {
         setLoginBusy(false);
       }
+    } else if (mode === "tui_fallback") {
+      void workspaceRpc<{ executable: string; args: string[]; display: string; env?: Record<string, string> }>(
+        "runtime_terminal_login_command",
+        {
+          preset: entry.preset,
+          ...(provider?.id ? { providerId: provider.id } : {}),
+        },
+      )
+        .then((resolved) => setLoginTerminalCmd(resolved))
+        .catch(() => {});
     }
   }
 
@@ -649,24 +879,30 @@ export default function AgentRuntimeSettings({
     }
     setLoginTarget(null);
     setLoginJob(null);
+    setLoginTerminalCmd(null);
     setLoginError("");
     openedAuthUrlRef.current = "";
   }
 
-  async function launchTerminalLoginFallback(entry: RuntimeCatalogEntry) {
+  async function launchTerminalLoginFallback(entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord) {
     setLoginError("");
     if (loginJob?.status === "running") {
       await workspaceRpc("runtime_login_cancel", { jobId: loginJob.jobId }).catch(() => {});
       setLoginJob(null);
     }
     try {
-      const resolved = await workspaceRpc<{ executable: string; args: string[]; display: string }>(
+      const resolved = await workspaceRpc<{ executable: string; args: string[]; display: string; env?: Record<string, string> }>(
         "runtime_terminal_login_command",
-        { preset: entry.preset },
+        {
+          preset: entry.preset,
+          ...(provider?.id ? { providerId: provider.id } : {}),
+        },
       );
+      setLoginTerminalCmd(resolved);
       await invoke("agent_runtime_open_terminal_login", {
         executable: resolved.executable,
         args: resolved.args,
+        ...(resolved.env && Object.keys(resolved.env).length > 0 ? { env: resolved.env } : {}),
       });
     } catch (failure) {
       setLoginError(errorMessage(failure));
@@ -1066,7 +1302,14 @@ export default function AgentRuntimeSettings({
 
       <section className="settings-section">
         <div className="settings-section-heading">
-          <h2>{tr("已接入（{count}）", "Connected ({count})", { count: providers.length })}</h2>
+          <h2>
+            {providers.length > engineGroups.length
+              ? tr("已接入（{engines} 款引擎 · {slots} 个槽位）", "Connected ({engines} runtimes · {slots} slots)", {
+                engines: engineGroups.length,
+                slots: providers.length,
+              })
+              : tr("已接入（{count}）", "Connected ({count})", { count: providers.length })}
+          </h2>
           <div className="rt-section-actions">
             {activeBackgroundJob && (
               <button
@@ -1109,7 +1352,7 @@ export default function AgentRuntimeSettings({
             </button>
           </div>
         </div>
-        {sortedProviders.length === 0 ? (
+        {engineGroups.length === 0 ? (
           <Card className="settings-group rt-group-card">
             <div className="rt-empty-state">
               <span>{tr("尚未检测到本地执行引擎，点击右上角「扫描与检查」或从下方直接一键安装。", "No local runtimes detected yet. Click \"Scan & Check\" above or install one below.")}</span>
@@ -1117,414 +1360,915 @@ export default function AgentRuntimeSettings({
           </Card>
         ) : (
           <div className="rt-installed-cards">
-            {sortedProviders.map((provider) => {
+            {engineGroups.map((group) => {
+          const provider = group.primary;
           const catalogEntry = findCatalogForProvider(provider);
+          const multiSlotSpec = getRuntimeMultiSlotSpec(catalogEntry ?? provider);
           const displayTitle = catalogEntry?.shortName ?? providerDisplayLabel(provider);
           const updateInfo = updatesById[provider.id];
-          const authInfo = authById[provider.id];
-          const quota = quotaById[provider.id];
           const shortVer = formatShortVersion(provider.detectedVersion);
           const kindLabel = provider.kind === "acp_local" ? "ACP" : "CLI";
-          const isUnauthenticated = provider.available && authInfo?.status === "unauthenticated";
           const hasUpdate = Boolean(provider.available && updateInfo?.updateAvailable && updateInfo.canAutoUpgrade);
           const isUpdatingThis = Boolean(catalogEntry && isPresetRunning(installState, catalogEntry.preset));
           const isQueuedThis = Boolean(catalogEntry && isPresetQueued(installState, catalogEntry.preset));
           const failedResultThis = catalogEntry ? findFailedResultForPreset(installState, catalogEntry.preset) : undefined;
-          const isLimitAlert = Boolean(quota?.limitReached || quota?.rateLimitAlert);
-          const isRefreshingQuota = refreshingQuotaId === provider.id;
-          const usagePageUrl = quota?.usagePageUrl ?? catalogEntry?.usagePageUrl;
-          const menuKey = `installed:${provider.id}`;
-          const menuOpen = openMenuKey === menuKey;
+          const canAddSlot = Boolean(catalogEntry && multiSlotSpec.supported && group.slots.some((s) => s.available));
 
-          const subtitleParts: string[] = [];
-          if (shortVer) subtitleParts.push(`v${shortVer}`);
-          subtitleParts.push(kindLabel);
-          if (provider.available && updateInfo?.latestVersion && !hasUpdate) {
-            subtitleParts.push(tr("已是最新", "Up to date"));
-          } else if (!provider.available && provider.command) {
-            subtitleParts.push(provider.command);
-          }
-          if (provider.available && quota?.accountLabel) {
-            subtitleParts.push(quota.accountLabel);
-          }
+          const renderQuotaAndNote = (slot: RuntimeProviderRecord, slotDisplayTitle: string, compact = false) => {
+            const quota = quotaById[slot.id];
+            const isRefreshingQuota = refreshingQuotaId === slot.id;
+            const usagePageUrl = quota?.usagePageUrl ?? catalogEntry?.usagePageUrl;
+            const groupedWindows = quota ? groupQuotaWindows(quota.windows) : null;
+            const hasWindows = Boolean(groupedWindows && groupedWindows.groups.length > 0);
+            const metrics = buildLocalUsageMetrics(quota, formatCompactTokens, formatUsdCompact);
+            const hasMetrics = metrics.length > 0;
+            const hasAlert = Boolean(quota?.rateLimitAlert);
+            const showQuotaPanel = Boolean(
+              slot.available && ((!quota && quotaLoading) || hasWindows || hasMetrics || hasAlert),
+            );
+            const inlineNote = slot.available && !showQuotaPanel ? quota?.note : undefined;
+            const inlineNoteHasRetry = Boolean(inlineNote && (inlineNote.includes("重试") || /retry/i.test(inlineNote)));
 
-          const showPlanBadge = Boolean(provider.available && shouldShowPlanBadge(quota?.planLabel, displayTitle));
-          const groupedWindows = quota ? groupQuotaWindows(quota.windows) : null;
-          const hasWindows = Boolean(groupedWindows && groupedWindows.groups.length > 0);
-          const metrics = buildLocalUsageMetrics(quota, formatCompactTokens, formatUsdCompact);
-          const hasMetrics = metrics.length > 0;
-          const hasAlert = Boolean(quota?.rateLimitAlert);
-          const showQuotaPanel = Boolean(
-            provider.available && ((!quota && quotaLoading) || hasWindows || hasMetrics || hasAlert),
-          );
-          const inlineNote = provider.available && !showQuotaPanel ? quota?.note : undefined;
-          const inlineNoteHasRetry = Boolean(inlineNote && (inlineNote.includes("重试") || /retry/i.test(inlineNote)));
-
-          const renderQuotaActionIcons = () => (
-            <span className="rt-quota-icon-actions">
-              <Tooltip
-                content={isRefreshingQuota ? tr("正在刷新额度…", "Refreshing quota…") : tr("刷新额度", "Refresh quota")}
-                placement="up"
-                renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="rt-quota-icon-btn"
-                    aria-label={tr("刷新 {name} 额度", "Refresh {name} quota", { name: displayTitle })}
-                    disabled={isRefreshingQuota}
-                    onClick={() => { void refreshProviderQuota(provider.id); }}
-                  >
-                    <RefreshIcon spinning={isRefreshingQuota} />
-                  </button>
-                )}
-              />
-              {usagePageUrl && (
+            const renderQuotaActionIcons = () => (
+              <span className="rt-quota-icon-actions">
                 <Tooltip
-                  content={tr("打开官方用量页", "Open official usage page")}
+                  content={isRefreshingQuota ? tr("正在刷新额度…", "Refreshing quota…") : tr("刷新额度", "Refresh quota")}
                   placement="up"
                   renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="rt-quota-icon-btn"
-                      aria-label={tr("打开 {name} 官方用量页", "Open {name} official usage page", { name: displayTitle })}
-                      onClick={() => {
-                        void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
-                      }}
+                      aria-label={tr("刷新 {name} 额度", "Refresh {name} quota", { name: slotDisplayTitle })}
+                      disabled={isRefreshingQuota}
+                      onClick={() => { void refreshProviderQuota(slot.id); }}
                     >
-                      <ExternalLinkIcon />
+                      <RefreshIcon spinning={isRefreshingQuota} />
                     </button>
                   )}
                 />
-              )}
-            </span>
-          );
-
-          return (
-            <Card key={provider.id} className="settings-group rt-engine-card">
-              <div className="rt-installed-row">
-              <div className="rt-installed-main">
-                <div className="rt-installed-icon" data-muted={!provider.available || undefined}>
-                  <RuntimeEngineIcon provider={provider} size={18} monochrome={!provider.available} />
-                </div>
-
-                <div className="rt-installed-copy" title={provider.command || undefined}>
-                  <div className="rt-installed-title-line">
-                    <span className="rt-installed-name">{displayTitle}</span>
-                    {showPlanBadge && quota?.planLabel && (
-                      <span
-                        className="rt-badge"
-                        data-tone="plan"
-                        title={tr("来源：{source}", "Source: {source}", { source: quota.source })}
-                      >
-                        {quota.planLabel}
-                      </span>
-                    )}
-                    {provider.available && isLimitAlert && (
-                      <span className="rt-badge" data-tone="danger">{tr("额度受限", "Rate Limited")}</span>
-                    )}
-                    {!provider.available && (
-                      <span className="rt-badge" data-tone="muted">{tr("未检测到", "Not Found")}</span>
-                    )}
-                    {isUnauthenticated && (
-                      <span className="rt-badge" data-tone="warn">{tr("待登录", "Sign In Needed")}</span>
-                    )}
-                    {hasUpdate && updateInfo?.latestVersion && (
-                      <span className="rt-badge" data-tone="update">
-                        {tr("新版 {version}", "New {version}", { version: updateInfo.latestVersion })}
-                      </span>
-                    )}
-                  </div>
-                  <div className="rt-installed-meta">
-                    {subtitleParts.join(" · ")}
-                  </div>
-                </div>
-
-                <div className="rt-installed-actions">
-                  {!provider.available ? (
-                    <button
-                      type="button"
-                      className="rt-pill-btn"
-                      onClick={() => openProviderPathModal(provider)}
-                    >
-                      {tr("修改路径", "Edit Path")}
-                    </button>
-                  ) : (
-                    <>
-                      {isUnauthenticated && catalogEntry && (
-                        <button
-                          type="button"
-                          className="rt-pill-btn"
-                          data-tone="warn"
-                          disabled={busy}
-                          onClick={() => { void openLoginModal(catalogEntry, provider); }}
-                        >
-                          {tr("登录", "Sign In")}
-                        </button>
-                      )}
-                      {isUpdatingThis ? (
-                        <button
-                          type="button"
-                          className="rt-pill-btn rt-pill-btn-live"
-                          data-tone="primary"
-                          title={tr("正在后台更新，点击查看进度与终端输出", "Updating in background. Click to view progress and terminal output")}
-                          onClick={() => runtimeInstallManager.openModal()}
-                        >
-                          <span className="rt-mini-spinner" aria-hidden="true" />
-                          <span>{tr("更新中 {elapsed}", "Updating {elapsed}", { elapsed: activeRunningElapsedClock })}</span>
-                        </button>
-                      ) : isQueuedThis ? (
-                        <button
-                          type="button"
-                          className="rt-pill-btn rt-pill-btn-queued"
-                          title={tr("已加入后台更新队列，点击查看队列进度", "Queued for background update. Click to view queue progress")}
-                          onClick={() => runtimeInstallManager.openModal()}
-                        >
-                          {tr("排队更新中", "Queued")}
-                        </button>
-                      ) : failedResultThis && hasUpdate ? (
-                        <button
-                          type="button"
-                          className="rt-pill-btn"
-                          data-tone="danger"
-                          title={failedResultThis.job.error || tr("点击查看失败详情并重试", "Click to view failure details and retry")}
-                          onClick={() => runtimeInstallManager.openModal()}
-                        >
-                          {tr("更新失败", "Update Failed")}
-                        </button>
-                      ) : hasUpdate && catalogEntry ? (
-                        <button
-                          type="button"
-                          className="rt-pill-btn"
-                          data-tone="primary"
-                          disabled={busy}
-                          onClick={() => startInstallOrUpgrade(catalogEntry)}
-                        >
-                          {tr("更新", "Update")}
-                        </button>
-                      ) : null}
-                      {!isUnauthenticated && !hasUpdate && !isUpdatingThis && !isQueuedThis && (
-                        <span className="rt-ready-indicator">
-                          <span className="rt-ready-dot" aria-hidden="true" />
-                          {tr("已就绪", "Ready")}
-                        </span>
-                      )}
-                    </>
-                  )}
-
-                  <div className="rt-menu-anchor" data-rt-menu-root>
-                    <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
+                {usagePageUrl && (
+                  <Tooltip
+                    content={tr("打开官方用量页", "Open official usage page")}
+                    placement="up"
+                    renderAnchor={(props) => (
                       <button
                         {...props}
                         type="button"
-                        className="rt-icon-btn"
-                        aria-label={tr("{name} 更多操作", "{name} more actions", { name: displayTitle })}
-                        aria-haspopup="menu"
-                        aria-expanded={menuOpen}
-                        onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                        className="rt-quota-icon-btn"
+                        aria-label={tr("打开 {name} 官方用量页", "Open {name} official usage page", { name: slotDisplayTitle })}
+                        onClick={() => {
+                          void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
+                        }}
                       >
-                        <MoreDotsIcon />
+                        <ExternalLinkIcon />
                       </button>
-                    )} />
-                    {menuOpen && (
-                      <div className="rt-menu-popover" role="menu">
-                        {provider.available && (
-                          <button
-                            type="button"
-                            className="rt-menu-item"
-                            role="menuitem"
-                            disabled={isRefreshingQuota}
-                            onClick={() => { void refreshProviderQuota(provider.id); }}
-                          >
-                            {isRefreshingQuota ? tr("正在刷新额度…", "Refreshing quota…") : tr("刷新套餐与额度", "Refresh Plan & Quota")}
-                          </button>
-                        )}
-                        {usagePageUrl && (
-                          <button
-                            type="button"
-                            className="rt-menu-item"
-                            role="menuitem"
-                            onClick={() => {
-                              setOpenMenuKey(null);
-                              void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
-                            }}
-                          >
-                            {tr("打开官方用量页 ↗", "Open Official Usage Page ↗")}
-                          </button>
-                        )}
-                        {provider.available && catalogEntry?.authSpec && !isUnauthenticated && (
-                          <button
-                            type="button"
-                            className="rt-menu-item"
-                            role="menuitem"
-                            onClick={() => { void openLoginModal(catalogEntry, provider); }}
-                          >
-                            {tr("登录 / 重新授权", "Sign In / Re-authorize")}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="rt-menu-item"
-                          role="menuitem"
-                          onClick={() => openProviderPathModal(provider)}
-                        >
-                          {tr("修改路径…", "Edit Path…")}
-                        </button>
-                        {provider.command && (
-                          <button
-                            type="button"
-                            className="rt-menu-item"
-                            role="menuitem"
-                            onClick={() => {
-                              setOpenMenuKey(null);
-                              copyText(`path:${provider.id}`, provider.command!, tr("已复制 {name} 路径。", "Copied path for {name}.", { name: displayTitle }));
-                            }}
-                          >
-                            {tr("复制路径", "Copy Path")}
-                          </button>
-                        )}
-                        {!provider.available && (
+                    )}
+                  />
+                )}
+              </span>
+            );
+
+            return (
+              <>
+                {showQuotaPanel && (
+                  <div className={compact ? "rt-quota-strip rt-quota-strip-compact" : "rt-quota-strip"}>
+                    {!quota && quotaLoading ? (
+                      <div className="rt-quota-loading">{tr("正在读取套餐与用量状态…", "Loading plan and usage status…")}</div>
+                    ) : quota && (
+                      <>
+                        {hasWindows && groupedWindows && (
                           <>
-                            <div className="rt-menu-sep" role="separator" />
-                            <button
-                              type="button"
-                              className="rt-menu-item"
-                              data-tone="danger"
-                              role="menuitem"
-                              onClick={() => { void removeProvider(provider.id); }}
+                            <div className="rt-quota-head">
+                              <span className="rt-quota-head-label">{tr("剩余额度", "Remaining Quota")}</span>
+                              {renderQuotaActionIcons()}
+                            </div>
+
+                            <div
+                              className="rt-quota-list"
+                              data-grouped={groupedWindows.grouped || undefined}
+                              data-no-reset={!groupedWindows.hasAnyReset || undefined}
                             >
-                              {tr("移除失效记录", "Remove Unavailable Entry")}
-                            </button>
+                              {groupedWindows.groups.map((grp, groupIdx) => (
+                                <div
+                                  key={grp.group || `flat-${groupIdx}`}
+                                  className={groupedWindows.grouped ? "rt-quota-group" : "rt-quota-flat"}
+                                  data-idle={grp.allIdle || undefined}
+                                >
+                                  {groupedWindows.grouped && (
+                                    <div className="rt-quota-group-name" title={grp.group}>
+                                      {grp.group || tr("通用", "General")}
+                                    </div>
+                                  )}
+                                  <div className="rt-quota-rows">
+                                    {grp.items.map(({ window: win, shortLabel, tone }) => {
+                                      const resetText = formatQuotaResetTime(win.resetsAt);
+                                      return (
+                                        <div
+                                          key={win.id}
+                                          className="rt-quota-row"
+                                          title={tr(
+                                            "{label}：已用 {used} · 剩余 {remaining}{reset}",
+                                            "{label}: {used} used · {remaining} remaining{resetEn}",
+                                            {
+                                              label: win.label,
+                                              used: formatQuotaPercent(win.usedPercent),
+                                              remaining: formatQuotaPercent(win.remainingPercent),
+                                              reset: resetText ? `（${resetText}）` : "",
+                                              resetEn: resetText ? ` (${resetText})` : "",
+                                            },
+                                          )}
+                                        >
+                                          <span className="rt-quota-row-label">{shortLabel}</span>
+                                          <div className="rt-quota-bar-track" aria-hidden="true">
+                                            <div
+                                              className="rt-quota-bar-fill"
+                                              data-tone={tone}
+                                              style={{ width: `${Math.max(0, Math.min(100, win.remainingPercent))}%` }}
+                                            />
+                                          </div>
+                                          <span className="rt-quota-row-pct" data-tone={tone}>
+                                            {formatQuotaPercent(win.remainingPercent)}
+                                          </span>
+                                          {groupedWindows.hasAnyReset && (
+                                            <span className="rt-quota-row-reset">
+                                              {resetText}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
                           </>
                         )}
-                      </div>
+
+                        {quota.rateLimitAlert && (
+                          <div className="rt-quota-alert">
+                            <span className="rt-quota-alert-text">{quota.rateLimitAlert.message}</span>
+                            {quota.rateLimitAlert.resetsAt && (
+                              <span className="rt-quota-alert-reset">
+                                {formatQuotaResetTime(quota.rateLimitAlert.resetsAt)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {(hasMetrics || !hasWindows) && (
+                          <div className="rt-quota-footer">
+                            <div className="rt-quota-metrics">
+                              {metrics.map((item) => (
+                                <span key={item.key} className="rt-metric-item" data-emphasis={item.emphasis || undefined}>
+                                  <span className="rt-metric-k">{item.label}</span>
+                                  <span className="rt-metric-v">{item.value}</span>
+                                </span>
+                              ))}
+                            </div>
+                            {!hasWindows && renderQuotaActionIcons()}
+                          </div>
+                        )}
+
+                        {quota.note && !hasWindows && (
+                          <div className="rt-quota-note">{quota.note}</div>
+                        )}
+                      </>
                     )}
                   </div>
-                </div>
-              </div>
+                )}
 
-              {showQuotaPanel && (
-                <div className="rt-quota-strip">
-                  {!quota && quotaLoading ? (
-                    <div className="rt-quota-loading">{tr("正在读取套餐与用量状态…", "Loading plan and usage status…")}</div>
-                  ) : quota && (
-                    <>
-                      {hasWindows && groupedWindows && (
-                        <>
-                          <div className="rt-quota-head">
-                            <span className="rt-quota-head-label">{tr("剩余额度", "Remaining Quota")}</span>
-                            {renderQuotaActionIcons()}
-                          </div>
+                {inlineNote && (
+                  <div className="rt-inline-note">
+                    <span>{inlineNote}</span>
+                    {inlineNoteHasRetry && (
+                      <button
+                        type="button"
+                        className="rt-quota-link-btn"
+                        disabled={isRefreshingQuota}
+                        onClick={() => { void refreshProviderQuota(slot.id); }}
+                      >
+                        {isRefreshingQuota ? tr("刷新中…", "Refreshing…") : tr("重试", "Retry")}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          };
 
-                          <div
-                            className="rt-quota-list"
-                            data-grouped={groupedWindows.grouped || undefined}
-                            data-no-reset={!groupedWindows.hasAnyReset || undefined}
+          // ---- Single-slot engine card (clean original layout + optional multi-slot trigger) ----
+          if (!group.hasMultiSlots) {
+            const authInfo = authById[provider.id];
+            const quota = quotaById[provider.id];
+            const runtimeState = poolState?.slotStates[provider.id];
+            const isUnauthenticated = provider.available && authInfo?.status === "unauthenticated";
+            const isLimitAlert = Boolean(quota?.limitReached || quota?.rateLimitAlert || runtimeState?.status === "rate_limited");
+            const isRefreshingQuota = refreshingQuotaId === provider.id;
+            const usagePageUrl = quota?.usagePageUrl ?? catalogEntry?.usagePageUrl;
+            const menuKey = `installed:${provider.id}`;
+            const menuOpen = openMenuKey === menuKey;
+
+            const subtitleParts: string[] = [];
+            if (shortVer) subtitleParts.push(`v${shortVer}`);
+            subtitleParts.push(kindLabel);
+            if (provider.available && updateInfo?.latestVersion && !hasUpdate) {
+              subtitleParts.push(tr("已是最新", "Up to date"));
+            } else if (!provider.available && provider.command) {
+              subtitleParts.push(provider.command);
+            }
+            if (provider.available && quota?.accountLabel) {
+              subtitleParts.push(quota.accountLabel);
+            }
+            const showPlanBadge = Boolean(provider.available && shouldShowPlanBadge(quota?.planLabel, displayTitle));
+
+            return (
+              <Card key={group.key} className="settings-group rt-engine-card">
+                <div className="rt-installed-row">
+                  <div className="rt-installed-main">
+                    <div className="rt-installed-icon" data-muted={!provider.available || undefined}>
+                      <RuntimeEngineIcon provider={provider} size={18} monochrome={!provider.available} />
+                    </div>
+
+                    <div className="rt-installed-copy" title={provider.command || undefined}>
+                      <div className="rt-installed-title-line">
+                        <span className="rt-installed-name">{displayTitle}</span>
+                        {showPlanBadge && quota?.planLabel && (
+                          <span
+                            className="rt-badge"
+                            data-tone="plan"
+                            title={tr("来源：{source}", "Source: {source}", { source: quota.source })}
                           >
-                            {groupedWindows.groups.map((grp, groupIdx) => (
-                              <div
-                                key={grp.group || `flat-${groupIdx}`}
-                                className={groupedWindows.grouped ? "rt-quota-group" : "rt-quota-flat"}
-                                data-idle={grp.allIdle || undefined}
-                              >
-                                {groupedWindows.grouped && (
-                                  <div className="rt-quota-group-name" title={grp.group}>
-                                    {grp.group || tr("通用", "General")}
-                                  </div>
-                                )}
-                                <div className="rt-quota-rows">
-                                  {grp.items.map(({ window: win, shortLabel, tone }) => {
-                                    const resetText = formatQuotaResetTime(win.resetsAt);
-                                    return (
-                                      <div
-                                        key={win.id}
-                                        className="rt-quota-row"
-                                        title={tr(
-                                          "{label}：已用 {used} · 剩余 {remaining}{reset}",
-                                          "{label}: {used} used · {remaining} remaining{resetEn}",
-                                          {
-                                            label: win.label,
-                                            used: formatQuotaPercent(win.usedPercent),
-                                            remaining: formatQuotaPercent(win.remainingPercent),
-                                            reset: resetText ? `（${resetText}）` : "",
-                                            resetEn: resetText ? ` (${resetText})` : "",
-                                          },
-                                        )}
-                                      >
-                                        <span className="rt-quota-row-label">{shortLabel}</span>
-                                        <div className="rt-quota-bar-track" aria-hidden="true">
-                                          <div
-                                            className="rt-quota-bar-fill"
-                                            data-tone={tone}
-                                            style={{ width: `${Math.max(0, Math.min(100, win.remainingPercent))}%` }}
-                                          />
-                                        </div>
-                                        <span className="rt-quota-row-pct" data-tone={tone}>
-                                          {formatQuotaPercent(win.remainingPercent)}
-                                        </span>
-                                        {groupedWindows.hasAnyReset && (
-                                          <span className="rt-quota-row-reset">
-                                            {resetText}
-                                          </span>
-                                        )}
-                                      </div>
-                                    );
+                            {quota.planLabel}
+                          </span>
+                        )}
+                        {provider.available && isLimitAlert && (
+                          <span className="rt-badge" data-tone="danger">{tr("额度受限", "Rate Limited")}</span>
+                        )}
+                        {!provider.available && (
+                          <span className="rt-badge" data-tone="muted">{tr("未检测到", "Not Found")}</span>
+                        )}
+                        {isUnauthenticated && (
+                          <span className="rt-badge" data-tone="warn">{tr("待登录", "Sign In Needed")}</span>
+                        )}
+                        {hasUpdate && updateInfo?.latestVersion && (
+                          <span className="rt-badge" data-tone="update">
+                            {tr("新版 {version}", "New {version}", { version: updateInfo.latestVersion })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="rt-installed-meta">
+                        {subtitleParts.join(" · ")}
+                      </div>
+                    </div>
+
+                    <div className="rt-installed-actions">
+                      {!provider.available ? (
+                        <button
+                          type="button"
+                          className="rt-pill-btn"
+                          onClick={() => openProviderPathModal(provider)}
+                        >
+                          {tr("修改路径", "Edit Path")}
+                        </button>
+                      ) : (
+                        <>
+                          {isUnauthenticated && catalogEntry && (
+                            <button
+                              type="button"
+                              className="rt-pill-btn"
+                              data-tone="warn"
+                              disabled={busy}
+                              onClick={() => { void openLoginModal(catalogEntry, provider); }}
+                            >
+                              {tr("登录", "Sign In")}
+                            </button>
+                          )}
+                          {isUpdatingThis ? (
+                            <button
+                              type="button"
+                              className="rt-pill-btn rt-pill-btn-live"
+                              data-tone="primary"
+                              title={tr("正在后台更新，点击查看进度与终端输出", "Updating in background. Click to view progress and terminal output")}
+                              onClick={() => runtimeInstallManager.openModal()}
+                            >
+                              <span className="rt-mini-spinner" aria-hidden="true" />
+                              <span>{tr("更新中 {elapsed}", "Updating {elapsed}", { elapsed: activeRunningElapsedClock })}</span>
+                            </button>
+                          ) : isQueuedThis ? (
+                            <button
+                              type="button"
+                              className="rt-pill-btn rt-pill-btn-queued"
+                              title={tr("已加入后台更新队列，点击查看队列进度", "Queued for background update. Click to view queue progress")}
+                              onClick={() => runtimeInstallManager.openModal()}
+                            >
+                              {tr("排队更新中", "Queued")}
+                            </button>
+                          ) : failedResultThis && hasUpdate ? (
+                            <button
+                              type="button"
+                              className="rt-pill-btn"
+                              data-tone="danger"
+                              title={failedResultThis.job.error || tr("点击查看失败详情并重试", "Click to view failure details and retry")}
+                              onClick={() => runtimeInstallManager.openModal()}
+                            >
+                              {tr("更新失败", "Update Failed")}
+                            </button>
+                          ) : hasUpdate && catalogEntry ? (
+                            <button
+                              type="button"
+                              className="rt-pill-btn"
+                              data-tone="primary"
+                              disabled={busy}
+                              onClick={() => startInstallOrUpgrade(catalogEntry)}
+                            >
+                              {tr("更新", "Update")}
+                            </button>
+                          ) : null}
+                          {!isUnauthenticated && !hasUpdate && !isUpdatingThis && !isQueuedThis && (
+                            <span className="rt-ready-indicator">
+                              <span className="rt-ready-dot" aria-hidden="true" />
+                              {tr("已就绪", "Ready")}
+                            </span>
+                          )}
+                          {canAddSlot && catalogEntry && (
+                            <Tooltip
+                              content={multiSlotSpec.oauthIsolation
+                                ? tr("添加同引擎多账号或 API Key 配置，支持自动轮换", "Add another account or API key slot with automatic rotation")
+                                : tr("添加 API Key / 环境变量配置槽位，支持自动轮换", "Add an API key / custom env slot with automatic rotation")}
+                              placement="down"
+                              renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="rt-pill-btn rt-add-slot-btn"
+                                  disabled={busy}
+                                  onClick={() => setSlotEditorTarget({
+                                    mode: "create",
+                                    entry: catalogEntry,
+                                    provider,
                                   })}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
+                                >
+                                  + {tr("多槽位", "Add Slot")}
+                                </button>
+                              )}
+                            />
+                          )}
                         </>
                       )}
 
-                      {quota.rateLimitAlert && (
-                        <div className="rt-quota-alert">
-                          <span className="rt-quota-alert-text">{quota.rateLimitAlert.message}</span>
-                          {quota.rateLimitAlert.resetsAt && (
-                            <span className="rt-quota-alert-reset">
-                              {formatQuotaResetTime(quota.rateLimitAlert.resetsAt)}
-                            </span>
+                      <div className="rt-menu-anchor" data-rt-menu-root>
+                        <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="rt-icon-btn"
+                            aria-label={tr("{name} 更多操作", "{name} more actions", { name: displayTitle })}
+                            aria-haspopup="menu"
+                            aria-expanded={menuOpen}
+                            onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                          >
+                            <MoreDotsIcon />
+                          </button>
+                        )} />
+                        {menuOpen && (
+                          <div className="rt-menu-popover" role="menu">
+                            {canAddSlot && catalogEntry && (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  setSlotEditorTarget({
+                                    mode: "create",
+                                    entry: catalogEntry,
+                                    provider,
+                                  });
+                                }}
+                              >
+                                {tr("添加账号 / 多配置槽位…", "Add Account / Config Slot…")}
+                              </button>
+                            )}
+                            {provider.available && catalogEntry && (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  setSlotEditorTarget({
+                                    mode: "edit",
+                                    entry: catalogEntry,
+                                    provider,
+                                    isPrimary: true,
+                                  });
+                                }}
+                              >
+                                {tr("编辑默认槽位配置…", "Edit Default Slot…")}
+                              </button>
+                            )}
+                            {provider.available && (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                disabled={isRefreshingQuota}
+                                onClick={() => { void refreshProviderQuota(provider.id); }}
+                              >
+                                {isRefreshingQuota ? tr("正在刷新额度…", "Refreshing quota…") : tr("刷新套餐与额度", "Refresh Plan & Quota")}
+                              </button>
+                            )}
+                            {isLimitAlert && (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                onClick={() => { void clearSlotCooldown(provider.id); }}
+                              >
+                                {tr("解除限流冷却", "Clear Rate-Limit Cooldown")}
+                              </button>
+                            )}
+                            {usagePageUrl && (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
+                                }}
+                              >
+                                {tr("打开官方用量页 ↗", "Open Official Usage Page ↗")}
+                              </button>
+                            )}
+                            {provider.available && catalogEntry?.authSpec && !isUnauthenticated && (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                onClick={() => { void openLoginModal(catalogEntry, provider); }}
+                              >
+                                {tr("登录 / 重新授权", "Sign In / Re-authorize")}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="rt-menu-item"
+                              role="menuitem"
+                              onClick={() => openProviderPathModal(provider)}
+                            >
+                              {tr("修改路径…", "Edit Path…")}
+                            </button>
+                            {provider.command && (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  copyText(`path:${provider.id}`, provider.command!, tr("已复制 {name} 路径。", "Copied path for {name}.", { name: displayTitle }));
+                                }}
+                              >
+                                {tr("复制路径", "Copy Path")}
+                              </button>
+                            )}
+                            {!provider.available && (
+                              <>
+                                <div className="rt-menu-sep" role="separator" />
+                                <button
+                                  type="button"
+                                  className="rt-menu-item"
+                                  data-tone="danger"
+                                  role="menuitem"
+                                  onClick={() => { void removeProvider(provider.id); }}
+                                >
+                                  {tr("移除失效记录", "Remove Unavailable Entry")}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {renderQuotaAndNote(provider, displayTitle, false)}
+                </div>
+              </Card>
+            );
+          }
+
+          // ---- Multi-slot pooled engine card ----
+          const presetKey = group.preset ?? catalogEntry?.preset ?? "";
+          const policy = getPolicyForPreset(presetKey);
+          const engineMenuKey = `engine:${group.key}`;
+          const engineMenuOpen = openMenuKey === engineMenuKey;
+          const activeSlotCount = group.slots.filter((s) => readProviderSlotRole(s) === "active" && s.available).length;
+          const fallbackSlotCount = group.slots.filter((s) => readProviderSlotRole(s) === "fallback_only" && s.available).length;
+
+          const headerMetaParts: string[] = [];
+          if (shortVer) headerMetaParts.push(`v${shortVer}`);
+          headerMetaParts.push(kindLabel);
+          headerMetaParts.push(
+            fallbackSlotCount > 0
+              ? tr("{active} 常规 · {fb} 兜底", "{active} active · {fb} fallback", {
+                active: activeSlotCount,
+                fb: fallbackSlotCount,
+              })
+              : tr("{active} 个活跃槽位", "{active} active slots", { active: activeSlotCount }),
+          );
+          if (policy.strategy !== "off" && policy.stickySession) {
+            headerMetaParts.push(tr("会话粘性", "Sticky session"));
+          }
+
+          return (
+            <Card key={group.key} className="settings-group rt-engine-card rt-engine-card-pooled">
+              <div className="rt-installed-row">
+                <div className="rt-installed-main">
+                  <div className="rt-installed-icon">
+                    <RuntimeEngineIcon provider={provider} size={18} />
+                  </div>
+
+                  <div className="rt-installed-copy">
+                    <div className="rt-installed-title-line">
+                      <span className="rt-installed-name">{displayTitle}</span>
+                      <span className="rt-badge rt-badge-pool">
+                        {tr("{count} 槽位", "{count} slots", { count: group.slots.length })}
+                      </span>
+                      {hasUpdate && updateInfo?.latestVersion && (
+                        <span className="rt-badge" data-tone="update">
+                          {tr("新版 {version}", "New {version}", { version: updateInfo.latestVersion })}
+                        </span>
+                      )}
+                    </div>
+                    <div className="rt-installed-meta">{headerMetaParts.join(" · ")}</div>
+                  </div>
+
+                  <div className="rt-installed-actions">
+                    {presetKey && (
+                      <select
+                        className="rt-pool-strategy-select"
+                        aria-label={tr("{name} 轮换策略", "{name} rotation strategy", { name: displayTitle })}
+                        value={policy.strategy}
+                        disabled={poolSavingPreset === presetKey}
+                        onChange={(e) => {
+                          void savePoolPolicy(presetKey, { strategy: e.target.value as RuntimeRotationStrategy });
+                        }}
+                      >
+                        <option value="smart_balance">{tr("智能均衡", "Smart Balance")}</option>
+                        <option value="fill_then_next">{tr("用满再切", "Fill Then Next")}</option>
+                        <option value="round_robin">{tr("严格轮询", "Round-Robin")}</option>
+                        <option value="off">{tr("关闭轮换", "Rotation Off")}</option>
+                      </select>
+                    )}
+
+                    {catalogEntry && presetKey && (
+                      <Tooltip content={tr("调整会话粘性、低额度阈值与冷却时长", "Configure sticky session, low-quota threshold, and cooldown")} placement="down" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="rt-icon-btn"
+                          aria-label={tr("{name} 池调度设置", "{name} pool settings", { name: displayTitle })}
+                          onClick={() => setPoolPolicyTarget({ entry: catalogEntry, provider, policy })}
+                        >
+                          <SlidersIcon />
+                        </button>
+                      )} />
+                    )}
+
+                    {canAddSlot && catalogEntry && (
+                      <button
+                        type="button"
+                        className="rt-pill-btn rt-add-slot-btn"
+                        disabled={busy}
+                        onClick={() => setSlotEditorTarget({
+                          mode: "create",
+                          entry: catalogEntry,
+                          provider,
+                        })}
+                      >
+                        + {tr("添加", "Add")}
+                      </button>
+                    )}
+
+                    <div className="rt-menu-anchor" data-rt-menu-root>
+                      <Tooltip content={tr("引擎操作", "Runtime actions")} placement="down" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="rt-icon-btn"
+                          aria-label={tr("{name} 引擎操作", "{name} runtime actions", { name: displayTitle })}
+                          aria-haspopup="menu"
+                          aria-expanded={engineMenuOpen}
+                          onClick={() => setOpenMenuKey(engineMenuOpen ? null : engineMenuKey)}
+                        >
+                          <MoreDotsIcon />
+                        </button>
+                      )} />
+                      {engineMenuOpen && (
+                        <div className="rt-menu-popover" role="menu">
+                          {hasUpdate && catalogEntry && !isUpdatingThis && !isQueuedThis && (
+                            <button
+                              type="button"
+                              className="rt-menu-item"
+                              role="menuitem"
+                              onClick={() => startInstallOrUpgrade(catalogEntry)}
+                            >
+                              {tr("更新 {name} 至 v{ver}", "Update {name} to v{ver}", {
+                                name: displayTitle,
+                                ver: updateInfo?.latestVersion ?? "",
+                              })}
+                            </button>
+                          )}
+                          {catalogEntry && presetKey && (
+                            <button
+                              type="button"
+                              className="rt-menu-item"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuKey(null);
+                                setPoolPolicyTarget({ entry: catalogEntry, provider, policy });
+                              }}
+                            >
+                              {tr("轮换与冷却设置…", "Rotation & Cooldown Settings…")}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="rt-menu-item"
+                            role="menuitem"
+                            onClick={() => openProviderPathModal(provider)}
+                          >
+                            {tr("修改默认路径…", "Edit Default Path…")}
+                          </button>
+                          {provider.command && (
+                            <button
+                              type="button"
+                              className="rt-menu-item"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuKey(null);
+                                copyText(`path:${provider.id}`, provider.command!, tr("已复制 {name} 路径。", "Copied path for {name}.", { name: displayTitle }));
+                              }}
+                            >
+                              {tr("复制可执行路径", "Copy Executable Path")}
+                            </button>
                           )}
                         </div>
                       )}
+                    </div>
+                  </div>
+                </div>
 
-                      {(hasMetrics || !hasWindows) && (
-                        <div className="rt-quota-footer">
-                          <div className="rt-quota-metrics">
-                            {metrics.map((item) => (
-                              <span key={item.key} className="rt-metric-item" data-emphasis={item.emphasis || undefined}>
-                                <span className="rt-metric-k">{item.label}</span>
-                                <span className="rt-metric-v">{item.value}</span>
-                              </span>
-                            ))}
+                {/* Slot rows */}
+                <div className="rt-slots-list">
+                  {group.slots.map((slot, slotIdx) => {
+                    const isPrimary = slot.id === group.primary.id;
+                    const slotLabel = readProviderSlotLabel(slot);
+                    const slotRole = readProviderSlotRole(slot);
+                    const slotAuthMode = readProviderAuthMode(slot, isPrimary);
+                    const slotAuthInfo = authById[slot.id];
+                    const slotQuota = quotaById[slot.id];
+                    const slotRuntime = poolState?.slotStates[slot.id];
+                    const slotModel = readProviderModelOverride(slot);
+                    const slotIsoVar = readProviderIsolationEnvVar(slot);
+                    const slotUnauth = slot.available && slotAuthInfo?.status === "unauthenticated";
+                    const cooldownUntil = slotRuntime?.cooldownUntil ?? slotQuota?.rateLimitAlert?.resetsAt;
+                    const cooldownText = formatCooldownRemaining(cooldownUntil);
+                    const isCooldown = Boolean(
+                      slot.available
+                      && (slotRuntime?.status === "rate_limited" || slotQuota?.limitReached || slotQuota?.rateLimitAlert),
+                    );
+                    const inFlight = slotRuntime?.inFlight ?? 0;
+                    const slotMenuKey = `slot:${slot.id}`;
+                    const slotMenuOpen = openMenuKey === slotMenuKey;
+
+                    const modeTag = slotAuthMode === "oauth_isolated"
+                      ? tr("独立 OAuth", "Isolated OAuth")
+                      : slotAuthMode === "api_key"
+                        ? "API Key"
+                        : slotAuthMode === "custom_env"
+                          ? tr("自定义 Env", "Custom Env")
+                          : tr("默认", "Default");
+
+                    const slotMetaParts: string[] = [];
+                    if (slotQuota?.accountLabel) slotMetaParts.push(slotQuota.accountLabel);
+                    else if (slotAuthInfo?.detail && slotAuthMode === "api_key") slotMetaParts.push(slotAuthInfo.detail);
+                    if (slotIsoVar) slotMetaParts.push(slotIsoVar);
+                    if (slotModel) slotMetaParts.push(tr("模型 {m}", "Model {m}", { m: slotModel }));
+                    if (!slot.available && slot.command) slotMetaParts.push(slot.command);
+
+                    const showSlotPlan = Boolean(slot.available && shouldShowPlanBadge(slotQuota?.planLabel, displayTitle));
+                    const dotTone = !slot.available || slotRole === "disabled"
+                      ? "muted"
+                      : isCooldown
+                        ? "danger"
+                        : slotUnauth
+                          ? "warn"
+                          : "ready";
+
+                    return (
+                      <div
+                        key={slot.id}
+                        className="rt-slot-item"
+                        data-disabled={slotRole === "disabled" || undefined}
+                        data-cooldown={isCooldown || undefined}
+                      >
+                        <div className="rt-slot-header">
+                          <div className="rt-slot-lead">
+                            <span className="rt-slot-index">{slotIdx + 1}</span>
+                            <span className="rt-slot-status-dot" data-tone={dotTone} aria-hidden="true" />
+                            <div className="rt-slot-copy">
+                              <div className="rt-slot-title-line">
+                                <span className="rt-slot-name">{slotLabel}</span>
+                                <span className="rt-badge" data-tone="muted">{modeTag}</span>
+                                {showSlotPlan && slotQuota?.planLabel && (
+                                  <span className="rt-badge" data-tone="plan">{slotQuota.planLabel}</span>
+                                )}
+                                {slotRole === "fallback_only" && (
+                                  <span className="rt-badge" data-tone="warn">{tr("仅兜底", "Fallback Only")}</span>
+                                )}
+                                {slotRole === "disabled" && (
+                                  <span className="rt-badge" data-tone="muted">{tr("已停用", "Disabled")}</span>
+                                )}
+                                {inFlight > 0 && (
+                                  <span className="rt-badge" data-tone="update">
+                                    {tr("执行中 ×{n}", "Active ×{n}", { n: inFlight })}
+                                  </span>
+                                )}
+                                {isCooldown && (
+                                  <span className="rt-badge" data-tone="danger">
+                                    {cooldownText
+                                      ? tr("冷却中 · 剩 {t}", "Cooldown · {t}", { t: cooldownText })
+                                      : tr("额度受限", "Rate Limited")}
+                                  </span>
+                                )}
+                                {slotUnauth && (
+                                  <span className="rt-badge" data-tone="warn">{tr("待登录", "Sign In Needed")}</span>
+                                )}
+                              </div>
+                              {slotMetaParts.length > 0 && (
+                                <div className="rt-slot-meta">{slotMetaParts.join(" · ")}</div>
+                              )}
+                            </div>
                           </div>
-                          {!hasWindows && renderQuotaActionIcons()}
+
+                          <div className="rt-slot-actions">
+                            {slotUnauth && catalogEntry?.authSpec && slotAuthMode !== "api_key" && (
+                              <button
+                                type="button"
+                                className="rt-pill-btn"
+                                data-tone="warn"
+                                disabled={busy}
+                                onClick={() => { void openLoginModal(catalogEntry, slot); }}
+                              >
+                                {tr("登录", "Sign In")}
+                              </button>
+                            )}
+                            {isCooldown && (
+                              <button
+                                type="button"
+                                className="rt-pill-btn"
+                                disabled={busy}
+                                onClick={() => { void clearSlotCooldown(slot.id); }}
+                              >
+                                {tr("解除冷却", "Reset Cooldown")}
+                              </button>
+                            )}
+                            <div className="rt-menu-anchor" data-rt-menu-root>
+                              <Tooltip content={tr("槽位操作", "Slot actions")} placement="down" renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="rt-icon-btn"
+                                  aria-label={tr("{name} 操作", "{name} actions", { name: slotLabel })}
+                                  aria-haspopup="menu"
+                                  aria-expanded={slotMenuOpen}
+                                  onClick={() => setOpenMenuKey(slotMenuOpen ? null : slotMenuKey)}
+                                >
+                                  <MoreDotsIcon />
+                                </button>
+                              )} />
+                              {slotMenuOpen && (
+                                <div className="rt-menu-popover" role="menu">
+                                  {catalogEntry && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuKey(null);
+                                        setSlotEditorTarget({
+                                          mode: "edit",
+                                          entry: catalogEntry,
+                                          provider: slot,
+                                          isPrimary,
+                                        });
+                                      }}
+                                    >
+                                      {tr("编辑槽位配置…", "Edit Slot…")}
+                                    </button>
+                                  )}
+                                  {slot.available && catalogEntry?.authSpec && slotAuthMode !== "api_key" && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      onClick={() => { void openLoginModal(catalogEntry, slot); }}
+                                    >
+                                      {tr("登录 / 重新授权", "Sign In / Re-authorize")}
+                                    </button>
+                                  )}
+                                  {slot.available && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      disabled={refreshingQuotaId === slot.id}
+                                      onClick={() => { void refreshProviderQuota(slot.id); }}
+                                    >
+                                      {refreshingQuotaId === slot.id
+                                        ? tr("正在刷新额度…", "Refreshing quota…")
+                                        : tr("刷新额度", "Refresh Quota")}
+                                    </button>
+                                  )}
+                                  <div className="rt-menu-sep" role="separator" />
+                                  {slotRole !== "active" && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      onClick={() => { void updateSlotRole(slot.id, "active"); }}
+                                    >
+                                      {tr("设为参与轮换", "Set Active in Rotation")}
+                                    </button>
+                                  )}
+                                  {slotRole !== "fallback_only" && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      onClick={() => { void updateSlotRole(slot.id, "fallback_only"); }}
+                                    >
+                                      {tr("设为仅限流兜底", "Set Fallback Only")}
+                                    </button>
+                                  )}
+                                  {slotRole !== "disabled" && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      onClick={() => { void updateSlotRole(slot.id, "disabled"); }}
+                                    >
+                                      {tr("暂时停用此槽位", "Disable Slot")}
+                                    </button>
+                                  )}
+                                  {presetKey && slotIdx > 0 && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      onClick={() => { void moveSlotOrder(presetKey, group.slots, slotIdx, -1); }}
+                                    >
+                                      {tr("上移优先级 ↑", "Move Up ↑")}
+                                    </button>
+                                  )}
+                                  {presetKey && slotIdx < group.slots.length - 1 && (
+                                    <button
+                                      type="button"
+                                      className="rt-menu-item"
+                                      role="menuitem"
+                                      onClick={() => { void moveSlotOrder(presetKey, group.slots, slotIdx, 1); }}
+                                    >
+                                      {tr("下移优先级 ↓", "Move Down ↓")}
+                                    </button>
+                                  )}
+                                  {!isPrimary && (
+                                    <>
+                                      <div className="rt-menu-sep" role="separator" />
+                                      <button
+                                        type="button"
+                                        className="rt-menu-item"
+                                        data-tone="danger"
+                                        role="menuitem"
+                                        onClick={() => { void deleteAdditionalSlot(slot); }}
+                                      >
+                                        {tr("移除此槽位", "Remove Slot")}
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      )}
 
-                      {quota.note && !hasWindows && (
-                        <div className="rt-quota-note">{quota.note}</div>
-                      )}
-                    </>
-                  )}
+                        {renderQuotaAndNote(slot, `${displayTitle} · ${slotLabel}`, true)}
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
-
-              {inlineNote && (
-                <div className="rt-inline-note">
-                  <span>{inlineNote}</span>
-                  {inlineNoteHasRetry && (
-                    <button
-                      type="button"
-                      className="rt-quota-link-btn"
-                      disabled={isRefreshingQuota}
-                      onClick={() => { void refreshProviderQuota(provider.id); }}
-                    >
-                      {isRefreshingQuota ? tr("刷新中…", "Refreshing…") : tr("重试", "Retry")}
-                    </button>
-                  )}
-                </div>
-              )}
               </div>
             </Card>
           );
@@ -1827,27 +2571,34 @@ export default function AgentRuntimeSettings({
           <span className="rt-path-modal-title">
             <RuntimeEngineIcon
               provider={{
-                id: loginTarget.entry.id,
+                id: loginTarget.provider?.id ?? loginTarget.entry.id,
                 preset: loginTarget.entry.preset,
                 kind: loginTarget.entry.kind,
-                name: loginTarget.entry.name,
-                command: loginTarget.entry.command,
+                name: loginTarget.provider?.name ?? loginTarget.entry.name,
+                command: loginTarget.provider?.command ?? loginTarget.entry.command,
               }}
               size={18}
             />
-            <span>{tr("登录 {name}", "Sign In to {name}", { name: loginTarget.entry.shortName })}</span>
+            <span>
+              {tr("登录 {name}", "Sign In to {name}", {
+                name: loginTarget.provider && loginTarget.provider.id !== loginTarget.entry.id
+                  ? `${loginTarget.entry.shortName} · ${readProviderSlotLabel(loginTarget.provider)}`
+                  : loginTarget.entry.shortName,
+              })}
+            </span>
           </span>
         ) : ""}
         description={loginTarget?.entry.authSpec?.hint}
         onCancel={() => { void closeLoginModal(); }}
         actions={loginTarget ? (() => {
           const isTui = loginTarget.entry.authSpec?.mode === "tui_fallback";
+          const tuiCmdDisplay = loginTerminalCmd?.display || loginTarget.entry.authSpec!.terminalCommand;
           if (isTui) {
             return (
               <>
                 <Button
                   variant="text"
-                  onClick={() => copyText("login-cmd", loginTarget.entry.authSpec!.terminalCommand)}
+                  onClick={() => copyText("login-cmd", tuiCmdDisplay)}
                 >
                   {copiedKey === "login-cmd" ? tr("已复制命令", "Command Copied") : tr("复制命令", "Copy Command")}
                 </Button>
@@ -1855,7 +2606,7 @@ export default function AgentRuntimeSettings({
                 <Button variant="text" disabled={loginBusy} onClick={() => { void verifyLoginStatusAfterManual(); }}>
                   {loginBusy ? tr("检测中…", "Checking…") : tr("已完成，刷新状态", "Done, Refresh Status")}
                 </Button>
-                <Button variant="filled" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry); }}>
+                <Button variant="filled" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry, loginTarget.provider); }}>
                   {tr("打开终端登录", "Open Terminal to Sign In")}
                 </Button>
               </>
@@ -1870,7 +2621,7 @@ export default function AgentRuntimeSettings({
           }
           return (
             <>
-              <Button variant="text" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry); }}>
+              <Button variant="text" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry, loginTarget.provider); }}>
                 {tr("改用系统终端", "Use System Terminal Instead")}
               </Button>
               <div className="rt-path-modal-spacer" />
@@ -1891,11 +2642,11 @@ export default function AgentRuntimeSettings({
             {loginTarget.entry.authSpec?.mode === "tui_fallback" ? (
               <div className="rt-login-tui-box">
                 <span className="rt-login-tui-label">{tr("交互式站点 / 账号选择命令", "Interactive Region / Account Selection Command")}</span>
-                <code className="rt-login-tui-cmd">{loginTarget.entry.authSpec.terminalCommand}</code>
+                <code className="rt-login-tui-cmd">{loginTerminalCmd?.display || loginTarget.entry.authSpec.terminalCommand}</code>
                 <p className="rt-path-modal-hint">
                   {tr(
-                    "该引擎首次登录需要在交互菜单中选择账号类型或站点，点击下方「打开终端登录」会自动使用精确可执行文件路径启动，无需手动配置 PATH。",
-                    "First-time sign-in for this runtime requires selecting an account type or region in an interactive menu. Click \"Open Terminal to Sign In\" below to launch it using the exact executable path without configuring PATH manually.",
+                    "该引擎首次登录需要在交互菜单中选择账号类型或站点，点击下方「打开终端登录」会自动使用精确可执行文件路径与隔离环境变量启动，无需手动配置 PATH。",
+                    "First-time sign-in for this runtime requires selecting an account type or region in an interactive menu. Click \"Open Terminal to Sign In\" below to launch it with the exact executable path and isolated environment variables.",
                   )}
                 </p>
               </div>
@@ -1975,6 +2726,31 @@ export default function AgentRuntimeSettings({
           </div>
         )}
       </Modal>
+      {/* 3. Multi-Slot Create / Edit Modal */}
+      <RuntimeSlotEditorModal
+        target={slotEditorTarget}
+        onClose={() => setSlotEditorTarget(null)}
+        onSaved={(saved, opts) => {
+          const entry = findCatalogForProvider(saved);
+          void load(true, true);
+          setStatus(tr("已保存槽位「{name}」。", "Saved slot \"{name}\".", {
+            name: readProviderSlotLabel(saved),
+          }));
+          if (opts?.startLogin && entry) {
+            void openLoginModal(entry, saved);
+          }
+        }}
+      />
+
+      {/* 4. Pool Rotation & Cooldown Policy Modal */}
+      <RuntimePoolPolicyModal
+        target={poolPolicyTarget}
+        onClose={() => setPoolPolicyTarget(null)}
+        onSave={async (preset, patch) => {
+          await savePoolPolicy(preset, patch);
+          setStatus(tr("已更新轮换与冷却策略。", "Updated rotation & cooldown policy."));
+        }}
+      />
     </div>
   );
 }

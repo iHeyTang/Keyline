@@ -2123,6 +2123,88 @@ export class WorkspaceStore {
     return { id: providerId };
   }
 
+  /**
+   * Deletes an additional runtime slot cleanly by migrating bound agents to a sibling replacement
+   * (clearing `pinProviderSlot`), pruning fallback references, and dropping stale external session links.
+   */
+  deleteProviderWithMigration(
+    id: string,
+    replacementProviderId?: string,
+    at = Date.now(),
+  ): { id: string; migratedAgentCount: number } {
+    const providerId = assertId(id, "执行器标识");
+    this.getProvider(providerId);
+    const replacement = replacementProviderId?.trim();
+    if (replacement) {
+      if (replacement === providerId) throw new Error("迁移目标执行器不能与待删除执行器相同。");
+      this.getProvider(replacement);
+    }
+
+    let migratedAgentCount = 0;
+    this.db.exec("BEGIN");
+    try {
+      const boundAgents = this.db.prepare(
+        "SELECT id, runtime_override_json FROM agents WHERE runtime_provider_id = ?",
+      ).all(providerId) as Array<{ id: string; runtime_override_json: string | null }>;
+
+      if (boundAgents.length > 0) {
+        if (!replacement) {
+          throw new Error("仍有伙伴绑定了这个执行器，请先切换它们的执行器后再删除。");
+        }
+        const updateAgent = this.db.prepare(
+          "UPDATE agents SET runtime_provider_id = ?, runtime_override_json = ?, updated_at = ? WHERE id = ?",
+        );
+        for (const row of boundAgents) {
+          let nextOverride: Record<string, unknown> | null = null;
+          if (row.runtime_override_json) {
+            try {
+              const parsed = JSON.parse(row.runtime_override_json) as Record<string, unknown>;
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                delete parsed.pinProviderSlot;
+                nextOverride = Object.keys(parsed).length > 0 ? parsed : null;
+              }
+            } catch {
+              nextOverride = null;
+            }
+          }
+          updateAgent.run(replacement, nextOverride ? JSON.stringify(nextOverride) : null, at, row.id);
+          migratedAgentCount += 1;
+        }
+      }
+
+      // Prune fallback references across all agents
+      const allAgents = this.db.prepare(
+        "SELECT id, runtime_provider_id, fallback_runtime_provider_ids_json FROM agents WHERE fallback_runtime_provider_ids_json IS NOT NULL",
+      ).all() as Array<{ id: string; runtime_provider_id: string; fallback_runtime_provider_ids_json: string }>;
+      const updateFallbacks = this.db.prepare(
+        "UPDATE agents SET fallback_runtime_provider_ids_json = ?, updated_at = ? WHERE id = ?",
+      );
+      for (const row of allAgents) {
+        try {
+          const parsed = JSON.parse(row.fallback_runtime_provider_ids_json);
+          if (Array.isArray(parsed) && parsed.includes(providerId)) {
+            const filtered = parsed.filter((pid) => typeof pid === "string" && pid !== providerId && pid !== row.runtime_provider_id);
+            updateFallbacks.run(JSON.stringify(filtered), at, row.id);
+          }
+        } catch {
+          // Ignore malformed JSON
+        }
+      }
+
+      // External CLI resume sessions tied to the removed slot cannot be resumed after deletion
+      this.db.prepare("DELETE FROM channel_sessions WHERE runtime_provider_id = ?").run(providerId);
+
+      const removed = this.db.prepare("DELETE FROM runtime_providers WHERE id = ?").run(providerId);
+      if (removed.changes !== 1) throw new Error("找不到这个执行器。");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* ignore */ }
+      throw error;
+    }
+
+    return { id: providerId, migratedAgentCount };
+  }
+
   // --- Agents ---
 
   listAgents(includeArchived = false, orgId?: string): AgentProfile[] {

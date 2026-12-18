@@ -7,7 +7,15 @@ import type {
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
-import { isExternalRuntimeProvider, isRuntimeProviderReady, providerDisplayLabel } from "./runtime-provider-picker";
+import {
+  groupRuntimeProvidersByEngine,
+  isExternalRuntimeProvider,
+  isRuntimeProviderReady,
+  providerDisplayLabel,
+  readProviderSlotLabel,
+  readProviderSlotRole,
+} from "./runtime-provider-picker";
+import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr, useI18n } from "../shared/i18n";
 
@@ -501,6 +509,7 @@ function RuntimeEngineModelModal({
   providers,
   providerId,
   modelId,
+  pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
   onApply,
@@ -510,9 +519,10 @@ function RuntimeEngineModelModal({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onApply: (nextProviderId: string, nextModelId: string) => void;
+  onApply: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
   onClose: () => void;
 }) {
   const { tr } = useI18n();
@@ -521,6 +531,7 @@ function RuntimeEngineModelModal({
     [providers],
   );
   const [pendingProviderId, setPendingProviderId] = useState(providerId);
+  const [pendingPinned, setPendingPinned] = useState(pinProviderSlot);
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(() => ({
     [providerId]: modelId,
   }));
@@ -534,18 +545,34 @@ function RuntimeEngineModelModal({
       ? providerId
       : (externalProviders.find((p) => p.available)?.id ?? externalProviders[0]?.id ?? "");
     setPendingProviderId(initialId);
+    setPendingPinned(pinProviderSlot);
     setModelByProvider(initialId ? { [initialId]: initialId === providerId ? modelId : "" } : {});
     setQuery("");
     requestAnimationFrame(() => searchRef.current?.focus());
-  }, [open, providerId, modelId, externalProviders]);
+  }, [open, providerId, modelId, pinProviderSlot, externalProviders]);
 
-  const sortedProviders = useMemo(() => (
-    [...externalProviders].sort((a, b) => Number(isRuntimeProviderReady(b)) - Number(isRuntimeProviderReady(a)))
-  ), [externalProviders]);
+  const engineGroups = useMemo(() => {
+    const groups = groupRuntimeProvidersByEngine(externalProviders);
+    return [...groups].sort((a, b) => {
+      const aReady = a.slots.some(isRuntimeProviderReady);
+      const bReady = b.slots.some(isRuntimeProviderReady);
+      return Number(bReady) - Number(aReady);
+    });
+  }, [externalProviders]);
+
+  const sortedProviders = useMemo(
+    () => engineGroups.flatMap((g) => g.slots),
+    [engineGroups],
+  );
 
   const pendingProvider = useMemo(
     () => externalProviders.find((p) => p.id === pendingProviderId) ?? sortedProviders[0],
     [externalProviders, pendingProviderId, sortedProviders],
+  );
+
+  const pendingGroup = useMemo(
+    () => engineGroups.find((g) => g.slots.some((s) => s.id === pendingProvider?.id)),
+    [engineGroups, pendingProvider?.id],
   );
 
   const pendingModel = pendingProvider ? (modelByProvider[pendingProvider.id] ?? "") : "";
@@ -583,26 +610,39 @@ function RuntimeEngineModelModal({
 
   const commitSelection = (overrideModel?: string) => {
     if (!pendingProvider) return;
-    onApply(pendingProvider.id, overrideModel ?? pendingModel);
+    const isMulti = Boolean(pendingGroup?.hasMultiSlots);
+    const targetId = isMulti && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
+    const nextPinned = isMulti ? pendingPinned : false;
+    onApply(targetId, overrideModel ?? pendingModel, nextPinned);
     onClose();
   };
 
   if (!open || !pendingProvider) return null;
+
+  const pendingEngineLabel = (() => {
+    if (pendingGroup?.hasMultiSlots) {
+      const baseName = findRuntimeCatalogEntry(pendingGroup.primary)?.shortName ?? providerDisplayLabel(pendingGroup.primary);
+      return pendingPinned
+        ? `${baseName} · ${readProviderSlotLabel(pendingProvider)}`
+        : tr("{name}（自动轮换）", "{name} (Auto Rotation)", { name: baseName });
+    }
+    return providerDisplayLabel(pendingProvider);
+  })();
 
   return (
     <Modal
       open
       className="pp-org-modal pp-engine-model-modal"
       title={tr("选择引擎与模型", "Select Runtime & Model")}
-      description={tr("左侧选择执行引擎，右侧选择或输入该引擎使用的模型。", "Choose a runtime on the left, then pick or enter a model on the right.")}
+      description={tr("左侧选择执行引擎（多槽位引擎可选择自动轮换池或锁定单个槽位），右侧选择模型。", "Choose a runtime or specific slot on the left, then pick or enter a model on the right.")}
       onCancel={onClose}
       actions={(
         <div className="pp-em-footer">
-          <div className="pp-em-footer-summary" title={`${providerDisplayLabel(pendingProvider)} · ${previewModelText}`}>
+          <div className="pp-em-footer-summary" title={`${pendingEngineLabel} · ${previewModelText}`}>
             <span className="pp-em-footer-icon" aria-hidden="true">
               <RuntimeEngineIcon provider={pendingProvider} size={13} />
             </span>
-            <span className="pp-em-footer-engine">{providerDisplayLabel(pendingProvider)}</span>
+            <span className="pp-em-footer-engine">{pendingEngineLabel}</span>
             <span className="pp-em-footer-sep" aria-hidden="true">·</span>
             <span className="pp-em-footer-model">{previewModelText}</span>
           </div>
@@ -650,35 +690,106 @@ function RuntimeEngineModelModal({
             )}
           </div>
           <div className="pp-em-engine-list" role="listbox" aria-label={tr("执行引擎列表", "Runtimes list")}>
-            {sortedProviders.map((p) => {
-              const selected = p.id === pendingProvider.id;
-              const ready = isRuntimeProviderReady(p);
+            {engineGroups.map((group) => {
+              const p = group.primary;
+              const ready = group.slots.some(isRuntimeProviderReady);
               const ver = compactEngineVersion(p.detectedVersion);
-              const subText = ready ? (ver || tr("已就绪", "Ready")) : tr("未检测到", "Not detected");
+              const baseName = findRuntimeCatalogEntry(p)?.shortName ?? providerDisplayLabel(p);
+
+              if (!group.hasMultiSlots) {
+                const selected = p.id === pendingProvider.id;
+                const subText = ready ? (ver || tr("已就绪", "Ready")) : tr("未检测到", "Not detected");
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className="pp-em-engine-item"
+                    data-selected={selected || undefined}
+                    data-unavailable={!ready || undefined}
+                    onClick={() => {
+                      if (p.id !== pendingProvider.id || pendingPinned) {
+                        setPendingProviderId(p.id);
+                        setPendingPinned(false);
+                        setQuery("");
+                      }
+                    }}
+                  >
+                    <span className="pp-em-engine-icon" aria-hidden="true">
+                      <RuntimeEngineIcon provider={p} size={15} monochrome={!selected} />
+                    </span>
+                    <span className="pp-em-engine-copy">
+                      <span className="pp-em-engine-name">{providerDisplayLabel(p)}</span>
+                      <span className="pp-em-engine-sub">{subText}</span>
+                    </span>
+                  </button>
+                );
+              }
+
+              const poolSelected = !pendingPinned && group.slots.some((s) => s.id === pendingProvider.id);
+              const enabledCount = group.enabledSlots.length;
+              const poolSubText = ready
+                ? tr("自动轮换池 · {count} 槽位", "Auto rotation · {count} slots", { count: enabledCount || group.slots.length })
+                : tr("未检测到", "Not detected");
+
               return (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  className="pp-em-engine-item"
-                  data-selected={selected || undefined}
-                  data-unavailable={!ready || undefined}
-                  onClick={() => {
-                    if (p.id !== pendingProvider.id) {
+                <div key={group.key} className="pp-em-engine-group">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={poolSelected}
+                    className="pp-em-engine-item"
+                    data-selected={poolSelected || undefined}
+                    data-unavailable={!ready || undefined}
+                    onClick={() => {
                       setPendingProviderId(p.id);
+                      setPendingPinned(false);
                       setQuery("");
-                    }
-                  }}
-                >
-                  <span className="pp-em-engine-icon" aria-hidden="true">
-                    <RuntimeEngineIcon provider={p} size={15} monochrome={!selected} />
-                  </span>
-                  <span className="pp-em-engine-copy">
-                    <span className="pp-em-engine-name">{providerDisplayLabel(p)}</span>
-                    <span className="pp-em-engine-sub">{subText}</span>
-                  </span>
-                </button>
+                    }}
+                  >
+                    <span className="pp-em-engine-icon" aria-hidden="true">
+                      <RuntimeEngineIcon provider={p} size={15} monochrome={!poolSelected} />
+                    </span>
+                    <span className="pp-em-engine-copy">
+                      <span className="pp-em-engine-name">{baseName}</span>
+                      <span className="pp-em-engine-sub">{poolSubText}</span>
+                    </span>
+                  </button>
+                  <div className="pp-em-slot-children">
+                    {group.slots.map((slot) => {
+                      const slotSelected = pendingPinned && slot.id === pendingProvider.id;
+                      const slotReady = isRuntimeProviderReady(slot);
+                      const role = readProviderSlotRole(slot);
+                      const roleSuffix = role === "fallback_only"
+                        ? tr(" · 仅兜底", " · Fallback")
+                        : role === "disabled"
+                          ? tr(" · 已停用", " · Disabled")
+                          : "";
+                      return (
+                        <button
+                          key={slot.id}
+                          type="button"
+                          role="option"
+                          aria-selected={slotSelected}
+                          className="pp-em-engine-slot-item"
+                          data-selected={slotSelected || undefined}
+                          data-unavailable={!slotReady || role === "disabled" || undefined}
+                          onClick={() => {
+                            setPendingProviderId(slot.id);
+                            setPendingPinned(true);
+                            setQuery("");
+                          }}
+                        >
+                          <span className="pp-em-slot-dot" aria-hidden="true" />
+                          <span className="pp-em-slot-label">
+                            {readProviderSlotLabel(slot)}{roleSuffix}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -893,6 +1004,7 @@ export function RuntimeEngineModelField({
   providers,
   providerId,
   modelId,
+  pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
   onChange,
@@ -900,9 +1012,10 @@ export function RuntimeEngineModelField({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onChange: (nextProviderId: string, nextModelId: string) => void;
+  onChange: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
 }) {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
@@ -910,9 +1023,17 @@ export function RuntimeEngineModelField({
     () => providers.filter(isExternalRuntimeProvider),
     [providers],
   );
+  const engineGroups = useMemo(
+    () => groupRuntimeProvidersByEngine(externalProviders),
+    [externalProviders],
+  );
   const selectedProvider = useMemo(
     () => externalProviders.find((p) => p.id === providerId),
     [externalProviders, providerId],
+  );
+  const selectedGroup = useMemo(
+    () => engineGroups.find((g) => g.slots.some((s) => s.id === selectedProvider?.id)),
+    [engineGroups, selectedProvider?.id],
   );
   const { catalog } = useRuntimeModelCatalog(selectedProvider);
 
@@ -959,6 +1080,18 @@ export function RuntimeEngineModelField({
         ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
         : tr("沿用默认模型", "Use default model"));
 
+  const isMultiSlot = Boolean(selectedGroup?.hasMultiSlots);
+  const summaryTitle = (() => {
+    if (!selectedProvider) return tr("未绑定执行引擎", "No runtime bound");
+    if (isMultiSlot && selectedGroup) {
+      const baseName = findRuntimeCatalogEntry(selectedGroup.primary)?.shortName ?? providerDisplayLabel(selectedGroup.primary);
+      return pinProviderSlot
+        ? `${baseName} · ${readProviderSlotLabel(selectedProvider)}`
+        : baseName;
+    }
+    return providerDisplayLabel(selectedProvider);
+  })();
+
   return (
     <>
       <div
@@ -983,9 +1116,16 @@ export function RuntimeEngineModelField({
           )}
           <div className="pp-set-copy">
             <div className="pp-set-engine-title-row">
-              <span className="pp-set-label">
-                {selectedProvider ? providerDisplayLabel(selectedProvider) : tr("未绑定执行引擎", "No runtime bound")}
-              </span>
+              <span className="pp-set-label">{summaryTitle}</span>
+              {isMultiSlot && selectedGroup && (
+                <span className="pp-set-engine-pool-badge" data-pinned={pinProviderSlot || undefined}>
+                  {pinProviderSlot
+                    ? tr("锁定单槽位", "Pinned Slot")
+                    : tr("轮换池 · {count} 槽位", "Pool · {count} slots", {
+                      count: selectedGroup.enabledSlots.length || selectedGroup.slots.length,
+                    })}
+                </span>
+              )}
               {ver && <span className="pp-set-engine-ver pp-mono">{ver}</span>}
               {!ready && (
                 <span className="pp-set-engine-warn">
@@ -1016,6 +1156,7 @@ export function RuntimeEngineModelField({
           providers={externalProviders}
           providerId={selectedProvider?.id ?? ""}
           modelId={selectedProvider ? modelId : ""}
+          pinProviderSlot={pinProviderSlot}
           probingCli={probingCli}
           onDiscoverCli={onDiscoverCli}
           onApply={onChange}

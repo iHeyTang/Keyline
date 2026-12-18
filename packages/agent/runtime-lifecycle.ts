@@ -36,6 +36,11 @@ import {
   findRuntimeCatalogEntry,
   type RuntimeCatalogEntry,
 } from "./runtime-catalog.ts";
+import {
+  ensureIsolatedSlotDir,
+  extractProviderConfigEnv,
+  getProviderSlotMeta,
+} from "./runtime-pool.ts";
 
 export { stripAnsi };
 
@@ -169,15 +174,71 @@ function runExecFile(
   command: string,
   args: readonly string[],
   timeoutMs: number,
+  extraEnv?: Record<string, string>,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
-    execFile(command, [...args], { timeout: timeoutMs, env: extendedEnv(), maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(command, [...args], { timeout: timeoutMs, env: extendedEnv(extraEnv), maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
       const exitCode = error && typeof (error as { code?: unknown }).code === "number"
         ? (error as { code: number }).code
         : error ? 1 : 0;
       resolveRun({ code: exitCode, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
     });
   });
+}
+
+function shellQuotePosix(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function hasConfiguredApiKeyForEntry(
+  entry: RuntimeCatalogEntry | undefined,
+  env: Record<string, string>,
+): boolean {
+  const presetKeys = (entry?.multiSlotSpec?.apiKeyPresets ?? []).map((p) => p.apiKeyEnvVar);
+  for (const key of presetKeys) {
+    if (env[key]?.trim()) return true;
+  }
+  return false;
+}
+
+function checkIsolatedOAuthDirCreds(
+  preset: RuntimePreset | undefined,
+  isolatedDir: string,
+  env: Record<string, string>,
+): RuntimeAuthStatus {
+  if (preset === "gemini") {
+    const geminiDir = join(isolatedDir, ".gemini");
+    return existsSync(join(geminiDir, "oauth_creds.json")) || existsSync(join(geminiDir, "google_accounts.json"))
+      ? "authenticated"
+      : "unauthenticated";
+  }
+  if (preset === "opencode") {
+    const dataDir = env.XDG_DATA_HOME?.trim() || join(isolatedDir, "data");
+    return existsSync(join(dataDir, "opencode", "auth.json")) || existsSync(join(dataDir, "opencode", "opencode.db"))
+      ? "authenticated"
+      : "unauthenticated";
+  }
+  if (preset === "kimi") {
+    return existsSync(join(isolatedDir, "credentials.json")) || existsSync(join(isolatedDir, "config.toml"))
+      ? "authenticated"
+      : "unauthenticated";
+  }
+  if (preset === "hermes") {
+    return existsSync(join(isolatedDir, "auth.json")) || existsSync(join(isolatedDir, ".env"))
+      ? "authenticated"
+      : "unauthenticated";
+  }
+  if (preset === "cline") {
+    return existsSync(join(isolatedDir, "data", "globalState.json")) || existsSync(join(isolatedDir, "secrets.json"))
+      ? "authenticated"
+      : "unauthenticated";
+  }
+  if (preset === "goose") {
+    return existsSync(join(isolatedDir, "config.yaml")) || existsSync(join(isolatedDir, "secrets.yaml"))
+      ? "authenticated"
+      : "unauthenticated";
+  }
+  return "unknown";
 }
 
 function canCheckVersionEntry(entry?: RuntimeCatalogEntry): boolean {
@@ -366,13 +427,49 @@ export class RuntimeLifecycleService {
     }));
   }
 
+  invalidateAuthCache(providerId?: string): void {
+    if (providerId) {
+      this.authCache.delete(providerId);
+    } else {
+      this.authCache.clear();
+    }
+  }
+
   async checkAuthStatus(provider: RuntimeProviderRecord, force = false): Promise<RuntimeAuthStateInfo> {
     const now = Date.now();
     const cached = this.authCache.get(provider.id);
     if (!force && cached && now - cached.checkedAt < 60_000) return cached;
 
     const entry = findRuntimeCatalogEntry(provider);
+    const slotMeta = getProviderSlotMeta(provider);
+    const providerExtraEnv = slotMeta.env;
+
+    if (provider.available && (slotMeta.authMode === "api_key" || hasConfiguredApiKeyForEntry(entry, providerExtraEnv))) {
+      const hasAnyEnv = Object.keys(providerExtraEnv).length > 0;
+      const apiKeyState: RuntimeAuthStateInfo = {
+        providerId: provider.id,
+        preset: provider.preset,
+        status: hasAnyEnv ? "authenticated" : "unauthenticated",
+        detail: hasAnyEnv ? "API Key 已配置" : "尚未填写 API Key",
+        checkedAt: now,
+      };
+      this.authCache.set(provider.id, apiKeyState);
+      return apiKeyState;
+    }
+
     if (!provider.available || !provider.command || !entry?.authSpec?.statusArgs?.length) {
+      if (provider.available && slotMeta.authMode === "oauth_isolated" && slotMeta.isolatedDir) {
+        const inferred = checkIsolatedOAuthDirCreds(provider.preset ?? entry?.preset, slotMeta.isolatedDir, providerExtraEnv);
+        const info: RuntimeAuthStateInfo = {
+          providerId: provider.id,
+          preset: provider.preset,
+          status: inferred,
+          ...(inferred === "unauthenticated" ? { detail: "独立账号尚未登录" } : {}),
+          checkedAt: now,
+        };
+        this.authCache.set(provider.id, info);
+        return info;
+      }
       const unknown: RuntimeAuthStateInfo = {
         providerId: provider.id,
         preset: provider.preset,
@@ -394,7 +491,7 @@ export class RuntimeLifecycleService {
       return unknown;
     }
 
-    const res = await runExecFile(executable, entry.authSpec.statusArgs, AUTH_PROBE_TIMEOUT_MS);
+    const res = await runExecFile(executable, entry.authSpec.statusArgs, AUTH_PROBE_TIMEOUT_MS, providerExtraEnv);
     const parsed = parseAuthStatusOutput(res.code, res.stdout, res.stderr);
     const info: RuntimeAuthStateInfo = {
       providerId: provider.id,
@@ -625,14 +722,29 @@ export class RuntimeLifecycleService {
       throw new Error(`尚未检测到「${entry.shortName}」可执行文件，请先安装或指定路径。`);
     }
 
+    const slotMeta = provider ? getProviderSlotMeta(provider) : undefined;
+    const loginExtraEnv: Record<string, string> = {
+      ...(provider ? extractProviderConfigEnv(provider) : {}),
+    };
+    if (provider && slotMeta?.authMode === "oauth_isolated" && entry.multiSlotSpec?.oauthIsolation) {
+      const ensured = ensureIsolatedSlotDir({
+        dataDir: this.dataDir,
+        slotId: provider.id,
+        oauthSpec: entry.multiSlotSpec.oauthIsolation,
+        existingDir: slotMeta.isolatedDir,
+      });
+      Object.assign(loginExtraEnv, ensured.env);
+    }
+
     const args = authSpec.mode === "device_or_qr" && authSpec.qrLoginArgs?.length
       ? [...authSpec.qrLoginArgs]
       : (authSpec.loginArgs ? [...authSpec.loginArgs] : []);
     const displayCmd = args.length > 0 ? `${entry.command} ${args.join(" ")}` : entry.command;
+    const targetProviderId = provider?.id ?? entry.id;
 
-    // Cancel any existing running login job for this preset
+    // Cancel any existing running login job for this specific slot provider
     for (const existing of this.loginJobs.values()) {
-      if (existing.record.preset === preset && existing.record.status === "running") {
+      if (existing.record.providerId === targetProviderId && existing.record.status === "running") {
         this.cancelLoginJob(existing.record.jobId);
       }
     }
@@ -641,8 +753,8 @@ export class RuntimeLifecycleService {
     const record: RuntimeLoginJob = {
       jobId,
       preset: entry.preset,
-      providerId: provider?.id ?? entry.id,
-      name: entry.shortName,
+      providerId: targetProviderId,
+      name: slotMeta?.slotLabel ? `${entry.shortName} · ${slotMeta.slotLabel}` : entry.shortName,
       mode: authSpec.mode,
       commandLine: displayCmd,
       status: "running",
@@ -670,7 +782,7 @@ export class RuntimeLifecycleService {
     };
 
     const child = spawn(executable, args, {
-      env: extendedEnv(),
+      env: extendedEnv(loginExtraEnv),
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -709,6 +821,7 @@ export class RuntimeLifecycleService {
           status: "authenticated",
           checkedAt: Date.now(),
         });
+        this.onProviderUpdated?.();
       } else {
         record.status = "failed";
         const tail = [...record.logs].reverse().find(Boolean);
@@ -738,11 +851,11 @@ export class RuntimeLifecycleService {
     return { ...job.record, logs: [...job.record.logs] };
   }
 
-  /** Resolves the exact executable + login args for explicit Terminal fallback on TUI-only CLIs. */
+  /** Resolves the exact executable + login args + isolated env for explicit Terminal fallback on TUI-only CLIs. */
   resolveTerminalLoginCommand(
     preset: RuntimePreset,
     provider?: RuntimeProviderRecord,
-  ): { executable: string; args: string[]; display: string } {
+  ): { executable: string; args: string[]; display: string; env?: Record<string, string> } {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry?.authSpec) throw new Error(`未找到「${preset}」的登录配置。`);
     const rawCmd = provider?.command?.trim() || entry.command;
@@ -750,12 +863,31 @@ export class RuntimeLifecycleService {
     if (!executable) {
       throw new Error(`未检测到「${entry.shortName}」可执行文件，请先安装。`);
     }
+    const slotMeta = provider ? getProviderSlotMeta(provider) : undefined;
+    const extraEnv: Record<string, string> = {
+      ...(provider ? extractProviderConfigEnv(provider) : {}),
+    };
+    if (provider && slotMeta?.authMode === "oauth_isolated" && entry.multiSlotSpec?.oauthIsolation) {
+      const ensured = ensureIsolatedSlotDir({
+        dataDir: this.dataDir,
+        slotId: provider.id,
+        oauthSpec: entry.multiSlotSpec.oauthIsolation,
+        existingDir: slotMeta.isolatedDir,
+      });
+      Object.assign(extraEnv, ensured.env);
+    }
+
     const parts = entry.authSpec.terminalCommand.trim().split(/\s+/);
     const args = parts.slice(1);
+    const envEntries = Object.entries(extraEnv);
+    const envPrefix = envEntries.length > 0
+      ? `${envEntries.map(([k, v]) => `${k}=${shellQuotePosix(v)}`).join(" ")} `
+      : "";
     return {
       executable,
       args,
-      display: entry.authSpec.terminalCommand,
+      display: `${envPrefix}${entry.authSpec.terminalCommand}`,
+      ...(envEntries.length > 0 ? { env: extraEnv } : {}),
     };
   }
 

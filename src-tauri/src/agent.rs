@@ -695,6 +695,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         // sit around 10–30s or perform multi-step disk/git/network I/O.
         "runtime_probe"
         | "runtime_models"
+        | "runtime_slot_create"
+        | "runtime_slot_update"
         | "runtime_terminal_login_command"
         | "mcp_server_test"
         | "endpoint_sync_now"
@@ -2070,6 +2072,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_providers_list",
     "runtime_provider_upsert",
     "runtime_provider_delete",
+    "runtime_slot_create",
+    "runtime_slot_update",
+    "runtime_slot_delete",
+    "runtime_slot_clear_cooldown",
+    "runtime_pool_settings_get",
+    "runtime_pool_settings_update",
     "runtime_probe",
     "runtime_discover",
     "runtime_check_updates",
@@ -3464,6 +3472,7 @@ pub(crate) async fn agent_runtime_open_terminal_login(
     window: WebviewWindow,
     executable: String,
     args: Vec<String>,
+    env: Option<std::collections::HashMap<String, String>>,
 ) -> Result<(), String> {
     if !matches!(
         window.label(),
@@ -3485,6 +3494,32 @@ pub(crate) async fn agent_runtime_open_terminal_login(
     }
     if args.len() > 8 || args.iter().any(|a| a.len() > 200 || a.chars().any(|c| c.is_control())) {
         return Err(crate::i18n::tr("无效的登录参数。", "Invalid login arguments.").into());
+    }
+    let mut validated_env: Vec<(String, String)> = Vec::new();
+    if let Some(env_map) = env {
+        if env_map.len() > 16 {
+            return Err(crate::i18n::tr("登录环境变量数量过多。", "Too many login environment variables.").into());
+        }
+        for (k, v) in env_map {
+            let key = k.trim().to_owned();
+            let valid_key = !key.is_empty()
+                && key.len() <= 128
+                && key
+                    .chars()
+                    .enumerate()
+                    .all(|(i, c)| {
+                        if i == 0 {
+                            c.is_ascii_alphabetic() || c == '_'
+                        } else {
+                            c.is_ascii_alphanumeric() || c == '_'
+                        }
+                    });
+            if !valid_key || v.len() > 2048 || v.chars().any(|c| c.is_control()) {
+                return Err(crate::i18n::tr("无效的登录环境变量。", "Invalid login environment variable.").into());
+            }
+            validated_env.push((key, v));
+        }
+        validated_env.sort_by(|a, b| a.0.cmp(&b.0));
     }
     let exe_path = PathBuf::from(&exe_trimmed);
     let meta = fs::metadata(&exe_path).map_err(|_| {
@@ -3516,9 +3551,14 @@ pub(crate) async fn agent_runtime_open_terminal_login(
             for arg in &args {
                 cmd_parts.push(posix_shell_quote(arg));
             }
+            let mut env_lines = String::new();
+            for (k, v) in &validated_env {
+                env_lines.push_str(&format!("export {}={}\n", k, posix_shell_quote(v)));
+            }
             let script = format!(
-                "#!/bin/sh\nrm -f -- {}\n{}\n",
+                "#!/bin/sh\nrm -f -- {}\n{}{}\n",
                 posix_shell_quote(&script_path.to_string_lossy()),
+                env_lines,
                 cmd_parts.join(" "),
             );
             fs::write(&script_path, script).map_err(|_| {
@@ -3549,7 +3589,7 @@ pub(crate) async fn agent_runtime_open_terminal_login(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (&exe_trimmed, &args);
+            let _ = (&exe_trimmed, &args, &validated_env);
             Err(crate::i18n::tr(
                 "当前系统暂不支持自动拉起终端，请复制登录命令手动执行。",
                 "Automatic terminal launch is not supported on this platform yet. Please copy the login command and run it manually.",

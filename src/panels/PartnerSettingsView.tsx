@@ -42,13 +42,18 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
+  groupRuntimeProvidersByEngine,
   isExternalRuntimeProvider,
+  providerDisplayLabel,
   providerSupportsMcp,
   readAgentModelOverride,
+  readAgentPinProviderSlot,
+  readProviderSlotLabel,
   revealInFileManagerLabel,
   runtimeCapabilityBadges,
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
+  withAgentPinProviderSlot,
 } from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { type SkillPackageInfo } from "../shared/SkillPackageModal";
@@ -269,6 +274,7 @@ interface PartnerDraft {
   description: string;
   avatarMofli: AgentMofliConfig | null | undefined;
   providerId: string;
+  pinProviderSlot: boolean;
   fallbackRuntimeProviderIds: string[];
   cliModel: string;
   systemPrompt: string;
@@ -307,6 +313,7 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     description: agent.description ?? "",
     avatarMofli: agent.avatar?.mofli ?? undefined,
     providerId: agent.runtimeProviderId || fallbackProviderId,
+    pinProviderSlot: readAgentPinProviderSlot(agent),
     fallbackRuntimeProviderIds: [...(agent.fallbackRuntimeProviderIds ?? [])],
     cliModel: readAgentModelOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
@@ -337,6 +344,7 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     description: "",
     avatarMofli: undefined,
     providerId: fallbackProviderId,
+    pinProviderSlot: false,
     fallbackRuntimeProviderIds: [],
     cliModel: "",
     systemPrompt: "",
@@ -1025,6 +1033,7 @@ export function PartnerSettingsView({
         || draft.roleTitle !== baselineDraft.roleTitle
         || draft.description !== baselineDraft.description
         || draft.providerId !== baselineDraft.providerId
+        || draft.pinProviderSlot !== baselineDraft.pinProviderSlot
         || !sameStringList(draft.fallbackRuntimeProviderIds, baselineDraft.fallbackRuntimeProviderIds)
         || draft.cliModel !== baselineDraft.cliModel
       ),
@@ -1249,7 +1258,10 @@ export function PartnerSettingsView({
 
     const wasCreating = creating;
     const existing = creating ? undefined : selectedAgent;
-    const nextRuntimeOverride = withAgentModelOverride(existing?.runtimeOverride, draft.cliModel);
+    const nextRuntimeOverride = withAgentPinProviderSlot(
+      withAgentModelOverride(existing?.runtimeOverride, draft.cliModel),
+      draft.pinProviderSlot,
+    );
     const extensionsList = draft.ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = draft.ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
 
@@ -1940,41 +1952,76 @@ export function PartnerSettingsView({
                         providers={externalProviders}
                         providerId={draft.providerId}
                         modelId={draft.cliModel}
+                        pinProviderSlot={draft.pinProviderSlot}
                         probingCli={probingCli}
                         onDiscoverCli={onDiscoverCli}
-                        onChange={(nextProviderId, nextModelId) => {
+                        onChange={(nextProviderId, nextModelId, nextPinProviderSlot) => {
                           setDraft((prev) => ({
                             ...prev,
                             providerId: nextProviderId,
+                            pinProviderSlot: nextPinProviderSlot ?? false,
                             fallbackRuntimeProviderIds: prev.fallbackRuntimeProviderIds.filter((id) => id !== nextProviderId),
                             cliModel: nextModelId,
                           }));
                         }}
                       />
                       {(() => {
-                        const backupCandidates = externalProviders.filter((p) => p.available && p.id !== draft.providerId);
+                        const selectedProv = externalProviders.find((p) => p.id === draft.providerId);
+                        const selectedPreset = selectedProv?.preset?.toLowerCase();
+                        const groups = groupRuntimeProvidersByEngine(externalProviders);
+                        const backupCandidates: Array<{ id: string; label: string }> = [];
+                        for (const group of groups) {
+                          const availableSlots = group.slots.filter((s) => s.available);
+                          if (availableSlots.length === 0) continue;
+                          const samePresetAsSelected = Boolean(selectedPreset && group.preset && group.preset === selectedPreset);
+                          if (samePresetAsSelected && !draft.pinProviderSlot) {
+                            continue;
+                          }
+                          if (group.hasMultiSlots && !samePresetAsSelected) {
+                            const rep = group.primary.available ? group.primary : availableSlots[0]!;
+                            if (rep.id !== draft.providerId) {
+                              backupCandidates.push({
+                                id: rep.id,
+                                label: tr("{name}（{count} 槽位）", "{name} ({count} slots)", {
+                                  name: providerDisplayLabel(group.primary),
+                                  count: group.enabledSlots.length || availableSlots.length,
+                                }),
+                              });
+                            }
+                          } else {
+                            for (const slot of availableSlots) {
+                              if (slot.id === draft.providerId) continue;
+                              backupCandidates.push({
+                                id: slot.id,
+                                label: group.hasMultiSlots
+                                  ? `${providerDisplayLabel(group.primary)} · ${readProviderSlotLabel(slot)}`
+                                  : providerDisplayLabel(slot),
+                              });
+                            }
+                          }
+                        }
                         if (backupCandidates.length === 0) return null;
                         return (
                           <div className="pp-set-row" style={{ alignItems: "flex-start" }}>
                             <div className="pp-set-label-wrap">
-                              <span className="pp-set-label">{tr("备选引擎", "Fallback Runtimes")}</span>
-                              <SettingsInfoTip content={tr("主引擎触发限流或不可用时，按选定顺序自动切换到备选引擎继续执行，并保留工作区文件进展。", "When the primary runtime is rate-limited or unavailable, automatically fail over to fallback runtimes in order while preserving workspace file progress.")} />
+                              <span className="pp-set-label">{tr("跨引擎备选", "Fallback Runtimes")}</span>
+                              <SettingsInfoTip content={tr("主引擎（含同引擎所有轮换槽位）触发限流或不可用时，按选定顺序自动切换到备选引擎继续执行，并保留工作区文件进展。", "When the primary runtime (and all of its rotation slots) is rate-limited or unavailable, automatically fail over to fallback runtimes in order while preserving workspace file progress.")} />
                               <span className="pp-set-hint">{tr("按点击顺序自动接力，不选则不切换", "Fails over in selection order; leave unselected to disable failover")}</span>
                             </div>
                             <div className="pp-set-control" style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "flex-end", maxWidth: 360 }}>
-                              {backupCandidates.map((p) => {
-                                const orderIdx = draft.fallbackRuntimeProviderIds.indexOf(p.id);
+                              {backupCandidates.map((cand) => {
+                                const orderIdx = draft.fallbackRuntimeProviderIds.indexOf(cand.id);
                                 const selected = orderIdx >= 0;
                                 return (
                                   <button
-                                    key={p.id}
+                                    key={cand.id}
                                     type="button"
                                     onClick={() => {
                                       setDraft((prev) => ({
                                         ...prev,
                                         fallbackRuntimeProviderIds: selected
-                                          ? prev.fallbackRuntimeProviderIds.filter((id) => id !== p.id)
-                                          : [...prev.fallbackRuntimeProviderIds, p.id],
+                                          ? prev.fallbackRuntimeProviderIds.filter((id) => id !== cand.id)
+                                          : [...prev.fallbackRuntimeProviderIds, cand.id],
                                       }));
                                     }}
                                     style={{
@@ -1991,7 +2038,7 @@ export function PartnerSettingsView({
                                       color: "var(--ink)",
                                     }}
                                   >
-                                    {selected ? tr("备选 {n} · ", "Fallback {n} · ", { n: orderIdx + 1 }) : "+ "}{p.name}
+                                    {selected ? tr("备选 {n} · ", "Fallback {n} · ", { n: orderIdx + 1 }) : "+ "}{cand.label}
                                   </button>
                                 );
                               })}

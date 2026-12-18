@@ -1,0 +1,604 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { AgentEngine } from "./engine.ts";
+import { AgentStore } from "./store.ts";
+import { RUNTIME_CATALOG_BY_PRESET, getRuntimeMultiSlotSpec } from "./runtime-catalog.ts";
+import {
+  DEFAULT_RUNTIME_PRESET_POOL_POLICY,
+  RuntimePoolScheduler,
+  ensureIsolatedSlotDir,
+  mergePreservedProviderConfig,
+  mergeRuntimePoolPolicyPatch,
+  normalizeRuntimePoolSettings,
+  removeIsolatedSlotDirIfManaged,
+} from "./runtime-pool.ts";
+
+function makeProvider(id, preset, overrides = {}) {
+  return {
+    id,
+    name: overrides.name ?? id,
+    kind: overrides.kind ?? "cli_process",
+    preset,
+    command: overrides.command ?? "/bin/echo",
+    config: overrides.config ?? {},
+    available: overrides.available ?? true,
+    createdAt: overrides.createdAt ?? 1000,
+    updatedAt: overrides.updatedAt ?? 1000,
+  };
+}
+
+describe("runtime multi-slot catalog specs & directory isolation", () => {
+  it("declares official OAuth isolation, API Key presets, and explicit unsupported engines accurately", () => {
+    // Official isolated OAuth directory support
+    for (const [preset, expectedEnv] of [
+      ["codex", "CODEX_HOME"],
+      ["claude", "CLAUDE_CONFIG_DIR"],
+      ["gemini", "GEMINI_CLI_HOME"],
+      ["opencode", "OPENCODE_CONFIG_DIR"],
+      ["kimi", "KIMI_CODE_HOME"],
+      ["hermes", "HERMES_HOME"],
+      ["cline", "CLINE_DIR"],
+      ["goose", "GOOSE_CONFIG_DIR"],
+    ]) {
+      const spec = getRuntimeMultiSlotSpec(preset);
+      assert.equal(spec.supported, true, `${preset} should support multi-slot`);
+      assert.equal(spec.oauthIsolation?.envVar, expectedEnv, `${preset} should use ${expectedEnv}`);
+    }
+
+    // Codex seeds file-based credential store to avoid macOS Keychain collision across CODEX_HOME dirs
+    const codexSpec = getRuntimeMultiSlotSpec("codex");
+    assert.ok(
+      codexSpec.oauthIsolation?.seedFiles?.some((f) => f.relativePath === "config.toml" && f.content.includes('cli_auth_credentials_store = "file"')),
+    );
+
+    // OpenCode isolates both OPENCODE_CONFIG_DIR and XDG_DATA_HOME
+    const opencodeSpec = getRuntimeMultiSlotSpec("opencode");
+    assert.ok(opencodeSpec.oauthIsolation?.extraEnvVars?.some((e) => e.envVar === "XDG_DATA_HOME"));
+
+    // API-key-only multi-slot engines (no fake OAuth directory isolation)
+    for (const preset of ["cursor", "copilot", "qwen", "droid", "amp"]) {
+      const spec = getRuntimeMultiSlotSpec(preset);
+      assert.equal(spec.supported, true, `${preset} should support multi-slot via API key/env`);
+      assert.equal(spec.oauthIsolation, undefined, `${preset} should not claim fake OAuth isolation`);
+      assert.ok((spec.apiKeyPresets?.length ?? 0) > 0, `${preset} should provide API key preset(s)`);
+    }
+
+    // Desktop-coupled / global-singleton engines explicitly marked unsupported
+    for (const preset of ["agy", "dsh", "trae", "doubao", "codebuddy"]) {
+      const spec = getRuntimeMultiSlotSpec(preset);
+      assert.equal(spec.supported, false, `${preset} should be marked unsupported for multi-slot`);
+      assert.ok(spec.unsupportedReason, `${preset} should explain why multi-slot is unsupported`);
+    }
+  });
+
+  it("initializes isolated profile directories safely and refuses to delete paths outside runtime-profiles", () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-slot-iso-"));
+    const outsideDir = mkdtempSync(join(tmpdir(), "keyline-outside-"));
+    try {
+      const codexIso = RUNTIME_CATALOG_BY_PRESET.get("codex").multiSlotSpec.oauthIsolation;
+      const ensured = ensureIsolatedSlotDir({
+        dataDir: dir,
+        slotId: "rt:codex:work1",
+        oauthSpec: codexIso,
+      });
+      assert.ok(existsSync(ensured.isolatedDir));
+      assert.equal(ensured.env.CODEX_HOME, ensured.isolatedDir);
+      const seededToml = readFileSync(join(ensured.isolatedDir, "config.toml"), "utf8");
+      assert.match(seededToml, /cli_auth_credentials_store = "file"/);
+
+      // Should not overwrite user edits on subsequent ensure calls
+      writeFileSync(join(ensured.isolatedDir, "config.toml"), 'model = "gpt-5.4"\n');
+      ensureIsolatedSlotDir({
+        dataDir: dir,
+        slotId: "rt:codex:work1",
+        oauthSpec: codexIso,
+        existingDir: ensured.isolatedDir,
+      });
+      assert.equal(readFileSync(join(ensured.isolatedDir, "config.toml"), "utf8"), 'model = "gpt-5.4"\n');
+
+      // Refuses deleting unmanaged directories
+      assert.equal(removeIsolatedSlotDirIfManaged(dir, outsideDir), false);
+      assert.ok(existsSync(outsideDir));
+
+      // Removes managed directory cleanly
+      assert.equal(removeIsolatedSlotDirIfManaged(dir, ensured.isolatedDir), true);
+      assert.equal(existsSync(ensured.isolatedDir), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves user slot config during runtime rediscovery", () => {
+    const merged = mergePreservedProviderConfig(
+      { argsTemplate: ["exec"], outputMode: "jsonl" },
+      {
+        argsTemplate: ["old"],
+        slotLabel: "主力账号",
+        poolRole: "fallback_only",
+        poolOrder: 20,
+        env: { OPENAI_API_KEY: "sk-test" },
+        model: "gpt-5.4",
+      },
+    );
+    assert.deepEqual(merged.argsTemplate, ["exec"]);
+    assert.equal(merged.slotLabel, "主力账号");
+    assert.equal(merged.poolRole, "fallback_only");
+    assert.equal(merged.poolOrder, 20);
+    assert.deepEqual(merged.env, { OPENAI_API_KEY: "sk-test" });
+    assert.equal(merged.model, "gpt-5.4");
+  });
+});
+
+describe("RuntimePoolScheduler rotation & failover strategies", () => {
+  const slot1 = makeProvider("rt:codex", "codex", { name: "Codex CLI", config: { poolOrder: 0 }, createdAt: 1 });
+  const slot2 = makeProvider("rt:codex:work", "codex", { name: "Codex · 公司", config: { slotLabel: "公司", poolOrder: 10 }, createdAt: 2 });
+  const slot3 = makeProvider("rt:codex:api", "codex", { name: "Codex · API 备用", config: { slotLabel: "API 备用", poolRole: "fallback_only", poolOrder: 20 }, createdAt: 3 });
+  const slotDisabled = makeProvider("rt:codex:off", "codex", { name: "Codex · 停用", config: { slotLabel: "停用", poolRole: "disabled", poolOrder: 30 }, createdAt: 4 });
+  const claude = makeProvider("rt:claude", "claude", { name: "Claude Code CLI", createdAt: 5 });
+
+  it("smart_balance rotates equal slots, avoids busy slots, prefers higher remaining quota, and keeps fallback_only as backup", () => {
+    const scheduler = new RuntimePoolScheduler();
+    const providers = [slot1, slot2, slot3, slotDisabled, claude];
+    const poolSettings = normalizeRuntimePoolSettings({ byPreset: { codex: { ...DEFAULT_RUNTIME_PRESET_POOL_POLICY, strategy: "smart_balance" } } });
+
+    // No live quota yet -> rotates smoothly between active slots (never picks fallback_only or disabled)
+    const r1 = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      fallbackProviderIds: [claude.id],
+      allProviders: providers,
+      poolSettings,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    const r2 = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      fallbackProviderIds: [claude.id],
+      allProviders: providers,
+      poolSettings,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    assert.equal(r1.chain[0].id, slot1.id);
+    assert.equal(r2.chain[0].id, slot2.id);
+    assert.ok(!r1.chain.some((p) => p.id === slotDisabled.id), "disabled slot must be excluded");
+    assert.equal(r1.chain[2].id, slot3.id, "fallback_only slot comes after active slots");
+    assert.equal(r1.chain[3].id, claude.id, "cross-engine fallback comes after same-engine fallback_only");
+
+    // In-flight avoidance: mark slot1 busy -> picks slot2 even if cursor points to slot1
+    scheduler.acquire(slot1.id);
+    const busyPick = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      allProviders: providers,
+      poolSettings,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    assert.equal(busyPick.chain[0].id, slot2.id);
+    scheduler.release(slot1.id);
+
+    // Live remaining quota preference: slot2 has 80% remaining (20% used), slot1 has 30% remaining (70% used)
+    const quotaPick = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      allProviders: providers,
+      poolSettings,
+      getHealth: (p) => ({
+        providerId: p.id,
+        status: "ok",
+        maxUsedPercent: p.id === slot1.id ? 70 : p.id === slot2.id ? 20 : 0,
+      }),
+    });
+    assert.equal(quotaPick.chain[0].id, slot2.id);
+
+    // When all active slots are rate-limited, promotes fallback_only slot before cross-engine fallback
+    const allActiveLimited = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      fallbackProviderIds: [claude.id],
+      allProviders: providers,
+      poolSettings,
+      getHealth: (p) => ({
+        providerId: p.id,
+        status: p.id === slot1.id || p.id === slot2.id ? "rate_limited" : "ok",
+      }),
+    });
+    assert.equal(allActiveLimited.chain[0].id, slot3.id);
+    assert.equal(allActiveLimited.preflightSwitch?.toProvider.id, slot3.id);
+  });
+
+  it("preserves active session stickiness until sticky slot becomes rate-limited", () => {
+    const scheduler = new RuntimePoolScheduler();
+    const providers = [slot1, slot2, slot3];
+    const poolSettings = mergeRuntimePoolPolicyPatch({ byPreset: {} }, "codex", {
+      strategy: "round_robin",
+      stickySession: true,
+    });
+
+    const turn1 = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      stickyProviderId: slot2.id,
+      allProviders: providers,
+      poolSettings,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    assert.equal(turn1.chain[0].id, slot2.id);
+    assert.equal(turn1.poolSelection?.reason, "sticky_session");
+
+    // Once sticky slot2 hits rate limit, automatically switches to healthy slot1 with preflightSwitch
+    const turn2 = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      stickyProviderId: slot2.id,
+      allProviders: providers,
+      poolSettings,
+      getHealth: (p) => ({
+        providerId: p.id,
+        status: p.id === slot2.id ? "rate_limited" : "ok",
+        detail: p.id === slot2.id ? "429 limit" : undefined,
+      }),
+    });
+    assert.equal(turn2.chain[0].id, slot1.id);
+    assert.equal(turn2.preflightSwitch?.fromProvider.id, slot2.id);
+    assert.equal(turn2.preflightSwitch?.toProvider.id, slot1.id);
+  });
+
+  it("supports fill_then_next low-quota threshold, strict round_robin, and pinProviderSlot isolation", () => {
+    const scheduler = new RuntimePoolScheduler();
+    const providers = [slot1, slot2, slot3];
+
+    // fill_then_next sticks to slot1 while remaining > 5%, moves to slot2 when slot1 remaining <= 5%
+    const fillPolicy = mergeRuntimePoolPolicyPatch({ byPreset: {} }, "codex", {
+      strategy: "fill_then_next",
+      lowQuotaThresholdPct: 5,
+    });
+    const fillNormal = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      allProviders: providers,
+      poolSettings: fillPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "ok", maxUsedPercent: p.id === slot1.id ? 80 : 10 }),
+    });
+    assert.equal(fillNormal.chain[0].id, slot1.id);
+
+    const fillNearEmpty = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      allProviders: providers,
+      poolSettings: fillPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "warning", maxUsedPercent: p.id === slot1.id ? 96 : 10 }),
+    });
+    assert.equal(fillNearEmpty.chain[0].id, slot2.id);
+
+    // round_robin cycles cleanly
+    const rrPolicy = mergeRuntimePoolPolicyPatch({ byPreset: {} }, "codex", {
+      strategy: "round_robin",
+      stickySession: false,
+    });
+    const seq = [0, 1, 2].map(() => scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot1.id,
+      allProviders: providers,
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    }).chain[0].id);
+    assert.deepEqual(seq, [slot1.id, slot2.id, slot1.id]);
+
+    // pinProviderSlot locks strictly to slot2 without rotating to slot1
+    const pinned = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slot2.id,
+      pinProviderSlot: true,
+      allProviders: providers,
+      poolSettings: rrPolicy,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+    });
+    assert.deepEqual(pinned.chain.map((p) => p.id), [slot2.id]);
+  });
+});
+
+describe("AgentEngine multi-slot RPCs & lifecycle integration", () => {
+  it("creates, updates, reorders, authenticates, clears cooldown, and cleanly migrates on slot deletion", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-slot-rpc-"));
+    const fakeCli = join(dir, "fake-cli.mjs");
+    writeFileSync(fakeCli, `#!/usr/bin/env node
+if (process.argv.includes("--version")) {
+  console.log("0.99.0");
+  process.exit(0);
+}
+if (process.argv.includes("login") && process.argv.includes("status")) {
+  console.log(process.env.CODEX_HOME ? "Logged in via isolated CODEX_HOME" : "Logged in default");
+  process.exit(0);
+}
+console.log("ok");
+`);
+    chmodSync(fakeCli, 0o755);
+
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      // Seed default primary Codex, Cursor, and Agy providers
+      await engine.handle("runtime_provider_upsert", {
+        id: "rt:codex",
+        name: "Codex CLI",
+        kind: "cli_process",
+        preset: "codex",
+        command: fakeCli,
+        config: { promptMode: "arg", outputMode: "plain_text", argsTemplate: ["{{prompt}}"] },
+        available: true,
+      });
+      await engine.handle("runtime_provider_upsert", {
+        id: "rt:cursor",
+        name: "Cursor Agent CLI",
+        kind: "cli_process",
+        preset: "cursor",
+        command: fakeCli,
+        config: {},
+        available: true,
+      });
+      await engine.handle("runtime_provider_upsert", {
+        id: "rt:agy",
+        name: "Antigravity CLI",
+        kind: "cli_process",
+        preset: "agy",
+        command: fakeCli,
+        config: {},
+        available: true,
+      });
+
+      // 1. Rejects multi-slot on unsupported desktop-bound engine (agy)
+      await assert.rejects(
+        () => engine.handle("runtime_slot_create", {
+          preset: "agy",
+          slotLabel: "二号",
+          authMode: "custom_env",
+          env: { FOO: "bar" },
+        }),
+        /暂不支持多账号隔离/,
+      );
+
+      // 2. Rejects OAuth directory isolation on Cursor (API Key only)
+      await assert.rejects(
+        () => engine.handle("runtime_slot_create", {
+          preset: "cursor",
+          slotLabel: "二号",
+          authMode: "oauth_isolated",
+        }),
+        /CURSOR_API_KEY/,
+      );
+
+      // 3. Creates Cursor API Key slot & verifies auth status detects API key without interactive login
+      const cursorKeySlot = await engine.handle("runtime_slot_create", {
+        preset: "cursor",
+        slotLabel: "API 备用",
+        authMode: "api_key",
+        poolRole: "fallback_only",
+        env: { CURSOR_API_KEY: "cur_test_1234567890" },
+      });
+      assert.equal(cursorKeySlot.preset, "cursor");
+      assert.equal(cursorKeySlot.config.poolRole, "fallback_only");
+      assert.equal(cursorKeySlot.config.env.CURSOR_API_KEY, "cur_test_1234567890");
+      const authList = await engine.handle("runtime_auth_status", { force: true });
+      const cursorSlotAuth = authList.find((a) => a.providerId === cursorKeySlot.id);
+      assert.equal(cursorSlotAuth?.status, "authenticated");
+
+      // 4. Creates Codex isolated OAuth slot, verifies CODEX_HOME + config.toml seed + terminal login env
+      const codexWorkSlot = await engine.handle("runtime_slot_create", {
+        preset: "codex",
+        slotLabel: "公司 Pro",
+        authMode: "oauth_isolated",
+        poolRole: "active",
+      });
+      assert.ok(codexWorkSlot.id.startsWith("rt:codex:"));
+      assert.equal(codexWorkSlot.name, "Codex · 公司 Pro");
+      const isoDir = codexWorkSlot.config.isolatedDir;
+      assert.ok(typeof isoDir === "string" && existsSync(join(isoDir, "config.toml")));
+      assert.equal(codexWorkSlot.config.env.CODEX_HOME, isoDir);
+
+      const termCmd = await engine.handle("runtime_terminal_login_command", {
+        preset: "codex",
+        providerId: codexWorkSlot.id,
+      });
+      assert.equal(termCmd.env?.CODEX_HOME, isoDir);
+      assert.ok(termCmd.display.includes("CODEX_HOME="));
+
+      // 5. Updates slot label, role, envPatch (protected CODEX_HOME cannot be deleted by envPatch)
+      const updatedSlot = await engine.handle("runtime_slot_update", {
+        providerId: codexWorkSlot.id,
+        slotLabel: "公司 Team",
+        poolRole: "fallback_only",
+        model: "gpt-5.4",
+        envPatch: { CODEX_HOME: null, CUSTOM_TAG: "team-a" },
+      });
+      assert.equal(updatedSlot.name, "Codex · 公司 Team");
+      assert.equal(updatedSlot.config.poolRole, "fallback_only");
+      assert.equal(updatedSlot.config.model, "gpt-5.4");
+      assert.equal(updatedSlot.config.env.CODEX_HOME, isoDir, "protected isolation env must stay intact");
+      assert.equal(updatedSlot.config.env.CUSTOM_TAG, "team-a");
+
+      // 6. Pool settings update + slot reordering
+      const poolUpdated = await engine.handle("runtime_pool_settings_update", {
+        preset: "codex",
+        strategy: "round_robin",
+        stickySession: false,
+        lowQuotaThresholdPct: 12,
+        defaultCooldownMinutes: 15,
+        slotOrder: [codexWorkSlot.id, "rt:codex"],
+      });
+      assert.equal(poolUpdated.settings.byPreset.codex.strategy, "round_robin");
+      assert.equal(poolUpdated.settings.byPreset.codex.stickySession, false);
+      assert.equal(poolUpdated.settings.byPreset.codex.lowQuotaThresholdPct, 12);
+      assert.equal(poolUpdated.settings.byPreset.codex.defaultCooldownMinutes, 15);
+      const providersAfterOrder = await engine.handle("runtime_providers_list", {});
+      assert.equal(providersAfterOrder.find((p) => p.id === codexWorkSlot.id).config.poolOrder, 0);
+      assert.equal(providersAfterOrder.find((p) => p.id === "rt:codex").config.poolOrder, 10);
+
+      // 7. Cooldown clear RPC
+      engine.runtimeQuota.recordRateLimitAlert(codexWorkSlot.id, {
+        message: "429 too many requests",
+        detectedAt: Date.now(),
+      }, 15 * 60_000);
+      const stateDuringCooldown = await engine.handle("runtime_pool_settings_get", {});
+      assert.equal(stateDuringCooldown.slotStates[codexWorkSlot.id].status, "rate_limited");
+      assert.ok(stateDuringCooldown.slotStates[codexWorkSlot.id].cooldownUntil > Date.now());
+      const stateCleared = await engine.handle("runtime_slot_clear_cooldown", { providerId: codexWorkSlot.id });
+      assert.equal(stateCleared.slotStates[codexWorkSlot.id].status, "ok");
+
+      // 8. Bind an agent + session to the additional slot, then delete the slot -> migrates cleanly & removes isolatedDir
+      const agent = store.workspace.upsertAgent({
+        id: "agent:pinned-dev",
+        name: "绑定测试伙伴",
+        runtimeProviderId: codexWorkSlot.id,
+        runtimeOverride: { model: "gpt-5.4", pinProviderSlot: true },
+        systemPrompt: "test",
+      });
+      const channel = store.workspace.listChannels()[0];
+      store.workspace.upsertSession({
+        channelId: channel.id,
+        agentId: agent.id,
+        runtimeProviderId: codexWorkSlot.id,
+        externalSessionId: "ext-sess-123",
+        cwd: dir,
+      });
+
+      const deleted = await engine.handle("runtime_slot_delete", { providerId: codexWorkSlot.id });
+      assert.equal(deleted.id, codexWorkSlot.id);
+      assert.equal(deleted.migratedAgentCount, 1);
+      assert.equal(existsSync(isoDir), false, "managed isolatedDir should be deleted with the slot");
+
+      const migratedAgent = store.workspace.getAgent(agent.id);
+      assert.equal(migratedAgent.runtimeProviderId, "rt:codex");
+      assert.equal(migratedAgent.runtimeOverride?.pinProviderSlot, undefined);
+      assert.equal(migratedAgent.runtimeOverride?.model, "gpt-5.4");
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rotates across same-preset slots end-to-end with isolated env, preserves model override, and fails over mid-run on 429", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-slot-e2e-"));
+    const traceFile = join(dir, "invocations.jsonl");
+    const mockCli = join(dir, "mock-slot-cli.mjs");
+    writeFileSync(mockCli, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--version") || args.includes("-v")) {
+  console.log("1.0.0");
+  process.exit(0);
+}
+const tag = process.env.SLOT_TAG || "default";
+appendFileSync(${JSON.stringify(traceFile)}, JSON.stringify({ tag, args }) + "\\n");
+if (process.env.FORCE_429 === "1") {
+  console.error("HTTP 429 rate limit exceeded, try again later");
+  process.exit(1);
+}
+console.log("SLOT_OK:" + tag);
+`);
+    chmodSync(mockCli, 0o755);
+
+    const store = new AgentStore(dir);
+    store.workspace.setWorkspaceSettingJson("os_sandbox_settings", { enabled: false });
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      await engine.handle("system_assistant_settings_update", {
+        autoGenerateTitle: false,
+        autoCurateOverview: false,
+        autoCurateProjectWiki: false,
+      });
+      await engine.handle("runtime_provider_upsert", {
+        id: "rt:droid",
+        name: "Factory Droid",
+        kind: "cli_process",
+        preset: "droid",
+        command: mockCli,
+        config: {
+          argsTemplate: ["-m", "{{model}}", "{{prompt}}"],
+          promptMode: "arg",
+          outputMode: "plain_text",
+          poolOrder: 0,
+          env: { SLOT_TAG: "primary" },
+        },
+        available: true,
+      });
+
+      const slot2 = await engine.handle("runtime_slot_create", {
+        preset: "droid",
+        slotLabel: "二号 Key",
+        authMode: "api_key",
+        poolRole: "active",
+        command: mockCli,
+        env: { FACTORY_API_KEY: "fk-slot-2", SLOT_TAG: "slot2" },
+      });
+      // Override argsTemplate so mock script works in plain_text mode
+      await engine.handle("runtime_provider_upsert", {
+        id: slot2.id,
+        name: slot2.name,
+        kind: "cli_process",
+        preset: "droid",
+        command: mockCli,
+        config: {
+          ...slot2.config,
+          argsTemplate: ["-m", "{{model}}", "{{prompt}}"],
+          promptMode: "arg",
+          outputMode: "plain_text",
+        },
+        available: true,
+      });
+
+      await engine.handle("runtime_pool_settings_update", {
+        preset: "droid",
+        strategy: "round_robin",
+        stickySession: false,
+      });
+
+      const agent = store.workspace.upsertAgent({
+        id: "agent:rotator",
+        name: "轮换伙伴",
+        runtimeProviderId: "rt:droid",
+        runtimeOverride: { model: "claude-sonnet-4-5" },
+        workspacePolicy: "isolated_dir",
+      });
+
+      const runMatterAndWait = async (title) => {
+        const created = await engine.handle("matter_create", {
+          title,
+          text: `任务 ${title}`,
+          ownerAgentId: agent.id,
+        });
+        const rootId = created.task.id;
+        for (let i = 0; i < 60; i++) {
+          const detail = store.getMatterXray(rootId);
+          if (detail.matter.task.status === "completed" || detail.matter.task.status === "failed") {
+            return detail;
+          }
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        throw new Error(`Timed out waiting for matter ${title}`);
+      };
+
+      const d1 = await runMatterAndWait("轮换任务一");
+      const d2 = await runMatterAndWait("轮换任务二");
+      assert.equal(d1.matter.task.status, "completed", d1.matter.task.error);
+      assert.equal(d2.matter.task.status, "completed", d2.matter.task.error);
+
+      const invocations = readFileSync(traceFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.equal(invocations.length, 2);
+      assert.deepEqual(invocations.map((i) => i.tag), ["primary", "slot2"]);
+      // Both slots must preserve the agent's model override because they share the same preset
+      assert.ok(invocations[0].args.includes("claude-sonnet-4-5"));
+      assert.ok(invocations[1].args.includes("claude-sonnet-4-5"));
+
+      // Now force primary slot to 429 mid-run -> automatically hands off to slot2 and puts primary into cooldown
+      await engine.handle("runtime_slot_update", {
+        providerId: "rt:droid",
+        envPatch: { FORCE_429: "1" },
+      });
+      const d3 = await runMatterAndWait("限流自动接力");
+      assert.equal(d3.matter.task.status, "completed", d3.matter.task.error);
+      const poolAfter429 = await engine.handle("runtime_pool_settings_get", {});
+      assert.equal(poolAfter429.slotStates["rt:droid"].status, "rate_limited");
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
