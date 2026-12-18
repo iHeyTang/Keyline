@@ -1132,17 +1132,16 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       return live.worker.call<T>(method, { ...this.serializeContext(ctx), ...extraParams }, timeoutMs);
     }
 
-    const sidecar = this.getOrCreateSidecar(ctx.endpoint.id);
-    if (sidecar && sidecar.shouldRunForConfig(ctx.endpoint.config)) {
-      await sidecar.ensureStarted(ctx.endpoint.config);
-    }
-
     const worker = await this.spawnInitializedWorker(ctx.secrets, (notifMethod, params) => {
       if (notifMethod === "cursor.set" && typeof params.key === "string" && typeof params.value === "string") {
         ctx.setCursor(params.key, params.value);
       }
     });
     try {
+      const sidecar = this.getOrCreateSidecar(ctx.endpoint.id);
+      if (sidecar && sidecar.shouldRunForConfig(ctx.endpoint.config)) {
+        await sidecar.ensureStarted(ctx.endpoint.config);
+      }
       return await worker.call<T>(method, { ...this.serializeContext(ctx), ...extraParams }, timeoutMs);
     } finally {
       await worker.terminate();
@@ -1170,10 +1169,6 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     if (signal.aborted) return;
     const endpointId = ctx.endpoint.id;
     const sidecar = this.getOrCreateSidecar(endpointId);
-    if (sidecar && sidecar.shouldRunForConfig(ctx.endpoint.config)) {
-      ctx.onStatus?.("connecting", `正在启动托管服务 ${this.manifest.runtime.sidecar?.command ?? ""}…`);
-      await sidecar.ensureStarted(ctx.endpoint.config);
-    }
 
     const worker = await this.spawnInitializedWorker(ctx.secrets, async (method, params) => {
       if (signal.aborted) return;
@@ -1242,15 +1237,24 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       }
     });
 
-    const session: EndpointRuntimeSession = { worker, sidecar };
-    this.liveSessions.set(endpointId, session);
+    let session: EndpointRuntimeSession | null = null;
+    let streamStarted = false;
 
     try {
+      if (signal.aborted) return;
+      if (sidecar && sidecar.shouldRunForConfig(ctx.endpoint.config)) {
+        ctx.onStatus?.("connecting", `正在启动托管服务 ${this.manifest.runtime.sidecar?.command ?? ""}…`);
+        await sidecar.ensureStarted(ctx.endpoint.config);
+      }
+      if (signal.aborted) return;
+      session = { worker, sidecar };
+      this.liveSessions.set(endpointId, session);
       ctx.onStatus?.("connecting");
       await worker.call("stream.start", {
         ...this.serializeContext(ctx),
         cursor: ctx.getCursor("stream_cursor"),
       }, 25_000);
+      streamStarted = true;
 
       await new Promise<void>((resolveStream, rejectStream) => {
         if (signal.aborted) {
@@ -1272,10 +1276,10 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
         signal.addEventListener("abort", onAbort, { once: true });
       });
     } finally {
-      if (this.liveSessions.get(endpointId) === session) {
+      if (session && this.liveSessions.get(endpointId) === session) {
         this.liveSessions.delete(endpointId);
       }
-      if (worker.isAlive()) {
+      if (streamStarted && worker.isAlive()) {
         try {
           await worker.call("stream.stop", { endpointId }, 3_000);
         } catch {
@@ -1483,12 +1487,12 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
 
   private async beginQrOnboardingImpl(input: ConnectorPluginQrBeginInput): Promise<ConnectorPluginQrBeginResult> {
     this.pruneExpiredQrSessions();
-    const sidecar = this.getOrCreateSidecar("__qr__");
-    if (sidecar && sidecar.shouldRunForConfig(input.config)) {
-      await sidecar.ensureStarted(input.config);
-    }
     const worker = await this.spawnInitializedWorker(input.secrets);
     try {
+      const sidecar = this.getOrCreateSidecar("__qr__");
+      if (sidecar && sidecar.shouldRunForConfig(input.config)) {
+        await sidecar.ensureStarted(input.config);
+      }
       const res = await worker.call<ConnectorPluginQrBeginResult>("qr.begin", {
         locale: this.locale,
         config: input.config ?? {},
