@@ -5981,18 +5981,26 @@ export class AgentEngine {
         const id = typeof args.actionId === "string" && args.actionId.trim()
           ? args.actionId.trim()
           : (typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined);
+        const actionIds = Array.isArray(args.actionIds)
+          ? args.actionIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          : undefined;
         const matterId = typeof args.matterId === "string" && args.matterId.trim() ? args.matterId.trim() : undefined;
         if (id) {
           const cancelled = this.store.stagedActions.cancel(id);
           this.publish(this.snapshot());
           return { cancelled: Boolean(cancelled), action: cancelled ?? null };
         }
+        if (actionIds && actionIds.length > 0) {
+          const count = this.store.stagedActions.cancelMany(actionIds);
+          this.publish(this.snapshot());
+          return { cancelledCount: count };
+        }
         if (matterId) {
           const count = this.store.stagedActions.cancelAllForMatter(matterId);
           this.publish(this.snapshot());
           return { cancelledCount: count };
         }
-        throw new Error("请提供 actionId 或 matterId。");
+        throw new Error("请提供 actionId、actionIds 或 matterId。");
       }
       case "staged_action_execute": {
         const id = validation(args.actionId ?? args.id, "暂存动作标识", 120);

@@ -157,8 +157,13 @@ test("StagedActionsPanel aligns width and centering with other MatterXrayView co
   assert.doesNotMatch(receiptSrc, /pendingProposals/);
 });
 
-test("StagedActionsPanel renders inline diff summary, stats, protected section notice, and content editing for project_wiki_write proposals", async (t) => {
-  const { StagedActionsPanel, extractWikiStagedDetails } = await loadStagedActionsModule(t);
+test("StagedActionsPanel keeps wiki proposal rows compact with per-item approve/reject and opens full diff in detail modal", async (t) => {
+  const {
+    StagedActionsPanel,
+    StagedActionDetailModal,
+    extractWikiStagedDetails,
+    partitionStagedActions,
+  } = await loadStagedActionsModule(t);
 
   const proposalAction = {
     id: "act-wiki-1",
@@ -199,6 +204,7 @@ test("StagedActionsPanel renders inline diff summary, stats, protected section n
   assert.deepEqual(details.conflictedHeadings, ["分站验收口径"]);
   assert.equal(details.highlights.length, 3);
 
+  // List item must stay compact: NO inline diff preview lines, and MUST offer per-item 查看变更 / 驳回 / 同意落地
   const html = renderToStaticMarkup(
     React.createElement(StagedActionsPanel, {
       standaloneAction: proposalAction,
@@ -211,9 +217,57 @@ test("StagedActionsPanel renders inline diff summary, stats, protected section n
   assert.match(html, /\+2/);
   assert.match(html, /-1/);
   assert.match(html, /涉及受保护章节：分站验收口径/);
-  assert.match(html, /国内站与国际站分开回归/);
   assert.match(html, /查看变更/);
-  assert.match(html, /打开文档/);
-  assert.match(html, /编辑正文/);
-  assert.doesNotMatch(html, /编辑参数/);
+  assert.match(html, /驳回/);
+  assert.match(html, /同意落地/);
+  assert.doesNotMatch(html, /pp-staged-diff-preview/);
+  assert.doesNotMatch(html, /国内站与国际站分开回归/);
+
+  // Clicking "查看变更" opens StagedActionDetailModal with full diff, stale base notice, edit tab, pager, and per-item decision buttons
+  const modalHtml = renderToStaticMarkup(
+    React.createElement(StagedActionDetailModal, {
+      action: proposalAction,
+      busy: false,
+      mode: "view",
+      draftText: proposalAction.params.content,
+      hasUnsavedDraft: false,
+      savingDraft: false,
+      liveWikiRevision: 5,
+      navIndex: 0,
+      navTotal: 3,
+      onStepNav: () => {},
+      onModeChange: () => {},
+      onDraftChange: () => {},
+      onSaveDraft: () => {},
+      onApprove: () => {},
+      onReject: () => {},
+      onOpenLink: () => {},
+      onClose: () => {},
+    }),
+  );
+  assert.match(modalHtml, /class="keyline-modal pp-staged-detail-modal"/);
+  assert.match(modalHtml, /国内站与国际站分开回归/);
+  assert.match(modalHtml, /旧包需兼容降级/);
+  assert.match(modalHtml, /打开文档/);
+  assert.match(modalHtml, /变更对比/);
+  assert.match(modalHtml, /编辑正文/);
+  assert.match(modalHtml, /当前文档已更新至 v5/);
+  assert.match(modalHtml, /1 \/ 3/);
+  assert.match(modalHtml, /驳回/);
+  assert.match(modalHtml, /同意落地/);
+
+  // Partitioning stacked actions separates pending items from approved/rejected ones
+  const part = partitionStagedActions([
+    proposalAction,
+    { ...proposalAction, id: "act-wiki-2", status: "executed" },
+    { ...proposalAction, id: "act-wiki-3", status: "cancelled" },
+    { ...proposalAction, id: "act-wiki-4", status: "staged", selected: false },
+  ]);
+  assert.equal(part.activeActions.length, 2);
+  assert.equal(part.selectedActive.length, 1);
+  assert.equal(part.completedActions.length, 1);
+  assert.equal(part.cancelledActions.length, 1);
+  assert.equal(part.resolvedActions.length, 2);
+  assert.equal(part.allActiveAreWiki, true);
+  assert.equal(part.hasNonWikiActive, false);
 });

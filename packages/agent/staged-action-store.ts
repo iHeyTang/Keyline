@@ -299,6 +299,18 @@ export class StagedActionStore {
     return this.setStatus(id, "cancelled", { error: null }, now);
   }
 
+  cancelMany(ids: string[], now = Date.now()): number {
+    const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => "?").join(", ");
+    const res = this.db.prepare(`
+      UPDATE staged_actions
+      SET status = 'cancelled', error = NULL, updated_at = ?
+      WHERE id IN (${placeholders}) AND status IN ('staged', 'failed')
+    `).run(now, ...unique);
+    return Number(res.changes) || 0;
+  }
+
   cancelAllForMatter(matterId: string, now = Date.now()): number {
     const res = this.db.prepare(`
       UPDATE staged_actions
