@@ -381,3 +381,45 @@ export function sanitizeExternalHref(href: string): string | null {
     return null;
   }
 }
+
+function parseHexRgb(hex: string | undefined, fallback: [number, number, number]): [number, number, number] {
+  const raw = (hex || "").trim();
+  const short = /^#([0-9a-f]{3})$/i.exec(raw);
+  if (short) {
+    const s = short[1];
+    return [
+      parseInt(s[0] + s[0], 16),
+      parseInt(s[1] + s[1], 16),
+      parseInt(s[2] + s[2], 16),
+    ];
+  }
+  const full = /^#([0-9a-f]{6})$/i.exec(raw);
+  if (full) {
+    const s = full[1];
+    return [
+      parseInt(s.slice(0, 2), 16),
+      parseInt(s.slice(2, 4), 16),
+      parseInt(s.slice(4, 6), 16),
+    ];
+  }
+  return fallback;
+}
+
+function toHexByte(n: number): string {
+  return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+}
+
+/**
+ * Computes the exact RGB hex produced by compositing `.m-sheet-backdrop` over the
+ * active theme canvas so iOS Safari & standalone PWA `<meta name="theme-color">`
+ * and overscroll chrome match the dimmed sheet backdrop seamlessly into the status bar.
+ */
+export function computeMobileSheetStatusBarColor(canvasHex: string, isDark: boolean): string {
+  const [br, bg, bb] = parseHexRgb(canvasHex, isDark ? [28, 28, 30] : [255, 255, 255]);
+  // Mirrors `--m-sheet-backdrop`: rgb(15 17 21 / 38%) in light, rgb(0 0 0 / 54%) in dark.
+  const [or, og, ob, alpha] = isDark ? [0, 0, 0, 0.54] : [15, 17, 21, 0.38];
+  const r = br * (1 - alpha) + or * alpha;
+  const g = bg * (1 - alpha) + og * alpha;
+  const b = bb * (1 - alpha) + ob * alpha;
+  return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
+}

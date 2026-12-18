@@ -17,50 +17,108 @@ import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
 import { useI18n } from "../../shared/i18n.ts";
+import {
+  getThemeRuntimeSnapshot,
+  setMetaThemeColorOverride,
+  subscribeThemeRuntime,
+} from "../../shared/theme-runtime.ts";
 import type { BridgeWsStatus } from "../cloud-bridge.ts";
 import {
+  computeMobileSheetStatusBarColor,
   sanitizeExternalHref,
   type MobileRootTab,
 } from "./mobile-helpers.ts";
 
 /* ============================================================================
-   Keyline Desktop-Consistent Geometric Icons (Mirrors NavIcon in workspace)
+   Mobile Tab Bar Icons — Native iOS Outline (Gray) -> Solid Filled (Theme Accent)
    ============================================================================ */
 
 export function TasksTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor" />
+        <path
+          d="m8.4 12.2 2.4 2.4 4.8-5.1"
+          stroke="var(--m-canvas)"
+          strokeWidth="2.15"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3.2" y="3.2" width="13.6" height="13.6" rx="3.2" />
-      <path d="M6.8 10.1 9 12.3l4.4-4.6" />
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
+      <path d="m8.4 12.2 2.4 2.4 4.8-5.1" />
     </svg>
   );
 }
 
 export function PartnersTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M12 9.2v3.1m0 0H7.4a1.5 1.5 0 0 0-1.5 1.5v1.1m6.1-2.6h4.6a1.5 1.5 0 0 1 1.5 1.5v1.1"
+          stroke="currentColor"
+          strokeWidth="2.05"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="12" cy="6.1" r="3.25" fill="currentColor" />
+        <circle cx="5.9" cy="17.4" r="2.85" fill="currentColor" />
+        <circle cx="18.1" cy="17.4" r="2.85" fill="currentColor" />
+      </svg>
+    );
+  }
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="10" cy="5.2" r="2.3" />
-      <circle cx="4.8" cy="14.2" r="2" />
-      <circle cx="15.2" cy="14.2" r="2" />
-      <path d="M10 7.5v2.6m0 0H4.8v2.1m5.2-2.1h5.2v2.1" />
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="6.2" r="2.75" />
+      <circle cx="5.9" cy="17.3" r="2.35" />
+      <circle cx="18.1" cy="17.3" r="2.35" />
+      <path d="M12 9v3.2m0 0H7.4a1.5 1.5 0 0 0-1.5 1.5V15m6.1-2.8h4.6a1.5 1.5 0 0 1 1.5 1.5V15" />
     </svg>
   );
 }
 
 export function ApprovalsTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 2.8 4.6 6v5.4c0 4.6 3.1 8.5 7.4 9.8 4.3-1.3 7.4-5.2 7.4-9.8V6L12 2.8Z" fill="currentColor" />
+        <path
+          d="m8.8 12.1 2.1 2.1 4.4-4.5"
+          stroke="var(--m-canvas)"
+          strokeWidth="2.15"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M10 2.7 4.2 5.2v4.6c0 3.7 2.5 6.8 5.8 7.7 3.3-.9 5.8-4 5.8-7.7V5.2L10 2.7Z" />
-      <path d="M7.4 10.1 9.2 11.9 12.8 8.2" />
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3.2 5 6.2v5.2c0 4.4 3 8.1 7 9.4 4-1.3 7-5 7-9.4V6.2L12 3.2Z" />
+      <path d="m8.8 12.1 2.1 2.1 4.4-4.5" />
     </svg>
   );
 }
 
 export function MeTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="7.9" r="4" fill="currentColor" />
+        <path d="M4.6 19.7c.6-3.8 3.6-6 7.4-6s6.8 2.2 7.4 6a.95.95 0 0 1-.95 1.1H5.55a.95.95 0 0 1-.95-1.1Z" fill="currentColor" />
+      </svg>
+    );
+  }
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="10" cy="6.8" r="3.1" />
-      <path d="M4.2 16.4c.7-2.7 3-4.2 5.8-4.2s5.1 1.5 5.8 4.2" />
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="8" r="3.6" />
+      <path d="M5 19.6c.8-3.4 3.5-5.2 7-5.2s6.2 1.8 7 5.2" />
     </svg>
   );
 }
@@ -388,8 +446,51 @@ export function MobileToastHost({
 }
 
 /* ============================================================================
-   Bottom Sheet (Crisp Opaque Paper Sheet with Swipe-Down Dismiss)
+   Bottom Sheet (Crisp Opaque Paper Sheet with Swipe-Down Dismiss & Status-Bar Scrim Sync)
    ============================================================================ */
+
+const MOBILE_SHEET_THEME_TOKEN = Symbol("keyline-mobile-sheet-scrim");
+let activeMobileSheetCount = 0;
+let unsubscribeSheetTheme: (() => void) | null = null;
+
+function syncMobileSheetStatusBarScrim(): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (activeMobileSheetCount <= 0) {
+    setMetaThemeColorOverride(MOBILE_SHEET_THEME_TOKEN, null);
+    delete root.dataset.mobileSheetOpen;
+    root.style.removeProperty("--m-sheet-status-bg");
+    return;
+  }
+  const snap = getThemeRuntimeSnapshot();
+  const isDark = snap.resolvedAppearance === "dark";
+  const dimmed = computeMobileSheetStatusBarColor(snap.compiled.metaThemeColor, isDark);
+  root.dataset.mobileSheetOpen = "true";
+  root.style.setProperty("--m-sheet-status-bg", dimmed);
+  setMetaThemeColorOverride(MOBILE_SHEET_THEME_TOKEN, dimmed);
+}
+
+function acquireMobileSheetStatusBarScrim(): () => void {
+  activeMobileSheetCount += 1;
+  if (activeMobileSheetCount === 1) {
+    unsubscribeSheetTheme = subscribeThemeRuntime(() => {
+      syncMobileSheetStatusBarScrim();
+    });
+  }
+  syncMobileSheetStatusBarScrim();
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeMobileSheetCount = Math.max(0, activeMobileSheetCount - 1);
+    if (activeMobileSheetCount === 0 && unsubscribeSheetTheme) {
+      unsubscribeSheetTheme();
+      unsubscribeSheetTheme = null;
+    }
+    syncMobileSheetStatusBarScrim();
+  };
+}
 
 export function MobileBottomSheet({
   open,
@@ -413,11 +514,15 @@ export function MobileBottomSheet({
   useEffect(() => {
     if (!open) return;
     setDragY(0);
+    const releaseScrim = acquireMobileSheetStatusBarScrim();
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      releaseScrim();
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open, onClose]);
 
   const handleTouchStart = (ev: TouchEvent<HTMLDivElement>) => {

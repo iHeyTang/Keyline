@@ -9,6 +9,7 @@ import {
 } from "../shared/mobile-web.ts";
 import {
   buildMobilePartnerRows,
+  computeMobileSheetStatusBarColor,
   describeMobileMatterStatus,
   filterMobileMatters,
   formatMobileBytes,
@@ -81,9 +82,15 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   const tasksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
   assert.match(partnersSrc, /PartnerAvatar/, "mobile partners list must reuse Desktop Mofli PartnerAvatar");
   assert.match(tasksSrc, /MatterStatusGlyph/, "mobile tasks list must reuse Desktop MatterStatusGlyph");
+  const primitivesSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePrimitives.tsx"), "utf8");
+  const themeRuntimeSrc = fs.readFileSync(path.join(repoRoot, "src/shared/theme-runtime.ts"), "utf8");
   assert.match(mobileCss, /\.m-tabbar\b/);
-  assert.match(mobileCss, /\.m-tab-btn\.is-active\s*\{[\s\S]*background:\s*var\(--m-nav-active-bg\)/);
-  assert.doesNotMatch(mobileCss, /\.m-tab-btn\.is-active\s+\.m-tab-icon-wrap/, "active tab highlight must wrap the whole tab item, never only the icon");
+  assert.match(mobileCss, /\.m-tab-btn\.is-active\s*\{\s*color:\s*var\(--m-accent\);\s*\}/, "active tab must use crisp theme accent color with zero background tile");
+  assert.doesNotMatch(mobileCss, /\.m-tab-btn\.is-active\s+\.m-tab-icon-wrap/, "active tab must never paint an icon-only pill background");
+  assert.match(primitivesSrc, /TasksTabIcon[\s\S]*fill="currentColor"/, "active tab icons must render solid filled variants");
+  assert.match(primitivesSrc, /setMetaThemeColorOverride/, "bottom sheet must sync iOS status bar theme-color with its backdrop scrim");
+  assert.match(themeRuntimeSrc, /el\.remove\(\)/, "theme-runtime must remove static duplicate meta[name=theme-color] tags so iOS honors live updates");
+  assert.match(mobileCss, /data-mobile-sheet-open="true"/, "root html/body must sync overscroll & status-bar color when a sheet is open");
   assert.match(mobileCss, /\.m-navbar\b/);
   assert.match(mobileCss, /\.m-sheet\b/);
   assert.match(mobileCss, /\.m-pushed-page\b/);
@@ -211,6 +218,9 @@ test("mobile formatting and URL sanitization helpers handle edge cases safely", 
   assert.equal(formatMobileBytes(2048), "2.0 KB");
   assert.equal(sanitizeExternalHref("https://example.com/docs"), "https://example.com/docs");
   assert.equal(sanitizeExternalHref("javascript:alert(1)"), null);
+  assert.equal(computeMobileSheetStatusBarColor("#ffffff", false), "#a4a5a6");
+  assert.equal(computeMobileSheetStatusBarColor("#1c1c1e", true), "#0d0d0e");
+  assert.equal(computeMobileSheetStatusBarColor("#f7f4ee", false), "#9f9e9c");
 });
 
 test("legacy shared mobile drawer helpers remain intact for desktop components", () => {

@@ -52,6 +52,15 @@ let initialized = false;
 let currentSnapshot: ThemeRuntimeSnapshot = buildSnapshot();
 
 const listeners = new Set<() => void>();
+const metaThemeColorOverrides = new Map<symbol, string>();
+
+function resolveEffectiveMetaThemeColor(baseColor: string): string {
+  let latest: string | undefined;
+  for (const color of metaThemeColorOverrides.values()) {
+    latest = color;
+  }
+  return latest ?? baseColor;
+}
 
 function readSystemPrefersDark(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -103,18 +112,43 @@ function buildSnapshot(): ThemeRuntimeSnapshot {
   };
 }
 
-function updateMetaThemeColor(color: string): void {
-  if (typeof document === "undefined") return;
-  let tag = document.querySelector<HTMLMetaElement>('meta[name="theme-color"][data-keyline-dynamic="true"]');
+function updateMetaThemeColor(
+  baseColor: string,
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): void {
+  if (!doc?.head) return;
+  const effectiveColor = resolveEffectiveMetaThemeColor(baseColor);
+  let tag = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"][data-keyline-dynamic="true"]');
   if (!tag) {
-    tag = document.createElement("meta");
+    tag = doc.createElement("meta");
     tag.name = "theme-color";
     tag.dataset.keylineDynamic = "true";
-    document.head?.appendChild(tag);
+    doc.head.appendChild(tag);
   }
-  if (tag.content !== color) {
-    tag.content = color;
+  // HTML/Safari uses the first matching <meta name="theme-color"> in document order.
+  // Remove static pre-mount media tags so runtime theme & modal backdrop tints always win.
+  const allThemeTags = doc.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
+  for (const el of allThemeTags) {
+    if (el !== tag) {
+      el.remove();
+    }
   }
+  if (tag.hasAttribute("media")) {
+    tag.removeAttribute("media");
+  }
+  if (tag.content !== effectiveColor) {
+    tag.content = effectiveColor;
+  }
+}
+
+export function setMetaThemeColorOverride(token: symbol, color: string | null): void {
+  if (color === null) {
+    if (!metaThemeColorOverrides.delete(token)) return;
+  } else {
+    if (metaThemeColorOverrides.get(token) === color) return;
+    metaThemeColorOverrides.set(token, color);
+  }
+  updateMetaThemeColor(currentSnapshot.compiled.metaThemeColor);
 }
 
 export function applyCompiledThemeToDocument(
@@ -150,7 +184,7 @@ export function applyCompiledThemeToDocument(
     }
   }
 
-  updateMetaThemeColor(compiled.metaThemeColor);
+  updateMetaThemeColor(compiled.metaThemeColor, doc);
 }
 
 function commitSnapshot(): void {
