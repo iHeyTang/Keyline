@@ -124,14 +124,17 @@ export function MobilePartnerChat({
         setOptimisticMsgs([]);
       }
     });
-    const offWs = cloudBridge.addEventListener("cloud-workspace-updated", () => {
-      void loadSnapshot(true);
+    const offWs = cloudBridge.addEventListener("cloud-workspace-updated", (payload) => {
+      const channelIds = (payload as { channelIds?: string[] } | undefined)?.channelIds;
+      if (!channelIds?.length || channelIds.includes(target.channelId)) {
+        cloudBridge.scheduleChannelSnapshotRefresh(target.channelId);
+      }
     });
     return () => {
       offAgent();
       offWs();
     };
-  }, [target.channelId, loadSnapshot]);
+  }, [target.channelId]);
 
   const runsById = useMemo(() => {
     const map = new Map<string, Run>();
@@ -222,7 +225,7 @@ export function MobilePartnerChat({
         text,
         attachments,
       });
-      await loadSnapshot(true);
+      cloudBridge.scheduleChannelSnapshotRefresh(target.channelId);
     } catch (err) {
       setOptimisticMsgs((prev) => prev.filter((m) => m.id !== tempId));
       store.showToast(

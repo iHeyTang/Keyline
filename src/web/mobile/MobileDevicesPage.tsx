@@ -1,0 +1,214 @@
+import { useState } from "react";
+import { summarizeAvailableDeviceEngines } from "../../shared/cloud-presentation.ts";
+import { useI18n } from "../../shared/i18n.ts";
+import type { CloudDevice } from "../cloud-bridge.ts";
+import { MobileHandoffSheet } from "./MobileInstallGuide.tsx";
+import { formatMobileTime, formatPlatformLabel } from "./mobile-helpers.ts";
+import {
+  BackChevronIcon,
+  ComputerIcon,
+  MobileBottomSheet,
+  MobileNavBar,
+  RefreshIcon,
+} from "./MobilePrimitives.tsx";
+import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+
+export function MobileDevicesPage({
+  store,
+  onBack,
+}: {
+  store: MobileWorkspaceStore;
+  onBack: () => void;
+}) {
+  const { tr } = useI18n();
+  const [handoffSheetOpen, setHandoffSheetOpen] = useState(false);
+  const [kickTarget, setKickTarget] = useState<CloudDevice | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await store.refreshDevices();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleConfirmKick = async () => {
+    if (!kickTarget) return;
+    setBusyAction(true);
+    try {
+      await store.kickDevice(kickTarget);
+      setKickTarget(null);
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("下线设备失败", "Failed to sign out device"),
+        "error",
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+  const title = tr("设备管理", "Devices");
+
+  return (
+    <section className="m-pushed-page" aria-label={title}>
+      <MobileNavBar
+        title={title}
+        left={
+          <button type="button" className="m-nav-back-btn" onClick={onBack}>
+            <BackChevronIcon />
+            <span>{tr("我的", "Me")}</span>
+          </button>
+        }
+        right={
+          <button
+            type="button"
+            className="m-nav-icon-btn"
+            aria-label={tr("刷新设备状态", "Refresh devices")}
+            disabled={refreshing}
+            onClick={() => { void handleRefresh(); }}
+          >
+            <RefreshIcon spinning={refreshing} />
+          </button>
+        }
+      />
+      <div className="m-scroll">
+        <div className="m-scroll-pad">
+          {/* Desktop Workstations */}
+          <div className="m-section-head">
+            <span>
+              {tr("电脑工位 ({online}/{total})", "Workstations ({online}/{total})", {
+                online: store.onlineWorkstations.length,
+                total: store.workstations.length,
+              })}
+            </span>
+          </div>
+          <div className="m-list-group">
+            {store.workstations.length === 0 ? (
+              <div className="m-list-cell is-static">
+                <ComputerIcon />
+                <div className="m-cell-body">
+                  <span className="m-cell-title">{tr("尚未绑定电脑工位", "No Desktop Connected")}</span>
+                  <span className="m-cell-sub" style={{ whiteSpace: "normal" }}>
+                    {tr(
+                      "在 Mac 或 Windows 打开 Keyline 并登录同一邮箱后，电脑将自动出现在这里。",
+                      "Open Keyline Desktop on Mac or Windows and sign in with the same email.",
+                    )}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              store.workstations.map((dev) => {
+                const engines = summarizeAvailableDeviceEngines(dev as never);
+                const agentCount = dev.capabilities?.agents?.length ?? 0;
+                return (
+                  <div key={dev.deviceId} className="m-list-cell is-static" style={{ alignItems: "flex-start" }}>
+                    <span
+                      className={`m-live-dot${dev.online ? "" : " is-off"}`}
+                      style={{ marginTop: 7 }}
+                    />
+                    <div className="m-cell-body">
+                      <div className="m-cell-top">
+                        <span className="m-cell-title">{dev.name}</span>
+                        <span className={`m-pill ${dev.online ? "is-ok" : "is-muted"}`}>
+                          {dev.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                        </span>
+                      </div>
+                      <span className="m-cell-sub">
+                        {formatPlatformLabel(dev.platform)}
+                        {agentCount > 0 ? ` · ${tr("{n} 位伙伴", "{n} Partners", { n: agentCount })}` : ""}
+                        {!dev.online && dev.lastSeenAt ? ` · ${formatMobileTime(dev.lastSeenAt)}` : ""}
+                      </span>
+                      {engines.length > 0 && (
+                        <div className="m-engine-chips">
+                          {engines.map((eng) => (
+                            <span key={eng} className="m-engine-chip">{eng}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="m-section-head">
+            <span>{tr("登录会话 ({n})", "Active Sessions ({n})", { n: store.otherDevices.length })}</span>
+            <button
+              type="button"
+              className="m-text-link-btn"
+              onClick={() => setHandoffSheetOpen(true)}
+            >
+              {tr("60 秒同步到新端", "60s Sync Code")}
+            </button>
+          </div>
+          {store.otherDevices.length > 0 && (
+            <div className="m-list-group">
+              {store.otherDevices.map((dev) => (
+                <div key={dev.deviceId} className="m-list-cell is-static">
+                  <div className="m-cell-body">
+                    <div className="m-cell-top">
+                      <span className="m-cell-title">{dev.name}</span>
+                      {dev.isCurrentDevice ? (
+                        <span className="m-pill is-muted">{tr("当前设备", "This Device")}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="m-btn m-btn-danger-soft m-btn-sm"
+                          onClick={() => setKickTarget(dev)}
+                        >
+                          {tr("下线", "Sign Out")}
+                        </button>
+                      )}
+                    </div>
+                    <span className="m-cell-sub">
+                      {formatPlatformLabel(dev.platform)} · {dev.online ? tr("在线", "Active") : formatMobileTime(dev.lastSeenAt)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 60s Cross-Device Sync Code Sheet */}
+      <MobileHandoffSheet
+        open={handoffSheetOpen}
+        onClose={() => setHandoffSheetOpen(false)}
+        onToast={store.showToast}
+      />
+
+      {/* Confirm Kick Device Sheet */}
+      <MobileBottomSheet
+        open={Boolean(kickTarget)}
+        title={tr("下线该设备？", "Sign Out Device?")}
+        onClose={() => setKickTarget(null)}
+      >
+        <p style={{ margin: 0, fontSize: 14, color: "var(--m-text-2)", lineHeight: 1.5 }}>
+          {tr("将强制下线「{name}」，该设备需重新验证登录。", "“{name}” will be signed out and must sign in again.", {
+            name: kickTarget?.name ?? "",
+          })}
+        </p>
+        <button
+          type="button"
+          className="m-btn m-btn-danger m-btn-block"
+          disabled={busyAction}
+          onClick={() => { void handleConfirmKick(); }}
+        >
+          {busyAction ? <span className="m-spinner is-sm" /> : tr("确认下线", "Sign Out Device")}
+        </button>
+        <button
+          type="button"
+          className="m-btn m-btn-secondary m-btn-block"
+          onClick={() => setKickTarget(null)}
+        >
+          {tr("取消", "Cancel")}
+        </button>
+      </MobileBottomSheet>
+    </section>
+  );
+}

@@ -39,7 +39,6 @@ interface WorkspaceBundlePayload {
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
-  snapshot?: Snapshot;
 }
 
 export interface MobileToastMessage {
@@ -115,7 +114,7 @@ export function useMobileWorkspace() {
       const targetOrg = opts?.orgId !== undefined ? opts.orgId : activeOrgIdRef.current;
       const bundle = await cloudBridge.invokeCloudWorkspaceRpc<WorkspaceBundlePayload>(
         "channel_workspace_bundle",
-        targetOrg ? { orgId: targetOrg } : {},
+        { includeSnapshot: false, ...(targetOrg ? { orgId: targetOrg } : {}) },
       );
       applyBundle(bundle);
     } catch (err) {
