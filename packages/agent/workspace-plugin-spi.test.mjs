@@ -393,6 +393,13 @@ test("Full SPI closed-loop with Keyline-Worktree-Env v0.4.0: multi-repo detectio
       "edit file",
       JSON.stringify({ file_path: join(autoWtDir, "main.ts") }),
     );
+    store.toolEnd(
+      run.id,
+      "tool-cmd-1",
+      "Bash",
+      undefined,
+      "remote: View merge request: https://gitlab.example.com/team/web-client/-/merge_requests/42",
+    );
 
     const activityContribs = await engine.handle("plugin_workspace_contributions", {
       taskId: activityMatter.id,
@@ -403,6 +410,7 @@ test("Full SPI closed-loop with Keyline-Worktree-Env v0.4.0: multi-repo detectio
     assert.ok(activityContribs.context.activity.commands.some((c) => c.includes("worktree add")));
     assert.ok(activityContribs.context.activity.touchedPaths.some((p) => p.includes("auto-trace")));
     assert.ok(activityContribs.context.activity.referencedTokens.includes("feat/auto-trace"));
+    assert.ok(activityContribs.context.activity.urls?.includes("https://gitlab.example.com/team/web-client/-/merge_requests/42"));
     assert.equal(activityContribs.context.pluginContext?.["worktree.taskGroup"], "auto-trace");
     assert.ok(activityContribs.badges.some((b) => b.id === "worktree-task-detected" && b.label.includes("auto-trace")));
   } finally {
