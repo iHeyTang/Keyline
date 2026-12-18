@@ -82,6 +82,8 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(partnersSrc, /PartnerAvatar/, "mobile partners list must reuse Desktop Mofli PartnerAvatar");
   assert.match(tasksSrc, /MatterStatusGlyph/, "mobile tasks list must reuse Desktop MatterStatusGlyph");
   assert.match(mobileCss, /\.m-tabbar\b/);
+  assert.match(mobileCss, /\.m-tab-btn\.is-active\s*\{[\s\S]*background:\s*var\(--m-nav-active-bg\)/);
+  assert.doesNotMatch(mobileCss, /\.m-tab-btn\.is-active\s+\.m-tab-icon-wrap/, "active tab highlight must wrap the whole tab item, never only the icon");
   assert.match(mobileCss, /\.m-navbar\b/);
   assert.match(mobileCss, /\.m-sheet\b/);
   assert.match(mobileCss, /\.m-pushed-page\b/);
