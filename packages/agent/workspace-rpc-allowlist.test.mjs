@@ -109,6 +109,7 @@ test("Rust WORKSPACE_RPC_METHODS allowlist stays in sync with frontend calls and
     "project_wiki_rename",
     "project_wiki_delete",
     "project_wiki_promote_doc",
+    "project_wiki_set_protection",
   ]) {
     assert.ok(rustSet.has(required), `Expected ${required} in WORKSPACE_RPC_METHODS`);
     assert.ok(engineSet.has(required), `Expected ${required} in engine.ts`);

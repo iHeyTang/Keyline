@@ -354,11 +354,14 @@ export function ProjectWikiView({
   const [promotingDocId, setPromotingDocId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [protectionOpen, setProtectionOpen] = useState(false);
+  const [updatingProtection, setUpdatingProtection] = useState(false);
   const [pendingProposals, setPendingProposals] = useState<StagedActionRecord[]>([]);
   const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null);
   const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const protectionWrapRef = useRef<HTMLDivElement>(null);
   const lastSeenWikiRevisionRef = useRef<number | undefined>(project.wikiRevision);
   const lastSeenProjectIdRef = useRef<string>(project.id);
 
@@ -402,6 +405,74 @@ export function ProjectWikiView({
     if (!targetPath) return [];
     return pendingProposals.filter((p) => p.params?.relativePath === targetPath);
   }, [doc?.relativePath, pendingProposals]);
+
+  useEffect(() => {
+    setProtectionOpen(false);
+  }, [doc?.relativePath, project.id]);
+
+  useEffect(() => {
+    if (!protectionOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (protectionWrapRef.current && !protectionWrapRef.current.contains(event.target as Node)) {
+        setProtectionOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setProtectionOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [protectionOpen]);
+
+  const handleSetProtection = useCallback(async (nextProtected: boolean, nextLockedHeadings?: string[]) => {
+    if (!doc || doc.readonly || updatingProtection) return;
+    setUpdatingProtection(true);
+    try {
+      const res = await invoke<{
+        ok: boolean;
+        trustLevel: 1 | 2 | 3;
+        lockedHeadings: string[];
+        protected: boolean;
+      }>("agent_workspace_rpc", {
+        method: "project_wiki_set_protection",
+        args: {
+          projectId: project.id,
+          relativePath: doc.relativePath,
+          protected: nextProtected,
+          ...(nextLockedHeadings !== undefined ? { lockedHeadings: nextLockedHeadings } : {}),
+        },
+      });
+      setDoc((prev) => (prev && prev.relativePath === doc.relativePath
+        ? { ...prev, trustLevel: res.trustLevel, lockedHeadings: res.lockedHeadings }
+        : prev));
+      setHistoryRefreshKey((n) => n + 1);
+      if (!res.protected) {
+        setProtectionOpen(false);
+        setStatusNote({
+          tone: "ok",
+          text: tr("已解除文档防覆盖保护，后台可自动增量更新", "Protection disabled; background auto-curation enabled"),
+        });
+      } else if (nextLockedHeadings !== undefined) {
+        setStatusNote({
+          tone: "ok",
+          text: tr("已更新受保护小节列表", "Updated protected sections"),
+        });
+      } else {
+        setStatusNote({
+          tone: "ok",
+          text: tr("已开启 L3 防覆盖保护，修改/删除原文需审批", "L3 protection enabled; edits or deletions require approval"),
+        });
+      }
+    } catch (err) {
+      setStatusNote({ tone: "err", text: errorText(err, tr("更新保护状态失败", "Failed to update protection")) });
+    } finally {
+      setUpdatingProtection(false);
+    }
+  }, [doc, project.id, tr, updatingProtection]);
 
   const handleResolveProposal = useCallback(async (actionId: string, decision: "approve" | "reject") => {
     setResolvingProposalId(actionId);
@@ -1297,15 +1368,116 @@ export function ProjectWikiView({
                 onClick={() => setHistoryOpen((v) => !v)}
               >
                 <span>v{doc.currentRevision}</span>
-                {doc.trustLevel === 3 && (
-                  <span
-                    className="pw-ver-lock"
-                    title={tr("人工编辑或批准过的内容，后台自动整理不会静默覆盖", "User-confirmed content protected from silent background overwrites")}
-                  >
-                    {tr("已保护", "Protected")}
-                  </span>
-                )}
               </button>
+            )}
+            {!activeAsset && doc && !doc.readonly && doc.currentRevision && (
+              <div className="pw-protect-wrap" ref={protectionWrapRef}>
+                <button
+                  type="button"
+                  className="pw-protect-pill"
+                  data-protected={doc.trustLevel === 3 ? "true" : "false"}
+                  data-open={protectionOpen || undefined}
+                  aria-expanded={protectionOpen}
+                  title={doc.trustLevel === 3
+                    ? tr("已开启 L3 防覆盖保护（点击查看受保护小节或一键解除）", "L3 overwrite protection enabled (click to inspect or unlock)")
+                    : tr("允许后台自动增量维护（点击可开启 L3 防覆盖保护）", "Auto-curatable (click to enable L3 overwrite protection)")}
+                  onClick={() => setProtectionOpen((v) => !v)}
+                >
+                  {doc.trustLevel === 3 ? (
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.6" />
+                      <path d="M5.4 7.2V5.2a2.6 2.6 0 0 1 5.2 0v2" />
+                    </svg>
+                  ) : (
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.6" />
+                      <path d="M5.4 7.2V5.2a2.6 2.6 0 0 1 4.9-1.2" />
+                    </svg>
+                  )}
+                  <span>
+                    {doc.trustLevel === 3
+                      ? (doc.lockedHeadings && doc.lockedHeadings.length > 0
+                          ? tr("已保护 · {count} 节", "Protected · {count}", { count: doc.lockedHeadings.length })
+                          : tr("已保护", "Protected"))
+                      : tr("自动维护", "Auto")}
+                  </span>
+                </button>
+                {protectionOpen && (
+                  <div className="pw-protect-popover" role="dialog" aria-label={tr("文档保护设置", "Document protection settings")}>
+                    <div className="pw-protect-pop-head">
+                      <span className="pw-protect-pop-title">
+                        {doc.trustLevel === 3
+                          ? tr("防覆盖保护已开启（L3）", "Overwrite Protection On (L3)")
+                          : tr("允许后台自动维护（L{level}）", "Background Auto-Curation (L{level})", { level: doc.trustLevel ?? 1 })}
+                      </span>
+                    </div>
+                    <p className="pw-protect-pop-desc">
+                      {doc.trustLevel === 3
+                        ? tr(
+                            "后台自动整理可在末尾追加要点或新建小节；修改或删除受保护原文时，会转为待审提案交你确认。",
+                            "Background auto-curation may append bullets or add new sections; editing or deleting protected text requires your approval.",
+                          )
+                        : tr(
+                            "后台自动整理可直接增量更新本文档，所有变更均记录版本历史并支持随时回滚。",
+                            "Background auto-curation can update this document directly. All changes are versioned and one-click reversible.",
+                          )}
+                    </p>
+                    {doc.trustLevel === 3 && (
+                      doc.lockedHeadings && doc.lockedHeadings.length > 0 ? (
+                        <div className="pw-protect-headings">
+                          <div className="pw-protect-headings-label">
+                            {tr("受保护小节（点 × 单独解除）", "Protected sections (click × to unlock)")}
+                          </div>
+                          <div className="pw-protect-heading-list">
+                            {doc.lockedHeadings.map((heading) => (
+                              <span key={heading} className="pw-protect-heading-chip">
+                                <span className="pw-protect-heading-name" title={heading}>{heading}</span>
+                                <button
+                                  type="button"
+                                  className="pw-protect-heading-remove"
+                                  disabled={updatingProtection}
+                                  aria-label={tr("解除小节「{heading}」保护", "Unlock section \"{heading}\"", { heading })}
+                                  onClick={() => {
+                                    const remaining = (doc.lockedHeadings ?? []).filter((h) => h !== heading);
+                                    void handleSetProtection(remaining.length > 0, remaining);
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="pw-protect-headings-note">
+                          {tr("当前文档无 ## 小节，整篇既有正文均受防改写保护。", "No ## sections found; existing body text is protected against rewrites.")}
+                        </div>
+                      )
+                    )}
+                    <div className="pw-protect-pop-actions">
+                      {doc.trustLevel === 3 ? (
+                        <Button
+                          variant="glass"
+                          size="small"
+                          disabled={updatingProtection}
+                          onClick={() => { void handleSetProtection(false); }}
+                        >
+                          {updatingProtection ? tr("处理中…", "Working…") : tr("解除整篇保护", "Unlock Document")}
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="filled"
+                          size="small"
+                          disabled={updatingProtection}
+                          onClick={() => { void handleSetProtection(true); }}
+                        >
+                          {updatingProtection ? tr("处理中…", "Working…") : tr("开启防覆盖保护（L3）", "Enable Protection (L3)")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 

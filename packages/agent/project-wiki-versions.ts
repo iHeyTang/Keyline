@@ -213,6 +213,25 @@ export function computeAffectedHeadings(beforeText: string | null, afterText: st
   return affected.slice(0, 32);
 }
 
+export function isPurelyAdditiveSectionUpdate(prevBody: string, nextBody: string): boolean {
+  const prevLines = prevBody
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+  if (prevLines.length === 0) return true;
+  const nextLines = nextBody
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+  if (nextLines.length < prevLines.length) return false;
+  for (let i = 0; i < prevLines.length; i += 1) {
+    if (nextLines[i] !== prevLines[i]) return false;
+  }
+  return true;
+}
+
 export function computeUpdatedLockedHeadings(params: {
   prevLocked: readonly string[];
   beforeText: string | null;
@@ -325,6 +344,7 @@ interface PreparedChangeEntry {
   byteSize: number;
   isTextBlob: boolean;
   nextLockedHeadings: string[];
+  preservedTrustLevel?: WikiTrustLevel;
 }
 
 export class ProjectWikiVersionStore {
@@ -412,6 +432,208 @@ export class ProjectWikiVersionStore {
       CREATE INDEX IF NOT EXISTS idx_task_wiki_watermarks_task
         ON task_wiki_watermarks(root_task_id, project_id);
     `);
+    this.migrateLegacyWikiTrustLevels();
+  }
+
+  /**
+   * Idempotent repair for historical databases created before initial baselines were stored at L1
+   * and before staged `wiki_trust_guard` proposal approvals were stored at L2.
+   * Only downgrades false-L3 initial external baselines and trust-guard proposal merges, then
+   * recomputes affected file heads so genuine manual user edits remain L3-protected.
+   */
+  private migrateLegacyWikiTrustLevels(): void {
+    const legacyInitialRevs = this.db
+      .prepare(
+        `SELECT r.id
+         FROM wiki_revisions r
+         WHERE r.actor_type = 'external'
+           AND r.trust_level = 3
+           AND r.reason = '检测到外部编辑器或本地直接变更（自动补记基线）'
+           AND EXISTS (SELECT 1 FROM wiki_file_changes c WHERE c.revision_id = r.id AND c.op = 'create')
+           AND NOT EXISTS (SELECT 1 FROM wiki_file_changes c WHERE c.revision_id = r.id AND c.op != 'create')
+           AND NOT EXISTS (
+             SELECT 1 FROM wiki_file_changes c
+             JOIN wiki_file_changes prev
+               ON prev.project_id = c.project_id
+              AND prev.relative_path = c.relative_path
+              AND prev.seq < c.seq
+             WHERE c.revision_id = r.id
+           )`,
+      )
+      .all() as Array<{ id: string }>;
+
+    const legacyApprovalRevIds = new Set<string>();
+    const hasStagedTable = Boolean(
+      this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'staged_actions'")
+        .get(),
+    );
+    if (hasStagedTable) {
+      const guardActions = this.db
+        .prepare(
+          `SELECT title, summary, params_json
+           FROM staged_actions
+           WHERE action_type = 'project_wiki_write'
+             AND status = 'executed'
+             AND params_json LIKE '%wiki_trust_guard%'`,
+        )
+        .all() as Array<{ title: string; summary: string | null; params_json: string }>;
+
+      for (const act of guardActions) {
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          const obj = JSON.parse(act.params_json);
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+            parsed = obj as Record<string, unknown>;
+          }
+        } catch {
+          parsed = null;
+        }
+        if (!parsed || parsed.source !== "wiki_trust_guard") continue;
+        const projectId = typeof parsed.projectId === "string" ? parsed.projectId.trim() : "";
+        const rawPath = typeof parsed.relativePath === "string" ? parsed.relativePath.trim() : "";
+        if (!projectId || !rawPath) continue;
+        let normalizedPath: string;
+        try {
+          normalizedPath = normalizeWikiRelativePath(rawPath);
+        } catch {
+          continue;
+        }
+        const candidateReasons = new Set<string>();
+        const addCandidate = (value: unknown) => {
+          if (typeof value !== "string") return;
+          const clean = boundText(value.trim(), MAX_REASON_CHARS);
+          if (clean && clean !== `手动编辑 ${normalizedPath}`) {
+            candidateReasons.add(clean);
+          }
+        };
+        addCandidate(parsed.reason);
+        addCandidate(act.summary);
+        addCandidate(act.title);
+        addCandidate(`批准执行待审资料库写入：${normalizedPath}`);
+        if (candidateReasons.size === 0) continue;
+
+        const matchingRevs = this.db
+          .prepare(
+            `SELECT DISTINCT r.id, r.reason
+             FROM wiki_revisions r
+             JOIN wiki_file_changes c ON c.revision_id = r.id
+             WHERE r.project_id = ?
+               AND c.relative_path = ?
+               AND r.actor_type = 'user'
+               AND r.trust_level = 3`,
+          )
+          .all(projectId, normalizedPath) as Array<{ id: string; reason: string }>;
+        for (const rev of matchingRevs) {
+          if (candidateReasons.has(rev.reason)) {
+            legacyApprovalRevIds.add(rev.id);
+          }
+        }
+      }
+    }
+
+    if (legacyInitialRevs.length === 0 && legacyApprovalRevIds.size === 0) {
+      return;
+    }
+
+    const affectedFiles = new Map<string, { projectId: string; relativePath: string }>();
+    const collectTouched = this.db.prepare(
+      "SELECT project_id, relative_path FROM wiki_file_changes WHERE revision_id = ?",
+    );
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const updateInitialRev = this.db.prepare(
+        "UPDATE wiki_revisions SET trust_level = 1, reason = '首次补记已有资料库文件基线' WHERE id = ?",
+      );
+      for (const row of legacyInitialRevs) {
+        updateInitialRev.run(row.id);
+        const touched = collectTouched.all(row.id) as Array<{ project_id: string; relative_path: string }>;
+        for (const t of touched) {
+          affectedFiles.set(`${t.project_id}::${t.relative_path}`, {
+            projectId: t.project_id,
+            relativePath: t.relative_path,
+          });
+        }
+      }
+
+      const updateApprovalRev = this.db.prepare(
+        "UPDATE wiki_revisions SET trust_level = 2 WHERE id = ?",
+      );
+      for (const revId of legacyApprovalRevIds) {
+        updateApprovalRev.run(revId);
+        const touched = collectTouched.all(revId) as Array<{ project_id: string; relative_path: string }>;
+        for (const t of touched) {
+          affectedFiles.set(`${t.project_id}::${t.relative_path}`, {
+            projectId: t.project_id,
+            relativePath: t.relative_path,
+          });
+        }
+      }
+
+      const loadFileChanges = this.db.prepare(
+        `SELECT c.op, c.file_kind, c.prev_blob_hash, c.next_blob_hash, r.trust_level
+         FROM wiki_file_changes c
+         JOIN wiki_revisions r ON r.id = c.revision_id
+         WHERE c.project_id = ? AND c.relative_path = ?
+         ORDER BY c.seq ASC, c.rowid ASC`,
+      );
+      const updateHead = this.db.prepare(
+        `UPDATE wiki_file_heads
+         SET trust_level = ?, locked_headings_json = ?
+         WHERE project_id = ? AND relative_path = ? AND deleted = 0`,
+      );
+
+      for (const { projectId, relativePath } of affectedFiles.values()) {
+        const head = this.getFileHead(projectId, relativePath);
+        if (!head || head.deleted) continue;
+        const changes = loadFileChanges.all(projectId, relativePath) as Array<{
+          op: string;
+          file_kind: string;
+          prev_blob_hash: string | null;
+          next_blob_hash: string | null;
+          trust_level: number;
+        }>;
+        if (changes.length === 0) continue;
+
+        let rebuiltTrust: WikiTrustLevel = 1;
+        let rebuiltLocked: string[] = [];
+        for (const ch of changes) {
+          const revTrust = (Number(ch.trust_level) === 1 ? 1 : Number(ch.trust_level) === 3 ? 3 : 2) as WikiTrustLevel;
+          if (ch.op === "delete") {
+            rebuiltTrust = revTrust;
+            rebuiltLocked = [];
+            continue;
+          }
+          if (ch.op === "create" || ch.op === "update") {
+            rebuiltTrust = Math.max(rebuiltTrust, revTrust) as WikiTrustLevel;
+            if (ch.file_kind === "markdown") {
+              const prevText = ch.prev_blob_hash ? (this.getBlobText(ch.prev_blob_hash).text ?? null) : null;
+              const nextText = ch.next_blob_hash ? (this.getBlobText(ch.next_blob_hash).text ?? null) : null;
+              rebuiltLocked = computeUpdatedLockedHeadings({
+                prevLocked: rebuiltLocked,
+                beforeText: prevText,
+                afterText: nextText,
+                trustLevel: revTrust,
+                op: ch.op as WikiFileChangeOp,
+              });
+            } else {
+              rebuiltLocked = [];
+            }
+          }
+        }
+        updateHead.run(rebuiltTrust, JSON.stringify(rebuiltLocked), projectId, relativePath);
+      }
+
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback error
+      }
+      throw error;
+    }
   }
 
   private mapChangeRow(row: FileChangeRow): WikiFileChangeRecord {
@@ -726,12 +948,13 @@ export class ProjectWikiVersionStore {
         }
 
         const existingHead = this.getFileHead(projectId, entry.relativePath);
+        const entryTrust = entry.preservedTrustLevel ?? trustLevel;
         const mergedTrust =
-          entry.op === "delete"
-            ? trustLevel
+          entry.op === "delete" || entry.op === "rename"
+            ? entryTrust
             : existingHead && !existingHead.deleted
-              ? (Math.max(existingHead.trustLevel, trustLevel) as WikiTrustLevel)
-              : trustLevel;
+              ? (Math.max(existingHead.trustLevel, entryTrust) as WikiTrustLevel)
+              : entryTrust;
 
         this.db
           .prepare(
@@ -872,7 +1095,8 @@ export class ProjectWikiVersionStore {
     }).filter(Boolean))];
     if (uniquePaths.length === 0) return undefined;
 
-    const drifted: PreparedChangeEntry[] = [];
+    const initialBaseline: PreparedChangeEntry[] = [];
+    const externalDrifted: PreparedChangeEntry[] = [];
     for (const rel of uniquePaths) {
       const disk = this.inspectDiskFile(wikiRootPath, rel);
       const head = this.getFileHead(project.id, rel);
@@ -881,6 +1105,7 @@ export class ProjectWikiVersionStore {
         if (head && !head.deleted && head.latestBlobHash === disk.sha256) {
           continue;
         }
+        const isFirstTimeDiscovery = !head;
         const prevBlob = head && !head.deleted ? this.getBlobText(head.latestBlobHash) : { found: false, isMetaOnly: false, byteSize: 0 };
         const prevText = prevBlob.found && !prevBlob.isMetaOnly ? (prevBlob.text ?? null) : null;
         const op: WikiFileChangeOp = !head || head.deleted ? "create" : "update";
@@ -890,16 +1115,17 @@ export class ProjectWikiVersionStore {
         const affectedHeadings = disk.fileKind === "markdown"
           ? computeAffectedHeadings(prevText, disk.text)
           : [];
+        const entryTrustLevel: WikiTrustLevel = isFirstTimeDiscovery ? 1 : 3;
         const nextLockedHeadings = disk.fileKind === "markdown"
           ? computeUpdatedLockedHeadings({
               prevLocked: head?.lockedHeadings ?? [],
               beforeText: prevText,
               afterText: disk.text,
-              trustLevel: 3,
+              trustLevel: entryTrustLevel,
               op,
             })
           : [];
-        drifted.push({
+        const entry: PreparedChangeEntry = {
           relativePath: disk.normalized,
           op,
           fileKind: disk.fileKind,
@@ -913,12 +1139,17 @@ export class ProjectWikiVersionStore {
           byteSize: disk.byteSize,
           isTextBlob: disk.isTextBlob,
           nextLockedHeadings,
-        });
+        };
+        if (isFirstTimeDiscovery) {
+          initialBaseline.push(entry);
+        } else {
+          externalDrifted.push(entry);
+        }
       } else if (head && !head.deleted) {
         const prevBlob = this.getBlobText(head.latestBlobHash);
         const prevText = prevBlob.found && !prevBlob.isMetaOnly ? (prevBlob.text ?? null) : null;
         const diff = prevText !== null ? computeTextDiff(prevText, "") : null;
-        drifted.push({
+        externalDrifted.push({
           relativePath: disk.normalized,
           op: "delete",
           fileKind: disk.fileKind,
@@ -935,17 +1166,35 @@ export class ProjectWikiVersionStore {
       }
     }
 
-    if (drifted.length === 0) return undefined;
-    return this.commitPreparedEntries(
-      project.id,
-      drifted,
-      {
-        actorType: "external",
-        trustLevel: 3,
-        reason: "检测到外部编辑器或本地直接变更（自动补记基线）",
-      },
-      now,
-    );
+    let initialRev: WikiRevisionRecord | undefined;
+    if (initialBaseline.length > 0) {
+      initialRev = this.commitPreparedEntries(
+        project.id,
+        initialBaseline,
+        {
+          actorType: "external",
+          trustLevel: 1,
+          reason: "首次补记已有资料库文件基线",
+        },
+        now,
+      );
+    }
+
+    let driftedRev: WikiRevisionRecord | undefined;
+    if (externalDrifted.length > 0) {
+      driftedRev = this.commitPreparedEntries(
+        project.id,
+        externalDrifted,
+        {
+          actorType: "external",
+          trustLevel: 3,
+          reason: "检测到外部编辑器或本地直接变更（自动补记基线）",
+        },
+        now,
+      );
+    }
+
+    return driftedRev ?? initialRev;
   }
 
   /**
@@ -1196,6 +1445,7 @@ export class ProjectWikiVersionStore {
           byteSize: dstDisk.byteSize,
           isTextBlob: dstDisk.isTextBlob,
           nextLockedHeadings: srcHead?.lockedHeadings ?? [],
+          preservedTrustLevel: srcHead?.trustLevel ?? trustLevel,
         });
       } else if (m.op === "delete") {
         const norm = normalizeWikiRelativePath(m.relativePath);
@@ -1807,12 +2057,16 @@ export class ProjectWikiVersionStore {
           const prev = beforeSections.get(key);
           if (!prev) continue;
           const next = afterSections.get(key);
-          if (!next || next.body !== prev.body) {
+          if (!next) {
+            conflictedHeadings.push(locked);
+            continue;
+          }
+          if (next.body !== prev.body && !isPurelyAdditiveSectionUpdate(prev.body, next.body)) {
             conflictedHeadings.push(locked);
           }
         }
         if (conflictedHeadings.length === 0) {
-          // Appending brand-new unlocked sections to an L3 doc is safe and allowed!
+          // Purely additive appends or brand-new unlocked sections on an L3 doc are safe and allowed!
           continue;
         }
         const diff = computeTextDiff(beforeText, m.content, {
@@ -1825,9 +2079,15 @@ export class ProjectWikiVersionStore {
           currentTrustLevel: head.trustLevel,
           attemptedTrustLevel: params.trustLevel,
           conflictedHeadings,
-          reason: `自动修订触及人工/老板锁定的小节（${conflictedHeadings.join("、")}），已转为待审提案`,
+          reason: `自动修订尝试改写/删除人工保护小节（${conflictedHeadings.join("、")}），已转为待审提案`,
           unifiedDiff: boundText(diff.unified, 12_000),
         });
+      } else if (
+        fileKind === "markdown"
+        && isPurelyAdditiveSectionUpdate(stripYamlFrontmatter(beforeText), stripYamlFrontmatter(m.content))
+      ) {
+        // Whole-doc L3 markdown with no H2 headings: allow strictly additive trailing additions / new H2 sections
+        continue;
       } else {
         const diff = computeTextDiff(beforeText, m.content, {
           beforeLabel: `${norm} (v${head.latestSeq} · L3)`,
@@ -1839,13 +2099,82 @@ export class ProjectWikiVersionStore {
           currentTrustLevel: head.trustLevel,
           attemptedTrustLevel: params.trustLevel,
           conflictedHeadings: [],
-          reason: `自动修订尝试覆写人工/老板维护的文档（${norm}），已转为待审提案`,
+          reason: `自动修订尝试覆写人工保护文档（${norm}），已转为待审提案`,
           unifiedDiff: boundText(diff.unified, 12_000),
         });
       }
     }
 
     return conflicts;
+  }
+
+  /**
+   * Explicitly toggles L3 overwrite protection on a tracked Project Library file (or updates
+   * which H2 headings remain locked) without creating a spurious content revision.
+   */
+  setFileProtection(params: {
+    orgWorkspaceDir: string;
+    project: TaskProject;
+    relativePath: string;
+    protected: boolean;
+    lockedHeadings?: readonly string[];
+    now?: number;
+  }): WikiFileHeadRecord | undefined {
+    const now = params.now ?? Date.now();
+    const normalized = normalizeWikiRelativePath(params.relativePath);
+    this.ensureExternalBaseline(params.orgWorkspaceDir, params.project, [normalized], now);
+    const head = this.getFileHead(params.project.id, normalized);
+    if (!head || head.deleted) return undefined;
+
+    const { path: wikiRootPath } = resolveProjectWikiRoot(params.orgWorkspaceDir, params.project);
+    const disk = this.inspectDiskFile(wikiRootPath, normalized);
+    const fileKind = classifyProjectWikiFileKind(basename(normalized));
+
+    let nextTrust: WikiTrustLevel;
+    let nextLocked: string[];
+
+    if (!params.protected) {
+      nextTrust = 2;
+      nextLocked = [];
+    } else if (Array.isArray(params.lockedHeadings)) {
+      if (fileKind === "markdown" && disk.exists && disk.isTextBlob && disk.text !== null) {
+        const currentByKey = new Map(extractMarkdownH2Sections(disk.text).map((s) => [s.key, s.heading]));
+        const seen = new Set<string>();
+        nextLocked = [];
+        for (const h of params.lockedHeadings) {
+          const key = normalizeHeadingKey(h);
+          const canonical = currentByKey.get(key);
+          if (!key || !canonical || seen.has(key)) continue;
+          seen.add(key);
+          nextLocked.push(canonical);
+        }
+        nextLocked = nextLocked.slice(0, 48);
+      } else {
+        nextLocked = [];
+      }
+      // If the caller explicitly cleared the last locked heading on a markdown doc that has H2 sections,
+      // drop protection down to L2 instead of silently switching into whole-document lock.
+      if (nextLocked.length === 0 && fileKind === "markdown" && disk.exists && disk.text !== null && extractMarkdownH2Sections(disk.text).length > 0) {
+        nextTrust = 2;
+      } else {
+        nextTrust = 3;
+      }
+    } else {
+      nextTrust = 3;
+      nextLocked = fileKind === "markdown" && disk.exists && disk.isTextBlob && disk.text !== null
+        ? extractMarkdownH2Sections(disk.text).map((s) => s.heading).slice(0, 48)
+        : [];
+    }
+
+    this.db
+      .prepare(
+        `UPDATE wiki_file_heads
+         SET trust_level = ?, locked_headings_json = ?, updated_at = ?
+         WHERE project_id = ? AND relative_path = ?`,
+      )
+      .run(nextTrust, JSON.stringify(nextLocked), now, params.project.id, normalized);
+
+    return this.getFileHead(params.project.id, normalized);
   }
 
   /**

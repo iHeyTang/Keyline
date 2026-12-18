@@ -113,6 +113,8 @@ export interface ProjectWikiCatalogEntry {
   headings: string[];
   updatedAt: number;
   excerpt?: string;
+  protectedLevel?: 3;
+  lockedHeadings?: string[];
 }
 
 export interface ProjectWikiCuratorContext {
@@ -562,6 +564,7 @@ export function buildProjectWikiCatalogForCurator(params: {
   orgWorkspaceDir: string;
   project: TaskProject;
   evidenceText: string;
+  versionStore?: ProjectWikiVersionStore;
 }): {
   agentsExcerpt: string;
   catalog: ProjectWikiCatalogEntry[];
@@ -625,15 +628,29 @@ export function buildProjectWikiCatalogForCurator(params: {
       .map((f) => f.relativePath),
   );
 
-  const catalog: ProjectWikiCatalogEntry[] = parsedFiles.map((f) => ({
-    relativePath: f.relativePath,
-    title: f.title,
-    headings: f.headings.slice(0, 20),
-    updatedAt: f.updatedAt,
-    ...(excerptTargets.has(f.relativePath) && f.body
-      ? { excerpt: boundText(f.body, MAX_CATALOG_EXCERPT_CHARS) }
-      : {}),
-  }));
+  const headsByPath = params.versionStore
+    ? new Map(params.versionStore.listFileHeads(params.project.id).map((h) => [h.relativePath, h]))
+    : null;
+
+  const catalog: ProjectWikiCatalogEntry[] = parsedFiles.map((f) => {
+    const head = headsByPath?.get(f.relativePath);
+    const isProtected = Boolean(head && !head.deleted && head.trustLevel >= 3);
+    return {
+      relativePath: f.relativePath,
+      title: f.title,
+      headings: f.headings.slice(0, 20),
+      updatedAt: f.updatedAt,
+      ...(excerptTargets.has(f.relativePath) && f.body
+        ? { excerpt: boundText(f.body, MAX_CATALOG_EXCERPT_CHARS) }
+        : {}),
+      ...(isProtected
+        ? {
+            protectedLevel: 3 as const,
+            ...(head && head.lockedHeadings.length > 0 ? { lockedHeadings: head.lockedHeadings.slice(0, 12) } : {}),
+          }
+        : {}),
+    };
+  });
 
   const existingAssets = collectProjectWikiAssetsFlat(wikiRootPath)
     .slice(0, 40)
@@ -681,6 +698,7 @@ export const PROJECT_WIKI_CURATOR_SYSTEM_PROMPT = [
   "     · 仅当出现独立且厚重的专项主题（如完整接口契约、某核心子系统规范）时，才新建 `wiki/<topic-slug>.md`。",
   "2. 【收敛复用，严禁一任务一文件】",
   "   - 优先复用已有 Wiki 文档与相近的 `##` 小节标题（用 `upsert_section` 合并/更新同类小节，或用 `append_bullets` 追加去重条目），不要每跑一个任务就新建一个碎片文件。",
+  "   - 若文档或某些 `##` 小节标注了「已保护（L3）」，优先用 `append_bullets` 在末尾追加新要点或新建独立 `##` 小节（系统会静默放行）；仅当原有结论确实过时/矛盾需要改写时，才用 `upsert_section` 覆写（系统会自动转为待审提案交用户确认）。",
   "   - **严禁**写入或修改 `AGENTS.md`（路径必须在 `wiki/` 下，且以 `.md` 结尾）。",
   "   - **严禁**写入任何密码、API Key、Token、私钥或敏感凭据。",
   "3. 【结构化增量操作（每次最多 3 个操作）】",
@@ -711,7 +729,12 @@ export function buildProjectWikiCuratorUserPrompt(ctx: ProjectWikiCuratorContext
     const catalogLines = ["【当前项目资料库已有文档】"];
     for (const entry of ctx.catalog) {
       const headingStr = entry.headings.length > 0 ? ` | 小节：${entry.headings.slice(0, 8).join(" / ")}` : "";
-      catalogLines.push(`- \`${entry.relativePath}\` — 《${entry.title}》${headingStr}`);
+      const protectionStr = entry.protectedLevel === 3
+        ? (entry.lockedHeadings && entry.lockedHeadings.length > 0
+            ? ` | [已保护小节（仅可末尾 append_bullets 追加，勿改写原文）：${entry.lockedHeadings.slice(0, 8).join(" / ")}]`
+            : " | [人工保护文档（仅可末尾追加或新建 ## 小节，勿改写原文）]")
+        : "";
+      catalogLines.push(`- \`${entry.relativePath}\` — 《${entry.title}》${headingStr}${protectionStr}`);
     }
     const withExcerpts = ctx.catalog.filter((c) => c.excerpt);
     if (withExcerpts.length > 0) {
@@ -1503,6 +1526,7 @@ export async function curateProjectWikiWithCompleter(
     orgWorkspaceDir: params.orgWorkspaceDir,
     project: params.project,
     evidenceText,
+    versionStore: params.versionStore,
   });
 
   const existingAssetNames = new Set(existingAssets.map((a) => a.name.toLowerCase()));
@@ -1583,7 +1607,7 @@ export async function curateProjectWikiWithCompleter(
     provenance: {
       actorType: "curator",
       actorId: "system:project_wiki_curator",
-      trustLevel: isPureOwnerDecision ? 3 : 1,
+      trustLevel: isPureOwnerDecision ? 2 : 1,
       ...(primaryMatterId ? { matterId: primaryMatterId } : {}),
       ...(plan.reason ? { reason: plan.reason } : {}),
       ...params.provenance,
