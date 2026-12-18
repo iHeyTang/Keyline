@@ -107,11 +107,11 @@ export function DeskHeaderActionBar({
   );
 
   useEffect(() => {
-    if (!compact && overflowOpen) {
+    if (overflow.length === 0 && overflowOpen) {
       setOverflowOpen(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact]);
+  }, [overflow.length]);
 
   useEffect(() => {
     if (!overflowOpen) return;
@@ -176,60 +176,64 @@ export function DeskHeaderActionBar({
   const resolvedOverflowTooltip = overflowTooltip ?? tr("更多任务操作", "More task actions");
   const resolvedOverflowMenuLabel = overflowMenuLabel ?? tr("任务操作", "Task actions");
 
-  return (
-    <>
-      {overflow.length > 0 && (
-        <div className="pp-header-more" ref={wrapRef}>
-          <Tooltip
-            content={resolvedOverflowTooltip}
-            placement="down"
-            renderAnchor={(props) => (
+  const overflowMenuNode = overflow.length > 0 ? (
+    <div className="pp-header-more" ref={wrapRef}>
+      <Tooltip
+        content={resolvedOverflowTooltip}
+        placement="down"
+        renderAnchor={(props) => (
+          <button
+            {...props}
+            ref={triggerRef}
+            type="button"
+            className="pp-topbar-icon-btn"
+            data-active={overflowOpen || undefined}
+            aria-label={resolvedOverflowTooltip}
+            aria-haspopup="menu"
+            aria-expanded={overflowOpen}
+            onClick={() => {
+              onBeforeOverflowToggle?.();
+              setOverflowOpen(!overflowOpen);
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="8" cy="4.25" r="1.05" />
+              <circle cx="8" cy="8" r="1.05" />
+              <circle cx="8" cy="11.75" r="1.05" />
+            </svg>
+          </button>
+        )}
+      />
+      {overflowOpen && (
+        <div className="pp-header-menu" role="menu" aria-label={resolvedOverflowMenuLabel}>
+          {overflow.map((item, idx) => (
+            <div key={item.id} style={{ display: "contents" }}>
+              {item.dividerBefore && idx > 0 && (
+                <div className="pp-header-menu-sep" role="separator" />
+              )}
               <button
-                {...props}
-                ref={triggerRef}
                 type="button"
-                className="pp-topbar-icon-btn"
-                data-active={overflowOpen || undefined}
-                aria-label={resolvedOverflowTooltip}
-                aria-haspopup="menu"
-                aria-expanded={overflowOpen}
+                role="menuitem"
+                className={item.tone === "danger" ? "pp-header-menu-item pp-header-menu-item-danger" : "pp-header-menu-item"}
+                disabled={item.disabled}
                 onClick={() => {
-                  onBeforeOverflowToggle?.();
-                  setOverflowOpen(!overflowOpen);
+                  setOverflowOpen(false);
+                  item.onSelect(triggerRef.current);
                 }}
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <circle cx="8" cy="4.25" r="1.05" />
-                  <circle cx="8" cy="8" r="1.05" />
-                  <circle cx="8" cy="11.75" r="1.05" />
-                </svg>
+                <span className="pp-header-menu-copy">
+                  <span className="pp-header-menu-title">{item.menuLabel ?? item.label}</span>
+                </span>
               </button>
-            )}
-          />
-          {overflowOpen && (
-            <div className="pp-header-menu" role="menu" aria-label={resolvedOverflowMenuLabel}>
-              {overflow.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitem"
-                  className="pp-header-menu-item"
-                  disabled={item.disabled}
-                  onClick={() => {
-                    setOverflowOpen(false);
-                    item.onSelect(triggerRef.current);
-                  }}
-                >
-                  <span className="pp-header-menu-copy">
-                    <span className="pp-header-menu-title">{item.menuLabel ?? item.label}</span>
-                  </span>
-                </button>
-              ))}
             </div>
-          )}
+          ))}
         </div>
       )}
+    </div>
+  ) : null;
 
+  return (
+    <>
       {inlinePrimaryAndPlugin.map((item) => (
         <span key={item.id} style={{ display: "contents" }}>
           {item.renderInline ? item.renderInline() : renderDefaultInline(item)}
@@ -245,6 +249,8 @@ export function DeskHeaderActionBar({
       ))}
 
       {extraActions}
+
+      {overflowMenuNode}
     </>
   );
 }

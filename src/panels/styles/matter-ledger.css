@@ -542,16 +542,6 @@
   background: var(--pp-surface-subtle);
 }
 
-.pp-ov-fold-preview {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--pp-ink-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 58%;
-}
-
 .pp-ov-chev {
   flex: none;
   color: var(--pp-ink-faint);
@@ -644,9 +634,8 @@
   color: var(--keyline-status-warning, #d97706);
 }
 
-/* Subtasks & Task Info Bodies */
-.pp-ov-subtasks-body,
-.pp-ov-info-body {
+/* Subtasks Body */
+.pp-ov-subtasks-body {
   padding-top: 4px;
 }
 

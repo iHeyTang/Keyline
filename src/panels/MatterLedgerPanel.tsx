@@ -81,9 +81,7 @@ export interface MatterLedgerOverviewBoardProps {
   subtaskCount: number;
   subtaskCountLabel?: string;
   hasRunningSubtask?: boolean;
-  taskInfoSummary?: string;
   renderSubtasks: () => ReactNode;
-  renderTaskInfo: () => ReactNode;
   busy?: boolean;
   curating?: boolean;
   curateError?: string | null;
@@ -102,7 +100,7 @@ export interface MatterLedgerOverviewBoardProps {
 /**
  * Single-page minimalist Matter Overview for the right sidebar:
  * Goal summary -> Open checklist (completed/deferred collapsed) -> External links (deduped)
- * -> Subtasks (when present) -> Collapsible Task Info.
+ * -> Subtasks (when present).
  */
 export function MatterLedgerOverviewBoard({
   matterKey,
@@ -111,9 +109,7 @@ export function MatterLedgerOverviewBoard({
   subtaskCount,
   subtaskCountLabel,
   hasRunningSubtask = false,
-  taskInfoSummary,
   renderSubtasks,
-  renderTaskInfo,
   busy = false,
   curating = false,
   curateError = null,
@@ -135,13 +131,11 @@ export function MatterLedgerOverviewBoard({
   const [doneExpanded, setDoneExpanded] = useState(false);
   const [deferredExpanded, setDeferredExpanded] = useState(false);
   const [subtasksExpanded, setSubtasksExpanded] = useState(() => hasRunningSubtask);
-  const [infoExpandedOverride, setInfoExpandedOverride] = useState<boolean | null>(null);
   const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
 
   const itemsSectionRef = useRef<HTMLElement | null>(null);
   const linksSectionRef = useRef<HTMLElement | null>(null);
   const subtasksSectionRef = useRef<HTMLElement | null>(null);
-  const infoSectionRef = useRef<HTMLElement | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -176,9 +170,6 @@ export function MatterLedgerOverviewBoard({
     return [...active, ...rest];
   }, [stats.externalDeliverables]);
 
-  const hasPrimaryContent = stats.hasContent || Boolean(ledger?.goalSummary) || Boolean(ledger?.scopeDrift) || subtaskCount > 0;
-  const infoExpanded = infoExpandedOverride ?? !hasPrimaryContent;
-
   useEffect(() => {
     setAddingItem(false);
     setNewTitle("");
@@ -186,7 +177,6 @@ export function MatterLedgerOverviewBoard({
     setDoneExpanded(false);
     setDeferredExpanded(false);
     setSubtasksExpanded(hasRunningSubtask);
-    setInfoExpandedOverride(null);
     setOpenMenu(null);
   }, [matterKey]);
 
@@ -200,14 +190,11 @@ export function MatterLedgerOverviewBoard({
     if (!focusSection) return;
     const { section } = focusSection;
     if (section === "subtasks") setSubtasksExpanded(true);
-    if (section === "info") setInfoExpandedOverride(true);
     const targetRef = section === "links"
       ? linksSectionRef
       : section === "subtasks"
         ? subtasksSectionRef
-        : section === "info"
-          ? infoSectionRef
-          : itemsSectionRef;
+        : itemsSectionRef;
     requestAnimationFrame(() => {
       targetRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
@@ -822,27 +809,6 @@ export function MatterLedgerOverviewBoard({
           )}
         </section>
       )}
-
-      {/* 5. Collapsible Task Info Section */}
-      <section className="pp-ov-section" ref={infoSectionRef} aria-label={tr("任务信息", "Task Info")}>
-        <button
-          type="button"
-          className="pp-ov-fold-header"
-          aria-expanded={infoExpanded}
-          onClick={() => setInfoExpandedOverride(!infoExpanded)}
-        >
-          <DisclosureChevron open={infoExpanded} />
-          <span className="pp-ov-sec-title">{tr("任务信息", "Task Info")}</span>
-          {!infoExpanded && taskInfoSummary && (
-            <span className="pp-ov-fold-preview">{taskInfoSummary}</span>
-          )}
-        </button>
-        {infoExpanded && (
-          <div className="pp-ov-info-body">
-            {renderTaskInfo()}
-          </div>
-        )}
-      </section>
     </div>
   );
 }

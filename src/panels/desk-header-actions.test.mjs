@@ -170,6 +170,26 @@ test("partitionDeskHeaderActions orders primary/plugin/context groups and folds 
   // Triggering a plugin action invokes callback cleanly
   expanded.inline.find((i) => i.id === "plugin:terminal:open")?.onSelect();
   assert.deepEqual(triggered, ["open"]);
+
+  // menu_only items always appear in overflow (both expanded and compact headers)
+  const withMenuOnly = [
+    ...items,
+    {
+      id: "matter.terminate",
+      group: "primary",
+      priority: 90,
+      collapsible: true,
+      visibility: "menu_only",
+      tone: "danger",
+      dividerBefore: true,
+      label: "终止任务",
+      onSelect: () => {},
+    },
+  ];
+  const expandedWithMenu = partitionDeskHeaderActions(withMenuOnly, { compact: false });
+  assert.deepEqual(expandedWithMenu.overflow.map((i) => i.id), ["matter.terminate"]);
+  const compactWithMenu = partitionDeskHeaderActions(withMenuOnly, { compact: true });
+  assert.equal(compactWithMenu.overflow.at(-1)?.id, "matter.terminate");
 });
 
 test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows switched task", () => {

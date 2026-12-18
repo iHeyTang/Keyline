@@ -3,7 +3,7 @@ import {
   memo, useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
-import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
@@ -655,7 +655,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const titleCommitLockRef = useRef(false);
   const titleImeGuardRef = useRef(createImeCompositionGuard());
-  const [retryEnginePickerOpen, setRetryEnginePickerOpen] = useState(false);
   const lastMarkedViewedKeyRef = useRef<string>("");
   const allMattersById = useMemo(
     () => new Map(allMatters.map((m) => [m.task.id, m])),
@@ -670,7 +669,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   const currentMatterUnseen = currentMatterForViewHook ? isMatterUnseen(currentMatterForViewHook) : false;
 
   useEffect(() => {
-    setRetryEnginePickerOpen(false);
     setHeaderMoreOpen(false);
     setEditingTitle(false);
   }, [currentMatterIdForViewHook]);
@@ -1626,7 +1624,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, []);
 
   useEffect(() => {
-    setRetryEnginePickerOpen(false);
     setOverviewFocus(null);
     setLedgerError(null);
   }, [matterId, matter?.disposition, matter?.matterPhase]);
@@ -1824,9 +1821,6 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const owner = agentsById.get(matter.ownerAgentId);
   const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
-  const collaborators = matter.collaboratorIds
-    .map((id) => agentsById.get(id))
-    .filter((a): a is AgentProfile => Boolean(a));
   const rootRun = rootRunSummary ? matterRunSummaryToRun(rootRunSummary) : undefined;
   const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
   const rootDurationLabel = rootRun ? formatRunElapsedDuration(rootRun) : undefined;
@@ -1866,7 +1860,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     hasActiveLeadTurn,
   };
   const interactionState = resolveMatterInteractionState(matter, interactionCtx);
-  const matterSidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
   const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
 
   const handleInstructionSubmit = async (
@@ -4373,28 +4366,17 @@ export const MatterXrayView = memo(function MatterXrayView({
     );
   }
 
-  const overviewTaskInfoSummary = (() => {
-    const parts: string[] = [];
-    const ownerName = owner?.name ?? matter.ownerAgentId;
-    if (ownerName) parts.push(ownerName);
-    const currentProj = matter.task.projectId
-      ? projects.find((p) => p.id === matter.task.projectId)
-      : undefined;
-    if (currentProj?.name) parts.push(currentProj.name);
-    return parts.join(" · ");
-  })();
-
   const taskOverviewExtension: ConversationSidebarExtension = {
     id: "overview",
     label: tr("概览", "Overview"),
     badge: subtaskProgress.overviewBadgeCount ?? ledgerStats.overviewBadgeCount,
     renderHeaderActions: ({ usesExternalHeader }) => (
-      <Tooltip content={tr("刷新任务信息", "Refresh task details")} placement="down" renderAnchor={(props) => (
+      <Tooltip content={tr("刷新概览", "Refresh overview")} placement="down" renderAnchor={(props) => (
         <button
           {...props}
           type="button"
           className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-          aria-label={tr("刷新任务信息", "Refresh task details")}
+          aria-label={tr("刷新概览", "Refresh overview")}
           onClick={() => {
             setWorkspaceRefreshSeq((n) => n + 1);
             onRefresh(matter.task.id);
@@ -4414,7 +4396,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             subtaskCount={subtasks.length}
             subtaskCountLabel={subtaskProgress.overviewCountLabel}
             hasRunningSubtask={hasRunningSubtask}
-            taskInfoSummary={overviewTaskInfoSummary}
             busy={ledgerBusy || instructing}
             curating={Boolean(xray?.overviewCurating || matter?.overviewCurating || ledgerBusy)}
             curateError={ledgerError}
@@ -4429,197 +4410,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             onSendLedgerPrompt={handleSendLedgerPrompt}
             onOpenDeliverable={handleOpenLedgerDeliverable}
             renderSubtasks={() => renderSubtaskAccordionList()}
-            renderTaskInfo={() => (
-              <div className="pp-xray-card">
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">{tr("状态", "Status")}</span>
-                  <span className="pp-kv-val">{matterSidebarStatus.statusLabel}</span>
-                </div>
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">{tr("负责人", "Lead")}</span>
-                  <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
-                </div>
-                {(projects.length > 0 || matter.task.projectId) && (() => {
-                  const currentProj = matter.task.projectId
-                    ? projects.find((p) => p.id === matter.task.projectId)
-                    : undefined;
-                  const selectableProjects = projects.filter((p) => !p.archived || p.id === currentProj?.id);
-                  return (
-                    <div className="pp-kv-row pp-kv-row-select">
-                      <span className="pp-kv-key">{tr("项目", "Project")}</span>
-                      {onChangeProject ? (
-                        <CapsuleSelect
-                          variant="compact"
-                          className="pp-xray-project-select"
-                          aria-label={tr("所属项目", "Project")}
-                          selectedLabel={currentProj ? currentProj.name : tr("未分类", "Uncategorized")}
-                          value={currentProj ? currentProj.id : ""}
-                          onChange={(e) => {
-                            const nextId = e.target.value || null;
-                            void onChangeProject(matter.task.id, nextId);
-                          }}
-                        >
-                          <option value="">{tr("未分类", "Uncategorized")}</option>
-                          {selectableProjects.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}
-                            </option>
-                          ))}
-                        </CapsuleSelect>
-                      ) : (
-                        <span className="pp-kv-val pp-xray-project-val">
-                          {currentProj ? (
-                            <>
-                              <span className="pp-project-dot-xs" style={{ background: currentProj.color }} aria-hidden="true" />
-                              <span>{currentProj.name}</span>
-                            </>
-                          ) : tr("未分类", "Uncategorized")}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })()}
-                {collaborators.length > 0 && (
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">{tr("协助伙伴", "Collaborators")}</span>
-                    <span className="pp-kv-val">
-                      {collaborators.map((ag) => ag.name).join(isEn ? ", " : "、")}
-                    </span>
-                  </div>
-                )}
-                {interactionState === "waiting" && (
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">{tr("搁置条件", "Shelve conditions")}</span>
-                    <span className="pp-kv-val">{formatWaitingSummary(matter.waitingMeta, allMattersById)}</span>
-                  </div>
-                )}
-                {rootRunSummary && (
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">{tr("耗时", "Duration")}</span>
-                    <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
-                  </div>
-                )}
-                {(() => {
-                  const availableRetryProviders = runtimeProviders.filter((p) => p.available);
-                  const canSwitchEngine = Boolean(onRetryWithRuntime)
-                    && availableRetryProviders.length >= 2
-                    && interactionState === "needs_review";
-                  const canShelveFromInfo = canShelveMatter(interactionState) && Boolean(onSetDisposition);
-                  const canEditWaitingFromInfo = interactionState === "waiting" && Boolean(onRequestWait);
-                  const canResumeFromInfo = interactionState === "waiting" && Boolean(onSetDisposition);
-                  const hasCustomWaiting = Boolean(
-                    matter.waitingMeta?.wakeAt
-                    || (matter.waitingMeta?.waitForMatterIds && matter.waitingMeta.waitForMatterIds.length > 0)
-                    || matter.waitingMeta?.reason?.trim(),
-                  );
-                  const runInfoAction = async (key: string, fn: () => Promise<void> | void) => {
-                    if (infoBusyKey) return;
-                    setInfoBusyKey(key);
-                    try {
-                      await fn();
-                    } finally {
-                      setInfoBusyKey((curr) => (curr === key ? null : curr));
-                    }
-                  };
-                  const canTerminateFromInfo = interactionState !== "closed";
-                  const hasAnyAction = canTerminateFromInfo || canRetryMatter || canResumeFromInfo || canShelveFromInfo || canEditWaitingFromInfo || canSwitchEngine || Boolean(onDeleteTask);
-                  if (!hasAnyAction) return null;
-                  return (
-                    <>
-                      <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
-                        {canTerminateFromInfo && (
-                          <Button
-                            variant="glass"
-                            data-destructive=""
-                            disabled={isStoppingRoot}
-                            aria-haspopup="dialog"
-                            onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
-                          >
-                            {isStoppingRoot ? tr("终止中…", "Terminating…") : tr("终止任务", "Terminate task")}
-                          </Button>
-                        )}
-                        {canRetryMatter && (
-                          <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
-                            {tr("重启任务", "Restart task")}
-                          </button>
-                        )}
-                        {canSwitchEngine && (
-                          <Button
-                            variant="glass"
-                            disabled={Boolean(infoBusyKey)}
-                            onClick={() => setRetryEnginePickerOpen((v) => !v)}
-                          >
-                            {tr("换引擎重做", "Retry with another runtime")}
-                          </Button>
-                        )}
-                        {canResumeFromInfo && onSetDisposition && (
-                          <Button
-                            variant="glass"
-                            disabled={Boolean(infoBusyKey)}
-                            aria-haspopup="dialog"
-                            onClick={(e) => { openActionConfirm("resume", e.currentTarget); }}
-                          >
-                            {infoBusyKey === "resume" ? tr("恢复中…", "Resuming…") : tr("恢复处理", "Resume")}
-                          </Button>
-                        )}
-                        {canShelveFromInfo && onSetDisposition && (
-                          <Button
-                            variant="glass"
-                            disabled={Boolean(infoBusyKey)}
-                            aria-haspopup="dialog"
-                            onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
-                          >
-                            {infoBusyKey === "shelve" ? tr("搁置中…", "Shelving…") : tr("搁置任务", "Shelve task")}
-                          </Button>
-                        )}
-                        {canEditWaitingFromInfo && onRequestWait && (
-                          <Button
-                            variant="glass"
-                            disabled={Boolean(infoBusyKey)}
-                            onClick={() => onRequestWait(matter)}
-                          >
-                            {hasCustomWaiting ? tr("修改搁置条件", "Edit shelve conditions") : tr("设置搁置条件", "Set shelve conditions")}
-                          </Button>
-                        )}
-                        {onDeleteTask && (
-                          <Button
-                            variant="glass"
-                            data-destructive=""
-                            onClick={() => onDeleteTask(matter)}
-                          >
-                            {tr("删除任务", "Delete task")}
-                          </Button>
-                        )}
-                      </div>
-                      {retryEnginePickerOpen && canSwitchEngine && onRetryWithRuntime && (
-                        <div className="pp-handoff-engine-drawer" style={{ marginTop: 10 }}>
-                          <span className="pp-handoff-engine-label">{tr("选择引擎重跑：", "Choose a runtime to retry:")}</span>
-                          {availableRetryProviders.map((p) => {
-                            const isCurrent = ownerProvider?.id === p.id;
-                            return (
-                              <Button
-                                key={p.id}
-                                variant="glass"
-                                size="small"
-                                disabled={Boolean(infoBusyKey)}
-                                onClick={() => {
-                                  setRetryEnginePickerOpen(false);
-                                  void runInfoAction(`retry:${p.id}`, () => onRetryWithRuntime(matter.task.id, p.id));
-                                }}
-                              >
-                                {infoBusyKey === `retry:${p.id}`
-                                  ? tr("派发中…", "Dispatching…")
-                                  : (isCurrent ? tr("{name}（当前）", "{name} (Current)", { name: p.name }) : p.name)}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
-              </div>
-            )}
           />
         </div>
       </div>
@@ -4852,7 +4642,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               group: "primary",
               priority: 10,
               collapsible: true,
-              visibility: "overflow_only",
+              visibility: "menu_only",
               label: tr("重命名任务", "Rename task"),
               onSelect: () => { startTitleEdit(); },
             });
@@ -5024,6 +4814,82 @@ export const MatterXrayView = memo(function MatterXrayView({
                 const target = matterDocs.find((d) => d.id === activeDocId) ?? matterDocs[0];
                 if (target) openMatterDoc(target);
               },
+            });
+          }
+
+          if (canRetryMatter) {
+            headerActionItems.push({
+              id: "matter.restart",
+              group: "primary",
+              priority: 70,
+              collapsible: true,
+              visibility: "menu_only",
+              label: tr("重启任务", "Restart task"),
+              onSelect: () => { onRetryTask(matter.task.id); },
+            });
+          }
+
+          const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+          const canSwitchEngine = Boolean(onRetryWithRuntime)
+            && availableRetryProviders.length >= 2
+            && interactionState === "needs_review";
+          if (canSwitchEngine && onRetryWithRuntime) {
+            const runRetryWithRuntime = async (providerId: string) => {
+              if (infoBusyKey) return;
+              setInfoBusyKey(`retry:${providerId}`);
+              try {
+                await onRetryWithRuntime(matter.task.id, providerId);
+              } finally {
+                setInfoBusyKey((curr) => (curr === `retry:${providerId}` ? null : curr));
+              }
+            };
+            availableRetryProviders.forEach((p, idx) => {
+              const isCurrent = ownerProvider?.id === p.id;
+              headerActionItems.push({
+                id: `matter.retry_runtime.${p.id}`,
+                group: "primary",
+                priority: 80 + idx,
+                collapsible: true,
+                visibility: "menu_only",
+                dividerBefore: idx === 0,
+                disabled: Boolean(infoBusyKey),
+                label: infoBusyKey === `retry:${p.id}`
+                  ? tr("派发中…", "Dispatching…")
+                  : (isCurrent
+                    ? tr("重跑 · {name}（当前）", "Retry · {name} (Current)", { name: p.name })
+                    : tr("换引擎重做 · {name}", "Retry with {name}", { name: p.name })),
+                onSelect: () => { void runRetryWithRuntime(p.id); },
+              });
+            });
+          }
+
+          const canTerminateTask = interactionState !== "closed";
+          if (canTerminateTask) {
+            headerActionItems.push({
+              id: "matter.terminate",
+              group: "primary",
+              priority: 90,
+              collapsible: true,
+              visibility: "menu_only",
+              tone: "danger",
+              dividerBefore: true,
+              disabled: isStoppingRoot,
+              label: isStoppingRoot ? tr("终止中…", "Terminating…") : tr("终止任务", "Terminate task"),
+              onSelect: (anchor) => { openActionConfirm("stop", anchor ?? headerMoreBtnRef.current); },
+            });
+          }
+
+          if (onDeleteTask) {
+            headerActionItems.push({
+              id: "matter.delete",
+              group: "primary",
+              priority: 95,
+              collapsible: true,
+              visibility: "menu_only",
+              tone: "danger",
+              dividerBefore: !canTerminateTask,
+              label: tr("删除任务", "Delete task"),
+              onSelect: () => { onDeleteTask(matter); },
             });
           }
 

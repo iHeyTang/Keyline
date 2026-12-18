@@ -1,7 +1,8 @@
 import type { ResolvedContextActionContribution } from "../../packages/agent/plugins/types.ts";
 
 export type DeskHeaderActionGroup = "primary" | "plugin" | "context";
-export type DeskHeaderActionVisibility = "always" | "overflow_only";
+export type DeskHeaderActionVisibility = "always" | "overflow_only" | "menu_only";
+export type DeskHeaderActionTone = "default" | "danger";
 
 export interface DeskHeaderActionDescriptor {
   id: string;
@@ -12,8 +13,11 @@ export interface DeskHeaderActionDescriptor {
   /**
    * "always" renders inline in expanded headers and folds into overflow if collapsible in compact mode.
    * "overflow_only" renders only inside the compact overflow menu (e.g. secondary actions already exposed inline elsewhere).
+   * "menu_only" always renders inside the `⋮` overflow menu in both expanded and compact headers.
    */
   visibility?: DeskHeaderActionVisibility;
+  tone?: DeskHeaderActionTone;
+  dividerBefore?: boolean;
   label: string;
   menuLabel?: string;
   tooltip?: string;
@@ -52,6 +56,10 @@ export function partitionDeskHeaderActions<T extends DeskHeaderActionDescriptor>
 
   for (const item of ordered) {
     const visibility = item.visibility ?? "always";
+    if (visibility === "menu_only") {
+      overflow.push(item);
+      continue;
+    }
     if (!options.compact) {
       if (visibility !== "overflow_only") {
         inline.push(item);
@@ -64,6 +72,12 @@ export function partitionDeskHeaderActions<T extends DeskHeaderActionDescriptor>
       inline.push(item);
     }
   }
+
+  overflow.sort((a, b) => {
+    const aDanger = a.tone === "danger" ? 1 : 0;
+    const bDanger = b.tone === "danger" ? 1 : 0;
+    return aDanger - bDanger;
+  });
 
   return { inline, overflow };
 }
