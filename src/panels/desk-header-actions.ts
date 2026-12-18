@@ -197,3 +197,241 @@ export function formatHeaderFolderTail(rawPath: string): string {
   if (parts.length >= 2) return `…/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
   return normalized || rawPath;
 }
+
+export type MatterHeaderDensity = "wide" | "medium" | "narrow";
+
+export interface MatterHeaderLayoutInput {
+  /** Measured border-box width of `.pp-shell-main-head` in CSS px (0 before first measurement). */
+  mainHeadWidth: number;
+  /** Whether the right conversation sidebar drawer is currently open (padding-right: 10px vs 46px). */
+  sideOpen?: boolean;
+  /** Whether the task is rendered embedded (e.g. inside another pane rather than top DeskHeader). */
+  embedded?: boolean;
+  /** Whether a left leading toggle or back button is shown. */
+  hasLeadingControl?: boolean;
+  /** Whether a project breadcrumb (`project /`) is available. */
+  hasProjectCrumb: boolean;
+  /** Whether the task status pill is available. */
+  hasStatusPill: boolean;
+  /** Number of members in the task group roster. */
+  memberCount: number;
+  /** Whether subtasks exist (`subtasks.length > 0`). */
+  hasSubtasks: boolean;
+  /** Whether an actionable ledger/open-loop chip exists (`ledgerStats.headerChipLabel`). */
+  hasLedgerChip: boolean;
+  /** Number of workspace plugin status badges (`workspacePlugins.statusBadges.length`). */
+  pluginBadgeCount: number;
+  /** Number of inline plugin header actions (`workspacePlugins.headerActions.length`). */
+  pluginActionCount: number;
+  /** Whether the project Wiki toggle button is shown. */
+  hasWikiButton: boolean;
+}
+
+export interface MatterHeaderLayoutPlan {
+  density: MatterHeaderDensity;
+  compact: boolean;
+  showProjectCrumb: boolean;
+  showStatusPill: boolean;
+  showMembers: boolean;
+  compactMembers: boolean;
+  showSubtasksChip: boolean;
+  showLedgerChip: boolean;
+  /** True when both subtasks and ledger signals exist and were deduplicated into the single ledger chip. */
+  mergeOverviewChips: boolean;
+  /** Maximum number of workspace plugin status badges shown inline (remainder folded into `⋮`). */
+  maxInlinePluginBadges: number;
+  /** True when at least one header context item was folded/deduplicated and should appear in `⋮` summary. */
+  hasFoldedSummary: boolean;
+}
+
+const MIN_TITLE_BUDGET_PX = 120;
+const MIN_ALERT_TITLE_FLOOR_PX = 88;
+const LEADING_TOGGLE_PX = 28;
+const PROJECT_CRUMB_WIDE_PX = 128;
+const PROJECT_CRUMB_COMPACT_PX = 94;
+const STATUS_PILL_PX = 86;
+const MEMBERS_WIDE_PX = 112;
+const MEMBERS_COMPACT_PX = 58;
+const SUBTASKS_CHIP_PX = 94;
+const LEDGER_CHIP_PX = 124;
+const PLUGIN_BADGE_WIDE_PX = 132;
+const PLUGIN_BADGE_COMPACT_PX = 104;
+const PLUGIN_ACTION_PX = 76;
+const WIKI_WIDE_PX = 68;
+const WIKI_COMPACT_PX = 28;
+const OVERFLOW_BTN_PX = 28;
+
+function estimateMatterHeaderChromeWidth(state: {
+  hasLeadingControl: boolean;
+  showProjectCrumb: boolean;
+  compact: boolean;
+  showStatusPill: boolean;
+  showMembers: boolean;
+  compactMembers: boolean;
+  showSubtasksChip: boolean;
+  showLedgerChip: boolean;
+  inlinePluginBadges: number;
+  inlinePluginActions: number;
+  hasWikiButton: boolean;
+}): number {
+  const gap = state.compact ? 6 : 10;
+  const badgeGap = state.compact ? 6 : 8;
+  const actionGap = 4;
+
+  let leadingWidth = 0;
+  if (state.hasLeadingControl) leadingWidth += LEADING_TOGGLE_PX;
+  if (state.showProjectCrumb) {
+    leadingWidth += (leadingWidth > 0 ? 8 : 0) + (state.compact ? PROJECT_CRUMB_COMPACT_PX : PROJECT_CRUMB_WIDE_PX);
+  }
+
+  let badgesWidth = 0;
+  let badgeCount = 0;
+  const addBadge = (width: number) => {
+    badgesWidth += (badgeCount > 0 ? badgeGap : 0) + width;
+    badgeCount += 1;
+  };
+  if (state.showStatusPill) addBadge(STATUS_PILL_PX);
+  if (state.showMembers) addBadge(state.compactMembers ? MEMBERS_COMPACT_PX : MEMBERS_WIDE_PX);
+  if (state.showSubtasksChip) addBadge(SUBTASKS_CHIP_PX);
+  if (state.showLedgerChip) addBadge(LEDGER_CHIP_PX);
+  if (badgeCount > 0) badgesWidth += badgeGap;
+
+  let actionsWidth = OVERFLOW_BTN_PX;
+  let actionCount = 1;
+  const addAction = (width: number) => {
+    actionsWidth += (actionCount > 0 ? actionGap : 0) + width;
+    actionCount += 1;
+  };
+  if (state.inlinePluginActions > 0) {
+    addAction(state.inlinePluginActions * PLUGIN_ACTION_PX + Math.max(0, state.inlinePluginActions - 1) * actionGap);
+  }
+  if (state.inlinePluginBadges > 0) {
+    const perBadge = state.compact ? PLUGIN_BADGE_COMPACT_PX : PLUGIN_BADGE_WIDE_PX;
+    addAction(state.inlinePluginBadges * perBadge + Math.max(0, state.inlinePluginBadges - 1) * 6);
+  }
+  if (state.hasWikiButton) {
+    addAction(state.compact ? WIKI_COMPACT_PX : WIKI_WIDE_PX);
+  }
+
+  const dragMin = state.compact ? 4 : 12;
+  const sectionGaps = (leadingWidth > 0 ? gap : 0) + gap * 2;
+  return leadingWidth + badgesWidth + actionsWidth + dragMin + sectionGaps;
+}
+
+/**
+ * Computes a 3-tier ("wide" | "medium" | "narrow") single-row responsive layout plan
+ * for MatterXrayView's DeskHeader. Always preserves readable space for the task title
+ * and degrades secondary pills in strict priority order so items never collide.
+ */
+export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): MatterHeaderLayoutPlan {
+  const hasLeadingControl = input.hasLeadingControl ?? true;
+  const hasMembers = input.memberCount > 0;
+  const maxWidePluginBadges = Math.min(input.pluginBadgeCount, 2);
+
+  if (input.embedded || input.mainHeadWidth <= 0) {
+    return {
+      density: "wide",
+      compact: false,
+      showProjectCrumb: input.hasProjectCrumb,
+      showStatusPill: input.hasStatusPill,
+      showMembers: hasMembers,
+      compactMembers: false,
+      showSubtasksChip: input.hasSubtasks,
+      showLedgerChip: input.hasLedgerChip,
+      mergeOverviewChips: false,
+      maxInlinePluginBadges: maxWidePluginBadges,
+      hasFoldedSummary: input.pluginBadgeCount > maxWidePluginBadges,
+    };
+  }
+
+  const rightInset = input.sideOpen ? 10 : 46;
+  const availableWidth = Math.max(0, input.mainHeadWidth - rightInset);
+
+  const state = {
+    density: "wide" as MatterHeaderDensity,
+    compact: false,
+    hasLeadingControl,
+    showProjectCrumb: input.hasProjectCrumb,
+    showStatusPill: input.hasStatusPill,
+    showMembers: hasMembers,
+    compactMembers: false,
+    showSubtasksChip: input.hasSubtasks,
+    showLedgerChip: input.hasLedgerChip,
+    mergeOverviewChips: false,
+    inlinePluginBadges: maxWidePluginBadges,
+    inlinePluginActions: input.pluginActionCount,
+    hasWikiButton: input.hasWikiButton,
+  };
+
+  const fitsTitle = (minTitlePx = MIN_TITLE_BUDGET_PX) =>
+    availableWidth - estimateMatterHeaderChromeWidth(state) >= minTitlePx;
+
+  // Step 1: Deduplicate the two overview-trigger chips (subtasks + ledger) first — zero entry loss
+  if (!fitsTitle() && state.showSubtasksChip && state.showLedgerChip) {
+    state.showSubtasksChip = false;
+    state.mergeOverviewChips = true;
+  }
+
+  // Step 2: Enter "medium" tier — compress verbose labels (Wiki → icon, members → avatars, cap 1 plugin badge)
+  if (!fitsTitle()) {
+    state.density = "medium";
+    state.compact = true;
+    state.compactMembers = true;
+    state.inlinePluginActions = 0;
+    state.inlinePluginBadges = Math.min(state.inlinePluginBadges, 1);
+  }
+
+  // Step 3: Enter "narrow" tier — fold workspace plugin status badges into `⋮` overflow summary
+  if (!fitsTitle() && state.inlinePluginBadges > 0) {
+    state.density = "narrow";
+    state.inlinePluginBadges = 0;
+  }
+
+  // Step 4: Fold project breadcrumb (already exposed via `所属项目` inside `⋮`)
+  if (!fitsTitle() && state.showProjectCrumb) {
+    state.density = "narrow";
+    state.showProjectCrumb = false;
+  }
+
+  // Step 5: Fold secondary status pill into `⋮` overflow summary
+  if (!fitsTitle() && state.showStatusPill) {
+    state.density = "narrow";
+    state.showStatusPill = false;
+  }
+
+  // Step 6: Ultra-narrow — fold member avatar stack into `⋮` overflow summary
+  if (!fitsTitle() && state.showMembers) {
+    state.density = "narrow";
+    state.showMembers = false;
+  }
+
+  // Step 7: Extreme ultra-narrow — fold final overview chip only if title would dip below floor
+  if (!fitsTitle(MIN_ALERT_TITLE_FLOOR_PX) && (state.showLedgerChip || state.showSubtasksChip)) {
+    state.density = "narrow";
+    state.showLedgerChip = false;
+    state.showSubtasksChip = false;
+  }
+
+  const hasFoldedSummary = Boolean(
+    (input.hasProjectCrumb && !state.showProjectCrumb)
+    || (input.hasStatusPill && !state.showStatusPill)
+    || (hasMembers && !state.showMembers)
+    || (input.hasSubtasks && !state.showSubtasksChip)
+    || (input.hasLedgerChip && !state.showLedgerChip)
+    || input.pluginBadgeCount > state.inlinePluginBadges,
+  );
+
+  return {
+    density: state.density,
+    compact: state.compact,
+    showProjectCrumb: state.showProjectCrumb,
+    showStatusPill: state.showStatusPill,
+    showMembers: state.showMembers,
+    compactMembers: state.compactMembers,
+    showSubtasksChip: state.showSubtasksChip,
+    showLedgerChip: state.showLedgerChip,
+    mergeOverviewChips: state.mergeOverviewChips,
+    maxInlinePluginBadges: state.inlinePluginBadges,
+    hasFoldedSummary,
+  };
+}

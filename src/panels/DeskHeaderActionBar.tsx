@@ -69,6 +69,10 @@ export interface DeskHeaderActionBarProps {
   compact?: boolean;
   badges?: ReactNode;
   extraActions?: ReactNode;
+  /** Optional compact context summary rendered at the top of the `⋮` overflow menu when header items are folded. */
+  overflowHeader?: ReactNode;
+  /** Optional attention dot tone on the `⋮` button when an urgent alert chip was folded into the overflow menu. */
+  overflowAttentionTone?: "warn" | "error" | null;
   overflowTooltip?: string;
   overflowMenuLabel?: string;
   overflowOpen?: boolean;
@@ -82,6 +86,8 @@ export function DeskHeaderActionBar({
   compact = false,
   badges,
   extraActions,
+  overflowHeader,
+  overflowAttentionTone = null,
   overflowTooltip,
   overflowMenuLabel,
   overflowOpen: controlledOverflowOpen,
@@ -106,12 +112,14 @@ export function DeskHeaderActionBar({
     [actions, compact],
   );
 
+  const hasOverflowContent = overflow.length > 0 || Boolean(overflowHeader);
+
   useEffect(() => {
-    if (overflow.length === 0 && overflowOpen) {
+    if (!hasOverflowContent && overflowOpen) {
       setOverflowOpen(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overflow.length]);
+  }, [hasOverflowContent]);
 
   useEffect(() => {
     if (!overflowOpen) return;
@@ -176,7 +184,7 @@ export function DeskHeaderActionBar({
   const resolvedOverflowTooltip = overflowTooltip ?? tr("更多任务操作", "More task actions");
   const resolvedOverflowMenuLabel = overflowMenuLabel ?? tr("任务操作", "Task actions");
 
-  const overflowMenuNode = overflow.length > 0 ? (
+  const overflowMenuNode = hasOverflowContent ? (
     <div className="pp-header-more" ref={wrapRef}>
       <Tooltip
         content={resolvedOverflowTooltip}
@@ -201,11 +209,20 @@ export function DeskHeaderActionBar({
               <circle cx="8" cy="8" r="1.05" />
               <circle cx="8" cy="11.75" r="1.05" />
             </svg>
+            {overflowAttentionTone && (
+              <span className="pp-topbar-overflow-dot" data-tone={overflowAttentionTone} aria-hidden="true" />
+            )}
           </button>
         )}
       />
       {overflowOpen && (
         <div className="pp-header-menu" role="menu" aria-label={resolvedOverflowMenuLabel}>
+          {overflowHeader && (
+            <>
+              <div className="pp-header-menu-summary">{overflowHeader}</div>
+              {overflow.length > 0 && <div className="pp-header-menu-sep" role="separator" />}
+            </>
+          )}
           {overflow.map((item, idx) => (
             <div key={item.id} style={{ display: "contents" }}>
               {item.dividerBefore && idx > 0 && (

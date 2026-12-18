@@ -112,6 +112,7 @@ import {
 } from "./DeskHeaderActionBar";
 import {
   buildPluginDeskHeaderActionDescriptors,
+  resolveMatterHeaderLayout,
   resolveSidebarTransitionOnMatterSwitch,
 } from "./desk-header-actions";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -806,11 +807,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     [threadLayoutWidth, embedded, taskSidebar.open, taskSidebar.fullscreen, taskSidebar.width],
   );
   const isCompactThread = !embedded && threadLayoutWidth > 0 && taskPaneLayout.centerWidth <= 420;
-  const compactHeaderActions = !embedded && mainHeadWidth > 0 && mainHeadWidth < 500;
-
-  useEffect(() => {
-    if (!compactHeaderActions) setHeaderMoreOpen(false);
-  }, [compactHeaderActions]);
 
   const workingLedger = matter?.workingLedger;
   const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger, locale]);
@@ -1781,6 +1777,42 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
     return { totalTokens: input + output, costUsd: cost };
   }, [runsByTask]);
+
+  const headerLayout = useMemo(
+    () => resolveMatterHeaderLayout({
+      mainHeadWidth,
+      sideOpen: taskSidebar.open && !taskSidebar.fullscreen,
+      embedded,
+      hasLeadingControl: Boolean(headerLeading || onBack),
+      hasProjectCrumb: Boolean(matterProject),
+      hasStatusPill: true,
+      memberCount: groupRoster.members.length,
+      hasSubtasks: subtasks.length > 0,
+      hasLedgerChip: Boolean(ledgerStats.headerChipLabel),
+      pluginBadgeCount: workspacePlugins.statusBadges.length,
+      pluginActionCount: workspacePlugins.headerActions.length,
+      hasWikiButton: Boolean(matterProject && onToggleProjectWiki),
+    }),
+    [
+      mainHeadWidth,
+      taskSidebar.open,
+      taskSidebar.fullscreen,
+      embedded,
+      headerLeading,
+      onBack,
+      matterProject,
+      groupRoster.members.length,
+      subtasks.length,
+      ledgerStats.headerChipLabel,
+      workspacePlugins.statusBadges.length,
+      workspacePlugins.headerActions.length,
+      onToggleProjectWiki,
+    ],
+  );
+
+  useEffect(() => {
+    if (!headerLayout.compact) setHeaderMoreOpen(false);
+  }, [headerLayout.compact]);
 
   if (!matter || !threadModel) {
     if (embedded) {
@@ -4495,11 +4527,26 @@ export const MatterXrayView = memo(function MatterXrayView({
     })),
   ];
 
+  const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
+  const statusPill = (
+    <span className="pp-phase-pill" data-tone={sidebarStatus.statusTone}>
+      {sidebarStatus.statusTone === "done" ? (
+        <svg className="pp-phase-pill-check" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3.4 8.3 6.5 11.4 12.6 4.8" />
+        </svg>
+      ) : (
+        <span className="pp-dot" data-state={sidebarStatus.statusTone === "muted" ? "offline" : sidebarStatus.statusTone} />
+      )}
+      <span>{sidebarStatus.statusLabel}</span>
+    </span>
+  );
+  const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
+
   return (
     <div className="pp-view-shell">
       <DeskHeader
         mainHeadRef={mainHeadRef}
-        compact={compactHeaderActions}
+        compact={headerLayout.compact}
         leading={(() => {
           const baseLeading = headerLeading ?? (onBack ? (
             <div className="pp-xray-header-leading-group">
@@ -4541,7 +4588,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           const canSwitchLeadingProject = Boolean(
             onChangeProject && (selectableLeadingProjects.length > 0 || matterProject || onCreateProject),
           );
-          const projectCrumb = matterProject ? (
+          const projectCrumb = (matterProject && headerLayout.showProjectCrumb) ? (
             <div className="pp-header-project-crumb">
               {canSwitchLeadingProject ? (
                 <Tooltip
@@ -4637,31 +4684,26 @@ export const MatterXrayView = memo(function MatterXrayView({
           matter.task.title
         )}
         badge={(() => {
-          const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
-          const statusPill = (
-            <span className="pp-phase-pill" data-tone={sidebarStatus.statusTone}>
-              {sidebarStatus.statusTone === "done" ? (
-                <svg className="pp-phase-pill-check" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3.4 8.3 6.5 11.4 12.6 4.8" />
-                </svg>
-              ) : (
-                <span className="pp-dot" data-state={sidebarStatus.statusTone === "muted" ? "offline" : sidebarStatus.statusTone} />
-              )}
-              <span>{sidebarStatus.statusLabel}</span>
-            </span>
+          const hasAnyInlineBadge = Boolean(
+            headerLayout.showStatusPill
+            || (headerLayout.showMembers && groupRoster.members.length > 0)
+            || (headerLayout.showSubtasksChip && subtasks.length > 0)
+            || (headerLayout.showLedgerChip && ledgerStats.headerChipLabel),
           );
-          const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
+          if (!hasAnyInlineBadge) return undefined;
           return (
             <>
-              {statusPill}
-              <MatterGroupMembersButton
-                roster={groupRoster}
-                compact={compactHeaderActions}
-                disabled={instructing}
-                onMentionPartner={(partner) => handleSummonPartner(partner)}
-                onStopTask={(taskId) => { void handleStopTask(taskId); }}
-              />
-              {subtasks.length > 0 && (
+              {headerLayout.showStatusPill && statusPill}
+              {headerLayout.showMembers && (
+                <MatterGroupMembersButton
+                  roster={groupRoster}
+                  compact={headerLayout.compactMembers}
+                  disabled={instructing}
+                  onMentionPartner={(partner) => handleSummonPartner(partner)}
+                  onStopTask={(taskId) => { void handleStopTask(taskId); }}
+                />
+              )}
+              {headerLayout.showSubtasksChip && subtasks.length > 0 && (
                 <Tooltip
                   content={isOverviewOpen ? tr("收起右侧概览与子任务", "Collapse overview & subtasks") : tr("查看子任务（展开右侧概览）", "View subtasks (open overview)")}
                   placement="down"
@@ -4675,21 +4717,28 @@ export const MatterXrayView = memo(function MatterXrayView({
                       aria-expanded={isOverviewOpen}
                       onClick={handleToggleSubtasksOverview}
                     >
-                      <span>{subtaskProgress.headerChipLabel}</span>
+                      <span className="pp-header-subtasks-label">{subtaskProgress.headerChipLabel}</span>
                       <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
                     </button>
                   )}
                 />
               )}
-              {ledgerStats.headerChipLabel && (() => {
+              {headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (() => {
                 const chipTargetSection = ledgerStats.headerChipSection;
+                const mergedSubtaskLine = headerLayout.mergeOverviewChips && subtasks.length > 0
+                  ? [subtaskProgress.headerChipLabel]
+                  : [];
                 const chipTooltip = workingLedger?.scopeDrift
-                  ? tr(
-                      "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
-                      "Detected scope drift for \"{title}\": {reason}\nClick to view split suggestion in Overview",
-                      { title: workingLedger.scopeDrift.suggestedTitle, reason: workingLedger.scopeDrift.reason },
-                    )
+                  ? [
+                      ...mergedSubtaskLine,
+                      tr(
+                        "检测到「{title}」偏离当前主线：{reason}\n点击在右侧概览查看拆分建议",
+                        "Detected scope drift for \"{title}\": {reason}\nClick to view split suggestion in Overview",
+                        { title: workingLedger.scopeDrift.suggestedTitle, reason: workingLedger.scopeDrift.reason },
+                      ),
+                    ].join("\n")
                   : [
+                      ...mergedSubtaskLine,
                       ...(ledgerStats.openLoopWarning ? [ledgerStats.openLoopWarning] : []),
                       isOverviewOpen
                         ? tr("点击收起右侧任务概览", "Click to collapse task overview")
@@ -4718,7 +4767,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                         {(ledgerStats.headerChipTone === "warn" || ledgerStats.headerChipTone === "error" || ledgerStats.headerChipTone === "busy") && (
                           <span className="pp-ledger-dot" data-tone={ledgerStats.headerChipTone} aria-hidden="true" />
                         )}
-                        <span>{ledgerStats.headerChipLabel}</span>
+                        <span className="pp-header-subtasks-label">{ledgerStats.headerChipLabel}</span>
                         <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
                       </button>
                     )}
@@ -4955,17 +5004,102 @@ export const MatterXrayView = memo(function MatterXrayView({
             });
           }
 
+          const inlinePluginBadges = workspacePlugins.statusBadges.slice(0, headerLayout.maxInlinePluginBadges);
+          const hiddenPluginBadges = workspacePlugins.statusBadges.slice(headerLayout.maxInlinePluginBadges);
+          const hasFoldedChips = Boolean(
+            !headerLayout.showStatusPill
+            || (!headerLayout.showProjectCrumb && matterProject)
+            || (!headerLayout.showMembers && groupRoster.members.length > 0)
+            || (!headerLayout.showSubtasksChip && subtasks.length > 0)
+            || (!headerLayout.showLedgerChip && ledgerStats.headerChipLabel),
+          );
+          const overflowHeaderNode = (hasFoldedChips || hiddenPluginBadges.length > 0) ? (
+            <div className="pp-header-overflow-summary" aria-label={tr("已收起的任务状态", "Collapsed task status")}>
+              {hasFoldedChips && (
+                <div className="pp-header-overflow-chips">
+                  {!headerLayout.showStatusPill && statusPill}
+                  {!headerLayout.showProjectCrumb && matterProject && (
+                    <span className="pp-phase-pill" title={tr("所属项目：{name}", "Project: {name}", { name: matterProject.name })}>
+                      <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
+                      <span className="pp-header-overflow-chip-text">{matterProject.name}</span>
+                    </span>
+                  )}
+                  {!headerLayout.showMembers && groupRoster.members.length > 0 && (
+                    <button
+                      type="button"
+                      className="pp-header-subtasks-btn"
+                      onClick={() => {
+                        setHeaderMoreOpen(false);
+                        handleOpenLedgerOverview();
+                      }}
+                    >
+                      <span className="pp-header-subtasks-label">
+                        {tr("{count} 位成员", "{count} members", { count: groupRoster.members.length })}
+                      </span>
+                      <span className="pp-header-subtasks-chev" aria-hidden="true">›</span>
+                    </button>
+                  )}
+                  {!headerLayout.showSubtasksChip && subtasks.length > 0 && (
+                    <button
+                      type="button"
+                      className="pp-header-subtasks-btn"
+                      data-running={hasRunningSubtask || undefined}
+                      onClick={() => {
+                        setHeaderMoreOpen(false);
+                        handleToggleSubtasksOverview();
+                      }}
+                    >
+                      <span className="pp-header-subtasks-label">{subtaskProgress.headerChipLabel}</span>
+                      <span className="pp-header-subtasks-chev" aria-hidden="true">›</span>
+                    </button>
+                  )}
+                  {!headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (
+                    <button
+                      type="button"
+                      className="pp-header-subtasks-btn"
+                      data-tone={ledgerStats.headerChipTone ?? undefined}
+                      onClick={() => {
+                        setHeaderMoreOpen(false);
+                        handleOpenLedgerOverview(ledgerStats.headerChipSection);
+                      }}
+                    >
+                      {(ledgerStats.headerChipTone === "warn" || ledgerStats.headerChipTone === "error" || ledgerStats.headerChipTone === "busy") && (
+                        <span className="pp-ledger-dot" data-tone={ledgerStats.headerChipTone} aria-hidden="true" />
+                      )}
+                      <span className="pp-header-subtasks-label">{ledgerStats.headerChipLabel}</span>
+                      <span className="pp-header-subtasks-chev" aria-hidden="true">›</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {hiddenPluginBadges.length > 0 && (
+                <WorkspacePluginBadges
+                  badges={hiddenPluginBadges}
+                  onOpenBrowserUrl={openPluginPreviewUrl}
+                  onOpenPanel={workspacePlugins.openPanel}
+                  onAfterAction={() => setHeaderMoreOpen(false)}
+                />
+              )}
+            </div>
+          ) : null;
+          const overflowAttentionTone = (
+            !headerLayout.showLedgerChip
+            && (ledgerStats.headerChipTone === "error" || ledgerStats.headerChipTone === "warn")
+          ) ? ledgerStats.headerChipTone : null;
+
           return (
             <DeskHeaderActionBar
               actions={headerActionItems}
-              compact={compactHeaderActions}
+              compact={headerLayout.compact}
               overflowOpen={headerMoreOpen}
               onOverflowOpenChange={setHeaderMoreOpen}
               overflowTriggerRef={headerMoreBtnRef}
               onBeforeOverflowToggle={() => setActionConfirm(null)}
-              badges={workspacePlugins.statusBadges.length > 0 ? (
+              overflowHeader={overflowHeaderNode}
+              overflowAttentionTone={overflowAttentionTone}
+              badges={inlinePluginBadges.length > 0 ? (
                 <WorkspacePluginBadges
-                  badges={workspacePlugins.statusBadges}
+                  badges={inlinePluginBadges}
                   onOpenBrowserUrl={openPluginPreviewUrl}
                   onOpenPanel={workspacePlugins.openPanel}
                 />
