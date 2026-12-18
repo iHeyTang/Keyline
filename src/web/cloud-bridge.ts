@@ -93,6 +93,7 @@ export class CloudApiError extends Error {
 
 const SESSION_KEY = "keyline_cloud_web_session_v1";
 const DEVICE_ID_KEY = "keyline_cloud_web_device_id_v1";
+const WEB_WS_CONNECT_TIMEOUT_MS = 15_000;
 const WEB_WS_HEARTBEAT_INTERVAL_MS = 25_000;
 const WEB_WS_PONG_TIMEOUT_MS = 60_000;
 const WEB_REFRESH_TIMEOUT_MS = 15_000;
@@ -204,6 +205,7 @@ export class CloudWebBridge {
   private cachedSnapshot: CloudBridgeSnapshot | null = null;
 
   private ws: WebSocket | null = null;
+  private connectTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private refreshWorkspaceTimer: number | null = null;
@@ -771,10 +773,54 @@ export class CloudWebBridge {
     }
     this.ws = socket;
     let opened = false;
+    let settled = false;
+
+    const handleSocketDrop = (closeCode?: number, dropOpts?: { closeStaleSocket?: boolean }) => {
+      if (settled || this.ws !== socket) return;
+      settled = true;
+      this.ws = null;
+      this.clearTimers();
+      if (dropOpts?.closeStaleSocket) {
+        try {
+          socket.close(4000, "Handshake timeout");
+        } catch {
+          // ignore
+        }
+      }
+      if (!this.session) {
+        this.wsStatus = "disconnected";
+        this.emitState();
+        return;
+      }
+      if (closeCode === 4003) {
+        this.kickedReason = tr("当前网页会话已在其他端被下线。", "This web session was signed out from another device.");
+        void this.logout();
+        return;
+      }
+      if (!opened) {
+        this.consecutiveHandshakeFailures += 1;
+      } else {
+        this.consecutiveHandshakeFailures = 0;
+      }
+      this.scheduleReconnect();
+    };
+
+    if (this.connectTimer !== null) {
+      window.clearTimeout(this.connectTimer);
+    }
+    this.connectTimer = window.setTimeout(() => {
+      this.connectTimer = null;
+      if (this.ws !== socket || opened || settled) return;
+      handleSocketDrop(undefined, { closeStaleSocket: true });
+    }, WEB_WS_CONNECT_TIMEOUT_MS);
 
     socket.onopen = () => {
-      if (this.ws !== socket) return;
+      if (this.ws !== socket || settled) return;
       opened = true;
+      if (this.connectTimer !== null) {
+        window.clearTimeout(this.connectTimer);
+        this.connectTimer = null;
+      }
       this.reconnectAttempt = 0;
       this.consecutiveHandshakeFailures = 0;
       this.lastWsActivityAt = Date.now();
@@ -802,7 +848,7 @@ export class CloudWebBridge {
     };
 
     socket.onmessage = (event) => {
-      if (this.ws !== socket) return;
+      if (this.ws !== socket || settled) return;
       this.lastWsActivityAt = Date.now();
       try {
         const msg = JSON.parse(String(event.data || "{}")) as Record<string, unknown>;
@@ -813,29 +859,13 @@ export class CloudWebBridge {
     };
 
     socket.onclose = (ev) => {
-      if (this.ws !== socket) return;
-      this.ws = null;
-      this.clearTimers();
-      if (!this.session) {
-        this.wsStatus = "disconnected";
-        this.emitState();
-        return;
-      }
-      if (ev.code === 4003) {
-        this.kickedReason = tr("当前网页会话已在其他端被下线。", "This web session was signed out from another device.");
-        void this.logout();
-        return;
-      }
-      if (!opened) {
-        this.consecutiveHandshakeFailures += 1;
-      } else {
-        this.consecutiveHandshakeFailures = 0;
-      }
-      this.scheduleReconnect();
+      handleSocketDrop(ev.code);
     };
 
     socket.onerror = () => {
-      // onclose schedules reconnect
+      if (!opened) {
+        handleSocketDrop();
+      }
     };
   }
 
@@ -852,6 +882,10 @@ export class CloudWebBridge {
   }
 
   private clearTimers(): void {
+    if (this.connectTimer !== null) {
+      window.clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
