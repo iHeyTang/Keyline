@@ -345,6 +345,7 @@ test("DynamicIslandWindow and CSS support passive hover without window focus and
   const css = fs.readFileSync(new URL("./dynamic-island.css", import.meta.url), "utf8");
 
   assert.match(tsx, /"dynamic-island-pointer"/);
+  assert.match(tsx, /"dynamic-island-metrics"/);
   assert.match(tsx, /"dynamic_island_set_pointer_cursor"/);
   assert.match(tsx, /data-passive-hover/);
   assert.match(tsx, /settingsPage:\s*"dynamic-island"/);

@@ -853,6 +853,20 @@ export function DynamicIslandWindow() {
             .then((m) => { if (mountedRef.current && m) setMetrics(m); })
             .catch(() => {});
         }),
+        listen<IslandScreenMetrics>("dynamic-island-metrics", (event) => {
+          if (!mountedRef.current || !event.payload) return;
+          const nextMetrics = event.payload;
+          setMetrics((prev) => (
+            prev.hasNotch === nextMetrics.hasNotch
+            && Math.abs(prev.notchWidth - nextMetrics.notchWidth) < 1
+            && Math.abs(prev.notchHeight - nextMetrics.notchHeight) < 1
+            && Math.abs(prev.menuBarHeight - nextMetrics.menuBarHeight) < 1
+            && Math.abs(prev.screenWidth - nextMetrics.screenWidth) < 1
+            && Math.abs(prev.screenHeight - nextMetrics.screenHeight) < 1
+              ? prev
+              : nextMetrics
+          ));
+        }),
         listen<{ visible: boolean }>("dynamic-island-state", (event) => {
           if (!mountedRef.current) return;
           const vis = Boolean(event.payload?.visible);

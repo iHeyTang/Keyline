@@ -349,6 +349,13 @@ pub fn set_dynamic_island_pointer_cursor(
     Ok(())
 }
 
+pub fn set_dynamic_island_follow_cursor(
+    _window: &tauri::WebviewWindow,
+    _follow_cursor: bool,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
 pub fn query_island_screen_metrics(
     app: &tauri::AppHandle,
     _follow_cursor: bool,

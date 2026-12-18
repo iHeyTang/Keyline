@@ -465,6 +465,17 @@ extern "C" fn on_island_click_expand() {
     }
 }
 
+extern "C" fn on_island_screen_changed(follow_cursor: std::os::raw::c_int) {
+    if let Some(app) = ISLAND_APP_HANDLE.get() {
+        let metrics = read_island_metrics_on_main(follow_cursor != 0);
+        let _ = app.emit_to(
+            crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+            "dynamic-island-metrics",
+            metrics,
+        );
+    }
+}
+
 pub fn configure_dynamic_island_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let _ = ISLAND_APP_HANDLE.set(window.app_handle().clone());
     let apply = |win: &tauri::WebviewWindow| -> tauri::Result<()> {
@@ -475,6 +486,7 @@ pub fn configure_dynamic_island_window(window: &tauri::WebviewWindow) -> tauri::
                 on_island_pointer_moved,
                 on_island_outside_click,
                 on_island_click_expand,
+                on_island_screen_changed,
             );
             keyline_island_configure_window(pointer.cast());
         }
@@ -538,6 +550,26 @@ pub fn set_dynamic_island_pointer_cursor(
     window.run_on_main_thread(move || unsafe {
         keyline_island_set_pointer_cursor(flag);
     })
+}
+
+pub fn set_dynamic_island_follow_cursor(
+    window: &tauri::WebviewWindow,
+    follow_cursor: bool,
+) -> tauri::Result<()> {
+    let flag = if follow_cursor { 1 } else { 0 };
+    let apply = move |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let pointer = win.ns_window()?;
+        unsafe { keyline_island_set_follow_cursor(pointer.cast(), flag) };
+        Ok(())
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = apply(&win);
+        })
+    }
 }
 
 fn read_island_metrics_on_main(follow_cursor: bool) -> super::IslandScreenMetrics {
@@ -663,8 +695,10 @@ extern "C" {
         pointer_cb: extern "C" fn(std::os::raw::c_int, f64, f64),
         outside_click_cb: extern "C" fn(),
         click_expand_cb: extern "C" fn(),
+        screen_changed_cb: extern "C" fn(std::os::raw::c_int),
     );
     fn keyline_island_set_pointer_cursor(interactive: std::os::raw::c_int);
+    fn keyline_island_set_follow_cursor(ns_window_ptr: *mut std::ffi::c_void, follow_cursor: std::os::raw::c_int);
     fn keyline_island_configure_window(ns_window_ptr: *mut std::ffi::c_void);
     fn keyline_island_set_hit_rect(
         ns_window_ptr: *mut std::ffi::c_void,

@@ -15,12 +15,19 @@ typedef void (*KeylineIslandHoverCallback)(int inside);
 typedef void (*KeylineIslandPointerCallback)(int inside, double local_x, double local_y);
 typedef void (*KeylineIslandOutsideClickCallback)(void);
 typedef void (*KeylineIslandClickExpandCallback)(void);
+typedef void (*KeylineIslandScreenChangedCallback)(int follow_cursor);
 
 static __weak NSWindow *gIslandWindow = nil;
 static double gHitX = 0.0;
 static double gHitY = 0.0;
 static double gHitW = 240.0;
 static double gHitH = 24.0;
+static double gRequestedStageW = 632.0;
+static double gRequestedStageH = 660.0;
+static double gRequestedTopOffset = 0.0;
+static BOOL gFollowCursorDisplay = NO;
+static uint32_t gActiveDisplayId = 0;
+static NSRect gActiveScreenFrame = {{0.0, 0.0}, {0.0, 0.0}};
 static BOOL gIslandExpanded = NO;
 static BOOL gMouseInside = NO;
 static BOOL gPointerDownInside = NO;
@@ -35,10 +42,12 @@ static id gGlobalMouseMonitor = nil;
 static id gLocalMouseMonitor = nil;
 static id gAppActiveObserver = nil;
 static id gAppResignObserver = nil;
+static id gScreenParamsObserver = nil;
 static KeylineIslandHoverCallback gHoverCallback = NULL;
 static KeylineIslandPointerCallback gPointerCallback = NULL;
 static KeylineIslandOutsideClickCallback gOutsideClickCallback = NULL;
 static KeylineIslandClickExpandCallback gClickExpandCallback = NULL;
+static KeylineIslandScreenChangedCallback gScreenChangedCallback = NULL;
 
 static NSMutableDictionary<NSString *, NSValue *> *gOrigAcceptsFirstMouseMap = nil;
 
@@ -103,6 +112,12 @@ static void keylineInstallAcceptsFirstMouseForViewTree(NSView *rootView) {
     }
 }
 
+static uint32_t keylineDisplayIdForScreen(NSScreen *screen) {
+    if (!screen) return 0;
+    NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
+    return num ? [num unsignedIntValue] : 0;
+}
+
 static NSScreen *keylineResolveIslandScreen(int follow_cursor) {
     NSArray<NSScreen *> *screens = [NSScreen screens];
     if (screens.count == 0) {
@@ -112,6 +127,14 @@ static NSScreen *keylineResolveIslandScreen(int follow_cursor) {
         NSPoint mouse = [NSEvent mouseLocation];
         for (NSScreen *screen in screens) {
             if (NSPointInRect(mouse, screen.frame)) {
+                return screen;
+            }
+        }
+        // Inclusive boundary pass: macOS top/right screen bezel pixels can sit right on NSMaxX / NSMaxY.
+        for (NSScreen *screen in screens) {
+            NSRect f = screen.frame;
+            if (mouse.x >= NSMinX(f) - 1.0 && mouse.x <= NSMaxX(f) + 1.0
+                && mouse.y >= NSMinY(f) - 1.0 && mouse.y <= NSMaxY(f) + 1.0) {
                 return screen;
             }
         }
@@ -257,6 +280,47 @@ static void keylineUpdateIslandHitState(BOOL forceSync) {
     keylineSyncIslandCursor();
 }
 
+static void keylineAnchorWindowToScreen(NSWindow *win, NSScreen *screen) {
+    if (!win || !screen) return;
+    NSRect frame = screen.frame;
+    double reqW = gRequestedStageW > 100.0 ? gRequestedStageW : win.frame.size.width;
+    double reqH = gRequestedStageH > 100.0 ? gRequestedStageH : win.frame.size.height;
+    double clampedW = MAX(200.0, MIN(reqW, frame.size.width - 16.0));
+    double clampedH = MAX(120.0, MIN(reqH, frame.size.height - 24.0));
+    double originX = frame.origin.x + floor((frame.size.width - clampedW) / 2.0);
+    double topY = NSMaxY(frame) - MAX(0.0, gRequestedTopOffset);
+    double originY = topY - clampedH;
+
+    win.level = NSMainMenuWindowLevel + 3;
+    [win setFrame:NSMakeRect(originX, originY, clampedW, clampedH) display:YES animate:NO];
+    gActiveDisplayId = keylineDisplayIdForScreen(screen);
+    gActiveScreenFrame = frame;
+}
+
+static void keylineSyncIslandScreenIfNeeded(BOOL forceReposition) {
+    NSWindow *win = gIslandWindow;
+    if (!win || !win.visible) return;
+    // Never yank the island onto another monitor while expanded, pinned, or mid-drag.
+    // Once collapsed, keyline_island_set_hit_rect immediately re-runs this check to follow the cursor.
+    if (!forceReposition && (gPointerDownInside || gIslandExpanded)) {
+        return;
+    }
+    NSScreen *target = keylineResolveIslandScreen(gFollowCursorDisplay ? 1 : 0);
+    if (!target) return;
+    uint32_t targetId = keylineDisplayIdForScreen(target);
+    NSRect targetFrame = target.frame;
+    BOOL sameDisplay = (targetId != 0 && targetId == gActiveDisplayId)
+        && NSEqualRects(targetFrame, gActiveScreenFrame);
+    if (!forceReposition && sameDisplay) {
+        return;
+    }
+    keylineAnchorWindowToScreen(win, target);
+    keylineUpdateIslandHitState(YES);
+    if (gScreenChangedCallback) {
+        gScreenChangedCallback(gFollowCursorDisplay ? 1 : 0);
+    }
+}
+
 static void keylineEnsureMouseMonitorsInstalled(void) {
     if (!gGlobalMouseMonitor) {
         NSEventMask globalMask = NSEventMaskMouseMoved
@@ -268,8 +332,12 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
             NSEventType type = event.type;
             if (type == NSEventTypeLeftMouseUp) {
                 gPointerDownInside = NO;
+                if (gFollowCursorDisplay) keylineSyncIslandScreenIfNeeded(NO);
                 keylineUpdateIslandHitState(NO);
                 return;
+            }
+            if (gFollowCursorDisplay && type == NSEventTypeMouseMoved) {
+                keylineSyncIslandScreenIfNeeded(NO);
             }
             keylineUpdateIslandHitState(NO);
             if (type == NSEventTypeLeftMouseDown && !gIslandExpanded && gMouseInside) {
@@ -291,6 +359,7 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
             NSEventType type = event.type;
             if (type == NSEventTypeLeftMouseUp) {
                 gPointerDownInside = NO;
+                if (gFollowCursorDisplay) keylineSyncIslandScreenIfNeeded(NO);
                 keylineUpdateIslandHitState(NO);
                 return event;
             }
@@ -306,6 +375,9 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
                     if (gOutsideClickCallback) gOutsideClickCallback();
                 }
                 return event;
+            }
+            if (gFollowCursorDisplay && type == NSEventTypeMouseMoved) {
+                keylineSyncIslandScreenIfNeeded(NO);
             }
             keylineUpdateIslandHitState(NO);
             return event;
@@ -329,23 +401,42 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
                 keylineSyncIslandCursor();
             }];
     }
+    if (!gScreenParamsObserver) {
+        gScreenParamsObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSApplicationDidChangeScreenParametersNotification
+            object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                keylineSyncIslandScreenIfNeeded(YES);
+            }];
+    }
 }
 
 void keyline_island_set_callbacks(
     KeylineIslandHoverCallback hover_cb,
     KeylineIslandPointerCallback pointer_cb,
     KeylineIslandOutsideClickCallback outside_click_cb,
-    KeylineIslandClickExpandCallback click_expand_cb
+    KeylineIslandClickExpandCallback click_expand_cb,
+    KeylineIslandScreenChangedCallback screen_changed_cb
 ) {
     gHoverCallback = hover_cb;
     gPointerCallback = pointer_cb;
     gOutsideClickCallback = outside_click_cb;
     gClickExpandCallback = click_expand_cb;
+    gScreenChangedCallback = screen_changed_cb;
 }
 
 void keyline_island_set_pointer_cursor(int interactive) {
     gPointerInteractive = interactive != 0;
     keylineSyncIslandCursor();
+}
+
+void keyline_island_set_follow_cursor(void *ns_window_ptr, int follow_cursor) {
+    if (ns_window_ptr) {
+        gIslandWindow = (__bridge NSWindow *)ns_window_ptr;
+    }
+    gFollowCursorDisplay = follow_cursor != 0;
+    keylineSyncIslandScreenIfNeeded(YES);
 }
 
 void keyline_island_configure_window(void *ns_window_ptr) {
@@ -392,6 +483,9 @@ void keyline_island_set_hit_rect(
     gHitW = MAX(0.0, w);
     gHitH = MAX(0.0, h);
     gIslandExpanded = expanded != 0;
+    if (!gIslandExpanded && gFollowCursorDisplay) {
+        keylineSyncIslandScreenIfNeeded(NO);
+    }
     keylineUpdateIslandHitState(YES);
 }
 
@@ -458,18 +552,14 @@ int keyline_island_set_frame_top_center(
     if (!ns_window_ptr) return 0;
     NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
     gIslandWindow = win;
+    gFollowCursorDisplay = follow_cursor != 0;
+    gRequestedStageW = width;
+    gRequestedStageH = height;
+    gRequestedTopOffset = MAX(0.0, top_offset);
+
     NSScreen *screen = keylineResolveIslandScreen(follow_cursor);
     if (!screen) return 0;
-
-    NSRect frame = screen.frame;
-    double clampedW = MAX(200.0, MIN(width, frame.size.width - 16.0));
-    double clampedH = MAX(120.0, MIN(height, frame.size.height - 24.0));
-    double originX = frame.origin.x + floor((frame.size.width - clampedW) / 2.0);
-    double topY = NSMaxY(frame) - MAX(0.0, top_offset);
-    double originY = topY - clampedH;
-
-    win.level = NSMainMenuWindowLevel + 3;
-    [win setFrame:NSMakeRect(originX, originY, clampedW, clampedH) display:YES animate:NO];
+    keylineAnchorWindowToScreen(win, screen);
     keylineUpdateIslandHitState(YES);
     return 1;
 }
