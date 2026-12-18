@@ -458,7 +458,7 @@ export function ToolsWorkspaceView({
       const matched = activeProjects.find((p) => p.id === previewProjectId);
       if (matched) return matched;
     }
-    return activeProjects[0] ?? null;
+    return activeProjects.length === 1 ? activeProjects[0] : null;
   }, [activeProjects, previewProjectId, selectedToolMode]);
   const effectivePreviewProjectId = selectedToolMode === "project_bound" ? selectedPreviewProject?.id : undefined;
 
@@ -572,8 +572,7 @@ export function ToolsWorkspaceView({
 
   const handleSetToolScope = async (
     tool: ToolRegistryRecord,
-    scopeMode: ToolScopeMode,
-    targetProjectId?: string | null,
+    scopeMode: Exclude<ToolScopeMode, "project">,
   ) => {
     setBusyMeta(true);
     setError("");
@@ -583,7 +582,7 @@ export function ToolsWorkspaceView({
         args: {
           id: tool.id,
           scopeMode,
-          ...(scopeMode === "project" ? { projectId: targetProjectId ?? null } : { projectId: null }),
+          projectId: null,
         },
       });
       await loadTools();
@@ -591,11 +590,8 @@ export function ToolsWorkspaceView({
       setMenuOpen(false);
       if (scopeMode === "global") {
         showNotice(tr("已将「{title}」设为日常通用工具", 'Set "{title}" as a general-purpose tool', { title: tool.title }));
-      } else if (scopeMode === "project_bound") {
-        showNotice(tr("已将「{title}」设为所有项目复用（各项目数据独立）", 'Set "{title}" as shared across all projects (isolated data per project)', { title: tool.title }));
       } else {
-        const targetName = projectsById.get(targetProjectId ?? "")?.name ?? tr("目标项目", "Target Project");
-        showNotice(tr("已将「{title}」移入项目「{targetName}」", 'Moved "{title}" to project "{targetName}"', { title: tool.title, targetName }));
+        showNotice(tr("已将「{title}」设为按项目使用", 'Set "{title}" to use project context', { title: tool.title }));
       }
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("切换工具归属失败。", "Failed to update tool scope."));
@@ -792,7 +788,12 @@ export function ToolsWorkspaceView({
     setError("");
     try {
       const initialInput = handoffState?.toolId === tool.id ? handoffState.initialInput : undefined;
-      const pid = effectiveToolScopeMode(tool) === "project_bound" ? effectivePreviewProjectId : undefined;
+      const usesProject = effectiveToolScopeMode(tool) === "project_bound";
+      const pid = usesProject ? effectivePreviewProjectId : undefined;
+      if (usesProject && !pid) {
+        setError(tr("请先选择本次使用的项目。", "Choose a project before opening this tool."));
+        return;
+      }
       const title = pid && selectedPreviewProject
         ? `${selectedPreviewProject.name} · ${tool.title}`
         : tool.title;
@@ -1230,7 +1231,7 @@ export function ToolsWorkspaceView({
                 return (
                   <div className="pp-rail-group" data-separated="true">
                     <DeskRailSectionHeader
-                      title={tr("项目专属", "Project-Specific")}
+                      title={tr("原有项目设置", "Existing Project Setup")}
                       count={totalFilteredProjectTools}
                       collapsible
                       expanded={expanded}
@@ -1247,7 +1248,7 @@ export function ToolsWorkspaceView({
                     />
 
                     {expanded && (
-                      <div className="pp-rail-subgroups" role="group" aria-label={tr("按项目分组的专属工具", "Project-specific tools grouped by project")}>
+                      <div className="pp-rail-subgroups" role="group" aria-label={tr("原有项目使用设置", "Existing project tool settings")}>
                         {filteredProjectGroups.map(({ project: grpProject, tools: grpTools }) => {
                           const projExpanded = isSearching || !collapsedProjectIds.includes(grpProject.id);
                           const projHasActive = !shortcutsActive && selectedToolProject?.id === grpProject.id;
@@ -1326,7 +1327,7 @@ export function ToolsWorkspaceView({
                 <div className="tools-ws-scope-bar">
                   <span className="tools-ws-scope-bar-lead">
                     <span className="pp-project-dot-xs" style={{ background: selectedToolProject.color }} aria-hidden="true" />
-                    <span>{tr("此工具仅属于项目「{name}」", 'This tool belongs only to project "{name}"', { name: selectedToolProject.name })}</span>
+                    <span>{tr("原有使用设置 · {name}", 'Existing setup · {name}', { name: selectedToolProject.name })}</span>
                   </span>
                   <span className="tools-ws-scope-bar-actions">
                     {onOpenProjectTools && (
@@ -1354,15 +1355,16 @@ export function ToolsWorkspaceView({
               {selectedToolMode === "project_bound" && (
                 <div className="tools-ws-scope-bar">
                   <span className="tools-ws-scope-bar-lead">
-                    <span>{tr("所有项目复用 · 各项目数据独立", "Shared across all projects · Isolated data per project")}</span>
-                    {activeProjects.length > 0 && selectedPreviewProject && (
+                    <span>{tr("按项目使用 · 数据独立", "Project context · Separate data")}</span>
+                    {activeProjects.length > 0 && (
                       <label className="tools-ws-scope-picker">
                         <span>{tr("当前项目：", "Current project: ")}</span>
                         <select
-                          aria-label={tr("选择要预览的项目", "Select project to preview")}
-                          value={selectedPreviewProject.id}
+                          aria-label={tr("选择本次使用的项目", "Choose a project for this run")}
+                          value={selectedPreviewProject?.id ?? ""}
                           onChange={(e) => setPreviewProjectId(e.target.value)}
                         >
+                          <option value="" disabled>{tr("选择项目", "Choose a project")}</option>
                           {activeProjects.map((proj) => (
                             <option key={proj.id} value={proj.id}>{proj.name}</option>
                           ))}
@@ -1400,6 +1402,14 @@ export function ToolsWorkspaceView({
                     >
                       {tr("重新启用", "Re-enable")}
                     </Button>
+                  </div>
+                ) : selectedToolMode === "project_bound" && !effectivePreviewProjectId ? (
+                  <div className="tools-ws-empty-stage">
+                    <div className="tools-ws-empty-title">
+                      {activeProjects.length > 0
+                        ? tr("选择本次使用的项目", "Choose a project for this run")
+                        : tr("创建项目后即可使用此工具", "Create a project to use this tool")}
+                    </div>
                   </div>
                 ) : supportsA2UI ? (
                   <div className="tools-ws-a2ui-frame">
@@ -1480,8 +1490,8 @@ export function ToolsWorkspaceView({
         onToggleLauncher={(visible) => {
           if (selectedTool) return handleToggleLauncher(selectedTool, visible);
         }}
-        onSetScope={(scopeMode, targetProjectId) => {
-          if (selectedTool) return handleSetToolScope(selectedTool, scopeMode, targetProjectId);
+        onSetScope={(scopeMode) => {
+          if (selectedTool && scopeMode !== selectedToolMode) return handleSetToolScope(selectedTool, scopeMode);
         }}
         onGeneralize={onGeneralizeMicroTool && selectedTool
           ? (sourceProject) => onGeneralizeMicroTool(selectedTool, sourceProject)

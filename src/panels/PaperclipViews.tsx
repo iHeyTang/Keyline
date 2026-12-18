@@ -2609,6 +2609,7 @@ export const TasksView = memo(function TasksView({
           />
         ) : activeStage.kind === "tools" ? (
           <ProjectToolsView
+            key={activeStage.project.id}
             project={activeStage.project}
             projects={projects}
             tools={tools}

@@ -1006,6 +1006,16 @@ export function ContextPanel() {
       ? (matchedDesktopProject?.project.id ?? undefined)
       : (tool.projectId ?? undefined);
 
+    if (!effectiveProjectId && effectiveToolScopeMode(tool) === "project_bound") {
+      try {
+        await invoke("agent_workspace_open", { target: { section: "tools", toolId: tool.id } });
+        dismiss();
+      } catch (failure) {
+        setError(errorMessage(failure));
+      }
+      return;
+    }
+
     if (toolSupportsA2UIPanel(tool)) {
       setError("");
       try {

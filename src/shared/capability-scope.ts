@@ -409,6 +409,7 @@ export function filterToolsForProject(
 export function selectToolsForProjectToolbox(
   tools: readonly ToolRegistryRecord[],
   projectId: string,
+  visibility: Readonly<Record<string, boolean>> = {},
 ): {
   dedicatedTools: ToolRegistryRecord[];
   sharedProjectTools: ToolRegistryRecord[];
@@ -416,18 +417,22 @@ export function selectToolsForProjectToolbox(
 } {
   const dedicatedTools: ToolRegistryRecord[] = [];
   const sharedProjectTools: ToolRegistryRecord[] = [];
+  const addedGeneralTools: ToolRegistryRecord[] = [];
   for (const tool of tools) {
+    if (visibility[tool.id] === false) continue;
     const mode = effectiveToolScopeMode(tool);
     if (mode === "project" && tool.projectId === projectId) {
       dedicatedTools.push(tool);
     } else if (mode === "project_bound") {
       sharedProjectTools.push(tool);
+    } else if (mode === "global" && visibility[tool.id] === true) {
+      addedGeneralTools.push(tool);
     }
   }
   return {
     dedicatedTools,
     sharedProjectTools,
-    allTools: [...dedicatedTools, ...sharedProjectTools],
+    allTools: [...dedicatedTools, ...sharedProjectTools, ...addedGeneralTools],
   };
 }
 

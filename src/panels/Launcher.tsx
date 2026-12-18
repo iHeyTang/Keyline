@@ -1570,7 +1570,7 @@ export function Launcher() {
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
     try {
       const { projectId, title } = resolveToolLaunchContext(tool);
-      if (toolSupportsA2UIPanel(tool)) {
+      if (toolSupportsA2UIPanel(tool) && (effectiveToolScopeMode(tool) !== "project_bound" || projectId)) {
         await openPinnedToolWindow({
           toolId: tool.id,
           title,
@@ -1593,6 +1593,10 @@ export function Launcher() {
         return;
       }
       const { projectId, title } = resolveToolLaunchContext(tool);
+      if (!projectId && effectiveToolScopeMode(tool) === "project_bound") {
+        await launchToolInCenter(tool);
+        return;
+      }
       await openPinnedToolWindow({
         toolId: tool.id,
         title,

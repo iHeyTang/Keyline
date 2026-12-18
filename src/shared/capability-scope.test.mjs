@@ -271,6 +271,25 @@ test("project_bound tools appear in every project toolbox and surface when a pro
   );
 });
 
+test("toolbox entries can be added and removed independently of tool usage", () => {
+  const tools = [
+    makeTool("tool:csv"),
+    makeTool("tool:board", { scopeMode: "project_bound" }),
+    makeTool("tool:legacy", { scopeMode: "project", projectId: "proj:superun" }),
+  ];
+  const keylineBox = selectToolsForProjectToolbox(tools, "proj:keyline", {
+    "tool:csv": true,
+    "tool:board": false,
+    "tool:legacy": true,
+  });
+  assert.deepEqual(keylineBox.allTools.map((tool) => tool.id), ["tool:csv"]);
+  assert.deepEqual(
+    selectToolsForProjectToolbox(tools, "proj:superun").allTools.map((tool) => tool.id),
+    ["tool:legacy", "tool:board"],
+  );
+  assert.deepEqual(partitionToolsByScope(tools, PROJECTS).globalTools.map((tool) => tool.id), ["tool:csv"]);
+});
+
 test("matchProjectFromDesktopContext matches paths, contextUrls, repo URL segments, and window titles safely", () => {
   const richProjects = [
     {

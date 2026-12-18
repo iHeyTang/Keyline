@@ -49,15 +49,15 @@ metadata:
 4. **沙箱自测**：
    - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction?, waitForUpdateMs?, projectId? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（确认 `init` 为同步秒开、如需验证后台 `ctx.update(...)` 异步推送可传 `waitForUpdateMs`；只读 `ctx.keyline.*` 接口在沙盒试跑中实时可用，写操作会被安全拦截提示直至安装；同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
    - 单文件草稿：传 `slug`、`title`、`code` 调用 `keyline_test_micro_tool`。
-5. **校验、原生安装/升级与提交**：
+5. **校验、安装到工作台与提交**：
    - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir, projectId? })` 原生安装或升级（含高风险权限如 `process:exec` / `fs:write` / `net:write` / `keyline:*:write` / `keyline:tools:call` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
    - 单文件包：调 `keyline_save_micro_tool({ ..., projectId? })` 直接上架（含高风险权限时同样自动走原生审批卡）。
-   - **作用域判定（三选一）**：
-     - `scopeMode: "project"` + `projectId`：仅服务某个具体项目工作流（如某项目的专属分支看板、发布检查），上架到该项目「工具箱」；务必通过 `ctx.project?.defaultCwd` / `ctx.exec(..., { cwd: "project" })` 读取项目目录，禁止写死本地路径。
-     - `scopeMode: "project_bound"`（不传 `projectId`）：**跨项目复用的通用项目工具**（如通用的 Git 分支管理、需求追踪看板），会自动出现在所有项目的「工具箱」中，运行时由宿主注入当前项目的 `ctx.project` 并自动隔离每个项目的 `ctx.dataDir` / `ctx.storage`。
-     - `scopeMode: "global"`（默认，不传 `projectId`）：跨场景日常通用工具（翻译、编码转换、计算器等）。
+   - **工具使用方式**：
+     - `scopeMode: "project_bound"`：安装一次，在各项目中复用。安装时不传 `projectId`，运行或测试时传入当前项目。通过 `ctx.project` 获取项目上下文，本地数据由宿主按项目隔离。
+     - `scopeMode: "global"`（默认）：用于计算、格式转换等日常操作。
+     - 维护旧工具时保留其现有范围与数据路径。新工具使用上述两种方式，项目工具箱中的入口由用户管理。
    - 在 `{{micro_tool_sources_dir}}/<slug>/` 内做好该版本的 Git 提交。
 6. **交付、对话流嵌入与日常管理**：
-   - 导出可分享 `.ktool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示、切换作用域（`set_scope` / `set_project`）或卸载调 `keyline_manage_tool`。
+   - 导出可分享 `.ktool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示、切换使用方式（`set_scope`）或卸载调 `keyline_manage_tool`。
    - 所有 A2UI 面板工具都可通过 `keyline_render_tool({ toolId, input, title?, projectId? })` 直接以交互小窗嵌入对话流（运行时 `ctx.presentation` 为 `"inline"`，独立面板/置顶窗为 `"panel"`），将返回的 `embedSnippet` 原样放入正文对应位置即可。
    - 安装/升级后回复用户时附上返回的 `cardSnippet`（或 `[工具名](keyline://tool/<id>)`），并简明交代用法、源码目录和托管数据目录。
