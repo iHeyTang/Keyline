@@ -319,7 +319,7 @@ export function DynamicIslandSettings({
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="dynamic-island-follow-display">{tr("多屏时跟随鼠标所在显示器", "Follow cursor display on multi-monitor")}</label>
-              <SettingsInfoTip content={tr("关闭时固定吸附在主屏（MacBook 内置刘海屏）；开启后展开时自动切到鼠标当前屏幕顶部居中。", "Pins to the primary/notch screen when off. When on, anchors top-center on whichever display holds your cursor.")} />
+              <SettingsInfoTip content={tr("关闭时固定吸附在主屏（MacBook 内置刘海屏）；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中，并自动适配有无刘海。", "Pins to the primary/notch screen when off. When on, automatically follows your cursor across displays and adapts notch vs non-notch bar height.")} />
             </div>
             <div className="pp-set-control">
               <Switch

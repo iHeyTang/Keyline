@@ -1461,6 +1461,9 @@ fn store_dynamic_island_settings(
     let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "dynamic-island-config", &settings);
     let _ = app.emit_to("settings", "dynamic-island-config", &settings);
     let _ = app.emit_to(DYNAMIC_ISLAND_WINDOW_LABEL, "dynamic-island-config", &settings);
+    if let Some(window) = app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
+        let _ = platform::set_dynamic_island_follow_cursor(&window, settings.follow_cursor_display);
+    }
     Ok(settings)
 }
 
@@ -3186,12 +3189,14 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
 }
 
 fn show_dynamic_island_window(app: &AppHandle) -> tauri::Result<()> {
+    let settings = load_dynamic_island_settings(app);
     let window = match app.get_webview_window(DYNAMIC_ISLAND_WINDOW_LABEL) {
         Some(window) => window,
         None => build_dynamic_island_window(app)?,
     };
     let _ = platform::configure_dynamic_island_window(&window);
     window.show()?;
+    let _ = platform::set_dynamic_island_follow_cursor(&window, settings.follow_cursor_display);
     emit_dynamic_island_state(app, true);
     Ok(())
 }
