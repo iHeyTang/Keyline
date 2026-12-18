@@ -207,10 +207,12 @@ export const WorkspacePluginBadges = memo(function WorkspacePluginBadges({
   badges,
   onOpenBrowserUrl,
   onOpenPanel,
+  onAfterAction,
 }: {
   badges: readonly WorkspaceStatusBadge[];
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onOpenPanel?: (pluginSlug: string, panelId: string) => void;
+  onAfterAction?: () => void;
 }) {
   const { tr } = useI18n();
   if (!badges.length) return null;
@@ -234,6 +236,7 @@ export const WorkspacePluginBadges = memo(function WorkspacePluginBadges({
               params: act.params ?? {},
             }).catch(() => {});
           }
+          onAfterAction?.();
         };
         if (clickable) {
           return (

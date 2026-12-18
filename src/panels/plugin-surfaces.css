@@ -47,6 +47,34 @@ button.kl-plugin-badge:hover {
   color: color-mix(in srgb, var(--keyline-status-warning, #d97706) 88%, var(--keyline-text-primary));
 }
 
+/* Keep plugin status badges single-line & capped in the 42px DeskHeader bar */
+.pp-shell-header-actions .kl-plugin-badges {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.pp-shell-header-actions .kl-plugin-badge {
+  max-width: 132px;
+  min-width: 0;
+}
+
+.pp-shell-main-head[data-compact="true"] .pp-shell-header-actions .kl-plugin-badge {
+  max-width: 100px;
+}
+
+.pp-shell-header-actions .kl-plugin-badge > span,
+.pp-header-menu-summary .kl-plugin-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-header-menu-summary .kl-plugin-badge {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .kl-plugin-ctx-btn {
   display: inline-flex;
   align-items: center;

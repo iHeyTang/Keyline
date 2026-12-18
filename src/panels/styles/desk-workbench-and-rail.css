@@ -7140,7 +7140,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 136px;
+  max-width: 116px;
   height: 24px;
   padding: 0 6px;
   border: 0;
@@ -7188,7 +7188,7 @@
 }
 
 .pp-shell-main-head[data-compact="true"] .pp-header-project-btn {
-  max-width: 88px;
+  max-width: 84px;
 }
 
 .pp-task-drag-ghost {

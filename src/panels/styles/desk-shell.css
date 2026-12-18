@@ -378,6 +378,14 @@
   padding-right: 8px;
 }
 
+.pp-shell-main-head[data-compact="true"] .pp-shell-title-row {
+  gap: 6px;
+}
+
+.pp-shell-main-head[data-compact="true"] .pp-shell-drag-spacer {
+  min-width: 0;
+}
+
 .pp-shell-main-head[data-compact="true"] .pp-topbar-wiki-btn {
   padding: 0;
   gap: 0;
@@ -493,6 +501,7 @@
 }
 
 .pp-shell-title-group {
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -500,6 +509,11 @@
   gap: 1px;
   pointer-events: none;
   user-select: none;
+}
+
+.pp-shell-title-group:not(:has(.pp-ext-switcher-menu)) {
+  overflow-x: clip;
+  overflow-y: visible;
 }
 
 .pp-shell-title-group :is(button, a, input, [role="menu"], [role="menuitem"], [role="button"], .pp-ext-switcher, .pp-shell-title-editable) {
@@ -514,6 +528,8 @@
 }
 
 .pp-shell-title {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
   font-size: 13.5px;
   font-weight: 600;
@@ -571,8 +587,8 @@
 }
 
 .pp-shell-drag-spacer {
-  flex: 1 1 36px;
-  min-width: 24px;
+  flex: 1 1 24px;
+  min-width: 12px;
   height: 100%;
 }
 
@@ -628,6 +644,22 @@
   font-weight: var(--keyline-font-weight-medium);
   line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+
+.pp-topbar-overflow-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--keyline-status-warning, #f59e0b);
+  box-shadow: 0 0 0 1.5px var(--pp-window-bg, #ffffff);
+  pointer-events: none;
+}
+
+.pp-topbar-overflow-dot[data-tone="error"] {
+  background: var(--keyline-status-error, #ef4444);
 }
 
 .pp-topbar-wiki-btn {
@@ -774,6 +806,30 @@
   height: 1px;
   margin: 4px 6px;
   background: var(--pp-hairline);
+}
+
+.pp-header-menu-summary {
+  padding: 5px 6px 6px;
+}
+
+.pp-header-overflow-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-header-overflow-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.pp-header-overflow-chip-text {
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pp-subnav-tools {

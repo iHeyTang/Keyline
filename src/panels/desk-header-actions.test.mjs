@@ -6,6 +6,7 @@ import {
   buildPluginDeskHeaderActionDescriptors,
   formatHeaderFolderTail,
   partitionDeskHeaderActions,
+  resolveMatterHeaderLayout,
   resolveSidebarTransitionOnMatterSwitch,
   resolveStageContextProject,
 } from "./desk-header-actions.ts";
@@ -320,4 +321,113 @@ test("shell header aligns leading controls with DeskListSidebar head padding whi
   assert.match(deskShellCss, /\.pp-list-rail-head\s*\{[\s\S]*?padding:\s*12px 12px 8px;/);
   assert.match(webShellCss, /:root\[data-web-shell="true"\] \.pp-shell-header\s*\{\s*padding-left:\s*18px;\s*\}/);
   assert.match(webShellCss, /:root\[data-web-shell="true"\] \.pp-shell-header:has\(\.pp-shell-header-leading\)\s*\{\s*padding-left:\s*12px;\s*\}/);
+});
+
+test("resolveMatterHeaderLayout degrades heavy task headers across wide, medium, narrow, and ultra-narrow widths without crushing title", () => {
+  const heavyTask = {
+    sideOpen: false,
+    hasLeadingControl: true,
+    hasProjectCrumb: true,
+    hasStatusPill: true,
+    memberCount: 3,
+    hasSubtasks: true,
+    hasLedgerChip: true,
+    pluginBadgeCount: 1,
+    pluginActionCount: 0,
+    hasWikiButton: true,
+  };
+
+  // Wide desktop: everything expanded, both subtasks + ledger visible
+  const veryWide = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 1080 });
+  assert.equal(veryWide.density, "wide");
+  assert.equal(veryWide.compact, false);
+  assert.equal(veryWide.showProjectCrumb, true);
+  assert.equal(veryWide.showStatusPill, true);
+  assert.equal(veryWide.showMembers, true);
+  assert.equal(veryWide.compactMembers, false);
+  assert.equal(veryWide.showSubtasksChip, true);
+  assert.equal(veryWide.showLedgerChip, true);
+  assert.equal(veryWide.mergeOverviewChips, false);
+  assert.equal(veryWide.maxInlinePluginBadges, 1);
+  assert.equal(veryWide.hasFoldedSummary, false);
+
+  // Deduplicates subtasks + ledger overview chips first before shrinking labels
+  const mergedWide = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 960 });
+  assert.equal(mergedWide.density, "wide");
+  assert.equal(mergedWide.compact, false);
+  assert.equal(mergedWide.showSubtasksChip, false);
+  assert.equal(mergedWide.showLedgerChip, true);
+  assert.equal(mergedWide.mergeOverviewChips, true);
+  assert.equal(mergedWide.hasFoldedSummary, true);
+
+  // Medium: compacts Wiki → icon, members → avatars, keeps project/status/ledger/1 capped plugin badge
+  const medium = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 780 });
+  assert.equal(medium.density, "medium");
+  assert.equal(medium.compact, true);
+  assert.equal(medium.compactMembers, true);
+  assert.equal(medium.showProjectCrumb, true);
+  assert.equal(medium.showStatusPill, true);
+  assert.equal(medium.showMembers, true);
+  assert.equal(medium.showLedgerChip, true);
+  assert.equal(medium.maxInlinePluginBadges, 1);
+
+  // Narrow (512px): folds plugin badge, project crumb, and status pill into `⋮`; keeps title + avatars + alert chip
+  const narrow512 = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 512 });
+  assert.equal(narrow512.density, "narrow");
+  assert.equal(narrow512.compact, true);
+  assert.equal(narrow512.maxInlinePluginBadges, 0);
+  assert.equal(narrow512.showProjectCrumb, false);
+  assert.equal(narrow512.showStatusPill, false);
+  assert.equal(narrow512.showMembers, true);
+  assert.equal(narrow512.compactMembers, true);
+  assert.equal(narrow512.showLedgerChip, true);
+  assert.equal(narrow512.hasFoldedSummary, true);
+
+  // Ultra-narrow (400px): folds avatars too, still keeps high-signal ledger alert chip next to readable title
+  const ultraNarrow400 = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 400 });
+  assert.equal(ultraNarrow400.density, "narrow");
+  assert.equal(ultraNarrow400.showMembers, false);
+  assert.equal(ultraNarrow400.showLedgerChip, true);
+
+  // Extreme narrow (280px): folds final alert chip into `⋮` so title remains legible
+  const extremeNarrow = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 280 });
+  assert.equal(extremeNarrow.density, "narrow");
+  assert.equal(extremeNarrow.showLedgerChip, false);
+  assert.equal(extremeNarrow.showSubtasksChip, false);
+  assert.equal(extremeNarrow.hasFoldedSummary, true);
+
+  // Simple task with few chips does NOT unnecessarily hide status/members at 512px
+  const simpleTask512 = resolveMatterHeaderLayout({
+    mainHeadWidth: 512,
+    sideOpen: false,
+    hasLeadingControl: true,
+    hasProjectCrumb: false,
+    hasStatusPill: true,
+    memberCount: 1,
+    hasSubtasks: false,
+    hasLedgerChip: false,
+    pluginBadgeCount: 0,
+    pluginActionCount: 0,
+    hasWikiButton: false,
+  });
+  assert.equal(simpleTask512.density, "wide");
+  assert.equal(simpleTask512.compact, false);
+  assert.equal(simpleTask512.showStatusPill, true);
+  assert.equal(simpleTask512.showMembers, true);
+  assert.equal(simpleTask512.hasFoldedSummary, false);
+});
+
+test("header overlap guardrails clip horizontal overflow safely without clipping ext-switcher menu and cap plugin badges", () => {
+  const deskShellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
+  const pluginCss = fs.readFileSync(path.join(repoRoot, "src/panels/plugin-surfaces.css"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const actionBarSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DeskHeaderActionBar.tsx"), "utf8");
+
+  assert.match(deskShellCss, /\.pp-shell-title-group:not\(:has\(\.pp-ext-switcher-menu\)\)\s*\{\s*overflow-x:\s*clip;\s*overflow-y:\s*visible;\s*\}/);
+  assert.match(deskShellCss, /\.pp-shell-main-head\[data-compact="true"\] \.pp-shell-drag-spacer\s*\{\s*min-width:\s*0;\s*\}/);
+  assert.match(pluginCss, /\.pp-shell-header-actions \.kl-plugin-badge\s*\{[\s\S]*?max-width:\s*132px;/);
+  assert.match(pluginCss, /\.pp-shell-header-actions \.kl-plugin-badge > span[\s\S]*?text-overflow:\s*ellipsis;/);
+  assert.match(xraySrc, /resolveMatterHeaderLayout\(/);
+  assert.match(xraySrc, /overflowHeader=\{overflowHeaderNode\}/);
+  assert.match(actionBarSrc, /className="pp-header-menu-summary"/);
 });
