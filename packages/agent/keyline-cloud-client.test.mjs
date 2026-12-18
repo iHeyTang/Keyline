@@ -1255,3 +1255,255 @@ test("KeylineCloudService forces token refresh after repeated WS handshake rejec
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("KeylineCloudService recovers when WebSocket emits error without close during handshake (Node 22 undici behavior)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-node22-ws-error-"));
+  const store = new AgentStore(dir);
+  const { KeylineCloudService } = await import("./keyline-cloud.ts");
+  const keychain = new Map();
+  const sockets = [];
+  let refreshCalls = 0;
+
+  const FakeWs = createControlledFakeWebSocketClass((sock) => {
+    const idx = sockets.length;
+    sockets.push(sock);
+    queueMicrotask(() => {
+      if (sock.readyState !== 0) return;
+      if (idx === 0) {
+        // Exact Node 22 undici bug on HTTP 502 / ECONNREFUSED: emits only `error` with readyState === 0 and never emits `close`
+        sock.dispatchEvent(new Event("error"));
+        return;
+      }
+      if (idx === 1) {
+        // Standard runtime behavior: emits `error` followed immediately by `close` (must not double-count or double-schedule)
+        sock.dispatchEvent(new Event("error"));
+        sock.triggerClose(1006, "");
+        return;
+      }
+      sock.triggerOpen();
+      sock.triggerMessage({ type: "welcome", devices: [], latestSyncSeq: 1 });
+    });
+  });
+
+  const service = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => keychain.get(k) ?? null,
+      set: async (k, v) => { keychain.set(k, v); },
+      delete: async (k) => { keychain.delete(k); },
+    },
+    webSocketCtor: FakeWs,
+    wsReconnectDelaysMs: [15, 15, 15],
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith("/v1/auth/email/verify")) {
+        return new Response(JSON.stringify({
+          ok: true,
+          user: { id: "u1", email: "dev@keyline.ai", displayName: "Dev", plan: "beta", region: "cn-hangzhou" },
+          device: { deviceId: "dev-1", name: "Mac" },
+          tokens: { accessToken: "tok-v1", refreshToken: "ref-v1", expiresAt: Date.now() + 900_000 },
+          regionRouting: {
+            region: "cn-hangzhou",
+            apiBaseUrl: "https://cloud.test",
+            wsUrl: "wss://cloud.test/v1/ws",
+            storageEndpoint: "https://cloud.test/v1/storage/local",
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.endsWith("/v1/auth/refresh")) {
+        refreshCalls += 1;
+        return new Response(JSON.stringify({
+          ok: true,
+          user: { id: "u1", email: "dev@keyline.ai", displayName: "Dev", plan: "beta", region: "cn-hangzhou" },
+          device: { deviceId: "dev-1", name: "Mac" },
+          tokens: { accessToken: "tok-v2", refreshToken: "ref-v2", expiresAt: Date.now() + 900_000 },
+          regionRouting: {
+            region: "cn-hangzhou",
+            apiBaseUrl: "https://cloud.test",
+            wsUrl: "wss://cloud.test/v1/ws",
+            storageEndpoint: "https://cloud.test/v1/storage/local",
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true, devices: [] }), { status: 200 });
+    },
+  });
+
+  try {
+    await service.verifyEmailCode({ email: "dev@keyline.ai", code: "123456", serverUrl: "https://cloud.test" });
+    await waitUntil(() => sockets.length === 3 && service.getStatusSnapshot().wsStatus === "connected", 2500);
+    assert.equal(sockets[0].readyState, 0);
+    assert.equal(refreshCalls, 1);
+    assert.ok(sockets[2].url.includes("token=tok-v2"));
+  } finally {
+    service.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("KeylineCloudService recovers from real HTTP 502 handshake responses over native WebSocket", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-real-502-ws-"));
+  const store = new AgentStore(dir);
+  const { KeylineCloudService } = await import("./keyline-cloud.ts");
+  const keychain = new Map();
+  let upgradeAttempts = 0;
+  const openServerSockets = new Set();
+
+  function sendWsTextFrame(sock, text) {
+    const payload = Buffer.from(text, "utf8");
+    const header = Buffer.from([0x81, payload.byteLength]);
+    sock.write(Buffer.concat([header, payload]));
+  }
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith("/v1/ws")) {
+      res.writeHead(502);
+      res.end("Bad Gateway");
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  server.on("upgrade", (req, socket) => {
+    upgradeAttempts += 1;
+    if (upgradeAttempts <= 2) {
+      socket.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway");
+      socket.end();
+      return;
+    }
+    openServerSockets.add(socket);
+    socket.on("close", () => openServerSockets.delete(socket));
+    const key = String(req.headers["sec-websocket-key"] || "");
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    sendWsTextFrame(socket, JSON.stringify({ type: "welcome", devices: [], latestSyncSeq: 1 }));
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const wsUrl = `ws://127.0.0.1:${port}/v1/ws`;
+
+  const service = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => keychain.get(k) ?? null,
+      set: async (k, v) => { keychain.set(k, v); },
+      delete: async (k) => { keychain.delete(k); },
+    },
+    wsReconnectDelaysMs: [25, 25, 25],
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith("/v1/auth/email/verify") || url.endsWith("/v1/auth/refresh")) {
+        return new Response(JSON.stringify({
+          ok: true,
+          user: { id: "u1", email: "dev@keyline.ai", displayName: "Dev", plan: "beta", region: "cn-hangzhou" },
+          device: { deviceId: "dev-1", name: "Mac" },
+          tokens: { accessToken: "tok-live", refreshToken: "ref-live", expiresAt: Date.now() + 900_000 },
+          regionRouting: {
+            region: "cn-hangzhou",
+            apiBaseUrl: baseUrl,
+            wsUrl,
+            storageEndpoint: `${baseUrl}/v1/storage/local`,
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true, devices: [] }), { status: 200 });
+    },
+  });
+
+  try {
+    await service.verifyEmailCode({ email: "dev@keyline.ai", code: "123456", serverUrl: baseUrl });
+    await waitUntil(() => upgradeAttempts >= 3 && service.getStatusSnapshot().wsStatus === "connected", 4000);
+    assert.equal(upgradeAttempts, 3);
+    assert.equal(service.getStatusSnapshot().wsStatus, "connected");
+  } finally {
+    service.close();
+    for (const s of openServerSockets) {
+      try { s.destroy(); } catch {}
+    }
+    await new Promise((resolve) => server.close(resolve));
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("KeylineCloudService aborts stalled CONNECTING socket on timeout and on explicit resetBackoff reconnect", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-connect-timeout-"));
+  const store = new AgentStore(dir);
+  const { KeylineCloudService } = await import("./keyline-cloud.ts");
+  const keychain = new Map();
+  const sockets = [];
+
+  const FakeWs = createControlledFakeWebSocketClass((sock) => {
+    const idx = sockets.length;
+    sockets.push(sock);
+    // Simulate Node 22 undici emitting synchronous `error` before readyState changes when close() is called in CONNECTING
+    const origClose = sock.close.bind(sock);
+    sock.close = (code, reason) => {
+      if (sock.readyState === 0) {
+        sock.dispatchEvent(new Event("error"));
+      }
+      return origClose(code, reason);
+    };
+    if (idx >= 2) {
+      queueMicrotask(() => {
+        if (sock.readyState === 0) {
+          sock.triggerOpen();
+          sock.triggerMessage({ type: "welcome", devices: [], latestSyncSeq: 1 });
+        }
+      });
+    }
+  });
+
+  const service = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => keychain.get(k) ?? null,
+      set: async (k, v) => { keychain.set(k, v); },
+      delete: async (k) => { keychain.delete(k); },
+    },
+    webSocketCtor: FakeWs,
+    wsConnectTimeoutMs: 70,
+    wsReconnectDelaysMs: [20, 20, 20],
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith("/v1/auth/email/verify")) {
+        return new Response(JSON.stringify({
+          ok: true,
+          user: { id: "u1", email: "dev@keyline.ai", displayName: "Dev", plan: "beta", region: "cn-hangzhou" },
+          device: { deviceId: "dev-1", name: "Mac" },
+          tokens: { accessToken: "tok-live", refreshToken: "ref-live", expiresAt: Date.now() + 900_000 },
+          regionRouting: {
+            region: "cn-hangzhou",
+            apiBaseUrl: "https://cloud.test",
+            wsUrl: "wss://cloud.test/v1/ws",
+            storageEndpoint: "https://cloud.test/v1/storage/local",
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true, devices: [] }), { status: 200 });
+    },
+  });
+
+  try {
+    await service.verifyEmailCode({ email: "dev@keyline.ai", code: "123456", serverUrl: "https://cloud.test" });
+    // Socket 0 hangs -> connect timeout aborts it and schedules Socket 1
+    await waitUntil(() => sockets.length === 2, 2000);
+    assert.equal(sockets[0].closedWith?.code, 4000);
+    // Socket 1 also hangs -> explicit resetBackoff reconnect (Refresh button) immediately aborts it and opens Socket 2
+    await service.connectRealtime({ resetBackoff: true });
+    await waitUntil(() => sockets.length === 3 && service.getStatusSnapshot().wsStatus === "connected", 2000);
+    assert.equal(sockets[1].closedWith?.code, 1000);
+    assert.equal(service.getStatusSnapshot().wsStatus, "connected");
+  } finally {
+    service.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

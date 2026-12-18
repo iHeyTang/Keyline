@@ -305,3 +305,41 @@ test("web tauri-core-shim returns full CloudStatusSnapshotView for cloud_approva
     env.restore();
   }
 });
+
+test("CloudWebBridge recovers when WebSocket emits onerror without onclose during handshake", async () => {
+  const sockets = [];
+  const env = installMockBrowserEnv({
+    onCreateSocket: (sock) => {
+      const idx = sockets.length;
+      sockets.push(sock);
+      queueMicrotask(() => {
+        if (sock.readyState !== 0) return;
+        if (idx === 0) {
+          sock.onerror?.(new Event("error"));
+          return;
+        }
+        sock.triggerOpen();
+      });
+    },
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+  });
+
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify({
+      user: { id: "u1", email: "phone@keyline.ai", displayName: "Phone", plan: "beta", region: "cn-hangzhou" },
+      deviceId: "web_iphone_3",
+      deviceName: "iPhone 浏览器",
+      accessToken: "tok-valid",
+      refreshToken: "ref-valid",
+      expiresAt: Date.now() + 900_000,
+    }));
+
+    const bridge = new CloudWebBridge();
+    bridge.connectRealtime();
+    await waitUntil(() => sockets.length === 2 && bridge.getSnapshot().wsStatus === "connected", 4000);
+    assert.equal(bridge.getSnapshot().wsStatus, "connected");
+    bridge.disconnectRealtime();
+  } finally {
+    env.restore();
+  }
+});
