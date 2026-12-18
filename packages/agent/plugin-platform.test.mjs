@@ -114,6 +114,64 @@ test("validateKeylinePluginManifest validates unified .kplugin connector manifes
   }), /kind: "plugin"/);
 });
 
+test("managed sidecars start on enable and stop before the plugin is disabled", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-managed-sidecar-"));
+  const packageDir = join(root, "package");
+  mkdirSync(join(packageDir, "bin"), { recursive: true });
+  const slug = "managed-test-sidecar";
+  writeFileSync(join(packageDir, "manifest.json"), JSON.stringify({
+    schemaVersion: 1, kind: "plugin", slug, name: "Managed Sidecar", version: "1.0.0",
+    category: "Test", tagline: "Lifecycle fixture",
+    runtime: {
+      mode: "daemon", transport: "stdio", entry: "plugin.mjs",
+      permissions: ["process:sidecar"], startOnEnable: true,
+      sidecar: { command: "bin/helper" },
+    },
+    contributes: {},
+  }));
+  writeFileSync(join(packageDir, "bin", "helper"), "#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n", { mode: 0o755 });
+  writeFileSync(join(packageDir, "plugin.mjs"), `
+import { createInterface } from "node:readline";
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }));
+  if (message.method === "plugin.shutdown") break;
+}
+`);
+  const dataDir = join(root, "agent");
+  const registry = new KeylinePluginRegistry({ dataDir });
+  let restarted;
+  t.after(async () => {
+    await restarted?.stopAll();
+    await registry.stopAll();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const untilRunning = async (service) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const status = await service.getSidecarStatus(slug);
+      assert.equal(status.lastError, undefined);
+      if (status.running && status.pid) return status.pid;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    assert.fail("Managed native sidecar did not start");
+  };
+
+  await registry.importPlugin({ directoryPath: packageDir, enable: true });
+  const first = await untilRunning(registry);
+  await registry.togglePlugin(slug, false);
+  assert.throws(() => process.kill(first, 0), { code: "ESRCH" });
+  await registry.togglePlugin(slug, true);
+  const second = await untilRunning(registry);
+  assert.notEqual(second, first);
+  await registry.stopAll();
+
+  restarted = new KeylinePluginRegistry({ dataDir });
+  restarted.loadInstalledPlugins();
+  await untilRunning(restarted);
+});
+
 test("Stage 1 end-to-end: Keyline-Worktree-Env isolates scope, keeps copied .env out of Diff, propagates ports, and runs teardown", async (t) => {
   const pluginDir = resolveSiblingPluginDir(
     "Keyline-Worktree-Env",

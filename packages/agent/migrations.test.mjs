@@ -176,7 +176,7 @@ test("v11 upgrade retires the builtin clipboard tool and preserves unrelated pin
   store.db.prepare(`INSERT INTO tool_registry (id, slug, title, source_kind, created_at, updated_at)
     VALUES (?, ?, 'Clipboard History', 'builtin', 1, 1)`).run(toolId, toolId);
   store.workspace.setLauncherPins([toolId, "keep-this-pin"]);
-  store.db.exec("DELETE FROM schema_migrations WHERE version = 12; PRAGMA user_version = 11;");
+  store.db.exec("DELETE FROM schema_migrations WHERE version >= 12; PRAGMA user_version = 11;");
   store.close();
 
   const upgraded = new AgentStore(dir);
