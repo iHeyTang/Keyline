@@ -12,6 +12,7 @@ import {
   computeMobileSheetStatusBarColor,
   describeMobileMatterStatus,
   detectMobileInstallEnvironment,
+  extractHandoffCodeFromText,
   filterMobileMatters,
   formatMobileBytes,
   formatMobileTime,
@@ -85,6 +86,8 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(tasksSrc, /MatterStatusGlyph/, "mobile tasks list must reuse Desktop MatterStatusGlyph");
   const primitivesSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePrimitives.tsx"), "utf8");
   const approvalsTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileApprovalsTab.tsx"), "utf8");
+  const authGateSrc = fs.readFileSync(path.join(repoRoot, "src/web/WebAuthGate.tsx"), "utf8");
+  const mobileAppSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileWorkbenchApp.tsx"), "utf8");
   const partnerAvatarCss = fs.readFileSync(path.join(repoRoot, "src/panels/partner-avatar.css"), "utf8");
   const themeRuntimeSrc = fs.readFileSync(path.join(repoRoot, "src/shared/theme-runtime.ts"), "utf8");
   assert.match(mobileCss, /\.m-tabbar\b/);
@@ -98,6 +101,9 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(partnerAvatarCss, /grid-template-rows:\s*100%/, "PartnerAvatar grid must lock row height so children cannot compress the Mofli canvas");
   assert.match(approvalsTabSrc, /MobileBottomSheet/, "Approvals tab must list compact rows and open details in a Bottom Sheet on demand");
   assert.match(approvalsTabSrc, /m-flat-list/, "Approvals tab must render a compact flat list instead of expanded detail cards");
+  assert.match(authGateSrc, /showPreLoginInstallCard/, "Login gate must surface Add-to-Home-Screen guide before mobile browser users sign in");
+  assert.match(authGateSrc, /redeemHandoffCode/, "Login gate must support 60s one-time handoff code sign-in");
+  assert.doesNotMatch(mobileAppSrc, /MobileInstallBanner/, "Authenticated mobile workspace must not repeat the top install banner");
   assert.match(mobileCss, /\.m-navbar\b/);
   assert.match(mobileCss, /\.m-sheet\b/);
   assert.match(mobileCss, /\.m-pushed-page\b/);
@@ -233,6 +239,11 @@ test("mobile formatting and URL sanitization helpers handle edge cases safely", 
   assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", false), "ios_safari");
   assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.0.0 Mobile/15E148 Safari/604.1", false), "ios_other");
   assert.equal(detectMobileInstallEnvironment("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36", false), "android_browser");
+  assert.equal(extractHandoffCodeFromText("KL-A7K9-M4P2"), "KL-A7K9-M4P2");
+  assert.equal(extractHandoffCodeFromText("  kl a7k9 m4p2  "), "KL-A7K9-M4P2");
+  assert.equal(extractHandoffCodeFromText("A7K9M4P2"), "KL-A7K9-M4P2");
+  assert.equal(extractHandoffCodeFromText("口令：KL-A7K9-M4P2（60秒内有效）"), "KL-A7K9-M4P2");
+  assert.equal(extractHandoffCodeFromText("not-a-code"), null);
 });
 
 test("legacy shared mobile drawer helpers remain intact for desktop components", () => {

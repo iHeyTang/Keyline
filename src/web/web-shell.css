@@ -399,6 +399,140 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   text-wrap: pretty;
 }
 
+/* Pre-login Add-to-Home-Screen Guide Card (Mobile Browser Only) */
+.kl-web-install-tip {
+  padding: 12px 13px;
+  border-radius: 13px;
+  background: var(--pp-surface-subtle, var(--keyline-surface-sidebar, #f4f4f6));
+  border: 0.5px solid var(--pp-hairline-strong, rgb(0 0 0 / 10%));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kl-web-install-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kl-web-install-tip-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kl-web-install-tip-copy strong {
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--keyline-text-primary, #18191c);
+  line-height: 1.35;
+}
+
+.kl-web-install-tip-copy p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary, #6b7280);
+}
+
+.kl-web-install-tip-btn {
+  appearance: none;
+  flex: none;
+  border: 0;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--keyline-accent, #007aff);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.kl-web-install-tip-btn:active {
+  opacity: 0.82;
+}
+
+.kl-web-install-steps {
+  margin: 0;
+  padding: 10px 0 0;
+  list-style: none;
+  border-top: 0.5px solid var(--pp-hairline, rgb(0 0 0 / 8%));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kl-web-install-steps li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--keyline-text-primary, #18191c);
+}
+
+.kl-web-install-step-ico {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--pp-window-bg, var(--keyline-surface-dialog, #ffffff));
+  border: 0.5px solid var(--pp-hairline-strong, rgb(0 0 0 / 10%));
+  color: var(--keyline-accent, #007aff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Auth Mode Segmented Tabs (Email OTP vs 60s Handoff Sync Code) */
+.kl-web-auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--pp-surface-subtle, var(--keyline-surface-sidebar, #f2f2f5));
+}
+
+.kl-web-auth-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  height: 34px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--keyline-text-secondary, #6b7280);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.kl-web-auth-tab.is-active {
+  background: var(--pp-window-bg, var(--keyline-surface-dialog, #ffffff));
+  color: var(--keyline-text-primary, #18191c);
+  font-weight: 640;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 5%);
+}
+
+.kl-web-handoff-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary, #6b7280);
+}
+
+.kl-web-handoff-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  letter-spacing: 0.08em;
+  font-weight: 620;
+}
+
 @media (max-width: 600px) {
   .kl-web-auth-center {
     align-items: flex-start;

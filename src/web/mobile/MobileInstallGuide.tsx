@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useI18n } from "../../shared/i18n.ts";
+import { cloudBridge } from "../cloud-bridge.ts";
 import {
   detectMobileInstallEnvironment,
-  dismissMobileInstallBanner,
-  isMobileInstallBannerDismissed,
   type MobileInstallEnvironment,
-} from "./mobile-helpers.ts";
+} from "../mobile-install-env.ts";
 import { MobileBottomSheet } from "./MobilePrimitives.tsx";
 
 interface BeforeInstallPromptEvent extends Event {
@@ -16,18 +15,15 @@ interface BeforeInstallPromptEvent extends Event {
 export interface MobilePwaInstallGuideState {
   env: MobileInstallEnvironment;
   isStandalone: boolean;
-  showBanner: boolean;
   canNativeInstall: boolean;
   sheetOpen: boolean;
   openGuide: () => void;
   closeGuide: () => void;
-  dismissBanner: () => void;
   triggerNativeInstall: () => Promise<boolean>;
 }
 
 export function useMobilePwaInstallGuide(): MobilePwaInstallGuideState {
   const [env, setEnv] = useState<MobileInstallEnvironment>(() => detectMobileInstallEnvironment());
-  const [dismissed, setDismissed] = useState<boolean>(() => isMobileInstallBannerDismissed());
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -75,11 +71,6 @@ export function useMobilePwaInstallGuide(): MobilePwaInstallGuideState {
     }
   }, [deferredPrompt]);
 
-  const dismissBanner = useCallback(() => {
-    dismissMobileInstallBanner();
-    setDismissed(true);
-  }, []);
-
   const openGuide = useCallback(() => {
     setSheetOpen(true);
   }, []);
@@ -93,12 +84,10 @@ export function useMobilePwaInstallGuide(): MobilePwaInstallGuideState {
   return {
     env,
     isStandalone,
-    showBanner: !isStandalone && !dismissed,
     canNativeInstall: deferredPrompt !== null,
     sheetOpen,
     openGuide,
     closeGuide,
-    dismissBanner,
     triggerNativeInstall,
   };
 }
@@ -176,60 +165,166 @@ function DoneCheckCircleIcon() {
   );
 }
 
-export function MobileInstallBanner({
-  guide,
+export function MobileHandoffCodePanel({
+  active,
+  onToast,
 }: {
-  guide: MobilePwaInstallGuideState;
+  active: boolean;
+  onToast?: (text: string, tone?: "info" | "ok" | "error") => void;
 }) {
   const { tr } = useI18n();
-  if (!guide.showBanner) return null;
+  const [code, setCode] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<number>(0);
+  const [remainingSec, setRemainingSec] = useState<number>(0);
+  const [generating, setGenerating] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-  const isInApp = guide.env === "in_app_browser";
+  useEffect(() => {
+    if (!active) {
+      setCode(null);
+      setExpiresAt(0);
+      setRemainingSec(0);
+      setCopied(false);
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!expiresAt) return;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      setRemainingSec(left);
+      if (left <= 0) {
+        setCode(null);
+        setExpiresAt(0);
+        setCopied(false);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [expiresAt]);
+
+  const copyText = useCallback(async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to manual fallback
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const handleGenerate = async () => {
+    if (generating) return;
+    setGenerating(true);
+    try {
+      const res = await cloudBridge.createHandoffCode();
+      setCode(res.code);
+      setExpiresAt(res.expiresAt);
+      setRemainingSec(res.expiresInSeconds);
+      const didCopy = await copyText(res.code);
+      setCopied(didCopy);
+      onToast?.(
+        didCopy
+          ? tr("已生成并复制 60 秒同步口令", "60s sync code copied")
+          : tr("已生成 60 秒同步口令，请轻点复制", "60s sync code generated"),
+        "ok",
+      );
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : tr("生成口令失败，请稍后重试", "Failed to generate sync code"),
+        "error",
+      );
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleCopyAgain = async () => {
+    if (!code) return;
+    const ok = await copyText(code);
+    setCopied(ok);
+    onToast?.(
+      ok ? tr("同步口令已复制", "Sync code copied") : tr("请长按上方口令手动复制", "Long-press the code to copy"),
+      ok ? "ok" : "info",
+    );
+  };
 
   return (
-    <div className="m-install-banner" role="region" aria-label={tr("添加到手机桌面", "Add to Home Screen")}>
-      <KeylineAppMark size={30} />
-      <div className="m-install-banner-copy">
-        <div className="m-install-banner-title">
-          {tr("添加到手机桌面", "Add Keyline to Home Screen")}
-        </div>
-        <div className="m-install-banner-sub">
-          {isInApp
-            ? tr("建议先在系统浏览器中打开再添加到桌面", "Open in Safari/browser first to install")
-            : tr("全屏独立启动 · 像原生 App 一样顺滑", "Launch full-screen with a native app feel")}
-        </div>
+    <div className="m-handoff-panel">
+      <div className="m-handoff-head">
+        <strong>{tr("60 秒免验证同步口令", "60s One-Time Sync Code")}</strong>
+        {code && remainingSec > 0 && (
+          <span className="m-pill is-info">{tr("{n}s 后失效", "{n}s left", { n: remainingSec })}</span>
+        )}
       </div>
-      <div className="m-install-banner-actions">
+      <p className="m-handoff-desc">
+        {tr(
+          "因为 iPhone 桌面应用与浏览器数据隔离，可先生成一次性口令；打开桌面 Keyline 后切到「60 秒口令快登」粘贴即可免收验证码直接进入。",
+          "iOS Home Screen apps use isolated storage. Generate a one-time code, open Keyline from your Home Screen, and paste it under “60s Sync Code”.",
+        )}
+      </p>
+
+      {code ? (
+        <div className="m-handoff-code-box">
+          <div className="m-handoff-code-value" aria-label={tr("一次性同步口令", "One-time sync code")}>
+            {code}
+          </div>
+          <div className="m-handoff-code-actions">
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              onClick={() => { void handleCopyAgain(); }}
+            >
+              {copied ? tr("已复制口令", "Copied") : tr("复制口令", "Copy Code")}
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              disabled={generating}
+              onClick={() => { void handleGenerate(); }}
+            >
+              {generating ? <span className="m-spinner is-sm" /> : tr("重新生成", "Regenerate")}
+            </button>
+          </div>
+        </div>
+      ) : (
         <button
           type="button"
-          className="m-install-banner-cta"
-          onClick={() => {
-            if (guide.canNativeInstall) {
-              void guide.triggerNativeInstall();
-            } else {
-              guide.openGuide();
-            }
-          }}
+          className="m-btn m-btn-primary m-btn-sm m-btn-block"
+          disabled={generating}
+          onClick={() => { void handleGenerate(); }}
         >
-          {guide.canNativeInstall ? tr("安装", "Install") : tr("去添加", "Guide")}
+          {generating
+            ? <span className="m-spinner is-sm" />
+            : tr("生成并复制 60 秒同步口令", "Generate & Copy 60s Sync Code")}
         </button>
-        <button
-          type="button"
-          className="m-install-banner-close"
-          aria-label={tr("暂不提示", "Dismiss")}
-          onClick={guide.dismissBanner}
-        >
-          ×
-        </button>
-      </div>
+      )}
     </div>
   );
 }
 
 export function MobileInstallSheet({
   guide,
+  onToast,
 }: {
   guide: MobilePwaInstallGuideState;
+  onToast?: (text: string, tone?: "info" | "ok" | "error") => void;
 }) {
   const { tr } = useI18n();
 
@@ -244,12 +339,12 @@ export function MobileInstallSheet({
         {
           icon: <SafariCompassIcon />,
           title: tr("选择「在默认浏览器 / Safari 中打开」", "Choose “Open in Safari / Default Browser”"),
-          desc: tr("切换到系统浏览器后即可保留登录态继续操作。", "Switch to your system browser to unlock full-screen install."),
+          desc: tr("切换到系统浏览器后即可添加到手机桌面。", "Switch to your system browser to unlock full-screen install."),
         },
         {
           icon: <AddHomeSquareIcon />,
-          title: tr("选择「添加到主屏幕」", "Tap “Add to Home Screen”"),
-          desc: tr("添加后即可从手机桌面图标一键全屏启动 Keyline。", "Launch Keyline full-screen straight from your Home Screen."),
+          title: tr("选择「添加到主屏幕」后用口令快登", "Add to Home Screen & paste sync code"),
+          desc: tr("打开桌面上的 Keyline 图标，切到「60 秒口令快登」粘贴即可免验证进入。", "Open Keyline from your Home Screen and paste your 60s sync code."),
         },
       ];
     }
@@ -264,12 +359,12 @@ export function MobileInstallSheet({
         {
           icon: <AddHomeSquareIcon />,
           title: tr("向下滑动并轻点「添加到主屏幕」", "Scroll down and tap “Add to Home Screen”"),
-          desc: tr("在操作菜单中找到带「+」号的添加到主屏幕选项。", "Select “Add to Home Screen” in the share sheet."),
+          desc: tr("轻点右上角「添加」，桌面上会生成 Keyline 独立应用图标。", "Tap Add to create the standalone Keyline app on your Home Screen."),
         },
         {
           icon: <DoneCheckCircleIcon />,
-          title: tr("轻点右上角「添加」完成安装", "Tap “Add” in the top-right corner"),
-          desc: tr("回到手机桌面点击 Keyline 图标，即可无地址栏全屏使用。", "Open Keyline from your Home Screen for a full-screen experience."),
+          title: tr("打开桌面 Keyline，粘贴同步口令进入", "Open Keyline & paste your sync code"),
+          desc: tr("在登录页切到「60 秒口令快登」点「一键粘贴」，无需再收邮箱验证码。", "Switch to “60s Sync Code” on the sign-in screen and tap Paste."),
         },
       ];
     }
@@ -283,8 +378,8 @@ export function MobileInstallSheet({
         },
         {
           icon: <AddHomeSquareIcon />,
-          title: tr("选择「添加到主屏幕」", "Choose “Add to Home Screen”"),
-          desc: tr("确认名称后轻点「添加」，即可在桌面生成独立应用图标。", "Confirm and tap Add to create a standalone Home Screen app."),
+          title: tr("选择「添加到主屏幕」并粘贴口令进入", "Add to Home Screen & paste sync code"),
+          desc: tr("打开桌面上的 Keyline 图标，在「60 秒口令快登」粘贴刚复制的口令即可。", "Open Keyline from your Home Screen and paste your 60s sync code."),
         },
       ];
     }
@@ -306,7 +401,8 @@ export function MobileInstallSheet({
   return (
     <MobileBottomSheet
       open={guide.sheetOpen}
-      title={tr("添加到手机桌面", "Add to Home Screen")}
+      title={tr("添加到桌面并同步登录", "Add to Home Screen & Sync")}
+      tall
       onClose={guide.closeGuide}
       footer={
         guide.canNativeInstall ? (
@@ -336,6 +432,10 @@ export function MobileInstallSheet({
         </div>
       </div>
 
+      {!guide.canNativeInstall && (
+        <MobileHandoffCodePanel active={guide.sheetOpen} onToast={onToast} />
+      )}
+
       <ol className="m-install-steps">
         {steps.map((step, idx) => (
           <li key={step.title} className="m-install-step">
@@ -352,6 +452,36 @@ export function MobileInstallSheet({
           </li>
         ))}
       </ol>
+    </MobileBottomSheet>
+  );
+}
+
+export function MobileHandoffSheet({
+  open,
+  onClose,
+  onToast,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onToast?: (text: string, tone?: "info" | "ok" | "error") => void;
+}) {
+  const { tr } = useI18n();
+  return (
+    <MobileBottomSheet
+      open={open}
+      title={tr("同步登录到新设备", "Sync Login to Another Device")}
+      onClose={onClose}
+      footer={
+        <button
+          type="button"
+          className="m-btn m-btn-secondary m-btn-block"
+          onClick={onClose}
+        >
+          {tr("关闭", "Close")}
+        </button>
+      }
+    >
+      <MobileHandoffCodePanel active={open} onToast={onToast} />
     </MobileBottomSheet>
   );
 }

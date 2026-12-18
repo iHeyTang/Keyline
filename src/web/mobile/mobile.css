@@ -2453,6 +2453,64 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-text-2);
 }
 
+/* ---------- 60s One-Time Handoff Sync Code Panel ---------- */
+.m-handoff-panel {
+  padding: 13px 14px;
+  border-radius: var(--m-radius-card);
+  background: var(--m-surface-subtle);
+  border: 0.5px solid var(--m-hairline-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.m-handoff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.m-handoff-head strong {
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--m-text);
+}
+
+.m-handoff-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--m-text-2);
+}
+
+.m-handoff-code-box {
+  padding: 12px;
+  border-radius: var(--m-radius-md);
+  background: var(--m-canvas);
+  border: 0.5px solid var(--m-hairline-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.m-handoff-code-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--m-text);
+  user-select: all;
+}
+
+.m-handoff-code-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
 /* ---------- Matter Overview & Subtasks ---------- */
 .m-subtask-row {
   display: flex;
