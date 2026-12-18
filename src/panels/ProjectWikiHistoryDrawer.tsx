@@ -291,8 +291,11 @@ export function ProjectWikiHistoryDrawer({
                       {formatWikiActorLabel(rev.actorType, tr)}
                     </span>
                     {rev.trustLevel === 3 && (
-                      <span className="pw-rev-trust" title={tr("L3 高权威锁定保护", "L3 Protected")}>
-                        L3
+                      <span
+                        className="pw-rev-trust"
+                        title={tr("人工编辑或批准过的内容，后台自动整理不会静默覆盖", "User-confirmed content protected from silent background overwrites")}
+                      >
+                        {tr("人工确认", "Protected")}
                       </span>
                     )}
                     <span className="pw-rev-time">{formatRevTime(rev.createdAt)}</span>
@@ -385,7 +388,7 @@ export function ProjectWikiHistoryDrawer({
                 </div>
                 <div className="pw-audit-metric">
                   <strong>{auditReport.lockedL3Docs}</strong>
-                  <span>{tr("L3 锁定", "L3 Locked")}</span>
+                  <span>{tr("受保护文档", "Protected Docs")}</span>
                 </div>
               </div>
 

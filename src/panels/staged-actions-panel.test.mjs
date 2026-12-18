@@ -144,4 +144,76 @@ test("StagedActionsPanel aligns width and centering with other MatterXrayView co
     css,
     /\.pp-ws-split-preview\s+\.pp-xray-embedded\s+\.pp-task-thread-composer\s+\.pp-staged-card\s*\{[^}]*max-width:\s*820px;/s,
   );
+
+  // MatterWikiReceiptBar must share the exact same composer dock width & centering rules
+  // and must only show committed revisions (never duplicate pending proposals above StagedActionsPanel).
+  const wikiCss = readFileSync(path.join(REPO_ROOT, "src/panels/project-wiki.css"), "utf8");
+  const receiptSrc = readFileSync(path.join(REPO_ROOT, "src/panels/MatterWikiReceiptBar.tsx"), "utf8");
+  assert.match(wikiCss, /\.pw-matter-receipt\s*\{[^}]*box-sizing:\s*border-box/s);
+  assert.match(
+    wikiCss,
+    /\.pp-task-thread-composer\s+\.pw-matter-receipt\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*820px;[^}]*margin:\s*0 auto 8px;/s,
+  );
+  assert.doesNotMatch(receiptSrc, /pendingProposals/);
+});
+
+test("StagedActionsPanel renders inline diff summary, stats, protected section notice, and content editing for project_wiki_write proposals", async (t) => {
+  const { StagedActionsPanel, extractWikiStagedDetails } = await loadStagedActionsModule(t);
+
+  const proposalAction = {
+    id: "act-wiki-1",
+    orgId: "org-1",
+    matterId: "matter-1",
+    actionType: "project_wiki_write",
+    title: "资料库修订提案：wiki/decisions.md",
+    summary: "补充三端原生 App 集成的旧包兼容行为与分站验收口径。",
+    params: {
+      projectId: "proj-1",
+      relativePath: "wiki/decisions.md",
+      content: "# 决策记录\n\n## 分站验收口径\n- 国内站与国际站分开回归\n- 旧包需兼容降级",
+      baseSeq: 3,
+      source: "wiki_trust_guard",
+      conflictedHeadings: ["分站验收口径"],
+      unifiedDiff: [
+        "--- wiki/decisions.md (v3)",
+        "+++ wiki/decisions.md (proposed)",
+        "@@ -2,3 +2,4 @@",
+        " ## 分站验收口径",
+        "-- 原有单站口径",
+        "+- 国内站与国际站分开回归",
+        "+- 旧包需兼容降级",
+      ].join("\n"),
+    },
+    status: "staged",
+    selected: true,
+    createdAt: "2026-12-18T00:00:00Z",
+    updatedAt: "2026-12-18T00:00:00Z",
+  };
+
+  const details = extractWikiStagedDetails(proposalAction);
+  assert.ok(details);
+  assert.equal(details.isTrustProtected, true);
+  assert.equal(details.baseSeq, 3);
+  assert.equal(details.addedLines, 2);
+  assert.equal(details.removedLines, 1);
+  assert.deepEqual(details.conflictedHeadings, ["分站验收口径"]);
+  assert.equal(details.highlights.length, 3);
+
+  const html = renderToStaticMarkup(
+    React.createElement(StagedActionsPanel, {
+      standaloneAction: proposalAction,
+      onOpenLink: () => {},
+    }),
+  );
+  assert.match(html, /写入项目资料库/);
+  assert.match(html, /触及人工确认内容/);
+  assert.match(html, /v3/);
+  assert.match(html, /\+2/);
+  assert.match(html, /-1/);
+  assert.match(html, /涉及受保护章节：分站验收口径/);
+  assert.match(html, /国内站与国际站分开回归/);
+  assert.match(html, /查看变更/);
+  assert.match(html, /打开文档/);
+  assert.match(html, /编辑正文/);
+  assert.doesNotMatch(html, /编辑参数/);
 });

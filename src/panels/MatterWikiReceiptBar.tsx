@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
-import type { StagedActionRecord, WikiRevisionRecord } from "../../packages/agent/protocol.ts";
+import type { WikiRevisionRecord } from "../../packages/agent/protocol.ts";
 import { useI18n } from "../shared/i18n";
 import { UnifiedDiffView, type WikiDiffRpcResponse, type WikiHistoryRpcResponse } from "./ProjectWikiHistoryDrawer";
 import "./project-wiki.css";
@@ -27,7 +27,6 @@ export function MatterWikiReceiptBar({
 }) {
   const { tr } = useI18n();
   const [revisions, setRevisions] = useState<WikiRevisionRecord[]>([]);
-  const [proposals, setProposals] = useState<StagedActionRecord[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [diffByKey, setDiffByKey] = useState<Record<string, string>>({});
   const [activeDiffKey, setActiveDiffKey] = useState<string | null>(null);
@@ -38,7 +37,6 @@ export function MatterWikiReceiptBar({
   const load = useCallback(async () => {
     if (!projectId) {
       setRevisions([]);
-      setProposals([]);
       return;
     }
     try {
@@ -47,7 +45,6 @@ export function MatterWikiReceiptBar({
         args: { projectId, matterId, limit: 15 },
       });
       setRevisions((res.revisions ?? []).filter((r) => r.actorType !== "rollback"));
-      setProposals(res.pendingProposals ?? []);
     } catch {
       // Non-fatal
     }
@@ -57,7 +54,10 @@ export function MatterWikiReceiptBar({
     void load();
   }, [load, refreshSeq]);
 
-  if (!projectId || (revisions.length === 0 && proposals.length === 0 && !statusText)) {
+  // Pending revision proposals are rendered inline inside StagedActionsPanel so they are
+  // never duplicated above the confirmation card. This compact receipt bar only appears
+  // when this task has already committed revisions to the Project Library (or just reverted).
+  if (!projectId || (revisions.length === 0 && !statusText)) {
     return null;
   }
 
@@ -128,19 +128,6 @@ export function MatterWikiReceiptBar({
     }
   };
 
-  const handleResolveProposal = async (actionId: string, decision: "approve" | "reject") => {
-    try {
-      await invoke("agent_workspace_rpc", {
-        method: "project_wiki_resolve_proposal",
-        args: { actionId, decision },
-      });
-      onChanged?.();
-      void load();
-    } catch (err) {
-      setStatusText(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   return (
     <div className="pw-matter-receipt" role="region" aria-label={tr("项目资料库变更回执", "Project library change receipt")}>
       <div className="pw-matter-receipt-row">
@@ -151,34 +138,32 @@ export function MatterWikiReceiptBar({
                 "Updated {count} Project Library file(s) ({first} v{seq})",
                 { count: fileList.length, first: fileList[0]!.path, seq: fileList[0]!.seq },
               )
-            : tr(
-                "有 {count} 条待审项目资料库修订提案",
-                "{count} pending Project Library revision proposal(s)",
-                { count: proposals.length },
-              )}
+            : (statusText || tr("项目资料库状态已更新", "Project Library updated"))}
         </span>
         <div className="pw-matter-receipt-actions">
-          <button
-            type="button"
-            className="pw-banner-btn"
-            onClick={() => setExpanded((v) => !v)}
-          >
-            {expanded ? tr("收起", "Hide") : tr("查看变更", "Inspect")}
-          </button>
           {fileList.length > 0 && (
-            <button
-              type="button"
-              className="pw-banner-btn"
-              disabled={undoBusy}
-              onClick={() => { void handleUndoMatter(false); }}
-            >
-              {undoBusy ? tr("撤销中…", "Reverting…") : tr("撤销改动", "Revert")}
-            </button>
+            <>
+              <button
+                type="button"
+                className="pw-banner-btn"
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? tr("收起", "Hide") : tr("查看变更", "Inspect")}
+              </button>
+              <button
+                type="button"
+                className="pw-banner-btn"
+                disabled={undoBusy}
+                onClick={() => { void handleUndoMatter(false); }}
+              >
+                {undoBusy ? tr("撤销中…", "Reverting…") : tr("撤销改动", "Revert")}
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      {statusText && <div className="pw-matter-receipt-note">{statusText}</div>}
+      {statusText && fileList.length > 0 && <div className="pw-matter-receipt-note">{statusText}</div>}
 
       {conflictPaths && conflictPaths.length > 0 && (
         <div className="pw-matter-receipt-conflict">
@@ -200,7 +185,7 @@ export function MatterWikiReceiptBar({
         </div>
       )}
 
-      {expanded && (
+      {expanded && fileList.length > 0 && (
         <div className="pw-matter-receipt-detail">
           {fileList.map((f) => {
             const key = `${f.seq}:${f.path}`;
@@ -231,39 +216,6 @@ export function MatterWikiReceiptBar({
                 {activeDiffKey === key && diffByKey[key] && (
                   <div className="pw-diff-box">
                     <UnifiedDiffView unified={diffByKey[key]!} />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {proposals.map((prop) => {
-            const rel = typeof prop.params?.relativePath === "string" ? prop.params.relativePath : prop.title;
-            const unified = typeof prop.params?.unifiedDiff === "string" ? prop.params.unifiedDiff : "";
-            return (
-              <div key={prop.id} className="pw-matter-receipt-item" data-proposal="true">
-                <div className="pw-matter-receipt-item-head">
-                  <span className="pw-rev-trust">L3</span>
-                  <span>{rel}</span>
-                  <span className="pw-rev-reason">{prop.summary || prop.title}</span>
-                  <button
-                    type="button"
-                    className="pw-banner-btn"
-                    onClick={() => { void handleResolveProposal(prop.id, "approve"); }}
-                  >
-                    {tr("批准合入", "Approve")}
-                  </button>
-                  <button
-                    type="button"
-                    className="pw-banner-btn"
-                    onClick={() => { void handleResolveProposal(prop.id, "reject"); }}
-                  >
-                    {tr("驳回", "Reject")}
-                  </button>
-                </div>
-                {unified && (
-                  <div className="pw-diff-box">
-                    <UnifiedDiffView unified={unified} />
                   </div>
                 )}
               </div>
