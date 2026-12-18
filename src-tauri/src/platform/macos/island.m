@@ -1,8 +1,18 @@
 #import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
+#import <math.h>
+
+// WindowServer normally displays only the foreground application's cursor.
+// Weak-imported optional symbols mirror context/menu_cursor.m so hovering buttons
+// in the passive Dynamic Island displays a crisp pointing-hand cursor without stealing focus.
+extern int CGSMainConnectionID(void) __attribute__((weak_import));
+extern CGError CGSCopyConnectionProperty(int, int, CFStringRef, CFTypeRef *) __attribute__((weak_import));
+extern CGError CGSSetConnectionProperty(int, int, CFStringRef, CFTypeRef) __attribute__((weak_import));
 
 typedef void (*KeylineIslandHoverCallback)(int inside);
+typedef void (*KeylineIslandPointerCallback)(int inside, double local_x, double local_y);
 typedef void (*KeylineIslandOutsideClickCallback)(void);
 typedef void (*KeylineIslandClickExpandCallback)(void);
 
@@ -14,9 +24,19 @@ static double gHitH = 24.0;
 static BOOL gIslandExpanded = NO;
 static BOOL gMouseInside = NO;
 static BOOL gPointerDownInside = NO;
+static BOOL gPointerInteractive = NO;
+static BOOL gCursorOverridden = NO;
+static BOOL gEnabledBackgroundCursor = NO;
+static NSCursor *gPreviousCursor = nil;
+static double gLastPointerX = -10000.0;
+static double gLastPointerY = -10000.0;
+static BOOL gLastPointerInside = NO;
 static id gGlobalMouseMonitor = nil;
 static id gLocalMouseMonitor = nil;
+static id gAppActiveObserver = nil;
+static id gAppResignObserver = nil;
 static KeylineIslandHoverCallback gHoverCallback = NULL;
+static KeylineIslandPointerCallback gPointerCallback = NULL;
 static KeylineIslandOutsideClickCallback gOutsideClickCallback = NULL;
 static KeylineIslandClickExpandCallback gClickExpandCallback = NULL;
 
@@ -115,14 +135,99 @@ static BOOL keylinePointInIslandHitRect(NSPoint mouseScreen) {
     return NSPointInRect(mouseScreen, hitScreen);
 }
 
+static void keylineReleaseBackgroundCursorProperty(void) {
+    if (!gEnabledBackgroundCursor) return;
+    if (CGSMainConnectionID && CGSSetConnectionProperty) {
+        int connection = CGSMainConnectionID();
+        CGSSetConnectionProperty(connection, connection, CFSTR("SetsCursorInBackground"), kCFBooleanFalse);
+    }
+    gEnabledBackgroundCursor = NO;
+}
+
+static void keylineSyncIslandCursor(void) {
+    NSWindow *win = gIslandWindow;
+    BOOL appActive = [NSApp isActive];
+    if (appActive) {
+        keylineReleaseBackgroundCursorProperty();
+    }
+    BOOL wantOverride = gMouseInside
+        && gPointerInteractive
+        && win != nil
+        && win.visible
+        && (!appActive || !win.isKeyWindow);
+
+    if (!wantOverride) {
+        if (gCursorOverridden) {
+            if (NSCursor.currentCursor == NSCursor.pointingHandCursor) {
+                if (gPreviousCursor) {
+                    [gPreviousCursor set];
+                } else {
+                    [[NSCursor arrowCursor] set];
+                }
+            }
+            keylineReleaseBackgroundCursorProperty();
+            gPreviousCursor = nil;
+            gCursorOverridden = NO;
+        }
+        return;
+    }
+
+    if (!appActive) {
+        if (!CGSMainConnectionID || !CGSCopyConnectionProperty || !CGSSetConnectionProperty) return;
+        int connection = CGSMainConnectionID();
+        CFStringRef key = CFSTR("SetsCursorInBackground");
+        CFTypeRef value = NULL;
+        CGSCopyConnectionProperty(connection, connection, key, &value);
+        BOOL alreadyEnabled = value && CFEqual(value, kCFBooleanTrue);
+        if (value) CFRelease(value);
+        if (!alreadyEnabled) {
+            if (CGSSetConnectionProperty(connection, connection, key, kCFBooleanTrue) != kCGErrorSuccess) {
+                return;
+            }
+            gEnabledBackgroundCursor = YES;
+        }
+    }
+    if (!gCursorOverridden) {
+        gPreviousCursor = NSCursor.currentCursor;
+    }
+    [NSCursor.pointingHandCursor set];
+    gCursorOverridden = YES;
+}
+
+static void keylineEmitPointerIfNeeded(BOOL inside, double localX, double localY, BOOL forceSync) {
+    if (!gPointerCallback) return;
+    if (!inside) {
+        if (gLastPointerInside || forceSync) {
+            gLastPointerInside = NO;
+            gLastPointerX = -10000.0;
+            gLastPointerY = -10000.0;
+            gPointerCallback(0, -1.0, -1.0);
+        }
+        return;
+    }
+    BOOL movedEnough = !gLastPointerInside
+        || forceSync
+        || fabs(localX - gLastPointerX) >= 0.75
+        || fabs(localY - gLastPointerY) >= 0.75;
+    if (movedEnough) {
+        gLastPointerInside = YES;
+        gLastPointerX = localX;
+        gLastPointerY = localY;
+        gPointerCallback(1, localX, localY);
+    }
+}
+
 static void keylineUpdateIslandHitState(BOOL forceSync) {
     NSWindow *win = gIslandWindow;
     if (!win || !win.visible) {
         gPointerDownInside = NO;
+        gPointerInteractive = NO;
         if (gMouseInside) {
             gMouseInside = NO;
             if (gHoverCallback) gHoverCallback(0);
         }
+        keylineEmitPointerIfNeeded(NO, -1.0, -1.0, NO);
+        keylineSyncIslandCursor();
         return;
     }
 
@@ -136,8 +241,20 @@ static void keylineUpdateIslandHitState(BOOL forceSync) {
     }
     if (inside != gMouseInside) {
         gMouseInside = inside;
+        if (!inside) {
+            gPointerInteractive = NO;
+        }
         if (gHoverCallback) gHoverCallback(inside ? 1 : 0);
     }
+    if (inside) {
+        NSRect wf = win.frame;
+        double localX = mouse.x - wf.origin.x;
+        double localY = MAX(0.0, NSMaxY(wf) - mouse.y);
+        keylineEmitPointerIfNeeded(YES, localX, localY, forceSync);
+    } else {
+        keylineEmitPointerIfNeeded(NO, -1.0, -1.0, NO);
+    }
+    keylineSyncIslandCursor();
 }
 
 static void keylineEnsureMouseMonitorsInstalled(void) {
@@ -194,16 +311,41 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
             return event;
         }];
     }
+    if (!gAppActiveObserver) {
+        gAppActiveObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSApplicationDidBecomeActiveNotification
+            object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                keylineSyncIslandCursor();
+            }];
+    }
+    if (!gAppResignObserver) {
+        gAppResignObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSApplicationDidResignActiveNotification
+            object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                keylineSyncIslandCursor();
+            }];
+    }
 }
 
 void keyline_island_set_callbacks(
     KeylineIslandHoverCallback hover_cb,
+    KeylineIslandPointerCallback pointer_cb,
     KeylineIslandOutsideClickCallback outside_click_cb,
     KeylineIslandClickExpandCallback click_expand_cb
 ) {
     gHoverCallback = hover_cb;
+    gPointerCallback = pointer_cb;
     gOutsideClickCallback = outside_click_cb;
     gClickExpandCallback = click_expand_cb;
+}
+
+void keyline_island_set_pointer_cursor(int interactive) {
+    gPointerInteractive = interactive != 0;
+    keylineSyncIslandCursor();
 }
 
 void keyline_island_configure_window(void *ns_window_ptr) {
@@ -225,6 +367,7 @@ void keyline_island_configure_window(void *ns_window_ptr) {
     win.hidesOnDeactivate = NO;
     win.excludedFromWindowsMenu = YES;
     win.movableByWindowBackground = NO;
+    win.acceptsMouseMovedEvents = YES;
     win.ignoresMouseEvents = YES;
 
     keylineInstallAcceptsFirstMouseForViewTree(win.contentView);

@@ -170,6 +170,7 @@ fn is_allowed_preview_window(label: &str) -> bool {
             | "context"
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
+            | crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL
     ) || crate::launcher::pinned::is_pinned_tool_label(label)
 }
 
@@ -438,6 +439,7 @@ mod tests {
         assert!(is_allowed_preview_window("launcher"));
         assert!(is_allowed_preview_window("agent-workspace"));
         assert!(is_allowed_preview_window("desktop-pet"));
+        assert!(is_allowed_preview_window("dynamic-island"));
         assert!(is_allowed_preview_window("context"));
         assert!(is_allowed_preview_window("pinned-tool-123"));
         assert!(!is_allowed_preview_window("settings"));

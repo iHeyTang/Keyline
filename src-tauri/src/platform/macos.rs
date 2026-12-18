@@ -435,6 +435,16 @@ extern "C" fn on_island_hover_changed(inside: std::os::raw::c_int) {
     }
 }
 
+extern "C" fn on_island_pointer_moved(inside: std::os::raw::c_int, x: f64, y: f64) {
+    if let Some(app) = ISLAND_APP_HANDLE.get() {
+        let _ = app.emit_to(
+            crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+            "dynamic-island-pointer",
+            serde_json::json!({ "inside": inside != 0, "x": x, "y": y }),
+        );
+    }
+}
+
 extern "C" fn on_island_outside_click() {
     if let Some(app) = ISLAND_APP_HANDLE.get() {
         let _ = app.emit_to(
@@ -462,6 +472,7 @@ pub fn configure_dynamic_island_window(window: &tauri::WebviewWindow) -> tauri::
         unsafe {
             keyline_island_set_callbacks(
                 on_island_hover_changed,
+                on_island_pointer_moved,
                 on_island_outside_click,
                 on_island_click_expand,
             );
@@ -513,6 +524,20 @@ pub fn set_dynamic_island_hit_rect(
         })?;
         rx.recv().unwrap_or(Ok(()))
     }
+}
+
+pub fn set_dynamic_island_pointer_cursor(
+    window: &tauri::WebviewWindow,
+    interactive: bool,
+) -> tauri::Result<()> {
+    let flag = if interactive { 1 } else { 0 };
+    if MainThreadMarker::new().is_some() {
+        unsafe { keyline_island_set_pointer_cursor(flag) };
+        return Ok(());
+    }
+    window.run_on_main_thread(move || unsafe {
+        keyline_island_set_pointer_cursor(flag);
+    })
 }
 
 fn read_island_metrics_on_main(follow_cursor: bool) -> super::IslandScreenMetrics {
@@ -635,9 +660,11 @@ pub fn set_dynamic_island_frame_top_center(
 extern "C" {
     fn keyline_island_set_callbacks(
         hover_cb: extern "C" fn(std::os::raw::c_int),
+        pointer_cb: extern "C" fn(std::os::raw::c_int, f64, f64),
         outside_click_cb: extern "C" fn(),
         click_expand_cb: extern "C" fn(),
     );
+    fn keyline_island_set_pointer_cursor(interactive: std::os::raw::c_int);
     fn keyline_island_configure_window(ns_window_ptr: *mut std::ffi::c_void);
     fn keyline_island_set_hit_rect(
         ns_window_ptr: *mut std::ffi::c_void,

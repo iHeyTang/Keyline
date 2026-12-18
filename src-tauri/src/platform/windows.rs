@@ -342,6 +342,13 @@ pub fn set_dynamic_island_hit_rect(
     Ok(())
 }
 
+pub fn set_dynamic_island_pointer_cursor(
+    _window: &tauri::WebviewWindow,
+    _interactive: bool,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
 pub fn query_island_screen_metrics(
     app: &tauri::AppHandle,
     _follow_cursor: bool,
