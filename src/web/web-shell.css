@@ -849,14 +849,6 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
     justify-content: flex-end;
   }
 
-  html[data-web-shell="true"] .pp-ledger-strip-bar {
-    padding: 6px 12px;
-  }
-
-  html[data-web-shell="true"] .pp-ledger-strip-focus-title {
-    max-width: 140px;
-  }
-
   /* Marketplace & Modals */
   html[data-web-shell="true"] .kl-market-toolbar,
   html[data-web-shell="true"] .kl-market-filters {

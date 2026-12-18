@@ -10,7 +10,7 @@ import {
   summarizeLedgerPresentation,
 } from "./matter-ledger-presentation.ts";
 
-test("summarizeLedgerPresentation computes accurate counts, progress, open-loop warning, and turn delta map", () => {
+test("summarizeLedgerPresentation computes accurate open-loop signals, counts, warning, and turn delta map", () => {
   const ledger = {
     version: 3,
     activeFocusItemId: "item-2",
@@ -43,9 +43,12 @@ test("summarizeLedgerPresentation computes accurate counts, progress, open-loop 
   assert.equal(stats.deferredCount, 2);
   assert.equal(stats.unfinishedCount, 1);
   assert.equal(stats.openDeliverableCount, 3);
+  assert.equal(stats.openLoopCount, 4);
   assert.equal(stats.activeFocusItem?.id, "item-2");
-  assert.equal(stats.headerChipLabel, "进度 2/5");
-  assert.equal(stats.progressPct, 83); // (2 + 0.5) / (5 - 2) = 83%
+  assert.equal(stats.headerChipLabel, "3 个未合入");
+  assert.equal(stats.headerChipTone, "busy");
+  assert.equal(stats.headerChipTab, "deliverables");
+  assert.equal("progressPct" in stats, false);
   assert.match(stats.openLoopWarning ?? "", /3 个外部产出尚未合入/);
   assert.match(stats.openLoopWarning ?? "", /1 项待补全/);
   assert.equal(stats.deltaByTaskId.get("t2")?.summary, "推进「2. AI 隐私」· 新增 iOS 草稿 !30");
@@ -56,6 +59,80 @@ test("summarizeLedgerPresentation computes accurate counts, progress, open-loop 
   assert.match(buildContinueItemPrompt(ledger.items[3], delMap), /解除暂缓/);
   assert.match(buildVerifyDeliverablesPrompt(ledger.deliverables), /Glow !2613/);
   assert.match(buildSyncLedgerPrompt(), /matter_ledger_update/);
+});
+
+test("summarizeLedgerPresentation prioritizes scope drift, blocked items, open deliverables, todo items, and stays quiet when fully closed", () => {
+  const closedLedger = summarizeLedgerPresentation({
+    version: 2,
+    items: [
+      { id: "i1", title: "主功能上线", status: "done", updatedAt: 10, source: "agent" },
+      { id: "i2", title: "延后项", status: "deferred", updatedAt: 10, source: "agent" },
+    ],
+    deliverables: [
+      { id: "d1", kind: "pr", label: "#101", status: "merged", updatedAt: 10, source: "agent" },
+    ],
+    decisions: [],
+    turnDeltas: [],
+    updatedAt: 10,
+  });
+  assert.equal(closedLedger.openLoopCount, 0);
+  assert.equal(closedLedger.headerChipLabel, "");
+  assert.equal(closedLedger.headerChipTone, null);
+  assert.equal(closedLedger.openLoopWarning, null);
+
+  const todoOnly = summarizeLedgerPresentation({
+    version: 2,
+    items: [
+      { id: "i1", title: "补齐回归用例", status: "todo", updatedAt: 10, source: "agent" },
+      { id: "i2", title: "已完成主改", status: "done", updatedAt: 10, source: "agent" },
+    ],
+    deliverables: [],
+    decisions: [],
+    turnDeltas: [],
+    updatedAt: 10,
+  });
+  assert.equal(todoOnly.headerChipLabel, "待办 1");
+  assert.equal(todoOnly.headerChipTone, "muted");
+  assert.equal(todoOnly.headerChipTab, "items");
+  assert.match(todoOnly.openLoopWarning ?? "", /1 项待开始/);
+
+  const blockedWithOpenDel = summarizeLedgerPresentation({
+    version: 2,
+    items: [
+      { id: "i1", title: "等待运维权限", status: "blocked", updatedAt: 10, source: "agent" },
+    ],
+    deliverables: [
+      { id: "d1", kind: "mr", label: "!88", status: "open", updatedAt: 10, source: "agent" },
+    ],
+    decisions: [],
+    turnDeltas: [],
+    updatedAt: 10,
+  });
+  assert.equal(blockedWithOpenDel.headerChipLabel, "1 阻塞 · 1 未合入");
+  assert.equal(blockedWithOpenDel.headerChipTone, "error");
+  assert.equal(blockedWithOpenDel.headerChipTab, "items");
+
+  const withScopeDrift = summarizeLedgerPresentation({
+    version: 3,
+    items: [
+      { id: "i1", title: "等待运维权限", status: "blocked", updatedAt: 10, source: "agent" },
+    ],
+    deliverables: [],
+    decisions: [],
+    turnDeltas: [],
+    scopeDrift: {
+      id: "drift-1",
+      suggestedTitle: "排查新支线问题",
+      reason: "已明显偏离当前任务目标",
+      suggestedBrief: "独立排查新支线问题",
+      detectedAt: 20,
+    },
+    updatedAt: 20,
+  });
+  assert.equal(withScopeDrift.hasScopeDrift, true);
+  assert.equal(withScopeDrift.headerChipLabel, "偏离主线 · 可拆分");
+  assert.equal(withScopeDrift.headerChipTone, "warn");
+  assert.equal(withScopeDrift.headerChipTab, "items");
 });
 
 test("summarizeLedgerPresentation handles empty or missing ledger cleanly", () => {
