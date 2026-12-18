@@ -119,6 +119,11 @@
   --m-purple: var(--keyline-status-purple, #a78bfa);
 }
 
+/* Keep the viewport from bouncing past the fixed navigation bars. */
+html[data-web-mobile-pwa="true"] {
+  overscroll-behavior-y: none;
+}
+
 /* Unlock native document scrolling on root tabs so iOS 26 standalone PWA
    samples our solid opaque top navbar instead of injecting top progressive blur. */
 html[data-web-mobile-pwa="true"]:not([data-mobile-pushed="true"]),
