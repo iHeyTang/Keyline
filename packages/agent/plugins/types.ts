@@ -354,6 +354,21 @@ export interface WorkspaceStatusBadge {
     | { kind: "rpc"; pluginSlug: string; method: string; params?: Record<string, unknown> };
 }
 
+export interface WorkspaceTaskActivity {
+  /** Compact deterministic fingerprint for caching workspace context hooks. */
+  signature: string;
+  /** Workspace directories where this task/conversation executed runs (most recent first). */
+  workspacePaths: string[];
+  /** Distinct local filesystem paths touched or referenced in tool calls, messages, and docs. */
+  touchedPaths: string[];
+  /** Shell commands executed during this task's runs (bounded, chronological). */
+  commands: string[];
+  /** Backtick-quoted tokens or concise identifiers referenced in task title, docs, and replies. */
+  referencedTokens: string[];
+  /** Epoch ms when this task/conversation started. */
+  startedAt?: number;
+}
+
 export interface WorkspaceContextSnapshot {
   matterId?: string;
   taskId?: string;
@@ -367,6 +382,8 @@ export interface WorkspaceContextSnapshot {
   usedWorktree: boolean;
   /** Generic key-value context variables contributed by Workspace SPI (`onContext` / `onResolve`) plugins for `when` clauses & badge labels. */
   pluginContext?: Record<string, string | number | boolean>;
+  /** Generic, domain-agnostic execution activity observed for the current Matter/conversation (paths, commands, workspace dirs). */
+  activity?: WorkspaceTaskActivity;
   backendId: string;
   backendIsolation?: ExecutionIsolationStrength;
   backendHandleId?: string;
@@ -436,6 +453,7 @@ export interface WorkspaceHookContextInput {
   channelId?: string;
   cwd?: string;
   baseCwd?: string;
+  activity?: WorkspaceTaskActivity;
   projectConfig?: Record<string, unknown>;
 }
 

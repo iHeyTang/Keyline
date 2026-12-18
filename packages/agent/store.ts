@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
@@ -33,6 +34,7 @@ import { mergeUsage } from "./execution-trace.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
+import type { WorkspaceTaskActivity } from "./plugins/types.ts";
 
 const FILE_COMPARE_CHUNK_BYTES = 256 * 1024;
 const MAX_IN_MEMORY_ARTIFACT_READ_BYTES = 64 * 1024 * 1024;
@@ -3131,6 +3133,273 @@ export class AgentStore {
       ...row,
       taskTitle: titleByTask.get(row.taskId) ?? row.taskId,
     }));
+  }
+
+  /**
+   * Collects generic, domain-agnostic execution activity (workspace paths, touched local paths,
+   * executed shell commands, and referenced backtick tokens) for the current Matter or channel.
+   * Consumed by Workspace SPI plugins (e.g. Worktree, build/container inspectors) to highlight
+   * resources created or touched by this task without coupling Keyline core to any VCS/domain.
+   */
+  collectWorkspaceTaskActivity(query: {
+    taskId?: string;
+    rootTaskId?: string;
+    channelId?: string;
+  }): WorkspaceTaskActivity | undefined {
+    const taskRecord = query.taskId
+      ? this.background.findTask(query.taskId)
+      : (query.rootTaskId ? this.background.findTask(query.rootTaskId) : undefined);
+    const resolvedRootId = query.rootTaskId
+      ?? taskRecord?.rootTaskId
+      ?? (taskRecord?.taskKind === "matter" ? taskRecord.id : undefined);
+    const rootTask = resolvedRootId ? this.background.findTask(resolvedRootId) : taskRecord;
+
+    const workspacePaths: string[] = [];
+    const seenWorkspaces = new Set<string>();
+    const addWorkspace = (raw?: string | null) => {
+      if (typeof raw !== "string") return;
+      const trimmed = raw.trim();
+      if (!trimmed || seenWorkspaces.has(trimmed) || workspacePaths.length >= 24) return;
+      seenWorkspaces.add(trimmed);
+      workspacePaths.push(trimmed);
+    };
+
+    const runIdSet = new Set<string>();
+    let startedAt: number | undefined;
+    let latestUpdatedAt = 0;
+
+    if (rootTask) {
+      startedAt = rootTask.createdAt;
+      addWorkspace(rootTask.workspacePath);
+      if (rootTask.runId) runIdSet.add(rootTask.runId);
+      const subtasks = this.background.listSubtasksForMatter(rootTask.id, true);
+      const followups = this.background.listFollowupsForMatter(rootTask.id);
+      const taskIds = new Set<string>([rootTask.id]);
+      for (const t of [...subtasks, ...followups]) {
+        taskIds.add(t.id);
+        addWorkspace(t.workspacePath);
+        if (t.runId) runIdSet.add(t.runId);
+      }
+      if (taskRecord) {
+        taskIds.add(taskRecord.id);
+        addWorkspace(taskRecord.workspacePath);
+        if (taskRecord.runId) runIdSet.add(taskRecord.runId);
+      }
+      const idListJson = JSON.stringify([...taskIds]);
+      const runRows = this.db.prepare(`SELECT id, workspace_path AS workspacePath, updated_at AS updatedAt
+        FROM runs
+        WHERE background_task_id IN (SELECT value FROM json_each(?))
+           OR foreground_task_id IN (SELECT value FROM json_each(?))
+           OR topic_id IN (SELECT value FROM json_each(?))
+        ORDER BY updated_at DESC LIMIT 40`).all(idListJson, idListJson, idListJson) as {
+        id: string;
+        workspacePath: string | null;
+        updatedAt: number;
+      }[];
+      for (const row of runRows) {
+        runIdSet.add(row.id);
+        addWorkspace(row.workspacePath);
+        if (row.updatedAt > latestUpdatedAt) latestUpdatedAt = row.updatedAt;
+      }
+    } else if (query.channelId) {
+      const runRows = this.db.prepare(`SELECT id, workspace_path AS workspacePath, created_at AS createdAt, updated_at AS updatedAt
+        FROM runs
+        WHERE channel_id = ?
+        ORDER BY updated_at DESC LIMIT 12`).all(query.channelId) as {
+        id: string;
+        workspacePath: string | null;
+        createdAt: number;
+        updatedAt: number;
+      }[];
+      for (const row of runRows) {
+        runIdSet.add(row.id);
+        addWorkspace(row.workspacePath);
+        if (startedAt === undefined || row.createdAt < startedAt) startedAt = row.createdAt;
+        if (row.updatedAt > latestUpdatedAt) latestUpdatedAt = row.updatedAt;
+      }
+    }
+
+    const runIds = [...runIdSet].slice(0, 48);
+    if (runIds.length === 0 && workspacePaths.length === 0) {
+      return undefined;
+    }
+
+    const home = homedir();
+    const touchedPaths: string[] = [];
+    const seenPaths = new Set<string>();
+    const addPath = (raw: string) => {
+      if (touchedPaths.length >= 160) return;
+      let clean = raw.trim().replace(/^['"`(\[{<]+|['"`)\]}>.,;:!?]+$/g, "");
+      if (!clean || clean.length < 3 || clean.length > 400) return;
+      if (clean.startsWith("~/")) clean = join(home, clean.slice(2));
+      if (
+        clean.startsWith("/usr/")
+        || clean.startsWith("/bin/")
+        || clean.startsWith("/sbin/")
+        || clean.startsWith("/dev/")
+        || clean.startsWith("/System/")
+        || clean.startsWith("/Library/")
+      ) {
+        return;
+      }
+      if (!seenPaths.has(clean)) {
+        seenPaths.add(clean);
+        touchedPaths.push(clean);
+      }
+    };
+
+    const commands: string[] = [];
+    const seenCommands = new Set<string>();
+    const addCommand = (raw: string) => {
+      if (commands.length >= 80) return;
+      const clean = raw.replace(/\s+/g, " ").trim();
+      if (!clean) return;
+      const bounded = clean.slice(0, 420);
+      if (!seenCommands.has(bounded)) {
+        seenCommands.add(bounded);
+        commands.push(bounded);
+      }
+    };
+
+    const referencedTokens: string[] = [];
+    const seenTokens = new Set<string>();
+    const addToken = (raw: string) => {
+      if (referencedTokens.length >= 64) return;
+      const clean = raw.trim();
+      if (!clean || clean.length < 3 || clean.length > 96) return;
+      if (!/^[a-zA-Z0-9._/-]+$/.test(clean)) return;
+      if (!seenTokens.has(clean)) {
+        seenTokens.add(clean);
+        referencedTokens.push(clean);
+      }
+    };
+
+    const PATH_EXTRACT_RE = /(?:~\/|\/(?:Users|home|workspace|workspaces|repos|code|src|opt|var\/folders|tmp)\/)[^\s"'`<>)\]},;]+/g;
+    const BACKTICK_TOKEN_RE = /`([a-zA-Z0-9._/-]{3,96})`/g;
+    const extractTextSignals = (text: string | null | undefined, includeTokens: boolean) => {
+      if (!text) return;
+      const sample = text.length > 3_000 ? text.slice(0, 3_000) : text;
+      for (const m of sample.match(PATH_EXTRACT_RE) ?? []) addPath(m);
+      if (includeTokens) {
+        let match: RegExpExecArray | null;
+        BACKTICK_TOKEN_RE.lastIndex = 0;
+        while ((match = BACKTICK_TOKEN_RE.exec(sample)) !== null) {
+          addToken(match[1]);
+        }
+      }
+    };
+
+    if (rootTask) {
+      extractTextSignals(rootTask.title, true);
+      extractTextSignals(rootTask.text, true);
+      extractTextSignals(rootTask.bossSummary, true);
+    }
+
+    const PATH_INPUT_KEYS = [
+      "file_path",
+      "filePath",
+      "path",
+      "Path",
+      "target_file",
+      "TargetFile",
+      "cwd",
+      "Cwd",
+      "workdir",
+      "directory",
+      "directoryPath",
+      "sourceDir",
+      "sourcePath",
+      "workspacePath",
+      "groupDir",
+      "rootDir",
+      "targetDir",
+      "archivePath",
+    ];
+    const CMD_INPUT_KEYS = ["command", "cmd", "CommandLine", "script"];
+
+    let toolCount = 0;
+    if (runIds.length > 0) {
+      const runIdsJson = JSON.stringify(runIds);
+      const toolRows = this.db.prepare(`SELECT name, label, input, output
+        FROM tool_executions
+        WHERE run_id IN (SELECT value FROM json_each(?))
+        ORDER BY rowid DESC LIMIT 160`).all(runIdsJson) as {
+        name: string;
+        label: string | null;
+        input: string | null;
+        output: string | null;
+      }[];
+      toolCount = toolRows.length;
+      for (const row of toolRows.reverse()) {
+        if (row.label) extractTextSignals(row.label, false);
+        if (row.input) {
+          const trimmed = row.input.trim();
+          if (trimmed.startsWith("{")) {
+            try {
+              const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+              for (const k of PATH_INPUT_KEYS) {
+                const v = parsed[k];
+                if (typeof v === "string" && v.trim()) addPath(v);
+              }
+              for (const k of CMD_INPUT_KEYS) {
+                const v = parsed[k];
+                if (typeof v === "string" && v.trim()) {
+                  addCommand(v);
+                  extractTextSignals(v, false);
+                }
+              }
+            } catch {
+              extractTextSignals(trimmed, false);
+            }
+          } else {
+            if (/bash|shell|exec|cmd|command|terminal/i.test(row.name)) {
+              addCommand(trimmed);
+            }
+            extractTextSignals(trimmed, false);
+          }
+        }
+        if (row.output) {
+          extractTextSignals(row.output, false);
+        }
+      }
+
+      const msgRows = this.db.prepare(`SELECT text
+        FROM messages
+        WHERE run_id IN (SELECT value FROM json_each(?))
+        ORDER BY created_at DESC LIMIT 16`).all(runIdsJson) as { text: string }[];
+      for (const msg of msgRows) {
+        extractTextSignals(msg.text, true);
+      }
+    }
+
+    if (rootTask) {
+      try {
+        const docs = this.workspace.listDocuments({ rootTaskId: rootTask.id, limit: 6 });
+        for (const doc of docs) {
+          extractTextSignals(doc.title, true);
+          extractTextSignals(doc.content, true);
+        }
+      } catch { /* ignore */ }
+    }
+
+    const signature = [
+      runIds.length,
+      toolCount,
+      workspacePaths.length,
+      touchedPaths.length,
+      commands.length,
+      referencedTokens.length,
+      latestUpdatedAt,
+    ].join(":");
+
+    return {
+      signature,
+      workspacePaths,
+      touchedPaths,
+      commands,
+      referencedTokens,
+      ...(startedAt !== undefined ? { startedAt } : {}),
+    };
   }
 
   listInboxItems(includeResolved = false, orgId?: string): InboxItem[] {
