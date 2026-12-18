@@ -1659,7 +1659,7 @@ export function DynamicIslandWindow() {
     const cols = span === "half" || visibleEngines.length <= 1 ? 1 : 2;
 
     return (
-      <div className="di-apple-card di-quota-board">
+      <div className="di-quota-board">
         <div className="di-qb-grid" data-cols={cols}>
           {visibleEngines.map((engine: IslandQuotaRingSummary) => {
             const hasPct = engine.percent !== undefined;
@@ -1697,17 +1697,20 @@ export function DynamicIslandWindow() {
                 </div>
 
                 {!hasPct ? (
-                  <div className="di-qb-single">
-                    <div className="di-qb-bar">
-                      <span
-                        className="di-qb-bar-fill di-qb-bar-ready"
-                        data-tone={engine.tone}
-                      />
+                  <>
+                    <div className="di-qb-stats">
+                      {(engine.stats ?? []).map((st) => (
+                        <div key={st.label} className="di-qb-stat">
+                          <span className="di-qb-stat-val">{st.value}</span>
+                          <span className="di-qb-stat-lbl">{st.label}</span>
+                        </div>
+                      ))}
                     </div>
-                    <div className="di-qb-caption">
-                      {engine.caption || tr("已连接就绪", "Connected & ready")}
+                    <div className="di-qb-foot-row">
+                      <span className="di-qb-caption">{engine.caption || tr("引擎已连接", "Connected")}</span>
+                      {engine.metaRight && <span className="di-qb-meta-right">{engine.metaRight}</span>}
                     </div>
-                  </div>
+                  </>
                 ) : isMultiPool ? (
                   <div className="di-qb-pools">
                     {groups.slice(0, 2).map((grp, gi) => {
@@ -1760,20 +1763,25 @@ export function DynamicIslandWindow() {
                     })}
                   </div>
                 ) : (
-                  <div className="di-qb-single">
-                    <div className="di-qb-bar di-qb-bar-lg">
-                      <span
-                        className="di-qb-bar-fill"
-                        data-tone={engine.tone}
-                        style={{ width: `${singleBarWidth}%` }}
-                      />
+                  <>
+                    <div className="di-qb-bar-wrap">
+                      <div className="di-qb-bar di-qb-bar-lg">
+                        <span
+                          className="di-qb-bar-fill"
+                          data-tone={engine.tone}
+                          style={{ width: `${singleBarWidth}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="di-qb-caption">
-                      {singleGroupWindows[0]?.label
-                        ? tr("{win} 窗口剩余", "{win} window remaining", { win: singleGroupWindows[0].label })
-                        : tr("当前周期剩余", "Current cycle remaining")}
+                    <div className="di-qb-foot-row">
+                      <span className="di-qb-caption">
+                        {singleGroupWindows[0]?.label
+                          ? tr("{win} 窗口剩余", "{win} window remaining", { win: singleGroupWindows[0].label })
+                          : tr("当前周期剩余", "Current cycle remaining")}
+                      </span>
+                      {engine.metaRight && <span className="di-qb-meta-right">{engine.metaRight}</span>}
                     </div>
-                  </div>
+                  </>
                 )}
               </button>
             );

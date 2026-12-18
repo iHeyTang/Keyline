@@ -462,6 +462,10 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   assert.match(tsx, /di-status-pill/);
   assert.match(tsx, /di-quota-board/);
   assert.match(tsx, /di-qb-tile/);
+  assert.match(tsx, /di-qb-stats/);
+  assert.match(css, /grid-auto-rows:\s*92px/);
+  assert.doesNotMatch(tsx, /di-apple-card di-quota-board/);
+  assert.doesNotMatch(tsx, /di-qb-bar-ready/);
   assert.doesNotMatch(tsx, /di-qb-strip/);
   assert.doesNotMatch(tsx, /di-dismiss-btn/);
   assert.match(tsx, /shouldAutoExpandOnHover/);
