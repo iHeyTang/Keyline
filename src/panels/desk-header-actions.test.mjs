@@ -330,35 +330,23 @@ test("resolveMatterHeaderLayout degrades heavy task headers across wide, medium,
     hasProjectCrumb: true,
     hasStatusPill: true,
     memberCount: 3,
-    hasSubtasks: true,
     hasLedgerChip: true,
     pluginBadgeCount: 1,
     pluginActionCount: 0,
     hasWikiButton: true,
   };
 
-  // Wide desktop: everything expanded, both subtasks + ledger visible
-  const veryWide = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 1080 });
+  // Wide desktop: everything expanded
+  const veryWide = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 960 });
   assert.equal(veryWide.density, "wide");
   assert.equal(veryWide.compact, false);
   assert.equal(veryWide.showProjectCrumb, true);
   assert.equal(veryWide.showStatusPill, true);
   assert.equal(veryWide.showMembers, true);
   assert.equal(veryWide.compactMembers, false);
-  assert.equal(veryWide.showSubtasksChip, true);
   assert.equal(veryWide.showLedgerChip, true);
-  assert.equal(veryWide.mergeOverviewChips, false);
   assert.equal(veryWide.maxInlinePluginBadges, 1);
   assert.equal(veryWide.hasFoldedSummary, false);
-
-  // Deduplicates subtasks + ledger overview chips first before shrinking labels
-  const mergedWide = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 960 });
-  assert.equal(mergedWide.density, "wide");
-  assert.equal(mergedWide.compact, false);
-  assert.equal(mergedWide.showSubtasksChip, false);
-  assert.equal(mergedWide.showLedgerChip, true);
-  assert.equal(mergedWide.mergeOverviewChips, true);
-  assert.equal(mergedWide.hasFoldedSummary, true);
 
   // Medium: compacts Wiki → icon, members → avatars, keeps project/status/ledger/1 capped plugin badge
   const medium = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 780 });
@@ -393,7 +381,6 @@ test("resolveMatterHeaderLayout degrades heavy task headers across wide, medium,
   const extremeNarrow = resolveMatterHeaderLayout({ ...heavyTask, mainHeadWidth: 280 });
   assert.equal(extremeNarrow.density, "narrow");
   assert.equal(extremeNarrow.showLedgerChip, false);
-  assert.equal(extremeNarrow.showSubtasksChip, false);
   assert.equal(extremeNarrow.hasFoldedSummary, true);
 
   // Simple task with few chips does NOT unnecessarily hide status/members at 512px
@@ -404,7 +391,6 @@ test("resolveMatterHeaderLayout degrades heavy task headers across wide, medium,
     hasProjectCrumb: false,
     hasStatusPill: true,
     memberCount: 1,
-    hasSubtasks: false,
     hasLedgerChip: false,
     pluginBadgeCount: 0,
     pluginActionCount: 0,
@@ -429,5 +415,7 @@ test("header overlap guardrails clip horizontal overflow safely without clipping
   assert.match(pluginCss, /\.pp-shell-header-actions \.kl-plugin-badge > span[\s\S]*?text-overflow:\s*ellipsis;/);
   assert.match(xraySrc, /resolveMatterHeaderLayout\(/);
   assert.match(xraySrc, /overflowHeader=\{overflowHeaderNode\}/);
+  assert.doesNotMatch(xraySrc, /handleToggleSubtasksOverview/);
+  assert.equal((xraySrc.match(/subtaskProgress\.headerChipLabel/g) ?? []).length, 1);
   assert.match(actionBarSrc, /className="pp-header-menu-summary"/);
 });

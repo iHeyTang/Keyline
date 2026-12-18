@@ -215,8 +215,6 @@ export interface MatterHeaderLayoutInput {
   hasStatusPill: boolean;
   /** Number of members in the task group roster. */
   memberCount: number;
-  /** Whether subtasks exist (`subtasks.length > 0`). */
-  hasSubtasks: boolean;
   /** Whether an actionable ledger/open-loop chip exists (`ledgerStats.headerChipLabel`). */
   hasLedgerChip: boolean;
   /** Number of workspace plugin status badges (`workspacePlugins.statusBadges.length`). */
@@ -234,13 +232,10 @@ export interface MatterHeaderLayoutPlan {
   showStatusPill: boolean;
   showMembers: boolean;
   compactMembers: boolean;
-  showSubtasksChip: boolean;
   showLedgerChip: boolean;
-  /** True when both subtasks and ledger signals exist and were deduplicated into the single ledger chip. */
-  mergeOverviewChips: boolean;
   /** Maximum number of workspace plugin status badges shown inline (remainder folded into `⋮`). */
   maxInlinePluginBadges: number;
-  /** True when at least one header context item was folded/deduplicated and should appear in `⋮` summary. */
+  /** True when at least one header context item was folded and should appear in `⋮` summary. */
   hasFoldedSummary: boolean;
 }
 
@@ -252,7 +247,6 @@ const PROJECT_CRUMB_COMPACT_PX = 94;
 const STATUS_PILL_PX = 86;
 const MEMBERS_WIDE_PX = 112;
 const MEMBERS_COMPACT_PX = 58;
-const SUBTASKS_CHIP_PX = 94;
 const LEDGER_CHIP_PX = 124;
 const PLUGIN_BADGE_WIDE_PX = 132;
 const PLUGIN_BADGE_COMPACT_PX = 104;
@@ -268,7 +262,6 @@ function estimateMatterHeaderChromeWidth(state: {
   showStatusPill: boolean;
   showMembers: boolean;
   compactMembers: boolean;
-  showSubtasksChip: boolean;
   showLedgerChip: boolean;
   inlinePluginBadges: number;
   inlinePluginActions: number;
@@ -292,7 +285,6 @@ function estimateMatterHeaderChromeWidth(state: {
   };
   if (state.showStatusPill) addBadge(STATUS_PILL_PX);
   if (state.showMembers) addBadge(state.compactMembers ? MEMBERS_COMPACT_PX : MEMBERS_WIDE_PX);
-  if (state.showSubtasksChip) addBadge(SUBTASKS_CHIP_PX);
   if (state.showLedgerChip) addBadge(LEDGER_CHIP_PX);
   if (badgeCount > 0) badgesWidth += badgeGap;
 
@@ -336,9 +328,7 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
       showStatusPill: input.hasStatusPill,
       showMembers: hasMembers,
       compactMembers: false,
-      showSubtasksChip: input.hasSubtasks,
       showLedgerChip: input.hasLedgerChip,
-      mergeOverviewChips: false,
       maxInlinePluginBadges: maxWidePluginBadges,
       hasFoldedSummary: input.pluginBadgeCount > maxWidePluginBadges,
     };
@@ -355,9 +345,7 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
     showStatusPill: input.hasStatusPill,
     showMembers: hasMembers,
     compactMembers: false,
-    showSubtasksChip: input.hasSubtasks,
     showLedgerChip: input.hasLedgerChip,
-    mergeOverviewChips: false,
     inlinePluginBadges: maxWidePluginBadges,
     inlinePluginActions: input.pluginActionCount,
     hasWikiButton: input.hasWikiButton,
@@ -366,13 +354,7 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
   const fitsTitle = (minTitlePx = MIN_TITLE_BUDGET_PX) =>
     availableWidth - estimateMatterHeaderChromeWidth(state) >= minTitlePx;
 
-  // Step 1: Deduplicate the two overview-trigger chips (subtasks + ledger) first — zero entry loss
-  if (!fitsTitle() && state.showSubtasksChip && state.showLedgerChip) {
-    state.showSubtasksChip = false;
-    state.mergeOverviewChips = true;
-  }
-
-  // Step 2: Enter "medium" tier — compress verbose labels (Wiki → icon, members → avatars, cap 1 plugin badge)
+  // Step 1: Enter "medium" tier — compress verbose labels (Wiki → icon, members → avatars, cap 1 plugin badge)
   if (!fitsTitle()) {
     state.density = "medium";
     state.compact = true;
@@ -381,42 +363,40 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
     state.inlinePluginBadges = Math.min(state.inlinePluginBadges, 1);
   }
 
-  // Step 3: Enter "narrow" tier — fold workspace plugin status badges into `⋮` overflow summary
+  // Step 2: Enter "narrow" tier — fold workspace plugin status badges into `⋮` overflow summary
   if (!fitsTitle() && state.inlinePluginBadges > 0) {
     state.density = "narrow";
     state.inlinePluginBadges = 0;
   }
 
-  // Step 4: Fold project breadcrumb (already exposed via `所属项目` inside `⋮`)
+  // Step 3: Fold project breadcrumb (already exposed via `所属项目` inside `⋮`)
   if (!fitsTitle() && state.showProjectCrumb) {
     state.density = "narrow";
     state.showProjectCrumb = false;
   }
 
-  // Step 5: Fold secondary status pill into `⋮` overflow summary
+  // Step 4: Fold secondary status pill into `⋮` overflow summary
   if (!fitsTitle() && state.showStatusPill) {
     state.density = "narrow";
     state.showStatusPill = false;
   }
 
-  // Step 6: Ultra-narrow — fold member avatar stack into `⋮` overflow summary
+  // Step 5: Ultra-narrow — fold member avatar stack into `⋮` overflow summary
   if (!fitsTitle() && state.showMembers) {
     state.density = "narrow";
     state.showMembers = false;
   }
 
-  // Step 7: Extreme ultra-narrow — fold final overview chip only if title would dip below floor
-  if (!fitsTitle(MIN_ALERT_TITLE_FLOOR_PX) && (state.showLedgerChip || state.showSubtasksChip)) {
+  // Step 6: Extreme ultra-narrow — fold final ledger alert chip only if title would dip below floor
+  if (!fitsTitle(MIN_ALERT_TITLE_FLOOR_PX) && state.showLedgerChip) {
     state.density = "narrow";
     state.showLedgerChip = false;
-    state.showSubtasksChip = false;
   }
 
   const hasFoldedSummary = Boolean(
     (input.hasProjectCrumb && !state.showProjectCrumb)
     || (input.hasStatusPill && !state.showStatusPill)
     || (hasMembers && !state.showMembers)
-    || (input.hasSubtasks && !state.showSubtasksChip)
     || (input.hasLedgerChip && !state.showLedgerChip)
     || input.pluginBadgeCount > state.inlinePluginBadges,
   );
@@ -428,9 +408,7 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
     showStatusPill: state.showStatusPill,
     showMembers: state.showMembers,
     compactMembers: state.compactMembers,
-    showSubtasksChip: state.showSubtasksChip,
     showLedgerChip: state.showLedgerChip,
-    mergeOverviewChips: state.mergeOverviewChips,
     maxInlinePluginBadges: state.inlinePluginBadges,
     hasFoldedSummary,
   };
