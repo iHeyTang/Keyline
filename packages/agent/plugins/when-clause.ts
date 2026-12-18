@@ -131,8 +131,6 @@ export function buildWhenContext(snapshot: WorkspaceContextSnapshot): Record<str
     "backend.isRemote": isRemote,
     "backend.isContainer": snapshot.backendIsolation === "container",
     "workspace.hasCwd": hasCwd,
-    "workspace.isMultiRepo": Boolean(snapshot.isMultiRepo),
-    "workspace.hasWorktreeGroup": Boolean(snapshot.worktreeGroupName),
     "workspace.hasEnv": Object.keys(snapshot.env ?? {}).length > 0,
     "workspace.hasBadges": snapshot.statusBadges.length > 0,
   };
@@ -149,6 +147,10 @@ function lookupIdentifier(ident: string, flatCtx: Record<string, unknown>, snaps
   if (ident.startsWith("env.")) {
     const key = ident.slice("env.".length);
     return snapshot.env?.[key];
+  }
+  if (ident.startsWith("plugin.")) {
+    const key = ident.slice("plugin.".length);
+    return snapshot.pluginContext?.[key];
   }
   return undefined;
 }

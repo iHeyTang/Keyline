@@ -49,7 +49,7 @@ import {
   type ZipReadEntry,
   type ZipWriteEntry,
 } from "../ktool-zip.ts";
-import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
+import type { ApplyWorkspaceChangesResult, WorkspaceDiffSummary } from "../workspace-diff.ts";
 import { LOCAL_EXECUTION_BACKEND_ID, LocalExecutionBackend } from "./local-execution-backend.ts";
 import { localizePluginManifest, normalizePluginLocale, sanitizePluginManifestI18n } from "./plugin-i18n.ts";
 import { PluginProcessHost } from "./plugin-process.ts";
@@ -60,7 +60,9 @@ import {
   KEYLINE_PLUGIN_REGISTRY_FILE,
   KEYLINE_PLUGINS_DATA_DIR_NAME,
   KEYLINE_PLUGINS_DIR_NAME,
+  type AggregatedWorkspaceContextResult,
   type AggregatedWorkspacePrepareResult,
+  type AggregatedWorkspaceResolveResult,
   type ExecutionBackendDescriptor,
   type ExecutionBackendFsEntry,
   type ExecutionBackendHostTunnelResult,
@@ -90,7 +92,9 @@ import {
   type PluginProjectSettingsContribution,
   type PluginRuntimeEvent,
   type PluginStatusBadgeContribution,
+  type PluginWorkspaceDiffContribution,
   type PluginWorkspaceHookContribution,
+  type PluginWorkspaceHookEvent,
   type PluginWorkspacePanelContribution,
   type PluginWorkspacePanelSlot,
   type ProjectExecutionBinding,
@@ -99,8 +103,15 @@ import {
   type ResolvedProjectSettingsSection,
   type ResolvedWorkspacePanelContribution,
   type WorkspaceContextSnapshot,
+  type WorkspaceDiffApplyProviderInput,
+  type WorkspaceDiffProviderInput,
+  type WorkspaceDiffProviderResponse,
+  type WorkspaceHookContextInput,
+  type WorkspaceHookContextResult,
   type WorkspaceHookPrepareInput,
   type WorkspaceHookPrepareResult,
+  type WorkspaceHookResolveInput,
+  type WorkspaceHookResolveResult,
   type WorkspaceHookTeardownInput,
   type WorkspacePluginContributionsResponse,
   type WorkspaceStatusBadge,
@@ -478,12 +489,13 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     if (!permissions.includes("workspace:hooks")) {
       throw new Error("声明 contributes.workspaceHooks 需要申请 \"workspace:hooks\" 权限。");
     }
+    const allowedEvents = new Set<PluginWorkspaceHookEvent>(["onResolve", "onContext", "onPrepare", "onTeardown"]);
     const hooks: PluginWorkspaceHookContribution[] = rawC.workspaceHooks.map((item) => {
       if (!isPlainObject(item)) throw new Error("workspaceHooks 条目非法。");
       const events = Array.isArray(item.events)
-        ? item.events.filter((e): e is "onPrepare" | "onTeardown" => e === "onPrepare" || e === "onTeardown")
+        ? item.events.filter((e): e is PluginWorkspaceHookEvent => typeof e === "string" && allowedEvents.has(e as PluginWorkspaceHookEvent))
         : [];
-      if (events.length === 0) throw new Error("workspaceHooks.events 至少需包含 onPrepare 或 onTeardown。");
+      if (events.length === 0) throw new Error("workspaceHooks.events 至少需包含 onResolve、onContext、onPrepare 或 onTeardown 之一。");
       return {
         events,
         ...(typeof item.label === "string" && item.label.trim() ? { label: item.label.trim().slice(0, 64) } : {}),
@@ -491,6 +503,23 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
       };
     });
     contributes.workspaceHooks = hooks;
+  }
+
+  if (Array.isArray(rawC.workspaceDiff) && rawC.workspaceDiff.length > 0) {
+    if (!permissions.includes("fs:project")) {
+      throw new Error("声明 contributes.workspaceDiff 需要申请 \"fs:project\" 权限。");
+    }
+    const diffs: PluginWorkspaceDiffContribution[] = rawC.workspaceDiff.map((item) => {
+      if (!isPlainObject(item)) throw new Error("workspaceDiff 条目非法。");
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!SAFE_ID_RE.test(id)) throw new Error(`workspaceDiff.id 非法：${id}`);
+      return {
+        id,
+        ...(typeof item.label === "string" && item.label.trim() ? { label: item.label.trim().slice(0, 64) } : {}),
+        ...(typeof item.priority === "number" && Number.isFinite(item.priority) ? { priority: Math.round(item.priority) } : {}),
+      };
+    });
+    contributes.workspaceDiff = diffs;
   }
 
   if (Array.isArray(rawC.projectSettings) && rawC.projectSettings.length > 0) {
@@ -1218,6 +1247,7 @@ export class KeylinePluginRegistry {
   private readonly pluginsRoot: string;
   private readonly pluginDataRoot: string;
   private readonly registryPath: string;
+  private readonly workspaceContextCache = new Map<string, { at: number; value: AggregatedWorkspaceContextResult }>();
   private readonly bindingsPath: string;
   private readonly connectorManager?: ConnectorManager;
   private readonly nodePath: string;
@@ -1737,6 +1767,7 @@ export class KeylinePluginRegistry {
       contributionSummary: {
         connectors: c.connectors?.length ?? 0,
         workspaceHooks: c.workspaceHooks?.length ?? 0,
+        workspaceDiff: c.workspaceDiff?.length ?? 0,
         projectSettings: c.projectSettings?.length ?? 0,
         statusBadges: c.statusBadges?.length ?? 0,
         workspacePanels: c.workspacePanels?.length ?? 0,
@@ -2085,7 +2116,11 @@ export class KeylinePluginRegistry {
     timeoutMs?: number,
   ): Promise<T> {
     const host = this.getEnabledHost(slug);
-    return host.request<T>(method, params, timeoutMs);
+    const projectId = typeof params.projectId === "string" && params.projectId.trim() ? params.projectId.trim() : "";
+    const enrichedParams = projectId && params.projectConfig === undefined
+      ? { ...params, projectConfig: this.getProjectPluginSettings(projectId, slug) }
+      : params;
+    return host.request<T>(method, enrichedParams, timeoutMs);
   }
 
   // ── Per-project plugin settings & execution backend bindings ──
@@ -2199,7 +2234,267 @@ export class KeylinePluginRegistry {
     return next;
   }
 
-  // ── Workspace Lifecycle Hooks (Stage 1) ──
+  // ── Workspace Lifecycle & Diff SPI Hooks ──
+
+  invalidateWorkspaceContextCache(): void {
+    this.workspaceContextCache.clear();
+  }
+
+  private sanitizeContextVars(raw: unknown): Record<string, string | number | boolean> {
+    const out: Record<string, string | number | boolean> = {};
+    if (!isPlainObject(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(k)) continue;
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+        out[k] = typeof v === "string" ? v.slice(0, 128) : v;
+      }
+    }
+    return out;
+  }
+
+  private listPluginsWithHookEvent(event: PluginWorkspaceHookEvent): Array<{ slug: string; priority: number }> {
+    const hookPlugins: Array<{ slug: string; priority: number }> = [];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      const hooks = manifest?.contributes.workspaceHooks;
+      if (!hooks?.length) continue;
+      const matched = hooks.filter((h) => h.events.includes(event));
+      if (matched.length === 0) continue;
+      const priority = Math.max(...matched.map((h) => h.priority ?? 0));
+      hookPlugins.push({ slug, priority });
+    }
+    hookPlugins.sort((a, b) => b.priority - a.priority);
+    return hookPlugins;
+  }
+
+  private listPluginsWithWorkspaceDiff(): Array<{ slug: string; priority: number }> {
+    const providers: Array<{ slug: string; priority: number }> = [];
+    for (const [slug, entry] of this.state.entries()) {
+      if (!entry.enabled) continue;
+      const manifest = this.manifests.get(slug);
+      const diffs = manifest?.contributes.workspaceDiff;
+      if (!diffs?.length) continue;
+      const priority = Math.max(...diffs.map((d) => d.priority ?? 0));
+      providers.push({ slug, priority });
+    }
+    providers.sort((a, b) => b.priority - a.priority);
+    return providers;
+  }
+
+  hasWorkspaceDiffProviders(): boolean {
+    return this.listPluginsWithWorkspaceDiff().length > 0;
+  }
+
+  async runWorkspaceResolveHooks(input: WorkspaceHookResolveInput): Promise<AggregatedWorkspaceResolveResult> {
+    const aggregated: AggregatedWorkspaceResolveResult = {
+      handled: false,
+      contextVars: {},
+      statusBadges: [],
+      warnings: [],
+    };
+    const hookPlugins = this.listPluginsWithHookEvent("onResolve");
+    for (const item of hookPlugins) {
+      try {
+        const host = this.getEnabledHost(item.slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, item.slug)
+          : {};
+        const res = await host.request<WorkspaceHookResolveResult>(
+          "workspace.onResolve",
+          { ...input, projectConfig },
+          4_000,
+        );
+        if (!res || typeof res !== "object") continue;
+        Object.assign(aggregated.contextVars, this.sanitizeContextVars(res.contextVars));
+        if (Array.isArray(res.statusBadges)) {
+          for (const badge of res.statusBadges) {
+            if (badge && typeof badge.label === "string" && badge.label.trim()) {
+              aggregated.statusBadges.push({ ...badge, pluginSlug: item.slug });
+            }
+          }
+        }
+        if (Array.isArray(res.warnings)) {
+          for (const w of res.warnings) {
+            if (typeof w === "string" && w.trim()) aggregated.warnings.push(w.trim());
+          }
+        }
+        if (res.skipSnapshot === true) {
+          aggregated.skipSnapshot = true;
+        }
+        if (res.handled && !aggregated.handled) {
+          const candidateCwd = typeof res.cwd === "string" && res.cwd.trim() ? resolve(res.cwd.trim()) : undefined;
+          if (!candidateCwd || (existsSync(candidateCwd) && lstatSync(candidateCwd).isDirectory())) {
+            aggregated.handled = true;
+            aggregated.pluginSlug = item.slug;
+            if (candidateCwd) aggregated.cwd = candidateCwd;
+            if (typeof res.baseCwd === "string" && res.baseCwd.trim() && existsSync(res.baseCwd.trim())) {
+              aggregated.baseCwd = resolve(res.baseCwd.trim());
+            }
+            if (typeof res.usedWorktree === "boolean") aggregated.usedWorktree = res.usedWorktree;
+            if (typeof res.persistent === "boolean") aggregated.persistent = res.persistent;
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.onLog?.(item.slug, "warn", `workspace.onResolve failed: ${msg}`);
+      }
+    }
+    return aggregated;
+  }
+
+  async runWorkspaceContextHooks(
+    input: WorkspaceHookContextInput,
+    opts?: { bypassCache?: boolean },
+  ): Promise<AggregatedWorkspaceContextResult> {
+    const hookPlugins = this.listPluginsWithHookEvent("onContext");
+    if (hookPlugins.length === 0) {
+      return { contextVars: {}, statusBadges: [] };
+    }
+    const cacheKey = `${this.currentLocale}|${input.projectId ?? ""}|${input.baseCwd ?? ""}|${input.cwd ?? ""}`;
+    const cached = this.workspaceContextCache.get(cacheKey);
+    if (!opts?.bypassCache && cached && Date.now() - cached.at < 10_000) {
+      return {
+        ...(cached.value.usedWorktree !== undefined ? { usedWorktree: cached.value.usedWorktree } : {}),
+        contextVars: { ...cached.value.contextVars },
+        statusBadges: [...cached.value.statusBadges],
+      };
+    }
+
+    const aggregated: AggregatedWorkspaceContextResult = {
+      contextVars: {},
+      statusBadges: [],
+    };
+    for (const item of hookPlugins) {
+      try {
+        const host = this.getEnabledHost(item.slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, item.slug)
+          : {};
+        const res = await host.request<WorkspaceHookContextResult>(
+          "workspace.onContext",
+          { ...input, projectConfig },
+          1_500,
+        );
+        if (!res || typeof res !== "object") continue;
+        if (typeof res.usedWorktree === "boolean" && aggregated.usedWorktree === undefined) {
+          aggregated.usedWorktree = res.usedWorktree;
+        }
+        Object.assign(aggregated.contextVars, this.sanitizeContextVars(res.contextVars));
+        if (Array.isArray(res.statusBadges)) {
+          for (const badge of res.statusBadges) {
+            if (badge && typeof badge.label === "string" && badge.label.trim()) {
+              aggregated.statusBadges.push({ ...badge, pluginSlug: item.slug });
+            }
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.onLog?.(item.slug, "warn", `workspace.onContext failed: ${msg}`);
+      }
+    }
+    if (this.workspaceContextCache.size > 128) {
+      this.workspaceContextCache.clear();
+    }
+    this.workspaceContextCache.set(cacheKey, { at: Date.now(), value: aggregated });
+    return {
+      ...(aggregated.usedWorktree !== undefined ? { usedWorktree: aggregated.usedWorktree } : {}),
+      contextVars: { ...aggregated.contextVars },
+      statusBadges: [...aggregated.statusBadges],
+    };
+  }
+
+  async runWorkspaceDiffProvider(input: WorkspaceDiffProviderInput): Promise<WorkspaceDiffSummary | null> {
+    for (const item of this.listPluginsWithWorkspaceDiff()) {
+      try {
+        const host = this.getEnabledHost(item.slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, item.slug)
+          : {};
+        const res = await host.request<WorkspaceDiffProviderResponse>(
+          "workspace.diff",
+          { ...input, projectConfig },
+          15_000,
+        );
+        if (res?.handled && res.summary && Array.isArray(res.summary.files)) {
+          return res.summary;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.onLog?.(item.slug, "warn", `workspace.diff failed: ${msg}`);
+      }
+    }
+    return null;
+  }
+
+  async runWorkspaceDiffHasChangesProvider(input: WorkspaceDiffProviderInput): Promise<boolean | null> {
+    for (const item of this.listPluginsWithWorkspaceDiff()) {
+      try {
+        const host = this.getEnabledHost(item.slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, item.slug)
+          : {};
+        const res = await host.request<WorkspaceDiffProviderResponse>(
+          "workspace.diffHasChanges",
+          { ...input, projectConfig },
+          6_000,
+        );
+        if (res?.handled && typeof res.hasChanges === "boolean") {
+          return res.hasChanges;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.onLog?.(item.slug, "warn", `workspace.diffHasChanges failed: ${msg}`);
+      }
+    }
+    return null;
+  }
+
+  async runWorkspaceDiffApplyProvider(input: WorkspaceDiffApplyProviderInput): Promise<ApplyWorkspaceChangesResult | null> {
+    for (const item of this.listPluginsWithWorkspaceDiff()) {
+      try {
+        const host = this.getEnabledHost(item.slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, item.slug)
+          : {};
+        const res = await host.request<WorkspaceDiffProviderResponse>(
+          "workspace.diffApply",
+          { ...input, projectConfig },
+          30_000,
+        );
+        if (res?.handled && res.result && "appliedFiles" in res.result) {
+          return res.result;
+        }
+      } catch (err) {
+        // Explicit apply errors (like branch conflict) should propagate clearly to the user
+        throw err;
+      }
+    }
+    return null;
+  }
+
+  async runWorkspaceDiffDiscardProvider(input: WorkspaceDiffProviderInput): Promise<{ discarded: boolean; removedWorktree: boolean } | null> {
+    for (const item of this.listPluginsWithWorkspaceDiff()) {
+      try {
+        const host = this.getEnabledHost(item.slug);
+        const projectConfig = input.projectId
+          ? this.getProjectPluginSettings(input.projectId, item.slug)
+          : {};
+        const res = await host.request<WorkspaceDiffProviderResponse>(
+          "workspace.diffDiscard",
+          { ...input, projectConfig },
+          20_000,
+        );
+        if (res?.handled && res.result && "discarded" in res.result) {
+          return res.result;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.onLog?.(item.slug, "warn", `workspace.diffDiscard failed: ${msg}`);
+      }
+    }
+    return null;
+  }
 
   async runWorkspacePrepareHooks(input: WorkspaceHookPrepareInput): Promise<AggregatedWorkspacePrepareResult> {
     const aggregated: AggregatedWorkspacePrepareResult = {
@@ -2211,18 +2506,7 @@ export class KeylinePluginRegistry {
       warnings: [],
     };
 
-    const hookPlugins: Array<{ slug: string; priority: number }> = [];
-    for (const [slug, entry] of this.state.entries()) {
-      if (!entry.enabled) continue;
-      const manifest = this.manifests.get(slug);
-      const hooks = manifest?.contributes.workspaceHooks;
-      if (!hooks?.length) continue;
-      const matched = hooks.filter((h) => h.events.includes("onPrepare"));
-      if (matched.length === 0) continue;
-      const priority = Math.max(...matched.map((h) => h.priority ?? 0));
-      hookPlugins.push({ slug, priority });
-    }
-    hookPlugins.sort((a, b) => b.priority - a.priority);
+    const hookPlugins = this.listPluginsWithHookEvent("onPrepare");
 
     for (const item of hookPlugins) {
       try {
@@ -2372,9 +2656,12 @@ export class KeylinePluginRegistry {
         );
         if (alreadyDynamic) continue;
         const rawLabel = badge.label || manifest.shortName || manifest.name;
+        const pluginCtx = snapshot.pluginContext ?? {};
         const label = rawLabel
-          .replaceAll("{worktreeGroup}", snapshot.worktreeGroupName || "")
-          .replaceAll("{subRepoCount}", snapshot.subRepoCount ? String(snapshot.subRepoCount) : "")
+          .replace(/\{([a-zA-Z0-9_.-]+)\}/g, (_match, key: string) => {
+            const val = pluginCtx[key];
+            return val !== undefined && val !== null ? String(val) : "";
+          })
           .replace(/\s+·\s*$/, "")
           .trim();
         if (!label) continue;

@@ -8,14 +8,15 @@ const execFileAsync = promisify(execFile);
 import type { AgentMcpServerConfig, Artifact, WorkspacePolicy } from "./protocol.ts";
 import type {
   AggregatedWorkspacePrepareResult,
+  AggregatedWorkspaceResolveResult,
   ExecutionBackendProvider,
   WorkspaceHookPrepareInput,
+  WorkspaceHookResolveInput,
   WorkspaceHookTeardownInput,
   WorkspaceStatusBadge,
 } from "./plugins/types.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import { formatSkillAsMarkdown, renderSkillTemplateVars, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
-import { isMultiRepoUmbrellaSync } from "./multi-repo-git.ts";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".md": "text/markdown",
@@ -137,8 +138,10 @@ export interface PreparedWorkspace {
   sharedDir?: string;
   mcpConfigPath: string;
   usedWorktree: boolean;
-  /** True when running inside a user-managed persistent named worktree (single- or multi-repo group) that must never be auto-deleted on turn completion. */
-  persistentWorktree?: boolean;
+  /** True when running inside a user-bound or plugin-resolved persistent workspace that core must never auto-delete on turn completion. */
+  persistentWorkspace?: boolean;
+  /** Optional generic key-value context variables contributed by Workspace Resolve SPI plugins. */
+  pluginContext?: Record<string, string | number | boolean>;
   isolationWarning?: string;
   /** Environment variables contributed by Workspace Hook / ExecutionBackend plugins (e.g. PORT, API_PORT). */
   env?: Record<string, string>;
@@ -703,8 +706,8 @@ export async function prepareExecutionWorkspace(options: {
   sessionExchangeKey?: string;
   policy: WorkspacePolicy;
   baseCwd?: string;
-  /** Optional user-managed named worktree or multi-repo worktree group bound to this Matter (separate from project `baseCwd`). */
-  boundWorktreeCwd?: string;
+  /** Optional explicit workspace directory bound by the user or a plugin on this Matter (separate from project default `baseCwd`). */
+  boundWorkspacePath?: string;
   taskId?: string;
   rootTaskId?: string;
   projectId?: string;
@@ -717,7 +720,8 @@ export async function prepareExecutionWorkspace(options: {
   executionBackend?: ExecutionBackendProvider;
   /** Optional per-project / per-partner backend config passed to `executionBackend.prepareWorkspace`. */
   executionBackendConfig?: Record<string, unknown>;
-  /** Optional plugin workspace lifecycle hooks (`onPrepare` / `onTeardown`). */
+  /** Optional plugin workspace lifecycle hooks (`onResolve` / `onPrepare` / `onTeardown`). */
+  runResolveHooks?: (input: WorkspaceHookResolveInput) => Promise<AggregatedWorkspaceResolveResult>;
   runPrepareHooks?: (input: WorkspaceHookPrepareInput) => Promise<AggregatedWorkspacePrepareResult>;
   runTeardownHooks?: (input: WorkspaceHookTeardownInput) => Promise<void>;
 }): Promise<PreparedWorkspace> {
@@ -816,21 +820,54 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
 }
 
   const normalizedBase = options.baseCwd && existsSync(options.baseCwd) ? resolve(options.baseCwd) : undefined;
-  const normalizedBoundWorktree = options.boundWorktreeCwd && existsSync(options.boundWorktreeCwd)
-    ? resolve(options.boundWorktreeCwd)
+  const normalizedBound = options.boundWorkspacePath && existsSync(options.boundWorkspacePath)
+    ? resolve(options.boundWorkspacePath)
     : undefined;
+  let effectiveBase = normalizedBase;
   let cwd = join(effectiveWorkspaceDir, "scratch", options.runId);
   let usedWorktree = false;
-  let persistentWorktree = false;
+  let persistentWorkspace = false;
   let isolationWarning: string | undefined;
   let cleanup: () => Promise<void> = async () => {};
+  const pluginContext: Record<string, string | number | boolean> = {};
+  const statusBadges: WorkspaceStatusBadge[] = [];
+  const warnings: string[] = [];
 
-  if (normalizedBoundWorktree && (!normalizedBase || normalizedBoundWorktree !== normalizedBase)) {
-    // Matter is explicitly bound to an existing named worktree or multi-repo worktree group:
-    // run directly inside it without creating a nested detached worktree, and never auto-delete it.
-    cwd = normalizedBoundWorktree;
-    usedWorktree = true;
-    persistentWorktree = true;
+  // Pre-isolation Workspace Resolve SPI: lets domain plugins (e.g. multi-repo Git, monorepo, custom folder workflows)
+  // claim directory layout resolution before core applies its built-in fallback.
+  let resolveRes: AggregatedWorkspaceResolveResult | undefined;
+  if (options.runResolveHooks) {
+    try {
+      resolveRes = await options.runResolveHooks({
+        runId: options.runId,
+        taskId: options.taskId,
+        rootTaskId: options.rootTaskId,
+        projectId: options.projectId,
+        projectName: options.projectName,
+        channelId: options.channelId,
+        baseCwd: normalizedBase,
+        boundWorkspacePath: normalizedBound,
+        policy: options.policy,
+      });
+      if (resolveRes.contextVars) Object.assign(pluginContext, resolveRes.contextVars);
+      if (resolveRes.statusBadges.length > 0) statusBadges.push(...resolveRes.statusBadges);
+      if (resolveRes.warnings.length > 0) warnings.push(...resolveRes.warnings);
+    } catch { /* fail-open to safe core default */ }
+  }
+
+  if (resolveRes?.handled) {
+    cwd = resolveRes.cwd ?? normalizedBound ?? normalizedBase ?? cwd;
+    effectiveBase = resolveRes.baseCwd ?? normalizedBase;
+    usedWorktree = Boolean(resolveRes.usedWorktree);
+    persistentWorkspace = Boolean(resolveRes.persistent || (normalizedBound && (!effectiveBase || normalizedBound !== effectiveBase)));
+    if (!existsSync(cwd)) mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  } else if (normalizedBound && (!normalizedBase || normalizedBound !== normalizedBase)) {
+    // Generic safety rule: an explicitly bound directory (not created by core) is mounted as-is
+    // and marked persistent so core never snapshots over it or auto-deletes it on turn completion.
+    cwd = normalizedBound;
+    persistentWorkspace = true;
+  } else if (resolveRes?.skipSnapshot && normalizedBase) {
+    cwd = normalizedBase;
   } else if (options.policy === "shared" && normalizedBase) {
     cwd = normalizedBase;
   } else if (
@@ -861,14 +898,6 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
   } else if (
     (options.policy === "isolated_dir" || options.policy === "git_worktree")
     && normalizedBase
-    && isMultiRepoUmbrellaSync(normalizedBase)
-  ) {
-    // Umbrella workspace containing multiple independent Git repositories (e.g. monorepo-of-repos):
-    // do not attempt a futile non-git file snapshot; mount root cleanly so Worktree manager can coordinate per-repo worktrees.
-    cwd = normalizedBase;
-  } else if (
-    (options.policy === "isolated_dir" || options.policy === "git_worktree")
-    && normalizedBase
   ) {
     const snap = trySnapshotNonGitDirectory(normalizedBase, cwd);
     if (!snap.ok) {
@@ -885,9 +914,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
   const mergedEnv: Record<string, string> = {};
   const extraWritableDirs: string[] = [];
   const promptNotes: string[] = [];
-  const statusBadges: WorkspaceStatusBadge[] = [];
   const pluginMetadata: Record<string, unknown> = {};
-  const warnings: string[] = [];
   if (isolationWarning) warnings.push(isolationWarning);
 
   // Stage 3: Delegate to external ExecutionBackend SPI when a non-local backend is bound.
@@ -949,7 +976,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
         projectId: options.projectId,
         projectName: options.projectName,
         channelId: options.channelId,
-        baseCwd: normalizedBase,
+        baseCwd: effectiveBase,
         cwd,
         policy: options.policy,
         usedWorktree,
@@ -979,7 +1006,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
           taskId: options.taskId,
           rootTaskId: options.rootTaskId,
           projectId: options.projectId,
-          baseCwd: normalizedBase,
+          baseCwd: effectiveBase,
           cwd,
           usedWorktree,
           backendId,
@@ -1001,7 +1028,8 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     ...(sharedDir ? { sharedDir } : {}),
     mcpConfigPath,
     usedWorktree,
-    ...(persistentWorktree ? { persistentWorktree: true } : {}),
+    ...(persistentWorkspace ? { persistentWorkspace: true } : {}),
+    ...(Object.keys(pluginContext).length > 0 ? { pluginContext } : {}),
     ...(finalWarning ? { isolationWarning: finalWarning } : {}),
     ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
     ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),

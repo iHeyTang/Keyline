@@ -124,6 +124,16 @@ export function sanitizePluginManifestI18n(
       if (Object.keys(hooks).length > 0) overlay.workspaceHooks = hooks;
     }
 
+    if (isPlainObject(rawOverlay.workspaceDiff)) {
+      const diffs: Record<string, { label?: string }> = {};
+      for (const [id, entry] of Object.entries(rawOverlay.workspaceDiff)) {
+        if (FORBIDDEN_KEYS.has(id) || !isPlainObject(entry)) continue;
+        const label = cleanStr(entry.label, 80);
+        if (label) diffs[id.slice(0, 64)] = { label };
+      }
+      if (Object.keys(diffs).length > 0) overlay.workspaceDiff = diffs;
+    }
+
     if (isPlainObject(rawOverlay.statusBadges)) {
       const badges: Record<string, { label?: string }> = {};
       for (const [id, entry] of Object.entries(rawOverlay.statusBadges)) {
@@ -306,6 +316,13 @@ export function localizePluginManifest(
     contributes.workspaceHooks = contributes.workspaceHooks.map((hook, index) => {
       const ov = overlay.workspaceHooks?.[String(index)] ?? (hook.label ? overlay.workspaceHooks?.[hook.label] : undefined);
       return ov?.label ? { ...hook, label: ov.label } : hook;
+    });
+  }
+
+  if (contributes.workspaceDiff && overlay.workspaceDiff) {
+    contributes.workspaceDiff = contributes.workspaceDiff.map((diff) => {
+      const ov = overlay.workspaceDiff?.[diff.id];
+      return ov?.label ? { ...diff, label: ov.label } : diff;
     });
   }
 

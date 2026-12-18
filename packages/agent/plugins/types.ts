@@ -7,7 +7,7 @@ import type {
   PluginConnectorContribution,
   PluginSidecarInstallJob,
 } from "../connectors/types.ts";
-import type { WorkspaceDiffSummary } from "../workspace-diff.ts";
+import type { ApplyWorkspaceChangesResult, WorkspaceDiffSummary } from "../workspace-diff.ts";
 import type { MicroToolTriggerIntent, ToolRegistryRecord } from "../protocol.ts";
 
 export const KEYLINE_PLUGIN_SCHEMA_VERSION = 1 as const;
@@ -37,6 +37,7 @@ export interface PluginManifestLocaleOverlay {
   workspacePanels?: Record<string, { title?: string }>;
   contextActions?: Record<string, { label?: string }>;
   workspaceHooks?: Record<string, { label?: string }>;
+  workspaceDiff?: Record<string, { label?: string }>;
   statusBadges?: Record<string, { label?: string }>;
   projectSettings?: Record<string, {
     title?: string;
@@ -150,8 +151,16 @@ export interface PluginContextActionContribution {
   tone?: "default" | "accent" | "warn";
 }
 
+export type PluginWorkspaceHookEvent = "onResolve" | "onContext" | "onPrepare" | "onTeardown";
+
 export interface PluginWorkspaceHookContribution {
-  events: readonly ("onPrepare" | "onTeardown")[];
+  events: readonly PluginWorkspaceHookEvent[];
+  label?: string;
+  priority?: number;
+}
+
+export interface PluginWorkspaceDiffContribution {
+  id: string;
   label?: string;
   priority?: number;
 }
@@ -223,6 +232,7 @@ export interface ResolvedPluginMicroTool {
 export interface KeylinePluginContributes {
   connectors?: readonly PluginConnectorContribution[];
   workspaceHooks?: readonly PluginWorkspaceHookContribution[];
+  workspaceDiff?: readonly PluginWorkspaceDiffContribution[];
   projectSettings?: readonly PluginProjectSettingsContribution[];
   statusBadges?: readonly PluginStatusBadgeContribution[];
   workspacePanels?: readonly PluginWorkspacePanelContribution[];
@@ -270,6 +280,7 @@ export interface KeylinePluginImportPreview {
   contributionSummary: {
     connectors: number;
     workspaceHooks: number;
+    workspaceDiff?: number;
     projectSettings: number;
     statusBadges: number;
     workspacePanels: number;
@@ -354,12 +365,8 @@ export interface WorkspaceContextSnapshot {
   baseCwd?: string;
   remoteCwd?: string;
   usedWorktree: boolean;
-  /** True when the workspace root (or bound worktree container) holds multiple independent Git repositories. */
-  isMultiRepo?: boolean;
-  /** Name of the active feature worktree group (e.g. `getui-push` from `.worktrees/getui-push`). */
-  worktreeGroupName?: string;
-  /** Number of independent child Git repositories detected under this workspace. */
-  subRepoCount?: number;
+  /** Generic key-value context variables contributed by Workspace SPI (`onContext` / `onResolve`) plugins for `when` clauses & badge labels. */
+  pluginContext?: Record<string, string | number | boolean>;
   backendId: string;
   backendIsolation?: ExecutionIsolationStrength;
   backendHandleId?: string;
@@ -380,6 +387,91 @@ export interface WorkspaceContextSnapshot {
   locale?: PluginLocale;
 }
 
+export interface WorkspaceHookResolveInput {
+  runId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  projectId?: string;
+  projectName?: string;
+  channelId?: string;
+  baseCwd?: string;
+  /** Optional explicit directory bound by the user/plugin on this Matter (separate from project default `baseCwd`). */
+  boundWorkspacePath?: string;
+  policy: "shared" | "isolated_dir" | "git_worktree";
+  projectConfig?: Record<string, unknown>;
+}
+
+export interface WorkspaceHookResolveResult {
+  handled?: boolean;
+  cwd?: string;
+  baseCwd?: string;
+  usedWorktree?: boolean;
+  /** When true, core treats the resolved workspace as persistent and never auto-deletes it or tears down its session on turn end. */
+  persistent?: boolean;
+  /** When true, core skips its fallback non-Git copy snapshot cleanly without emitting a warning. */
+  skipSnapshot?: boolean;
+  contextVars?: Record<string, string | number | boolean>;
+  statusBadges?: Omit<WorkspaceStatusBadge, "pluginSlug">[];
+  warnings?: string[];
+}
+
+export interface AggregatedWorkspaceResolveResult {
+  handled: boolean;
+  pluginSlug?: string;
+  cwd?: string;
+  baseCwd?: string;
+  usedWorktree?: boolean;
+  persistent?: boolean;
+  skipSnapshot?: boolean;
+  contextVars: Record<string, string | number | boolean>;
+  statusBadges: WorkspaceStatusBadge[];
+  warnings: string[];
+}
+
+export interface WorkspaceHookContextInput {
+  taskId?: string;
+  rootTaskId?: string;
+  projectId?: string;
+  projectName?: string;
+  channelId?: string;
+  cwd?: string;
+  baseCwd?: string;
+  projectConfig?: Record<string, unknown>;
+}
+
+export interface WorkspaceHookContextResult {
+  usedWorktree?: boolean;
+  contextVars?: Record<string, string | number | boolean>;
+  statusBadges?: Omit<WorkspaceStatusBadge, "pluginSlug">[];
+}
+
+export interface AggregatedWorkspaceContextResult {
+  usedWorktree?: boolean;
+  contextVars: Record<string, string | number | boolean>;
+  statusBadges: WorkspaceStatusBadge[];
+}
+
+export interface WorkspaceDiffProviderInput {
+  workspaceDir: string;
+  targetDir?: string;
+  projectId?: string;
+  projectConfig?: Record<string, unknown>;
+}
+
+export interface WorkspaceDiffApplyProviderInput extends WorkspaceDiffProviderInput {
+  paths?: readonly string[];
+  force?: boolean;
+  branchName?: string;
+  commitMessage?: string;
+}
+
+export interface WorkspaceDiffProviderResponse {
+  handled?: boolean;
+  summary?: WorkspaceDiffSummary;
+  hasChanges?: boolean;
+  result?: ApplyWorkspaceChangesResult | { discarded: boolean; removedWorktree: boolean };
+}
+
 export interface WorkspaceHookPrepareInput {
   runId: string;
   taskId?: string;
@@ -391,12 +483,6 @@ export interface WorkspaceHookPrepareInput {
   cwd: string;
   policy: "shared" | "isolated_dir" | "git_worktree";
   usedWorktree: boolean;
-  /** True when the workspace root (or bound worktree container) holds multiple independent Git repositories. */
-  isMultiRepo?: boolean;
-  /** Name of the active feature worktree group (e.g. `getui-push` from `.worktrees/getui-push`). */
-  worktreeGroupName?: string;
-  /** Number of independent child Git repositories detected under this workspace. */
-  subRepoCount?: number;
   backendId: string;
   backendHandleId?: string;
   projectConfig?: Record<string, unknown>;
@@ -428,12 +514,6 @@ export interface WorkspaceHookTeardownInput {
   baseCwd?: string;
   cwd: string;
   usedWorktree: boolean;
-  /** True when the workspace root (or bound worktree container) holds multiple independent Git repositories. */
-  isMultiRepo?: boolean;
-  /** Name of the active feature worktree group (e.g. `getui-push` from `.worktrees/getui-push`). */
-  worktreeGroupName?: string;
-  /** Number of independent child Git repositories detected under this workspace. */
-  subRepoCount?: number;
   backendId: string;
   backendHandleId?: string;
   metadata?: Record<string, unknown>;

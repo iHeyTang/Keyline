@@ -577,11 +577,9 @@ export function WorkspaceDiffPanel({
           <div className="pp-diff-header">
             <div className="pp-diff-header-lead">
               <span className="pp-diff-title">{panelTitle}</span>
-              {summary?.isMultiRepo && summary.repos && summary.repos.length > 0 && (
-                <span className="pp-diff-status-tag" data-tone="mod" title={summary.repos.map((r) => `${r.name}${r.branch ? ` (${r.branch})` : ""}`).join(" · ")}>
-                  {tr("多仓 · {count} 仓", "Multi-repo · {count}", {
-                    count: summary.repos.filter((r) => r.fileCount > 0).length || summary.repos.length,
-                  })}
+              {summary?.groupSummary && (
+                <span className="pp-diff-status-tag" data-tone="mod">
+                  {summary.groupSummary}
                 </span>
               )}
               {summary && summary.files.length > 0 && (
@@ -791,13 +789,13 @@ export function WorkspaceDiffPanel({
                           onClick={() => toggleExpand(file.path)}
                         >
                           <span className="pp-diff-chev" data-open={isExpanded || undefined} aria-hidden="true">›</span>
-                          {file.repoName && (
-                            <span className="pp-diff-status-tag" data-tone="mod" title={file.repoName}>{file.repoName}</span>
+                          {file.groupLabel && (
+                            <span className="pp-diff-status-tag" data-tone="mod" title={file.groupLabel}>{file.groupLabel}</span>
                           )}
                           <span className="pp-diff-status-tag" data-tone={meta.tone}>{meta.label}</span>
                           <span className="pp-diff-file-path" title={file.path}>
-                            {file.repoName && file.path.startsWith(`${file.repoName}/`)
-                              ? file.path.slice(file.repoName.length + 1)
+                            {file.groupLabel && file.path.startsWith(`${file.groupLabel}/`)
+                              ? file.path.slice(file.groupLabel.length + 1)
                               : file.path}
                           </span>
                           {fileNoteCount > 0 && (
