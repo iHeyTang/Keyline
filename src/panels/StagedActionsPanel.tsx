@@ -22,7 +22,7 @@ function getActionTypeLabel(actionType: StagedActionType): string {
     case "feishu_doc_comment": return tr("飞书文档评论", "Comment on Feishu Doc");
     case "connector_reply": return tr("发送外部消息", "Send external message");
     case "github_issue_comment": return tr("GitHub 评论", "GitHub comment");
-    case "project_wiki_write": return tr("写入项目 Wiki", "Write project Wiki");
+    case "project_wiki_write": return tr("写入项目资料库", "Update Project Library");
     case "micro_tool_run": return tr("运行小工具", "Run Micro-Tool");
     default: return actionType;
   }
@@ -36,6 +36,139 @@ function getStatusLabel(status: StagedActionRecord["status"]): string {
     case "failed": return tr("执行失败", "Failed");
     case "cancelled": return tr("已取消", "Cancelled");
   }
+}
+
+export interface WikiStagedHighlight {
+  kind: "add" | "del";
+  text: string;
+}
+
+export interface WikiStagedDetails {
+  projectId?: string;
+  relativePath?: string;
+  content?: string;
+  unifiedDiff?: string;
+  baseSeq?: number;
+  isTrustProtected: boolean;
+  conflictedHeadings: string[];
+  addedLines: number;
+  removedLines: number;
+  highlights: WikiStagedHighlight[];
+}
+
+function clipPreviewLine(raw: string, maxChars = 96): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars - 1)}…`;
+}
+
+export function extractWikiStagedDetails(act: StagedActionRecord): WikiStagedDetails | null {
+  if (act.actionType !== "project_wiki_write") return null;
+  const params = act.params && typeof act.params === "object" ? act.params : {};
+  const projectId = typeof params.projectId === "string" && params.projectId.trim()
+    ? params.projectId.trim()
+    : undefined;
+  const relativePath = typeof params.relativePath === "string" && params.relativePath.trim()
+    ? params.relativePath.trim()
+    : undefined;
+  const content = typeof params.content === "string" ? params.content : undefined;
+  const unifiedDiff = typeof params.unifiedDiff === "string" && params.unifiedDiff.trim()
+    ? params.unifiedDiff
+    : undefined;
+  const baseSeq = typeof params.baseSeq === "number" && Number.isFinite(params.baseSeq) && params.baseSeq > 0
+    ? Math.floor(params.baseSeq)
+    : undefined;
+  const isTrustProtected = params.source === "wiki_trust_guard";
+  const conflictedHeadings = Array.isArray(params.conflictedHeadings)
+    ? params.conflictedHeadings
+      .filter((h): h is string => typeof h === "string" && h.trim().length > 0)
+      .map((h) => h.trim())
+    : [];
+
+  let addedLines = 0;
+  let removedLines = 0;
+  const highlights: WikiStagedHighlight[] = [];
+  const seenHighlight = new Set<string>();
+
+  if (unifiedDiff) {
+    for (const line of unifiedDiff.split("\n")) {
+      if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@")) continue;
+      if (line.startsWith("+")) {
+        addedLines += 1;
+        const body = line.slice(1).trim();
+        if (body && body !== "---" && highlights.length < 3) {
+          const text = clipPreviewLine(body);
+          const key = `add:${text}`;
+          if (!seenHighlight.has(key)) {
+            seenHighlight.add(key);
+            highlights.push({ kind: "add", text });
+          }
+        }
+      } else if (line.startsWith("-")) {
+        removedLines += 1;
+        const body = line.slice(1).trim();
+        if (body && body !== "---" && highlights.length < 3) {
+          const text = clipPreviewLine(body);
+          const key = `del:${text}`;
+          if (!seenHighlight.has(key)) {
+            seenHighlight.add(key);
+            highlights.push({ kind: "del", text });
+          }
+        }
+      }
+    }
+  } else if (content) {
+    const contentLines = content.split("\n");
+    addedLines = contentLines.length;
+    for (const line of contentLines) {
+      const body = line.trim();
+      if (!body || body === "---") continue;
+      const text = clipPreviewLine(body);
+      const key = `add:${text}`;
+      if (!seenHighlight.has(key)) {
+        seenHighlight.add(key);
+        highlights.push({ kind: "add", text });
+      }
+      if (highlights.length >= 3) break;
+    }
+  }
+
+  return {
+    projectId,
+    relativePath,
+    content,
+    unifiedDiff,
+    baseSeq,
+    isTrustProtected,
+    conflictedHeadings,
+    addedLines,
+    removedLines,
+    highlights,
+  };
+}
+
+function StagedDiffView({ unified, fallbackContent }: { unified?: string; fallbackContent?: string }) {
+  const lines = unified
+    ? unified.split("\n").slice(0, 260)
+    : (fallbackContent ?? "").split("\n").slice(0, 200).map((line) => `+${line}`);
+  return (
+    <pre className="pp-staged-diff-pre">
+      {lines.map((line, idx) => {
+        const kind = line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@")
+          ? "meta"
+          : line.startsWith("+")
+            ? "add"
+            : line.startsWith("-")
+              ? "del"
+              : "ctx";
+        return (
+          <div key={idx} className="pp-staged-diff-line" data-kind={kind}>
+            {line || " "}
+          </div>
+        );
+      })}
+    </pre>
+  );
 }
 
 export interface StagedActionsPanelProps {
@@ -80,6 +213,7 @@ export function StagedActionsPanel({
   const [running, setRunning] = useState(false);
   const [closeAfter, setCloseAfter] = useState(Boolean(matterId));
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [diffExpandedId, setDiffExpandedId] = useState<string | null>(null);
   const [editDrafts, setEditDrafts] = useState<Record<string, string>>({});
   const [feedbackState, setFeedbackState] = useState<{
     targetKey: string;
@@ -141,6 +275,7 @@ export function StagedActionsPanel({
   useEffect(() => {
     setCloseAfter(Boolean(matterId));
     setExpandedId(null);
+    setDiffExpandedId(null);
     setEditDrafts({});
     setFeedbackState(null);
     setIgnoredOriginTargetKey(null);
@@ -179,28 +314,41 @@ export function StagedActionsPanel({
   const handleSaveParams = async (act: StagedActionRecord) => {
     const raw = editDrafts[act.id];
     if (raw === undefined) return;
+    const isWikiContentEdit = act.actionType === "project_wiki_write" && typeof act.params?.content === "string";
     try {
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        setFeedback({ tone: "err", text: tr("参数必须是合法 JSON 对象。", "Parameters must be a valid JSON object.") });
-        return;
+      let nextParams: Record<string, unknown>;
+      if (isWikiContentEdit) {
+        const rest = { ...act.params };
+        delete rest.unifiedDiff;
+        nextParams = { ...rest, content: raw };
+      } else {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          setFeedback({ tone: "err", text: tr("参数必须是合法 JSON 对象。", "Parameters must be a valid JSON object.") });
+          return;
+        }
+        nextParams = parsed as Record<string, unknown>;
       }
       const updated = await workspaceRpc<StagedActionRecord>("staged_action_update", {
         actionId: act.id,
-        params: parsed,
+        params: nextParams,
       });
       setActions((prev) => prev.map((item) => (item.id === act.id ? updated : item)));
       setExpandedId(null);
       setFeedback({
         tone: "ok",
-        text: tr("已更新「{title}」执行参数。", "Updated parameters for \"{title}\".", { title: act.title }),
+        text: isWikiContentEdit
+          ? tr("已更新「{title}」正文内容。", "Updated content for \"{title}\".", { title: act.title })
+          : tr("已更新「{title}」执行参数。", "Updated parameters for \"{title}\".", { title: act.title }),
       });
     } catch (err) {
       setFeedback({
         tone: "err",
-        text: tr("参数 JSON 解析失败：{error}", "Failed to parse parameter JSON: {error}", {
-          error: err instanceof Error ? err.message : String(err),
-        }),
+        text: isWikiContentEdit
+          ? (err instanceof Error ? err.message : String(err))
+          : tr("参数 JSON 解析失败：{error}", "Failed to parse parameter JSON: {error}", {
+            error: err instanceof Error ? err.message : String(err),
+          }),
       });
     }
   };
@@ -394,6 +542,14 @@ export function StagedActionsPanel({
             {actions.map((act) => {
               const isEditable = act.status === "staged" || act.status === "failed";
               const isExpanded = expandedId === act.id;
+              const isDiffExpanded = diffExpandedId === act.id;
+              const wikiDetails = extractWikiStagedDetails(act);
+              const isWikiContentEdit = Boolean(wikiDetails && typeof wikiDetails.content === "string");
+              const hasWikiPreview = Boolean(wikiDetails && (wikiDetails.unifiedDiff || wikiDetails.content));
+              const wikiDocUrl = wikiDetails?.projectId && wikiDetails.relativePath
+                ? `keyline://wiki/${encodeURIComponent(wikiDetails.projectId)}/${wikiDetails.relativePath.split("/").map(encodeURIComponent).join("/")}`
+                : undefined;
+
               return (
                 <div key={act.id} className="pp-staged-item">
                   <div className="pp-staged-item-row">
@@ -412,12 +568,50 @@ export function StagedActionsPanel({
                           {getActionTypeLabel(act.actionType)}
                         </span>
                         <span className="pp-staged-item-title">{act.title}</span>
+                        {wikiDetails?.isTrustProtected && (
+                          <span
+                            className="pp-staged-trust-pill"
+                            title={tr("触及人工已确认内容，需你确认后才会合入", "Touches user-confirmed content; requires your confirmation")}
+                          >
+                            {tr("触及人工确认内容", "Protected Content")}
+                          </span>
+                        )}
+                        {wikiDetails?.baseSeq && (
+                          <span className="pp-staged-ver-pill">v{wikiDetails.baseSeq}</span>
+                        )}
+                        {wikiDetails && (wikiDetails.addedLines > 0 || wikiDetails.removedLines > 0) && (
+                          <span className="pp-staged-diff-stat">
+                            {wikiDetails.addedLines > 0 && (
+                              <span className="pp-staged-stat-add">+{wikiDetails.addedLines}</span>
+                            )}
+                            {wikiDetails.removedLines > 0 && (
+                              <span className="pp-staged-stat-del">-{wikiDetails.removedLines}</span>
+                            )}
+                          </span>
+                        )}
                         <span className="pp-staged-status-pill" data-status={act.status}>
                           {getStatusLabel(act.status)}
                         </span>
                       </div>
                       {act.summary && (
                         <div className="pp-staged-item-summary">{act.summary}</div>
+                      )}
+                      {wikiDetails && wikiDetails.conflictedHeadings.length > 0 && (
+                        <div className="pp-staged-trust-note">
+                          {tr("涉及受保护章节：{headings}", "Protected section(s): {headings}", {
+                            headings: wikiDetails.conflictedHeadings.join(" · "),
+                          })}
+                        </div>
+                      )}
+                      {wikiDetails && wikiDetails.highlights.length > 0 && !isDiffExpanded && !isExpanded && (
+                        <div className="pp-staged-diff-preview">
+                          {wikiDetails.highlights.map((item, idx) => (
+                            <div key={idx} className="pp-staged-preview-line" data-kind={item.kind}>
+                              <span className="pp-staged-preview-sign">{item.kind === "add" ? "+" : "-"}</span>
+                              <span className="pp-staged-preview-text">{item.text}</span>
+                            </div>
+                          ))}
+                        </div>
                       )}
                       {act.error && (
                         <div className="pp-staged-item-error">{tr("错误：{error}", "Error: {error}", { error: act.error })}</div>
@@ -435,6 +629,31 @@ export function StagedActionsPanel({
                       )}
                     </div>
                     <div className="pp-staged-item-actions">
+                      {hasWikiPreview && (
+                        <button
+                          type="button"
+                          className="pp-staged-action-btn"
+                          onClick={() => {
+                            if (isDiffExpanded) {
+                              setDiffExpandedId(null);
+                            } else {
+                              setExpandedId(null);
+                              setDiffExpandedId(act.id);
+                            }
+                          }}
+                        >
+                          {isDiffExpanded ? tr("收起变更", "Hide Diff") : tr("查看变更", "View Diff")}
+                        </button>
+                      )}
+                      {wikiDocUrl && onOpenLink && (
+                        <button
+                          type="button"
+                          className="pp-staged-muted-btn"
+                          onClick={() => onOpenLink(wikiDocUrl)}
+                        >
+                          {tr("打开文档 ↗", "Open Doc ↗")}
+                        </button>
+                      )}
                       {isEditable && (
                         <button
                           type="button"
@@ -443,15 +662,22 @@ export function StagedActionsPanel({
                             if (isExpanded) {
                               setExpandedId(null);
                             } else {
+                              setDiffExpandedId(null);
                               setEditDrafts((prev) => ({
                                 ...prev,
-                                [act.id]: JSON.stringify(act.params, null, 2),
+                                [act.id]: isWikiContentEdit
+                                  ? (wikiDetails?.content ?? "")
+                                  : JSON.stringify(act.params, null, 2),
                               }));
                               setExpandedId(act.id);
                             }
                           }}
                         >
-                          {isExpanded ? tr("收起", "Collapse") : tr("编辑参数", "Edit Params")}
+                          {isExpanded
+                            ? tr("收起", "Collapse")
+                            : isWikiContentEdit
+                              ? tr("编辑正文", "Edit Content")
+                              : tr("编辑参数", "Edit Params")}
                         </button>
                       )}
                       {act.status === "failed" && (
@@ -467,17 +693,28 @@ export function StagedActionsPanel({
                     </div>
                   </div>
 
+                  {isDiffExpanded && wikiDetails && (
+                    <div className="pp-staged-diff-box">
+                      <StagedDiffView
+                        unified={wikiDetails.unifiedDiff}
+                        fallbackContent={wikiDetails.content}
+                      />
+                    </div>
+                  )}
+
                   {isExpanded && (
                     <div className="pp-staged-editor">
                       <textarea
                         className="pp-staged-editor-textarea"
-                        value={editDrafts[act.id] ?? JSON.stringify(act.params, null, 2)}
+                        value={editDrafts[act.id] ?? (isWikiContentEdit ? (wikiDetails?.content ?? "") : JSON.stringify(act.params, null, 2))}
                         onChange={(e) => setEditDrafts((prev) => ({ ...prev, [act.id]: e.target.value }))}
-                        rows={6}
+                        rows={isWikiContentEdit ? 10 : 6}
                       />
                       <div className="pp-staged-editor-actions">
                         <Button variant="glass" size="small" onClick={() => setExpandedId(null)}>{tr("取消", "Cancel")}</Button>
-                        <Button variant="filled" size="small" onClick={() => { void handleSaveParams(act); }}>{tr("保存参数", "Save Params")}</Button>
+                        <Button variant="filled" size="small" onClick={() => { void handleSaveParams(act); }}>
+                          {isWikiContentEdit ? tr("保存正文", "Save Content") : tr("保存参数", "Save Params")}
+                        </Button>
                       </div>
                     </div>
                   )}

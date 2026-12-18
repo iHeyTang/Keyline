@@ -1297,7 +1297,14 @@ export function ProjectWikiView({
                 onClick={() => setHistoryOpen((v) => !v)}
               >
                 <span>v{doc.currentRevision}</span>
-                {doc.trustLevel === 3 && <span className="pw-ver-lock">L3</span>}
+                {doc.trustLevel === 3 && (
+                  <span
+                    className="pw-ver-lock"
+                    title={tr("人工编辑或批准过的内容，后台自动整理不会静默覆盖", "User-confirmed content protected from silent background overwrites")}
+                  >
+                    {tr("已保护", "Protected")}
+                  </span>
+                )}
               </button>
             )}
           </div>
@@ -1498,9 +1505,14 @@ export function ProjectWikiView({
           return (
             <div key={prop.id} className="pw-proposal-banner" role="alert">
               <div className="pw-proposal-banner-top">
-                <span className="pw-rev-trust">L3</span>
+                <span
+                  className="pw-rev-trust"
+                  title={tr("触及人工已确认内容，需确认后合入", "Touches user-confirmed content; requires your approval")}
+                >
+                  {tr("受保护", "Protected")}
+                </span>
                 <span className="pw-proposal-text">
-                  {prop.summary || tr("有一条触及 L3 保护规范的待审修订提案", "Pending revision proposal touching L3 protected content")}
+                  {prop.summary || tr("有一条触及人工已确认内容的待审修订提案", "Pending revision proposal touching protected content")}
                 </span>
                 <div className="pw-banner-actions">
                   {unified && (
