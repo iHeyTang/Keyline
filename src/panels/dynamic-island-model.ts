@@ -134,12 +134,25 @@ export interface IslandCompactPresentation {
 export interface IslandQuotaWindowReadout {
   label: string;
   valueText: string;
+  percent: number;
   tone: IslandTone;
 }
 
 export interface IslandQuotaGroupReadout {
   label?: string;
+  effectivePercent: number;
+  tone: IslandTone;
   windows: IslandQuotaWindowReadout[];
+}
+
+export interface IslandCompactPillSyncPayload {
+  pillWidth: number;
+  barHeight: number;
+  leftTone: number;
+  leftText: string;
+  rightTone: number;
+  rightText: string;
+  rightPercent: number;
 }
 
 export interface IslandQuotaRingSummary {
@@ -771,6 +784,7 @@ export function summarizeRuntimeQuotaRings(
           return {
             label: formatCompactWindowLabel(w.label, cleanGroupLabel),
             valueText: formatQuotaPercent(pct),
+            percent: Number(pct.toFixed(1)),
             tone: wTone,
           };
         });
@@ -785,6 +799,8 @@ export function summarizeRuntimeQuotaRings(
           groupText,
           readout: {
             ...(cleanGroupLabel ? { label: cleanGroupLabel } : {}),
+            effectivePercent: Number(effectivePct.toFixed(1)),
+            tone: gTone,
             windows: readoutWindows,
           } satisfies IslandQuotaGroupReadout,
         };
@@ -863,6 +879,7 @@ export interface IslandStageGeometry {
   compactStageHeight: number;
   expandedStageWidth: number;
   expandedStageHeight: number;
+  collapsedShellWidth: number;
   barHeight: number;
   shellWidth: number;
   shellHeight: number;
@@ -938,7 +955,7 @@ export function resolveIslandStageGeometry(params: {
     );
   } else if (mode === "peek") {
     const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
-    shellWidth = toEvenPx(Math.min(Math.max(360, baseNotch + 200), clampedExpandedW));
+    shellWidth = toEvenPx(Math.min(Math.max(410, baseNotch + 220), clampedExpandedW));
     shellHeight = metrics.hasNotch ? Math.max(barHeight + 58, 92) : Math.max(barHeight + 52, 76);
   } else {
     shellHeight = barHeight;
@@ -956,6 +973,7 @@ export function resolveIslandStageGeometry(params: {
     compactStageHeight,
     expandedStageWidth,
     expandedStageHeight,
+    collapsedShellWidth,
     barHeight,
     shellWidth,
     shellHeight,
@@ -965,6 +983,73 @@ export function resolveIslandStageGeometry(params: {
       width: hitWidth,
       height: shellHeight,
     },
+  };
+}
+
+export function formatIslandElapsedCompact(startedAt: number, nowMs: number): string {
+  const secs = Math.max(1, Math.floor((nowMs - startedAt) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const totalMins = Math.floor(secs / 60);
+  if (totalMins < 60) {
+    const remSecs = secs % 60;
+    return remSecs > 0 ? `${totalMins}m ${String(remSecs).padStart(2, "0")}s` : `${totalMins}m`;
+  }
+  const totalHours = Math.floor(totalMins / 60);
+  if (totalHours < 24) {
+    const remMins = totalMins % 60;
+    return remMins > 0 ? `${totalHours}h ${remMins}m` : `${totalHours}h`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export function shouldAutoExpandOnHover(params: {
+  expanded: boolean;
+  hoverToExpand: boolean;
+  peekAlertActive: boolean;
+}): boolean {
+  return !params.expanded && params.hoverToExpand && !params.peekAlertActive;
+}
+
+function toneToNativeCode(tone: IslandTone | undefined): number {
+  switch (tone) {
+    case "ok":
+      return 1;
+    case "accent":
+      return 2;
+    case "warn":
+      return 3;
+    case "danger":
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+export function resolveCompactPillSyncPayload(params: {
+  presentation: IslandCompactPresentation;
+  collapsedShellWidth: number;
+  barHeight: number;
+}): IslandCompactPillSyncPayload {
+  const { presentation, collapsedShellWidth, barHeight } = params;
+  const primaryLeft = presentation.left[0];
+  const primaryRight = presentation.right[0];
+  const leftText = (primaryLeft?.value || primaryLeft?.label || "Keyline").trim();
+  const rightText = primaryRight
+    ? (primaryRight.value || (primaryRight.percent !== undefined ? `${primaryRight.percent}%` : primaryRight.label || "")).trim()
+    : "";
+  const rightPercent = primaryRight?.kind === "ring" && primaryRight.percent !== undefined
+    ? primaryRight.percent
+    : -1;
+  return {
+    pillWidth: collapsedShellWidth,
+    barHeight,
+    leftTone: toneToNativeCode(primaryLeft?.tone ?? "ok"),
+    leftText,
+    rightTone: toneToNativeCode(primaryRight?.tone ?? "neutral"),
+    rightText,
+    rightPercent,
   };
 }
 

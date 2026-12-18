@@ -465,6 +465,16 @@ extern "C" fn on_island_click_expand() {
     }
 }
 
+extern "C" fn on_island_hover_expand() {
+    if let Some(app) = ISLAND_APP_HANDLE.get() {
+        let _ = app.emit_to(
+            crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+            "dynamic-island-hover-expand",
+            (),
+        );
+    }
+}
+
 extern "C" fn on_island_screen_changed(follow_cursor: std::os::raw::c_int) {
     if let Some(app) = ISLAND_APP_HANDLE.get() {
         let metrics = read_island_metrics_on_main(follow_cursor != 0);
@@ -486,6 +496,7 @@ pub fn configure_dynamic_island_window(window: &tauri::WebviewWindow) -> tauri::
                 on_island_pointer_moved,
                 on_island_outside_click,
                 on_island_click_expand,
+                on_island_hover_expand,
                 on_island_screen_changed,
             );
             keyline_island_configure_window(pointer.cast());
@@ -569,6 +580,100 @@ pub fn set_dynamic_island_follow_cursor(
         window.run_on_main_thread(move || {
             let _ = apply(&win);
         })
+    }
+}
+
+pub fn set_dynamic_island_hover_config(
+    window: &tauri::WebviewWindow,
+    hover_to_expand: bool,
+    hover_delay_ms: u32,
+) -> tauri::Result<()> {
+    let enabled = if hover_to_expand { 1 } else { 0 };
+    let delay = hover_delay_ms as std::os::raw::c_int;
+    if MainThreadMarker::new().is_some() {
+        unsafe { keyline_island_set_hover_config(enabled, delay) };
+        return Ok(());
+    }
+    window.run_on_main_thread(move || unsafe {
+        keyline_island_set_hover_config(enabled, delay);
+    })
+}
+
+pub fn set_dynamic_island_enabled(
+    window: &tauri::WebviewWindow,
+    enabled: bool,
+    initial_boot: bool,
+) -> tauri::Result<()> {
+    let en_flag = if enabled { 1 } else { 0 };
+    let boot_flag = if initial_boot { 1 } else { 0 };
+    let apply = move |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let pointer = win.ns_window()?;
+        unsafe { keyline_island_set_enabled(pointer.cast(), en_flag, boot_flag) };
+        Ok(())
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(apply(&win));
+        })?;
+        rx.recv().unwrap_or(Ok(()))
+    }
+}
+
+pub fn set_dynamic_island_stage_active(
+    window: &tauri::WebviewWindow,
+    mode: i32,
+) -> tauri::Result<()> {
+    let apply = move |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let pointer = win.ns_window()?;
+        unsafe { keyline_island_set_stage_active(pointer.cast(), mode) };
+        Ok(())
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(apply(&win));
+        })?;
+        rx.recv().unwrap_or(Ok(()))
+    }
+}
+
+pub fn sync_dynamic_island_pill(
+    window: &tauri::WebviewWindow,
+    pill_width: f64,
+    bar_height: f64,
+    left_tone: i32,
+    left_text: String,
+    right_tone: i32,
+    right_text: String,
+    right_percent: f64,
+) -> tauri::Result<()> {
+    let apply = move || {
+        let left_c = std::ffi::CString::new(left_text.replace('\0', "")).unwrap_or_default();
+        let right_c = std::ffi::CString::new(right_text.replace('\0', "")).unwrap_or_default();
+        unsafe {
+            keyline_island_sync_pill(
+                pill_width,
+                bar_height,
+                left_tone,
+                left_c.as_ptr(),
+                right_tone,
+                right_c.as_ptr(),
+                right_percent,
+            );
+        }
+    };
+    if MainThreadMarker::new().is_some() {
+        apply();
+        Ok(())
+    } else {
+        window.run_on_main_thread(apply)
     }
 }
 
@@ -695,10 +800,27 @@ extern "C" {
         pointer_cb: extern "C" fn(std::os::raw::c_int, f64, f64),
         outside_click_cb: extern "C" fn(),
         click_expand_cb: extern "C" fn(),
+        hover_expand_cb: extern "C" fn(),
         screen_changed_cb: extern "C" fn(std::os::raw::c_int),
     );
     fn keyline_island_set_pointer_cursor(interactive: std::os::raw::c_int);
+    fn keyline_island_set_hover_config(hover_to_expand: std::os::raw::c_int, hover_delay_ms: std::os::raw::c_int);
     fn keyline_island_set_follow_cursor(ns_window_ptr: *mut std::ffi::c_void, follow_cursor: std::os::raw::c_int);
+    fn keyline_island_set_enabled(
+        ns_window_ptr: *mut std::ffi::c_void,
+        enabled: std::os::raw::c_int,
+        initial_boot: std::os::raw::c_int,
+    );
+    fn keyline_island_set_stage_active(ns_window_ptr: *mut std::ffi::c_void, mode: std::os::raw::c_int);
+    fn keyline_island_sync_pill(
+        pill_width: f64,
+        bar_height: f64,
+        left_tone: std::os::raw::c_int,
+        left_text: *const std::os::raw::c_char,
+        right_tone: std::os::raw::c_int,
+        right_text: *const std::os::raw::c_char,
+        right_percent: f64,
+    );
     fn keyline_island_configure_window(ns_window_ptr: *mut std::ffi::c_void);
     fn keyline_island_set_hit_rect(
         ns_window_ptr: *mut std::ffi::c_void,

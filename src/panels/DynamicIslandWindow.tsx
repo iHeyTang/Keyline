@@ -52,18 +52,20 @@ import {
   convertSystemNotificationToIslandAlert,
   defaultDynamicIslandLayout,
   defaultDynamicIslandSettings,
+  formatIslandElapsedCompact,
   normalizeDynamicIslandLayout,
   reconcileIslandLayout,
   reorderIslandWidgets,
+  resolveCompactPillSyncPayload,
   resolveCompactPresentation,
   resolveIslandStageGeometry,
+  shouldAutoExpandOnHover,
   summarizeRuntimeQuotaRings,
   toggleCompactWingPin,
   type DynamicIslandLayoutConfig,
   type DynamicIslandSettingsRecord,
   type IslandQuotaRingSummary,
   type IslandScreenMetrics,
-  type IslandStageSurface,
   type IslandUnifiedAlert,
   type IslandWindowMode,
   type ReconciledIslandWidgetItem,
@@ -122,14 +124,6 @@ function isActiveMatter(matter: MatterSummary): boolean {
     || matter.matterPhase === "recovering"
     || matter.matterPhase === "finalizing"
   );
-}
-
-function formatElapsedCompact(startedAt: number, nowMs: number): string {
-  const secs = Math.max(1, Math.floor((nowMs - startedAt) / 1000));
-  if (secs < 60) return `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  const rem = secs % 60;
-  return rem > 0 ? `${mins}m ${String(rem).padStart(2, "0")}s` : `${mins}m`;
 }
 
 function IslandGlyph({ icon, size = 13 }: { icon?: string; size?: number }) {
@@ -264,7 +258,12 @@ function CompactIndicatorPill({ indicator }: { indicator: ResolvedCompactIndicat
     );
   }
   return (
-    <span className="di-compact-chip" data-tone={tone} title={indicator.tooltip}>
+    <span
+      className="di-compact-chip"
+      data-tone={tone}
+      data-idle={!indicator.value ? "true" : undefined}
+      title={indicator.tooltip}
+    >
       <span className="di-dot" data-tone={tone} data-pulse={indicator.pulse ? "true" : undefined} />
       {(indicator.value || indicator.label) && (
         <span className="di-compact-val">{indicator.value || indicator.label}</span>
@@ -458,7 +457,6 @@ export function DynamicIslandWindow() {
   const [systemAlerts, setSystemAlerts] = useState<IslandUnifiedAlert[]>([]);
   const [dismissedPluginAlertIds, setDismissedPluginAlertIds] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
-  const [stageSurface, setStageSurface] = useState<IslandStageSurface>("compact");
   const [visualMode, setVisualMode] = useState<IslandWindowMode>("collapsed");
   const [pinned, setPinned] = useState(false);
   const [editMode, setEditMode] = useState(false);
@@ -467,7 +465,6 @@ export function DynamicIslandWindow() {
   const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
-  const [hoveredQuotaId, setHoveredQuotaId] = useState<string | null>(null);
   const [expandedMeasuredHeight, setExpandedMeasuredHeight] = useState(280);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -475,11 +472,14 @@ export function DynamicIslandWindow() {
   const visibleRef = useRef(true);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
-  const stageSurfaceRef = useRef<IslandStageSurface>(stageSurface);
-  stageSurfaceRef.current = stageSurface;
+  const visualModeRef = useRef<IslandWindowMode>(visualMode);
+  visualModeRef.current = visualMode;
+  const peekAlertActiveRef = useRef(false);
+  const stageActiveRef = useRef(true);
   const stageTransitionSeqRef = useRef(0);
-  const compactShrinkTimerRef = useRef<number | null>(null);
+  const stageCollapseTimerRef = useRef<number | null>(null);
   const expandRafRef = useRef<number>(0);
+  const expandRaf2Ref = useRef<number>(0);
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
   const editModeRef = useRef(editMode);
@@ -493,6 +493,7 @@ export function DynamicIslandWindow() {
   const bundlePendingRef = useRef(false);
   const lastBundleFetchRef = useRef(0);
   const lastStageSigRef = useRef("");
+  const lastPillSyncSigRef = useRef("");
   const lastHitRectSigRef = useRef("");
   const shellRef = useRef<HTMLDivElement | null>(null);
   const expandedBoxRef = useRef<HTMLDivElement | null>(null);
@@ -525,7 +526,6 @@ export function DynamicIslandWindow() {
     if (!pt.inside || pt.x < 0 || pt.y < 0 || !visibleRef.current) {
       setPassiveHoverElement(null);
       syncPointerCursor(false);
-      setHoveredQuotaId((prev) => (prev === null ? prev : null));
       return;
     }
     const hit = document.elementFromPoint(pt.x, pt.y) as HTMLElement | null;
@@ -534,11 +534,6 @@ export function DynamicIslandWindow() {
     const scoped = interactive && shell && shell.contains(interactive) ? interactive : null;
     setPassiveHoverElement(scoped);
     syncPointerCursor(Boolean(scoped));
-    const quotaEl = hit?.closest<HTMLElement>("[data-quota-id]") ?? null;
-    const nextQuotaId = quotaEl && shell && shell.contains(quotaEl)
-      ? (quotaEl.dataset.quotaId ?? null)
-      : null;
-    setHoveredQuotaId((prev) => (prev === nextQuotaId ? prev : nextQuotaId));
   }, [setPassiveHoverElement, syncPointerCursor]);
 
   const schedulePassiveHoverSync = useCallback(() => {
@@ -626,7 +621,7 @@ export function DynamicIslandWindow() {
       return false;
     } finally {
       bundleInFlightRef.current = false;
-      if (bundlePendingRef.current && mountedRef.current && visibleRef.current && !document.hidden) {
+      if (bundlePendingRef.current && mountedRef.current && visibleRef.current) {
         bundlePendingRef.current = false;
         void loadBundle();
       } else {
@@ -695,7 +690,7 @@ export function DynamicIslandWindow() {
   }, [loadBundle, loadPluginSnapshot, loadQuotas]);
 
   const scheduleBundleSync = useCallback((immediate = false, minIntervalMs = 450) => {
-    if (!visibleRef.current || document.hidden) return;
+    if (!visibleRef.current) return;
     if (immediate) {
       if (bundleThrottleRef.current !== null) {
         window.clearTimeout(bundleThrottleRef.current);
@@ -712,7 +707,7 @@ export function DynamicIslandWindow() {
     if (bundleThrottleRef.current === null) {
       bundleThrottleRef.current = window.setTimeout(() => {
         bundleThrottleRef.current = null;
-        if (visibleRef.current && !document.hidden) void loadBundle();
+        if (visibleRef.current) void loadBundle();
       }, Math.max(120, minIntervalMs - elapsed));
     }
   }, [loadBundle]);
@@ -804,10 +799,16 @@ export function DynamicIslandWindow() {
     hoveredRef.current = inside;
     clearHoverTimers();
     if (inside) {
-      if (!expandedRef.current && settingsRef.current.hoverToExpand) {
+      // Never hijack an active Peek alert into the full expanded dashboard on hover;
+      // hovering a Peek alert keeps it calmly open so the user can read or act on it.
+      if (shouldAutoExpandOnHover({
+        expanded: expandedRef.current,
+        hoverToExpand: settingsRef.current.hoverToExpand,
+        peekAlertActive: peekAlertActiveRef.current,
+      })) {
         hoverExpandTimerRef.current = window.setTimeout(() => {
           hoverExpandTimerRef.current = null;
-          if (hoveredRef.current) setExpanded(true);
+          if (hoveredRef.current && !peekAlertActiveRef.current) setExpanded(true);
         }, settingsRef.current.hoverDelayMs);
       }
     } else if (expandedRef.current && !pinnedRef.current && !editModeRef.current) {
@@ -861,21 +862,25 @@ export function DynamicIslandWindow() {
           visibleRef.current = vis;
           if (vis) {
             retryAttemptsRef.current = 0;
+            lastPillSyncSigRef.current = "";
             void loadSettingsAndMetrics();
             hydrateAllWithRetry(true);
           } else {
             clearHoverTimers();
-            if (compactShrinkTimerRef.current !== null) {
-              window.clearTimeout(compactShrinkTimerRef.current);
-              compactShrinkTimerRef.current = null;
+            if (stageCollapseTimerRef.current !== null) {
+              window.clearTimeout(stageCollapseTimerRef.current);
+              stageCollapseTimerRef.current = null;
             }
             if (expandRafRef.current !== 0) {
               window.cancelAnimationFrame(expandRafRef.current);
               expandRafRef.current = 0;
             }
+            if (expandRaf2Ref.current !== 0) {
+              window.cancelAnimationFrame(expandRaf2Ref.current);
+              expandRaf2Ref.current = 0;
+            }
             stageTransitionSeqRef.current += 1;
-            stageSurfaceRef.current = "compact";
-            setStageSurface("compact");
+            stageActiveRef.current = false;
             setVisualMode("collapsed");
             hoveredRef.current = false;
             passivePointerRef.current = { inside: false, x: -1, y: -1 };
@@ -912,9 +917,17 @@ export function DynamicIslandWindow() {
           };
           schedulePassiveHoverSync();
         }),
+        listen("dynamic-island-hover-expand", () => {
+          if (!mountedRef.current || expandedRef.current || peekAlertActiveRef.current) return;
+          clearHoverTimers();
+          hoveredRef.current = true;
+          stageActiveRef.current = true;
+          setExpanded(true);
+        }),
         listen("dynamic-island-click-expand", () => {
           if (!mountedRef.current || expandedRef.current) return;
           clearHoverTimers();
+          stageActiveRef.current = true;
           setExpanded(true);
           setPinned(true);
         }),
@@ -960,7 +973,7 @@ export function DynamicIslandWindow() {
     }
 
     const periodicRefresh = window.setInterval(() => {
-      if (!visibleRef.current || document.hidden) return;
+      if (!visibleRef.current) return;
       void loadQuotas(false);
       if (expandedRef.current) {
         void loadBundle();
@@ -975,8 +988,9 @@ export function DynamicIslandWindow() {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
       if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
-      if (compactShrinkTimerRef.current !== null) window.clearTimeout(compactShrinkTimerRef.current);
+      if (stageCollapseTimerRef.current !== null) window.clearTimeout(stageCollapseTimerRef.current);
       if (expandRafRef.current !== 0) window.cancelAnimationFrame(expandRafRef.current);
+      if (expandRaf2Ref.current !== 0) window.cancelAnimationFrame(expandRaf2Ref.current);
       if (passiveHoverRafRef.current !== 0) {
         window.cancelAnimationFrame(passiveHoverRafRef.current);
         passiveHoverRafRef.current = 0;
@@ -1006,10 +1020,14 @@ export function DynamicIslandWindow() {
     };
   }, [editMode, expanded, loadBundle, loadPluginSnapshot, loadQuotas, schedulePassiveHoverSync]);
 
-  // Auto-prune expired system alerts
+  // Auto-prune expired system alerts (paused while user hovers an active Peek alert!)
   useEffect(() => {
     if (systemAlerts.length === 0) return;
     const timer = window.setInterval(() => {
+      if (hoveredRef.current && peekAlertActiveRef.current) {
+        setSystemAlerts((prev) => prev.map((a) => ({ ...a, durationMs: a.durationMs + 1000 })));
+        return;
+      }
       const now = Date.now();
       setSystemAlerts((prev) => prev.filter((a) => a.createdAt + a.durationMs > now));
     }, 1000);
@@ -1174,9 +1192,18 @@ export function DynamicIslandWindow() {
         statusLabel = tr("任务推进中", "Task active");
       }
 
+      const asyncStarts = (matter.activeAsyncCommands ?? [])
+        .map((c) => c.startedAt)
+        .filter((t): t is number => Number.isFinite(t) && t > 0);
       const earliestStart = runs.length > 0
         ? Math.min(...runs.map((r) => r.startedAt))
-        : undefined;
+        : asyncStarts.length > 0
+          ? Math.min(...asyncStarts)
+          : (Number.isFinite(matter.task.updatedAt) && matter.task.updatedAt > 0
+            ? matter.task.updatedAt
+            : (Number.isFinite(matter.task.createdAt) && matter.task.createdAt > 0
+              ? matter.task.createdAt
+              : undefined));
 
       cards.push({
         id: `matter:${matter.task.id}`,
@@ -1267,12 +1294,14 @@ export function DynamicIslandWindow() {
     ? "expanded"
     : (settings.alertsEnabled && compactPresentation.peekAlert ? "peek" : "collapsed");
 
+  peekAlertActiveRef.current = Boolean(settings.alertsEnabled && compactPresentation.peekAlert && !expanded);
+
   const windowMode: IslandWindowMode = visualMode;
 
   const stageGeom = useMemo(
     () => resolveIslandStageGeometry({
       mode: windowMode,
-      stageSurface,
+      stageSurface: "expanded",
       metrics,
       expandedWidth: settings.expandedWidth,
       expandedContentHeight: expandedMeasuredHeight,
@@ -1285,7 +1314,6 @@ export function DynamicIslandWindow() {
       expandedMeasuredHeight,
       metrics,
       settings.expandedWidth,
-      stageSurface,
       windowMode,
     ],
   );
@@ -1318,116 +1346,114 @@ export function DynamicIslandWindow() {
     const observer = new ResizeObserver(updateHeight);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [editMode, reconciled.items.length, pendingApprovals.length, activeActivityCards.length, settings.expandedWidth]);
+  }, [editMode, reconciled.items.length, pendingApprovals.length, activeActivityCards.length, quotaRings.length, settings.expandedWidth]);
 
-  // Two-phase discrete stage lifecycle:
-  // - At rest (collapsed), NSWindow shrinks strictly to compact pill footprint (barHeight tall -> zero oversized transparent box for screenshot tools!)
-  // - Expanding enlarges NSWindow ONCE before starting the 60fps CSS spring morph (ZERO resizes during animation!)
-  // - Collapsing plays the full 260ms CSS spring first, then shrinks NSWindow silently after settle.
+  // Keep native AppKit CoreGraphics rest pill (gPillWindow) continuously synced in real time
   useEffect(() => {
-    if (compactShrinkTimerRef.current !== null) {
-      window.clearTimeout(compactShrinkTimerRef.current);
-      compactShrinkTimerRef.current = null;
+    if (!isTauri()) return;
+    const payload = resolveCompactPillSyncPayload({
+      presentation: compactPresentation,
+      collapsedShellWidth: stageGeom.collapsedShellWidth,
+      barHeight: stageGeom.barHeight,
+    });
+    const sig = `${payload.pillWidth}:${payload.barHeight}:${payload.leftTone}:${payload.leftText}:${payload.rightTone}:${payload.rightText}:${payload.rightPercent}`;
+    if (sig === lastPillSyncSigRef.current) return;
+    lastPillSyncSigRef.current = sig;
+    void invoke("dynamic_island_sync_pill", {
+      pillWidth: payload.pillWidth,
+      barHeight: payload.barHeight,
+      leftTone: payload.leftTone,
+      leftText: payload.leftText,
+      rightTone: payload.rightTone,
+      rightText: payload.rightText,
+      rightPercent: payload.rightPercent,
+    }).catch(() => {});
+  }, [compactPresentation, stageGeom.barHeight, stageGeom.collapsedShellWidth]);
+
+  // Two-window ZERO-resize stage handoff:
+  // - WKWebView stage NSWindow NEVER resizes during expand/collapse/peek -> ZERO WebKit flash!
+  // - At rest (collapsed), native CoreGraphics gPillWindow sits flush with the menu bar while
+  //   gIslandWindow is orderOut -> ZERO oversized transparent box in Feishu Screenshot!
+  useEffect(() => {
+    if (stageCollapseTimerRef.current !== null) {
+      window.clearTimeout(stageCollapseTimerRef.current);
+      stageCollapseTimerRef.current = null;
     }
     if (expandRafRef.current !== 0) {
       window.cancelAnimationFrame(expandRafRef.current);
       expandRafRef.current = 0;
     }
+    if (expandRaf2Ref.current !== 0) {
+      window.cancelAnimationFrame(expandRaf2Ref.current);
+      expandRaf2Ref.current = 0;
+    }
+
+    const seq = ++stageTransitionSeqRef.current;
 
     if (desiredMode !== "collapsed") {
-      if (stageSurfaceRef.current === "expanded") {
-        setVisualMode(desiredMode);
-        return;
-      }
-      const seq = ++stageTransitionSeqRef.current;
       if (!isTauri()) {
-        stageSurfaceRef.current = "expanded";
-        setStageSurface("expanded");
+        stageActiveRef.current = true;
         setVisualMode(desiredMode);
         return;
       }
-      const nextW = stageGeom.expandedStageWidth;
-      const nextH = stageGeom.expandedStageHeight;
-      lastStageSigRef.current = `expanded:${nextW}:${nextH}:${settings.followCursorDisplay ? 1 : 0}`;
-      void invoke<IslandScreenMetrics>("dynamic_island_resize", {
-        width: nextW,
-        height: nextH,
-        topOffset: 0,
-      })
-        .then((nextMetrics) => {
+      if (stageActiveRef.current && visualModeRef.current !== "collapsed") {
+        setVisualMode(desiredMode);
+        return;
+      }
+      stageActiveRef.current = true;
+      void invoke("dynamic_island_set_stage_active", { mode: 1 })
+        .catch(() => {})
+        .finally(() => {
           if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
-          applyStageMetrics(nextMetrics);
-          stageSurfaceRef.current = "expanded";
-          setStageSurface("expanded");
           expandRafRef.current = window.requestAnimationFrame(() => {
             expandRafRef.current = 0;
-            if (mountedRef.current && stageTransitionSeqRef.current === seq) {
+            if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
+            expandRaf2Ref.current = window.requestAnimationFrame(() => {
+              expandRaf2Ref.current = 0;
+              if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
               setVisualMode(desiredMode);
-            }
+              void invoke("dynamic_island_set_stage_active", { mode: 2 }).catch(() => {});
+            });
           });
-        })
-        .catch(() => {
-          if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
-          stageSurfaceRef.current = "expanded";
-          setStageSurface("expanded");
-          setVisualMode(desiredMode);
         });
       return;
     }
 
-    // Collapsing: play the full 260ms pure CSS spring inside the already-sized expanded stage first
-    const seq = ++stageTransitionSeqRef.current;
+    // Collapsing: play the full 260ms pure CSS spring collapse inside fixed WKWebView stage,
+    // then hand off seamlessly to the tiny native gPillWindow and orderOut gIslandWindow.
+    const wasAlreadyCollapsed = visualModeRef.current === "collapsed";
     setVisualMode("collapsed");
-    if (stageSurfaceRef.current === "expanded") {
-      compactShrinkTimerRef.current = window.setTimeout(() => {
-        compactShrinkTimerRef.current = null;
+    if (isTauri() && stageActiveRef.current) {
+      stageCollapseTimerRef.current = window.setTimeout(() => {
+        stageCollapseTimerRef.current = null;
         if (!mountedRef.current || stageTransitionSeqRef.current !== seq) return;
-        stageSurfaceRef.current = "compact";
-        setStageSurface("compact");
-        if (!isTauri()) return;
-        const compactW = stageGeom.compactStageWidth;
-        const compactH = stageGeom.compactStageHeight;
-        lastStageSigRef.current = `compact:${compactW}:${compactH}:${settings.followCursorDisplay ? 1 : 0}`;
-        void invoke<IslandScreenMetrics>("dynamic_island_resize", {
-          width: compactW,
-          height: compactH,
-          topOffset: 0,
-        })
-          .then((nextMetrics) => applyStageMetrics(nextMetrics))
-          .catch(() => {});
-      }, 300);
+        stageActiveRef.current = false;
+        void invoke("dynamic_island_set_stage_active", { mode: 0 }).catch(() => {});
+      }, wasAlreadyCollapsed ? 140 : 300);
     }
-  }, [
-    applyStageMetrics,
-    desiredMode,
-    settings.followCursorDisplay,
-    stageGeom.compactStageHeight,
-    stageGeom.compactStageWidth,
-    stageGeom.expandedStageHeight,
-    stageGeom.expandedStageWidth,
-  ]);
+  }, [desiredMode]);
 
-  // Steady-state stage sync: updates NSWindow ONLY when active stage dimensions or display preference change
+  // Fixed stage size sync: ONLY updates NSWindow when user changes expandedWidth or monitor changes (NEVER on expand/collapse!)
   useEffect(() => {
     if (!isTauri()) return;
-    const sig = `${stageSurface}:${stageGeom.stageWidth}:${stageGeom.stageHeight}:${settings.followCursorDisplay ? 1 : 0}`;
+    const sig = `${stageGeom.expandedStageWidth}:${stageGeom.expandedStageHeight}:${settings.followCursorDisplay ? 1 : 0}`;
     if (sig === lastStageSigRef.current) return;
     lastStageSigRef.current = sig;
     void invoke<IslandScreenMetrics>("dynamic_island_resize", {
-      width: stageGeom.stageWidth,
-      height: stageGeom.stageHeight,
+      width: stageGeom.expandedStageWidth,
+      height: stageGeom.expandedStageHeight,
       topOffset: 0,
     })
       .then((nextMetrics) => applyStageMetrics(nextMetrics))
       .catch(() => {});
-  }, [applyStageMetrics, settings.followCursorDisplay, stageGeom.stageHeight, stageGeom.stageWidth, stageSurface]);
+  }, [applyStageMetrics, settings.followCursorDisplay, stageGeom.expandedStageHeight, stageGeom.expandedStageWidth]);
 
   // Zero-cost native mouse hit-rect sync: keeps transparent surroundings 100% click-through at all times
   useEffect(() => {
     if (!isTauri()) return;
     const { x, y, width, height } = stageGeom.hitRect;
     const isExpandedActive = desiredMode === "expanded" || windowMode === "expanded";
-    const sig = `${stageSurface}:${Math.round(x)}:${Math.round(y)}:${Math.round(width)}:${Math.round(height)}:${isExpandedActive ? 1 : 0}`;
+    const sig = `${Math.round(x)}:${Math.round(y)}:${Math.round(width)}:${Math.round(height)}:${isExpandedActive ? 1 : 0}`;
     if (sig === lastHitRectSigRef.current) return;
     lastHitRectSigRef.current = sig;
     void invoke("dynamic_island_set_hit_rect", {
@@ -1437,7 +1463,7 @@ export function DynamicIslandWindow() {
       height,
       expanded: isExpandedActive,
     }).catch(() => {});
-  }, [desiredMode, stageGeom.hitRect, stageSurface, windowMode]);
+  }, [desiredMode, stageGeom.hitRect, windowMode]);
 
   const dismissAlert = useCallback((alert: IslandUnifiedAlert) => {
     if (alert.source === "system") {
@@ -1596,118 +1622,136 @@ export function DynamicIslandWindow() {
         </div>
       );
     }
-    const visibleRings = span === "half" ? quotaRings.slice(0, 3) : quotaRings;
-    const colCount = Math.max(1, Math.min(visibleRings.length, span === "half" ? 3 : 6));
-    const focusedRing = (hoveredQuotaId ? visibleRings.find((r) => r.providerId === hoveredQuotaId) : undefined)
-      ?? visibleRings.find((r) => r.subLabel || r.tone === "warn" || r.tone === "danger");
-    const footText = focusedRing
-      ? focusedRing.detail
-      : tr("{count} 款引擎已连接 · 悬停查看窗口明细", "{count} engines connected · hover for windows", {
-          count: quotaRings.length,
-        });
-    const footTone: IslandTone = focusedRing ? focusedRing.tone : "ok";
-    const isFootHighlighted = Boolean(hoveredQuotaId && focusedRing?.providerId === hoveredQuotaId);
+
+    const metered = quotaRings.filter((r) => r.percent !== undefined);
+    const statusOnly = quotaRings.filter((r) => r.percent === undefined);
+    const visibleMetered = span === "half" ? metered.slice(0, 2) : metered.slice(0, 4);
+    const visibleStatus = span === "half" ? statusOnly.slice(0, 2) : statusOnly.slice(0, 4);
+    const cols = span === "half" || visibleMetered.length <= 1 ? 1 : 2;
 
     return (
-      <div className="di-apple-card di-quota-card">
-        <div
-          className="di-quota-grid"
-          data-span={span}
-          style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
-        >
-          {visibleRings.map((ring: IslandQuotaRingSummary) => {
-            const size = span === "half" ? 42 : 46;
-            const hasPct = ring.percent !== undefined;
-            const stroke = hasPct ? 3.2 : 1.5;
-            const r = (size - 3.6) / 2;
-            const circ = 2 * Math.PI * r;
-            const visualPct = hasPct
-              ? (ring.percent! > 0 ? Math.max(8, ring.percent!) : 0)
-              : 100;
-            const offset = hasPct ? circ * (1 - visualPct / 100) : 0;
-            return (
+      <div className="di-apple-card di-quota-board">
+        {visibleMetered.length > 0 && (
+          <div className="di-qb-grid" data-cols={cols}>
+            {visibleMetered.map((engine: IslandQuotaRingSummary) => {
+              const groups = engine.groups ?? [];
+              const isMultiPool = groups.length > 1;
+              const singleGroupWindows = !isMultiPool ? (groups[0]?.windows ?? []) : [];
+              const pct = engine.percent ?? 0;
+              const singleBarWidth = pct > 0 ? Math.max(5, Math.min(100, pct)) : 0;
+
+              return (
+                <button
+                  key={engine.providerId}
+                  type="button"
+                  className="di-qb-tile"
+                  data-tone={engine.tone}
+                  title={engine.detail}
+                  onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
+                >
+                  <div className="di-qb-head">
+                    <span className="di-qb-engine">
+                      <RuntimeEngineIcon provider={engine.provider} size={15} />
+                      <span className="di-qb-name">{engine.shortName}</span>
+                    </span>
+                    <span className="di-qb-pct" data-tone={engine.tone}>
+                      {engine.valueText}
+                    </span>
+                  </div>
+
+                  {isMultiPool ? (
+                    <div className="di-qb-pools">
+                      {groups.slice(0, 2).map((grp, gi) => {
+                        const poolW = grp.effectivePercent > 0 ? Math.max(5, Math.min(100, grp.effectivePercent)) : 0;
+                        return (
+                          <div key={grp.label ?? gi} className="di-qb-pool">
+                            <div className="di-qb-pool-top">
+                              <span className="di-qb-pool-name">{grp.label}</span>
+                              <span className="di-qb-pool-wins">
+                                {grp.windows.map((w, wi) => (
+                                  <span key={`${w.label}-${wi}`} className="di-qb-win-chip">
+                                    <span className="di-qb-win-lbl">{w.label}</span>
+                                    <span className="di-qb-win-val" data-tone={w.tone}>{w.valueText}</span>
+                                  </span>
+                                ))}
+                              </span>
+                            </div>
+                            <div className="di-qb-bar">
+                              <span
+                                className="di-qb-bar-fill"
+                                data-tone={grp.tone}
+                                style={{ width: `${poolW}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : singleGroupWindows.length > 1 ? (
+                    <div className="di-qb-pools">
+                      {singleGroupWindows.slice(0, 2).map((w, wi) => {
+                        const winW = w.percent > 0 ? Math.max(5, Math.min(100, w.percent)) : 0;
+                        return (
+                          <div key={`${w.label}-${wi}`} className="di-qb-pool">
+                            <div className="di-qb-pool-top">
+                              <span className="di-qb-pool-name">
+                                {tr("{win} 窗口", "{win} window", { win: w.label })}
+                              </span>
+                              <span className="di-qb-win-val" data-tone={w.tone}>{w.valueText}</span>
+                            </div>
+                            <div className="di-qb-bar">
+                              <span
+                                className="di-qb-bar-fill"
+                                data-tone={w.tone}
+                                style={{ width: `${winW}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="di-qb-single">
+                      <div className="di-qb-bar di-qb-bar-lg">
+                        <span
+                          className="di-qb-bar-fill"
+                          data-tone={engine.tone}
+                          style={{ width: `${singleBarWidth}%` }}
+                        />
+                      </div>
+                      <div className="di-qb-caption">
+                        {singleGroupWindows[0]?.label
+                          ? tr("{win} 窗口剩余", "{win} window remaining", { win: singleGroupWindows[0].label })
+                          : tr("当前周期剩余", "Current cycle remaining")}
+                      </div>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {visibleStatus.length > 0 && (
+          <div className="di-qb-strip" data-solo={visibleMetered.length === 0 ? "true" : undefined}>
+            {visibleStatus.map((engine) => (
               <button
-                key={ring.providerId}
+                key={engine.providerId}
                 type="button"
-                className="di-quota-item"
-                data-quota-id={ring.providerId}
-                data-tone={ring.tone}
-                title={ring.detail}
-                onMouseEnter={() => setHoveredQuotaId(ring.providerId)}
-                onMouseLeave={() => setHoveredQuotaId((prev) => (prev === ring.providerId ? null : prev))}
+                className="di-qb-status-chip"
+                title={engine.detail}
                 onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
               >
-                <span className="di-quota-ring-wrap">
-                  <svg className="di-quota-svg" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
-                    <circle className="di-ring-disc" cx={size / 2} cy={size / 2} r={r - 2.3} />
-                    {hasPct ? (
-                      <>
-                        <circle
-                          className="di-ring-track"
-                          data-tone={ring.tone}
-                          cx={size / 2}
-                          cy={size / 2}
-                          r={r}
-                          strokeWidth={stroke}
-                        />
-                        {visualPct > 0 && (
-                          <circle
-                            className="di-ring-arc"
-                            data-tone={ring.tone}
-                            cx={size / 2}
-                            cy={size / 2}
-                            r={r}
-                            strokeWidth={stroke}
-                            strokeDasharray={circ}
-                            strokeDashoffset={offset}
-                            transform={`rotate(-90 ${size / 2} ${size / 2})`}
-                          />
-                        )}
-                      </>
-                    ) : (
-                      <circle
-                        className="di-ring-halo"
-                        data-tone={ring.tone}
-                        cx={size / 2}
-                        cy={size / 2}
-                        r={r}
-                        strokeWidth={stroke}
-                      />
-                    )}
-                  </svg>
-                  <span className="di-quota-icon">
-                    <RuntimeEngineIcon provider={ring.provider} size={span === "half" ? 16 : 18} />
-                  </span>
+                <RuntimeEngineIcon provider={engine.provider} size={13} />
+                <span className="di-qb-status-name">{engine.shortName}</span>
+                <span className="di-qb-status-state" data-tone={engine.tone}>
+                  <span className="di-dot di-qb-status-dot" data-tone={engine.tone} />
+                  <span>{engine.valueText}</span>
                 </span>
-                <span className="di-quota-val" data-tone={hasPct ? ring.tone : (ring.tone === "ok" ? "ready" : ring.tone)}>
-                  {ring.valueText}
-                </span>
-                <span className="di-quota-name">{ring.shortName}</span>
               </button>
-            );
-          })}
-        </div>
-        <div className="di-quota-foot" data-active={isFootHighlighted ? "true" : undefined}>
-          <span className="di-dot di-foot-dot" data-tone={footTone} />
-          {focusedRing?.groups && focusedRing.groups.length > 0 ? (
-            <div className="di-quota-telemetry">
-              <span className="di-tel-engine">{focusedRing.shortName}</span>
-              {focusedRing.groups.map((grp, gi) => (
-                <span key={grp.label ?? gi} className="di-tel-group">
-                  {grp.label && <span className="di-tel-grp-name">{grp.label}</span>}
-                  {grp.windows.map((w, wi) => (
-                    <span key={`${w.label}-${wi}`} className="di-tel-win">
-                      <span className="di-tel-win-lbl">{w.label}</span>
-                      <span className="di-tel-win-val" data-tone={w.tone}>{w.valueText}</span>
-                    </span>
-                  ))}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <span className="di-quota-foot-text">{footText}</span>
-          )}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   };
@@ -1732,26 +1776,33 @@ export function DynamicIslandWindow() {
           const busy = resolvingApprovalId === approval.id;
           return (
             <div key={approval.id} className="di-approval-row">
-              <div className="di-approval-main" onClick={() => openWorkspaceTarget({ section: "inbox", approvalId: approval.id })}>
-                <span className="di-dot" data-tone="warn" data-pulse="true" />
-                <div className="di-approval-copy">
-                  <div className="di-row-title">{formatApprovalDisplayTitle(approval)}</div>
-                  {approval.summary && <div className="di-row-sub">{approval.summary}</div>}
+              <button
+                type="button"
+                className="di-approval-main"
+                onClick={() => openWorkspaceTarget({ section: "inbox", approvalId: approval.id })}
+              >
+                <span className="di-dot di-approval-dot" data-tone="danger" data-pulse="true" />
+                <span className="di-row-title">{formatApprovalDisplayTitle(approval)}</span>
+                <span className="di-approval-tag">{tr("待确认", "Review")}</span>
+              </button>
+              <div className="di-approval-foot">
+                <span className="di-row-sub">
+                  {approval.summary || tr("等待你的审批决策", "Waiting for your decision")}
+                </span>
+                <div className="di-approval-actions">
+                  {opts.slice(0, 2).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={busy}
+                      className="di-act-pill"
+                      data-tone={opt.tone === "destructive" ? "danger" : opt.tone === "primary" ? "ok" : "neutral"}
+                      onClick={() => void handleResolveApproval(approval, opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
-              </div>
-              <div className="di-approval-actions">
-                {opts.slice(0, 2).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={busy}
-                    className="di-act-pill"
-                    data-tone={opt.tone === "destructive" ? "danger" : opt.tone === "primary" ? "ok" : "neutral"}
-                    onClick={() => void handleResolveApproval(approval, opt.id)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
               </div>
             </div>
           );
@@ -1772,7 +1823,7 @@ export function DynamicIslandWindow() {
                   <i />
                 </span>
                 {card.startedAt !== undefined && (
-                  <span className="di-row-meta">{formatElapsedCompact(card.startedAt, nowMs)}</span>
+                  <span className="di-row-meta">{formatIslandElapsedCompact(card.startedAt, nowMs)}</span>
                 )}
               </span>
             </div>
@@ -2044,7 +2095,16 @@ export function DynamicIslandWindow() {
     ? reconciled.items.filter((item) => item.hidden)
     : [];
   const peekAlert = compactPresentation.peekAlert;
-  const globalDotTone: IslandTone = urgentCount > 0 ? "warn" : effectiveLiveCount > 0 ? "accent" : "ok";
+  const peekApproval = useMemo(
+    () => (peekAlert?.approvalId ? pendingApprovals.find((a) => a.id === peekAlert.approvalId) : undefined),
+    [peekAlert?.approvalId, pendingApprovals],
+  );
+  const peekApprovalPrimaryOpt = useMemo(() => {
+    if (!peekApproval) return undefined;
+    const opts = resolveApprovalDisplayOptions(peekApproval);
+    return opts.find((o) => o.tone === "primary") ?? opts[0];
+  }, [peekApproval]);
+  const globalDotTone: IslandTone = urgentCount > 0 ? "danger" : effectiveLiveCount > 0 ? "accent" : "ok";
   const notchSpacerPx = metrics.hasNotch ? Math.max(120, Math.round(metrics.notchWidth)) : 12;
   const expandedPanelWidth = Math.min(settings.expandedWidth, stageGeom.expandedStageWidth - ISLAND_STAGE_MARGIN_X * 2);
 
@@ -2136,7 +2196,7 @@ export function DynamicIslandWindow() {
                     }
                   }}
                 >
-                  <span className="di-dot" data-tone={peekAlert.tone} data-pulse="true" />
+                  <span className="di-dot" data-tone={peekAlert.approvalId ? "danger" : peekAlert.tone} data-pulse="true" />
                   <div className="di-peek-copy">
                     <div className="di-peek-title">
                       <span>{peekAlert.title}</span>
@@ -2150,7 +2210,18 @@ export function DynamicIslandWindow() {
                   </div>
                 </button>
                 <div className="di-peek-actions">
-                  {peekAlert.actions?.slice(0, 1).map((btn) => (
+                  {peekApproval && peekApprovalPrimaryOpt && (
+                    <button
+                      type="button"
+                      disabled={resolvingApprovalId === peekApproval.id}
+                      className="di-act-pill"
+                      data-tone="ok"
+                      onClick={() => void handleResolveApproval(peekApproval, peekApprovalPrimaryOpt.id)}
+                    >
+                      {peekApprovalPrimaryOpt.label}
+                    </button>
+                  )}
+                  {!peekApproval && peekAlert.actions?.slice(0, 1).map((btn) => (
                     <button
                       key={btn.id}
                       type="button"
