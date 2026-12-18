@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,7 +8,8 @@ import { buildMcpCatalogForGrant } from "./mcp/tool-catalog.ts";
 import { normalizeCanonicalToolInvocation } from "./mcp/toolset-registry.ts";
 import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { ensureProjectWikiScaffold, readProjectWikiFile, resolveProjectWikiRoot } from "./project-wiki.ts";
-import { applyProjectWikiCuratorOperations } from "./project-wiki-curator.ts";
+import { applyProjectWikiCuratorOperations, curateProjectWikiWithCompleter } from "./project-wiki-curator.ts";
+import { AgentEngine } from "./engine.ts";
 
 function makeTempDir(t, prefix = "keyline-wiki-ver-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -510,4 +511,385 @@ test("auditWikiHealth surfaces broken links, duplicate headings, and L3 stats; e
   const secondImport = storeB.wikiVersions.importRevisionLog(projB.id, exported);
   assert.equal(secondImport.importedRevisions, 0);
   assert.equal(secondImport.skippedExisting, exported.length);
+});
+
+test("first-time external baseline is L1 (unlocked), while subsequent external edits lock only touched headings", (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const { project, orgWsDir } = setupOrgAndProject(store);
+  const { path: wikiRoot } = resolveProjectWikiRoot(orgWsDir, project);
+  mkdirSync(join(wikiRoot, "wiki"), { recursive: true });
+  writeFileSync(
+    join(wikiRoot, "wiki/legacy-arch.md"),
+    "# 架构总览\n\n## 核心模块\n- 初版模块说明\n\n## 接口约定\n- 统一使用 JSON-RPC\n",
+    "utf8",
+  );
+
+  const initialRev = store.wikiVersions.ensureExternalBaseline(orgWsDir, project, ["wiki/legacy-arch.md"]);
+  assert.equal(initialRev?.actorType, "external");
+  assert.equal(initialRev?.trustLevel, 1);
+  const headAfterInit = store.wikiVersions.getFileHead(project.id, "wiki/legacy-arch.md");
+  assert.equal(headAfterInit?.trustLevel, 1);
+  assert.deepEqual(headAfterInit?.lockedHeadings, []);
+
+  // L1 curator can directly update an initially discovered pre-existing doc without approval
+  const staged = [];
+  const directPass = applyProjectWikiCuratorOperations({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    operations: [{
+      op: "upsert_section",
+      relativePath: "wiki/legacy-arch.md",
+      sectionHeading: "核心模块",
+      content: "- 核心引擎位于 `packages/agent/engine.ts`",
+    }],
+    versionStore: store.wikiVersions,
+    provenance: { matterId: "matter_legacy_1", reason: "补充模块路径" },
+    stageProposal: (p) => staged.push(p),
+  });
+  assert.equal(directPass.changed, true);
+  assert.equal(staged.length, 0);
+
+  // Subsequent external edit in Obsidian modifying ONLY "接口约定" elevates only that section to L3
+  writeFileSync(
+    join(wikiRoot, "wiki/legacy-arch.md"),
+    readProjectWikiFile(orgWsDir, project, "wiki", "wiki/legacy-arch.md").content.replace(
+      "统一使用 JSON-RPC",
+      "统一使用 JSON-RPC（强白名单校验）",
+    ),
+    "utf8",
+  );
+  const externalEditRev = store.wikiVersions.ensureExternalBaseline(orgWsDir, project, ["wiki/legacy-arch.md"]);
+  assert.equal(externalEditRev?.trustLevel, 3);
+  const headAfterExternalEdit = store.wikiVersions.getFileHead(project.id, "wiki/legacy-arch.md");
+  assert.equal(headAfterExternalEdit?.trustLevel, 3);
+  assert.deepEqual(headAfterExternalEdit?.lockedHeadings, ["接口约定"]);
+
+  // Renaming an L1 file must keep it at L1 instead of promoting it to L3
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/draft-notes.md", content: "# Draft\n\n## Notes\n- hello\n" }],
+    provenance: { actorType: "curator", trustLevel: 1, reason: "auto draft" },
+  });
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "rename", fromPath: "wiki/draft-notes.md", toPath: "wiki/renamed-notes.md" }],
+    provenance: { actorType: "user", trustLevel: 3, reason: "重命名" },
+  });
+  const renamedHead = store.wikiVersions.getFileHead(project.id, "wiki/renamed-notes.md");
+  assert.equal(renamedHead?.trustLevel, 1);
+  assert.deepEqual(renamedHead?.lockedHeadings, []);
+});
+
+test("L3 allows purely additive appends on locked sections and headerless docs while blocking rewrites/deletes", (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const { project, orgWsDir } = setupOrgAndProject(store);
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [
+      {
+        op: "write_text",
+        relativePath: "wiki/decisions.md",
+        content: "# 关键决策\n\n## 认证红线\n- 强制使用 PKCE，禁止隐式流\n",
+      },
+      {
+        op: "write_text",
+        relativePath: "wiki/principles.md",
+        content: "# 核心原则\n\n- 永不记录明文密钥\n",
+      },
+    ],
+    provenance: { actorType: "user", reason: "老板手写规范" },
+  });
+
+  // 1) Purely additive append_bullets into a locked L3 heading passes directly without staging
+  const staged = [];
+  const appendPass = applyProjectWikiCuratorOperations({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    operations: [{
+      op: "append_bullets",
+      relativePath: "wiki/decisions.md",
+      sectionHeading: "认证红线",
+      bullets: ["刷新 Token 须做轮换"],
+    }],
+    versionStore: store.wikiVersions,
+    provenance: { matterId: "matter_append_1", reason: "补充刷新令牌约定" },
+    stageProposal: (p) => staged.push(p),
+  });
+  assert.equal(appendPass.changed, true);
+  assert.equal(staged.length, 0);
+  const decisionsContent = readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md").content;
+  assert.match(decisionsContent, /强制使用 PKCE，禁止隐式流/);
+  assert.match(decisionsContent, /刷新 Token 须做轮换/);
+
+  // 2) Rewriting or deleting existing lines in that locked L3 heading is still blocked and staged
+  const rewritePass = applyProjectWikiCuratorOperations({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    operations: [{
+      op: "upsert_section",
+      relativePath: "wiki/decisions.md",
+      sectionHeading: "认证红线",
+      content: "- 临时允许隐式流",
+    }],
+    versionStore: store.wikiVersions,
+    provenance: { matterId: "matter_rewrite_1", reason: "改写认证规则" },
+    stageProposal: (p) => staged.push(p),
+  });
+  assert.equal(rewritePass.changed, false);
+  assert.equal(staged.length, 1);
+  assert.deepEqual(staged[0].conflictedHeadings, ["认证红线"]);
+
+  // 3) Headerless L3 markdown doc: appending a brand-new H2 section passes directly
+  const headerlessAppend = applyProjectWikiCuratorOperations({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    operations: [{
+      op: "upsert_section",
+      relativePath: "wiki/principles.md",
+      sectionHeading: "日志规范",
+      content: "- 仅输出脱敏后的结构化日志",
+    }],
+    versionStore: store.wikiVersions,
+    provenance: { matterId: "matter_append_2", reason: "补充日志规范" },
+    stageProposal: (p) => staged.push(p),
+  });
+  assert.equal(headerlessAppend.changed, true);
+  assert.equal(staged.length, 1);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/principles.md").content, /永不记录明文密钥/);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/principles.md").content, /## 日志规范/);
+
+  // 4) Headerless L3 markdown doc: overwriting existing body still conflicts
+  const headerlessOverwriteConflicts = store.wikiVersions.detectTrustProtectionConflicts({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{
+      op: "write_text",
+      relativePath: "wiki/principles.md",
+      content: "# 核心原则\n\n- 可以临时打印密钥方便调试\n",
+    }],
+    trustLevel: 1,
+  });
+  assert.equal(headerlessOverwriteConflicts.length, 1);
+});
+
+test("setFileProtection unlocks headings/docs, proposal approval stays L2, and curator prompt surfaces locked headings", async (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const { project, orgWsDir } = setupOrgAndProject(store);
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{
+      op: "write_text",
+      relativePath: "wiki/decisions.md",
+      content: "# 关键决策\n\n## 认证红线\n- 强制 PKCE\n\n## 缓存策略\n- Redis TTL 60s\n",
+    }],
+    provenance: { actorType: "user", reason: "初始化" },
+  });
+
+  // Unlock one section via RPC -> stays L3 with only remaining heading locked
+  const partialUnlock = await engine.handle("project_wiki_set_protection", {
+    projectId: project.id,
+    relativePath: "wiki/decisions.md",
+    protected: true,
+    lockedHeadings: ["认证红线"],
+  });
+  assert.equal(partialUnlock.protected, true);
+  assert.equal(partialUnlock.trustLevel, 3);
+  assert.deepEqual(partialUnlock.lockedHeadings, ["认证红线"]);
+
+  // Curator prompt includes locked heading hints and pure owner decision commits at L2 (not L3)
+  let capturedPrompt = "";
+  const curated = await curateProjectWikiWithCompleter(
+    async (_sys, usr) => {
+      capturedPrompt = usr;
+      return JSON.stringify({
+        skip: false,
+        reason: "记录数据库拍板",
+        operations: [{
+          op: "upsert_section",
+          relativePath: "wiki/storage.md",
+          sectionHeading: "存储选型",
+          content: "- 采用 SQLite WAL",
+        }],
+      });
+    },
+    {
+      orgWorkspaceDir: orgWsDir,
+      project,
+      evidence: [{
+        kind: "decision",
+        matterId: "matter_dec_1",
+        matterTitle: "存储选型",
+        at: Date.now(),
+        headline: "采用 SQLite WAL",
+        body: "拍板使用 SQLite WAL",
+      }],
+      versionStore: store.wikiVersions,
+    },
+  );
+  assert.equal(curated.ok, true);
+  assert.match(capturedPrompt, /已保护小节/);
+  assert.match(capturedPrompt, /认证红线/);
+  assert.equal(curated.revision?.trustLevel, 2);
+  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/storage.md")?.trustLevel, 2);
+  assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/storage.md")?.lockedHeadings, []);
+
+  // Approving a staged wiki proposal commits at L2 and does not lock brand-new headings
+  const stagedAct = store.stagedActions.create({
+    orgId: project.orgId,
+    matterId: "matter_prop_1",
+    actionType: "project_wiki_write",
+    title: "资料库修订提案：wiki/decisions.md",
+    summary: "更新认证与新增排障说明",
+    params: {
+      projectId: project.id,
+      relativePath: "wiki/decisions.md",
+      content: "# 关键决策\n\n## 认证红线\n- 强制 PKCE + 状态校验\n\n## 缓存策略\n- Redis TTL 60s\n\n## 排障说明\n- 检查时钟偏移\n",
+      reason: "更新认证与新增排障说明",
+      source: "wiki_trust_guard",
+    },
+  });
+  const resolved = await engine.handle("project_wiki_resolve_proposal", {
+    actionId: stagedAct.id,
+    decision: "approve",
+  });
+  assert.equal(resolved.ok, true);
+  const headAfterApprove = store.wikiVersions.getFileHead(project.id, "wiki/decisions.md");
+  assert.equal(headAfterApprove?.trustLevel, 3);
+  assert.deepEqual(headAfterApprove?.lockedHeadings, ["认证红线"]);
+  const latestRev = store.wikiVersions.getRevision(project.id, headAfterApprove.latestSeq);
+  assert.equal(latestRev?.trustLevel, 2);
+
+  // Unlocking the entire doc drops trustLevel to L2 and allows L1 edits freely
+  const unlocked = await engine.handle("project_wiki_set_protection", {
+    projectId: project.id,
+    relativePath: "wiki/decisions.md",
+    protected: false,
+  });
+  assert.equal(unlocked.protected, false);
+  assert.equal(unlocked.trustLevel, 2);
+  assert.deepEqual(unlocked.lockedHeadings, []);
+  assert.deepEqual(
+    store.wikiVersions.detectTrustProtectionConflicts({
+      orgWorkspaceDir: orgWsDir,
+      project,
+      mutations: [{
+        op: "write_text",
+        relativePath: "wiki/decisions.md",
+        content: "# 关键决策\n\n## 认证红线\n- 任意改写\n",
+      }],
+      trustLevel: 1,
+    }),
+    [],
+  );
+
+  // Re-enabling protection locks current H2 headings at L3 again
+  const relocked = await engine.handle("project_wiki_set_protection", {
+    projectId: project.id,
+    relativePath: "wiki/decisions.md",
+    protected: true,
+  });
+  assert.equal(relocked.protected, true);
+  assert.equal(relocked.trustLevel, 3);
+  assert.deepEqual(relocked.lockedHeadings, ["认证红线", "缓存策略", "排障说明"]);
+});
+
+test("initialize migrates legacy false-L3 initial external baselines and approval loops while preserving manual edits", (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const { project, orgWsDir } = setupOrgAndProject(store);
+  const db = store.db;
+
+  // Simulate three files created under the legacy buggy behavior:
+  // 1) wiki/old-unmodified.md: legacy external initial baseline recorded at L3
+  const r1 = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/old-unmodified.md", content: "# Old\n\n## 旧小节\n- 内容\n" }],
+    provenance: { actorType: "external", trustLevel: 3, reason: "检测到外部编辑器或本地直接变更（自动补记基线）" },
+  });
+  assert.equal(r1.revision?.trustLevel, 3);
+  assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md")?.lockedHeadings, ["旧小节"]);
+
+  // 2) wiki/old-approved-loop.md: legacy external initial baseline (L3) + approved wiki_trust_guard proposal (old L3)
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/old-approved-loop.md", content: "# Loop\n\n## 决策\n- v1\n" }],
+    provenance: { actorType: "external", trustLevel: 3, reason: "检测到外部编辑器或本地直接变更（自动补记基线）" },
+  });
+  const legacyStaged = store.stagedActions.create({
+    orgId: project.orgId,
+    matterId: "matter_old_loop",
+    actionType: "project_wiki_write",
+    title: "资料库修订提案：wiki/old-approved-loop.md",
+    summary: "自动维护补充决策",
+    params: {
+      projectId: project.id,
+      relativePath: "wiki/old-approved-loop.md",
+      content: "# Loop\n\n## 决策\n- v2\n",
+      reason: "自动维护补充决策",
+      source: "wiki_trust_guard",
+    },
+  });
+  db.prepare("UPDATE staged_actions SET status = 'executed' WHERE id = ?").run(legacyStaged.id);
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/old-approved-loop.md", content: "# Loop\n\n## 决策\n- v2\n" }],
+    provenance: { actorType: "user", trustLevel: 3, matterId: "matter_old_loop", reason: "自动维护补充决策" },
+  });
+
+  // 3) wiki/old-hand-edited.md: legacy external initial baseline (L3) + genuine manual UI edit of ONLY "## 二"
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/old-hand-edited.md", content: "# Hand\n\n## 一\n- auto\n\n## 二\n- auto\n" }],
+    provenance: { actorType: "external", trustLevel: 3, reason: "检测到外部编辑器或本地直接变更（自动补记基线）" },
+  });
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/old-hand-edited.md", content: "# Hand\n\n## 一\n- auto\n\n## 二\n- 老板亲手改写\n" }],
+    provenance: { actorType: "user", trustLevel: 3, reason: "手动编辑 wiki/old-hand-edited.md" },
+  });
+
+  // Run initialize() (simulating app restart after upgrade)
+  store.wikiVersions.initialize();
+
+  const headA = store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md");
+  assert.equal(headA?.trustLevel, 1);
+  assert.deepEqual(headA?.lockedHeadings, []);
+
+  const headB = store.wikiVersions.getFileHead(project.id, "wiki/old-approved-loop.md");
+  assert.equal(headB?.trustLevel, 2);
+  assert.deepEqual(headB?.lockedHeadings, []);
+
+  const headC = store.wikiVersions.getFileHead(project.id, "wiki/old-hand-edited.md");
+  assert.equal(headC?.trustLevel, 3);
+  assert.deepEqual(headC?.lockedHeadings, ["二"]);
+
+  // Running initialize() a second time is completely idempotent
+  store.wikiVersions.initialize();
+  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md")?.trustLevel, 1);
+  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-approved-loop.md")?.trustLevel, 2);
+  assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-hand-edited.md")?.lockedHeadings, ["二"]);
 });

@@ -1867,7 +1867,7 @@ export class AgentEngine {
           mutations: [{ op: "write_text", relativePath, content }],
           provenance: {
             actorType: "user",
-            trustLevel: 3,
+            trustLevel: 2,
             ...(matterId ? { matterId } : {}),
             reason: reason?.trim() || `批准执行待审资料库写入：${relativePath}`,
           },
@@ -3745,7 +3745,7 @@ export class AgentEngine {
           mutations,
           provenance: {
             actorType: "user",
-            trustLevel: 3,
+            trustLevel: doc.authorType === "user" ? 3 : 2,
             ...(doc.rootTaskId ? { matterId: doc.rootTaskId } : {}),
             reason: `将任务文档《${doc.title}》晋升至项目资料库`,
           },
@@ -3875,6 +3875,35 @@ export class AgentEngine {
           this.publish(this.snapshot());
           return { ok: executed.ok, decision: "approve", result: executed };
         });
+      }
+      case "project_wiki_set_protection": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const relativePath = validation(args.relativePath, "文档路径", 2_048);
+        if (typeof args.protected !== "boolean") {
+          throw new Error("保护状态参数必须是布尔值。");
+        }
+        const lockedHeadings = Array.isArray(args.lockedHeadings)
+          ? args.lockedHeadings.filter((h): h is string => typeof h === "string" && h.trim().length > 0)
+          : undefined;
+        const updatedHead = this.store.wikiVersions.setFileProtection({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          relativePath,
+          protected: args.protected,
+          ...(lockedHeadings !== undefined ? { lockedHeadings } : {}),
+        });
+        if (!updatedHead) {
+          throw new Error("找不到对应的项目资料库文档。");
+        }
+        this.markProjectWikiMutated(project.id);
+        return {
+          ok: true,
+          projectId: project.id,
+          relativePath: updatedHead.relativePath,
+          trustLevel: updatedHead.trustLevel,
+          lockedHeadings: updatedHead.lockedHeadings,
+          protected: updatedHead.trustLevel >= 3,
+        };
       }
       case "project_set_archived": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);

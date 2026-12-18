@@ -2254,6 +2254,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "project_wiki_rollback_matter",
     "project_wiki_audit",
     "project_wiki_resolve_proposal",
+    "project_wiki_set_protection",
     "project_set_archived",
     "project_delete",
     "all_tasks_list",

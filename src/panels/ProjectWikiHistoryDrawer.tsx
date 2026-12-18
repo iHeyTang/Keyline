@@ -293,9 +293,9 @@ export function ProjectWikiHistoryDrawer({
                     {rev.trustLevel === 3 && (
                       <span
                         className="pw-rev-trust"
-                        title={tr("人工编辑或批准过的内容，后台自动整理不会静默覆盖", "User-confirmed content protected from silent background overwrites")}
+                        title={tr("人工编辑或主动锁定的内容：后台自动整理仅可追加，改写或删除需你审批", "User-authored or locked content: background auto-curation may append, while edits or deletions require approval")}
                       >
-                        {tr("人工确认", "Protected")}
+                        {tr("人工保护", "Protected")}
                       </span>
                     )}
                     <span className="pw-rev-time">{formatRevTime(rev.createdAt)}</span>
