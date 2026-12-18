@@ -276,8 +276,8 @@ export function buildBuiltinIslandWidgets(params: {
             tooltip: topQuotaRing.detail,
           }
         : {
-            kind: "dot",
-            label: "Keyline",
+            kind: "metric",
+            value: tr("待命", "Ready"),
             tone: "neutral",
           },
       expandedUi: "template",
@@ -703,6 +703,91 @@ export function summarizeRuntimeQuotaRings(
   return summaries.slice(0, maxItems);
 }
 
+export const ISLAND_STAGE_MARGIN_X = 56;
+export const ISLAND_STAGE_BOTTOM_SHADOW_PAD = 76;
+export const ISLAND_EAR_HIT_PAD = 14;
+
+export interface IslandStageGeometry {
+  stageWidth: number;
+  stageHeight: number;
+  barHeight: number;
+  shellWidth: number;
+  shellHeight: number;
+  hitRect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+}
+
+export function resolveIslandBarHeight(metrics: IslandScreenMetrics): number {
+  const raw = metrics.hasNotch ? metrics.notchHeight : metrics.menuBarHeight;
+  if (!Number.isFinite(raw) || raw <= 0) return 24;
+  return Math.max(22, Math.min(48, Math.round(raw)));
+}
+
+export function resolveIslandStageGeometry(params: {
+  mode: IslandWindowMode;
+  metrics: IslandScreenMetrics;
+  expandedWidth: number;
+  expandedContentHeight: number;
+  leftIndicatorCount: number;
+  rightIndicatorCount: number;
+}): IslandStageGeometry {
+  const { mode, metrics, expandedWidth, expandedContentHeight, leftIndicatorCount, rightIndicatorCount } = params;
+  const maxScreenW = Math.max(440, (metrics.screenWidth || 1440) - 16);
+  const maxScreenH = Math.max(360, (metrics.screenHeight || 900) - 40);
+  const barHeight = resolveIslandBarHeight(metrics);
+
+  const clampedExpandedW = Math.min(clampIslandExpandedWidth(expandedWidth), maxScreenW - ISLAND_STAGE_MARGIN_X * 2);
+  const stageWidth = Math.min(clampedExpandedW + ISLAND_STAGE_MARGIN_X * 2, maxScreenW);
+  const stageHeight = Math.min(660, maxScreenH);
+
+  const leftW = Math.max(66, leftIndicatorCount * 68);
+  const rightW = Math.max(58, rightIndicatorCount * 66);
+
+  let shellWidth: number;
+  let shellHeight: number;
+
+  if (mode === "expanded") {
+    shellWidth = clampedExpandedW;
+    shellHeight = Math.max(
+      176,
+      Math.min(Math.round(expandedContentHeight), stageHeight - ISLAND_STAGE_BOTTOM_SHADOW_PAD),
+    );
+  } else if (mode === "peek") {
+    const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
+    shellWidth = Math.min(Math.max(360, baseNotch + 200), clampedExpandedW);
+    shellHeight = metrics.hasNotch ? Math.max(barHeight + 58, 92) : Math.max(barHeight + 52, 76);
+  } else {
+    shellHeight = barHeight;
+    if (metrics.hasNotch) {
+      shellWidth = Math.min(Math.max(metrics.notchWidth + leftW + rightW, 280), Math.min(440, clampedExpandedW));
+    } else {
+      shellWidth = Math.min(Math.max(196, leftW + rightW + 30), Math.min(340, clampedExpandedW));
+    }
+  }
+
+  const earPad = mode === "collapsed" ? 10 : ISLAND_EAR_HIT_PAD;
+  const hitWidth = Math.min(stageWidth, shellWidth + earPad * 2);
+  const hitX = Math.max(0, (stageWidth - hitWidth) / 2);
+
+  return {
+    stageWidth,
+    stageHeight,
+    barHeight,
+    shellWidth,
+    shellHeight,
+    hitRect: {
+      x: hitX,
+      y: 0,
+      width: hitWidth,
+      height: shellHeight,
+    },
+  };
+}
+
 export function resolveIslandWindowSize(params: {
   mode: IslandWindowMode;
   metrics: IslandScreenMetrics;
@@ -711,32 +796,10 @@ export function resolveIslandWindowSize(params: {
   leftIndicatorCount: number;
   rightIndicatorCount: number;
 }): { width: number; height: number; topOffset: number } {
-  const { mode, metrics, expandedWidth, expandedContentHeight, leftIndicatorCount, rightIndicatorCount } = params;
-  const maxScreenW = Math.max(420, (metrics.screenWidth || 1440) - 32);
-  const maxScreenH = Math.max(320, (metrics.screenHeight || 900) - 80);
-
-  if (mode === "expanded") {
-    const w = Math.min(clampIslandExpandedWidth(expandedWidth), maxScreenW);
-    const h = Math.max(196, Math.min(Math.round(expandedContentHeight), Math.min(620, maxScreenH)));
-    return { width: w, height: h, topOffset: 0 };
-  }
-
-  if (mode === "peek") {
-    const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
-    const w = Math.min(Math.max(360, baseNotch + 200), maxScreenW);
-    const h = metrics.hasNotch ? Math.max(metrics.notchHeight + 60, 96) : 78;
-    return { width: w, height: h, topOffset: 0 };
-  }
-
-  // Collapsed pill
-  const leftW = Math.max(66, leftIndicatorCount * 68);
-  const rightW = Math.max(66, rightIndicatorCount * 68);
-  if (metrics.hasNotch) {
-    const width = Math.min(Math.max(metrics.notchWidth + leftW + rightW, 290), 460);
-    const height = Math.max(32, Math.min(44, Math.ceil(metrics.notchHeight)));
-    return { width, height, topOffset: 0 };
-  }
-  const width = Math.min(Math.max(210, leftW + rightW + 40), 380);
-  const height = 32;
-  return { width, height, topOffset: 0 };
+  const geom = resolveIslandStageGeometry(params);
+  return {
+    width: geom.shellWidth,
+    height: geom.shellHeight,
+    topOffset: 0,
+  };
 }

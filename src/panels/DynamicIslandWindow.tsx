@@ -54,7 +54,7 @@ import {
   reconcileIslandLayout,
   reorderIslandWidgets,
   resolveCompactPresentation,
-  resolveIslandWindowSize,
+  resolveIslandStageGeometry,
   summarizeRuntimeQuotaRings,
   toggleCompactWingPin,
   type DynamicIslandLayoutConfig,
@@ -94,8 +94,8 @@ interface TrackedLiveRun {
 const DEFAULT_METRICS: IslandScreenMetrics = {
   hasNotch: false,
   notchWidth: 0,
-  notchHeight: 32,
-  menuBarHeight: 28,
+  notchHeight: 24,
+  menuBarHeight: 24,
   screenWidth: 1440,
   screenHeight: 900,
   scale: 2,
@@ -473,7 +473,8 @@ export function DynamicIslandWindow() {
   const toastTimerRef = useRef<number | null>(null);
   const bundleThrottleRef = useRef<number | null>(null);
   const lastBundleFetchRef = useRef(0);
-  const lastResizeSigRef = useRef("");
+  const lastStageSigRef = useRef("");
+  const lastHitRectSigRef = useRef("");
   const expandedBoxRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -675,6 +676,27 @@ export function DynamicIslandWindow() {
     } catch { /* ignore */ }
   }, [showToast]);
 
+  const handleHoverPresence = useCallback((inside: boolean) => {
+    if (hoveredRef.current === inside) return;
+    hoveredRef.current = inside;
+    clearHoverTimers();
+    if (inside) {
+      if (!expandedRef.current && settingsRef.current.hoverToExpand) {
+        hoverExpandTimerRef.current = window.setTimeout(() => {
+          hoverExpandTimerRef.current = null;
+          if (hoveredRef.current) setExpanded(true);
+        }, settingsRef.current.hoverDelayMs);
+      }
+    } else if (expandedRef.current && !pinnedRef.current && !editModeRef.current) {
+      hoverCollapseTimerRef.current = window.setTimeout(() => {
+        hoverCollapseTimerRef.current = null;
+        if (!hoveredRef.current && !pinnedRef.current && !editModeRef.current) {
+          setExpanded(false);
+        }
+      }, 300);
+    }
+  }, [clearHoverTimers]);
+
   // Initial load + Tauri event subscriptions
   useEffect(() => {
     mountedRef.current = true;
@@ -707,9 +729,30 @@ export function DynamicIslandWindow() {
             void loadQuotas(false);
             void loadPluginSnapshot(true);
           } else {
+            clearHoverTimers();
+            hoveredRef.current = false;
             setExpanded(false);
             setPinned(false);
             setEditMode(false);
+          }
+        }),
+        listen<{ inside: boolean }>("dynamic-island-hover", (event) => {
+          if (!mountedRef.current || !event.payload) return;
+          handleHoverPresence(Boolean(event.payload.inside));
+        }),
+        listen("dynamic-island-click-expand", () => {
+          if (!mountedRef.current || expandedRef.current) return;
+          clearHoverTimers();
+          setExpanded(true);
+          setPinned(true);
+        }),
+        listen("dynamic-island-outside-click", () => {
+          if (!mountedRef.current) return;
+          if (expandedRef.current) {
+            clearHoverTimers();
+            setEditMode(false);
+            setExpanded(false);
+            setPinned(false);
           }
         }),
         listen<DesktopPetNotificationPayload>("dynamic-island-notify", (event) => {
@@ -761,14 +804,18 @@ export function DynamicIslandWindow() {
       if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
       unlisteners.forEach((fn) => fn());
     };
-  }, [clearHoverTimers, handleAgentSnapshot, loadBundle, loadPluginSnapshot, loadQuotas, loadSettingsAndMetrics, scheduleBundleSync]);
+  }, [clearHoverTimers, handleAgentSnapshot, handleHoverPresence, loadBundle, loadPluginSnapshot, loadQuotas, loadSettingsAndMetrics, scheduleBundleSync]);
 
-  // Refresh plugin states & quotas whenever expanding
+  // Defer background refresh until AFTER the 360ms spring animation settles so zero frame drops occur!
   useEffect(() => {
     if (!expanded) return;
-    void loadBundle();
-    void loadQuotas(false);
-    void loadPluginSnapshot(true);
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current || !expandedRef.current) return;
+      void loadBundle();
+      void loadQuotas(false);
+      void loadPluginSnapshot(true);
+    }, 420);
+    return () => window.clearTimeout(timer);
   }, [expanded, loadBundle, loadPluginSnapshot, loadQuotas]);
 
   // Auto-prune expired system alerts
@@ -874,14 +921,32 @@ export function DynamicIslandWindow() {
     ? "expanded"
     : (settings.alertsEnabled && compactPresentation.peekAlert ? "peek" : "collapsed");
 
-  // Observe expanded content height so the window snugly wraps all cards without clipping
+  const stageGeom = useMemo(
+    () => resolveIslandStageGeometry({
+      mode: windowMode,
+      metrics,
+      expandedWidth: settings.expandedWidth,
+      expandedContentHeight: expandedMeasuredHeight,
+      leftIndicatorCount: compactPresentation.left.length,
+      rightIndicatorCount: compactPresentation.right.length,
+    }),
+    [
+      compactPresentation.left.length,
+      compactPresentation.right.length,
+      expandedMeasuredHeight,
+      metrics,
+      settings.expandedWidth,
+      windowMode,
+    ],
+  );
+
+  // Measure expanded content height continuously on the fixed-width inner container (already known BEFORE frame 1!)
   useEffect(() => {
-    if (!expanded || !expandedBoxRef.current) return;
     const node = expandedBoxRef.current;
+    if (!node) return;
     const updateHeight = () => {
-      const rect = node.getBoundingClientRect();
-      const target = Math.ceil(rect.height) + 18;
-      if (target >= 160) {
+      const target = Math.ceil(node.scrollHeight);
+      if (target >= 120) {
         setExpandedMeasuredHeight((prev) => (Math.abs(prev - target) > 2 ? target : prev));
       }
     };
@@ -889,31 +954,18 @@ export function DynamicIslandWindow() {
     const observer = new ResizeObserver(updateHeight);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [expanded, editMode, reconciled.items.length, pendingApprovals.length, liveRuns.length, activeMatters.length]);
+  }, [editMode, reconciled.items.length, pendingApprovals.length, liveRuns.length, activeMatters.length, settings.expandedWidth]);
 
-  // Synchronize native Tauri window frame atomically (Top-Center anchored!)
+  // Fixed transparent stage window: ONLY resizes when stage dimensions or display preference change (NEVER on expand/collapse!)
   useEffect(() => {
     if (!isTauri()) return;
-    const size = resolveIslandWindowSize({
-      mode: windowMode,
-      metrics,
-      expandedWidth: settings.expandedWidth,
-      expandedContentHeight: expandedMeasuredHeight,
-      leftIndicatorCount: compactPresentation.left.length,
-      rightIndicatorCount: compactPresentation.right.length,
-    });
-    // Add modest transparent margin for ambient glow only in expanded/peek modes
-    const padX = windowMode === "collapsed" ? 8 : 24;
-    const padBottom = windowMode === "collapsed" ? 4 : 16;
-    const finalW = size.width + padX;
-    const finalH = size.height + padBottom;
-    const sig = `${windowMode}:${finalW}:${finalH}:${settings.followCursorDisplay ? 1 : 0}`;
-    if (sig === lastResizeSigRef.current) return;
-    lastResizeSigRef.current = sig;
+    const sig = `${stageGeom.stageWidth}:${stageGeom.stageHeight}:${settings.followCursorDisplay ? 1 : 0}`;
+    if (sig === lastStageSigRef.current) return;
+    lastStageSigRef.current = sig;
     void invoke<IslandScreenMetrics>("dynamic_island_resize", {
-      width: finalW,
-      height: finalH,
-      topOffset: size.topOffset,
+      width: stageGeom.stageWidth,
+      height: stageGeom.stageHeight,
+      topOffset: 0,
     })
       .then((nextMetrics) => {
         if (mountedRef.current && nextMetrics) {
@@ -921,6 +973,7 @@ export function DynamicIslandWindow() {
             prev.hasNotch === nextMetrics.hasNotch
             && Math.abs(prev.notchWidth - nextMetrics.notchWidth) < 1
             && Math.abs(prev.notchHeight - nextMetrics.notchHeight) < 1
+            && Math.abs(prev.menuBarHeight - nextMetrics.menuBarHeight) < 1
             && Math.abs(prev.screenWidth - nextMetrics.screenWidth) < 1
               ? prev
               : nextMetrics
@@ -928,15 +981,23 @@ export function DynamicIslandWindow() {
         }
       })
       .catch(() => {});
-  }, [
-    compactPresentation.left.length,
-    compactPresentation.right.length,
-    expandedMeasuredHeight,
-    metrics,
-    settings.expandedWidth,
-    settings.followCursorDisplay,
-    windowMode,
-  ]);
+  }, [settings.followCursorDisplay, stageGeom.stageHeight, stageGeom.stageWidth]);
+
+  // Zero-cost native mouse hit-rect sync: keeps transparent surroundings 100% click-through at all times
+  useEffect(() => {
+    if (!isTauri()) return;
+    const { x, y, width, height } = stageGeom.hitRect;
+    const sig = `${Math.round(x)}:${Math.round(y)}:${Math.round(width)}:${Math.round(height)}:${expanded ? 1 : 0}`;
+    if (sig === lastHitRectSigRef.current) return;
+    lastHitRectSigRef.current = sig;
+    void invoke("dynamic_island_set_hit_rect", {
+      x,
+      y,
+      width,
+      height,
+      expanded,
+    }).catch(() => {});
+  }, [expanded, stageGeom.hitRect]);
 
   const dismissAlert = useCallback((alert: IslandUnifiedAlert) => {
     if (alert.source === "system") {
@@ -1083,27 +1144,11 @@ export function DynamicIslandWindow() {
   }, [persistLayout, tr]);
 
   const handleMouseEnterShell = () => {
-    hoveredRef.current = true;
-    clearHoverTimers();
-    if (!expanded && settings.hoverToExpand) {
-      hoverExpandTimerRef.current = window.setTimeout(() => {
-        hoverExpandTimerRef.current = null;
-        if (hoveredRef.current) setExpanded(true);
-      }, settings.hoverDelayMs);
-    }
+    handleHoverPresence(true);
   };
 
   const handleMouseLeaveShell = () => {
-    hoveredRef.current = false;
-    clearHoverTimers();
-    if (expanded && !pinned && !editMode) {
-      hoverCollapseTimerRef.current = window.setTimeout(() => {
-        hoverCollapseTimerRef.current = null;
-        if (!hoveredRef.current && !pinnedRef.current && !editModeRef.current) {
-          setExpanded(false);
-        }
-      }, 360);
-    }
+    handleHoverPresence(false);
   };
 
   const renderQuotaRingsCard = (span: "half" | "full") => {
@@ -1399,6 +1444,9 @@ export function DynamicIslandWindow() {
 
     if (w.source === "plugin" && w.pluginSlug) {
       if (w.expandedUi === "webview") {
+        if (!expanded) {
+          return <div className="di-webview-box" data-height={w.height} aria-hidden="true" />;
+        }
         return (
           <IslandPluginWebviewFrame
             pluginSlug={w.pluginSlug}
@@ -1456,14 +1504,25 @@ export function DynamicIslandWindow() {
   };
 
   const visibleExpandedItems = reconciled.items.filter((item) => item.visibleInExpanded);
-  const peekAlert = windowMode === "peek" ? compactPresentation.peekAlert : null;
+  const peekAlert = compactPresentation.peekAlert;
   const globalDotTone: IslandTone = urgentCount > 0 ? "warn" : totalLiveProgress > 0 ? "accent" : "ok";
-  const notchSpacerPx = metrics.hasNotch ? Math.max(120, Math.round(metrics.notchWidth)) : 14;
+  const notchSpacerPx = metrics.hasNotch ? Math.max(120, Math.round(metrics.notchWidth)) : 12;
+  const expandedPanelWidth = Math.min(settings.expandedWidth, stageGeom.stageWidth - 112);
 
   const shellStyle = {
+    width: `${stageGeom.shellWidth}px`,
+    height: `${stageGeom.shellHeight}px`,
     "--di-notch-w": `${notchSpacerPx}px`,
-    "--di-notch-h": `${Math.max(32, Math.round(metrics.notchHeight))}px`,
+    "--di-bar-h": `${stageGeom.barHeight}px`,
+    "--di-expanded-w": `${expandedPanelWidth}px`,
+    "--di-ear-r": windowMode === "expanded" ? "15px" : windowMode === "peek" ? "12px" : "10px",
   } as CSSProperties;
+
+  const triggerExpandImmediately = () => {
+    clearHoverTimers();
+    setExpanded(true);
+    setPinned(true);
+  };
 
   return (
     <div
@@ -1480,15 +1539,31 @@ export function DynamicIslandWindow() {
         onMouseEnter={handleMouseEnterShell}
         onMouseLeave={handleMouseLeaveShell}
       >
-        {windowMode === "collapsed" && (
+        {/* Smooth concave top-left & top-right ears seamlessly merging into top screen bezel */}
+        <svg className="di-ear di-ear-left" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M0 0 H16 V16 A16 16 0 0 0 0 0 Z" />
+        </svg>
+        <svg className="di-ear di-ear-right" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M0 0 H16 A16 16 0 0 0 0 16 Z" />
+        </svg>
+
+        {/* Dedicated GPU-composited shadow layer (opacity 0 when collapsed -> zero shadow; unclipped in expanded) */}
+        <div className="di-shadow-layer" aria-hidden="true" />
+
+        <div className="di-shell-clip">
+          {/* Layer 1: Collapsed status-bar pill */}
           <button
             type="button"
-            className="di-collapsed-bar"
+            className="di-layer-collapsed"
             aria-label={tr("展开 Keyline 灵动岛", "Expand Keyline Dynamic Island")}
+            tabIndex={windowMode === "collapsed" ? 0 : -1}
+            onMouseDown={(e) => {
+              if (e.button !== 0 || windowMode !== "collapsed") return;
+              e.preventDefault();
+              triggerExpandImmediately();
+            }}
             onClick={() => {
-              clearHoverTimers();
-              setExpanded(true);
-              setPinned(true);
+              if (!expandedRef.current) triggerExpandImmediately();
             }}
           >
             <span className="di-wing di-wing-left">
@@ -1503,263 +1578,265 @@ export function DynamicIslandWindow() {
               ))}
             </span>
           </button>
-        )}
 
-        {windowMode === "peek" && peekAlert && (
-          <div className="di-peek-wrap">
-            {metrics.hasNotch && <div className="di-peek-notch-pad" aria-hidden="true" />}
-            <div className="di-peek-row">
-              <button
-                type="button"
-                className="di-peek-main"
-                onClick={() => {
-                  if (peekAlert.source === "system") {
-                    openWorkspaceTarget(peekAlert.target ?? (peekAlert.approvalId ? { section: "inbox", approvalId: peekAlert.approvalId } : { section: "inbox" }));
-                    dismissAlert(peekAlert);
-                  } else {
-                    setExpanded(true);
-                    setPinned(true);
-                  }
-                }}
-              >
-                <span className="di-dot" data-tone={peekAlert.tone} data-pulse="true" />
-                <div className="di-peek-copy">
-                  <div className="di-peek-title">
-                    <span>{peekAlert.title}</span>
-                    {compactPresentation.overflowAlertCount > 0 && (
-                      <span className="di-overflow-pill">+{compactPresentation.overflowAlertCount}</span>
+          {/* Layer 2: Peek Alert */}
+          {peekAlert && (
+            <div className="di-layer-peek" aria-hidden={windowMode !== "peek"}>
+              {metrics.hasNotch && <div className="di-peek-notch-pad" aria-hidden="true" />}
+              <div className="di-peek-row">
+                <button
+                  type="button"
+                  className="di-peek-main"
+                  onClick={() => {
+                    if (peekAlert.source === "system") {
+                      openWorkspaceTarget(peekAlert.target ?? (peekAlert.approvalId ? { section: "inbox", approvalId: peekAlert.approvalId } : { section: "inbox" }));
+                      dismissAlert(peekAlert);
+                    } else {
+                      triggerExpandImmediately();
+                    }
+                  }}
+                >
+                  <span className="di-dot" data-tone={peekAlert.tone} data-pulse="true" />
+                  <div className="di-peek-copy">
+                    <div className="di-peek-title">
+                      <span>{peekAlert.title}</span>
+                      {compactPresentation.overflowAlertCount > 0 && (
+                        <span className="di-overflow-pill">+{compactPresentation.overflowAlertCount}</span>
+                      )}
+                    </div>
+                    {(peekAlert.subtitle || peekAlert.body) && (
+                      <div className="di-peek-sub">{peekAlert.subtitle || peekAlert.body}</div>
                     )}
                   </div>
-                  {(peekAlert.subtitle || peekAlert.body) && (
-                    <div className="di-peek-sub">{peekAlert.subtitle || peekAlert.body}</div>
-                  )}
-                </div>
-              </button>
-              <div className="di-peek-actions">
-                {peekAlert.actions?.slice(0, 1).map((btn) => (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    className="di-act-pill"
-                    data-tone={btn.tone ?? "accent"}
-                    onClick={() => {
-                      if (peekAlert.pluginSlug && peekAlert.widgetId) {
-                        void executePluginAction(peekAlert.pluginSlug, peekAlert.widgetId, btn.action);
-                      }
-                      dismissAlert(peekAlert);
-                    }}
-                  >
-                    {btn.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className="di-dismiss-btn"
-                  aria-label={tr("关闭提醒", "Dismiss alert")}
-                  onClick={() => dismissAlert(peekAlert)}
-                >
-                  ×
                 </button>
+                <div className="di-peek-actions">
+                  {peekAlert.actions?.slice(0, 1).map((btn) => (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      className="di-act-pill"
+                      data-tone={btn.tone ?? "accent"}
+                      onClick={() => {
+                        if (peekAlert.pluginSlug && peekAlert.widgetId) {
+                          void executePluginAction(peekAlert.pluginSlug, peekAlert.widgetId, btn.action);
+                        }
+                        dismissAlert(peekAlert);
+                      }}
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="di-dismiss-btn"
+                    aria-label={tr("关闭提醒", "Dismiss alert")}
+                    onClick={() => dismissAlert(peekAlert)}
+                  >
+                    ×
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {windowMode === "expanded" && (
-          <div ref={expandedBoxRef} className="di-expanded" data-has-notch={metrics.hasNotch ? "true" : "false"}>
-            <header className="di-header">
-              <div className="di-brand">
-                <span className="di-dot" data-tone={globalDotTone} data-pulse={totalLiveProgress > 0 || urgentCount > 0 ? "true" : undefined} />
-                <span className="di-brand-name">Keyline</span>
-              </div>
-              {metrics.hasNotch && <span className="di-header-notch-spacer" aria-hidden="true" />}
-              <div className="di-header-actions">
-                <button
-                  type="button"
-                  className="di-hdr-btn"
-                  onClick={() => openWorkspaceTarget()}
-                >
-                  {tr("工作台", "Workspace")}
-                </button>
-                <button
-                  type="button"
-                  className="di-hdr-btn"
-                  data-active={editMode ? "true" : undefined}
-                  onClick={() => {
-                    setEditMode((v) => !v);
-                    setPinned(true);
-                  }}
-                >
-                  {editMode ? tr("完成", "Done") : tr("布局", "Layout")}
-                </button>
-                <button
-                  type="button"
-                  className="di-hdr-btn"
-                  onClick={() => {
-                    setEditMode(false);
-                    setExpanded(false);
-                    setPinned(false);
-                  }}
-                >
-                  {tr("收起", "Close")}
-                </button>
-              </div>
-            </header>
-
-            {toast && <div className="di-toast-bar" role="status">{toast}</div>}
-
-            {editMode && (
-              <div className="di-edit-banner">
-                <span>{tr("拖动卡片可调换位置，支持切半宽/全宽、隐藏及固定到收起态左右翼", "Drag cards to reorder, toggle width/visibility, or pin to compact wings")}</span>
-                <button type="button" className="di-mini-btn" onClick={handleResetLayout}>
-                  {tr("重置默认", "Reset")}
-                </button>
-              </div>
-            )}
-
-            <div className="di-grid">
-              {visibleExpandedItems.map((item, idx) => {
-                const w = item.widget;
-                const isBareBuiltin = !editMode && (
-                  w.key === ISLAND_BUILTIN_KEYS.runtimeQuotas
-                  || w.key === ISLAND_BUILTIN_KEYS.partnerActivity
-                  || w.key === ISLAND_BUILTIN_KEYS.quickActions
-                );
-                const onDragStart = (e: DragEvent<HTMLDivElement>) => {
-                  if (!editMode) return;
-                  setDragKey(w.key);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", w.key);
-                };
-                const onDragOver = (e: DragEvent<HTMLDivElement>) => {
-                  if (!editMode || !dragKey || dragKey === w.key) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  if (dragOverKey !== w.key) setDragOverKey(w.key);
-                };
-                const onDrop = (e: DragEvent<HTMLDivElement>) => {
-                  if (!editMode) return;
-                  e.preventDefault();
-                  const sourceKey = dragKey || e.dataTransfer.getData("text/plain");
-                  if (sourceKey && sourceKey !== w.key) {
-                    handleMoveWidget(sourceKey, w.key);
-                  }
-                  setDragKey(null);
-                  setDragOverKey(null);
-                };
-                const onDragEnd = () => {
-                  setDragKey(null);
-                  setDragOverKey(null);
-                };
-
-                return (
-                  <div
-                    key={w.key}
-                    className="di-widget-card"
-                    data-span={item.span}
-                    data-bare={isBareBuiltin ? "true" : undefined}
-                    data-hidden={item.hidden ? "true" : undefined}
-                    data-inactive={item.onlyWhenActive && !w.active ? "true" : undefined}
-                    data-dragging={dragKey === w.key ? "true" : undefined}
-                    data-drag-over={dragOverKey === w.key ? "true" : undefined}
-                    draggable={editMode}
-                    onDragStart={onDragStart}
-                    onDragOver={onDragOver}
-                    onDrop={onDrop}
-                    onDragEnd={onDragEnd}
+          {/* Layer 3: Fixed-width Expanded Panel (zero text/grid reflow during spring morph!) */}
+          <div className="di-layer-expanded" aria-hidden={windowMode !== "expanded"}>
+            <div ref={expandedBoxRef} className="di-expanded" data-has-notch={metrics.hasNotch ? "true" : "false"}>
+              <header className="di-header">
+                <div className="di-brand">
+                  <span className="di-dot" data-tone={globalDotTone} data-pulse={totalLiveProgress > 0 || urgentCount > 0 ? "true" : undefined} />
+                  <span className="di-brand-name">Keyline</span>
+                </div>
+                {metrics.hasNotch && <span className="di-header-notch-spacer" aria-hidden="true" />}
+                <div className="di-header-actions">
+                  <button
+                    type="button"
+                    className="di-hdr-btn"
+                    onClick={() => openWorkspaceTarget()}
                   >
-                    {(editMode || w.source === "plugin") && (
-                      <div className="di-widget-head">
-                        <div className="di-widget-title-wrap">
-                          {editMode && <span className="di-drag-handle" aria-hidden="true">⋮⋮</span>}
-                          {w.pluginIconDataUrl ? (
-                            <img className="di-plugin-icon" src={w.pluginIconDataUrl} alt="" />
-                          ) : (
-                            <span className="di-widget-glyph"><IslandGlyph icon={w.icon} size={12} /></span>
-                          )}
-                          <span className="di-widget-title">{w.title}</span>
-                          {w.source === "plugin" && <span className="di-plugin-tag">{w.pluginName}</span>}
-                        </div>
-                        {editMode && (
-                          <div className="di-widget-controls">
-                            <button
-                              type="button"
-                              className="di-ctrl-chip"
-                              disabled={idx === 0}
-                              title={tr("上移", "Move up")}
-                              onClick={() => handleStepWidget(w.key, -1)}
-                            >
-                              ↑
-                            </button>
-                            <button
-                              type="button"
-                              className="di-ctrl-chip"
-                              disabled={idx === visibleExpandedItems.length - 1}
-                              title={tr("下移", "Move down")}
-                              onClick={() => handleStepWidget(w.key, 1)}
-                            >
-                              ↓
-                            </button>
-                            {w.supportedSpans.length > 1 && (
+                    {tr("工作台", "Workspace")}
+                  </button>
+                  <button
+                    type="button"
+                    className="di-hdr-btn"
+                    data-active={editMode ? "true" : undefined}
+                    onClick={() => {
+                      setEditMode((v) => !v);
+                      setPinned(true);
+                    }}
+                  >
+                    {editMode ? tr("完成", "Done") : tr("布局", "Layout")}
+                  </button>
+                  <button
+                    type="button"
+                    className="di-hdr-btn"
+                    onClick={() => {
+                      clearHoverTimers();
+                      setEditMode(false);
+                      setExpanded(false);
+                      setPinned(false);
+                    }}
+                  >
+                    {tr("收起", "Close")}
+                  </button>
+                </div>
+              </header>
+
+              {toast && <div className="di-toast-bar" role="status">{toast}</div>}
+
+              {editMode && (
+                <div className="di-edit-banner">
+                  <span>{tr("拖动卡片可调换位置，支持切半宽/全宽、隐藏及固定到收起态左右翼", "Drag cards to reorder, toggle width/visibility, or pin to compact wings")}</span>
+                  <button type="button" className="di-mini-btn" onClick={handleResetLayout}>
+                    {tr("重置默认", "Reset")}
+                  </button>
+                </div>
+              )}
+
+              <div className="di-grid">
+                {visibleExpandedItems.map((item, idx) => {
+                  const w = item.widget;
+                  const isBareBuiltin = !editMode && (
+                    w.key === ISLAND_BUILTIN_KEYS.runtimeQuotas
+                    || w.key === ISLAND_BUILTIN_KEYS.partnerActivity
+                    || w.key === ISLAND_BUILTIN_KEYS.quickActions
+                  );
+                  const onDragStart = (e: DragEvent<HTMLDivElement>) => {
+                    if (!editMode) return;
+                    setDragKey(w.key);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", w.key);
+                  };
+                  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+                    if (!editMode || !dragKey || dragKey === w.key) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverKey !== w.key) setDragOverKey(w.key);
+                  };
+                  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+                    if (!editMode) return;
+                    e.preventDefault();
+                    const sourceKey = dragKey || e.dataTransfer.getData("text/plain");
+                    if (sourceKey && sourceKey !== w.key) {
+                      handleMoveWidget(sourceKey, w.key);
+                    }
+                    setDragKey(null);
+                    setDragOverKey(null);
+                  };
+                  const onDragEnd = () => {
+                    setDragKey(null);
+                    setDragOverKey(null);
+                  };
+
+                  return (
+                    <div
+                      key={w.key}
+                      className="di-widget-card"
+                      data-span={item.span}
+                      data-bare={isBareBuiltin ? "true" : undefined}
+                      data-hidden={item.hidden ? "true" : undefined}
+                      data-inactive={item.onlyWhenActive && !w.active ? "true" : undefined}
+                      data-dragging={dragKey === w.key ? "true" : undefined}
+                      data-drag-over={dragOverKey === w.key ? "true" : undefined}
+                      draggable={editMode}
+                      onDragStart={onDragStart}
+                      onDragOver={onDragOver}
+                      onDrop={onDrop}
+                      onDragEnd={onDragEnd}
+                    >
+                      {(editMode || w.source === "plugin") && (
+                        <div className="di-widget-head">
+                          <div className="di-widget-title-wrap">
+                            {editMode && <span className="di-drag-handle" aria-hidden="true">⋮⋮</span>}
+                            {w.pluginIconDataUrl ? (
+                              <img className="di-plugin-icon" src={w.pluginIconDataUrl} alt="" />
+                            ) : (
+                              <span className="di-widget-glyph"><IslandGlyph icon={w.icon} size={12} /></span>
+                            )}
+                            <span className="di-widget-title">{w.title}</span>
+                            {w.source === "plugin" && <span className="di-plugin-tag">{w.pluginName}</span>}
+                          </div>
+                          {editMode && (
+                            <div className="di-widget-controls">
                               <button
                                 type="button"
                                 className="di-ctrl-chip"
-                                data-active={item.span === "full" ? "true" : undefined}
-                                onClick={() => handleToggleSpan(item)}
+                                disabled={idx === 0}
+                                title={tr("上移", "Move up")}
+                                onClick={() => handleStepWidget(w.key, -1)}
                               >
-                                {item.span === "full" ? tr("全宽", "Full") : tr("半宽", "Half")}
+                                ↑
                               </button>
-                            )}
-                            {w.compactSpec && (
-                              <>
+                              <button
+                                type="button"
+                                className="di-ctrl-chip"
+                                disabled={idx === visibleExpandedItems.length - 1}
+                                title={tr("下移", "Move down")}
+                                onClick={() => handleStepWidget(w.key, 1)}
+                              >
+                                ↓
+                              </button>
+                              {w.supportedSpans.length > 1 && (
                                 <button
                                   type="button"
                                   className="di-ctrl-chip"
-                                  data-active={item.pinnedSide === "left" ? "true" : undefined}
-                                  title={tr("固定到收起态左翼", "Pin to compact left wing")}
-                                  onClick={() => handleToggleWingPin(w.key, "left")}
+                                  data-active={item.span === "full" ? "true" : undefined}
+                                  onClick={() => handleToggleSpan(item)}
                                 >
-                                  {tr("左翼", "L")}
+                                  {item.span === "full" ? tr("全宽", "Full") : tr("半宽", "Half")}
                                 </button>
-                                <button
-                                  type="button"
-                                  className="di-ctrl-chip"
-                                  data-active={item.pinnedSide === "right" ? "true" : undefined}
-                                  title={tr("固定到收起态右翼", "Pin to compact right wing")}
-                                  onClick={() => handleToggleWingPin(w.key, "right")}
-                                >
-                                  {tr("右翼", "R")}
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              className="di-ctrl-chip"
-                              data-active={item.onlyWhenActive ? "true" : undefined}
-                              title={tr("仅在有活跃状态时显示", "Show only when active")}
-                              onClick={() => handleToggleOnlyWhenActive(w.key)}
-                            >
-                              {item.onlyWhenActive ? tr("仅活跃", "Active") : tr("常驻", "Always")}
-                            </button>
-                            <button
-                              type="button"
-                              className="di-ctrl-chip"
-                              data-danger={item.hidden ? "true" : undefined}
-                              onClick={() => handleToggleHidden(w.key)}
-                            >
-                              {item.hidden ? tr("已隐藏", "Hidden") : tr("显示", "Shown")}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {(!editMode || !item.hidden) && renderWidgetBody(item)}
-                  </div>
-                );
-              })}
+                              )}
+                              {w.compactSpec && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="di-ctrl-chip"
+                                    data-active={item.pinnedSide === "left" ? "true" : undefined}
+                                    title={tr("固定到收起态左翼", "Pin to compact left wing")}
+                                    onClick={() => handleToggleWingPin(w.key, "left")}
+                                  >
+                                    {tr("左翼", "L")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="di-ctrl-chip"
+                                    data-active={item.pinnedSide === "right" ? "true" : undefined}
+                                    title={tr("固定到收起态右翼", "Pin to compact right wing")}
+                                    onClick={() => handleToggleWingPin(w.key, "right")}
+                                  >
+                                    {tr("右翼", "R")}
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                className="di-ctrl-chip"
+                                data-active={item.onlyWhenActive ? "true" : undefined}
+                                title={tr("仅在有活跃状态时显示", "Show only when active")}
+                                onClick={() => handleToggleOnlyWhenActive(w.key)}
+                              >
+                                {item.onlyWhenActive ? tr("仅活跃", "Active") : tr("常驻", "Always")}
+                              </button>
+                              <button
+                                type="button"
+                                className="di-ctrl-chip"
+                                data-danger={item.hidden ? "true" : undefined}
+                                onClick={() => handleToggleHidden(w.key)}
+                              >
+                                {item.hidden ? tr("已隐藏", "Hidden") : tr("显示", "Shown")}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {(!editMode || !item.hidden) && renderWidgetBody(item)}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );

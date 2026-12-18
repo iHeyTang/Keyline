@@ -331,6 +331,17 @@ pub fn configure_dynamic_island_window(_window: &tauri::WebviewWindow) -> tauri:
     Ok(())
 }
 
+pub fn set_dynamic_island_hit_rect(
+    _window: &tauri::WebviewWindow,
+    _x: f64,
+    _y: f64,
+    _w: f64,
+    _h: f64,
+    _expanded: bool,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
 pub fn query_island_screen_metrics(
     app: &tauri::AppHandle,
     _follow_cursor: bool,

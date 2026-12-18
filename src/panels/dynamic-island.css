@@ -20,6 +20,7 @@
 .di-root {
   width: 100%;
   height: 100%;
+  padding: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -27,64 +28,137 @@
   box-sizing: border-box;
   font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif);
   color: #f3f5f8;
+  pointer-events: none;
 }
 
-.di-root[data-mode="collapsed"] {
-  padding: 0 4px 4px;
-}
-
-.di-root[data-mode="peek"],
-.di-root[data-mode="expanded"] {
-  padding: 0 12px 14px;
-}
-
-/* Main Obsidian Island Shell */
+/* Main Obsidian Island Shell — Fixed-canvas pure CSS spring morph (ZERO NSWindow resize!) */
 .di-shell {
   position: relative;
-  width: 100%;
-  background: linear-gradient(180deg, #060709 0%, #0b0d12 100%);
-  border: 1px solid rgba(255, 255, 255, 0.095);
-  border-top: none;
-  border-radius: 0 0 20px 20px;
+  pointer-events: auto;
+  border-radius: 0 0 13px 13px;
   box-sizing: border-box;
-  overflow: hidden;
-  transition: border-color 180ms ease, box-shadow 220ms ease;
+  overflow: visible;
+  will-change: width, height;
+  transition:
+    width 360ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    height 360ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    border-bottom-left-radius 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-bottom-right-radius 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .di-shell[data-mode="collapsed"] {
-  height: var(--di-notch-h, 32px);
-  border-radius: 0 0 14px 14px;
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
-}
-
-.di-shell[data-mode="collapsed"]:hover {
-  border-color: rgba(255, 255, 255, 0.16);
+  border-radius: 0 0 13px 13px;
+  transition:
+    width 260ms cubic-bezier(0.32, 0.94, 0.44, 1),
+    height 260ms cubic-bezier(0.32, 0.94, 0.44, 1),
+    border-bottom-left-radius 220ms ease-out,
+    border-bottom-right-radius 220ms ease-out;
 }
 
 .di-shell[data-mode="peek"] {
   border-radius: 0 0 20px 20px;
-  box-shadow:
-    0 12px 28px rgba(0, 0, 0, 0.48),
-    0 0 0 1px rgba(255, 255, 255, 0.06),
-    0 2px 18px rgba(244, 114, 182, 0.16);
 }
 
 .di-shell[data-mode="expanded"] {
-  border-radius: 0 0 22px 22px;
+  border-radius: 0 0 24px 24px;
+}
+
+/* Concave outward-flaring top ears seamlessly bridging the island into the top screen edge */
+.di-ear {
+  position: absolute;
+  top: 0;
+  width: var(--di-ear-r, 10px);
+  height: var(--di-ear-r, 10px);
+  pointer-events: none;
+  display: block;
+  overflow: visible;
+  z-index: 2;
+  transition:
+    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.di-ear path {
+  fill: #050608;
+}
+
+.di-ear-left {
+  right: calc(100% - 0.5px);
+}
+
+.di-ear-right {
+  left: calc(100% - 0.5px);
+}
+
+/* Dedicated GPU-composited shadow layer: ZERO shadow in collapsed, unclipped soft shadow when expanded/peek */
+.di-shadow-layer {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
   box-shadow:
-    0 14px 36px rgba(0, 0, 0, 0.56),
-    0 0 0 1px rgba(255, 255, 255, 0.07),
-    -4px 6px 22px rgba(244, 63, 94, 0.14),
-    4px 6px 22px rgba(250, 204, 21, 0.12);
+    0 18px 36px rgba(0, 0, 0, 0.46),
+    0 4px 12px rgba(0, 0, 0, 0.26);
+  transition: opacity 220ms ease;
+  will-change: opacity;
 }
 
-.di-shell[data-tone="warn"] {
-  border-color: rgba(245, 158, 11, 0.32);
+.di-shell[data-mode="peek"] .di-shadow-layer {
+  opacity: 0.92;
 }
 
-.di-shell[data-tone="danger"] {
-  border-color: rgba(244, 63, 94, 0.38);
+.di-shell[data-mode="expanded"] .di-shadow-layer {
+  opacity: 1;
+}
+
+.di-shell[data-mode="expanded"][data-tone="warn"] .di-shadow-layer,
+.di-shell[data-mode="peek"][data-tone="warn"] .di-shadow-layer {
+  box-shadow:
+    0 18px 36px rgba(0, 0, 0, 0.46),
+    0 4px 16px rgba(245, 158, 11, 0.2);
+}
+
+.di-shell[data-mode="expanded"][data-tone="danger"] .di-shadow-layer,
+.di-shell[data-mode="peek"][data-tone="danger"] .di-shadow-layer {
+  box-shadow:
+    0 18px 36px rgba(0, 0, 0, 0.48),
+    0 4px 16px rgba(244, 63, 94, 0.24);
+}
+
+/* Inner clipped obsidian body */
+.di-shell-clip {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(180deg, #050608 0%, #050608 26px, #0b0d12 100%);
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: box-shadow 220ms ease;
+}
+
+.di-shell[data-mode="collapsed"] .di-shell-clip {
+  background: #050608;
+  box-shadow: none;
+}
+
+.di-shell[data-mode="peek"] .di-shell-clip,
+.di-shell[data-mode="expanded"] .di-shell-clip {
+  box-shadow: inset 0 -0.5px 0 rgba(255, 255, 255, 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .di-shell,
+  .di-ear,
+  .di-shadow-layer,
+  .di-layer-collapsed,
+  .di-layer-peek,
+  .di-layer-expanded {
+    transition: none !important;
+  }
 }
 
 /* Status Dots & Tones */
@@ -125,10 +199,13 @@
   50% { opacity: 0.48; transform: scale(0.82); }
 }
 
-/* ---------------- Collapsed Pill ---------------- */
-.di-collapsed-bar {
-  width: 100%;
-  height: 100%;
+/* ---------------- Collapsed Pill Layer ---------------- */
+.di-layer-collapsed {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--di-bar-h, 24px);
   border: none;
   background: transparent;
   color: inherit;
@@ -138,6 +215,17 @@
   padding: 0 12px;
   cursor: pointer;
   box-sizing: border-box;
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 150ms ease 50ms, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.di-shell:not([data-mode="collapsed"]) .di-layer-collapsed {
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+  transition: opacity 100ms ease, transform 140ms ease;
 }
 
 .di-wing {
@@ -206,15 +294,29 @@
 .di-compact-bar-fill[data-tone="warn"] { background: #f59e0b; }
 .di-compact-bar-fill[data-tone="danger"] { background: #f43f5e; }
 
-/* ---------------- Peek Alert State ---------------- */
-.di-peek-wrap {
-  width: 100%;
+/* ---------------- Peek Alert Layer ---------------- */
+.di-layer-peek {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
   padding: 0 12px 10px;
   box-sizing: border-box;
+  opacity: 0;
+  transform: translateY(-4px) scale(0.97);
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.di-shell[data-mode="peek"] .di-layer-peek {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+  transition: opacity 180ms ease 60ms, transform 260ms cubic-bezier(0.22, 1.08, 0.36, 1) 40ms;
 }
 
 .di-peek-notch-pad {
-  height: calc(var(--di-notch-h, 32px) - 4px);
+  height: calc(var(--di-bar-h, 24px) - 4px);
 }
 
 .di-peek-row {
@@ -300,7 +402,35 @@
   color: #fff;
 }
 
-/* ---------------- Expanded Panel ---------------- */
+/* ---------------- Expanded Panel Layer (fixed width for zero reflow during morph!) ---------------- */
+.di-layer-expanded {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: var(--di-expanded-w, 520px);
+  transform: translateX(-50%) translateY(-8px) scale(0.96);
+  transform-origin: top center;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition:
+    opacity 120ms ease,
+    transform 180ms ease,
+    visibility 0ms linear 140ms;
+}
+
+.di-shell[data-mode="expanded"] .di-layer-expanded {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition:
+    opacity 200ms ease 70ms,
+    transform 320ms cubic-bezier(0.22, 1.08, 0.36, 1) 40ms,
+    visibility 0ms linear 0ms;
+}
+
 .di-expanded {
   width: 100%;
   padding: 10px 14px 13px;
@@ -308,9 +438,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 590px;
+  max-height: 560px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  contain: layout style;
 }
 
 .di-expanded[data-has-notch="true"] {
@@ -335,7 +466,7 @@
 }
 
 .di-expanded[data-has-notch="true"] .di-header {
-  min-height: var(--di-notch-h, 34px);
+  min-height: var(--di-bar-h, 34px);
 }
 
 .di-header-notch-spacer {

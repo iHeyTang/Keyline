@@ -3134,19 +3134,21 @@ fn emit_dynamic_island_state(app: &AppHandle, visible: bool) {
 fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let settings = load_dynamic_island_settings(app);
     let metrics = platform::query_island_screen_metrics(app, settings.follow_cursor_display);
-    let init_w = if metrics.has_notch {
+    let stage_w = (settings.expanded_width as f64 + 112.0).clamp(532.0, 820.0);
+    let stage_h = 660.0f64.min((metrics.screen_height - 40.0).max(360.0));
+    let bar_h = if metrics.has_notch {
+        metrics.notch_height.clamp(22.0, 48.0)
+    } else {
+        metrics.menu_bar_height.clamp(22.0, 40.0)
+    };
+    let init_pill_w = if metrics.has_notch {
         (metrics.notch_width + 136.0).clamp(280.0, 420.0)
     } else {
-        260.0
-    };
-    let init_h = if metrics.has_notch {
-        metrics.notch_height.clamp(32.0, 44.0)
-    } else {
-        32.0
+        220.0
     };
     let window = WebviewWindowBuilder::new(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 灵动岛", "Keyline Dynamic Island"))
-        .inner_size(init_w, init_h)
+        .inner_size(stage_w, stage_h)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -3163,10 +3165,18 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
     }
     let _ = platform::set_dynamic_island_frame_top_center(
         &window,
-        init_w,
-        init_h,
+        stage_w,
+        stage_h,
         0.0,
         settings.follow_cursor_display,
+    );
+    let _ = platform::set_dynamic_island_hit_rect(
+        &window,
+        (stage_w - init_pill_w) / 2.0,
+        0.0,
+        init_pill_w,
+        bar_h,
+        false,
     );
     apply_native_theme_to_window(app, &window);
     Ok(window)
@@ -3304,8 +3314,8 @@ fn dynamic_island_resize(
         .into());
     }
     let settings = load_dynamic_island_settings(window.app_handle());
-    let clamped_w = width.clamp(160.0, 760.0);
-    let clamped_h = height.clamp(28.0, 680.0);
+    let clamped_w = width.clamp(200.0, 860.0);
+    let clamped_h = height.clamp(120.0, 780.0);
     let offset = top_offset.unwrap_or(0.0).clamp(0.0, 32.0);
     platform::set_dynamic_island_frame_top_center(
         &window,
@@ -3315,6 +3325,22 @@ fn dynamic_island_resize(
         settings.follow_cursor_display,
     )
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dynamic_island_set_hit_rect(
+    window: WebviewWindow,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    expanded: bool,
+) -> Result<(), String> {
+    if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
+        return Ok(());
+    }
+    platform::set_dynamic_island_hit_rect(&window, x, y, width, height, expanded)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -4270,6 +4296,7 @@ pub fn run() {
             dynamic_island_is_visible,
             dynamic_island_metrics,
             dynamic_island_resize,
+            dynamic_island_set_hit_rect,
             dynamic_island_open_launcher,
             desktop_notify,
             desktop_notification_settings,
