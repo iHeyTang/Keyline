@@ -349,75 +349,13 @@ export function formatPlatformLabel(platform: string): string {
   return platform || tr("设备", "Device");
 }
 
-export function isStandalonePwaDisplay(): boolean {
-  if (typeof window === "undefined") return false;
-  return Boolean(
-    window.matchMedia?.("(display-mode: standalone)").matches
-    || (navigator as { standalone?: boolean }).standalone === true,
-  );
-}
-
-export function isIosSafariBrowser(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent;
-  return /iPhone|iPad|iPod/i.test(ua) && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
-}
-
-export type MobileInstallEnvironment =
-  | "standalone"
-  | "in_app_browser"
-  | "ios_safari"
-  | "ios_other"
-  | "android_browser"
-  | "other_browser";
-
-export function detectMobileInstallEnvironment(
-  uaInput?: string,
-  standaloneInput?: boolean,
-): MobileInstallEnvironment {
-  const standalone = standaloneInput ?? isStandalonePwaDisplay();
-  if (standalone) return "standalone";
-  const ua = uaInput ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
-  if (/MicroMessenger|QQ\/|DingTalk|Lark|Feishu|Weibo/i.test(ua)) {
-    return "in_app_browser";
-  }
-  const isIos = /iPhone|iPad|iPod/i.test(ua);
-  if (isIos) {
-    if (/Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua)) {
-      return "ios_safari";
-    }
-    return "ios_other";
-  }
-  if (/Android/i.test(ua)) {
-    return "android_browser";
-  }
-  return "other_browser";
-}
-
-const INSTALL_BANNER_DISMISS_KEY = "keyline:mobile-install-banner-dismissed-at";
-const INSTALL_BANNER_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
-
-export function isMobileInstallBannerDismissed(nowMs = Date.now()): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    const raw = window.localStorage.getItem(INSTALL_BANNER_DISMISS_KEY);
-    if (!raw) return false;
-    const ts = Number(raw);
-    if (!Number.isFinite(ts) || ts <= 0) return false;
-    return nowMs - ts < INSTALL_BANNER_COOLDOWN_MS;
-  } catch {
-    return false;
-  }
-}
-
-export function dismissMobileInstallBanner(nowMs = Date.now()): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(INSTALL_BANNER_DISMISS_KEY, String(nowMs));
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
-}
+export {
+  detectMobileInstallEnvironment,
+  extractHandoffCodeFromText,
+  isIosSafariBrowser,
+  isStandalonePwaDisplay,
+  type MobileInstallEnvironment,
+} from "../mobile-install-env.ts";
 
 export function findProjectName(projects: readonly TaskProject[], projectId?: string | null): string | undefined {
   if (!projectId) return undefined;

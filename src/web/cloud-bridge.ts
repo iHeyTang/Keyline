@@ -127,9 +127,13 @@ function getOrCreateWebDeviceId(): string {
 
 function detectWebDeviceName(): string {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (/iPhone/i.test(ua)) return tr("iPhone 浏览器", "iPhone Browser");
-  if (/iPad/i.test(ua)) return tr("iPad 浏览器", "iPad Browser");
-  if (/Android/i.test(ua)) return tr("Android 手机浏览器", "Android Browser");
+  const standalone = typeof window !== "undefined" && Boolean(
+    window.matchMedia?.("(display-mode: standalone)").matches
+    || (navigator as { standalone?: boolean }).standalone === true,
+  );
+  if (/iPhone/i.test(ua)) return standalone ? tr("iPhone 桌面应用", "iPhone Home App") : tr("iPhone 浏览器", "iPhone Browser");
+  if (/iPad/i.test(ua)) return standalone ? tr("iPad 桌面应用", "iPad Home App") : tr("iPad 浏览器", "iPad Browser");
+  if (/Android/i.test(ua)) return standalone ? tr("Android 桌面应用", "Android Home App") : tr("Android 手机浏览器", "Android Browser");
   if (/Macintosh|Mac OS X/i.test(ua)) return tr("Mac 浏览器", "Mac Browser");
   if (/Windows/i.test(ua)) return tr("Windows 浏览器", "Windows Browser");
   return tr("Keyline 网页端", "Keyline Web");
@@ -419,39 +423,25 @@ export class CloudWebBridge {
     });
   }
 
-  async verifyEmailOtp(params: {
-    email: string;
-    code: string;
-    displayName?: string;
-    inviteCode?: string;
-  }): Promise<StoredSession> {
-    const deviceId = getOrCreateWebDeviceId();
-    const deviceName = detectWebDeviceName();
-    const res = await rawRequest<{
-      user: CloudUser;
-      device: { deviceId: string; name: string };
-      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
-    }>("/v1/auth/email/verify", {
-      method: "POST",
-      body: JSON.stringify({
-        email: params.email.trim(),
-        code: params.code.trim(),
-        ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
-        ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
-        device: {
-          deviceId,
-          deviceName,
-          platform: detectWebPlatform(),
-          arch: "browser",
-          appVersion: "web-0.4.0",
-          capabilities: {
-            supportsWorkstation: false,
-            isWebClient: true,
-          },
-        },
-      }),
-    });
+  private buildWebDevicePayload() {
+    return {
+      deviceId: getOrCreateWebDeviceId(),
+      deviceName: detectWebDeviceName(),
+      platform: detectWebPlatform(),
+      arch: "browser",
+      appVersion: "web-0.4.0",
+      capabilities: {
+        supportsWorkstation: false,
+        isWebClient: true,
+      },
+    };
+  }
 
+  private applyAuthenticatedSession(res: {
+    user: CloudUser;
+    device: { deviceId: string; name: string };
+    tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+  }): StoredSession {
     const next: StoredSession = {
       user: res.user,
       deviceId: res.device.deviceId,
@@ -468,6 +458,53 @@ export class CloudWebBridge {
     void this.refreshDevices();
     this.connectRealtime();
     return next;
+  }
+
+  async verifyEmailOtp(params: {
+    email: string;
+    code: string;
+    displayName?: string;
+    inviteCode?: string;
+  }): Promise<StoredSession> {
+    const res = await rawRequest<{
+      user: CloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+    }>("/v1/auth/email/verify", {
+      method: "POST",
+      body: JSON.stringify({
+        email: params.email.trim(),
+        code: params.code.trim(),
+        ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
+        ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
+        device: this.buildWebDevicePayload(),
+      }),
+    });
+
+    return this.applyAuthenticatedSession(res);
+  }
+
+  async createHandoffCode(): Promise<{ code: string; expiresInSeconds: number; expiresAt: number }> {
+    return this.authedJson<{ code: string; expiresInSeconds: number; expiresAt: number }>(
+      "/v1/auth/handoff/create",
+      { method: "POST" },
+    );
+  }
+
+  async redeemHandoffCode(code: string): Promise<StoredSession> {
+    const res = await rawRequest<{
+      user: CloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+    }>("/v1/auth/handoff/redeem", {
+      method: "POST",
+      body: JSON.stringify({
+        code: code.trim(),
+        device: this.buildWebDevicePayload(),
+      }),
+    });
+
+    return this.applyAuthenticatedSession(res);
   }
 
   private async ensureFreshSession(opts?: { forceRefresh?: boolean }): Promise<StoredSession> {

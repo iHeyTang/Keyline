@@ -29,7 +29,7 @@ export function WebWorkbenchShell() {
   const isMobileWeb = useMobileWebViewport();
 
   if (!snap.session) {
-    return <WebAuthGate meta={snap.meta} kickedReason={snap.kickedReason} />;
+    return <WebAuthGate meta={snap.meta} kickedReason={snap.kickedReason} isMobileWeb={isMobileWeb} />;
   }
 
   return (

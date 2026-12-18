@@ -5,7 +5,6 @@ import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-statu
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { MobileApprovalsTab } from "./MobileApprovalsTab.tsx";
 import {
-  MobileInstallBanner,
   MobileInstallSheet,
   useMobilePwaInstallGuide,
 } from "./MobileInstallGuide.tsx";
@@ -130,7 +129,6 @@ export function MobileWorkbenchApp() {
       <div className="m-stage">
         {!hasPushedPage && (
           <div className="m-root-body">
-            <MobileInstallBanner guide={installGuide} />
             <MobileConnectionBanner
               wsStatus={store.bridge.wsStatus}
               onlineWorkstationCount={store.onlineWorkstations.length}
@@ -254,8 +252,8 @@ export function MobileWorkbenchApp() {
         }}
       />
 
-      {/* PWA Add to Home Screen Guide Sheet */}
-      <MobileInstallSheet guide={installGuide} />
+      {/* PWA Add to Home Screen & 60s Handoff Sheet */}
+      <MobileInstallSheet guide={installGuide} onToast={store.showToast} />
 
       {/* Global Floating Toast */}
       <MobileToastHost toast={store.toast} onDismiss={store.dismissToast} />

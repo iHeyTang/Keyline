@@ -8,7 +8,10 @@ import {
   formatMobileTime,
   formatPlatformLabel,
 } from "./mobile-helpers.ts";
-import type { MobilePwaInstallGuideState } from "./MobileInstallGuide.tsx";
+import {
+  MobileHandoffSheet,
+  type MobilePwaInstallGuideState,
+} from "./MobileInstallGuide.tsx";
 import {
   ChevronRightIcon,
   ComputerIcon,
@@ -31,6 +34,7 @@ export function MobileMeTab({
   const { tr, preference, setPreference } = useI18n();
   const themeSnap = useThemeSettings();
   const [logoutSheetOpen, setLogoutSheetOpen] = useState(false);
+  const [handoffSheetOpen, setHandoffSheetOpen] = useState(false);
   const [kickTarget, setKickTarget] = useState<CloudDevice | null>(null);
   const [busyAction, setBusyAction] = useState(false);
 
@@ -210,6 +214,13 @@ export function MobileMeTab({
             <>
               <div className="m-section-head">
                 <span>{tr("登录会话 ({n})", "Active Sessions ({n})", { n: store.otherDevices.length })}</span>
+                <button
+                  type="button"
+                  className="m-text-link-btn"
+                  onClick={() => setHandoffSheetOpen(true)}
+                >
+                  {tr("60 秒同步到新端", "60s Sync Code")}
+                </button>
               </div>
               <div className="m-list-group">
                 {store.otherDevices.map((dev) => (
@@ -303,7 +314,7 @@ export function MobileMeTab({
             </div>
           </div>
 
-          {/* PWA Add to Home Screen Tip */}
+          {/* PWA Add to Home Screen & Handoff Card */}
           {!installGuide.isStandalone && (
             <button
               type="button"
@@ -317,7 +328,11 @@ export function MobileMeTab({
               }}
             >
               <div className="m-pwa-card-body">
-                <strong>{tr("添加到手机桌面（推荐）", "Add to Home Screen")}</strong>
+                <strong>
+                  {installGuide.canNativeInstall
+                    ? tr("添加到手机桌面（推荐）", "Add to Home Screen")
+                    : tr("添加到桌面并同步登录（推荐）", "Add to Home Screen & Sync Login")}
+                </strong>
                 <p>
                   {installGuide.canNativeInstall
                     ? tr(
@@ -325,8 +340,8 @@ export function MobileMeTab({
                         "Install Keyline to your Home Screen in one tap for a full-screen experience.",
                       )
                     : tr(
-                        "查看添加步骤，将 Keyline 放到手机桌面像原生 App 一样全屏使用。",
-                        "See quick steps to add Keyline to your Home Screen and launch full-screen.",
+                        "生成 60 秒一次性口令，添加到主屏幕后免收验证码直接登录。",
+                        "Generate a 60s sync code so you can sign in on your Home Screen app without a new email OTP.",
                       )}
                 </p>
               </div>
@@ -343,6 +358,13 @@ export function MobileMeTab({
             {tr("退出当前账号", "Sign Out")}
           </button>
       </div>
+
+      {/* 60s Cross-Device Sync Code Sheet */}
+      <MobileHandoffSheet
+        open={handoffSheetOpen}
+        onClose={() => setHandoffSheetOpen(false)}
+        onToast={store.showToast}
+      />
 
       {/* Confirm Logout Sheet */}
       <MobileBottomSheet
