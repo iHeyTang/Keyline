@@ -14,7 +14,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
-function getActionTypeLabel(actionType: StagedActionType): string {
+export function getActionTypeLabel(actionType: StagedActionType): string {
   switch (actionType) {
     case "workspace_apply": return tr("应用本地改动", "Apply local changes");
     case "git_create_pr": return tr("推送分支并提 PR", "Push branch & open PR");
@@ -585,30 +585,6 @@ export function shouldRenderStagedActionsCard(input: {
   return input.actionsCount > 0 || input.hasSignalOrigin || input.hasFeedback;
 }
 
-function buildResolvedSummary(
-  completedCount: number,
-  cancelledCount: number,
-  allWiki: boolean,
-  trFn: ReturnType<typeof useI18n>["tr"],
-): string {
-  const parts: string[] = [];
-  if (completedCount > 0) {
-    parts.push(
-      allWiki
-        ? trFn("{count} 已落地", "{count} applied", { count: completedCount })
-        : trFn("{count} 已执行", "{count} executed", { count: completedCount }),
-    );
-  }
-  if (cancelledCount > 0) {
-    parts.push(
-      allWiki
-        ? trFn("{count} 已驳回", "{count} rejected", { count: cancelledCount })
-        : trFn("{count} 已取消", "{count} cancelled", { count: cancelledCount }),
-    );
-  }
-  return parts.join(" · ");
-}
-
 export function StagedActionsPanel({
   matterId,
   standaloneAction,
@@ -632,11 +608,10 @@ export function StagedActionsPanel({
   const [batchRunning, setBatchRunning] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
-  const [showResolved, setShowResolved] = useState(false);
   const [detailModal, setDetailModal] = useState<{
     actionId: string;
     mode: "view" | "edit";
-    scope: "active" | "resolved" | "all";
+    scope: "active" | "all";
   } | null>(null);
   const [editDrafts, setEditDrafts] = useState<Record<string, string>>({});
   const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
@@ -678,31 +653,34 @@ export function StagedActionsPanel({
     [targetKey],
   );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<StagedActionRecord[]> => {
     const seq = ++loadSeqRef.current;
     if (standaloneAction) {
-      setActionsState({ targetKey, items: [standaloneAction] });
-      return;
+      const items = [standaloneAction];
+      setActionsState({ targetKey, items });
+      return items;
     }
     if (!matterId) {
       setActionsState({ targetKey, items: [] });
-      return;
+      return [];
     }
     try {
       const list = await workspaceRpc<StagedActionRecord[]>("staged_actions_list", {
         matterId,
         limit: 50,
       });
-      if (loadSeqRef.current !== seq || targetKeyRef.current !== targetKey) return;
-      setActionsState({ targetKey, items: Array.isArray(list) ? list : [] });
+      const items = Array.isArray(list) ? list : [];
+      if (loadSeqRef.current !== seq || targetKeyRef.current !== targetKey) return items;
+      setActionsState({ targetKey, items });
+      return items;
     } catch {
       // Non-fatal
+      return [];
     }
   }, [matterId, standaloneAction, targetKey]);
 
   useEffect(() => {
     setCollapsed(false);
-    setShowResolved(false);
     setDetailModal(null);
     setEditDrafts({});
     setModalFeedback(null);
@@ -722,13 +700,8 @@ export function StagedActionsPanel({
     selectableActive,
     selectedActive,
     completedActions,
-    cancelledActions,
-    resolvedActions,
     allActiveAreWiki,
   } = partitionStagedActions(actions);
-
-  const allResolvedAreWiki = resolvedActions.length > 0
-    && resolvedActions.every((a) => a.actionType === "project_wiki_write");
 
   const detailAction = detailModal
     ? actions.find((a) => a.id === detailModal.actionId) ?? null
@@ -763,7 +736,7 @@ export function StagedActionsPanel({
 
   const visibleActionsCount = standaloneAction
     ? actions.length
-    : activeActions.length + completedActions.length;
+    : activeActions.length;
 
   if (!shouldRenderStagedActionsCard({
     actionsCount: visibleActionsCount,
@@ -779,7 +752,7 @@ export function StagedActionsPanel({
     return JSON.stringify(act.params ?? {}, null, 2);
   };
 
-  const openDetailModal = (act: StagedActionRecord, mode: "view" | "edit" = "view", scope: "active" | "resolved" | "all" = "active") => {
+  const openDetailModal = (act: StagedActionRecord, mode: "view" | "edit" = "view", scope: "active" | "all" = "active") => {
     setModalFeedback(null);
     setEditDrafts((prev) => ({
       ...prev,
@@ -892,12 +865,19 @@ export function StagedActionsPanel({
       }
       if (res.ok) {
         setLiveWikiRevByKey({});
-        setFeedback({
-          tone: "ok",
-          text: isWiki
-            ? tr("已同意并落地「{title}」。", "Approved and applied \"{title}\".", { title: res.action.title })
-            : tr("已成功执行「{title}」。", "Executed \"{title}\".", { title: res.action.title }),
-        });
+        const remainingActiveCount = standaloneAction
+          ? 0
+          : activeActions.filter((item) => item.id !== targetAct.id).length;
+        if (standaloneAction || remainingActiveCount > 0) {
+          setFeedback({
+            tone: "ok",
+            text: isWiki
+              ? tr("已同意并落地「{title}」。", "Approved and applied \"{title}\".", { title: res.action.title })
+              : tr("已成功执行「{title}」。", "Executed \"{title}\".", { title: res.action.title }),
+          });
+        } else {
+          setFeedback(null);
+        }
         if (fromModal) closeDetailModal();
       } else {
         const errMsg = res.error || tr("执行失败。", "Execution failed.");
@@ -934,12 +914,19 @@ export function StagedActionsPanel({
       } else {
         await load();
       }
-      setFeedback({
-        tone: "ok",
-        text: isWiki
-          ? tr("已驳回「{title}」，不会合入资料库。", "Rejected \"{title}\"; not applied to library.", { title: act.title })
-          : tr("已取消「{title}」。", "Cancelled \"{title}\".", { title: act.title }),
-      });
+      const remainingActiveCount = standaloneAction
+        ? 0
+        : activeActions.filter((item) => item.id !== act.id).length;
+      if (standaloneAction || remainingActiveCount > 0) {
+        setFeedback({
+          tone: "ok",
+          text: isWiki
+            ? tr("已驳回「{title}」，不会合入资料库。", "Rejected \"{title}\"; not applied to library.", { title: act.title })
+            : tr("已取消「{title}」。", "Cancelled \"{title}\".", { title: act.title }),
+        });
+      } else {
+        setFeedback(null);
+      }
       if (fromModal) closeDetailModal();
       onChanged?.();
     } catch (err) {
@@ -963,7 +950,8 @@ export function StagedActionsPanel({
         closeMatterOnSuccess: false,
       });
       setLiveWikiRevByKey({});
-      await load();
+      const freshItems = await load();
+      const remainingActiveCount = partitionStagedActions(freshItems).activeActions.length;
       if (res.failedCount > 0) {
         setFeedback({
           tone: "err",
@@ -973,7 +961,7 @@ export function StagedActionsPanel({
             { executed: res.executedCount, failed: res.failedCount },
           ),
         });
-      } else {
+      } else if (remainingActiveCount > 0) {
         setFeedback({
           tone: "ok",
           text: allActiveAreWiki
@@ -992,6 +980,8 @@ export function StagedActionsPanel({
               { count: res.executedCount },
             ),
         });
+      } else {
+        setFeedback(null);
       }
       onChanged?.();
     } catch (err) {
@@ -1008,13 +998,18 @@ export function StagedActionsPanel({
     try {
       const targetIds = selectedActive.map((a) => a.id);
       await workspaceRpc("staged_action_cancel", { actionIds: targetIds });
-      await load();
-      setFeedback({
-        tone: "ok",
-        text: allActiveAreWiki
-          ? tr("已驳回所选 {count} 项提案。", "Rejected {count} selected proposal(s).", { count: targetIds.length })
-          : tr("已取消所选 {count} 项动作。", "Cancelled {count} selected action(s).", { count: targetIds.length }),
-      });
+      const freshItems = await load();
+      const remainingActiveCount = partitionStagedActions(freshItems).activeActions.length;
+      if (remainingActiveCount > 0) {
+        setFeedback({
+          tone: "ok",
+          text: allActiveAreWiki
+            ? tr("已驳回所选 {count} 项提案。", "Rejected {count} selected proposal(s).", { count: targetIds.length })
+            : tr("已取消所选 {count} 项动作。", "Cancelled {count} selected action(s).", { count: targetIds.length }),
+        });
+      } else {
+        setFeedback(null);
+      }
       onChanged?.();
     } catch (err) {
       setFeedback({ tone: "err", text: err instanceof Error ? err.message : String(err) });
@@ -1049,8 +1044,7 @@ export function StagedActionsPanel({
 
   const renderActionItem = (act: StagedActionRecord, options: {
     showCheckbox: boolean;
-    modalScope: "active" | "resolved" | "all";
-    resolvedRow?: boolean;
+    modalScope: "active" | "all";
   }) => {
     const isEditable = act.status === "staged" || act.status === "failed";
     const isWiki = act.actionType === "project_wiki_write";
@@ -1062,7 +1056,6 @@ export function StagedActionsPanel({
       <div
         key={act.id}
         className="pp-staged-item"
-        data-resolved={options.resolvedRow || undefined}
         data-status={act.status}
       >
         <div className="pp-staged-item-row">
@@ -1081,7 +1074,7 @@ export function StagedActionsPanel({
                 {getActionTypeLabel(act.actionType)}
               </span>
               <span className="pp-staged-item-title">{act.title}</span>
-              {wikiDetails?.isTrustProtected && !options.resolvedRow && (
+              {wikiDetails?.isTrustProtected && (
                 <span
                   className="pp-staged-trust-pill"
                   title={tr("触及人工已确认内容，需你确认后才会合入", "Touches user-confirmed content; requires your confirmation")}
@@ -1106,10 +1099,10 @@ export function StagedActionsPanel({
                 {getStatusLabel(act.status, act.actionType)}
               </span>
             </div>
-            {act.summary && !options.resolvedRow && (
+            {act.summary && (
               <div className="pp-staged-item-summary">{act.summary}</div>
             )}
-            {wikiDetails && wikiDetails.conflictedHeadings.length > 0 && !options.resolvedRow && (
+            {wikiDetails && wikiDetails.conflictedHeadings.length > 0 && (
               <div className="pp-staged-trust-note">
                 {tr("涉及受保护章节：{headings}", "Protected section(s): {headings}", {
                   headings: wikiDetails.conflictedHeadings.join(" · "),
@@ -1172,11 +1165,7 @@ export function StagedActionsPanel({
   };
 
   const navList = detailModal
-    ? (detailModal.scope === "active"
-      ? activeActions
-      : detailModal.scope === "resolved"
-        ? resolvedActions
-        : actions)
+    ? (detailModal.scope === "active" ? activeActions : actions)
     : [];
   const navIndex = detailAction ? navList.findIndex((a) => a.id === detailAction.id) : -1;
 
@@ -1217,12 +1206,6 @@ export function StagedActionsPanel({
     />
   ) : null;
 
-  const resolvedSummaryText = buildResolvedSummary(
-    completedActions.length,
-    cancelledActions.length,
-    allResolvedAreWiki,
-    tr,
-  );
   const showBatchFooter = !standaloneAction && activeActions.length > 1;
   const listToRender = standaloneAction ? actions : activeActions;
 
@@ -1273,30 +1256,14 @@ export function StagedActionsPanel({
                   {tr("{count} 项待拍板", "{count} Needs Decision", { count: activeActions.length })}
                 </span>
               )}
-              {activeActions.length === 0 && resolvedActions.length > 0 && (
-                <span className="pp-staged-head-count" data-tone={completedActions.length > 0 ? "done" : "muted"}>
-                  {tr("已全部处理（{summary}）", "All handled ({summary})", { summary: resolvedSummaryText })}
+              {standaloneAction && activeActions.length === 0 && completedActions.length > 0 && (
+                <span className="pp-staged-head-count" data-tone="done">
+                  {tr("已处理", "Handled")}
                 </span>
               )}
             </div>
-            <div className="pp-staged-head-tools">
-              {!standaloneAction && resolvedActions.length > 0 && (
-                <button
-                  type="button"
-                  className="pp-staged-muted-btn"
-                  onClick={() => setShowResolved((v) => !v)}
-                >
-                  {activeActions.length > 0
-                    ? (showResolved
-                      ? tr("收起已处理 ({count})", "Hide handled ({count})", { count: resolvedActions.length })
-                      : tr("已处理 {count} 项（{summary}）", "Handled {count} ({summary})", {
-                        count: resolvedActions.length,
-                        summary: resolvedSummaryText,
-                      }))
-                    : (showResolved ? tr("收起记录", "Hide history") : tr("查看记录", "View history"))}
-                </button>
-              )}
-              {!standaloneAction && activeActions.length > 0 && (
+            {!standaloneAction && activeActions.length > 0 && (
+              <div className="pp-staged-head-tools">
                 <button
                   type="button"
                   className="pp-staged-muted-btn"
@@ -1304,8 +1271,8 @@ export function StagedActionsPanel({
                 >
                   {collapsed ? tr("展开", "Expand") : tr("收起", "Collapse")}
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {!collapsed && listToRender.length > 0 && (
@@ -1314,18 +1281,6 @@ export function StagedActionsPanel({
                 renderActionItem(act, {
                   showCheckbox: !standaloneAction && selectableActive.length > 1,
                   modalScope: standaloneAction ? "all" : "active",
-                }),
-              )}
-            </div>
-          )}
-
-          {!standaloneAction && showResolved && resolvedActions.length > 0 && (
-            <div className="pp-staged-resolved-list">
-              {resolvedActions.map((act) =>
-                renderActionItem(act, {
-                  showCheckbox: false,
-                  modalScope: "resolved",
-                  resolvedRow: true,
                 }),
               )}
             </div>

@@ -8,7 +8,8 @@ import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
   MatterLedgerPatchInput, MatterRunSummary, MatterScopeDriftSuggestion, MatterSummary, MatterWaitingMeta, MatterXray,
-  QuickAction, Run, RuntimeProviderRecord, TaskProject, ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
+  QuickAction, Run, RuntimeProviderRecord, StagedActionRecord, TaskProject, ToolRegistryRecord,
+  WikiRevisionRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
   canMarkMatterComplete,
@@ -96,7 +97,12 @@ import {
   WorkspacePluginBadges,
 } from "./WorkspaceBottomDrawer";
 import { StagedActionsPanel } from "./StagedActionsPanel";
-import { MatterWikiReceiptBar } from "./MatterWikiReceiptBar";
+import { MatterThreadReceiptRow } from "./MatterThreadReceiptRow";
+import {
+  buildMatterThreadReceipts,
+  interleaveThreadEntriesAndReceipts,
+} from "../shared/matter-thread-receipts";
+import type { WikiHistoryRpcResponse } from "./ProjectWikiHistoryDrawer";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -762,6 +768,11 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
   const [overviewTab, setOverviewTab] = useState<MatterOverviewTabId | null>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
+  const [threadReceiptsData, setThreadReceiptsData] = useState<{
+    matterId: string;
+    revisions: WikiRevisionRecord[];
+    executedActions: StagedActionRecord[];
+  }>({ matterId: "", revisions: [], executedActions: [] });
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [highlightedTurnTaskId, setHighlightedTurnTaskId] = useState<string | null>(null);
@@ -1403,6 +1414,48 @@ export const MatterXrayView = memo(function MatterXrayView({
     ],
   );
 
+  useEffect(() => {
+    if (!matterId) {
+      setThreadReceiptsData({ matterId: "", revisions: [], executedActions: [] });
+      return;
+    }
+    let cancelled = false;
+    const wikiPromise = matterProjectId
+      ? invoke<WikiHistoryRpcResponse>("agent_workspace_rpc", {
+          method: "project_wiki_history",
+          args: { projectId: matterProjectId, matterId, limit: 40 },
+        }).then((res) => (Array.isArray(res?.revisions) ? res.revisions : [])).catch(() => [] as WikiRevisionRecord[])
+      : Promise.resolve([] as WikiRevisionRecord[]);
+    const actionsPromise = invoke<StagedActionRecord[]>("agent_workspace_rpc", {
+      method: "staged_actions_list",
+      args: { matterId, status: "executed", limit: 50 },
+    }).then((list) => (Array.isArray(list) ? list : [])).catch(() => [] as StagedActionRecord[]);
+
+    void Promise.all([wikiPromise, actionsPromise]).then(([revisions, executedActions]) => {
+      if (cancelled) return;
+      setThreadReceiptsData({ matterId, revisions, executedActions });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [matterId, matterProjectId, matter?.task.updatedAt, workspaceRefreshSeq]);
+
+  const threadReceipts = useMemo(() => {
+    if (!matterId || threadReceiptsData.matterId !== matterId) return [];
+    const turnTimes = (threadModel?.entries ?? []).map((e) => e.at);
+    return buildMatterThreadReceipts({
+      projectId: matterProjectId ?? undefined,
+      revisions: threadReceiptsData.revisions,
+      executedActions: threadReceiptsData.executedActions,
+      threadEntryTimes: turnTimes,
+    });
+  }, [matterId, matterProjectId, threadReceiptsData, threadModel]);
+
+  const interleavedThreadItems = useMemo(
+    () => interleaveThreadEntriesAndReceipts(threadModel?.entries ?? [], threadReceipts),
+    [threadModel, threadReceipts],
+  );
+
   const threadEntryCount = threadModel?.entries.length ?? 0;
   const lastTimelineItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(runsByTask)
@@ -1412,6 +1465,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const threadContentVersion = [
     xray ? "xray" : "fallback",
     threadEntryCount,
+    threadReceipts.length,
     matter?.task.updatedAt ?? 0,
     matter?.bossSummary?.length ?? 0,
     matter?.task.result?.text?.length ?? 0,
@@ -2602,8 +2656,23 @@ export const MatterXrayView = memo(function MatterXrayView({
             );
           })()}
 
-          {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies) */}
-          {threadModel.entries.map((entry, entryIndex) => {
+          {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies + Receipts) */}
+          {interleavedThreadItems.map((threadItem) => {
+            if (threadItem.kind === "receipt") {
+              return (
+                <MatterThreadReceiptRow
+                  key={threadItem.receipt.id}
+                  receipt={threadItem.receipt}
+                  matterId={matter.task.id}
+                  onOpenLink={onOpenLink}
+                  onChanged={() => {
+                    setWorkspaceRefreshSeq((n) => n + 1);
+                    onRefresh(matter.task.id);
+                  }}
+                />
+              );
+            }
+            const { entry, entryIndex } = threadItem;
             if (entry.kind === "run_segment") {
               const segAgent = entry.agentId ? agentsById.get(entry.agentId) : owner;
               const segRun = matterRunSummaryToRun(entry.runSummary, entry.segment, true);
@@ -3528,16 +3597,6 @@ export const MatterXrayView = memo(function MatterXrayView({
 
       {/* Pinned Thread Composer */}
       <div className="pp-task-thread-composer">
-        <MatterWikiReceiptBar
-          projectId={matter.task.projectId}
-          matterId={matter.task.id}
-          refreshSeq={workspaceRefreshSeq}
-          onOpenLink={onOpenLink}
-          onChanged={() => {
-            setWorkspaceRefreshSeq((n) => n + 1);
-            onRefresh(matter.task.id);
-          }}
-        />
         <StagedActionsPanel
           className="pp-matter-staged-panel"
           matterId={matter.task.id}
