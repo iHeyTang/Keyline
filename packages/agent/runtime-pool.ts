@@ -155,6 +155,82 @@ export function getProviderSlotMeta(
   };
 }
 
+const COMMON_API_KEY_ENV_VARS = [
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "CURSOR_API_KEY",
+  "COPILOT_GITHUB_TOKEN",
+  "GH_TOKEN",
+  "FACTORY_API_KEY",
+  "AMP_API_KEY",
+  "DASHSCOPE_API_KEY",
+  "KIMI_API_KEY",
+  "MOONSHOT_API_KEY",
+  "OPENROUTER_API_KEY",
+  "DEEPSEEK_API_KEY",
+] as const;
+
+export function isOAuthIsolatedSlot(
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "config"> | null,
+): boolean {
+  if (!provider) return false;
+  return getProviderSlotMeta(provider).authMode === "oauth_isolated";
+}
+
+/**
+ * Returns true when a slot represents a vendor OAuth / consumer subscription login
+ * rather than an explicit API key or custom endpoint slot.
+ */
+export function isOAuthSubscriptionSlot(
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "config"> | null,
+): boolean {
+  if (!provider) return false;
+  const meta = getProviderSlotMeta(provider);
+  if (meta.authMode === "oauth_isolated") return true;
+  if (meta.authMode === "api_key" || meta.authMode === "custom_env") return false;
+  const entry = findRuntimeCatalogEntry(provider);
+  const presetApiKeys = (entry?.multiSlotSpec?.apiKeyPresets ?? []).map((p) => p.apiKeyEnvVar);
+  for (const key of [...presetApiKeys, ...COMMON_API_KEY_ENV_VARS]) {
+    if (meta.env[key]?.trim()) return false;
+  }
+  return true;
+}
+
+/**
+ * Strict compliance gate: isolated OAuth slots (`oauth_isolated`) are bind-only
+ * (for separating Work vs Personal accounts per partner/project) and NEVER
+ * participate in automated same-vendor rotation or failover pooling.
+ * Default primary slots may still fail over to compliant `api_key` / `custom_env`
+ * slots (e.g. "Main Subscription + Pay-As-You-Go API Key Fallback"), and multiple
+ * API Key / BYOK slots rotate freely.
+ */
+export function isSlotEligibleForAutoPool(
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "config"> | null,
+): boolean {
+  if (!provider) return false;
+  return !isOAuthIsolatedSlot(provider);
+}
+
+/**
+ * Returns true when chaining `primary -> candidate` as a fallback would violate
+ * strict anti-pooling compliance (two OAuth subscription slots of the same vendor).
+ */
+export function isSameVendorOAuthFallbackBlocked(
+  primary: Pick<RuntimeProviderRecord, "id" | "preset" | "config">,
+  candidate: Pick<RuntimeProviderRecord, "id" | "preset" | "config">,
+): boolean {
+  if (primary.id === candidate.id) return false;
+  const primaryPreset = (primary.preset ?? findRuntimeCatalogEntry(primary)?.preset)?.toLowerCase();
+  const candPreset = (candidate.preset ?? findRuntimeCatalogEntry(candidate)?.preset)?.toLowerCase();
+  if (!primaryPreset || !candPreset || primaryPreset !== candPreset) return false;
+  if (!isPoolableRuntimePreset(primaryPreset)) return false;
+  if (isOAuthIsolatedSlot(candidate)) return true;
+  return isOAuthSubscriptionSlot(primary) && isOAuthSubscriptionSlot(candidate);
+}
+
 export function extractProviderConfigEnv(
   provider?: Pick<RuntimeProviderRecord, "config"> | null,
 ): Record<string, string> {
@@ -568,12 +644,24 @@ export class RuntimePoolScheduler {
     const poolSettings = params.poolSettings ?? { byPreset: {} };
     const rawPrimaryPreset = (primary.preset ?? findRuntimeCatalogEntry(primary)?.preset)?.toLowerCase();
     const primaryPreset = isPoolableRuntimePreset(rawPrimaryPreset) ? rawPrimaryPreset : undefined;
+    const primaryIsBindOnlyOAuth = isOAuthIsolatedSlot(primary);
+
+    // Strict compliance: never allow manual fallbackProviderIds to chain two OAuth slots of the same vendor.
+    const safeFallbackIds = (params.fallbackProviderIds ?? []).filter((fbId) => {
+      const fb = byId.get(fbId.trim());
+      if (!fb) return true;
+      return !isSameVendorOAuthFallbackBlocked(primary, fb);
+    });
+
     const allPresetSlots = primaryPreset ? getPresetPoolSlots(params.allProviders, primaryPreset) : [primary];
-    const enabledPresetSlots = allPresetSlots.filter((slot) => getProviderSlotMeta(slot).poolRole !== "disabled");
+    const enabledPresetSlots = allPresetSlots.filter(
+      (slot) => getProviderSlotMeta(slot).poolRole !== "disabled" && isSlotEligibleForAutoPool(slot),
+    );
     const policy = getPresetPoolPolicy(poolSettings, primaryPreset);
 
     const useSamePresetPool = Boolean(
       !params.pinProviderSlot
+      && !primaryIsBindOnlyOAuth
       && primaryPreset
       && enabledPresetSlots.length > 1
       && policy.strategy !== "off",
@@ -582,7 +670,7 @@ export class RuntimePoolScheduler {
     if (!useSamePresetPool) {
       return resolveProviderChain({
         primaryProviderId: params.primaryProviderId,
-        fallbackProviderIds: params.fallbackProviderIds,
+        fallbackProviderIds: safeFallbackIds,
         allProviders: params.allProviders,
         getHealth: params.getHealth,
       });
@@ -671,7 +759,7 @@ export class RuntimePoolScheduler {
     const healthyCrossFallbacks: RuntimeProviderRecord[] = [];
     const unhealthyCrossFallbacks: RuntimeProviderRecord[] = [];
 
-    for (const fbId of params.fallbackProviderIds ?? []) {
+    for (const fbId of safeFallbackIds) {
       const cleanId = fbId.trim();
       if (!cleanId || seenIds.has(cleanId)) continue;
       const fbProvider = byId.get(cleanId);
@@ -679,8 +767,10 @@ export class RuntimePoolScheduler {
       const rawFbPreset = (fbProvider.preset ?? findRuntimeCatalogEntry(fbProvider)?.preset)?.toLowerCase();
       const fbPreset = isPoolableRuntimePreset(rawFbPreset) ? rawFbPreset : undefined;
       const fbPolicy = getPresetPoolPolicy(poolSettings, fbPreset);
-      const fbSiblings = fbPreset && fbPreset !== primaryPreset && fbPolicy.strategy !== "off"
-        ? getPresetPoolSlots(params.allProviders, fbPreset).filter((s) => getProviderSlotMeta(s).poolRole !== "disabled")
+      const fbSiblings = fbPreset && fbPreset !== primaryPreset && fbPolicy.strategy !== "off" && !isOAuthIsolatedSlot(fbProvider)
+        ? getPresetPoolSlots(params.allProviders, fbPreset).filter(
+          (s) => getProviderSlotMeta(s).poolRole !== "disabled" && isSlotEligibleForAutoPool(s),
+        )
         : [fbProvider];
       const fbCandidates = fbSiblings.length > 1 && isPrimaryCatalogProvider(fbProvider)
         ? fbSiblings

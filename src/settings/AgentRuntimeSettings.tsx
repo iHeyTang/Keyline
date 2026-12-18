@@ -25,7 +25,9 @@ import {
 } from "../../packages/agent/runtime-catalog.ts";
 import {
   groupRuntimeProvidersByEngine,
+  isBindOnlyOAuthSlot,
   providerDisplayLabel,
+  readProviderAuthMode,
   readProviderSlotLabel,
   readProviderSlotRole,
   runtimeProviderReadinessRank,
@@ -232,15 +234,6 @@ const DEFAULT_POOL_POLICY: RuntimePresetPoolPolicy = {
   lowQuotaThresholdPct: 5,
   defaultCooldownMinutes: 10,
 };
-
-function readProviderAuthMode(provider: RuntimeProviderRecord, isPrimary: boolean): "default" | "oauth_isolated" | "api_key" | "custom_env" {
-  const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
-    ? (provider.config as Record<string, unknown>)
-    : undefined;
-  const raw = typeof cfg?.authMode === "string" ? cfg.authMode : "";
-  if (raw === "oauth_isolated" || raw === "api_key" || raw === "custom_env" || raw === "default") return raw;
-  return isPrimary ? "default" : "custom_env";
-}
 
 function readProviderModelOverride(provider: RuntimeProviderRecord): string {
   const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
@@ -1693,9 +1686,9 @@ export default function AgentRuntimeSettings({
                           )}
                           {canAddSlot && catalogEntry && (
                             <Tooltip
-                              content={multiSlotSpec.oauthIsolation
-                                ? tr("添加同引擎多账号或 API Key 配置，支持自动轮换", "Add another account or API key slot with automatic rotation")
-                                : tr("添加 API Key / 环境变量配置槽位，支持自动轮换", "Add an API key / custom env slot with automatic rotation")}
+                              content={(multiSlotSpec.apiKeyPresets?.length ?? 0) > 0
+                                ? tr("添加按量 API Key 兜底或独立凭据槽位（主账号限流时自动接力）", "Add a pay-as-you-go API key fallback or isolated credential slot")
+                                : tr("添加自定义环境或独立绑定槽位", "Add a custom env or isolated bind slot")}
                               placement="down"
                               renderAnchor={(props) => (
                                 <button
@@ -1859,27 +1852,35 @@ export default function AgentRuntimeSettings({
             );
           }
 
-          // ---- Multi-slot pooled engine card ----
+          // ---- Multi-slot pooled / multi-credential engine card ----
           const presetKey = group.preset ?? catalogEntry?.preset ?? "";
           const policy = getPolicyForPreset(presetKey);
           const engineMenuKey = `engine:${group.key}`;
           const engineMenuOpen = openMenuKey === engineMenuKey;
-          const activeSlotCount = group.slots.filter((s) => readProviderSlotRole(s) === "active" && s.available).length;
-          const fallbackSlotCount = group.slots.filter((s) => readProviderSlotRole(s) === "fallback_only" && s.available).length;
+          const activeSlotCount = group.poolEligibleSlots.filter((s) => readProviderSlotRole(s) === "active" && s.available).length;
+          const fallbackSlotCount = group.poolEligibleSlots.filter((s) => readProviderSlotRole(s) === "fallback_only" && s.available).length;
+          const bindOnlyCount = group.slots.filter((s) => isBindOnlyOAuthSlot(s) && readProviderSlotRole(s) !== "disabled" && s.available).length;
 
           const headerMetaParts: string[] = [];
           if (shortVer) headerMetaParts.push(`v${shortVer}`);
           headerMetaParts.push(kindLabel);
-          headerMetaParts.push(
-            fallbackSlotCount > 0
-              ? tr("{active} 常规 · {fb} 兜底", "{active} active · {fb} fallback", {
-                active: activeSlotCount,
-                fb: fallbackSlotCount,
-              })
-              : tr("{active} 个活跃槽位", "{active} active slots", { active: activeSlotCount }),
-          );
-          if (policy.strategy !== "off" && policy.stickySession) {
-            headerMetaParts.push(tr("会话粘性", "Sticky session"));
+          if (group.hasAutoPool) {
+            headerMetaParts.push(
+              fallbackSlotCount > 0
+                ? tr("{active} 常规 · {fb} 兜底", "{active} active · {fb} fallback", {
+                  active: activeSlotCount,
+                  fb: fallbackSlotCount,
+                })
+                : tr("{active} 个活跃槽位", "{active} active slots", { active: activeSlotCount }),
+            );
+            if (bindOnlyCount > 0) {
+              headerMetaParts.push(tr("{n} 独立绑定", "{n} bind-only", { n: bindOnlyCount }));
+            }
+            if (policy.strategy !== "off" && policy.stickySession) {
+              headerMetaParts.push(tr("会话粘性", "Sticky session"));
+            }
+          } else {
+            headerMetaParts.push(tr("仅独立绑定 · 规避同厂商多 OAuth 轮换", "Bind-only · No OAuth rotation"));
           }
 
           return (
@@ -1906,44 +1907,56 @@ export default function AgentRuntimeSettings({
                   </div>
 
                   <div className="rt-installed-actions">
-                    {presetKey && (
-                      <SettingsSelect
-                        aria-label={tr("{name} 轮换策略", "{name} rotation strategy", { name: displayTitle })}
-                        className="rt-pool-strategy-select"
-                        value={policy.strategy}
-                        selectedLabel={
-                          policy.strategy === "smart_balance"
-                            ? tr("智能均衡", "Smart Balance")
-                            : policy.strategy === "fill_then_next"
-                              ? tr("用满再切", "Fill Then Next")
-                              : policy.strategy === "round_robin"
-                                ? tr("严格轮询", "Round-Robin")
-                                : tr("关闭轮换", "Rotation Off")
-                        }
-                        disabled={poolSavingPreset === presetKey}
-                        onChange={(e) => {
-                          void savePoolPolicy(presetKey, { strategy: e.target.value as RuntimeRotationStrategy });
-                        }}
-                      >
-                        <option value="smart_balance">{tr("智能均衡", "Smart Balance")}</option>
-                        <option value="fill_then_next">{tr("用满再切", "Fill Then Next")}</option>
-                        <option value="round_robin">{tr("严格轮询", "Round-Robin")}</option>
-                        <option value="off">{tr("关闭轮换", "Rotation Off")}</option>
-                      </SettingsSelect>
-                    )}
-
-                    {catalogEntry && presetKey && (
-                      <Tooltip content={tr("调整会话粘性、低额度阈值与冷却时长", "Configure sticky session, low-quota threshold, and cooldown")} placement="down" renderAnchor={(props) => (
-                        <button
-                          {...props}
-                          type="button"
-                          className="rt-icon-btn"
-                          aria-label={tr("{name} 池调度设置", "{name} pool settings", { name: displayTitle })}
-                          onClick={() => setPoolPolicyTarget({ entry: catalogEntry, provider, policy })}
+                    {group.hasAutoPool && presetKey ? (
+                      <>
+                        <SettingsSelect
+                          aria-label={tr("{name} 轮换策略", "{name} rotation strategy", { name: displayTitle })}
+                          className="rt-pool-strategy-select"
+                          value={policy.strategy}
+                          selectedLabel={
+                            policy.strategy === "smart_balance"
+                              ? tr("智能均衡", "Smart Balance")
+                              : policy.strategy === "fill_then_next"
+                                ? tr("用满再切", "Fill Then Next")
+                                : policy.strategy === "round_robin"
+                                  ? tr("严格轮询", "Round-Robin")
+                                  : tr("关闭轮换", "Rotation Off")
+                          }
+                          disabled={poolSavingPreset === presetKey}
+                          onChange={(e) => {
+                            void savePoolPolicy(presetKey, { strategy: e.target.value as RuntimeRotationStrategy });
+                          }}
                         >
-                          <SlidersIcon />
-                        </button>
-                      )} />
+                          <option value="smart_balance">{tr("智能均衡", "Smart Balance")}</option>
+                          <option value="fill_then_next">{tr("用满再切", "Fill Then Next")}</option>
+                          <option value="round_robin">{tr("严格轮询", "Round-Robin")}</option>
+                          <option value="off">{tr("关闭轮换", "Rotation Off")}</option>
+                        </SettingsSelect>
+
+                        {catalogEntry && (
+                          <Tooltip content={tr("调整会话粘性、低额度阈值与冷却时长", "Configure sticky session, low-quota threshold, and cooldown")} placement="down" renderAnchor={(props) => (
+                            <button
+                              {...props}
+                              type="button"
+                              className="rt-icon-btn"
+                              aria-label={tr("{name} 池调度设置", "{name} pool settings", { name: displayTitle })}
+                              onClick={() => setPoolPolicyTarget({ entry: catalogEntry, provider, policy })}
+                            >
+                              <SlidersIcon />
+                            </button>
+                          )} />
+                        )}
+                      </>
+                    ) : (
+                      <Tooltip
+                        content={tr("同厂商独立 OAuth 账号不参与自动轮换以规避封控，请在伙伴设置中按需绑定；若需限流自动兜底，请点击「+ 添加」配置按量 API Key。", "Isolated OAuth accounts on the same vendor are excluded from auto-rotation to prevent account bans. Bind them per partner, or add a pay-as-you-go API Key for automatic failover.")}
+                        placement="down"
+                        renderAnchor={(props) => (
+                          <span {...props} className="rt-badge" data-tone="muted">
+                            {tr("仅独立绑定", "Bind-Only")}
+                          </span>
+                        )}
+                      />
                     )}
 
                     {canAddSlot && catalogEntry && (
@@ -1990,7 +2003,7 @@ export default function AgentRuntimeSettings({
                               })}
                             </button>
                           )}
-                          {catalogEntry && presetKey && (
+                          {group.hasAutoPool && catalogEntry && presetKey && (
                             <button
                               type="button"
                               className="rt-menu-item"
@@ -2095,7 +2108,17 @@ export default function AgentRuntimeSettings({
                                 {showSlotPlan && slotQuota?.planLabel && (
                                   <span className="rt-badge" data-tone="plan">{slotQuota.planLabel}</span>
                                 )}
-                                {slotRole === "fallback_only" && (
+                                {slotAuthMode === "oauth_isolated" && (
+                                  <span className="rt-badge" data-tone="muted">
+                                    {tr("仅独立绑定", "Bind-Only")}
+                                  </span>
+                                )}
+                                {slotAuthMode === "oauth_isolated" && presetKey === "gemini" && (
+                                  <span className="rt-badge" data-tone="warn">
+                                    {tr("高风控 · 建议改用 API Key", "High Risk · Use API Key")}
+                                  </span>
+                                )}
+                                {slotAuthMode !== "oauth_isolated" && slotRole === "fallback_only" && (
                                   <span className="rt-badge" data-tone="warn">{tr("仅兜底", "Fallback Only")}</span>
                                 )}
                                 {slotRole === "disabled" && (
@@ -2203,37 +2226,61 @@ export default function AgentRuntimeSettings({
                                     </button>
                                   )}
                                   <div className="rt-menu-sep" role="separator" />
-                                  {slotRole !== "active" && (
-                                    <button
-                                      type="button"
-                                      className="rt-menu-item"
-                                      role="menuitem"
-                                      onClick={() => { void updateSlotRole(slot.id, "active"); }}
-                                    >
-                                      {tr("设为参与轮换", "Set Active in Rotation")}
-                                    </button>
+                                  {slotAuthMode === "oauth_isolated" ? (
+                                    slotRole === "disabled" ? (
+                                      <button
+                                        type="button"
+                                        className="rt-menu-item"
+                                        role="menuitem"
+                                        onClick={() => { void updateSlotRole(slot.id, "active"); }}
+                                      >
+                                        {tr("启用此槽位", "Enable Slot")}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="rt-menu-item"
+                                        role="menuitem"
+                                        onClick={() => { void updateSlotRole(slot.id, "disabled"); }}
+                                      >
+                                        {tr("暂时停用此槽位", "Disable Slot")}
+                                      </button>
+                                    )
+                                  ) : (
+                                    <>
+                                      {slotRole !== "active" && (
+                                        <button
+                                          type="button"
+                                          className="rt-menu-item"
+                                          role="menuitem"
+                                          onClick={() => { void updateSlotRole(slot.id, "active"); }}
+                                        >
+                                          {tr("设为参与轮换", "Set Active in Rotation")}
+                                        </button>
+                                      )}
+                                      {slotRole !== "fallback_only" && (
+                                        <button
+                                          type="button"
+                                          className="rt-menu-item"
+                                          role="menuitem"
+                                          onClick={() => { void updateSlotRole(slot.id, "fallback_only"); }}
+                                        >
+                                          {tr("设为仅限流兜底", "Set Fallback Only")}
+                                        </button>
+                                      )}
+                                      {slotRole !== "disabled" && (
+                                        <button
+                                          type="button"
+                                          className="rt-menu-item"
+                                          role="menuitem"
+                                          onClick={() => { void updateSlotRole(slot.id, "disabled"); }}
+                                        >
+                                          {tr("暂时停用此槽位", "Disable Slot")}
+                                        </button>
+                                      )}
+                                    </>
                                   )}
-                                  {slotRole !== "fallback_only" && (
-                                    <button
-                                      type="button"
-                                      className="rt-menu-item"
-                                      role="menuitem"
-                                      onClick={() => { void updateSlotRole(slot.id, "fallback_only"); }}
-                                    >
-                                      {tr("设为仅限流兜底", "Set Fallback Only")}
-                                    </button>
-                                  )}
-                                  {slotRole !== "disabled" && (
-                                    <button
-                                      type="button"
-                                      className="rt-menu-item"
-                                      role="menuitem"
-                                      onClick={() => { void updateSlotRole(slot.id, "disabled"); }}
-                                    >
-                                      {tr("暂时停用此槽位", "Disable Slot")}
-                                    </button>
-                                  )}
-                                  {presetKey && slotIdx > 0 && (
+                                  {slotAuthMode !== "oauth_isolated" && presetKey && slotIdx > 0 && (
                                     <button
                                       type="button"
                                       className="rt-menu-item"
@@ -2243,7 +2290,7 @@ export default function AgentRuntimeSettings({
                                       {tr("上移优先级 ↑", "Move Up ↑")}
                                     </button>
                                   )}
-                                  {presetKey && slotIdx < group.slots.length - 1 && (
+                                  {slotAuthMode !== "oauth_isolated" && presetKey && slotIdx < group.slots.length - 1 && (
                                     <button
                                       type="button"
                                       className="rt-menu-item"

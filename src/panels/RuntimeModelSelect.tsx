@@ -9,6 +9,7 @@ import type {
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
   groupRuntimeProvidersByEngine,
+  isBindOnlyOAuthSlot,
   isExternalRuntimeProvider,
   isRuntimeProviderReady,
   providerDisplayLabel,
@@ -611,8 +612,10 @@ function RuntimeEngineModelModal({
   const commitSelection = (overrideModel?: string) => {
     if (!pendingProvider) return;
     const isMulti = Boolean(pendingGroup?.hasMultiSlots);
-    const targetId = isMulti && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
-    const nextPinned = isMulti ? pendingPinned : false;
+    const bindOnly = isBindOnlyOAuthSlot(pendingProvider);
+    const canUsePool = Boolean(pendingGroup?.hasAutoPool) && !bindOnly;
+    const targetId = canUsePool && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
+    const nextPinned = isMulti ? (bindOnly || !pendingGroup?.hasAutoPool ? true : pendingPinned) : false;
     onApply(targetId, overrideModel ?? pendingModel, nextPinned);
     onClose();
   };
@@ -622,9 +625,10 @@ function RuntimeEngineModelModal({
   const pendingEngineLabel = (() => {
     if (pendingGroup?.hasMultiSlots) {
       const baseName = findRuntimeCatalogEntry(pendingGroup.primary)?.shortName ?? providerDisplayLabel(pendingGroup.primary);
-      return pendingPinned
-        ? `${baseName} · ${readProviderSlotLabel(pendingProvider)}`
-        : tr("{name}（自动轮换）", "{name} (Auto Rotation)", { name: baseName });
+      const isPoolActive = pendingGroup.hasAutoPool && !pendingPinned && !isBindOnlyOAuthSlot(pendingProvider);
+      return isPoolActive
+        ? tr("{name}（自动调度）", "{name} (Auto Pool)", { name: baseName })
+        : `${baseName} · ${readProviderSlotLabel(pendingProvider)}`;
     }
     return providerDisplayLabel(pendingProvider);
   })();
@@ -727,11 +731,16 @@ function RuntimeEngineModelModal({
                 );
               }
 
-              const poolSelected = !pendingPinned && group.slots.some((s) => s.id === pendingProvider.id);
-              const enabledCount = group.enabledSlots.length;
-              const poolSubText = ready
-                ? tr("自动轮换池 · {count} 槽位", "Auto rotation · {count} slots", { count: enabledCount || group.slots.length })
-                : tr("未检测到", "Not detected");
+              const poolSelected = group.hasAutoPool
+                && !pendingPinned
+                && !isBindOnlyOAuthSlot(pendingProvider)
+                && group.slots.some((s) => s.id === pendingProvider.id);
+              const poolCount = group.poolEligibleSlots.length;
+              const poolSubText = !ready
+                ? tr("未检测到", "Not detected")
+                : group.hasAutoPool
+                  ? tr("合规凭据池 · {count} 槽位", "Compliant pool · {count} slots", { count: poolCount })
+                  : tr("多账号隔离 · 按槽位独立绑定", "Isolated accounts · Bind per slot");
 
               return (
                 <div key={group.key} className="pp-em-engine-group">
@@ -744,7 +753,7 @@ function RuntimeEngineModelModal({
                     data-unavailable={!ready || undefined}
                     onClick={() => {
                       setPendingProviderId(p.id);
-                      setPendingPinned(false);
+                      setPendingPinned(!group.hasAutoPool);
                       setQuery("");
                     }}
                   >
@@ -758,14 +767,17 @@ function RuntimeEngineModelModal({
                   </button>
                   <div className="pp-em-slot-children">
                     {group.slots.map((slot) => {
-                      const slotSelected = pendingPinned && slot.id === pendingProvider.id;
+                      const bindOnly = isBindOnlyOAuthSlot(slot);
+                      const slotSelected = (pendingPinned || !group.hasAutoPool || bindOnly) && slot.id === pendingProvider.id;
                       const slotReady = isRuntimeProviderReady(slot);
                       const role = readProviderSlotRole(slot);
-                      const roleSuffix = role === "fallback_only"
-                        ? tr(" · 仅兜底", " · Fallback")
-                        : role === "disabled"
-                          ? tr(" · 已停用", " · Disabled")
-                          : "";
+                      const roleSuffix = role === "disabled"
+                        ? tr(" · 已停用", " · Disabled")
+                        : bindOnly
+                          ? tr(" · 仅独立绑定", " · Bind-Only")
+                          : role === "fallback_only"
+                            ? tr(" · 仅兜底", " · Fallback")
+                            : "";
                       return (
                         <button
                           key={slot.id}
@@ -1081,13 +1093,15 @@ export function RuntimeEngineModelField({
         : tr("沿用默认模型", "Use default model"));
 
   const isMultiSlot = Boolean(selectedGroup?.hasMultiSlots);
+  const selectedIsBindOnly = isBindOnlyOAuthSlot(selectedProvider);
+  const effectivePoolActive = Boolean(selectedGroup?.hasAutoPool) && !pinProviderSlot && !selectedIsBindOnly;
   const summaryTitle = (() => {
     if (!selectedProvider) return tr("未绑定执行引擎", "No runtime bound");
     if (isMultiSlot && selectedGroup) {
       const baseName = findRuntimeCatalogEntry(selectedGroup.primary)?.shortName ?? providerDisplayLabel(selectedGroup.primary);
-      return pinProviderSlot
-        ? `${baseName} · ${readProviderSlotLabel(selectedProvider)}`
-        : baseName;
+      return effectivePoolActive
+        ? baseName
+        : `${baseName} · ${readProviderSlotLabel(selectedProvider)}`;
     }
     return providerDisplayLabel(selectedProvider);
   })();
@@ -1118,12 +1132,14 @@ export function RuntimeEngineModelField({
             <div className="pp-set-engine-title-row">
               <span className="pp-set-label">{summaryTitle}</span>
               {isMultiSlot && selectedGroup && (
-                <span className="pp-set-engine-pool-badge" data-pinned={pinProviderSlot || undefined}>
-                  {pinProviderSlot
-                    ? tr("锁定单槽位", "Pinned Slot")
-                    : tr("轮换池 · {count} 槽位", "Pool · {count} slots", {
-                      count: selectedGroup.enabledSlots.length || selectedGroup.slots.length,
-                    })}
+                <span className="pp-set-engine-pool-badge" data-pinned={!effectivePoolActive || undefined}>
+                  {effectivePoolActive
+                    ? tr("凭据池 · {count} 槽位", "Pool · {count} slots", {
+                      count: selectedGroup.poolEligibleSlots.length,
+                    })
+                    : selectedIsBindOnly
+                      ? tr("独立绑定", "Bind-Only")
+                      : tr("锁定单槽位", "Pinned Slot")}
                 </span>
               )}
               {ver && <span className="pp-set-engine-ver pp-mono">{ver}</span>}

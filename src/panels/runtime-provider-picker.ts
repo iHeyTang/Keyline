@@ -288,13 +288,83 @@ export function readProviderSlotOrder(
   return 100;
 }
 
+const COMMON_API_KEY_ENV_KEYS = [
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "CURSOR_API_KEY",
+  "COPILOT_GITHUB_TOKEN",
+  "GH_TOKEN",
+  "FACTORY_API_KEY",
+  "AMP_API_KEY",
+  "DASHSCOPE_API_KEY",
+  "KIMI_API_KEY",
+  "MOONSHOT_API_KEY",
+  "OPENROUTER_API_KEY",
+  "DEEPSEEK_API_KEY",
+] as const;
+
+export function readProviderAuthMode(
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command" | "config"> | null,
+  isPrimary?: boolean,
+): "default" | "oauth_isolated" | "api_key" | "custom_env" {
+  const cfg = provider?.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  const raw = typeof cfg?.authMode === "string" ? cfg.authMode.trim() : "";
+  if (raw === "oauth_isolated" || raw === "api_key" || raw === "custom_env" || raw === "default") {
+    return raw;
+  }
+  const primary = isPrimary ?? Boolean(provider && findRuntimeCatalogEntry(provider)?.id === provider.id);
+  return primary ? "default" : "custom_env";
+}
+
+export function isBindOnlyOAuthSlot(
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command" | "config"> | null,
+): boolean {
+  if (!provider) return false;
+  return readProviderAuthMode(provider) === "oauth_isolated";
+}
+
+export function isOAuthLikeSlot(
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command" | "config"> | null,
+): boolean {
+  if (!provider) return false;
+  const mode = readProviderAuthMode(provider);
+  if (mode === "oauth_isolated") return true;
+  if (mode === "api_key" || mode === "custom_env") return false;
+  const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  const env = cfg?.env && typeof cfg.env === "object" && !Array.isArray(cfg.env)
+    ? (cfg.env as Record<string, unknown>)
+    : undefined;
+  const entry = findRuntimeCatalogEntry(provider);
+  const presetKeys = (entry?.multiSlotSpec?.apiKeyPresets ?? []).map((p) => p.apiKeyEnvVar);
+  if (env) {
+    for (const key of [...presetKeys, ...COMMON_API_KEY_ENV_KEYS]) {
+      const val = env[key];
+      if (typeof val === "string" && val.trim()) return false;
+    }
+  }
+  return true;
+}
+
 export interface RuntimeEngineProviderGroup<T extends RuntimeProviderRecord = RuntimeProviderRecord> {
   key: string;
   preset?: string;
   primary: T;
   slots: T[];
   enabledSlots: T[];
+  /** Enabled slots eligible for automated rotation / rate-limit fallback (excludes bind-only OAuth slots). */
+  poolEligibleSlots: T[];
   hasMultiSlots: boolean;
+  /** True only when at least 2 compliant slots can participate in automated rotation / fallback. */
+  hasAutoPool: boolean;
+  /** True when at least one slot in the group is a bind-only isolated OAuth profile. */
+  hasBindOnlyOAuthSlots: boolean;
 }
 
 export function groupRuntimeProvidersByEngine<T extends RuntimeProviderRecord>(
@@ -330,13 +400,17 @@ export function groupRuntimeProvidersByEngine<T extends RuntimeProviderRecord>(
     });
     const primary = catalogPrimary ?? slots[0]!;
     const enabledSlots = slots.filter((s) => readProviderSlotRole(s) !== "disabled");
+    const poolEligibleSlots = enabledSlots.filter((s) => !isBindOnlyOAuthSlot(s));
     return {
       key,
       ...(bucket.preset ? { preset: bucket.preset } : {}),
       primary,
       slots,
       enabledSlots,
+      poolEligibleSlots,
       hasMultiSlots: slots.length > 1,
+      hasAutoPool: poolEligibleSlots.length > 1,
+      hasBindOnlyOAuthSlots: slots.some((s) => isBindOnlyOAuthSlot(s)),
     };
   });
 }

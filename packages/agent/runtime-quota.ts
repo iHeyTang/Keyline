@@ -1588,14 +1588,58 @@ export class RuntimeQuotaService {
   ): Promise<RuntimeQuotaSnapshot[]> {
     const now = this.nowFn();
     const localUsageMap = this.getLocalUsageByProvider(now);
+    const explicitTarget = Boolean(options.providerId);
     const targetProviders = options.providerId
       ? providers.filter((p) => p.id === options.providerId)
       : providers.filter((p) => p.available);
 
-    return Promise.all(
-      targetProviders.map((provider) =>
-        this.getQuotaStatus(provider, { force: options.force, localUsageMap }),
-      ),
+    // Strict compliance:
+    // 1. Serialize probes per vendor preset so multiple slots of the same vendor never probe concurrently.
+    // 2. Skip passive background remote probes on isolated OAuth slots during bulk refreshes unless
+    //    explicitly targeted via `options.providerId` (still returning cached/stream/local usage).
+    const groups = new Map<string, Array<{ index: number; provider: RuntimeProviderRecord }>>();
+    targetProviders.forEach((provider, index) => {
+      const preset = (provider.preset ?? findRuntimeCatalogEntry(provider)?.preset ?? provider.id).toLowerCase();
+      const bucket = groups.get(preset) ?? [];
+      bucket.push({ index, provider });
+      groups.set(preset, bucket);
+    });
+
+    const results = new Array<RuntimeQuotaSnapshot>(targetProviders.length);
+    await Promise.all(
+      [...groups.values()].map(async (bucket) => {
+        for (const { index, provider } of bucket) {
+          const cfg = asRecord(provider.config);
+          const isIsolatedOAuth = cfg?.authMode === "oauth_isolated";
+          if (!explicitTarget && isIsolatedOAuth) {
+            const cached = this.snapshotCache.get(provider.id);
+            if (cached) {
+              results[index] = this.hydrateSnapshot(cached, localUsageMap, now);
+              continue;
+            }
+            const entry = findRuntimeCatalogEntry(provider);
+            const preset = provider.preset ?? entry?.preset;
+            const usagePageUrl = entry?.usagePageUrl;
+            const localUsage = localUsageMap[provider.id] ?? emptyLocalUsageSummary(provider.id);
+            results[index] = this.hydrateSnapshot({
+              providerId: provider.id,
+              ...(preset ? { preset } : {}),
+              coverage: "local_only",
+              source: "Keyline 本地用量统计",
+              billingMode: "subscription",
+              windows: [],
+              ...(usagePageUrl ? { usagePageUrl } : {}),
+              note: "独立 OAuth 槽位已关闭后台自动探活以降低风控风险，点击「刷新额度」可按需手动查询",
+              localUsage,
+              checkedAt: now,
+            }, localUsageMap, now);
+            continue;
+          }
+          results[index] = await this.getQuotaStatus(provider, { force: options.force, localUsageMap });
+        }
+      }),
     );
+
+    return results;
   }
 }

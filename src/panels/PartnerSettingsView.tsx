@@ -43,7 +43,9 @@ import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   groupRuntimeProvidersByEngine,
+  isBindOnlyOAuthSlot,
   isExternalRuntimeProvider,
+  isOAuthLikeSlot,
   providerDisplayLabel,
   providerSupportsMcp,
   readAgentModelOverride,
@@ -1968,29 +1970,34 @@ export function PartnerSettingsView({
                       {(() => {
                         const selectedProv = externalProviders.find((p) => p.id === draft.providerId);
                         const selectedPreset = selectedProv?.preset?.toLowerCase();
+                        const selectedIsOAuthLike = isOAuthLikeSlot(selectedProv);
                         const groups = groupRuntimeProvidersByEngine(externalProviders);
                         const backupCandidates: Array<{ id: string; label: string }> = [];
                         for (const group of groups) {
                           const availableSlots = group.slots.filter((s) => s.available);
                           if (availableSlots.length === 0) continue;
                           const samePresetAsSelected = Boolean(selectedPreset && group.preset && group.preset === selectedPreset);
-                          if (samePresetAsSelected && !draft.pinProviderSlot) {
+                          if (samePresetAsSelected && !draft.pinProviderSlot && !isBindOnlyOAuthSlot(selectedProv)) {
                             continue;
                           }
-                          if (group.hasMultiSlots && !samePresetAsSelected) {
+                          if (group.hasAutoPool && !samePresetAsSelected) {
                             const rep = group.primary.available ? group.primary : availableSlots[0]!;
                             if (rep.id !== draft.providerId) {
                               backupCandidates.push({
                                 id: rep.id,
                                 label: tr("{name}（{count} 槽位）", "{name} ({count} slots)", {
                                   name: providerDisplayLabel(group.primary),
-                                  count: group.enabledSlots.length || availableSlots.length,
+                                  count: group.poolEligibleSlots.length,
                                 }),
                               });
                             }
                           } else {
                             for (const slot of availableSlots) {
                               if (slot.id === draft.providerId) continue;
+                              // Strict compliance: never allow chaining two OAuth slots of the same vendor as fallback.
+                              if (samePresetAsSelected && (isBindOnlyOAuthSlot(slot) || (selectedIsOAuthLike && isOAuthLikeSlot(slot)))) {
+                                continue;
+                              }
                               backupCandidates.push({
                                 id: slot.id,
                                 label: group.hasMultiSlots
