@@ -241,6 +241,13 @@ export class SecurityAuditStore {
     `).run(MAX_AUDIT_ROWS);
   }
 
+  findById(id: string): SecurityAuditEvent | undefined {
+    const clean = id.trim();
+    if (!clean) return undefined;
+    const row = this.db.prepare("SELECT * FROM security_audit_events WHERE id = ?").get(clean) as unknown as AuditRow | undefined;
+    return row ? rowToAuditEvent(row) : undefined;
+  }
+
   list(filter: SecurityAuditFilter = {}): SecurityAuditEvent[] {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
