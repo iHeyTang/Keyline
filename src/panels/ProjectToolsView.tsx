@@ -557,7 +557,7 @@ export function ProjectToolsView({
     const inProject = orderedTools.find((t) => t.id === nextToolId);
     if (!pinned && inProject) {
       setActiveTab(inProject.id);
-      setHandoffState(initialInput ? { toolId: inProject.id, initialInput, nonce: Date.now() } : null);
+      setHandoffState(initialInput ? { projectId: project.id, toolId: inProject.id, initialInput, nonce: Date.now() } : null);
       return;
     }
     const target = tools.find((t) => t.id === nextToolId);
