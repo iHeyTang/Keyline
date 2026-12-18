@@ -133,6 +133,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
   if (items.length === 0) return null;
 
   const isMulti = items.length > 1;
+  const hasExpandedItem = items.some((item) => Boolean(expandedIds[item.taskId]));
   const toggleRowExpanded = (taskId: string) => {
     setExpandedIds((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
   };
@@ -143,6 +144,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
         className="pp-composer-queue-tray"
         data-multi={isMulti || undefined}
         data-collapsed={isMulti && collapsed ? "true" : undefined}
+        data-has-expanded={hasExpandedItem || undefined}
         aria-label={tr("待执行消息队列", "Queued messages")}
         aria-live="polite"
       >
