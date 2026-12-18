@@ -104,7 +104,8 @@ test("matter_create @1 assigns owner directly and @2+ runs zero-hop parallel fan
     const reqId = store.background.getTaskRequestId(sub.id);
     assert.equal(isDirectMentionFanoutRequestId(reqId), true);
     assert.equal(isFreshContextRequestId(reqId), true, "first-time fanout turns start with clean context");
-    assert.match(sub.text, /系统会自动由任务负责人汇总最终结论/);
+    assert.match(sub.text, /盲发并行作答/);
+    assert.match(sub.text, /系统会自动交由任务负责人收敛裁决/);
   }
 
   // Verify selectRunnableTasks selects ALL 3 mentioned partners concurrently in one tick!
@@ -136,7 +137,10 @@ test("matter_create @1 assigns owner directly and @2+ runs zero-hop parallel fan
   assert.equal(store.background.getTaskRequestId(synthTask.id), `finalize:${multi.task.id}`);
   assert.match(synthTask.title, /^汇总多方意见：/);
   assert.match(synthTask.text, /质量验收风险结论/);
-  assert.match(synthTask.text, /提炼各方共识与核心结论/);
+  assert.match(synthTask.text, /情况 A：已收敛，直接输出最终总结/);
+  assert.match(synthTask.text, /情况 B：存在实质硬冲突或关键盲区/);
+  assert.match(synthTask.text, /严禁客套附和/);
+  assert.match(synthTask.text, /project_wiki_write/);
   assert.equal(store.background.task(multi.task.id).matterPhase, "finalizing");
 
   // Complete synthesis followup -> matter completes and delivers back to user
@@ -268,4 +272,135 @@ test("matter_instruct @multiple partners fans out directly, isolates multi-wave 
   completeTaskWithAnswer(store, wave2Synth, pm.id, created.task.channelId, "第二轮汇总：采用乐观锁 + 跨任务回滚冲突单测。");
   engine.orchestrator.onTaskRunFinished(wave2Synth.id, "completed", "第二轮汇总：采用乐观锁 + 跨任务回滚冲突单测。");
   assert.equal(store.background.task(created.task.id).matterPhase, "completed");
+});
+
+test("Adaptive roundtable allows lead owner to trigger Round 2 cross-examination, re-converges on new subtasks, and enforces hard round cap", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  engine.tickBackground = () => {};
+  engine.scheduleMatterOverviewCuration = () => {};
+  engine.scheduleMatterTitleGeneration = () => {};
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = createMockAvailableProvider(store);
+  const org = engine.handle("organization_upsert", { name: "DebateOrg", mission: "自适应圆桌" });
+  const pm = engine.handle("agent_upsert", { orgId: org.id, name: "产品经理", description: "产品", runtimeProviderId: provider.id });
+  const arch = engine.handle("agent_upsert", { orgId: org.id, name: "架构师", description: "架构", runtimeProviderId: provider.id });
+  const project = engine.handle("project_upsert", { orgId: org.id, name: "Core", defaultAgentId: pm.id });
+
+  const multi = engine.handle("matter_create", {
+    orgId: org.id,
+    projectId: project.id,
+    text: "@产品经理 @架构师 决定是否本周切换存储引擎",
+  });
+  const rootId = multi.task.id;
+  const channelId = multi.task.channelId;
+
+  // Round 1: initial blind fan-out finishes -> spawns Round 1 convergence (`finalize:${rootId}`)
+  const r1Subs = store.listSubtasksForMatter(rootId, false);
+  assert.equal(r1Subs.length, 2);
+  completeTaskWithAnswer(store, r1Subs[0], r1Subs[0].assigneeAgentId, channelId, "R1_CONFLICT_PM：本周必须零停机上线。");
+  engine.orchestrator.onTaskRunFinished(r1Subs[0].id, "completed", "R1_CONFLICT_PM：本周必须零停机上线。");
+  completeTaskWithAnswer(store, r1Subs[1], r1Subs[1].assigneeAgentId, channelId, "R1_CONFLICT_ARCH：必须停机迁表 30 分钟。");
+  engine.orchestrator.onTaskRunFinished(r1Subs[1].id, "completed", "R1_CONFLICT_ARCH：必须停机迁表 30 分钟。");
+
+  const r1Synth = store.listFollowupsForMatter(rootId, false).at(-1);
+  assert.ok(r1Synth);
+  assert.equal(store.background.getTaskRequestId(r1Synth.id), `finalize:${rootId}`);
+  assert.match(r1Synth.text, /第 1\/3 轮/);
+  assert.match(r1Synth.text, /最多还可自主深化 2 轮/);
+
+  // During Round 1 convergence, owner sees a hard conflict and schedules Round 2 targeted cross-examination subtasks
+  const r2Sub = store.createBackgroundTask({
+    orgId: org.id,
+    projectId: project.id,
+    requestId: `plan:${rootId}:cross-exam-r2`,
+    title: "定向交锋：零停机双写可行性核实",
+    text: "请只针对零停机双写与 30 分钟停机的冲突给出实测评估，严禁客套附和。",
+    channelId,
+    creatorAgentId: pm.id,
+    assigneeAgentId: arch.id,
+    parentTaskId: rootId,
+    rootTaskId: rootId,
+    taskKind: "subtask",
+    workspaceMode: "shared",
+  });
+  store.updateMatterMeta(rootId, { matterPhase: "running" });
+
+  // Owner finishes Round 1 convergence turn -> matter stays running while Round 2 subtask executes
+  completeTaskWithAnswer(store, r1Synth, pm.id, channelId, "双方在停机窗口上存在硬冲突，已请架构师核实双写方案。");
+  engine.orchestrator.onTaskRunFinished(r1Synth.id, "completed", "双方在停机窗口上存在硬冲突，已请架构师核实双写方案。");
+  assert.equal(store.background.task(rootId).matterPhase, "running");
+
+  // Round 2 subtask finishes -> triggers Round 2 convergence (`finalize:${rootId}:r2`) scoped ONLY to Round 2!
+  completeTaskWithAnswer(store, r2Sub, arch.id, channelId, "R2_VERIFIED_ARCH：实测影子双写可做到零停机，额外工期 1 天。");
+  engine.orchestrator.onTaskRunFinished(r2Sub.id, "completed", "R2_VERIFIED_ARCH：实测影子双写可做到零停机，额外工期 1 天。");
+
+  const r2Synth = store.listFollowupsForMatter(rootId, false).at(-1);
+  assert.ok(r2Synth);
+  assert.equal(store.background.getTaskRequestId(r2Synth.id), `finalize:${rootId}:r2`);
+  assert.match(r2Synth.title, /^第 2 轮多方意见收敛：/);
+  assert.match(r2Synth.text, /第 2\/3 轮收敛裁决/);
+  assert.match(r2Synth.text, /R2_VERIFIED_ARCH/);
+  assert.doesNotMatch(r2Synth.text, /R1_CONFLICT_PM/, "Round 2 convergence must only digest new Round 2 subtasks");
+  assert.equal(store.background.task(rootId).matterPhase, "finalizing");
+
+  // Test Round 3 (cap round) + fast-subtask race condition (subtask completes BEFORE r2Synth exits!)
+  const r3Sub = store.createBackgroundTask({
+    orgId: org.id,
+    projectId: project.id,
+    requestId: `plan:${rootId}:verify-r3`,
+    title: "确认 1 天延期对发布窗口的影响",
+    text: "确认延期 1 天是否可接受。",
+    channelId,
+    creatorAgentId: pm.id,
+    assigneeAgentId: pm.id,
+    parentTaskId: rootId,
+    rootTaskId: rootId,
+    taskKind: "subtask",
+    workspaceMode: "shared",
+  });
+  // r3Sub completes BEFORE r2Synth finishes (race condition guard!)
+  completeTaskWithAnswer(store, r3Sub, pm.id, channelId, "R3_PM_OK：延期 1 天可接受，换取零停机风险更低。");
+  engine.orchestrator.onTaskRunFinished(r3Sub.id, "completed", "R3_PM_OK：延期 1 天可接受，换取零停机风险更低。");
+
+  // Now r2Synth exits -> race guard triggers Round 3 convergence (`finalize:${rootId}:r3`) instead of closing early!
+  completeTaskWithAnswer(store, r2Synth, pm.id, channelId, "再核实 1 天工期影响。");
+  engine.orchestrator.onTaskRunFinished(r2Synth.id, "completed", "再核实 1 天工期影响。");
+
+  const r3Synth = store.listFollowupsForMatter(rootId, false).at(-1);
+  assert.ok(r3Synth);
+  assert.equal(store.background.getTaskRequestId(r3Synth.id), `finalize:${rootId}:r3`);
+  assert.match(r3Synth.text, /当前已达本波次收敛轮次上限（第 3\/3 轮）/);
+  assert.match(r3Synth.text, /R3_PM_OK/);
+  assert.equal(store.background.task(rootId).matterPhase, "finalizing");
+
+  // Even if a rogue Round 4 subtask were spawned after Round 3, hard cap prevents Round 4 synthesis and closes cleanly
+  const rogueR4Sub = store.createBackgroundTask({
+    orgId: org.id,
+    projectId: project.id,
+    requestId: `plan:${rootId}:rogue-r4`,
+    title: "超限子任务",
+    text: "测试硬上限",
+    channelId,
+    creatorAgentId: pm.id,
+    assigneeAgentId: arch.id,
+    parentTaskId: rootId,
+    rootTaskId: rootId,
+    taskKind: "subtask",
+    workspaceMode: "shared",
+  });
+  store.updateMatterMeta(rootId, { matterPhase: "running" });
+  completeTaskWithAnswer(store, r3Synth, pm.id, channelId, "第 3 轮收尾。");
+  engine.orchestrator.onTaskRunFinished(r3Synth.id, "completed", "第 3 轮收尾。");
+
+  completeTaskWithAnswer(store, rogueR4Sub, arch.id, channelId, "R4 补充。");
+  engine.orchestrator.onTaskRunFinished(rogueR4Sub.id, "completed", "R4 补充。");
+
+  assert.equal(store.background.hasTaskByRequestId(`finalize:${rootId}:r4`), false, "Hard cap must block Round 4 synthesis");
+  assert.equal(store.background.task(rootId).matterPhase, "completed");
 });
