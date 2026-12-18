@@ -1,11 +1,54 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { AgentDaemonServer } from "./daemon-server.ts";
 import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
 import { AgentEngine } from "./engine.ts";
+import { DatabaseMigrationError, DatabaseSchemaTooNewError } from "./migrations/index.ts";
 import { errorMessage, type AbnormalExitReason } from "./protocol.ts";
 import { AgentStore, type AgentStoreOptions } from "./store.ts";
+
+const STARTUP_ERROR_FILENAME = "daemon-startup-error.json";
+
+function clearStartupErrorFile(dataDir: string): void {
+  try {
+    rmSync(join(dataDir, STARTUP_ERROR_FILENAME), { force: true });
+  } catch {
+    // Ignore cleanup failure
+  }
+}
+
+function writeStartupErrorFile(dataDir: string, err: unknown): void {
+  try {
+    const payload: Record<string, unknown> = {
+      code:
+        err instanceof DatabaseSchemaTooNewError
+          ? err.code
+          : err instanceof DatabaseMigrationError
+            ? err.code
+            : "AGENT_STARTUP_ERROR",
+      message: errorMessage(err),
+      createdAt: Date.now(),
+    };
+    if (err instanceof DatabaseSchemaTooNewError) {
+      payload.dbVersion = err.dbVersion;
+      payload.supportedVersion = err.supportedVersion;
+      payload.currentAppVersion = err.currentAppVersion;
+      if (err.dbAppVersion) payload.dbAppVersion = err.dbAppVersion;
+    } else if (err instanceof DatabaseMigrationError) {
+      if (err.migrationVersion !== undefined) payload.migrationVersion = err.migrationVersion;
+      if (err.migrationName) payload.migrationName = err.migrationName;
+      if (err.backupPath) payload.backupPath = err.backupPath;
+    }
+    writeFileSync(join(dataDir, STARTUP_ERROR_FILENAME), JSON.stringify(payload, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  } catch {
+    // Ignore diagnostic file write failure
+  }
+}
 
 function readArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -44,7 +87,17 @@ process.on("unhandledRejection", (reason) => {
 if (daemonMode) {
   let agent: AgentEngine | null = null;
   let daemon: AgentDaemonServer | null = null;
-  const store = new AgentStore(directory, storeOptions);
+  let store: AgentStore;
+  try {
+    store = new AgentStore(directory, storeOptions);
+  } catch (err) {
+    writeStartupErrorFile(directory, err);
+    try {
+      process.stderr.write(`[keyline-agent-daemon] failed to open AgentStore: ${errorMessage(err)}\n`);
+    } catch { /* ignore */ }
+    process.exit(1);
+  }
+  clearStartupErrorFile(directory);
 
   daemon = new AgentDaemonServer({
     dataDir: directory,
@@ -87,6 +140,7 @@ if (daemonMode) {
   process.once("SIGINT", () => handleSignal("SIGINT"));
 
   daemon.start().catch((err) => {
+    writeStartupErrorFile(directory, err);
     try {
       process.stderr.write(`[keyline-agent-daemon] failed to start: ${errorMessage(err)}\n`);
     } catch { /* ignore */ }

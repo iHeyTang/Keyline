@@ -211,6 +211,7 @@ test("legacy quick_actions table upgrades CHECK constraint for 'file' and migrat
 
     // Simulate pre-unification schema & data: old CHECK without 'file', colliding built-ins, and legacy routing override.
     store1.db.exec(`
+      PRAGMA user_version = 10;
       DROP TABLE quick_actions;
       CREATE TABLE quick_actions (
         id TEXT PRIMARY KEY,

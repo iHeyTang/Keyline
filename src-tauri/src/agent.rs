@@ -891,6 +891,20 @@ const DAEMON_MANIFEST_FILENAME: &str = "agent-daemon.json";
 #[cfg(unix)]
 const DAEMON_SOCKET_FILENAME: &str = "agent-daemon.sock";
 #[cfg(unix)]
+const DAEMON_STARTUP_ERROR_FILENAME: &str = "daemon-startup-error.json";
+
+#[cfg(unix)]
+fn read_daemon_startup_error(data_dir: &std::path::Path) -> Option<String> {
+    let raw = fs::read_to_string(data_dir.join(DAEMON_STARTUP_ERROR_FILENAME)).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    let msg = parsed.get("message")?.as_str()?.trim();
+    if msg.is_empty() {
+        None
+    } else {
+        Some(msg.to_owned())
+    }
+}
+#[cfg(unix)]
 const DAEMON_PROTOCOL_VERSION: u64 = 1;
 
 #[cfg(unix)]
@@ -1096,6 +1110,7 @@ impl Worker {
         }
 
         // 2. Spawn a fresh detached daemon running from the content-addressed runtime snapshot.
+        let _ = fs::remove_file(data_dir.join(DAEMON_STARTUP_ERROR_FILENAME));
         let socket_path = resolve_daemon_socket_path(&data_dir)?;
         let mut command = Command::new(&staged.node_path);
         command
@@ -1147,6 +1162,9 @@ impl Worker {
         let mut connected: Option<UnixStream> = None;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
+                if let Some(detail) = read_daemon_startup_error(&data_dir) {
+                    return Err(detail);
+                }
                 return Err(start_error().into());
             }
             if let Some(manifest) = read_daemon_manifest(&data_dir) {

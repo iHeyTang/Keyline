@@ -550,6 +550,7 @@ test("legacy SQLite approval_requests schema upgrades cleanly to accept capabili
       created_at INTEGER NOT NULL,
       resolved_at INTEGER
     ) STRICT;
+    PRAGMA user_version = 10;
   `);
   db.close();
 

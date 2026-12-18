@@ -432,7 +432,6 @@ export class ProjectWikiVersionStore {
       CREATE INDEX IF NOT EXISTS idx_task_wiki_watermarks_task
         ON task_wiki_watermarks(root_task_id, project_id);
     `);
-    this.migrateLegacyWikiTrustLevels();
   }
 
   /**
@@ -440,10 +439,10 @@ export class ProjectWikiVersionStore {
    * and before staged `wiki_trust_guard` proposal approvals were stored at L2.
    * Only downgrades false-L3 initial external baselines and trust-guard proposal merges, then
    * recomputes affected file heads so genuine manual user edits remain L3-protected.
-   * Uses a SAVEPOINT so it succeeds both inside `AgentStore`'s outer startup transaction
-   * and when `ProjectWikiVersionStore.initialize()` is invoked standalone.
+   * Called exclusively by `packages/agent/migrations/` inside the MigrationRunner-owned transaction
+   * (no nested BEGIN/COMMIT).
    */
-  private migrateLegacyWikiTrustLevels(): void {
+  migrateLegacyWikiTrustLevelsInCurrentTx(): void {
     const legacyInitialRevs = this.db
       .prepare(
         `SELECT r.id
@@ -543,100 +542,86 @@ export class ProjectWikiVersionStore {
       "SELECT project_id, relative_path FROM wiki_file_changes WHERE revision_id = ?",
     );
 
-    // Use a SAVEPOINT instead of BEGIN IMMEDIATE because initialize() runs inside
-    // AgentStore's outer startup transaction (and may also be called standalone).
-    this.db.exec("SAVEPOINT wiki_legacy_trust_migration");
-    try {
-      const updateInitialRev = this.db.prepare(
-        "UPDATE wiki_revisions SET trust_level = 1, reason = '首次补记已有资料库文件基线' WHERE id = ?",
-      );
-      for (const row of legacyInitialRevs) {
-        updateInitialRev.run(row.id);
-        const touched = collectTouched.all(row.id) as Array<{ project_id: string; relative_path: string }>;
-        for (const t of touched) {
-          affectedFiles.set(`${t.project_id}::${t.relative_path}`, {
-            projectId: t.project_id,
-            relativePath: t.relative_path,
-          });
-        }
+    const updateInitialRev = this.db.prepare(
+      "UPDATE wiki_revisions SET trust_level = 1, reason = '首次补记已有资料库文件基线' WHERE id = ?",
+    );
+    for (const row of legacyInitialRevs) {
+      updateInitialRev.run(row.id);
+      const touched = collectTouched.all(row.id) as Array<{ project_id: string; relative_path: string }>;
+      for (const t of touched) {
+        affectedFiles.set(`${t.project_id}::${t.relative_path}`, {
+          projectId: t.project_id,
+          relativePath: t.relative_path,
+        });
       }
+    }
 
-      const updateApprovalRev = this.db.prepare(
-        "UPDATE wiki_revisions SET trust_level = 2 WHERE id = ?",
-      );
-      for (const revId of legacyApprovalRevIds) {
-        updateApprovalRev.run(revId);
-        const touched = collectTouched.all(revId) as Array<{ project_id: string; relative_path: string }>;
-        for (const t of touched) {
-          affectedFiles.set(`${t.project_id}::${t.relative_path}`, {
-            projectId: t.project_id,
-            relativePath: t.relative_path,
-          });
-        }
+    const updateApprovalRev = this.db.prepare(
+      "UPDATE wiki_revisions SET trust_level = 2 WHERE id = ?",
+    );
+    for (const revId of legacyApprovalRevIds) {
+      updateApprovalRev.run(revId);
+      const touched = collectTouched.all(revId) as Array<{ project_id: string; relative_path: string }>;
+      for (const t of touched) {
+        affectedFiles.set(`${t.project_id}::${t.relative_path}`, {
+          projectId: t.project_id,
+          relativePath: t.relative_path,
+        });
       }
+    }
 
-      const loadFileChanges = this.db.prepare(
-        `SELECT c.op, c.file_kind, c.prev_blob_hash, c.next_blob_hash, r.trust_level
-         FROM wiki_file_changes c
-         JOIN wiki_revisions r ON r.id = c.revision_id
-         WHERE c.project_id = ? AND c.relative_path = ?
-         ORDER BY c.seq ASC, c.rowid ASC`,
-      );
-      const updateHead = this.db.prepare(
-        `UPDATE wiki_file_heads
-         SET trust_level = ?, locked_headings_json = ?
-         WHERE project_id = ? AND relative_path = ? AND deleted = 0`,
-      );
+    const loadFileChanges = this.db.prepare(
+      `SELECT c.op, c.file_kind, c.prev_blob_hash, c.next_blob_hash, r.trust_level
+       FROM wiki_file_changes c
+       JOIN wiki_revisions r ON r.id = c.revision_id
+       WHERE c.project_id = ? AND c.relative_path = ?
+       ORDER BY c.seq ASC, c.rowid ASC`,
+    );
+    const updateHead = this.db.prepare(
+      `UPDATE wiki_file_heads
+       SET trust_level = ?, locked_headings_json = ?
+       WHERE project_id = ? AND relative_path = ? AND deleted = 0`,
+    );
 
-      for (const { projectId, relativePath } of affectedFiles.values()) {
-        const head = this.getFileHead(projectId, relativePath);
-        if (!head || head.deleted) continue;
-        const changes = loadFileChanges.all(projectId, relativePath) as Array<{
-          op: string;
-          file_kind: string;
-          prev_blob_hash: string | null;
-          next_blob_hash: string | null;
-          trust_level: number;
-        }>;
-        if (changes.length === 0) continue;
+    for (const { projectId, relativePath } of affectedFiles.values()) {
+      const head = this.getFileHead(projectId, relativePath);
+      if (!head || head.deleted) continue;
+      const changes = loadFileChanges.all(projectId, relativePath) as Array<{
+        op: string;
+        file_kind: string;
+        prev_blob_hash: string | null;
+        next_blob_hash: string | null;
+        trust_level: number;
+      }>;
+      if (changes.length === 0) continue;
 
-        let rebuiltTrust: WikiTrustLevel = 1;
-        let rebuiltLocked: string[] = [];
-        for (const ch of changes) {
-          const revTrust = (Number(ch.trust_level) === 1 ? 1 : Number(ch.trust_level) === 3 ? 3 : 2) as WikiTrustLevel;
-          if (ch.op === "delete") {
-            rebuiltTrust = revTrust;
+      let rebuiltTrust: WikiTrustLevel = 1;
+      let rebuiltLocked: string[] = [];
+      for (const ch of changes) {
+        const revTrust = (Number(ch.trust_level) === 1 ? 1 : Number(ch.trust_level) === 3 ? 3 : 2) as WikiTrustLevel;
+        if (ch.op === "delete") {
+          rebuiltTrust = revTrust;
+          rebuiltLocked = [];
+          continue;
+        }
+        if (ch.op === "create" || ch.op === "update") {
+          rebuiltTrust = Math.max(rebuiltTrust, revTrust) as WikiTrustLevel;
+          if (ch.file_kind === "markdown") {
+            const prevText = ch.prev_blob_hash ? (this.getBlobText(ch.prev_blob_hash).text ?? null) : null;
+            const nextText = ch.next_blob_hash ? (this.getBlobText(ch.next_blob_hash).text ?? null) : null;
+            rebuiltLocked = computeUpdatedLockedHeadings({
+              prevLocked: rebuiltLocked,
+              beforeText: prevText,
+              afterText: nextText,
+              trustLevel: revTrust,
+              op: ch.op as WikiFileChangeOp,
+            });
+          } else {
             rebuiltLocked = [];
-            continue;
-          }
-          if (ch.op === "create" || ch.op === "update") {
-            rebuiltTrust = Math.max(rebuiltTrust, revTrust) as WikiTrustLevel;
-            if (ch.file_kind === "markdown") {
-              const prevText = ch.prev_blob_hash ? (this.getBlobText(ch.prev_blob_hash).text ?? null) : null;
-              const nextText = ch.next_blob_hash ? (this.getBlobText(ch.next_blob_hash).text ?? null) : null;
-              rebuiltLocked = computeUpdatedLockedHeadings({
-                prevLocked: rebuiltLocked,
-                beforeText: prevText,
-                afterText: nextText,
-                trustLevel: revTrust,
-                op: ch.op as WikiFileChangeOp,
-              });
-            } else {
-              rebuiltLocked = [];
-            }
           }
         }
-        updateHead.run(rebuiltTrust, JSON.stringify(rebuiltLocked), projectId, relativePath);
       }
-
-      this.db.exec("RELEASE SAVEPOINT wiki_legacy_trust_migration");
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK TO SAVEPOINT wiki_legacy_trust_migration; RELEASE SAVEPOINT wiki_legacy_trust_migration;");
-      } catch {
-        // Ignore rollback error
-      }
-      throw error;
+      updateHead.run(rebuiltTrust, JSON.stringify(rebuiltLocked), projectId, relativePath);
     }
   }
 

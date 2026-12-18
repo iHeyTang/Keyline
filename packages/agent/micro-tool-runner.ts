@@ -18,6 +18,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { normalizeA2UIResponse, type A2UIEffect, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
+import { assertAppVersionCompatible } from "./version-compat.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 import {
   buildChecksumsDocument,
@@ -399,6 +400,11 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
   const version = typeof raw.version === "string" && raw.version.trim()
     ? boundText(raw.version.trim(), 32)
     : "1.0.0";
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== 1 && raw.schemaVersion !== 2) {
+    throw new Error(
+      `小工具「${title}」需要更新版本的 Keyline（不支持 schemaVersion: ${String(raw.schemaVersion)}，当前最高支持 v2），请先升级 Keyline 后再导入。`,
+    );
+  }
   const schemaVersion: 1 | 2 | undefined = raw.schemaVersion === 2
     ? 2
     : raw.schemaVersion === 1
@@ -472,6 +478,14 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
   if (isPlainObject(raw.engines) && typeof raw.engines.keyline === "string" && raw.engines.keyline.trim()) {
     engines = { keyline: boundText(raw.engines.keyline.trim(), 32) };
   }
+  const minAppVersion = typeof raw.minAppVersion === "string" && raw.minAppVersion.trim()
+    ? boundText(raw.minAppVersion.trim(), 32)
+    : undefined;
+  assertAppVersionCompatible({
+    minAppVersion,
+    enginesKeyline: engines?.keyline,
+    itemLabel: title,
+  });
 
   const entry = typeof raw.entry === "string" && raw.entry.trim() ? raw.entry.trim() : "command.mjs";
   if (!safeRelativePath(entry) || !/\.(?:mjs|js|cjs)$/i.test(entry)) {

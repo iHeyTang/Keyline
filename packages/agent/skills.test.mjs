@@ -199,6 +199,7 @@ test("auto-migrates legacy DB-only custom skills to disk directories and scaffol
 
   const store = new SkillStore(db, managedDir);
   store.initialize();
+  store.migrateDbOnlySkillsToDisk();
   assert.ok(existsSync(join(managedDir, "legacy-flow", "SKILL.md")));
   const migrated = store.get("legacy-flow");
   assert.equal(migrated.fileCount, 1);

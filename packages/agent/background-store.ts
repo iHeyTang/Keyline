@@ -448,86 +448,84 @@ export class BackgroundStore {
   initialize() {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS task_schedules (
-        id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, text TEXT NOT NULL,
-        starts_at INTEGER NOT NULL, time_zone TEXT NOT NULL, cadence TEXT NOT NULL,
-        enabled INTEGER NOT NULL, next_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        starts_at INTEGER NOT NULL,
+        time_zone TEXT NOT NULL,
+        cadence TEXT NOT NULL,
+        enabled INTEGER NOT NULL,
+        next_at INTEGER,
+        channel_id TEXT,
+        target_agent_id TEXT,
+        workflow_mode TEXT NOT NULL DEFAULT 'single',
+        require_approval_on_write INTEGER NOT NULL DEFAULT 1,
+        org_id TEXT,
+        project_id TEXT,
+        playbook_id TEXT,
+        tool_id TEXT,
+        tool_input_json TEXT,
+        tool_gate_mode TEXT,
+        notify_connector_binding_id TEXT,
+        notify_external_chat_id TEXT,
+        only_notify_on_change INTEGER NOT NULL DEFAULT 0,
+        last_result_hash TEXT,
+        last_tool_output_hash TEXT,
+        last_skipped_unchanged_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS background_tasks (
-        id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, text TEXT NOT NULL,
-        attachments TEXT NOT NULL, status TEXT NOT NULL, run_id TEXT REFERENCES runs(id),
-        source_run_id TEXT REFERENCES runs(id), schedule_id TEXT, scheduled_at INTEGER,
-        error TEXT, finished_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        mode TEXT, source_message_id TEXT
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        attachments TEXT NOT NULL,
+        status TEXT NOT NULL,
+        run_id TEXT REFERENCES runs(id),
+        source_run_id TEXT REFERENCES runs(id),
+        schedule_id TEXT,
+        scheduled_at INTEGER,
+        error TEXT,
+        finished_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        mode TEXT,
+        source_message_id TEXT,
+        channel_id TEXT,
+        assignee_agent_id TEXT,
+        creator_agent_id TEXT,
+        reviewer_agent_id TEXT,
+        parent_task_id TEXT,
+        workspace_mode TEXT NOT NULL DEFAULT 'isolated_dir',
+        workspace_path TEXT,
+        review_round INTEGER NOT NULL DEFAULT 0,
+        max_review_rounds INTEGER NOT NULL DEFAULT 3,
+        priority INTEGER NOT NULL DEFAULT 0,
+        task_kind TEXT NOT NULL DEFAULT 'matter',
+        root_task_id TEXT,
+        owner_agent_id TEXT,
+        collaborator_ids_json TEXT NOT NULL DEFAULT '[]',
+        matter_phase TEXT,
+        progress_done INTEGER NOT NULL DEFAULT 0,
+        progress_total INTEGER NOT NULL DEFAULT 0,
+        recovery_attempts INTEGER NOT NULL DEFAULT 0,
+        max_recovery_attempts INTEGER NOT NULL DEFAULT 3,
+        boss_summary TEXT,
+        org_id TEXT,
+        project_id TEXT,
+        execution_safety_mode TEXT,
+        disposition TEXT,
+        last_delivered_at INTEGER,
+        last_viewed_at INTEGER,
+        closed_at INTEGER,
+        waiting_meta_json TEXT,
+        handoff_brief_json TEXT,
+        working_ledger_json TEXT,
+        runtime_provider_id TEXT,
+        title_source TEXT
       ) STRICT;
-      CREATE INDEX IF NOT EXISTS background_tasks_queue_idx ON background_tasks(status, updated_at);
-      CREATE INDEX IF NOT EXISTS background_tasks_run_idx ON background_tasks(run_id);
-      CREATE INDEX IF NOT EXISTS background_tasks_source_idx ON background_tasks(source_run_id);
-      CREATE INDEX IF NOT EXISTS background_tasks_updated_idx ON background_tasks(updated_at);
-      CREATE INDEX IF NOT EXISTS task_schedules_due_idx ON task_schedules(enabled, next_at);
-    `);
-    const columns = this.db.prepare("PRAGMA table_info(background_tasks)").all();
-    if (!columns.some(({ name }) => name === "mode")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN mode TEXT");
-    if (!columns.some(({ name }) => name === "source_message_id")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN source_message_id TEXT");
-    const taskV2Columns: [string, string][] = [
-      ["channel_id", "TEXT"],
-      ["assignee_agent_id", "TEXT"],
-      ["creator_agent_id", "TEXT"],
-      ["reviewer_agent_id", "TEXT"],
-      ["parent_task_id", "TEXT"],
-      ["workspace_mode", "TEXT NOT NULL DEFAULT 'isolated_dir'"],
-      ["workspace_path", "TEXT"],
-      ["review_round", "INTEGER NOT NULL DEFAULT 0"],
-      ["max_review_rounds", "INTEGER NOT NULL DEFAULT 3"],
-      ["priority", "INTEGER NOT NULL DEFAULT 0"],
-      ["task_kind", "TEXT NOT NULL DEFAULT 'matter'"],
-      ["root_task_id", "TEXT"],
-      ["owner_agent_id", "TEXT"],
-      ["collaborator_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
-      ["matter_phase", "TEXT"],
-      ["progress_done", "INTEGER NOT NULL DEFAULT 0"],
-      ["progress_total", "INTEGER NOT NULL DEFAULT 0"],
-      ["recovery_attempts", "INTEGER NOT NULL DEFAULT 0"],
-      ["max_recovery_attempts", "INTEGER NOT NULL DEFAULT 3"],
-      ["boss_summary", "TEXT"],
-      ["org_id", "TEXT"],
-      ["project_id", "TEXT"],
-      ["execution_safety_mode", "TEXT"],
-      ["disposition", "TEXT"],
-      ["last_delivered_at", "INTEGER"],
-      ["last_viewed_at", "INTEGER"],
-      ["closed_at", "INTEGER"],
-      ["waiting_meta_json", "TEXT"],
-      ["handoff_brief_json", "TEXT"],
-      ["working_ledger_json", "TEXT"],
-      ["runtime_provider_id", "TEXT"],
-      ["title_source", "TEXT"],
-    ];
-    for (const [col, def] of taskV2Columns) {
-      if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
-    }
-    const scheduleCols = this.db.prepare("PRAGMA table_info(task_schedules)").all();
-    const scheduleV2Columns: [string, string][] = [
-      ["channel_id", "TEXT"],
-      ["target_agent_id", "TEXT"],
-      ["workflow_mode", "TEXT NOT NULL DEFAULT 'single'"],
-      ["require_approval_on_write", "INTEGER NOT NULL DEFAULT 1"],
-      ["org_id", "TEXT"],
-      ["project_id", "TEXT"],
-      ["playbook_id", "TEXT"],
-      ["tool_id", "TEXT"],
-      ["tool_input_json", "TEXT"],
-      ["tool_gate_mode", "TEXT"],
-      ["notify_connector_binding_id", "TEXT"],
-      ["notify_external_chat_id", "TEXT"],
-      ["only_notify_on_change", "INTEGER NOT NULL DEFAULT 0"],
-      ["last_result_hash", "TEXT"],
-      ["last_tool_output_hash", "TEXT"],
-      ["last_skipped_unchanged_at", "INTEGER"],
-    ];
-    for (const [col, def] of scheduleV2Columns) {
-      if (!scheduleCols.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE task_schedules ADD COLUMN ${col} ${def}`);
-    }
-    this.db.exec(`
       CREATE TABLE IF NOT EXISTS folder_watchers (
         id TEXT PRIMARY KEY,
         org_id TEXT,
@@ -540,6 +538,7 @@ export class BackgroundStore {
         prompt_template TEXT NOT NULL,
         playbook_id TEXT,
         tool_id TEXT,
+        tool_gate_mode TEXT,
         target_agent_id TEXT,
         channel_id TEXT,
         notify_connector_binding_id TEXT,
@@ -552,20 +551,6 @@ export class BackgroundStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
-      CREATE INDEX IF NOT EXISTS folder_watchers_org_idx ON folder_watchers(org_id, enabled, updated_at DESC);
-    `);
-    const watcherCols = this.db.prepare("PRAGMA table_info(folder_watchers)").all();
-    const watcherV2Columns: [string, string][] = [
-      ["project_id", "TEXT"],
-      ["recursive", "INTEGER NOT NULL DEFAULT 0"],
-      ["glob_pattern", "TEXT"],
-      ["tool_id", "TEXT"],
-      ["tool_gate_mode", "TEXT"],
-    ];
-    for (const [col, def] of watcherV2Columns) {
-      if (!watcherCols.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE folder_watchers ADD COLUMN ${col} ${def}`);
-    }
-    this.db.exec(`
       CREATE TABLE IF NOT EXISTS github_watchers (
         id TEXT PRIMARY KEY,
         org_id TEXT,
@@ -594,6 +579,12 @@ export class BackgroundStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
+      CREATE INDEX IF NOT EXISTS background_tasks_queue_idx ON background_tasks(status, updated_at);
+      CREATE INDEX IF NOT EXISTS background_tasks_run_idx ON background_tasks(run_id);
+      CREATE INDEX IF NOT EXISTS background_tasks_source_idx ON background_tasks(source_run_id);
+      CREATE INDEX IF NOT EXISTS background_tasks_updated_idx ON background_tasks(updated_at);
+      CREATE INDEX IF NOT EXISTS task_schedules_due_idx ON task_schedules(enabled, next_at);
+      CREATE INDEX IF NOT EXISTS folder_watchers_org_idx ON folder_watchers(org_id, enabled, updated_at DESC);
       CREATE INDEX IF NOT EXISTS github_watchers_org_idx ON github_watchers(org_id, enabled, updated_at DESC);
       CREATE INDEX IF NOT EXISTS github_watchers_endpoint_idx ON github_watchers(endpoint_id);
       CREATE INDEX IF NOT EXISTS background_tasks_org_idx ON background_tasks(org_id, task_kind, updated_at DESC);
@@ -601,21 +592,12 @@ export class BackgroundStore {
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS background_tasks_assignee_idx ON background_tasks(assignee_agent_id, status);
       CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
-      DROP INDEX IF EXISTS background_tasks_goal_idx;
       CREATE INDEX IF NOT EXISTS background_tasks_kind_root_idx ON background_tasks(task_kind, root_task_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_owner_idx ON background_tasks(owner_agent_id, matter_phase);
       CREATE INDEX IF NOT EXISTS background_tasks_disposition_idx ON background_tasks(org_id, task_kind, disposition, updated_at DESC);
       CREATE INDEX IF NOT EXISTS task_schedules_org_idx ON task_schedules(org_id, enabled, next_at);
       CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
     `);
-    // Earlier discussion replies could take ownership of the original task record.
-    this.db.exec(`UPDATE background_tasks
-      SET run_id = source.id, status = source.status, error = source.error,
-        finished_at = CASE WHEN source.status = 'running' THEN NULL ELSE source.updated_at END
-      FROM runs source
-      WHERE ${DISCUSSION_ONLY} AND background_tasks.run_id IS NOT source.id
-        AND source.id = COALESCE(background_tasks.source_run_id,
-          (SELECT run_id FROM messages WHERE id = background_tasks.source_message_id))`);
   }
 
   task(id: string) {

@@ -1,4 +1,4 @@
-import type { KeylineCloudService } from "./keyline-cloud.ts";
+import { buildCloudClientHeaders, type KeylineCloudService } from "./keyline-cloud.ts";
 import type {
   KpackCategory,
   KpackCounts,
@@ -120,16 +120,22 @@ export class TemplateMarketplaceClient {
     opts: { method?: string; auth?: "none" | "optional" | "required"; body?: unknown; timeoutMs?: number } = {},
   ): Promise<T> {
     const authMode = opts.auth ?? "optional";
+    if (path.startsWith("/v1/spaces/")) {
+      this.cloud.assertCapability?.("spaces.v1", "空间私有资料库");
+    }
     if (authMode === "required") {
       return this.cloud.authenticatedJson<T>(path, {
         method: opts.method ?? "GET",
         ...(opts.body !== undefined ? { body: opts.body } : {}),
       });
     }
-    const headers: Record<string, string> = {
+    const extraHeaders: Record<string, string> = {
       ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
       ...(authMode === "optional" ? await this.optionalAuthHeaders() : {}),
     };
+    const headers: Record<string, string> = this.cloud.getClientHeaders
+      ? this.cloud.getClientHeaders(extraHeaders)
+      : buildCloudClientHeaders(extraHeaders);
     const url = `${this.getBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
     const res = await this.fetchImpl(url, {
       method: opts.method ?? "GET",
@@ -240,9 +246,15 @@ export class TemplateMarketplaceClient {
     const spaceId = opts?.spaceId?.trim();
     const qs = opts?.trackInstall === false ? "?track=0" : "";
     try {
-      const headers = spaceId
+      if (spaceId) {
+        this.cloud.assertCapability?.("spaces.v1", "空间私有资料库");
+      }
+      const authHeaders = spaceId
         ? { authorization: `Bearer ${await this.cloud.getValidAccessToken()}` }
         : await this.optionalAuthHeaders();
+      const headers = this.cloud.getClientHeaders
+        ? this.cloud.getClientHeaders(authHeaders)
+        : buildCloudClientHeaders(authHeaders);
       const url = spaceId
         ? `${this.getBaseUrl()}/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(clean)}/download${qs}`
         : `${this.getBaseUrl()}/v1/marketplace/templates/${encodeURIComponent(clean)}/download${qs}`;

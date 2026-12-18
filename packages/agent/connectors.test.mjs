@@ -3306,6 +3306,7 @@ describe("Partner Multi-Platform Connectors", () => {
       // 4. Legacy DB rows with source_kind='group' & trust_scope='owner' are healed automatically on reopen
       store.db.prepare("UPDATE external_channel_links SET trust_scope = 'owner' WHERE channel_id = ?")
         .run(triggered[0].channelLink.channelId);
+      store.db.exec("PRAGMA user_version = 10;");
     } finally {
       manager.close();
       store.close();

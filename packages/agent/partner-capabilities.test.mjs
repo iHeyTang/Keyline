@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { ensureLegacyColumnsForExistingTables } from "./migrations/index.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
@@ -156,6 +157,7 @@ test("legacy mcp_servers table without env_json / headers_json migrates cleanly"
     VALUES ('legacy-srv', 'Legacy Server', 'stdio', 'npx', 1, 1);
   `);
 
+  ensureLegacyColumnsForExistingTables(db);
   const ws = new WorkspaceStore(db, dir);
   ws.initialize();
   const list = ws.listMcpServers();

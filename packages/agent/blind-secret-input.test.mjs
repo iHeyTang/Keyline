@@ -688,6 +688,7 @@ test("legacy SQLite approval_requests schema upgrades cleanly to accept secret_i
       created_at INTEGER NOT NULL,
       resolved_at INTEGER
     ) STRICT;
+    PRAGMA user_version = 10;
   `);
   rawDb.close();
 

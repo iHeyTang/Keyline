@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
+import { runLegacyTableRebuildsFkOff } from "./migrations/index.ts";
 import { SkillSyncService, extractZipSafely, parseGitSkillLocation, parseSkillHubLocation } from "./skill-sync.ts";
 import { SkillStore } from "./skills.ts";
 import { AgentStore } from "./store.ts";
@@ -257,6 +258,7 @@ test("SkillStore ships only Keyline built-in skills by default and preserves pre
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
 
+  runLegacyTableRebuildsFkOff(db);
   const store = new SkillStore(db, managedDir);
   store.initialize();
 
@@ -341,6 +343,7 @@ test("attachDetectedLocalProvenance automatically recognizes GitHub/Git origin f
 
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
+  runLegacyTableRebuildsFkOff(db);
   const store = new SkillStore(db, managedDir);
   store.initialize();
   const sync = new SkillSyncService(store, cacheDir, { allowFileScheme: true });
@@ -478,6 +481,7 @@ test("SkillSyncService integrates SkillHub search, ZIP install, _meta.json auto-
     bundled_preset INTEGER NOT NULL DEFAULT 0 CHECK(bundled_preset IN (0, 1))
   ) STRICT`);
 
+  runLegacyTableRebuildsFkOff(db);
   const store = new SkillStore(db, managedDir);
   store.initialize();
   const sync = new SkillSyncService(store, cacheDir, { skillHubBaseUrl: baseUrl });

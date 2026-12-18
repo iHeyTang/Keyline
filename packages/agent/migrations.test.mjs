@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import {
+  DatabaseSchemaTooNewError,
+  LATEST_LOCAL_SCHEMA_VERSION,
+  MAX_PRE_MIGRATION_BACKUPS,
+  PRE_MIGRATION_BACKUP_DIR_NAME,
+} from "./migrations/index.ts";
+import { AgentStore } from "./store.ts";
+
+function makeTempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-migrations-gate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("fresh AgentStore bootstraps latest schema cleanly with zero pre-migration backups and full metadata", (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  try {
+    assert.equal(store.migrationReport.isFreshDb, true);
+    assert.equal(store.migrationReport.fromVersion, 0);
+    assert.equal(store.migrationReport.toVersion, LATEST_LOCAL_SCHEMA_VERSION);
+    assert.equal(store.migrationReport.backupPath, undefined);
+
+    const userVer = Number(store.db.prepare("PRAGMA user_version").get().user_version);
+    assert.equal(userVer, LATEST_LOCAL_SCHEMA_VERSION);
+
+    const appliedRows = store.db.prepare("SELECT version FROM schema_migrations ORDER BY version ASC").all();
+    assert.equal(appliedRows.length, LATEST_LOCAL_SCHEMA_VERSION);
+    assert.equal(appliedRows[appliedRows.length - 1].version, LATEST_LOCAL_SCHEMA_VERSION);
+
+    const metaRows = Object.fromEntries(
+      store.db.prepare("SELECT key, value FROM schema_meta").all().map((r) => [r.key, r.value]),
+    );
+    assert.equal(metaRows.schema_version, String(LATEST_LOCAL_SCHEMA_VERSION));
+    assert.ok(metaRows.app_version && metaRows.app_version.length > 0);
+  } finally {
+    store.close();
+  }
+
+  // Second open must be a zero-migration fast path with no backups created
+  const reopened = new AgentStore(dir);
+  try {
+    assert.equal(reopened.migrationReport.isFreshDb, false);
+    assert.deepEqual(reopened.migrationReport.appliedVersions, []);
+    assert.equal(reopened.migrationReport.backupPath, undefined);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("strict downgrade guard blocks opening DB newer than supported version via user_version, schema_migrations, or schema_meta", (t) => {
+  for (const mode of ["user_version", "schema_migrations", "schema_meta"]) {
+    const dir = makeTempDir(t);
+    const seed = new AgentStore(dir);
+    seed.close();
+
+    const dbPath = join(dir, "agent.sqlite");
+    const raw = new DatabaseSync(dbPath);
+    const futureVersion = LATEST_LOCAL_SCHEMA_VERSION + 2;
+    if (mode === "user_version") {
+      raw.exec(`PRAGMA user_version = ${futureVersion};`);
+    } else if (mode === "schema_migrations") {
+      raw.prepare("INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)")
+        .run(futureVersion, "0099_future_feature", "deadbeef", Date.now());
+    } else {
+      raw.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
+        .run(String(futureVersion));
+      raw.prepare("UPDATE schema_meta SET value = ? WHERE key = 'app_version'")
+        .run("9.9.0");
+    }
+    raw.close();
+
+    const backupDir = join(dir, PRE_MIGRATION_BACKUP_DIR_NAME);
+    assert.throws(
+      () => new AgentStore(dir),
+      (err) => {
+        assert.ok(err instanceof DatabaseSchemaTooNewError, `expected DatabaseSchemaTooNewError for ${mode}`);
+        assert.equal(err.code, "DB_SCHEMA_TOO_NEW");
+        assert.equal(err.dbVersion, futureVersion);
+        assert.equal(err.supportedVersion, LATEST_LOCAL_SCHEMA_VERSION);
+        assert.match(err.message, /请升级到最新版 Keyline/);
+        if (mode === "schema_meta") {
+          assert.equal(err.dbAppVersion, "9.9.0");
+          assert.match(err.message, /9\.9\.0/);
+        }
+        return true;
+      },
+    );
+
+    // Must not create a backup or alter the database when blocked by downgrade guard
+    let backupEntries = [];
+    try { backupEntries = readdirSync(backupDir); } catch { backupEntries = []; }
+    assert.equal(backupEntries.length, 0);
+  }
+});
+
+test("upgrading an existing pre-v11 database creates a rolling pre-migration backup (capped at 3) and passes FK check", (t) => {
+  const dir = makeTempDir(t);
+  const dbPath = join(dir, "agent.sqlite");
+  const at = 1_700_000_000_000;
+
+  // Build a realistic legacy v10 DB with pre-skillhub table, pre-secret_input approvals, and missing cloud_space_id
+  const initial = new AgentStore(dir);
+  const org = initial.workspace.upsertOrganization({ name: "老版本工作区", activate: true }, at);
+  initial.workspace.upsertAgent({ orgId: org.id, name: "老伙伴" }, at + 1);
+  initial.close();
+
+  const backupDir = join(dir, PRE_MIGRATION_BACKUP_DIR_NAME);
+  for (let i = 0; i < MAX_PRE_MIGRATION_BACKUPS + 2; i += 1) {
+    const raw = new DatabaseSync(dbPath);
+    raw.exec("PRAGMA user_version = 10;");
+    raw.exec("DROP TABLE IF EXISTS schema_migrations;");
+    raw.exec("DROP TABLE IF EXISTS schema_meta;");
+    raw.close();
+
+    const upgraded = new AgentStore(dir);
+    try {
+      assert.equal(upgraded.migrationReport.isFreshDb, false);
+      assert.ok(upgraded.migrationReport.appliedVersions.includes(LATEST_LOCAL_SCHEMA_VERSION));
+      assert.ok(upgraded.migrationReport.backupPath);
+      assert.equal(upgraded.db.prepare("PRAGMA foreign_key_check").all().length, 0);
+      assert.equal(upgraded.workspace.findOrganization(org.id)?.name, "老版本工作区");
+    } finally {
+      upgraded.close();
+    }
+  }
+
+  const backups = readdirSync(backupDir).filter((f) => f.endsWith(".sqlite"));
+  assert.equal(backups.length, MAX_PRE_MIGRATION_BACKUPS);
+});
+
+test("architecture guardrail: no sub-store initialize() runs ALTER TABLE or starts a nested BEGIN transaction", () => {
+  const storeFiles = [
+    "background-store.ts",
+    "workspace-store.ts",
+    "memory.ts",
+    "skills.ts",
+    "project-wiki-versions.ts",
+    "connectors/connector-store.ts",
+    "audit-store.ts",
+    "web-watcher.ts",
+    "async-wakeup-manager.ts",
+    "signal-flow-store.ts",
+    "staged-action-store.ts",
+    "fts-search.ts",
+  ];
+  const baseDir = new URL("./", import.meta.url).pathname;
+  for (const rel of storeFiles) {
+    const src = readFileSync(join(baseDir, rel), "utf8");
+    const initStart = src.indexOf("initialize(");
+    assert.ok(initStart >= 0, `${rel} must define initialize()`);
+    // Inspect the body of initialize() up to the next 2-space indented method header
+    const afterInit = src.slice(initStart);
+    const nextMethodMatch = afterInit.slice(20).match(/\n  (?:private |public |protected |async )?[a-zA-Z0-9_]+\(/);
+    const initBody = nextMethodMatch ? afterInit.slice(0, 20 + nextMethodMatch.index) : afterInit;
+    assert.doesNotMatch(initBody, /ALTER TABLE/i, `${rel} initialize() must not run ALTER TABLE — use packages/agent/migrations/`);
+    assert.doesNotMatch(initBody, /BEGIN\s+IMMEDIATE|BEGIN\s+TRANSACTION|"BEGIN"/i, `${rel} initialize() must not start a nested transaction`);
+  }
+});

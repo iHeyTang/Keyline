@@ -17,7 +17,14 @@ import type {
   SyncTombstoneEntityType,
   SyncTombstoneEntry,
 } from "./store.ts";
+import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
 import { sha256Hex } from "./ktool-zip.ts";
+import {
+  checkRemoteSyncCompat,
+  CURRENT_SYNC_MAX_READER_VERSION,
+  CURRENT_SYNC_SCHEMA_VERSION,
+  SyncSchemaTooNewError,
+} from "./sync-compat.ts";
 import {
   ensureToolSourcesRoot,
   importMicroToolPackage,
@@ -216,6 +223,7 @@ export interface WorkspaceSyncRunResult {
   knownDevices?: SyncDeviceSummary[];
   pendingConflicts?: SyncConflictRecord[];
   message: string;
+  errorCode?: string;
   syncedAt: number;
 }
 
@@ -241,7 +249,9 @@ interface SyncManifestFileMeta {
 }
 
 interface DeviceSyncManifestV3 {
-  schemaVersion: 3;
+  schemaVersion: number;
+  minReaderVersion?: number;
+  appVersion?: string;
   app: "keyline";
   deviceId: string;
   deviceName: string;
@@ -1654,23 +1664,41 @@ export async function runWorkspaceByoSync(
       for (const entry of peerManifestEntries) {
         const raw = await driver.read(entry.path);
         if (!raw) continue;
+        let parsed: DeviceSyncManifestV3;
         try {
-          const parsed = JSON.parse(raw.toString("utf8")) as DeviceSyncManifestV3;
-          if (!parsed?.deviceId || parsed.schemaVersion !== 3) continue;
-          discoveredDevices.set(parsed.deviceId, {
+          parsed = JSON.parse(raw.toString("utf8")) as DeviceSyncManifestV3;
+        } catch {
+          continue; /* ignore malformed peer manifest */
+        }
+        if (!parsed?.deviceId) continue;
+        if (parsed.deviceId !== cfg.deviceId) {
+          const compat = checkRemoteSyncCompat({
+            schemaVersion: parsed.schemaVersion,
+            minReaderVersion: parsed.minReaderVersion,
             deviceId: parsed.deviceId,
-            deviceName: parsed.deviceName || parsed.deviceId,
-            platform: parsed.platform || "unknown",
-            arch: parsed.arch || "",
-            updatedAt: Number(parsed.updatedAt) || 0,
-            isCurrentDevice: parsed.deviceId === cfg.deviceId,
-            threadCount: parsed.counts?.threads ?? 0,
-            includesSecrets: Boolean(parsed.includesSecrets),
+            deviceName: parsed.deviceName,
+            appVersion: parsed.appVersion,
           });
-          if (parsed.deviceId !== cfg.deviceId) {
-            peerManifests.push(parsed);
+          if (compat.action === "block_upgrade_required") {
+            throw compat.error;
           }
-        } catch { /* ignore malformed peer manifest */ }
+          if (compat.action === "skip_legacy") continue;
+        } else if (Number(parsed.schemaVersion) < 3) {
+          continue;
+        }
+        discoveredDevices.set(parsed.deviceId, {
+          deviceId: parsed.deviceId,
+          deviceName: parsed.deviceName || parsed.deviceId,
+          platform: parsed.platform || "unknown",
+          arch: parsed.arch || "",
+          updatedAt: Number(parsed.updatedAt) || 0,
+          isCurrentDevice: parsed.deviceId === cfg.deviceId,
+          threadCount: parsed.counts?.threads ?? 0,
+          includesSecrets: Boolean(parsed.includesSecrets),
+        });
+        if (parsed.deviceId !== cfg.deviceId) {
+          peerManifests.push(parsed);
+        }
       }
 
       // Process peers oldest -> newest so latest edits win
@@ -1840,8 +1868,19 @@ export async function runWorkspaceByoSync(
             if (!rawShard) continue;
             stats.downloadedFiles += 1;
             try {
-              const parsed = JSON.parse(rawShard.toString("utf8")) as SyncThreadShardV3;
-              if (!parsed || parsed.schemaVersion !== 3) continue;
+              const parsed = JSON.parse(rawShard.toString("utf8")) as SyncThreadShardV3 & { minReaderVersion?: number };
+              if (!parsed) continue;
+              const shardCompat = checkRemoteSyncCompat({
+                schemaVersion: parsed.schemaVersion,
+                minReaderVersion: parsed.minReaderVersion,
+                deviceId: peer.deviceId,
+                deviceName: peer.deviceName,
+                appVersion: peer.appVersion,
+              });
+              if (shardCompat.action === "block_upgrade_required") {
+                throw shardCompat.error;
+              }
+              if (shardCompat.action === "skip_legacy") continue;
               const filteredShard = filterShardByTombstones(parsed, tombstoneMap);
               const imp: SyncThreadImportResult = store.importSyncThreadShard(filteredShard, {
                 sourceDeviceId: peer.deviceId,
@@ -1854,7 +1893,10 @@ export async function runWorkspaceByoSync(
               stats.importedDocuments += imp.importedDocuments;
               stats.conflictDocuments += imp.conflictDocuments;
               pulled = true;
-            } catch { /* ignore malformed shard */ }
+            } catch (err) {
+              if (err instanceof SyncSchemaTooNewError) throw err;
+              /* ignore malformed shard */
+            }
           }
         }
 
@@ -1929,7 +1971,7 @@ export async function runWorkspaceByoSync(
         const rawPrev = await driver.read(`${myPrefix}manifest.json`);
         if (rawPrev) {
           const parsed = JSON.parse(rawPrev.toString("utf8")) as DeviceSyncManifestV3;
-          if (parsed?.schemaVersion === 3 && parsed.deviceId === cfg.deviceId) {
+          if (Number(parsed?.schemaVersion) >= 3 && parsed.deviceId === cfg.deviceId) {
             prevManifest = parsed;
           }
         }
@@ -2040,7 +2082,9 @@ export async function runWorkspaceByoSync(
 
       if (manifestChanged) {
         const manifest: DeviceSyncManifestV3 = {
-          schemaVersion: 3,
+          schemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+          minReaderVersion: CURRENT_SYNC_MAX_READER_VERSION,
+          appVersion: KEYLINE_APP_VERSION,
           app: "keyline",
           deviceId: cfg.deviceId,
           deviceName: cfg.deviceName,
@@ -2145,6 +2189,7 @@ export async function runWorkspaceByoSync(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const errorCode = err instanceof SyncSchemaTooNewError ? err.code : undefined;
     updateBackupSyncConfig(store, {
       lastSyncAt: now,
       lastSyncDirection: action,
@@ -2161,6 +2206,7 @@ export async function runWorkspaceByoSync(
       pulled,
       stats,
       message: msg,
+      ...(errorCode ? { errorCode } : {}),
       syncedAt: now,
     };
   }
