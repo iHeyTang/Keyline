@@ -210,7 +210,7 @@ export function MobileApprovalCard({
                       {opt.label}
                     </span>
                     {opt.recommended && (
-                      <span className="m-pill is-accent">{tr("推荐", "Recommended")}</span>
+                      <span className="m-pill is-ready">{tr("推荐", "Recommended")}</span>
                     )}
                   </div>
                   {opt.description && (
@@ -239,8 +239,7 @@ export function MobileApprovalCard({
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <button
               type="button"
-              className="m-nav-back-btn"
-              style={{ fontSize: 13, minHeight: 32, padding: "0 2px" }}
+              className="m-text-link-btn"
               onClick={() => setShowNote(true)}
             >
               + {tr("添加说明备注", "Add note")}
@@ -248,8 +247,7 @@ export function MobileApprovalCard({
             {linkedMatterId && onOpenMatter && (
               <button
                 type="button"
-                className="m-nav-back-btn"
-                style={{ fontSize: 13, minHeight: 32, padding: "0 2px" }}
+                className="m-text-link-btn"
                 onClick={() => onOpenMatter(linkedMatterId)}
               >
                 {tr("查看关联任务 →", "Open Task →")}
@@ -263,8 +261,7 @@ export function MobileApprovalCard({
         <div style={{ display: "flex", justifyContent: "flex-end" }}>
           <button
             type="button"
-            className="m-nav-back-btn"
-            style={{ fontSize: 13, minHeight: 32, padding: "0 2px" }}
+            className="m-text-link-btn"
             onClick={() => onOpenMatter(linkedMatterId)}
           >
             {tr("查看关联任务 →", "Open Task →")}

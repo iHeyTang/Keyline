@@ -86,6 +86,18 @@ export function MobileWorkbenchApp() {
 
   const hasPushedPage = Boolean(activeMatterId || activeChat);
 
+  // Sync pushed state to documentElement so root tabs scroll natively (prevents iOS 26 PWA top blur)
+  // while pushed chat/matter pages lock cleanly to visualViewport for soft-keyboard composer tracking.
+  useEffect(() => {
+    document.documentElement.dataset.mobilePushed = hasPushedPage ? "true" : "false";
+    if (!hasPushedPage) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+    return () => {
+      delete document.documentElement.dataset.mobilePushed;
+    };
+  }, [hasPushedPage]);
+
   const handleOpenMatter = useCallback((taskId: string) => {
     setActiveChat(null);
     setActiveMatterId(taskId);
@@ -111,7 +123,7 @@ export function MobileWorkbenchApp() {
     <div className="m-app" data-mobile-pwa="true">
       <div className="m-stage">
         {!hasPushedPage && (
-          <>
+          <div className="m-root-body">
             <MobileConnectionBanner
               wsStatus={store.bridge.wsStatus}
               onlineWorkstationCount={store.onlineWorkstations.length}
@@ -148,7 +160,7 @@ export function MobileWorkbenchApp() {
                 onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
               />
             )}
-          </>
+          </div>
         )}
 
         {activeMatterId && (
@@ -209,7 +221,7 @@ export function MobileWorkbenchApp() {
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                     <span
                       className="m-org-dot"
-                      style={{ width: 10, height: 10, background: org.color || "var(--m-accent)" }}
+                      style={{ width: 9, height: 9, background: org.color || "var(--m-text)" }}
                     />
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {org.name}

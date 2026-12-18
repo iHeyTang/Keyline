@@ -19,131 +19,81 @@ import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import type { BridgeWsStatus } from "../cloud-bridge.ts";
 import {
-  pickAvatarTint,
   sanitizeExternalHref,
   type MobileRootTab,
 } from "./mobile-helpers.ts";
 
 /* ============================================================================
-   Crisp Mobile SVG Icons (20–24px SF-Symbol inspired)
+   Keyline Desktop-Consistent Geometric Icons (Mirrors NavIcon in workspace)
    ============================================================================ */
 
 export function TasksTabIcon({ active }: { active?: boolean }) {
   return (
-    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect
-        x="3.5"
-        y="4"
-        width="17"
-        height="16"
-        rx="4"
-        fill={active ? "currentColor" : "none"}
-        fillOpacity={active ? "0.14" : "0"}
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <path
-        d="M8 9.5l1.6 1.6L12.5 8.2M14.5 9.8h2.5M8 14.8l1.6 1.6 2.9-2.9M14.5 15h2.5"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.2" y="3.2" width="13.6" height="13.6" rx="3.2" />
+      <path d="M6.8 10.1 9 12.3l4.4-4.6" />
     </svg>
   );
 }
 
 export function PartnersTabIcon({ active }: { active?: boolean }) {
   return (
-    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M4.5 11.5c0-4.14 3.36-7 7.5-7s7.5 2.86 7.5 7-3.36 7-7.5 7c-1.17 0-2.28-.23-3.27-.65L5 19.2l1.02-3.04A6.6 6.6 0 0 1 4.5 11.5Z"
-        fill={active ? "currentColor" : "none"}
-        fillOpacity={active ? "0.14" : "0"}
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinejoin="round"
-      />
-      <circle cx="9.2" cy="11.5" r="1.15" fill="currentColor" />
-      <circle cx="12" cy="11.5" r="1.15" fill="currentColor" />
-      <circle cx="14.8" cy="11.5" r="1.15" fill="currentColor" />
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="10" cy="5.2" r="2.3" />
+      <circle cx="4.8" cy="14.2" r="2" />
+      <circle cx="15.2" cy="14.2" r="2" />
+      <path d="M10 7.5v2.6m0 0H4.8v2.1m5.2-2.1h5.2v2.1" />
     </svg>
   );
 }
 
 export function ApprovalsTabIcon({ active }: { active?: boolean }) {
   return (
-    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M12 3.2 5 6.2v5.4c0 4.5 3.05 8.15 7 9.2 3.95-1.05 7-4.7 7-9.2V6.2L12 3.2Z"
-        fill={active ? "currentColor" : "none"}
-        fillOpacity={active ? "0.14" : "0"}
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M9 12.1 11.1 14.2 15.4 9.8"
-        stroke="currentColor"
-        strokeWidth="1.95"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 2.7 4.2 5.2v4.6c0 3.7 2.5 6.8 5.8 7.7 3.3-.9 5.8-4 5.8-7.7V5.2L10 2.7Z" />
+      <path d="M7.4 10.1 9.2 11.9 12.8 8.2" />
     </svg>
   );
 }
 
 export function MeTabIcon({ active }: { active?: boolean }) {
   return (
-    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle
-        cx="12"
-        cy="8.3"
-        r="3.7"
-        fill={active ? "currentColor" : "none"}
-        fillOpacity={active ? "0.14" : "0"}
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <path
-        d="M5 19.2c.85-3.2 3.65-5 7-5s6.15 1.8 7 5"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? "1.9" : "1.65"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="10" cy="6.8" r="3.1" />
+      <path d="M4.2 16.4c.7-2.7 3-4.2 5.8-4.2s5.1 1.5 5.8 4.2" />
     </svg>
   );
 }
 
 export function BackChevronIcon() {
   return (
-    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M15 5.5 8.5 12 15 18.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12.5 4.5 7 10l5.5 5.5" />
     </svg>
   );
 }
 
 export function ChevronRightIcon() {
   return (
-    <svg className="m-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M9.5 6.5 15 12l-5.5 5.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <svg className="m-chevron" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7.5 5 12.5 10 7.5 15" />
     </svg>
   );
 }
 
 export function PlusIcon() {
   return (
-    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true">
+      <path d="M10 4.2v11.6M4.2 10h11.6" />
     </svg>
   );
 }
 
 export function SearchIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="11" cy="11" r="6.8" stroke="currentColor" strokeWidth="2" />
-      <path d="m16.2 16.2 4 4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+      <circle cx="9.1" cy="9.1" r="5.6" />
+      <path d="m13.4 13.4 3.4 3.4" />
     </svg>
   );
 }
@@ -151,100 +101,92 @@ export function SearchIcon() {
 export function RefreshIcon({ spinning }: { spinning?: boolean }) {
   return (
     <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      viewBox="0 0 20 20"
       fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
       style={spinning ? { animation: "m-spin 700ms linear infinite" } : undefined}
     >
-      <path
-        d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15"
-        stroke="currentColor"
-        strokeWidth="1.95"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <path d="M16.2 10A6.2 6.2 0 1 1 14.4 5.6L16.2 7.4M16.2 3.8v3.6h-3.6" />
     </svg>
   );
 }
 
 export function MoreIcon() {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="5.5" cy="12" r="1.75" fill="currentColor" />
-      <circle cx="12" cy="12" r="1.75" fill="currentColor" />
-      <circle cx="18.5" cy="12" r="1.75" fill="currentColor" />
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      <circle cx="4.5" cy="10" r="1.4" />
+      <circle cx="10" cy="10" r="1.4" />
+      <circle cx="15.5" cy="10" r="1.4" />
     </svg>
   );
 }
 
 export function SendArrowIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 19V5.5M6.5 11 12 5.5 17.5 11" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 15.5V4.8M5.5 9.2 10 4.8l4.5 4.4" />
     </svg>
   );
 }
 
 export function StopSquareIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <rect x="6" y="6" width="12" height="12" rx="3" />
+    <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      <rect x="5" y="5" width="10" height="10" rx="2.4" />
     </svg>
   );
 }
 
 export function PaperclipIcon() {
   return (
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M21 11.4 12.1 20.3a5.25 5.25 0 0 1-7.42-7.42l9.2-9.2a3.5 3.5 0 0 1 4.95 4.95l-9.2 9.2a1.75 1.75 0 1 1-2.47-2.48l8.15-8.15"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M17.2 9.4 9.8 16.8a4.2 4.2 0 0 1-5.94-5.94l7.4-7.4a2.8 2.8 0 0 1 3.96 3.96l-7.4 7.4a1.4 1.4 0 1 1-1.98-1.98l6.6-6.6" />
     </svg>
   );
 }
 
 export function CheckIcon() {
   return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="m5.5 12.5 4.3 4.3L18.8 7.8" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m4.8 10.4 3.5 3.5 7-7.2" />
     </svg>
   );
 }
 
 export function ComputerIcon() {
   return (
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="3.5" y="4.5" width="17" height="11.5" rx="2.5" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M2 19h20" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.8" y="3.8" width="14.4" height="9.8" rx="2" />
+      <path d="M2 16.2h16" />
     </svg>
   );
 }
 
 export function FileIcon() {
   return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M7 3.5h6.5L18.5 8.5v12H7a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 7 3.5Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-      <path d="M13 3.5V9h5.5" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5.8 3h5.4l4 4v10H5.8a1.2 1.2 0 0 1-1.2-1.2V4.2A1.2 1.2 0 0 1 5.8 3Z" />
+      <path d="M11 3v4.2h4.2" />
     </svg>
   );
 }
 
 export function ChevronDownIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="m6.5 9.5 5.5 5.5 5.5-5.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m5.5 7.8 4.5 4.5 4.5-4.5" />
     </svg>
   );
 }
 
 /* ============================================================================
-   Navigation Bar & Bottom Tab Bar
+   Navigation Bar & Bottom Tab Bar (100% Solid Opaque Keyline Surfaces)
    ============================================================================ */
 
 export function MobileNavBar({
@@ -293,7 +235,7 @@ export function MobileTabBar({
     label: string;
     icon: (active: boolean) => ReactNode;
     badge?: number;
-    badgeTone?: "danger" | "warn";
+    badgeTone?: "danger" | "warn" | "ink";
     dot?: "live" | "warn";
   }> = [
     {
@@ -341,7 +283,11 @@ export function MobileTabBar({
             <span className="m-tab-icon-wrap">
               {item.icon(active)}
               {item.badge !== undefined && (
-                <span className={`m-tab-badge${item.badgeTone === "warn" ? " is-warn" : ""}`}>
+                <span
+                  className={`m-tab-badge${
+                    item.badgeTone === "warn" ? " is-warn" : item.badgeTone === "danger" ? " is-danger" : ""
+                  }`}
+                >
                   {item.badge > 99 ? "99+" : item.badge}
                 </span>
               )}
@@ -358,40 +304,14 @@ export function MobileTabBar({
 }
 
 /* ============================================================================
-   Avatar
+   Monochrome User Account Monogram (Mirrors Desktop SidebarAccountDock)
    ============================================================================ */
 
-export function MobileAvatar({
-  name,
-  emoji,
-  color,
-  size = "md",
-  statusDot,
-}: {
-  name: string;
-  emoji?: string;
-  color?: string;
-  size?: "sm" | "md" | "lg";
-  statusDot?: "online" | "busy" | "warn" | null;
-}) {
-  const tint = useMemo(() => pickAvatarTint(name || "K", color), [name, color]);
-  const glyph = (emoji || "").trim() || (name || "K").trim().slice(0, 1).toUpperCase();
+export function MobileUserAvatar({ name }: { name: string }) {
+  const glyph = (name || "K").trim().slice(0, 1).toUpperCase();
   return (
-    <span
-      className={`m-avatar is-${size}`}
-      style={{
-        background: `linear-gradient(145deg, ${tint}, color-mix(in srgb, ${tint} 76%, #000000))`,
-      }}
-      aria-hidden="true"
-    >
-      <span>{glyph}</span>
-      {statusDot && (
-        <span
-          className={`m-avatar-dot${
-            statusDot === "busy" ? " is-busy" : statusDot === "warn" ? " is-warn" : ""
-          }`}
-        />
-      )}
+    <span className="m-user-avatar" aria-hidden="true">
+      {glyph}
     </span>
   );
 }
@@ -468,7 +388,7 @@ export function MobileToastHost({
 }
 
 /* ============================================================================
-   Bottom Sheet (iOS Action Sheet / Modal Sheet with Swipe-Down Gesture)
+   Bottom Sheet (Crisp Opaque Paper Sheet with Swipe-Down Dismiss)
    ============================================================================ */
 
 export function MobileBottomSheet({
@@ -557,7 +477,7 @@ export function MobileBottomSheet({
 }
 
 /* ============================================================================
-   Lightweight Mobile Markdown Renderer
+   Lightweight Desktop-Consistent Markdown Renderer
    ============================================================================ */
 
 const MOBILE_REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remarkPlugins"]> = [
@@ -648,7 +568,7 @@ export const MobileMarkdown = memo(function MobileMarkdown({
 });
 
 /* ============================================================================
-   Mobile Sticky Composer (WeChat / iOS Messages Ergonomics)
+   Desktop-Style Mobile Composer (Keyline Rounded Composer Box)
    ============================================================================ */
 
 export interface MobileUploadedAttachment {
@@ -735,11 +655,7 @@ export function MobileComposer({
         <div className="m-composer-hint">
           <span>{hintText}</span>
           {running && onStop && (
-            <button
-              type="button"
-              className="m-conn-banner-btn"
-              onClick={onStop}
-            >
+            <button type="button" className="m-conn-banner-btn" onClick={onStop}>
               {tr("停止", "Stop")}
             </button>
           )}
@@ -764,7 +680,7 @@ export function MobileComposer({
         </div>
       )}
 
-      <div className="m-composer-row">
+      <div className="m-composer-box">
         <input
           ref={fileInputRef}
           type="file"

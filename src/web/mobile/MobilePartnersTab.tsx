@@ -1,10 +1,9 @@
 import { useMemo, useState } from "react";
+import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
-import { buildMobilePartnerRows, formatMobileTime, resolveAgentAvatarEmoji } from "./mobile-helpers.ts";
+import { buildMobilePartnerRows, formatMobileTime } from "./mobile-helpers.ts";
 import {
   ChevronDownIcon,
-  ChevronRightIcon,
-  MobileAvatar,
   MobileNavBar,
   PartnersTabIcon,
   RefreshIcon,
@@ -65,7 +64,7 @@ export function MobilePartnersTab({
               onClick={onOpenOrgSwitcher}
               aria-label={tr("切换工作空间", "Switch workspace")}
             >
-              <span className="m-org-dot" style={{ background: store.activeOrg.color || "var(--m-accent)" }} />
+              <span className="m-org-dot" style={{ background: store.activeOrg.color || "var(--m-text)" }} />
               <span>{store.activeOrg.name}</span>
               <ChevronDownIcon />
             </button>
@@ -75,7 +74,7 @@ export function MobilePartnersTab({
         subtitle={
           store.onlineWorkstations.length > 0
             ? tr("{n} 台电脑在线", "{n} desktop online", { n: store.onlineWorkstations.length })
-            : tr("云端离线排队模式", "Cloud queue mode")
+            : tr("云端排队模式", "Cloud queue mode")
         }
         right={
           <>
@@ -129,130 +128,116 @@ export function MobilePartnersTab({
         </div>
       )}
 
-      <div className="m-scroll">
-        <div className="m-tab-scroll-pad">
-          {store.loading ? (
-            <div className="m-empty">
-              <span className="m-spinner" />
-              <p>{tr("正在同步伙伴列表…", "Loading Partners…")}</p>
-            </div>
-          ) : partners.length === 0 ? (
-            <div className="m-empty">
-              <div className="m-empty-icon">
-                <PartnersTabIcon active />
-              </div>
-              <h3>{query ? tr("没有匹配的伙伴", "No matching Partners") : tr("还没有可用伙伴", "No Partners Yet")}</h3>
-              <p>
-                {tr(
-                  "在桌面端 Keyline 登录同一账号后，你配置的全部数字伙伴与对话记录会同步到这里。",
-                  "Sign in with the same account on Keyline Desktop to sync all your AI Partners and chats here.",
-                )}
-              </p>
-            </div>
-          ) : (
-            <div className="m-list-group">
-              {partners.map((row) => {
-                const { agent, directChannel, liveStatus, lastActivityAt } = row;
-                const channelId = directChannel?.id || `channel:${agent.id}`;
-                const statusDot =
-                  liveStatus.badgeKind === "approval"
-                    ? "warn"
-                    : liveStatus.isBusy
-                      ? "busy"
-                      : store.onlineWorkstations.length > 0
-                        ? "online"
-                        : null;
-
-                return (
-                  <button
-                    key={agent.id}
-                    type="button"
-                    className="m-list-cell has-avatar"
-                    onClick={() =>
-                      onOpenChat({
-                        channelId,
-                        agentId: agent.id,
-                        title: agent.name,
-                        subtitle: agent.roleTitle || agent.description,
-                      })
-                    }
-                  >
-                    <MobileAvatar
-                      name={agent.name}
-                      emoji={resolveAgentAvatarEmoji(agent)}
-                      color={agent.avatar?.color}
-                      size="md"
-                      statusDot={statusDot}
-                    />
-                    <div className="m-cell-body">
-                      <div className="m-cell-top">
-                        <span className="m-cell-title">{agent.name}</span>
-                        <span className="m-cell-time">{formatMobileTime(lastActivityAt)}</span>
-                      </div>
-                      <div className="m-cell-top" style={{ gap: 6 }}>
-                        <span className="m-cell-sub">
-                          {agent.roleTitle || agent.description || tr("AI 数字伙伴 · 点击直接对话", "AI Partner · Tap to chat")}
-                        </span>
-                        {liveStatus.badgeLabel && (
-                          <span
-                            className={`m-pill ${
-                              liveStatus.badgeKind === "approval"
-                                ? "is-warn"
-                                : liveStatus.badgeKind === "chat"
-                                  ? "is-info"
-                                  : "is-muted"
-                            }`}
-                          >
-                            {liveStatus.badgeLabel}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <ChevronRightIcon />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {topicChannels.length > 0 && (
-            <>
-              <div className="m-section-head">
-                <span>{tr("独立对话 ({n})", "Topics ({n})", { n: topicChannels.length })}</span>
-              </div>
-              <div className="m-list-group">
-                {topicChannels.slice(0, 20).map((ch) => {
-                  const ag = ch.primaryAgentId ? store.agentsById.get(ch.primaryAgentId) : undefined;
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      className="m-list-cell"
-                      onClick={() =>
-                        onOpenChat({
-                          channelId: ch.id,
-                          agentId: ch.primaryAgentId,
-                          title: ch.title || ag?.name || tr("独立对话", "Topic"),
-                          subtitle: ag?.name,
-                        })
-                      }
-                    >
-                      <div className="m-cell-body">
-                        <div className="m-cell-top">
-                          <span className="m-cell-title">{ch.title || tr("未命名对话", "Untitled Topic")}</span>
-                          <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
-                        </div>
-                        {ag && <span className="m-cell-sub">@{ag.name}</span>}
-                      </div>
-                      <ChevronRightIcon />
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
+      {store.loading ? (
+        <div className="m-empty">
+          <span className="m-spinner" />
+          <p>{tr("正在同步伙伴列表…", "Loading Partners…")}</p>
         </div>
-      </div>
+      ) : partners.length === 0 ? (
+        <div className="m-empty">
+          <div className="m-empty-icon">
+            <PartnersTabIcon active />
+          </div>
+          <h3>{query ? tr("没有匹配的伙伴", "No matching Partners") : tr("还没有可用伙伴", "No Partners Yet")}</h3>
+          <p>
+            {tr(
+              "在桌面端 Keyline 登录同一账号后，你配置的全部数字伙伴与对话记录会同步到这里。",
+              "Sign in with the same account on Keyline Desktop to sync all your AI Partners and chats here.",
+            )}
+          </p>
+        </div>
+      ) : (
+        <div className="m-flat-list">
+          {partners.map((row) => {
+            const { agent, directChannel, liveStatus, lastActivityAt } = row;
+            const channelId = directChannel?.id || `channel:${agent.id}`;
+            const dotState = liveStatus.isBusy ? "busy" : undefined;
+
+            return (
+              <button
+                key={agent.id}
+                type="button"
+                className="m-flat-row has-avatar"
+                onClick={() =>
+                  onOpenChat({
+                    channelId,
+                    agentId: agent.id,
+                    title: agent.name,
+                    subtitle: agent.roleTitle || agent.description,
+                  })
+                }
+              >
+                <PartnerAvatar
+                  agent={agent}
+                  size="md"
+                  scene={liveStatus.avatarScene}
+                  dotState={dotState}
+                />
+                <div className="m-cell-body">
+                  <div className="m-cell-top">
+                    <span className="m-cell-title">{agent.name}</span>
+                    <span className="m-cell-time">{formatMobileTime(lastActivityAt)}</span>
+                  </div>
+                  <div className="m-cell-top" style={{ gap: 6 }}>
+                    <span className="m-cell-sub">
+                      {agent.roleTitle || agent.description || tr("AI 数字伙伴 · 点击直接对话", "AI Partner · Tap to chat")}
+                    </span>
+                    {liveStatus.badgeLabel && (
+                      <span
+                        className={`m-pill ${
+                          liveStatus.badgeKind === "approval"
+                            ? "is-warn"
+                            : liveStatus.badgeKind === "chat"
+                              ? "is-busy"
+                              : "is-muted"
+                        }`}
+                      >
+                        {liveStatus.badgeLabel}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {topicChannels.length > 0 && (
+        <div className="m-tab-pad" style={{ paddingTop: 14 }}>
+          <div className="m-section-head">
+            <span>{tr("独立对话 ({n})", "Topics ({n})", { n: topicChannels.length })}</span>
+          </div>
+          <div className="m-list-group">
+            {topicChannels.slice(0, 20).map((ch) => {
+              const ag = ch.primaryAgentId ? store.agentsById.get(ch.primaryAgentId) : undefined;
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  className="m-list-cell"
+                  onClick={() =>
+                    onOpenChat({
+                      channelId: ch.id,
+                      agentId: ch.primaryAgentId,
+                      title: ch.title || ag?.name || tr("独立对话", "Topic"),
+                      subtitle: ag?.name,
+                    })
+                  }
+                >
+                  <div className="m-cell-body">
+                    <div className="m-cell-top">
+                      <span className="m-cell-title">{ch.title || tr("未命名对话", "Untitled Topic")}</span>
+                      <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
+                    </div>
+                    {ag && <span className="m-cell-sub">@{ag.name}</span>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </>
   );
 }
