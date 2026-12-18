@@ -155,19 +155,48 @@ export function normalizeMofliConfig(raw: unknown): AgentMofliConfig {
         parameters[k] = v;
       }
     }
+    let color: string | undefined;
+    if (item.color !== undefined) {
+      if (typeof item.color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(item.color.trim())) {
+        throw new Error("Mofli 饰品颜色格式无效。");
+      }
+      color = item.color.trim();
+    }
     return {
       id: item.id.trim().slice(0, 64),
       type: item.type.trim().slice(0, 64),
       version: 1,
       ...(parameters ? { parameters } : {}),
+      ...(color ? { color } : {}),
     };
   });
+  let customAttachments: Array<Record<string, unknown>> | undefined;
+  if (obj.customAttachments !== undefined) {
+    if (!Array.isArray(obj.customAttachments) || obj.customAttachments.length > 12) {
+      throw new Error("Mofli 自定义饰品定义列表无效或超过 12 个上限。");
+    }
+    const sanitized: Array<Record<string, unknown>> = [];
+    for (const entry of obj.customAttachments) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error("Mofli 自定义饰品定义无效。");
+      }
+      const def = entry as Record<string, unknown>;
+      if (def.version !== 1 || typeof def.id !== "string" || !def.id.trim()) {
+        throw new Error("Mofli 自定义饰品定义缺少必需字段。");
+      }
+      sanitized.push(structuredClone(def));
+    }
+    if (sanitized.length > 0) {
+      customAttachments = sanitized;
+    }
+  }
   const cleaned: AgentMofliConfig = {
     version: 1,
     skin: structuredClone(skin) as AgentMofliConfig["skin"],
     rigConfig: { ...(rigConfigRaw as Record<string, number>) },
     pose: { ...(poseRaw as Record<string, number>) },
     attachments,
+    ...(customAttachments ? { customAttachments } : {}),
   };
   if (JSON.stringify(cleaned).length > 64_000) {
     throw new Error("Mofli 形象配置体积过大（上限 64 KB）。");

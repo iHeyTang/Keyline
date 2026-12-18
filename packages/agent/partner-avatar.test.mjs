@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMonochromePetConfig, monochromePresets } from "@mofli/grove";
+import { characterPresets, createCharacterPetConfig } from "@mofli/grove";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 
@@ -11,7 +11,8 @@ test("partner avatar persists Mofli PetConfig, preserves it on partial update, a
   const dir = mkdtempSync(join(tmpdir(), "keyline-mofli-avatar-"));
   try {
     const store = new AgentStore(dir);
-    const artistConfig = createMonochromePetConfig(monochromePresets[2]);
+    const artistPreset = characterPresets.find((p) => p.id === "artist") ?? characterPresets[0];
+    const artistConfig = createCharacterPetConfig(artistPreset);
 
     const created = store.workspace.upsertAgent({
       name: "动效导演",
@@ -35,6 +36,65 @@ test("partner avatar persists Mofli PetConfig, preserves it on partial update, a
       avatar: { icon: "sparkles", mofli: null },
     });
     assert.equal(reset.avatar.mofli, undefined);
+
+    // Mofli 0.6 features: attachment color, skin.surface gradient/params, stroke markings, and CreatureBundle customAttachments persist intact
+    const v06Config = {
+      ...artistConfig,
+      skin: {
+        ...artistConfig.skin,
+        variants: { ...(artistConfig.skin.variants ?? {}), hands: "paws" },
+        surface: {
+          gradient: {
+            kind: "linear",
+            angle: 90,
+            stops: [
+              { offset: 0, color: "#7cb8f7" },
+              { offset: 1, color: "#a78bfa" },
+            ],
+          },
+          params: { detail: 1.2, fluff: 1.1, sheen: 0.9, outlineWidth: 1.5, outlineColor: "#1f2937" },
+        },
+        markings: [
+          {
+            id: "stripe-1",
+            slot: "body.surface",
+            color: "#ffffff",
+            opacity: 0.85,
+            mode: "stroke",
+            width: 0.08,
+            points: [{ x: -0.2, y: 0.1 }, { x: 0.2, y: 0.1 }],
+          },
+        ],
+      },
+      attachments: [
+        ...artistConfig.attachments,
+        { id: "eyes-sparkle", type: "eyes-sparkle", version: 1, color: "#6ca6ff" },
+      ],
+      customAttachments: [
+        { version: 1, id: "custom-pin", name: "Pin", mount: "head.forehead", slot: "head.overlay", scene: { version: 1, nodes: [] } },
+      ],
+    };
+    const upgraded = store.workspace.upsertAgent({
+      id: created.id,
+      name: "动效导演 Pro",
+      avatar: { icon: "sparkles", mofli: v06Config },
+    });
+    assert.deepEqual(upgraded.avatar.mofli, v06Config);
+
+    // Invalid attachment color is rejected clearly
+    assert.throws(() => {
+      store.workspace.upsertAgent({
+        id: created.id,
+        name: "动效导演 Pro",
+        avatar: {
+          icon: "sparkles",
+          mofli: {
+            ...artistConfig,
+            attachments: [{ id: "eyes-sparkle", type: "eyes-sparkle", version: 1, color: "not-hex" }],
+          },
+        },
+      });
+    }, /Mofli/);
 
     // Invalid mofli config is rejected clearly
     assert.throws(() => {

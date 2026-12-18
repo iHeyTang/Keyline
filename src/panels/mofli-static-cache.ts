@@ -1,7 +1,7 @@
 import type { PartnerAvatarSize } from "./PartnerAvatar";
 
 const STATIC_BITMAP_CACHE_LIMIT = 128;
-const OVERFLOW_PAD_RATIO = 0.16; // Matches 132% box (-16% inset) so ears/wings/halos never clip
+const OVERFLOW_PAD_RATIO = 0.16; // Matches 132% box (-16% inset) so ears/wings/halos/props never clip
 
 const STATIC_BITMAP_PX: Record<PartnerAvatarSize, number> = {
   xs: 64,
@@ -49,12 +49,38 @@ function storeCachedUrl(key: string, url: string) {
   }
 }
 
-function parsePct(raw: string, fallback: number): number {
-  const n = Number.parseFloat(raw);
-  return Number.isFinite(n) ? n : fallback;
+/**
+ * Converts a CSS coordinate or dimension (`px` or `%`) produced by `@mofli/core` 0.6's
+ * sibling WebKit mirror layers into percentages relative to the main `<svg>` box.
+ */
+export function parseCssCoordToPercent(
+  raw: string,
+  refOriginPx: number,
+  refSpanPx: number,
+  fallbackPct: number,
+  isSize: boolean,
+): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallbackPct;
+  const num = Number.parseFloat(trimmed);
+  if (!Number.isFinite(num)) return fallbackPct;
+  if (trimmed.endsWith("%")) return num;
+  if (trimmed.endsWith("px") && refSpanPx > 0.5) {
+    return ((isSize ? num : num - refOriginPx) / refSpanPx) * 100;
+  }
+  if (num === 0) {
+    if (isSize) return 0;
+    const pct = refSpanPx > 0.5 ? (-refOriginPx / refSpanPx) * 100 : 0;
+    return pct === 0 ? 0 : pct;
+  }
+  return fallbackPct;
 }
 
-function loadSvgElementAsImage(svg: SVGSVGElement, boxPx: number): Promise<HTMLImageElement | null> {
+function loadSvgElementAsImage(
+  svg: SVGSVGElement,
+  boxPx: number,
+  sharedDefs: Element | null,
+): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     try {
       const clone = svg.cloneNode(true) as SVGSVGElement;
@@ -63,10 +89,15 @@ function loadSvgElementAsImage(svg: SVGSVGElement, boxPx: number): Promise<HTMLI
       for (let i = 0; i < foreignObjects.length; i += 1) {
         foreignObjects[i]!.remove();
       }
+      // Split SVG layers (under/prop/over) reference <defs> from the main <svg>; copy <defs>
+      // into standalone serialized SVG blobs so gradients, masks, and clipPaths resolve cleanly.
+      if (sharedDefs && !clone.querySelector("defs")) {
+        clone.insertBefore(sharedDefs.cloneNode(true), clone.firstChild);
+      }
       clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       clone.setAttribute("width", String(boxPx));
       clone.setAttribute("height", String(boxPx));
-      // Expand viewBox symmetrically to match OVERFLOW_PAD_RATIO so ears/wings/halos stay visible
+      // Expand viewBox symmetrically to match OVERFLOW_PAD_RATIO so ears/wings/halos/props stay visible
       const rawVb = (clone.getAttribute("viewBox") ?? "0 0 320 320").trim().split(/[\s,]+/).map(Number);
       if (rawVb.length === 4 && rawVb.every(Number.isFinite) && rawVb[2]! > 0 && rawVb[3]! > 0) {
         const [vx, vy, vw, vh] = rawVb as [number, number, number, number];
@@ -95,9 +126,10 @@ function loadSvgElementAsImage(svg: SVGSVGElement, boxPx: number): Promise<HTMLI
 }
 
 /**
- * Composites a freshly rendered static Mofli host (hoisted WebGL2->2D canvases + main SVG +
- * optional top rim SVG) into a single crisp Retina PNG Blob URL so every subsequent mount
- * of the same partner avatar renders as one <img> with zero WebGL2/SVG/DOM cost.
+ * Composites a freshly rendered static Mofli host (all 8 `@mofli/core` 0.6 layers:
+ * `underSvg`, `behind`/`body`/`mid`/`overlay` GPU mirrors, main `<svg>`, `propSvg`,
+ * and `overSvg`) into a single crisp Retina PNG Blob URL so every subsequent mount
+ * of the same partner avatar renders as one `<img>` with zero WebGL2/SVG/DOM cost.
  */
 export function scheduleStaticMofliBitmapCapture(
   host: HTMLElement,
@@ -115,8 +147,30 @@ export function scheduleStaticMofliBitmapCapture(
 
   // Snapshot child layers synchronously before host can be unmounted/cleaned up
   const children = Array.from(host.children) as HTMLElement[];
+  const mainSvg = children.find(
+    (child) => child.tagName.toLowerCase() === "svg" && !child.hasAttribute("data-mofli-surface-svg"),
+  ) as SVGSVGElement | undefined;
+  const sharedDefs = mainSvg?.querySelector("defs")?.cloneNode(true) as Element | null ?? null;
+
+  // Measure main <svg> in host's untransformed local padding-box CSS pixels (mirrors svg.js math)
+  const hostRect = host.getBoundingClientRect();
+  const svgRect = mainSvg?.getBoundingClientRect();
+  const hostOffsetW = host.offsetWidth || host.clientWidth;
+  const hostOffsetH = host.offsetHeight || host.clientHeight;
+  const hostScaleX = hostOffsetW > 0 && hostRect.width > 0.5 ? hostRect.width / hostOffsetW : 1;
+  const hostScaleY = hostOffsetH > 0 && hostRect.height > 0.5 ? hostRect.height / hostOffsetH : 1;
+  const refW = svgRect && svgRect.width > 0.5 ? svgRect.width / hostScaleX : (hostOffsetW || 0);
+  const refH = svgRect && svgRect.height > 0.5 ? svgRect.height / hostScaleY : (hostOffsetH || 0);
+  const refLeft = svgRect && hostRect.width > 0.5
+    ? (svgRect.left - hostRect.left) / hostScaleX - (host.clientLeft || 0)
+    : 0;
+  const refTop = svgRect && hostRect.height > 0.5
+    ? (svgRect.top - hostRect.top) / hostScaleY - (host.clientTop || 0)
+    : 0;
+
   const layers: Array<{
     zIndex: number;
+    order: number;
     kind: "canvas" | "svg";
     canvasCopy?: HTMLCanvasElement;
     svgNode?: SVGSVGElement;
@@ -126,6 +180,7 @@ export function scheduleStaticMofliBitmapCapture(
     heightPct: number;
   }> = [];
 
+  let order = 0;
   for (const child of children) {
     if (child.style.display === "none") continue;
     const zIndex = Number.parseInt(child.style.zIndex || "0", 10) || 0;
@@ -145,16 +200,18 @@ export function scheduleStaticMofliBitmapCapture(
       }
       layers.push({
         zIndex,
+        order: order++,
         kind: "canvas",
         canvasCopy: copy,
-        leftPct: parsePct(child.style.left, 0),
-        topPct: parsePct(child.style.top, 0),
-        widthPct: parsePct(child.style.width, 100),
-        heightPct: parsePct(child.style.height, 100),
+        leftPct: parseCssCoordToPercent(child.style.left, refLeft, refW, 0, false),
+        topPct: parseCssCoordToPercent(child.style.top, refTop, refH, 0, false),
+        widthPct: parseCssCoordToPercent(child.style.width, refLeft, refW, 100, true),
+        heightPct: parseCssCoordToPercent(child.style.height, refTop, refH, 100, true),
       });
     } else if (tag === "svg") {
       layers.push({
         zIndex,
+        order: order++,
         kind: "svg",
         svgNode: child.cloneNode(true) as SVGSVGElement,
         leftPct: 0,
@@ -170,7 +227,7 @@ export function scheduleStaticMofliBitmapCapture(
     return;
   }
 
-  layers.sort((a, b) => a.zIndex - b.zIndex);
+  layers.sort((a, b) => a.zIndex - b.zIndex || a.order - b.order);
 
   void (async () => {
     try {
@@ -188,7 +245,7 @@ export function scheduleStaticMofliBitmapCapture(
           const dh = (layer.heightPct / 100) * innerPx;
           ctx.drawImage(layer.canvasCopy, dx, dy, dw, dh);
         } else if (layer.kind === "svg" && layer.svgNode) {
-          const img = await loadSvgElementAsImage(layer.svgNode, totalPx);
+          const img = await loadSvgElementAsImage(layer.svgNode, totalPx, sharedDefs);
           if (!img) return;
           ctx.drawImage(img, 0, 0, totalPx, totalPx);
         }

@@ -1,5 +1,6 @@
 import {
   MOFLI_VALID_EYES,
+  MOFLI_VALID_HANDS,
   MOFLI_VALID_MATERIALS,
   MOFLI_VALID_SHAPE_IDS,
   MOFLI_VALID_SKIN_IDS,
@@ -2761,8 +2762,9 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                 shape: { type: "string", enum: [...MOFLI_VALID_SHAPE_IDS] },
                 preset: { type: "string" },
                 eyes: { type: "string", enum: [...MOFLI_VALID_EYES] },
+                hands: { type: "string", enum: [...MOFLI_VALID_HANDS] },
                 temperament: { type: "string", enum: [...MOFLI_VALID_TEMPERAMENTS] },
-                accessories: { type: "array", maxItems: 4, items: { type: "string" } },
+                accessories: { type: "array", maxItems: 6, items: { type: "string" } },
               },
               additionalProperties: false,
             },

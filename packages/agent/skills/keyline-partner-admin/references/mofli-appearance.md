@@ -57,24 +57,28 @@
   - `mofli-stone`（鹅卵石 — 沉稳温厚，适合研发/审查/数据/运维）
   - `bloub-reference`（经典团 — 利落均衡）
 - **可选躯干轮廓（`shape`）**：`cercle`、`galet`、`squircle`、`capsule`、`triangle`、`hexagone`、`nuage`、`goutte`、`mofli-dough`、`mofli-bean`、`mofli-stone`（不传则使用 `skin` 默认轮廓）。
-- **眼神（`eyes`）**：`solid`（实心眼，可爱亲和）｜ `socket`（眼眶瞳孔，专注理性）。
+- **眼神（`eyes`）**：`solid`（实心眼，可爱亲和）｜ `socket`（眼眶瞳孔，专注理性）｜ `none`（隐藏原生眼，适合搭配自定义眼型）。
+- **小手（`hands`）**：`none`（无小手）｜ `paws`（3D 团团手；佩戴 `character.prop` 互动道具时会自动开启）。
 - **动作气质（`temperament`）**：`mellow`（柔和）｜ `spry`（灵动）｜ `steady`（沉稳）｜ `classic`（经典）。
-- **可选起步预设（`preset`）**：`gentleman`、`scholar`、`artist`、`cool`、`royal`、`sprout`、`angel`、`dapper-cat`、`bunny`、`puppy`、`wizard`、`dj`、`imp`、`cherub`、`pirate`、`chef`、`baby`、`kitsune`。注意：预设仅提供基础饰品与轮廓，**使用 `preset` 时仍须显式传入 `color` 与 `material`**。
+- **可选起步预设（`preset`）**：`cloud-boba`、`onigiri`、`cozy-toast`、`little-ghost`、`cat-mochi`、`plush-star`、`gentleman`、`scholar`、`artist`、`cool`、`royal`、`sprout`、`angel`、`dapper-cat`、`bunny`、`puppy`、`wizard`、`dj`、`imp`、`cherub`、`pirate`、`chef`、`baby`、`kitsune`。注意：预设仅提供基础饰品与轮廓，**使用 `preset` 时仍须显式传入 `color` 与 `material`**。
 
 ---
 
-## 5. 全量饰品目录（`appearance.accessories`）
+## 5. 全量饰品与互动道具目录（`appearance.accessories`）
 
-按 8 个互斥挂载部位分组（每个部位最多佩戴 1 件，总计最多 4 件）：
+按 11 个互斥挂载部位分组（每个部位最多佩戴 1 件，总计最多 6 件）：
 
-- **头顶（`head.crown`）**：`hat`（礼帽）、`beret`（贝雷帽）、`crown`（王冠）、`halo`（光环）、`sprout`（发芽）、`witch-hat`（巫师帽）、`beanie`（毛线帽）、`cap`（鸭舌帽）、`chef-hat`（厨师帽）、`straw-hat`（草帽）、`headband-bow`（蝴蝶发带）、`antenna`（天线）
+- **毛色花纹（`body.pattern`）**：`belly-patch`（肚皮贴片）、`calico-coat`（三花花纹）、`panda-face`（熊猫斑纹）、`tabby-stripes`（虎斑条纹）、`ombre-coat`（渐变披色）
+- **头顶（`head.crown`）**：`hat`（礼帽）、`beret`（贝雷帽）、`crown`（王冠）、`halo`（光环）、`sprout`（发芽）、`witch-hat`（巫师帽）、`beanie`（毛线帽）、`cap`（鸭舌帽）、`chef-hat`（厨师帽）、`straw-hat`（草帽）、`headband-bow`（蝴蝶发带）、`antenna`（天线）、`star-halo`（星光环）、`flowing-ribbon`（飘逸丝带）、`signal-antenna`（信号天线）
 - **耳侧（`head.sides`）**：`cat-ears`（猫耳）、`bunny-ears`（兔耳）、`bear-ears`（熊耳）、`floppy-ears`（垂耳）、`fox-ears`（狐耳）、`devil-horns`（小犄角）、`angel-wings`（天使翼）、`headphones`（头戴耳机）
-- **额头（`head.forehead`）**：`forehead-star`（额间星）、`sleep-mask`（睡眠眼罩）、`headband`（运动发带）
-- **眼部（`head.eyes`）**：`square-glasses`（方框眼镜）、`round-glasses`（圆框眼镜）、`sunglasses`（墨镜）、`monocle`（单片眼镜）、`star-glasses`（星星眼镜）、`heart-glasses`（爱心眼镜）、`eye-patch`（单眼罩）
-- **脸颊（`head.cheeks`）**：`cheek-blush`（腮红）、`band-aid`（创可贴）、`whiskers`（胡须）
+- **额头（`head.forehead`）**：`forehead-star`（额间星）、`forehead-crescent`（额间月）、`sleep-mask`（睡眠眼罩）、`headband`（运动发带）
+- **眼镜与眼罩（`head.eyes`）**：`square-glasses`（方框眼镜）、`round-glasses`（圆框眼镜）、`sunglasses`（墨镜）、`monocle`（单片眼镜）、`star-glasses`（星星眼镜）、`heart-glasses`（爱心眼镜）、`eye-patch`（单眼罩）
+- **自定义眼型（`face.eyes`，自动替代原生眼）**：`eyes-sparkle`（星眸）、`eyes-cat`（猫眼）、`eyes-button`（纽扣眼）、`eyes-star`（星光眼）、`eyes-visor`（赛博目镜）、`eyes-kaomoji`（颜文字眼）
+- **脸颊（`head.cheeks`）**：`cheek-blush`（腮红）、`soft-blush`（柔雾腮红）、`band-aid`（创可贴）、`whiskers`（胡须）
 - **嘴部（`head.mouth`）**：`mustache`（八字胡）、`pacifier`（奶嘴）、`leaf-whistle`（叶笛）、`face-mask`（口罩）
 - **颈部（`head.lower.front`）**：`bow`（领结）、`necktie`（领带）、`scarf`（围巾）、`bell-collar`（铃铛项圈）、`cape-collar`（小披风）、`pearl-necklace`（珍珠项链）
-- **环绕特效（`character.orbit`）**：`orbit-stars`（星光环绕）、`music-notes`（音符飘浮）、`orbit-hearts`（爱心环绕）
+- **环绕与尾饰（`character.orbit`）**：`orbit-stars`（星光环绕）、`music-notes`（音符飘浮）、`orbit-hearts`（爱心环绕）、`kitsune-tail`（狐尾）
+- **互动道具（`character.prop`，自动开启团团手并随任务状态联动）**：`desk-workstation`（机械键鼠）、`desk-laptop`（迷你笔记本）、`desk-tablet`（数位板）、`prop-guitar`（木吉他）、`prop-gamepad`（复古手柄）、`prop-synth`（迷你合成器）、`prop-book`（翻开的书）、`prop-mug`（热饮杯）、`prop-mic`（录音麦）、`prop-muyu`（电子木鱼）、`prop-camera`（复古相机）、`prop-boba`（珍珠奶茶）、`prop-magic-wand`（魔法棒）
 
 ---
 

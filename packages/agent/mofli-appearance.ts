@@ -1,20 +1,28 @@
-import { PetRegistry, type PetConfig, type Skin } from "@mofli/core";
+import {
+  PetRegistry,
+  type AttachmentInstance,
+  type DeclarativeAttachmentData,
+  type PetConfig,
+  type PetEngine,
+  type Skin,
+} from "@mofli/core";
 import {
   beanSkin,
   bloubSkin,
-  createMonochromePetConfig,
+  characterPresets,
+  createCharacterPetConfig,
   doughSkin,
-  generateMonochromePetConfig,
+  generateCharacterPetConfig,
   grovePack,
-  monochromePresets,
-  parts as groveParts,
   stoneSkin,
 } from "@mofli/grove";
 import {
   BODY_MATERIALS,
+  HAND_VARIANTS,
   colorOptions,
   shapeOptions,
   type BodyMaterial,
+  type HandVariant,
 } from "@mofli/grove/rigs/bloub";
 import type { AgentMofliConfig } from "./protocol.ts";
 
@@ -22,8 +30,9 @@ import type { AgentMofliConfig } from "./protocol.ts";
    Shared Mofli Appearance Catalog & Compiler (Backend + Frontend Single Source)
    -------------------------------------------------------------------------- */
 
-export type MofliEyeStyle = "solid" | "socket";
+export type MofliEyeStyle = "solid" | "socket" | "none";
 export type MofliTemperament = "mellow" | "spry" | "steady" | "classic";
+export type MofliHandStyle = HandVariant;
 
 export interface PartnerAppearanceSpec {
   preset?: string;
@@ -32,6 +41,7 @@ export interface PartnerAppearanceSpec {
   color?: string;
   material?: BodyMaterial;
   eyes?: MofliEyeStyle;
+  hands?: MofliHandStyle;
   temperament?: MofliTemperament;
   accessories?: string[];
 }
@@ -62,6 +72,70 @@ export function getSharedMofliRegistry(): PetRegistry {
     sharedRegistry = new PetRegistry().registerPacks(grovePack);
   }
   return sharedRegistry;
+}
+
+export interface ResolvedMofliEntry {
+  config: AgentMofliConfig;
+  petConfig: PetConfig;
+  engine: PetEngine;
+  instances: AttachmentInstance[];
+  customAttachments?: DeclarativeAttachmentData[];
+}
+
+export function stripMofliCustomAttachments(
+  config: AgentMofliConfig | PetConfig,
+): { petConfig: PetConfig; customAttachments?: Array<Record<string, unknown>> } {
+  const raw = config as AgentMofliConfig;
+  const custom = Array.isArray(raw.customAttachments) && raw.customAttachments.length > 0
+    ? raw.customAttachments
+    : undefined;
+  const petConfig: PetConfig = {
+    version: 1,
+    skin: structuredClone(raw.skin) as Skin,
+    rigConfig: { ...(raw.rigConfig ?? {}) },
+    pose: { ...(raw.pose ?? {}) },
+    attachments: structuredClone(raw.attachments ?? []),
+  };
+  return { petConfig, customAttachments: custom };
+}
+
+/**
+ * Resolves either a standard PetConfig or an AgentMofliConfig carrying inline
+ * pure-JSON `customAttachments` (from a Mofli 0.6 CreatureBundle) without mutating
+ * the shared registry.
+ */
+export function resolveMofliConfigWithRegistry(
+  registry: PetRegistry,
+  candidate: AgentMofliConfig | PetConfig,
+): ResolvedMofliEntry {
+  const { petConfig, customAttachments } = stripMofliCustomAttachments(candidate);
+  if (customAttachments && customAttachments.length > 0) {
+    const resolved = registry.resolveBundle({
+      version: 1,
+      config: petConfig,
+      attachments: customAttachments,
+    });
+    const merged: AgentMofliConfig = {
+      ...(resolved.config as unknown as AgentMofliConfig),
+      ...(resolved.bundle.attachments?.length
+        ? { customAttachments: structuredClone(resolved.bundle.attachments) as unknown as Array<Record<string, unknown>> }
+        : {}),
+    };
+    return {
+      config: merged,
+      petConfig: resolved.config,
+      engine: resolved.engine,
+      instances: resolved.instances,
+      customAttachments: resolved.bundle.attachments,
+    };
+  }
+  const resolved = registry.resolve(petConfig);
+  return {
+    config: resolved.config as unknown as AgentMofliConfig,
+    petConfig: resolved.config,
+    engine: resolved.engine,
+    instances: resolved.instances,
+  };
 }
 
 export const MOFLI_COLOR_LABELS: Readonly<Record<string, string>> = {
@@ -101,8 +175,9 @@ export const MOFLI_VALID_COLOR_IDS = colorOptions.map((c) => c.id);
 export const MOFLI_VALID_MATERIALS: readonly BodyMaterial[] = [...BODY_MATERIALS];
 export const MOFLI_VALID_SKIN_IDS = MOFLI_SKIN_LIST.map((s) => s.id);
 export const MOFLI_VALID_SHAPE_IDS = shapeOptions.map((s) => s.id);
-export const MOFLI_VALID_PRESET_IDS = monochromePresets.map((p) => p.id);
-export const MOFLI_VALID_EYES: readonly MofliEyeStyle[] = ["solid", "socket"];
+export const MOFLI_VALID_PRESET_IDS = characterPresets.map((p) => p.id);
+export const MOFLI_VALID_EYES: readonly MofliEyeStyle[] = ["solid", "socket", "none"];
+export const MOFLI_VALID_HANDS: readonly MofliHandStyle[] = [...HAND_VARIANTS];
 export const MOFLI_VALID_TEMPERAMENTS: readonly MofliTemperament[] = ["mellow", "spry", "steady", "classic"];
 
 /** Expressive non-monochrome colors favored for newly designed partners */
@@ -144,16 +219,26 @@ const MATERIAL_BY_LABEL = new Map<string, BodyMaterial>(
 );
 
 const SHAPE_INDEX_BY_ID = new Map<string, number>(shapeOptions.map((s) => [s.id.toLowerCase(), s.index]));
-const PRESET_BY_ID = new Map(monochromePresets.map((p) => [p.id.toLowerCase(), p]));
+const PRESET_BY_ID = new Map(characterPresets.map((p) => [p.id.toLowerCase(), p]));
 
 const ACCESSORY_MOUNT_BY_ID = new Map<string, string>();
-for (const entry of groveParts) {
+for (const entry of grovePack.attachments) {
   ACCESSORY_MOUNT_BY_ID.set(entry.attachment.id, entry.attachment.mount);
 }
 
-export const MOFLI_VALID_ACCESSORY_IDS: readonly string[] = groveParts.map((entry) => entry.attachment.id);
+export const MOFLI_VALID_ACCESSORY_IDS: readonly string[] = grovePack.attachments.map(
+  (entry) => entry.attachment.id,
+);
 
 const ACCESSORY_CHINESE_ALIASES: Readonly<Record<string, string>> = {
+  "肚皮贴片": "belly-patch",
+  "三花花纹": "calico-coat",
+  "三花": "calico-coat",
+  "熊猫斑纹": "panda-face",
+  "熊猫脸": "panda-face",
+  "虎斑条纹": "tabby-stripes",
+  "虎斑": "tabby-stripes",
+  "渐变披色": "ombre-coat",
   "礼帽": "hat",
   "贝雷帽": "beret",
   "王冠": "crown",
@@ -166,6 +251,10 @@ const ACCESSORY_CHINESE_ALIASES: Readonly<Record<string, string>> = {
   "草帽": "straw-hat",
   "蝴蝶发带": "headband-bow",
   "天线": "antenna",
+  "星光环": "star-halo",
+  "飘逸丝带": "flowing-ribbon",
+  "丝带": "flowing-ribbon",
+  "信号天线": "signal-antenna",
   "猫耳": "cat-ears",
   "兔耳": "bunny-ears",
   "熊耳": "bear-ears",
@@ -176,6 +265,7 @@ const ACCESSORY_CHINESE_ALIASES: Readonly<Record<string, string>> = {
   "头戴耳机": "headphones",
   "耳机": "headphones",
   "额间星": "forehead-star",
+  "额间月": "forehead-crescent",
   "睡眠眼罩": "sleep-mask",
   "运动发带": "headband",
   "方框眼镜": "square-glasses",
@@ -185,7 +275,16 @@ const ACCESSORY_CHINESE_ALIASES: Readonly<Record<string, string>> = {
   "星星眼镜": "star-glasses",
   "爱心眼镜": "heart-glasses",
   "单眼罩": "eye-patch",
+  "星眸": "eyes-sparkle",
+  "闪亮眼": "eyes-sparkle",
+  "猫眼": "eyes-cat",
+  "纽扣眼": "eyes-button",
+  "星光眼": "eyes-star",
+  "赛博目镜": "eyes-visor",
+  "目镜": "eyes-visor",
+  "颜文字眼": "eyes-kaomoji",
   "腮红": "cheek-blush",
+  "柔雾腮红": "soft-blush",
   "创可贴": "band-aid",
   "胡须": "whiskers",
   "八字胡": "mustache",
@@ -201,6 +300,33 @@ const ACCESSORY_CHINESE_ALIASES: Readonly<Record<string, string>> = {
   "星光环绕": "orbit-stars",
   "音符飘浮": "music-notes",
   "爱心环绕": "orbit-hearts",
+  "狐尾": "kitsune-tail",
+  "狐狸尾巴": "kitsune-tail",
+  "机械键鼠": "desk-workstation",
+  "键鼠": "desk-workstation",
+  "迷你笔记本": "desk-laptop",
+  "笔记本电脑": "desk-laptop",
+  "数位板": "desk-tablet",
+  "木吉他": "prop-guitar",
+  "吉他": "prop-guitar",
+  "复古手柄": "prop-gamepad",
+  "游戏手柄": "prop-gamepad",
+  "迷你合成器": "prop-synth",
+  "合成器": "prop-synth",
+  "翻开的书": "prop-book",
+  "书本": "prop-book",
+  "热饮杯": "prop-mug",
+  "咖啡杯": "prop-mug",
+  "马克杯": "prop-mug",
+  "录音麦": "prop-mic",
+  "麦克风": "prop-mic",
+  "电子木鱼": "prop-muyu",
+  "木鱼": "prop-muyu",
+  "复古相机": "prop-camera",
+  "相机": "prop-camera",
+  "珍珠奶茶": "prop-boba",
+  "奶茶": "prop-boba",
+  "魔法棒": "prop-magic-wand",
 };
 
 function hexLuminance(hex: string): number {
@@ -285,8 +411,11 @@ export function normalizePartnerAppearanceSpec(raw: unknown): PartnerAppearanceS
   const material = resolveMofliMaterial(typeof obj.material === "string" ? obj.material : undefined);
   if (material) spec.material = material;
 
-  if (obj.eyes === "solid" || obj.eyes === "socket") {
+  if (obj.eyes === "solid" || obj.eyes === "socket" || obj.eyes === "none") {
     spec.eyes = obj.eyes;
+  }
+  if (obj.hands === "none" || obj.hands === "paws") {
+    spec.hands = obj.hands;
   }
   if (
     obj.temperament === "mellow"
@@ -306,7 +435,7 @@ export function normalizePartnerAppearanceSpec(raw: unknown): PartnerAppearanceS
       if (!mount || usedMounts.has(mount)) continue;
       usedMounts.add(mount);
       valid.push(id);
-      if (valid.length >= 4) break;
+      if (valid.length >= 6) break;
     }
     if (valid.length > 0 || obj.accessories.length === 0) {
       spec.accessories = valid;
@@ -316,11 +445,12 @@ export function normalizePartnerAppearanceSpec(raw: unknown): PartnerAppearanceS
   return Object.keys(spec).length > 0 ? spec : undefined;
 }
 
-function finalizeMofliConfig(candidate: PetConfig): AgentMofliConfig {
-  candidate.pose = { state: 0, expression: -1 };
-  const resolved = getSharedMofliRegistry().resolve(candidate).config;
+function finalizeMofliConfig(candidate: AgentMofliConfig | PetConfig): AgentMofliConfig {
+  const prepared = structuredClone(candidate) as AgentMofliConfig;
+  prepared.pose = { state: 0, expression: -1 };
+  const resolved = resolveMofliConfigWithRegistry(getSharedMofliRegistry(), prepared).config;
   resolved.pose = { state: 0, expression: -1 };
-  return resolved as unknown as AgentMofliConfig;
+  return resolved;
 }
 
 /**
@@ -331,9 +461,11 @@ export function compilePartnerAppearance(
   spec: PartnerAppearanceSpec,
   baseConfig?: AgentMofliConfig | PetConfig | null,
 ): AgentMofliConfig {
-  let next: PetConfig;
+  let next: AgentMofliConfig;
   if (spec.preset && PRESET_BY_ID.has(spec.preset.toLowerCase())) {
-    next = structuredClone(createMonochromePetConfig(PRESET_BY_ID.get(spec.preset.toLowerCase())!));
+    next = structuredClone(
+      createCharacterPetConfig(PRESET_BY_ID.get(spec.preset.toLowerCase())!),
+    ) as unknown as AgentMofliConfig;
     if (baseConfig && !spec.color && baseConfig.skin?.colors?.body) {
       next.skin.colors = { ...next.skin.colors, ...baseConfig.skin.colors };
     }
@@ -344,9 +476,10 @@ export function compilePartnerAppearance(
       };
     }
   } else if (baseConfig) {
-    next = structuredClone(baseConfig as PetConfig);
+    next = structuredClone(baseConfig) as AgentMofliConfig;
   } else {
-    next = structuredClone(createMonochromePetConfig(monochromePresets[0]!));
+    const defaultPreset = PRESET_BY_ID.get("gentleman") ?? characterPresets[0]!;
+    next = structuredClone(createCharacterPetConfig(defaultPreset)) as unknown as AgentMofliConfig;
   }
 
   if (spec.skin) {
@@ -355,7 +488,8 @@ export function compilePartnerAppearance(
     if (template) {
       const prevColors = next.skin.colors;
       const prevVariants = next.skin.variants;
-      next.skin = structuredClone(template);
+      const prevSurface = next.skin.surface;
+      next.skin = structuredClone(template) as AgentMofliConfig["skin"];
       if (prevColors?.body) {
         next.skin.colors = {
           ...next.skin.colors,
@@ -365,6 +499,9 @@ export function compilePartnerAppearance(
       }
       if (prevVariants) {
         next.skin.variants = { ...(next.skin.variants ?? {}), ...prevVariants };
+      }
+      if (prevSurface) {
+        next.skin.surface = structuredClone(prevSurface);
       }
       next.rigConfig = { ...(template.rigConfig ?? {}) };
     }
@@ -398,10 +535,22 @@ export function compilePartnerAppearance(
     }
   }
 
-  if (spec.eyes === "solid" || spec.eyes === "socket") {
+  if (spec.eyes === "solid" || spec.eyes === "socket" || spec.eyes === "none") {
     next.skin = {
       ...next.skin,
       variants: { ...(next.skin.variants ?? {}), eyes: spec.eyes },
+    };
+    if (spec.eyes !== "none" && spec.accessories === undefined) {
+      next.attachments = next.attachments.filter(
+        (item) => ACCESSORY_MOUNT_BY_ID.get(item.type) !== "face.eyes",
+      );
+    }
+  }
+
+  if (spec.hands === "none" || spec.hands === "paws") {
+    next.skin = {
+      ...next.skin,
+      variants: { ...(next.skin.variants ?? {}), hands: spec.hands },
     };
   }
 
@@ -419,7 +568,7 @@ export function compilePartnerAppearance(
 
   if (spec.accessories !== undefined) {
     const usedMounts = new Set<string>();
-    const attachments: PetConfig["attachments"] = [];
+    const attachments: AgentMofliConfig["attachments"] = [];
     for (const rawId of spec.accessories) {
       const id = resolveAccessoryId(rawId);
       if (!id) continue;
@@ -427,9 +576,18 @@ export function compilePartnerAppearance(
       if (!mount || usedMounts.has(mount)) continue;
       usedMounts.add(mount);
       attachments.push({ id, type: id, version: 1 });
-      if (attachments.length >= 4) break;
+      if (attachments.length >= 6) break;
     }
     next.attachments = attachments;
+    if (
+      spec.hands === undefined
+      && attachments.some((item) => ACCESSORY_MOUNT_BY_ID.get(item.type) === "character.prop")
+    ) {
+      next.skin = {
+        ...next.skin,
+        variants: { ...(next.skin.variants ?? {}), hands: "paws" },
+      };
+    }
   }
 
   return finalizeMofliConfig(next);
@@ -670,8 +828,8 @@ export function designDistinctPartnerAppearance(input: {
     seed >>> 4,
   );
   const baseGenerated = (seed & 1) === 0
-    ? structuredClone(createMonochromePetConfig(monochromePresets[seed % monochromePresets.length]!))
-    : generateMonochromePetConfig({ seed });
+    ? structuredClone(createCharacterPetConfig(characterPresets[seed % characterPresets.length]!))
+    : generateCharacterPetConfig({ seed });
   const skinId = MOFLI_VALID_SKIN_IDS[(seed >>> 2) % 3] ?? baseGenerated.skin.id;
   const spec: PartnerAppearanceSpec = {
     skin: skinId,
@@ -709,8 +867,8 @@ export function formatMofliAppearanceGuidance(
     "- color（主色，优先选彩色与团队拉开辨识度）：bleu(钴蓝), turquoise(青黛), vert(森绿), violet(紫罗兰), orange(暖橙), ambre(琥珀), rouge(朱红), rose(柔粉), brun(栗棕), gris(雾灰), creme(奶白), encre(墨黑)",
     "- material（材质质感，必选贴合角色气质的材质）：ceramic(陶瓷/冷静科技), clay(陶泥/沉稳务实), vinyl(乙烯/潮玩先锋), fluffy(毛绒/亲和活泼), felt(毛毡/温暖手作), velvet(丝绒/沉稳礼宾), paper(纸感/编辑研究), matte(哑光/极简)",
     "- skin（角色基底）：mofli-dough(棉花糖/圆润), mofli-bean(豆豆/灵动), mofli-stone(鹅卵石/沉稳), bloub-reference(经典团)",
-    "- eyes：solid(实心眼) | socket(眼眶瞳孔)；temperament：mellow(柔和) | spry(灵动) | steady(沉稳) | classic(经典)",
-    "- accessories（选 1-3 件贴合职业的饰品，同部位不叠加）：square-glasses, round-glasses, sunglasses, monocle, hat, beret, crown, witch-hat, beanie, cap, chef-hat, sprout, antenna, headphones, cat-ears, bunny-ears, fox-ears, forehead-star, cheek-blush, necktie, bow, scarf, cape-collar, orbit-stars, music-notes",
+    "- eyes：solid(实心眼) | socket(眼眶瞳孔) | none(无原生眼)；hands：none(无小手) | paws(团团手，搭配互动道具时自动开启)；temperament：mellow(柔和) | spry(灵动) | steady(沉稳) | classic(经典)",
+    "- accessories（选 1-4 件贴合职业的饰品，同部位不叠加）：square-glasses, round-glasses, sunglasses, monocle, eyes-sparkle, eyes-cat, eyes-star, eyes-visor, eyes-button, eyes-kaomoji, belly-patch, calico-coat, tabby-stripes, ombre-coat, hat, beret, crown, star-halo, witch-hat, beanie, cap, chef-hat, sprout, antenna, signal-antenna, flowing-ribbon, headphones, cat-ears, bunny-ears, fox-ears, forehead-star, forehead-crescent, cheek-blush, soft-blush, necktie, bow, scarf, cape-collar, orbit-stars, music-notes, kitsune-tail, desk-workstation, desk-laptop, desk-tablet, prop-guitar, prop-gamepad, prop-synth, prop-book, prop-mug, prop-mic, prop-muyu, prop-camera, prop-boba, prop-magic-wand",
     ...(usedLines.length > 0
       ? [
           "当前组织已有伙伴的配色与材质（请尽量避开撞色，做出视觉区分）：",

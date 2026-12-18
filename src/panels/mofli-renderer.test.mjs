@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mapViewBoxRectToPercent, parseViewBox } from "./mofli-renderer.ts";
+import { parseCssCoordToPercent } from "./mofli-static-cache.ts";
 
 test("parseViewBox parses valid space- or comma-separated viewBox values and falls back safely", () => {
   assert.deepEqual(parseViewBox("-158 -158 316 316"), {
@@ -61,4 +62,22 @@ test("mapViewBoxRectToPercent respects SVG xMidYMid meet letterboxing inside non
   assert.equal(pct.top, 0);
   assert.equal(pct.width, 50);
   assert.equal(pct.height, 100);
+});
+
+test("parseCssCoordToPercent normalizes both px and % WebKit mirror coordinates cleanly", () => {
+  // Expanded mirror canvas in CSS pixels relative to a 36px SVG box at origin (0, 0)
+  assert.equal(parseCssCoordToPercent("-4.5px", 0, 36, 0, false), -12.5);
+  assert.equal(parseCssCoordToPercent("45px", 0, 36, 100, true), 125);
+
+  // Non-zero SVG origin inside host subtracts refOriginPx for position but not size
+  assert.equal(parseCssCoordToPercent("14px", 4, 40, 0, false), 25);
+  assert.equal(parseCssCoordToPercent("40px", 4, 40, 100, true), 100);
+
+  // Percentage fallback coordinates pass through verbatim
+  assert.equal(parseCssCoordToPercent("-12.5%", 0, 36, 0, false), -12.5);
+  assert.equal(parseCssCoordToPercent("125%", 0, 36, 100, true), 125);
+
+  // Bare "0" or invalid values resolve safely
+  assert.equal(parseCssCoordToPercent("0", 0, 36, 50, false), 0);
+  assert.equal(parseCssCoordToPercent("", 0, 36, 100, true), 100);
 });

@@ -1,5 +1,6 @@
 import {
   PetRegistry,
+  composeAttachments,
   type Activity,
   type Frame,
   type Mood,
@@ -9,20 +10,21 @@ import {
 import {
   beanSkin,
   bloubSkin,
-  createMonochromePetConfig,
+  characterPresets,
+  createCharacterPetConfig,
   doughSkin,
-  generateMonochromePetConfig,
+  generateCharacterPetConfig,
   grovePack,
-  monochromePresets,
-  parts as groveParts,
   stoneSkin,
 } from "@mofli/grove";
 import {
   BODY_MATERIALS,
+  HAND_VARIANTS,
   bloubStates,
   colorOptions,
   shapeOptions,
   type BodyMaterial,
+  type HandVariant,
 } from "@mofli/grove/rigs/bloub";
 import type { AgentMofliConfig, AgentProfile, Run } from "../../packages/agent/protocol.ts";
 import { buildRunExecutionTrace, type ExecutionStep } from "../../packages/agent/execution-trace.ts";
@@ -33,6 +35,8 @@ import {
   describePartnerAppearance,
   designDistinctPartnerAppearance,
   extractMofliPaletteUsage,
+  resolveMofliConfigWithRegistry,
+  stripMofliCustomAttachments,
   type PartnerAppearanceSummary,
   type PartnerPaletteUsage,
 } from "../../packages/agent/mofli-appearance.ts";
@@ -46,6 +50,10 @@ export {
   extractMofliPaletteUsage,
   type PartnerAppearanceSummary,
   type PartnerPaletteUsage,
+};
+
+export type MofliConfigValue = PetConfig & {
+  customAttachments?: Array<Record<string, unknown>>;
 };
 
 /* --------------------------------------------------------------------------
@@ -64,11 +72,11 @@ export function getMofliRegistry(): PetRegistry {
 const STATIC_FRAME_CACHE_LIMIT = 128;
 const staticFrameCache = new Map<string, Frame>();
 const CONFIG_KEY_WEAK_CACHE = new WeakMap<object, string>();
-const RESOLVED_CONFIG_WEAK_CACHE = new WeakMap<object, PetConfig>();
+const RESOLVED_CONFIG_WEAK_CACHE = new WeakMap<object, MofliConfigValue>();
 const RESOLVED_CONFIG_KEY_CACHE_LIMIT = 128;
-const resolvedConfigKeyCache = new Map<string, PetConfig>();
+const resolvedConfigKeyCache = new Map<string, MofliConfigValue>();
 const FALLBACK_PARTNER_CONFIG_CACHE_LIMIT = 128;
-const fallbackPartnerConfigCache = new Map<string, PetConfig>();
+const fallbackPartnerConfigCache = new Map<string, MofliConfigValue>();
 
 function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V, limit: number) {
   cache.set(key, value);
@@ -81,17 +89,19 @@ function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V, limit:
 export function mofliConfigKey(config: PetConfig | AgentMofliConfig): string {
   const cached = CONFIG_KEY_WEAK_CACHE.get(config as object);
   if (cached !== undefined) return cached;
+  const raw = config as AgentMofliConfig;
   const key = JSON.stringify({
     skin: config.skin,
     rigConfig: config.rigConfig,
     attachments: config.attachments,
+    ...(raw.customAttachments?.length ? { customAttachments: raw.customAttachments } : {}),
   });
   CONFIG_KEY_WEAK_CACHE.set(config as object, key);
   return key;
 }
 
-export function normalizeStaticMofliConfig(config: PetConfig | AgentMofliConfig): PetConfig {
-  const cloned = structuredClone(config) as PetConfig;
+export function normalizeStaticMofliConfig(config: PetConfig | AgentMofliConfig): MofliConfigValue {
+  const cloned = structuredClone(config) as MofliConfigValue;
   cloned.pose = { state: 0, expression: -1 };
   return cloned;
 }
@@ -110,8 +120,8 @@ export function sampleMofliStaticFrame(config: PetConfig | AgentMofliConfig): Fr
     return existing;
   }
   const normalized = normalizeStaticMofliConfig(config);
-  const created = getMofliRegistry().create(normalized);
-  const frame = created.sample(0, true);
+  const resolved = resolveMofliConfigWithRegistry(getMofliRegistry(), normalized);
+  const frame = composeAttachments(resolved.engine.sample(0, true), resolved.instances, 0);
   staticFrameCache.set(key, frame);
   if (staticFrameCache.size > STATIC_FRAME_CACHE_LIMIT) {
     const oldest = staticFrameCache.keys().next().value;
@@ -121,7 +131,7 @@ export function sampleMofliStaticFrame(config: PetConfig | AgentMofliConfig): Fr
 }
 
 /* --------------------------------------------------------------------------
-   Catalog Metadata (Chinese Display Labels for Keyline Partner Settings)
+   Catalog Metadata (Bilingual Display Labels for Keyline Partner Settings)
    -------------------------------------------------------------------------- */
 
 export interface MofliSkinOption {
@@ -167,9 +177,9 @@ const SHAPE_LABELS: Record<string, { zh: string; en: string }> = {
   hexagone: { zh: "六边形", en: "Hexagon" },
   nuage: { zh: "云朵", en: "Cloud" },
   goutte: { zh: "水滴", en: "Droplet" },
-  "mofli-dough": { zh: "棉花糖底", en: "Dough" },
-  "mofli-bean": { zh: "豆豆底", en: "Bean" },
-  "mofli-stone": { zh: "石子底", en: "Stone" },
+  "mofli-dough": { zh: "棉花糖底", en: "Dough Base" },
+  "mofli-bean": { zh: "豆豆底", en: "Bean Base" },
+  "mofli-stone": { zh: "石子底", en: "Stone Base" },
 };
 
 export const MOFLI_SHAPE_OPTIONS = shapeOptions.map((item) => {
@@ -195,7 +205,7 @@ const COLOR_LABELS: Record<string, { zh: string; en: string }> = {
   violet: { zh: "紫罗兰", en: "Violet" },
   rose: { zh: "柔粉", en: "Soft Pink" },
   gris: { zh: "雾灰", en: "Mist Gray" },
-  creme: { zh: "奶白", en: "Cream" },
+  creme: { zh: "奶白", en: "Cream White" },
 };
 
 export const MOFLI_COLOR_OPTIONS = colorOptions.map((item) => {
@@ -229,10 +239,25 @@ export const MOFLI_MATERIAL_OPTIONS: readonly { id: BodyMaterial; label: string 
     },
   }));
 
-export const MOFLI_EYE_OPTIONS: readonly { readonly id: "solid" | "socket"; readonly label: string }[] = [
+export const MOFLI_EYE_OPTIONS: readonly { readonly id: "solid" | "socket" | "none"; readonly label: string }[] = [
   { id: "solid", get label() { return tr("实心眼", "Solid"); } },
   { id: "socket", get label() { return tr("眼眶瞳孔", "Pupils"); } },
+  { id: "none", get label() { return tr("无原生眼", "None"); } },
 ];
+
+const HANDS_LABELS: Record<HandVariant, { zh: string; en: string }> = {
+  none: { zh: "无小手", en: "None" },
+  paws: { zh: "团团手", en: "Paws" },
+};
+
+export const MOFLI_HANDS_OPTIONS: readonly { readonly id: HandVariant; readonly label: string }[] =
+  HAND_VARIANTS.map((id) => ({
+    id,
+    get label() {
+      const pair = HANDS_LABELS[id];
+      return tr(pair.zh, pair.en);
+    },
+  }));
 
 export const MOFLI_TEMPERAMENT_OPTIONS: readonly {
   readonly id: "mellow" | "spry" | "steady" | "classic";
@@ -245,6 +270,12 @@ export const MOFLI_TEMPERAMENT_OPTIONS: readonly {
 ];
 
 const PRESET_LABELS: Record<string, { zh: string; en: string }> = {
+  "cloud-boba": { zh: "云朵奶茶", en: "Cloud Boba" },
+  onigiri: { zh: "饭团", en: "Onigiri" },
+  "cozy-toast": { zh: "烤吐司", en: "Cozy Toast" },
+  "little-ghost": { zh: "小幽灵", en: "Little Ghost" },
+  "cat-mochi": { zh: "猫咪团子", en: "Cat Mochi" },
+  "plush-star": { zh: "毛绒星星", en: "Plush Star" },
   gentleman: { zh: "绅士", en: "Gentleman" },
   scholar: { zh: "学者", en: "Scholar" },
   artist: { zh: "艺术家", en: "Artist" },
@@ -268,17 +299,17 @@ const PRESET_LABELS: Record<string, { zh: string; en: string }> = {
 export interface MofliPresetOption {
   id: string;
   label: string;
-  config: PetConfig;
+  config: MofliConfigValue;
 }
 
-export const MOFLI_PRESET_OPTIONS: readonly MofliPresetOption[] = monochromePresets.map((preset) => {
+export const MOFLI_PRESET_OPTIONS: readonly MofliPresetOption[] = characterPresets.map((preset) => {
   const pair = PRESET_LABELS[preset.id];
   return {
     id: preset.id,
     get label() {
       return pair ? tr(pair.zh, pair.en) : preset.name;
     },
-    config: createMonochromePetConfig(preset),
+    config: createCharacterPetConfig(preset),
   };
 });
 
@@ -288,14 +319,24 @@ const MOUNT_GROUP_ORDER: readonly { mount: string; zh: string; en: string }[] = 
   { mount: "head.crown", zh: "帽子与头饰", en: "Hats & Headwear" },
   { mount: "head.sides", zh: "耳朵与羽翼", en: "Ears & Wings" },
   { mount: "head.eyes", zh: "眼镜与眼罩", en: "Glasses & Masks" },
+  { mount: "face.eyes", zh: "自定义眼型", en: "Custom Eyes" },
+  { mount: "body.pattern", zh: "毛色花纹", en: "Coat Patterns" },
   { mount: "head.lower.front", zh: "围巾与领饰", en: "Scarves & Collars" },
   { mount: "head.forehead", zh: "额头饰物", en: "Forehead" },
   { mount: "head.cheeks", zh: "脸颊贴饰", en: "Cheeks" },
   { mount: "head.mouth", zh: "嘴部饰品", en: "Mouth" },
-  { mount: "character.orbit", zh: "环绕特效", en: "Orbit Effects" },
+  { mount: "character.orbit", zh: "环绕与尾饰", en: "Orbit & Tails" },
+  { mount: "character.prop", zh: "互动道具", en: "Interactive Props" },
 ];
 
 const ACCESSORY_LABELS: Record<string, { zh: string; en: string }> = {
+  // Coat patterns (body.pattern)
+  "belly-patch": { zh: "肚皮贴片", en: "Belly Patch" },
+  "calico-coat": { zh: "三花花纹", en: "Calico Coat" },
+  "panda-face": { zh: "熊猫斑纹", en: "Panda Face" },
+  "tabby-stripes": { zh: "虎斑条纹", en: "Tabby Stripes" },
+  "ombre-coat": { zh: "渐变披色", en: "Ombre Coat" },
+  // Headwear (head.crown)
   hat: { zh: "礼帽", en: "Top Hat" },
   beret: { zh: "贝雷帽", en: "Beret" },
   crown: { zh: "王冠", en: "Crown" },
@@ -308,6 +349,10 @@ const ACCESSORY_LABELS: Record<string, { zh: string; en: string }> = {
   "straw-hat": { zh: "草帽", en: "Straw Hat" },
   "headband-bow": { zh: "蝴蝶发带", en: "Bow Headband" },
   antenna: { zh: "天线", en: "Antenna" },
+  "star-halo": { zh: "星光环", en: "Star Halo" },
+  "flowing-ribbon": { zh: "飘逸丝带", en: "Flowing Ribbon" },
+  "signal-antenna": { zh: "信号天线", en: "Signal Antenna" },
+  // Ears & wings (head.sides)
   "cat-ears": { zh: "猫耳", en: "Cat Ears" },
   "bunny-ears": { zh: "兔耳", en: "Bunny Ears" },
   "bear-ears": { zh: "熊耳", en: "Bear Ears" },
@@ -316,9 +361,12 @@ const ACCESSORY_LABELS: Record<string, { zh: string; en: string }> = {
   "devil-horns": { zh: "小犄角", en: "Devil Horns" },
   "angel-wings": { zh: "天使翼", en: "Angel Wings" },
   headphones: { zh: "头戴耳机", en: "Headphones" },
+  // Forehead (head.forehead)
   "forehead-star": { zh: "额间星", en: "Forehead Star" },
+  "forehead-crescent": { zh: "额间月", en: "Forehead Crescent" },
   "sleep-mask": { zh: "睡眠眼罩", en: "Sleep Mask" },
   headband: { zh: "运动发带", en: "Headband" },
+  // Eyewear (head.eyes)
   "square-glasses": { zh: "方框眼镜", en: "Square Glasses" },
   "round-glasses": { zh: "圆框眼镜", en: "Round Glasses" },
   sunglasses: { zh: "墨镜", en: "Sunglasses" },
@@ -326,22 +374,49 @@ const ACCESSORY_LABELS: Record<string, { zh: string; en: string }> = {
   "star-glasses": { zh: "星星眼镜", en: "Star Glasses" },
   "heart-glasses": { zh: "爱心眼镜", en: "Heart Glasses" },
   "eye-patch": { zh: "单眼罩", en: "Eye Patch" },
+  // Custom eyes (face.eyes)
+  "eyes-sparkle": { zh: "星眸", en: "Sparkle Eyes" },
+  "eyes-cat": { zh: "猫眼", en: "Cat Slit Eyes" },
+  "eyes-button": { zh: "纽扣眼", en: "Button Eyes" },
+  "eyes-star": { zh: "星光眼", en: "Starlight Eyes" },
+  "eyes-visor": { zh: "赛博目镜", en: "Cyber Visor" },
+  "eyes-kaomoji": { zh: "颜文字眼", en: "Kaomoji Eyes" },
+  // Cheeks (head.cheeks)
   "cheek-blush": { zh: "腮红", en: "Blush" },
+  "soft-blush": { zh: "柔雾腮红", en: "Soft Blush" },
   "band-aid": { zh: "创可贴", en: "Band-Aid" },
   whiskers: { zh: "胡须", en: "Whiskers" },
+  // Mouth (head.mouth)
   mustache: { zh: "八字胡", en: "Mustache" },
   pacifier: { zh: "奶嘴", en: "Pacifier" },
   "leaf-whistle": { zh: "叶笛", en: "Leaf Whistle" },
   "face-mask": { zh: "口罩", en: "Face Mask" },
+  // Scarves & collars (head.lower.front)
   bow: { zh: "领结", en: "Bow Tie" },
   necktie: { zh: "领带", en: "Necktie" },
   scarf: { zh: "围巾", en: "Scarf" },
   "bell-collar": { zh: "铃铛项圈", en: "Bell Collar" },
-  "cape-collar": { zh: "小披风", en: "Cape Collar" },
+  "cape-collar": { zh: "小披风", en: "Mini Cape" },
   "pearl-necklace": { zh: "珍珠项链", en: "Pearl Necklace" },
+  // Orbit & tails (character.orbit)
   "orbit-stars": { zh: "星光环绕", en: "Orbiting Stars" },
-  "music-notes": { zh: "音符飘浮", en: "Music Notes" },
+  "music-notes": { zh: "音符飘浮", en: "Floating Notes" },
   "orbit-hearts": { zh: "爱心环绕", en: "Orbiting Hearts" },
+  "kitsune-tail": { zh: "狐尾", en: "Kitsune Tail" },
+  // Interactive props (character.prop)
+  "desk-workstation": { zh: "机械键鼠", en: "Mechanical Desk" },
+  "desk-laptop": { zh: "迷你笔记本", en: "Mini Laptop" },
+  "desk-tablet": { zh: "数位板", en: "Drawing Tablet" },
+  "prop-guitar": { zh: "木吉他", en: "Acoustic Guitar" },
+  "prop-gamepad": { zh: "复古手柄", en: "Retro Gamepad" },
+  "prop-synth": { zh: "迷你合成器", en: "Mini Synth" },
+  "prop-book": { zh: "翻开的书", en: "Open Book" },
+  "prop-mug": { zh: "热饮杯", en: "Warm Mug" },
+  "prop-mic": { zh: "录音麦", en: "Studio Mic" },
+  "prop-muyu": { zh: "电子木鱼", en: "Wooden Fish" },
+  "prop-camera": { zh: "复古相机", en: "Retro Camera" },
+  "prop-boba": { zh: "珍珠奶茶", en: "Bubble Tea" },
+  "prop-magic-wand": { zh: "魔法棒", en: "Magic Wand" },
 };
 
 export interface MofliAccessoryItem {
@@ -357,8 +432,32 @@ export interface MofliAccessoryGroup {
 }
 
 const ACCESSORY_MOUNT_BY_ID = new Map<string, string>();
-for (const entry of groveParts) {
+const ACCESSORY_NAME_BY_ID = new Map<string, string>();
+for (const entry of grovePack.attachments) {
   ACCESSORY_MOUNT_BY_ID.set(entry.attachment.id, entry.attachment.mount);
+  ACCESSORY_NAME_BY_ID.set(entry.attachment.id, entry.name);
+}
+
+export function getMofliAccessoryLabel(id: string): string {
+  const pair = ACCESSORY_LABELS[id];
+  if (pair) return tr(pair.zh, pair.en);
+  return ACCESSORY_NAME_BY_ID.get(id) ?? id;
+}
+
+function resolveAttachmentMount(
+  accessoryId: string,
+  config?: MofliConfigValue | AgentMofliConfig | null,
+): string | undefined {
+  const builtin = ACCESSORY_MOUNT_BY_ID.get(accessoryId);
+  if (builtin) return builtin;
+  const fromRegistry = getMofliRegistry().getAttachment(accessoryId)?.mount;
+  if (fromRegistry) return fromRegistry;
+  const customList = (config as AgentMofliConfig | null | undefined)?.customAttachments;
+  if (Array.isArray(customList)) {
+    const custom = customList.find((item) => item && typeof item.id === "string" && item.id === accessoryId);
+    if (custom && typeof custom.mount === "string") return custom.mount;
+  }
+  return undefined;
 }
 
 export const MOFLI_ACCESSORY_GROUPS: readonly MofliAccessoryGroup[] = MOUNT_GROUP_ORDER
@@ -367,7 +466,7 @@ export const MOFLI_ACCESSORY_GROUPS: readonly MofliAccessoryGroup[] = MOUNT_GROU
     get label() {
       return tr(zh, en);
     },
-    items: groveParts
+    items: grovePack.attachments
       .filter((entry) => entry.attachment.mount === mount)
       .map((entry) => {
         const pair = ACCESSORY_LABELS[entry.attachment.id];
@@ -394,13 +493,13 @@ export type PartnerIdentityLike = Pick<
 export function defaultMofliConfigForPartner(
   agent?: Partial<PartnerIdentityLike> | null,
   existingPalette?: readonly PartnerPaletteUsage[],
-): PetConfig {
+): MofliConfigValue {
   if (!agent) {
     return designDistinctPartnerAppearance({
       name: "Keyline",
       isSecretary: true,
       existingPalette,
-    }).mofli as unknown as PetConfig;
+    }).mofli as unknown as MofliConfigValue;
   }
   return designDistinctPartnerAppearance({
     id: agent.id,
@@ -409,10 +508,10 @@ export function defaultMofliConfigForPartner(
     description: agent.description,
     isSecretary: agent.isSecretary,
     existingPalette,
-  }).mofli as unknown as PetConfig;
+  }).mofli as unknown as MofliConfigValue;
 }
 
-function resolveCachedMofliCandidate(candidate: AgentMofliConfig | PetConfig): PetConfig | null {
+function resolveCachedMofliCandidate(candidate: AgentMofliConfig | PetConfig): MofliConfigValue | null {
   const byRef = RESOLVED_CONFIG_WEAK_CACHE.get(candidate as object);
   if (byRef) return byRef;
   const sig = mofliConfigKey(candidate);
@@ -422,7 +521,7 @@ function resolveCachedMofliCandidate(candidate: AgentMofliConfig | PetConfig): P
     return byKey;
   }
   try {
-    const resolved = getMofliRegistry().resolve(candidate).config;
+    const resolved = resolveMofliConfigWithRegistry(getMofliRegistry(), candidate).config as unknown as MofliConfigValue;
     RESOLVED_CONFIG_WEAK_CACHE.set(candidate as object, resolved);
     RESOLVED_CONFIG_WEAK_CACHE.set(resolved as object, resolved);
     setBoundedCache(resolvedConfigKeyCache, sig, resolved, RESOLVED_CONFIG_KEY_CACHE_LIMIT);
@@ -435,7 +534,7 @@ function resolveCachedMofliCandidate(candidate: AgentMofliConfig | PetConfig): P
 export function resolvePartnerMofliConfig(
   agent?: Partial<PartnerIdentityLike> | null,
   override?: AgentMofliConfig | PetConfig | null,
-): PetConfig {
+): MofliConfigValue {
   const candidate = override ?? agent?.avatar?.mofli;
   if (candidate) {
     const resolved = resolveCachedMofliCandidate(candidate);
@@ -459,14 +558,14 @@ export interface DesktopPetSettingsRecord {
   mofli?: AgentMofliConfig | null;
 }
 
-export function defaultDesktopPetMofli(): PetConfig {
+export function defaultDesktopPetMofli(): MofliConfigValue {
   const sprout = PRESET_BY_ID.get("sprout") ?? MOFLI_PRESET_OPTIONS[0]!;
   return structuredClone(sprout.config);
 }
 
-let cachedDefaultDesktopPetMofli: PetConfig | null = null;
+let cachedDefaultDesktopPetMofli: MofliConfigValue | null = null;
 
-export function resolveDesktopPetMofli(mofli?: AgentMofliConfig | null): PetConfig {
+export function resolveDesktopPetMofli(mofli?: AgentMofliConfig | null): MofliConfigValue {
   if (mofli) {
     const resolved = resolveCachedMofliCandidate(mofli);
     if (resolved) return resolved;
@@ -489,19 +588,23 @@ function hexLuminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-function finalizeConfig(next: PetConfig): PetConfig {
+function finalizeConfig(next: MofliConfigValue): MofliConfigValue {
   next.pose = { state: 0, expression: -1 };
-  return getMofliRegistry().resolve(next).config;
+  const resolved = resolveMofliConfigWithRegistry(getMofliRegistry(), next).config as unknown as MofliConfigValue;
+  resolved.pose = { state: 0, expression: -1 };
+  return resolved;
 }
 
-export function applyMofliSkin(config: PetConfig, skinId: string): PetConfig {
+export function applyMofliSkin(config: MofliConfigValue, skinId: string): MofliConfigValue {
   const template = SKIN_BY_ID.get(skinId);
   if (!template) return config;
   const next = structuredClone(config);
   const prevColors = next.skin.colors;
   const prevMaterial = next.skin.variants?.material;
   const prevEyes = next.skin.variants?.eyes;
+  const prevHands = next.skin.variants?.hands;
   const prevTemperament = next.skin.variants?.temperament;
+  const prevSurface = next.skin.surface;
   next.skin = structuredClone(template);
   if (prevColors?.body) {
     next.skin.colors = {
@@ -514,19 +617,23 @@ export function applyMofliSkin(config: PetConfig, skinId: string): PetConfig {
     ...(next.skin.variants ?? {}),
     ...(prevMaterial ? { material: prevMaterial } : {}),
     ...(prevEyes ? { eyes: prevEyes } : {}),
+    ...(prevHands ? { hands: prevHands } : {}),
     ...(prevTemperament ? { temperament: prevTemperament } : {}),
   };
+  if (prevSurface) {
+    next.skin.surface = structuredClone(prevSurface);
+  }
   next.rigConfig = { ...(template.rigConfig ?? {}) };
   return finalizeConfig(next);
 }
 
-export function applyMofliShape(config: PetConfig, shapeIndex: number): PetConfig {
+export function applyMofliShape(config: MofliConfigValue, shapeIndex: number): MofliConfigValue {
   const next = structuredClone(config);
   next.rigConfig = { ...next.rigConfig, shape: shapeIndex };
   return finalizeConfig(next);
 }
 
-export function applyMofliColor(config: PetConfig, bodyHex: string): PetConfig {
+export function applyMofliColor(config: MofliConfigValue, bodyHex: string): MofliConfigValue {
   const next = structuredClone(config);
   const paper = hexLuminance(bodyHex) > 0.72 ? "#1a1b1f" : "#f9f9f6";
   next.skin = {
@@ -536,7 +643,7 @@ export function applyMofliColor(config: PetConfig, bodyHex: string): PetConfig {
   return finalizeConfig(next);
 }
 
-export function applyMofliMaterial(config: PetConfig, material: BodyMaterial): PetConfig {
+export function applyMofliMaterial(config: MofliConfigValue, material: BodyMaterial): MofliConfigValue {
   const next = structuredClone(config);
   next.skin = {
     ...next.skin,
@@ -545,19 +652,36 @@ export function applyMofliMaterial(config: PetConfig, material: BodyMaterial): P
   return finalizeConfig(next);
 }
 
-export function applyMofliEyes(config: PetConfig, eyes: "solid" | "socket"): PetConfig {
+export function applyMofliEyes(
+  config: MofliConfigValue,
+  eyes: "solid" | "socket" | "none",
+): MofliConfigValue {
   const next = structuredClone(config);
   next.skin = {
     ...next.skin,
     variants: { ...(next.skin.variants ?? {}), eyes },
   };
+  if (eyes !== "none") {
+    next.attachments = next.attachments.filter(
+      (item) => resolveAttachmentMount(item.type, next) !== "face.eyes",
+    );
+  }
+  return finalizeConfig(next);
+}
+
+export function applyMofliHands(config: MofliConfigValue, hands: HandVariant): MofliConfigValue {
+  const next = structuredClone(config);
+  next.skin = {
+    ...next.skin,
+    variants: { ...(next.skin.variants ?? {}), hands },
+  };
   return finalizeConfig(next);
 }
 
 export function applyMofliTemperament(
-  config: PetConfig,
+  config: MofliConfigValue,
   temperament: "mellow" | "spry" | "steady" | "classic",
-): PetConfig {
+): MofliConfigValue {
   const next = structuredClone(config);
   next.skin = {
     ...next.skin,
@@ -566,8 +690,8 @@ export function applyMofliTemperament(
   return finalizeConfig(next);
 }
 
-export function toggleMofliAccessory(config: PetConfig, accessoryId: string): PetConfig {
-  const mount = ACCESSORY_MOUNT_BY_ID.get(accessoryId);
+export function toggleMofliAccessory(config: MofliConfigValue, accessoryId: string): MofliConfigValue {
+  const mount = resolveAttachmentMount(accessoryId, config);
   if (!mount) return config;
   const next = structuredClone(config);
   const alreadyWorn = next.attachments.some((item) => item.type === accessoryId);
@@ -577,21 +701,28 @@ export function toggleMofliAccessory(config: PetConfig, accessoryId: string): Pe
   }
   // Replace any existing accessory occupying the same exclusive mount slot
   next.attachments = next.attachments.filter(
-    (item) => ACCESSORY_MOUNT_BY_ID.get(item.type) !== mount,
+    (item) => resolveAttachmentMount(item.type, next) !== mount,
   );
   next.attachments.push({ id: accessoryId, type: accessoryId, version: 1 });
+  // Auto-enable 3D paws when equipping an interactive stage prop so hands interact immediately
+  if (mount === "character.prop" && next.skin.variants?.hands !== "paws") {
+    next.skin = {
+      ...next.skin,
+      variants: { ...(next.skin.variants ?? {}), hands: "paws" },
+    };
+  }
   return finalizeConfig(next);
 }
 
-export function clearMofliAccessorySlot(config: PetConfig, mount: string): PetConfig {
+export function clearMofliAccessorySlot(config: MofliConfigValue, mount: string): MofliConfigValue {
   const next = structuredClone(config);
   next.attachments = next.attachments.filter(
-    (item) => ACCESSORY_MOUNT_BY_ID.get(item.type) !== mount,
+    (item) => resolveAttachmentMount(item.type, next) !== mount,
   );
   return finalizeConfig(next);
 }
 
-export function randomizePartnerMofli(current?: PetConfig | null, seed?: number): PetConfig {
+export function randomizePartnerMofli(current?: MofliConfigValue | null, seed?: number): MofliConfigValue {
   const currentSig = current ? mofliConfigKey(current) : "";
   const currentBody = current?.skin?.colors?.body?.toLowerCase() ?? "";
   const currentMaterial = current?.skin?.variants?.material ?? "";
@@ -602,7 +733,7 @@ export function randomizePartnerMofli(current?: PetConfig | null, seed?: number)
     const nextSeed = seed !== undefined
       ? ((seed + attempt * 2654435761) >>> 0)
       : (Math.floor(Math.random() * 0xffffffff) >>> 0);
-    const base = generateMonochromePetConfig({ seed: nextSeed });
+    const base = generateCharacterPetConfig({ seed: nextSeed });
     const colorChoices = colorPool.filter((id) => {
       const matched = MOFLI_COLOR_OPTIONS.find((opt) => opt.id === id);
       return !matched || matched.hex.toLowerCase() !== currentBody;
@@ -617,7 +748,7 @@ export function randomizePartnerMofli(current?: PetConfig | null, seed?: number)
     const styled = compilePartnerAppearance(
       { color: pickedColor, material: pickedMaterial },
       base,
-    ) as unknown as PetConfig;
+    ) as unknown as MofliConfigValue;
     if (!currentSig || mofliConfigKey(styled) !== currentSig) {
       return finalizeConfig(styled);
     }
@@ -625,17 +756,23 @@ export function randomizePartnerMofli(current?: PetConfig | null, seed?: number)
   return finalizeConfig(
     compilePartnerAppearance(
       { color: VIBRANT_COLOR_IDS[0], material: TACTILE_MATERIALS[0] },
-      generateMonochromePetConfig(),
-    ) as unknown as PetConfig,
+      generateCharacterPetConfig(),
+    ) as unknown as MofliConfigValue,
   );
 }
 
 export function parseMofliStudioJson(
   rawText: string,
-): { ok: true; config: PetConfig } | { ok: false; error: string } {
+): { ok: true; config: MofliConfigValue } | { ok: false; error: string } {
   const trimmed = rawText.trim();
   if (!trimmed) {
-    return { ok: false, error: tr("请粘贴 Mofli Studio 导出的 JSON 配置。", "Paste the JSON config exported from Mofli Studio.") };
+    return {
+      ok: false,
+      error: tr(
+        "请粘贴 Mofli Studio 导出的 pet.json 或 CreatureBundle JSON 配置。",
+        "Paste the pet.json or CreatureBundle JSON exported from Mofli Studio.",
+      ),
+    };
   }
   let parsed: unknown;
   try {
@@ -644,16 +781,50 @@ export function parseMofliStudioJson(
     return { ok: false, error: tr("JSON 格式有误，请检查括号与引号。", "Invalid JSON format. Check brackets and quotes.") };
   }
   try {
-    const resolved = getMofliRegistry().resolve(parsed);
-    return { ok: true, config: finalizeConfig(resolved.config) };
+    const registry = getMofliRegistry();
+    // Support Mofli 0.6 pure-JSON CreatureBundle ({ version: 1, config, attachments? })
+    if (
+      parsed
+      && typeof parsed === "object"
+      && !Array.isArray(parsed)
+      && "config" in parsed
+    ) {
+      const resolvedBundle = registry.resolveBundle(parsed);
+      const merged: MofliConfigValue = {
+        ...resolvedBundle.config,
+        ...(resolvedBundle.bundle.attachments?.length
+          ? {
+              customAttachments: structuredClone(
+                resolvedBundle.bundle.attachments,
+              ) as unknown as Array<Record<string, unknown>>,
+            }
+          : {}),
+      };
+      return { ok: true, config: finalizeConfig(merged) };
+    }
+    const resolved = resolveMofliConfigWithRegistry(registry, parsed as AgentMofliConfig);
+    return { ok: true, config: finalizeConfig(resolved.config as unknown as MofliConfigValue) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : tr("未知错误", "Unknown error");
     return { ok: false, error: tr("配置校验未通过：{msg}", "Configuration validation failed: {msg}", { msg }) };
   }
 }
 
-export function exportMofliStudioJson(config: PetConfig): string {
-  return JSON.stringify(finalizeConfig(config), null, 2);
+export function exportMofliStudioJson(config: MofliConfigValue): string {
+  const finalized = finalizeConfig(config);
+  const { petConfig, customAttachments } = stripMofliCustomAttachments(finalized);
+  if (customAttachments && customAttachments.length > 0) {
+    return JSON.stringify(
+      {
+        version: 1,
+        config: petConfig,
+        attachments: customAttachments,
+      },
+      null,
+      2,
+    );
+  }
+  return JSON.stringify(petConfig, null, 2);
 }
 
 /* --------------------------------------------------------------------------

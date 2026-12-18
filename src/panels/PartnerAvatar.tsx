@@ -175,7 +175,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
       return;
     }
 
-    pet.setChoreography(initialChoreo.activity, initialChoreo.mood, initialChoreo.stateIndex);
+    pet.setChoreography(initialChoreo.activity, initialChoreo.mood, initialChoreo.stateIndex, sceneRef.current);
 
     petRef.current = pet;
     return () => {
@@ -203,7 +203,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
     const pet = petRef.current;
     if (!pet) return;
     const choreo = resolveSceneChoreography(scene, 0);
-    pet.setChoreography(choreo.activity, choreo.mood, choreo.stateIndex);
+    pet.setChoreography(choreo.activity, choreo.mood, choreo.stateIndex, scene);
   }, [live, scene]);
 
   if (!hasPartnerIdentity) {
