@@ -434,11 +434,18 @@ export class AgentDaemonServer {
       return;
     }
 
+    const startedAt = Date.now();
     try {
       const result = this.options.handleRpc(method, args);
       if (result && typeof (result as PromiseLike<unknown>).then === "function") {
         void (result as Promise<unknown>).then(
-          (resolved) => this.writePacket(client.socket, { id, ok: true, result: resolved }),
+          (resolved) => {
+            const elapsed = Date.now() - startedAt;
+            if (elapsed >= 8_000) {
+              process.stderr.write(`[keyline-agent-daemon] slow async RPC: method=${method} durationMs=${elapsed}\n`);
+            }
+            this.writePacket(client.socket, { id, ok: true, result: resolved });
+          },
           (error: unknown) => {
             const safeArgs = args as { connection?: { apiKey?: string } };
             this.writePacket(client.socket, {
@@ -449,6 +456,10 @@ export class AgentDaemonServer {
           },
         );
         return;
+      }
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= 2_000) {
+        process.stderr.write(`[keyline-agent-daemon] slow sync RPC: method=${method} durationMs=${elapsed}\n`);
       }
       this.writePacket(client.socket, { id, ok: true, result });
     } catch (error) {

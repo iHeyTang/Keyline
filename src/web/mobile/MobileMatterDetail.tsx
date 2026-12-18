@@ -105,6 +105,21 @@ export function MobileMatterDetail({
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
   const streamEndRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const taskIdRef = useRef(taskId);
+  const hasXrayRef = useRef(false);
+  const xrayInFlightRef = useRef(false);
+  const xrayQueuedRef = useRef<{ silent: boolean } | null>(null);
+  taskIdRef.current = taskId;
+  hasXrayRef.current = Boolean(xray);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      xrayQueuedRef.current = null;
+    };
+  }, []);
 
   const fallbackMatter = useMemo(
     () => store.matters.find((m) => m.task.id === taskId) ?? null,
@@ -112,15 +127,37 @@ export function MobileMatterDetail({
   );
 
   const loadXray = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    setError("");
+    const requestedTaskId = taskId;
+    if (xrayInFlightRef.current) {
+      const prev = xrayQueuedRef.current;
+      xrayQueuedRef.current = { silent: prev ? (prev.silent && silent) : silent };
+      return;
+    }
+    xrayInFlightRef.current = true;
+    if (!silent) {
+      setLoading(true);
+      setError("");
+    }
     try {
-      const next = await store.fetchMatterXray(taskId);
+      const next = await store.fetchMatterXray(requestedTaskId);
+      if (!mountedRef.current || taskIdRef.current !== requestedTaskId) return;
       setXray(next);
+      setError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : tr("加载任务详情失败", "Failed to load task details"));
+      if (!mountedRef.current || taskIdRef.current !== requestedTaskId) return;
+      if (!silent || !hasXrayRef.current) {
+        setError(err instanceof Error ? err.message : tr("加载任务详情失败", "Failed to load task details"));
+      }
     } finally {
-      setLoading(false);
+      xrayInFlightRef.current = false;
+      if (mountedRef.current) {
+        setLoading(false);
+        const queued = xrayQueuedRef.current;
+        xrayQueuedRef.current = null;
+        if (queued && taskIdRef.current === requestedTaskId) {
+          void loadXray(queued.silent);
+        }
+      }
     }
   }, [store, taskId, tr]);
 
