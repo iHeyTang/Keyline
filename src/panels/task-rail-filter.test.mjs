@@ -212,7 +212,7 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(waitModalSrc, /role="listbox"/);
   assert.doesNotMatch(waitModalSrc, /pp-wait-dep-list/);
   assert.match(cssSrc, /\.pp-wait-datetime-input,\s*\.pp-wait-note-input\s*\{[\s\S]*?height:\s*34px;[\s\S]*?padding:\s*0 11px;/);
-  assert.match(xraySrc, /<span className="pp-kv-key">(?:状态|\{tr\("状态",[^}]*\})<\/span>\s*<span className="pp-kv-val">\{matterSidebarStatus\.statusLabel\}<\/span>/);
+  assert.match(xraySrc, /const sidebarStatus = resolveMatterSidebarStatus\(matter, phaseMeta\.label, interactionCtx\);[\s\S]*?<span>\{sidebarStatus\.statusLabel\}<\/span>/);
   assert.match(xraySrc, /stateTone=\{composerStateTone\}/);
   assert.match(xraySrc, /statusBanner=\{composerStatusBanner\}/);
   assert.match(xraySrc, /pp-composer-state-strip/);

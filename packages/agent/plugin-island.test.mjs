@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -10,7 +10,29 @@ import {
 } from "./plugins/plugin-registry.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const SIBLING_WORKTREE_PLUGIN = resolve(REPO_ROOT, "..", "Keyline-Worktree-Env");
+const PARENT_WORKSPACE = resolve(REPO_ROOT, "..", "..", "..");
+
+function resolveWorktreeIslandPluginDir() {
+  const candidates = [
+    resolve(REPO_ROOT, "..", "Keyline-Worktree-Env"),
+    resolve(REPO_ROOT, "..", ".worktrees", "dev", "Keyline-Worktree-Env"),
+    resolve(PARENT_WORKSPACE, ".worktrees", "dev", "Keyline-Worktree-Env"),
+    resolve(PARENT_WORKSPACE, "Keyline-Worktree-Env"),
+  ];
+  for (const dir of candidates) {
+    const manifestPath = join(dir, "manifest.json");
+    if (!existsSync(manifestPath)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (Array.isArray(parsed?.contributes?.islandWidgets) && parsed.contributes.islandWidgets.length > 0) {
+        return dir;
+      }
+    } catch {
+      // Ignore unreadable sibling manifest
+    }
+  }
+  return null;
+}
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -284,8 +306,9 @@ rl.on("line", (line) => {
 });
 
 test("End-to-end: real Keyline-Worktree-Env plugin registers worktree-status widget and responds to refresh/action", async (t) => {
-  if (!existsSync(join(SIBLING_WORKTREE_PLUGIN, "manifest.json"))) {
-    t.skip("Sibling Keyline-Worktree-Env repo not present");
+  const worktreePluginDir = resolveWorktreeIslandPluginDir();
+  if (!worktreePluginDir) {
+    t.skip("Compatible sibling Keyline-Worktree-Env repo with islandWidgets not present");
     return;
   }
   const dataDir = makeTempDir("kl-island-wt-e2e-");
@@ -294,9 +317,9 @@ test("End-to-end: real Keyline-Worktree-Env plugin registers worktree-status wid
   mkdirSync(wtDir, { recursive: true });
   const registry = new KeylinePluginRegistry({ dataDir, disableSandbox: true });
   try {
-    const preview = registry.inspectImport({ directoryPath: SIBLING_WORKTREE_PLUGIN });
+    const preview = registry.inspectImport({ directoryPath: worktreePluginDir });
     assert.ok((preview.contributionSummary.islandWidgets ?? 0) >= 1);
-    await registry.importPlugin({ directoryPath: SIBLING_WORKTREE_PLUGIN, enable: true });
+    await registry.importPlugin({ directoryPath: worktreePluginDir, enable: true });
 
     await registry.runWorkspacePrepareHooks({
       runId: "e2e-island-1",
