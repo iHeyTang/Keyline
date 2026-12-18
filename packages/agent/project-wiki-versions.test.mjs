@@ -812,7 +812,7 @@ test("setFileProtection unlocks headings/docs, proposal approval stays L2, and c
 
 test("initialize migrates legacy false-L3 initial external baselines and approval loops while preserving manual edits", (t) => {
   const dir = makeTempDir(t);
-  const store = new AgentStore(dir);
+  let store = new AgentStore(dir);
   t.after(() => store.close());
 
   const { project, orgWsDir } = setupOrgAndProject(store);
@@ -872,8 +872,9 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
     provenance: { actorType: "user", trustLevel: 3, reason: "手动编辑 wiki/old-hand-edited.md" },
   });
 
-  // Run initialize() (simulating app restart after upgrade)
-  store.wikiVersions.initialize();
+  // Close and reopen AgentStore so wikiVersions.initialize() runs inside AgentStore's outer startup transaction
+  store.close();
+  store = new AgentStore(dir);
 
   const headA = store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md");
   assert.equal(headA?.trustLevel, 1);
@@ -887,9 +888,18 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
   assert.equal(headC?.trustLevel, 3);
   assert.deepEqual(headC?.lockedHeadings, ["二"]);
 
-  // Running initialize() a second time is completely idempotent
+  // Running standalone initialize() a second time is completely idempotent, and also works
+  // outside AgentStore's outer transaction when another legacy row needs migration.
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/old-standalone.md", content: "# Standalone\n\n## 段落\n- v1\n" }],
+    provenance: { actorType: "external", trustLevel: 3, reason: "检测到外部编辑器或本地直接变更（自动补记基线）" },
+  });
   store.wikiVersions.initialize();
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md")?.trustLevel, 1);
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-approved-loop.md")?.trustLevel, 2);
   assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-hand-edited.md")?.lockedHeadings, ["二"]);
+  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-standalone.md")?.trustLevel, 1);
+  assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-standalone.md")?.lockedHeadings, []);
 });
