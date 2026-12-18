@@ -15,6 +15,7 @@ import type {
 } from "./plugins/types.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import { formatSkillAsMarkdown, renderSkillTemplateVars, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
+import { isMultiRepoUmbrellaSync } from "./multi-repo-git.ts";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".md": "text/markdown",
@@ -136,6 +137,8 @@ export interface PreparedWorkspace {
   sharedDir?: string;
   mcpConfigPath: string;
   usedWorktree: boolean;
+  /** True when running inside a user-managed persistent named worktree (single- or multi-repo group) that must never be auto-deleted on turn completion. */
+  persistentWorktree?: boolean;
   isolationWarning?: string;
   /** Environment variables contributed by Workspace Hook / ExecutionBackend plugins (e.g. PORT, API_PORT). */
   env?: Record<string, string>;
@@ -700,6 +703,8 @@ export async function prepareExecutionWorkspace(options: {
   sessionExchangeKey?: string;
   policy: WorkspacePolicy;
   baseCwd?: string;
+  /** Optional user-managed named worktree or multi-repo worktree group bound to this Matter (separate from project `baseCwd`). */
+  boundWorktreeCwd?: string;
   taskId?: string;
   rootTaskId?: string;
   projectId?: string;
@@ -811,12 +816,22 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
 }
 
   const normalizedBase = options.baseCwd && existsSync(options.baseCwd) ? resolve(options.baseCwd) : undefined;
+  const normalizedBoundWorktree = options.boundWorktreeCwd && existsSync(options.boundWorktreeCwd)
+    ? resolve(options.boundWorktreeCwd)
+    : undefined;
   let cwd = join(effectiveWorkspaceDir, "scratch", options.runId);
   let usedWorktree = false;
+  let persistentWorktree = false;
   let isolationWarning: string | undefined;
   let cleanup: () => Promise<void> = async () => {};
 
-  if (options.policy === "shared" && normalizedBase) {
+  if (normalizedBoundWorktree && (!normalizedBase || normalizedBoundWorktree !== normalizedBase)) {
+    // Matter is explicitly bound to an existing named worktree or multi-repo worktree group:
+    // run directly inside it without creating a nested detached worktree, and never auto-delete it.
+    cwd = normalizedBoundWorktree;
+    usedWorktree = true;
+    persistentWorktree = true;
+  } else if (options.policy === "shared" && normalizedBase) {
     cwd = normalizedBase;
   } else if (
     (options.policy === "isolated_dir" || options.policy === "git_worktree")
@@ -843,6 +858,14 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     } catch {
       mkdirSync(cwd, { recursive: true, mode: 0o700 });
     }
+  } else if (
+    (options.policy === "isolated_dir" || options.policy === "git_worktree")
+    && normalizedBase
+    && isMultiRepoUmbrellaSync(normalizedBase)
+  ) {
+    // Umbrella workspace containing multiple independent Git repositories (e.g. monorepo-of-repos):
+    // do not attempt a futile non-git file snapshot; mount root cleanly so Worktree manager can coordinate per-repo worktrees.
+    cwd = normalizedBase;
   } else if (
     (options.policy === "isolated_dir" || options.policy === "git_worktree")
     && normalizedBase
@@ -978,6 +1001,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     ...(sharedDir ? { sharedDir } : {}),
     mcpConfigPath,
     usedWorktree,
+    ...(persistentWorktree ? { persistentWorktree: true } : {}),
     ...(finalWarning ? { isolationWarning: finalWarning } : {}),
     ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
     ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),

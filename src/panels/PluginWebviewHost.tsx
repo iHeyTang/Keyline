@@ -34,6 +34,9 @@ export interface PluginWebviewHostProps {
   className?: string;
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onCloseDrawer?: () => void;
+  onOpenPanel?: (pluginSlug: string, panelId: string) => void;
+  onBindMatterWorkspace?: (workspacePath: string | null) => Promise<unknown>;
+  onRefreshWorkspace?: () => void;
 }
 
 export const PluginWebviewHost = memo(function PluginWebviewHost({
@@ -45,6 +48,9 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   className,
   onOpenBrowserUrl,
   onCloseDrawer,
+  onOpenPanel,
+  onBindMatterWorkspace,
+  onRefreshWorkspace,
 }: PluginWebviewHostProps) {
   const { tr } = useI18n();
   const [html, setHtml] = useState<string | null>(null);
@@ -157,6 +163,38 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
         return;
       }
 
+      if (msg.type === "host_request" && typeof msg.id === "number" && typeof msg.action === "string") {
+        const reqId = msg.id;
+        if (msg.action === "bind_matter_workspace") {
+          const nextPath = msg.workspacePath === null || msg.workspacePath === undefined
+            ? null
+            : String(msg.workspacePath);
+          const runner = onBindMatterWorkspace
+            ? onBindMatterWorkspace(nextPath)
+            : (contextRef.current.matterId || contextRef.current.rootTaskId || contextRef.current.taskId
+              ? workspaceRpc("matter_set_workspace_path", {
+                  taskId: contextRef.current.matterId || contextRef.current.rootTaskId || contextRef.current.taskId,
+                  workspacePath: nextPath,
+                })
+              : Promise.reject(new Error(tr("当前页面未关联具体事项，无法绑定工作区。", "No active matter to bind a workspace."))));
+          void runner
+            .then((result) => {
+              onRefreshWorkspace?.();
+              postToFrame({ type: "rpc_response", id: reqId, result });
+            })
+            .catch((err) => {
+              postToFrame({
+                type: "rpc_response",
+                id: reqId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+          return;
+        }
+        postToFrame({ type: "rpc_response", id: reqId, error: `Unsupported host request: ${msg.action}` });
+        return;
+      }
+
       if (msg.type === "host_action") {
         if (msg.action === "insert_composer_text" && typeof msg.text === "string" && msg.text.trim()) {
           dispatchComposerTextInsert(msg.text);
@@ -166,13 +204,27 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
           void copyTextToClipboard(msg.text);
         } else if (msg.action === "close_drawer") {
           onCloseDrawer?.();
+        } else if (msg.action === "open_panel" && typeof msg.targetPanelId === "string" && msg.targetPanelId.trim()) {
+          const targetSlug = typeof msg.targetSlug === "string" && msg.targetSlug.trim()
+            ? msg.targetSlug.trim()
+            : pluginSlug;
+          onOpenPanel?.(targetSlug, msg.targetPanelId.trim());
+        } else if (msg.action === "reveal_path" && typeof msg.path === "string" && msg.path.trim()) {
+          const targetPath = msg.path.trim();
+          if (isTauri()) {
+            void invoke("agent_open_org_dir", { path: targetPath }).catch(() => {
+              void invoke("quick_open_local_path", { path: targetPath, reveal: false }).catch(() => {});
+            });
+          }
+        } else if (msg.action === "refresh_workspace") {
+          onRefreshWorkspace?.();
         }
       }
     };
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [pluginSlug, panelId, onOpenBrowserUrl, onCloseDrawer]);
+  }, [pluginSlug, panelId, onOpenBrowserUrl, onCloseDrawer, onOpenPanel, onBindMatterWorkspace, onRefreshWorkspace, tr]);
 
   // Relay live Daemon `plugin-event` stream (e.g. PTY output chunks) into iframe
   useEffect(() => {

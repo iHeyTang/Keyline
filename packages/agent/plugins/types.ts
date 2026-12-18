@@ -169,6 +169,9 @@ export interface PluginStatusBadgeContribution {
   slot: "desk.header" | "matter.header";
   label?: string;
   when?: string;
+  /** Optional panel ID in the same plugin opened when clicking this static header badge. */
+  targetPanelId?: string;
+  tone?: "neutral" | "ok" | "warn" | "accent";
 }
 
 export type ExecutionIsolationStrength = "process" | "container" | "remote_vm";
@@ -351,6 +354,12 @@ export interface WorkspaceContextSnapshot {
   baseCwd?: string;
   remoteCwd?: string;
   usedWorktree: boolean;
+  /** True when the workspace root (or bound worktree container) holds multiple independent Git repositories. */
+  isMultiRepo?: boolean;
+  /** Name of the active feature worktree group (e.g. `getui-push` from `.worktrees/getui-push`). */
+  worktreeGroupName?: string;
+  /** Number of independent child Git repositories detected under this workspace. */
+  subRepoCount?: number;
   backendId: string;
   backendIsolation?: ExecutionIsolationStrength;
   backendHandleId?: string;
@@ -382,6 +391,12 @@ export interface WorkspaceHookPrepareInput {
   cwd: string;
   policy: "shared" | "isolated_dir" | "git_worktree";
   usedWorktree: boolean;
+  /** True when the workspace root (or bound worktree container) holds multiple independent Git repositories. */
+  isMultiRepo?: boolean;
+  /** Name of the active feature worktree group (e.g. `getui-push` from `.worktrees/getui-push`). */
+  worktreeGroupName?: string;
+  /** Number of independent child Git repositories detected under this workspace. */
+  subRepoCount?: number;
   backendId: string;
   backendHandleId?: string;
   projectConfig?: Record<string, unknown>;
@@ -413,6 +428,12 @@ export interface WorkspaceHookTeardownInput {
   baseCwd?: string;
   cwd: string;
   usedWorktree: boolean;
+  /** True when the workspace root (or bound worktree container) holds multiple independent Git repositories. */
+  isMultiRepo?: boolean;
+  /** Name of the active feature worktree group (e.g. `getui-push` from `.worktrees/getui-push`). */
+  worktreeGroupName?: string;
+  /** Number of independent child Git repositories detected under this workspace. */
+  subRepoCount?: number;
   backendId: string;
   backendHandleId?: string;
   metadata?: Record<string, unknown>;

@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { matchMultiRepoWorktrees, type MatchedMultiRepoWorktree } from "./multi-repo-git.ts";
 
 const execFileAsync = promisify(execFile);
 const DIFF_CONCURRENCY = 6;
@@ -20,6 +21,8 @@ export type WorkspaceDiffFileStatus = "added" | "modified" | "deleted" | "rename
 
 export interface WorkspaceDiffFile {
   path: string;
+  /** Optional sub-repository name when inspecting a multi-repo worktree group. */
+  repoName?: string;
   status: WorkspaceDiffFileStatus;
   additions: number;
   deletions: number;
@@ -28,10 +31,23 @@ export interface WorkspaceDiffFile {
   truncated?: boolean;
 }
 
+export interface WorkspaceDiffRepoSummary {
+  name: string;
+  branch?: string;
+  worktreePath: string;
+  targetRepoPath: string;
+  fileCount: number;
+  additions: number;
+  deletions: number;
+}
+
 export interface WorkspaceDiffSummary {
   workspacePath: string;
   targetDir?: string;
   isGitWorktree: boolean;
+  /** True when `workspacePath` is a multi-repo worktree container holding 1+ linked sub-repo worktrees. */
+  isMultiRepo?: boolean;
+  repos?: WorkspaceDiffRepoSummary[];
   canApply: boolean;
   canDiscard: boolean;
   files: WorkspaceDiffFile[];
@@ -281,12 +297,8 @@ function isUntrackedIdenticalToTarget(
   }
 }
 
-export async function hasMeaningfulWorkspaceChanges(workspaceDir: string, targetDir?: string): Promise<boolean> {
-  if (!workspaceDir || !existsSync(workspaceDir)) return false;
-  if (!(await isGitWorkingDir(workspaceDir))) return false;
+async function hasMeaningfulSingleRepoChanges(resolvedWs: string, resolvedTarget?: string): Promise<boolean> {
   try {
-    const resolvedWs = realpathSafe(workspaceDir);
-    const resolvedTarget = targetDir && existsSync(targetDir) ? realpathSafe(targetDir) : undefined;
     const { stdout } = await execFileAsync("git", ["-C", resolvedWs, "status", "--porcelain=v1", "-uall", "-z"], {
       timeout: 6_000,
       encoding: "utf8",
@@ -299,6 +311,22 @@ export async function hasMeaningfulWorkspaceChanges(workspaceDir: string, target
   } catch {
     return false;
   }
+}
+
+export async function hasMeaningfulWorkspaceChanges(workspaceDir: string, targetDir?: string): Promise<boolean> {
+  if (!workspaceDir || !existsSync(workspaceDir)) return false;
+  const resolvedWs = realpathSafe(workspaceDir);
+  const resolvedTarget = targetDir && existsSync(targetDir) ? realpathSafe(targetDir) : undefined;
+  if (await isGitWorkingDir(resolvedWs)) {
+    return hasMeaningfulSingleRepoChanges(resolvedWs, resolvedTarget);
+  }
+  const matched = await matchMultiRepoWorktrees(resolvedWs, resolvedTarget);
+  for (const repo of matched) {
+    if (await hasMeaningfulSingleRepoChanges(repo.worktreeDir, repo.targetRepoDir)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function inspectSingleDiffEntry(resolvedWs: string, entry: ParsedGitStatusEntry): Promise<WorkspaceDiffFile> {
@@ -363,6 +391,45 @@ async function inspectSingleDiffEntry(resolvedWs: string, entry: ParsedGitStatus
   };
 }
 
+async function inspectSingleRepoDiffFiles(
+  resolvedWs: string,
+  resolvedTarget: string | undefined,
+  maxFiles: number,
+  repoName?: string,
+): Promise<WorkspaceDiffFile[]> {
+  let rawStatus = "";
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", resolvedWs, "status", "--porcelain=v1", "-uall", "-z"], {
+      timeout: 8_000,
+      encoding: "utf8",
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    rawStatus = stdout;
+  } catch {
+    rawStatus = "";
+  }
+
+  const entries = parseGitStatusPorcelainZ(rawStatus)
+    .filter((entry) => !(entry.untracked && isUntrackedIdenticalToTarget(resolvedWs, resolvedTarget, entry.path)))
+    .slice(0, Math.max(0, maxFiles));
+  const files: WorkspaceDiffFile[] = new Array(entries.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(DIFF_CONCURRENCY, entries.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < entries.length) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        const inspected = await inspectSingleDiffEntry(resolvedWs, entries[idx]!);
+        files[idx] = repoName
+          ? { ...inspected, path: `${repoName}/${inspected.path}`, repoName }
+          : inspected;
+      }
+    }),
+  );
+  return files;
+}
+
 export async function inspectWorkspaceDiff(
   workspaceDir: string,
   targetDir?: string,
@@ -384,10 +451,32 @@ export async function inspectWorkspaceDiff(
   }
 
   const resolvedWs = realpathSafe(cleanWorkspace);
-  // Only true isolated Git worktrees belonging to `targetDir` are reviewable/applicable.
-  // Non-Git scratch directories never surface raw folder diffs (deliverables use Artifacts instead).
+  // Only true isolated Git worktrees (single-repo or multi-repo worktree containers) belonging to `targetDir`
+  // are reviewable/applicable. Non-Git scratch directories never surface raw folder diffs.
   const isGitWorktree = await isGitWorktreeOfTarget(resolvedWs, resolvedTarget);
-  if (!isGitWorktree) {
+  if (isGitWorktree) {
+    const files = await inspectSingleRepoDiffFiles(resolvedWs, resolvedTarget, MAX_FILES_PER_INSPECT);
+    let totalAdditions = 0;
+    let totalDeletions = 0;
+    for (const file of files) {
+      totalAdditions += file.additions;
+      totalDeletions += file.deletions;
+    }
+
+    return {
+      workspacePath: resolvedWs,
+      targetDir: resolvedTarget,
+      isGitWorktree: true,
+      canApply: files.length > 0,
+      canDiscard: files.length > 0,
+      files,
+      totalAdditions,
+      totalDeletions,
+    };
+  }
+
+  const matchedRepos: MatchedMultiRepoWorktree[] = await matchMultiRepoWorktrees(resolvedWs, resolvedTarget);
+  if (matchedRepos.length === 0) {
     return {
       workspacePath: resolvedWs,
       targetDir: resolvedTarget,
@@ -400,48 +489,46 @@ export async function inspectWorkspaceDiff(
     };
   }
 
-  let rawStatus = "";
-  try {
-    const { stdout } = await execFileAsync("git", ["-C", resolvedWs, "status", "--porcelain=v1", "-uall", "-z"], {
-      timeout: 8_000,
-      encoding: "utf8",
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    rawStatus = stdout;
-  } catch {
-    rawStatus = "";
-  }
-
-  const entries = parseGitStatusPorcelainZ(rawStatus)
-    .filter((entry) => !(entry.untracked && isUntrackedIdenticalToTarget(resolvedWs, resolvedTarget, entry.path)))
-    .slice(0, MAX_FILES_PER_INSPECT);
-  const files: WorkspaceDiffFile[] = new Array(entries.length);
-  let nextIdx = 0;
-  const workerCount = Math.min(DIFF_CONCURRENCY, entries.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIdx < entries.length) {
-        const idx = nextIdx;
-        nextIdx += 1;
-        files[idx] = await inspectSingleDiffEntry(resolvedWs, entries[idx]!);
-      }
-    }),
-  );
-
+  const allFiles: WorkspaceDiffFile[] = [];
+  const repoSummaries: WorkspaceDiffRepoSummary[] = [];
+  let remainingBudget = MAX_FILES_PER_INSPECT;
   let totalAdditions = 0;
   let totalDeletions = 0;
-  for (const file of files) {
-    totalAdditions += file.additions;
-    totalDeletions += file.deletions;
+
+  for (const repo of matchedRepos) {
+    const repoFiles = remainingBudget > 0
+      ? await inspectSingleRepoDiffFiles(repo.worktreeDir, repo.targetRepoDir, remainingBudget, repo.name)
+      : [];
+    remainingBudget -= repoFiles.length;
+    let repoAdd = 0;
+    let repoDel = 0;
+    for (const f of repoFiles) {
+      repoAdd += f.additions;
+      repoDel += f.deletions;
+      allFiles.push(f);
+    }
+    totalAdditions += repoAdd;
+    totalDeletions += repoDel;
+    repoSummaries.push({
+      name: repo.name,
+      ...(repo.branch ? { branch: repo.branch } : {}),
+      worktreePath: repo.worktreeDir,
+      targetRepoPath: repo.targetRepoDir,
+      fileCount: repoFiles.length,
+      additions: repoAdd,
+      deletions: repoDel,
+    });
   }
 
   return {
     workspacePath: resolvedWs,
     targetDir: resolvedTarget,
     isGitWorktree: true,
-    canApply: files.length > 0,
-    canDiscard: files.length > 0,
-    files,
+    isMultiRepo: true,
+    repos: repoSummaries,
+    canApply: allFiles.length > 0,
+    canDiscard: allFiles.length > 0,
+    files: allFiles,
     totalAdditions,
     totalDeletions,
   };
@@ -573,6 +660,102 @@ export async function applyWorkspaceChanges(
     throw new Error("没有选中的可应用文件改动。");
   }
 
+  // Multi-repo worktree container path: group selected files by sub-repository
+  if (summary.isMultiRepo && summary.repos?.length) {
+    const repoByName = new Map(summary.repos.map((r) => [r.name, r]));
+    const grouped = new Map<string, Array<{ fullPath: string; relPath: string; file: WorkspaceDiffFile }>>();
+    for (const file of toApply) {
+      const repoName = file.repoName || file.path.split("/")[0];
+      if (!repoName || !repoByName.has(repoName)) continue;
+      const prefix = `${repoName}/`;
+      const relPath = file.path.startsWith(prefix) ? file.path.slice(prefix.length) : file.path;
+      const bucket = grouped.get(repoName) ?? [];
+      bucket.push({ fullPath: file.path, relPath, file });
+      grouped.set(repoName, bucket);
+    }
+    if (grouped.size === 0) {
+      throw new Error("没有选中的可应用文件改动。");
+    }
+
+    const rawBranch = options?.branchName?.trim();
+    if (rawBranch) {
+      if (!/^[a-zA-Z0-9._/-]{2,80}$/.test(rawBranch) || rawBranch.includes("..") || rawBranch.startsWith("-")) {
+        throw new Error("新分支名称不合法，请使用字母、数字、/、-、_。");
+      }
+      const appliedFiles: string[] = [];
+      let lastCommitHash: string | undefined;
+      for (const [repoName, items] of grouped.entries()) {
+        const repo = repoByName.get(repoName)!;
+        const currentBranch = await gitStdout(repo.worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"]);
+        if (currentBranch !== rawBranch) {
+          const existingBranch = await gitStdout(repo.targetRepoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${rawBranch}`]);
+          if (existingBranch) {
+            throw new Error(`仓库「${repoName}」中分支「${rawBranch}」已存在，请更换分支名。`);
+          }
+          await execFileAsync("git", ["-C", repo.worktreePath, "checkout", "-b", rawBranch], { timeout: 10_000 });
+        }
+        for (const item of items) {
+          assertSafeRelativePath(repo.worktreePath, item.relPath);
+          await execFileAsync("git", ["-C", repo.worktreePath, "add", "--", item.relPath], { timeout: 10_000 });
+          appliedFiles.push(item.fullPath);
+        }
+        const commitMsg = options?.commitMessage?.trim() || `feat: apply Keyline agent changes (${items.length} files)`;
+        await execFileAsync("git", [
+          "-C", repo.worktreePath,
+          "-c", "user.name=Keyline Agent",
+          "-c", "user.email=agent@keyline.local",
+          "commit", "-m", commitMsg,
+        ], { timeout: 15_000 });
+        lastCommitHash = await gitStdout(repo.worktreePath, ["rev-parse", "--short", "HEAD"]) ?? lastCommitHash;
+      }
+      return {
+        appliedFiles,
+        targetDir: resolvedTarget,
+        branchName: rawBranch,
+        ...(lastCommitHash ? { commitHash: lastCommitHash } : {}),
+      };
+    }
+
+    if (!options?.force) {
+      const allConflicts: string[] = [];
+      for (const [repoName, items] of grouped.entries()) {
+        const repo = repoByName.get(repoName)!;
+        const repoConflicts = await detectGitTargetConflicts(
+          repo.worktreePath,
+          repo.targetRepoPath,
+          items.map((it) => it.relPath),
+        );
+        for (const c of repoConflicts) allConflicts.push(`${repoName}/${c}`);
+      }
+      if (allConflicts.length > 0) {
+        return {
+          appliedFiles: [],
+          targetDir: resolvedTarget,
+          conflicts: allConflicts.sort(),
+        };
+      }
+    }
+
+    const appliedFiles: string[] = [];
+    for (const [repoName, items] of grouped.entries()) {
+      const repo = repoByName.get(repoName)!;
+      for (const item of items) {
+        const destPath = assertSafeRelativePath(repo.targetRepoPath, item.relPath);
+        if (item.file.status === "deleted") {
+          if (existsSync(destPath)) unlinkSync(destPath);
+          appliedFiles.push(item.fullPath);
+          continue;
+        }
+        const srcPath = assertSafeRelativePath(repo.worktreePath, item.relPath);
+        if (!existsSync(srcPath) || !statSync(srcPath).isFile()) continue;
+        mkdirSync(dirname(destPath), { recursive: true });
+        copyFileSync(srcPath, destPath);
+        appliedFiles.push(item.fullPath);
+      }
+    }
+    return { appliedFiles, targetDir: resolvedTarget };
+  }
+
   // Option A: Commit selected worktree changes onto a brand-new Git branch (zero overwrite of user's working tree)
   const rawBranch = options?.branchName?.trim();
   if (rawBranch) {
@@ -583,13 +766,16 @@ export async function applyWorkspaceChanges(
     if (!isWsGit) {
       throw new Error("当前隔离工作区不是 Git 仓库，无法创建新分支提交。");
     }
-    const existingBranch = await gitStdout(resolvedTarget, ["rev-parse", "--verify", "--quiet", `refs/heads/${rawBranch}`]);
-    if (existingBranch) {
-      throw new Error(`分支「${rawBranch}」已存在，请更换分支名。`);
+    const currentBranch = await gitStdout(resolvedWs, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (currentBranch !== rawBranch) {
+      const existingBranch = await gitStdout(resolvedTarget, ["rev-parse", "--verify", "--quiet", `refs/heads/${rawBranch}`]);
+      if (existingBranch) {
+        throw new Error(`分支「${rawBranch}」已存在，请更换分支名。`);
+      }
+      await execFileAsync("git", ["-C", resolvedWs, "checkout", "-b", rawBranch], {
+        timeout: 10_000,
+      });
     }
-    await execFileAsync("git", ["-C", resolvedWs, "checkout", "-b", rawBranch], {
-      timeout: 10_000,
-    });
     const appliedFiles: string[] = [];
     for (const file of toApply) {
       assertSafeRelativePath(resolvedWs, file.path);
@@ -657,8 +843,26 @@ export async function discardWorkspaceChanges(
   }
   const resolvedWs = realpathSafe(workspaceDir);
   const resolvedTarget = targetDir && existsSync(targetDir) ? realpathSafe(targetDir) : undefined;
-  if (!(await isGitWorktreeOfTarget(resolvedWs, resolvedTarget)) || !resolvedTarget) {
+  if (!resolvedTarget) {
     return { discarded: false, removedWorktree: false };
+  }
+  if (!(await isGitWorktreeOfTarget(resolvedWs, resolvedTarget))) {
+    const matchedRepos = await matchMultiRepoWorktrees(resolvedWs, resolvedTarget);
+    if (matchedRepos.length === 0) {
+      return { discarded: false, removedWorktree: false };
+    }
+    let discardedAny = false;
+    for (const repo of matchedRepos) {
+      try {
+        await execFileAsync("git", ["-C", repo.worktreeDir, "checkout", "--", "."], { timeout: 8_000 });
+        discardedAny = true;
+      } catch { /* ignore if no tracked commits */ }
+      try {
+        await execFileAsync("git", ["-C", repo.worktreeDir, "clean", "-fd", "-e", ".agents"], { timeout: 8_000 });
+        discardedAny = true;
+      } catch { /* ignore */ }
+    }
+    return { discarded: discardedAny, removedWorktree: false };
   }
   const isDetachedManagedWorktree = resolvedWs.includes(`${sep}worktrees${sep}`);
 

@@ -223,6 +223,11 @@ import {
   isGitWorktreeOfTarget,
 } from "./workspace-diff.ts";
 import {
+  inspectWorkspaceTopologySync,
+  isMultiRepoWorktreeContainer,
+  isSafeBoundWorkspaceForProject,
+} from "./multi-repo-git.ts";
+import {
   createWorkspacePullRequest,
   inspectWorkspaceCiChecks,
   inspectWorkspaceDeliveryProfile,
@@ -4574,6 +4579,104 @@ export class AgentEngine {
         const updated = this.store.setMatterSafetyMode(taskId, mode);
         this.publish(this.snapshot(undefined, updated.task.channelId));
         return updated;
+      }
+      case "matter_set_workspace_path": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const rawPath = args.workspacePath === null || args.workspacePath === undefined || args.workspacePath === ""
+          ? null
+          : validation(args.workspacePath, "工作区路径", 1024);
+        return (async () => {
+          const existing = this.store.background.task(taskId);
+          const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+          const rootTask = this.store.background.task(rootId);
+          const project = rootTask.projectId ? this.store.workspace.findProject(rootTask.projectId) : undefined;
+          const projectBase = project?.defaultCwd?.trim() || undefined;
+          const cleanNext = rawPath ? resolve(rawPath) : null;
+          const effectivePath = cleanNext && projectBase && cleanNext === resolve(projectBase) ? null : cleanNext;
+          if (effectivePath && !isSafeBoundWorkspaceForProject(effectivePath, projectBase)) {
+            throw new Error(`工作区目录不在当前项目或关联 Worktree 范围内：${effectivePath}`);
+          }
+
+          // Release previous bound-workspace plugin session leases (without deleting user worktree files)
+          for (const [sessKey, sess] of [...this.workspaceSessions.entries()]) {
+            if (sess.rootTaskId === rootId || sess.taskId === rootId) {
+              if (sess.cwd !== effectivePath) {
+                try {
+                  await this.plugins.runWorkspaceTeardownHooks({
+                    runId: sess.runId,
+                    taskId: rootId,
+                    rootTaskId: rootId,
+                    projectId: sess.projectId ?? rootTask.projectId ?? undefined,
+                    baseCwd: sess.baseCwd ?? projectBase,
+                    cwd: sess.cwd,
+                    usedWorktree: sess.usedWorktree,
+                    backendId: sess.backendId,
+                    backendHandleId: sess.backendHandleId,
+                    metadata: sess.metadata,
+                  });
+                } catch { /* non-fatal */ }
+                this.workspaceSessions.delete(sessKey);
+              }
+            }
+          }
+
+          const updated = this.store.setMatterWorkspacePath(rootId, effectivePath);
+
+          if (effectivePath) {
+            const topo = inspectWorkspaceTopologySync(effectivePath, projectBase);
+            const isBoundWorktree = topo.isWorktree || Boolean(projectBase && effectivePath !== resolve(projectBase));
+            const hookSessionId = `bound-${rootId}`;
+            try {
+              const hookRes = await this.plugins.runWorkspacePrepareHooks({
+                runId: hookSessionId,
+                taskId: rootId,
+                rootTaskId: rootId,
+                projectId: rootTask.projectId ?? undefined,
+                projectName: project?.name,
+                channelId: rootTask.channelId,
+                baseCwd: projectBase,
+                cwd: effectivePath,
+                policy: isBoundWorktree ? "git_worktree" : "shared",
+                usedWorktree: isBoundWorktree,
+                backendId: LOCAL_EXECUTION_BACKEND_ID,
+              });
+              this.workspaceSessions.set(hookSessionId, {
+                runId: hookSessionId,
+                taskId: rootId,
+                rootTaskId: rootId,
+                projectId: rootTask.projectId ?? undefined,
+                channelId: rootTask.channelId ?? "",
+                cwd: effectivePath,
+                baseCwd: projectBase,
+                usedWorktree: isBoundWorktree,
+                backendId: LOCAL_EXECUTION_BACKEND_ID,
+                env: { ...hookRes.env },
+                metadata: { ...hookRes.metadata },
+                statusBadges: [...hookRes.statusBadges],
+                updatedAt: Date.now(),
+              });
+            } catch { /* non-fatal; workspace path is still bound cleanly */ }
+          }
+
+          this.emitCustomEvent?.("plugin-event", {
+            pluginSlug: "__host__",
+            event: "workspace.contextChanged",
+            payload: {
+              taskId: rootId,
+              rootTaskId: rootId,
+              projectId: rootTask.projectId ?? undefined,
+              channelId: rootTask.channelId,
+              workspacePath: effectivePath,
+            },
+            timestamp: Date.now(),
+          });
+          this.publish(this.snapshot(undefined, updated.task.channelId));
+          return {
+            matter: updated,
+            workspacePath: updated.task.workspacePath ?? null,
+            baseCwd: projectBase ?? null,
+          };
+        })();
       }
       case "matter_xray":
         return this.getMatterXrayWithLiveState(validation(args.taskId, "事项标识", 64));
@@ -12702,7 +12805,15 @@ export class AgentEngine {
       : task;
     const taskProjectId = task?.projectId ?? rootTaskEarly?.projectId;
     const taskProject = taskProjectId ? this.store.workspace.findProject(taskProjectId) : undefined;
-    const explicitBaseCwd = task?.workspacePath ?? taskProject?.defaultCwd ?? channel.defaultCwd ?? agent.defaultCwd;
+    const projectBaseCwd = taskProject?.defaultCwd ?? channel.defaultCwd ?? agent.defaultCwd;
+    const taskExplicitWorkspacePath = task?.workspacePath ?? rootTaskEarly?.workspacePath;
+    const boundWorktreeTopo = taskExplicitWorkspacePath && projectBaseCwd && resolve(taskExplicitWorkspacePath) !== resolve(projectBaseCwd)
+      ? inspectWorkspaceTopologySync(taskExplicitWorkspacePath, projectBaseCwd)
+      : undefined;
+    const boundWorktreeCwd = boundWorktreeTopo?.isWorktree ? taskExplicitWorkspacePath : undefined;
+    const explicitBaseCwd = boundWorktreeCwd
+      ? projectBaseCwd
+      : (taskExplicitWorkspacePath ?? projectBaseCwd);
     const sessionTaskScope = backgroundTaskId ? (rootTaskIdEarly ?? backgroundTaskId) : undefined;
     // Review and explicit fresh-context relay runs MUST start from a clean, blank session so prior author dialogue never contaminates objectivity.
     const candidateResumeSession = isFreshContextTask
@@ -12824,6 +12935,7 @@ export class AgentEngine {
         sessionExchangeKey,
         policy,
         baseCwd,
+        ...(boundWorktreeCwd ? { boundWorktreeCwd } : {}),
         taskId: backgroundTaskId,
         rootTaskId,
         projectId: earlyProjectId,
@@ -12873,6 +12985,10 @@ export class AgentEngine {
         if (oldestKey) this.workspaceSessions.delete(oldestKey);
       }
       workspaceCleanup = async () => {
+        if (executionWorkspace.persistentWorktree) {
+          // User-managed named worktree or multi-repo worktree group: keep live session, ports & badges intact across turns
+          return;
+        }
         if (executionWorkspace.usedWorktree && await hasMeaningfulWorkspaceChanges(executionWorkspace.cwd, baseCwd)) {
           // Keep dirty isolated git worktree alive so the user can review Diff & apply/discard cleanly
           return;
@@ -14650,36 +14766,57 @@ export class AgentEngine {
     const target = this.store.background.task(taskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const rootTask = this.store.background.task(rootId);
-    let targetDir = rootTask.workspacePath?.trim() || undefined;
-    if (!targetDir && rootTask.projectId) {
-      targetDir = this.store.workspace.findProject(rootTask.projectId)?.defaultCwd?.trim() || undefined;
+    let projectBaseDir: string | undefined;
+    if (rootTask.projectId) {
+      projectBaseDir = this.store.workspace.findProject(rootTask.projectId)?.defaultCwd?.trim() || undefined;
     }
-    if (!targetDir && rootTask.channelId) {
+    if (!projectBaseDir && rootTask.channelId) {
       try {
-        targetDir = this.store.workspace.getChannel(rootTask.channelId).defaultCwd?.trim() || undefined;
+        projectBaseDir = this.store.workspace.getChannel(rootTask.channelId).defaultCwd?.trim() || undefined;
       } catch { /* ignore */ }
     }
     const ownerId = rootTask.ownerAgentId ?? rootTask.assigneeAgentId;
-    if (!targetDir && ownerId) {
+    if (!projectBaseDir && ownerId) {
       try {
-        targetDir = this.store.workspace.getAgent(ownerId).defaultCwd?.trim() || undefined;
+        projectBaseDir = this.store.workspace.getAgent(ownerId).defaultCwd?.trim() || undefined;
       } catch { /* ignore */ }
     }
 
+    const boundTaskDir = rootTask.workspacePath?.trim() || undefined;
+    if (
+      boundTaskDir
+      && projectBaseDir
+      && existsSync(boundTaskDir)
+      && existsSync(projectBaseDir)
+      && resolve(boundTaskDir) !== resolve(projectBaseDir)
+      && (
+        await isGitWorktreeOfTarget(boundTaskDir, projectBaseDir)
+        || await isMultiRepoWorktreeContainer(boundTaskDir, projectBaseDir)
+      )
+    ) {
+      return { workspaceDir: boundTaskDir, targetDir: projectBaseDir };
+    }
+
+    const targetDir = boundTaskDir || projectBaseDir;
+
     const runWorkspaces = this.store.listMatterRunWorkspaces(rootTask.id);
-    // Prefer the latest existing isolated Git worktree of targetDir that actually has changes
+    // Prefer the latest existing isolated Git worktree (single- or multi-repo) of targetDir that actually has changes
     for (const rw of runWorkspaces) {
       if (
         rw.workspacePath
         && existsSync(rw.workspacePath)
-        && await isGitWorktreeOfTarget(rw.workspacePath, targetDir)
+        && (await isGitWorktreeOfTarget(rw.workspacePath, targetDir) || await isMultiRepoWorktreeContainer(rw.workspacePath, targetDir))
         && await hasMeaningfulWorkspaceChanges(rw.workspacePath, targetDir)
       ) {
         return { workspaceDir: rw.workspacePath, targetDir };
       }
     }
     for (const rw of runWorkspaces) {
-      if (rw.workspacePath && existsSync(rw.workspacePath) && await isGitWorktreeOfTarget(rw.workspacePath, targetDir)) {
+      if (
+        rw.workspacePath
+        && existsSync(rw.workspacePath)
+        && (await isGitWorktreeOfTarget(rw.workspacePath, targetDir) || await isMultiRepoWorktreeContainer(rw.workspacePath, targetDir))
+      ) {
         return { workspaceDir: rw.workspacePath, targetDir };
       }
     }
@@ -17200,12 +17337,22 @@ export class AgentEngine {
     try {
       backendIsolation = this.plugins.getExecutionBackend(effectiveBackendId).descriptor.isolationStrength;
     } catch { /* default process */ }
-    const cwd = session?.cwd ?? taskRecord?.workspacePath ?? project?.defaultCwd ?? undefined;
+    const rootTaskRecord = resolvedRootTaskId && resolvedRootTaskId !== taskRecord?.id
+      ? this.store.background.findTask(resolvedRootTaskId)
+      : taskRecord;
+    const cwd = session?.cwd ?? taskRecord?.workspacePath ?? rootTaskRecord?.workspacePath ?? project?.defaultCwd ?? undefined;
     const baseCwd = session?.baseCwd ?? project?.defaultCwd ?? undefined;
+    const topo = inspectWorkspaceTopologySync(cwd, baseCwd);
+    const baseTopo = baseCwd && baseCwd !== cwd ? inspectWorkspaceTopologySync(baseCwd) : topo;
     const usedWorktree = Boolean(
       session?.usedWorktree
-      || (cwd && baseCwd && cwd !== baseCwd && cwd.includes("/worktrees/")),
+      || topo.isWorktree
+      || (cwd && baseCwd && cwd !== baseCwd && (cwd.includes("/worktrees/") || cwd.includes("/.worktrees/"))),
     );
+    const isMultiRepo = topo.isMultiRepo || baseTopo.isMultiRepo;
+    const subRepoCount = topo.isMultiRepo
+      ? topo.subRepoNames.length
+      : (baseTopo.isMultiRepo ? baseTopo.subRepoNames.length : 0);
 
     return {
       ...(resolvedRootTaskId ? { matterId: resolvedRootTaskId, rootTaskId: resolvedRootTaskId } : {}),
@@ -17217,6 +17364,9 @@ export class AgentEngine {
       ...(baseCwd ? { baseCwd } : {}),
       ...(session?.remoteCwd ? { remoteCwd: session.remoteCwd } : {}),
       usedWorktree,
+      ...(isMultiRepo ? { isMultiRepo: true } : {}),
+      ...(topo.worktreeGroupName ? { worktreeGroupName: topo.worktreeGroupName } : {}),
+      ...(subRepoCount > 0 ? { subRepoCount } : {}),
       backendId: effectiveBackendId,
       backendIsolation,
       ...(session?.backendHandleId ? { backendHandleId: session.backendHandleId } : {}),

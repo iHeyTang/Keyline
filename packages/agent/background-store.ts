@@ -802,6 +802,16 @@ export class BackgroundStore {
     return this.findTask(rootId);
   }
 
+  setMatterWorkspacePath(rootTaskId: string, workspacePath: string | null): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    const clean = workspacePath && workspacePath.trim() ? workspacePath.trim() : null;
+    this.db.prepare("UPDATE background_tasks SET workspace_path = ? WHERE id = ? OR root_task_id = ?")
+      .run(clean, rootId, rootId);
+    return this.findTask(rootId);
+  }
+
   renameMatter(rootTaskId: string, title: string): BackgroundTask | undefined {
     const existing = this.findTask(rootTaskId);
     if (!existing) return undefined;

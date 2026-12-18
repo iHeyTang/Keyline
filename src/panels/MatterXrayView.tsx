@@ -1254,13 +1254,34 @@ export const MatterXrayView = memo(function MatterXrayView({
     onOpenSettings: onOpenBrowserSettings,
   });
 
+  const handleOpenPluginSidebarPanel = useCallback((pluginSlug: string, panelId: string) => {
+    taskSidebar.openExtension(`plugin:${pluginSlug}:${panelId}`);
+  }, [taskSidebar]);
+
   const workspacePlugins = useWorkspacePluginContributions({
     taskId: matterId ?? undefined,
     rootTaskId: matterId ?? undefined,
     projectId: matter?.task.projectId ?? undefined,
     channelId: matter?.task.channelId,
     refreshSeq: workspaceRefreshSeq + (((xray?.activeAsyncCommands ?? matter?.activeAsyncCommands)?.length ?? 0) > 0 ? 1000 : 0),
+    onOpenSidebarPanel: handleOpenPluginSidebarPanel,
   });
+
+  const handleRefreshWorkspaceFromPlugin = useCallback(() => {
+    setWorkspaceRefreshSeq((seq) => seq + 1);
+    void workspacePlugins.reload();
+  }, [workspacePlugins.reload]);
+
+  const handleBindMatterWorkspace = useCallback(async (workspacePath: string | null) => {
+    if (!matterId) throw new Error(tr("当前没有可绑定的事项。", "No active matter to bind."));
+    const res = await invoke("agent_workspace_rpc", {
+      method: "matter_set_workspace_path",
+      args: { taskId: matterId, workspacePath },
+    });
+    setWorkspaceRefreshSeq((seq) => seq + 1);
+    void workspacePlugins.reload();
+    return res;
+  }, [matterId, tr, workspacePlugins.reload]);
 
   const openPluginPreviewUrl = useCallback((url: string, _title?: string) => {
     if (!url) return;
@@ -4556,7 +4577,11 @@ export const MatterXrayView = memo(function MatterXrayView({
             panelId={panel.panelId}
             title={panel.title}
             context={workspacePlugins.context}
+            visible={open && active}
             onOpenBrowserUrl={openPluginPreviewUrl}
+            onOpenPanel={workspacePlugins.openPanel}
+            onBindMatterWorkspace={handleBindMatterWorkspace}
+            onRefreshWorkspace={handleRefreshWorkspaceFromPlugin}
           />
         ) : null
       ),
@@ -5106,6 +5131,9 @@ export const MatterXrayView = memo(function MatterXrayView({
             onToggleOpen={workspacePlugins.setDrawerOpen}
             onSelectPanelKey={workspacePlugins.setActiveBottomPanelKey}
             onOpenBrowserUrl={openPluginPreviewUrl}
+            onOpenPanel={workspacePlugins.openPanel}
+            onBindMatterWorkspace={handleBindMatterWorkspace}
+            onRefreshWorkspace={handleRefreshWorkspaceFromPlugin}
           />
         </section>
       </div>
