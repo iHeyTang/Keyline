@@ -632,6 +632,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
   const [infoBusyKey, setInfoBusyKey] = useState<string | null>(null);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
+  const [headerProjectPickerAnchor, setHeaderProjectPickerAnchor] = useState<{
+    el: HTMLElement | null;
+    align: "start" | "end";
+  }>({ el: null, align: "start" });
   const headerProjectBtnRef = useRef<HTMLButtonElement | null>(null);
   const closeHeaderProjectPicker = useCallback(() => setHeaderProjectPickerOpen(false), []);
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
@@ -3822,14 +3826,63 @@ export const MatterXrayView = memo(function MatterXrayView({
                   "Message {owner}, or @ to invite another partner…",
                   { owner: ownerLabel },
                 );
+          const showComposerShelve = !embedded && !composerStateTone && canShelveMatter(interactionState) && Boolean(onSetDisposition);
+          const showComposerComplete = !embedded && !composerStateTone && canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
+          const hasComposerLifecycleActions = showComposerShelve || showComposerComplete;
+          const routingStripNode = (
+            <MatterComposerRoutingStrip
+              draftStore={instructionDraftStore}
+              agents={activeMentionAgents}
+              ownerId={owner?.id ?? matter.ownerAgentId}
+              ownerName={ownerLabel}
+            />
+          );
           return (
         <>
-          <MatterComposerRoutingStrip
-            draftStore={instructionDraftStore}
-            agents={activeMentionAgents}
-            ownerId={owner?.id ?? matter.ownerAgentId}
-            ownerName={ownerLabel}
-          />
+          {hasComposerLifecycleActions ? (
+            <div className="pp-composer-top-rail">
+              <div className="pp-composer-top-rail-leading">
+                {routingStripNode}
+              </div>
+              <div className="pp-composer-lifecycle-actions" role="group" aria-label={tr("任务状态操作", "Task status actions")}>
+                {showComposerShelve && (
+                  <button
+                    type="button"
+                    className="pp-composer-lifecycle-btn"
+                    data-action="shelve"
+                    data-open={actionConfirm?.kind === "shelve" || undefined}
+                    aria-haspopup="dialog"
+                    aria-expanded={actionConfirm?.kind === "shelve"}
+                    disabled={instructing}
+                    onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.6" />
+                      <path d="M8 5v3.1l2.1 1.2" />
+                    </svg>
+                    <span>{tr("搁置", "Shelve")}</span>
+                  </button>
+                )}
+                {showComposerComplete && (
+                  <button
+                    type="button"
+                    className="pp-composer-lifecycle-btn"
+                    data-action="complete"
+                    data-open={actionConfirm?.kind === "complete" || undefined}
+                    aria-haspopup="dialog"
+                    aria-expanded={actionConfirm?.kind === "complete"}
+                    disabled={instructing}
+                    onClick={(e) => { openActionConfirm("complete", e.currentTarget); }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m3.5 8.5 3 3 6-6.5" />
+                    </svg>
+                    <span>{tr("标记完成", "Mark complete")}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : routingStripNode}
         <IsolatedAgentComposer
           className="pp-matter-composer"
           composer={composerRef}
@@ -4447,42 +4500,100 @@ export const MatterXrayView = memo(function MatterXrayView({
       <DeskHeader
         mainHeadRef={mainHeadRef}
         compact={compactHeaderActions}
-        leading={headerLeading ?? (onBack ? (
-          <div className="pp-xray-header-leading-group">
-            <Tooltip content={tr("返回任务列表 (Esc)", "Back to tasks (Esc)")} placement="down" delay="slow" renderAnchor={(props) => (
-              <Button {...props} variant="glass" onClick={onBack}>
-                {tr("← 任务", "← Tasks")}
-              </Button>
-            )} />
-            {queueContext && queueContext.total > 1 && (
-              <div className="pp-queue-stepper" aria-label={tr("待处理队列切换", "Pending queue navigation")}>
-                <button
-                  type="button"
-                  className="pp-queue-stepper-btn"
-                  disabled={!queueContext.onPrev}
-                  title={tr("上一条待处理任务", "Previous pending task")}
-                  aria-label={tr("上一条待处理任务", "Previous pending task")}
-                  onClick={queueContext.onPrev}
-                >
-                  ↑
-                </button>
-                <span className="pp-queue-stepper-count pp-mono">
-                  {queueContext.currentIndex + 1}/{queueContext.total}
+        leading={(() => {
+          const baseLeading = headerLeading ?? (onBack ? (
+            <div className="pp-xray-header-leading-group">
+              <Tooltip content={tr("返回任务列表 (Esc)", "Back to tasks (Esc)")} placement="down" delay="slow" renderAnchor={(props) => (
+                <Button {...props} variant="glass" onClick={onBack}>
+                  {tr("← 任务", "← Tasks")}
+                </Button>
+              )} />
+              {queueContext && queueContext.total > 1 && (
+                <div className="pp-queue-stepper" aria-label={tr("待处理队列切换", "Pending queue navigation")}>
+                  <button
+                    type="button"
+                    className="pp-queue-stepper-btn"
+                    disabled={!queueContext.onPrev}
+                    title={tr("上一条待处理任务", "Previous pending task")}
+                    aria-label={tr("上一条待处理任务", "Previous pending task")}
+                    onClick={queueContext.onPrev}
+                  >
+                    ↑
+                  </button>
+                  <span className="pp-queue-stepper-count pp-mono">
+                    {queueContext.currentIndex + 1}/{queueContext.total}
+                  </span>
+                  <button
+                    type="button"
+                    className="pp-queue-stepper-btn"
+                    disabled={!queueContext.onNext}
+                    title={tr("下一条待处理任务", "Next pending task")}
+                    aria-label={tr("下一条待处理任务", "Next pending task")}
+                    onClick={queueContext.onNext}
+                  >
+                    ↓
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : null);
+          const selectableLeadingProjects = selectMoveTargetProjects(projects, matter.task.projectId ?? null);
+          const canSwitchLeadingProject = Boolean(
+            onChangeProject && (selectableLeadingProjects.length > 0 || matterProject || onCreateProject),
+          );
+          const projectCrumb = matterProject ? (
+            <div className="pp-header-project-crumb">
+              {canSwitchLeadingProject ? (
+                <Tooltip
+                  content={tr("所属项目：{name}（点击切换）", "Project: {name} (click to switch)", { name: matterProject.name })}
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      ref={headerProjectBtnRef}
+                      type="button"
+                      className="pp-header-project-btn"
+                      data-assigned="true"
+                      data-open={headerProjectPickerOpen || undefined}
+                      aria-haspopup="menu"
+                      aria-expanded={headerProjectPickerOpen}
+                      aria-label={tr("当前所属项目 {name}，切换项目", "Current project {name}, switch project", { name: matterProject.name })}
+                      onClick={(e) => {
+                        setActionConfirm(null);
+                        setHeaderProjectPickerAnchor({ el: e.currentTarget, align: "start" });
+                        setHeaderProjectPickerOpen((v) => !v);
+                      }}
+                    >
+                      <span
+                        className="pp-project-dot-xs"
+                        style={{ background: matterProject.color }}
+                        aria-hidden="true"
+                      />
+                      <span className="pp-header-project-label">{matterProject.name}</span>
+                    </button>
+                  )}
+                />
+              ) : (
+                <span className="pp-header-project-btn" data-assigned="true" data-readonly="true">
+                  <span
+                    className="pp-project-dot-xs"
+                    style={{ background: matterProject.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="pp-header-project-label">{matterProject.name}</span>
                 </span>
-                <button
-                  type="button"
-                  className="pp-queue-stepper-btn"
-                  disabled={!queueContext.onNext}
-                  title={tr("下一条待处理任务", "Next pending task")}
-                  aria-label={tr("下一条待处理任务", "Next pending task")}
-                  onClick={queueContext.onNext}
-                >
-                  ↓
-                </button>
-              </div>
-            )}
-          </div>
-        ) : undefined)}
+              )}
+              <span className="pp-header-project-sep" aria-hidden="true">/</span>
+            </div>
+          ) : null;
+          if (!baseLeading && !projectCrumb) return undefined;
+          return (
+            <>
+              {baseLeading}
+              {projectCrumb}
+            </>
+          );
+        })()}
         title={editingTitle ? (
           <input
             ref={titleInputRef}
@@ -4654,84 +4765,16 @@ export const MatterXrayView = memo(function MatterXrayView({
               group: "primary",
               priority: 20,
               collapsible: true,
+              visibility: "menu_only",
               label: currentHeaderProj ? currentHeaderProj.name : tr("移入项目", "Move to project"),
               menuLabel: currentHeaderProj
                 ? tr("所属项目：{name}", "Project: {name}", { name: currentHeaderProj.name })
                 : tr("移入项目", "Move to project"),
-              onSelect: () => {
+              onSelect: (anchorEl) => {
                 setActionConfirm(null);
+                setHeaderProjectPickerAnchor({ el: anchorEl ?? headerMoreBtnRef.current, align: "end" });
                 setHeaderProjectPickerOpen(true);
               },
-              renderInline: () => (
-                <Tooltip
-                  content={currentHeaderProj
-                    ? tr("所属项目：{name}（点击切换）", "Project: {name} (click to switch)", { name: currentHeaderProj.name })
-                    : tr("将任务移入项目", "Move task to a project")}
-                  placement="down"
-                  renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      ref={headerProjectBtnRef}
-                      type="button"
-                      className="pp-header-project-btn"
-                      data-assigned={Boolean(currentHeaderProj) || undefined}
-                      data-open={headerProjectPickerOpen || undefined}
-                      aria-haspopup="menu"
-                      aria-expanded={headerProjectPickerOpen}
-                      aria-label={currentHeaderProj
-                        ? tr("当前所属项目 {name}，切换项目", "Current project {name}, switch project", { name: currentHeaderProj.name })
-                        : tr("将任务移入项目", "Move task to a project")}
-                      onClick={() => {
-                        setActionConfirm(null);
-                        setHeaderProjectPickerOpen((v) => !v);
-                      }}
-                    >
-                      {currentHeaderProj ? (
-                        <>
-                          <span
-                            className="pp-project-dot-xs"
-                            style={{ background: currentHeaderProj.color }}
-                            aria-hidden="true"
-                          />
-                          <span className="pp-header-project-label">{currentHeaderProj.name}</span>
-                          <svg
-                            className="pp-header-project-caret"
-                            width="10"
-                            height="10"
-                            viewBox="0 0 12 12"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="m3 4.5 3 3 3-3" />
-                          </svg>
-                        </>
-                      ) : (
-                        <>
-                          <svg
-                            width="12"
-                            height="12"
-                            viewBox="0 0 16 16"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.45"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.7l1.35 1.4h5.15c.66 0 1.2.54 1.2 1.2v5.8c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4Z" />
-                            <path d="M6.3 8.7h3.8m0 0-1.35-1.35M10.1 8.7l-1.35 1.35" />
-                          </svg>
-                          <span className="pp-header-project-label">{tr("移入项目", "Move to project")}</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                />
-              ),
             });
           }
 
@@ -4741,6 +4784,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               group: "primary",
               priority: 30,
               collapsible: true,
+              visibility: "menu_only",
               label: tr("搁置", "Shelve"),
               menuLabel: tr("搁置任务", "Shelve task"),
               ariaHaspopup: "dialog",
@@ -4755,6 +4799,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               group: "primary",
               priority: 35,
               collapsible: true,
+              visibility: "menu_only",
               label: tr("恢复", "Resume"),
               menuLabel: tr("恢复任务", "Resume task"),
               ariaHaspopup: "dialog",
@@ -4769,7 +4814,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               group: "primary",
               priority: 38,
               collapsible: true,
-              visibility: "overflow_only",
+              visibility: "menu_only",
               label: hasHeaderWaitingCondition
                 ? tr("修改搁置条件", "Edit shelve conditions")
                 : tr("设置搁置条件", "Set shelve conditions"),
@@ -4783,6 +4828,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               group: "primary",
               priority: 40,
               collapsible: true,
+              visibility: "menu_only",
               label: tr("重新打开", "Reopen"),
               ariaHaspopup: "dialog",
               ariaExpanded: actionConfirm?.kind === "reopen",
@@ -4796,24 +4842,11 @@ export const MatterXrayView = memo(function MatterXrayView({
               group: "primary",
               priority: 50,
               collapsible: true,
+              visibility: "menu_only",
               label: tr("标记完成", "Mark complete"),
               ariaHaspopup: "dialog",
               ariaExpanded: actionConfirm?.kind === "complete",
               onSelect: (anchorEl) => { openActionConfirm("complete", anchorEl ?? headerMoreBtnRef.current); },
-            });
-          }
-
-          if (matterDocs.length > 0) {
-            headerActionItems.push({
-              id: "matter.docs",
-              group: "primary",
-              priority: 60,
-              collapsible: true,
-              label: tr("文档 ({count})", "Docs ({count})", { count: matterDocs.length }),
-              onSelect: () => {
-                const target = matterDocs.find((d) => d.id === activeDocId) ?? matterDocs[0];
-                if (target) openMatterDoc(target);
-              },
             });
           }
 
@@ -5014,8 +5047,8 @@ export const MatterXrayView = memo(function MatterXrayView({
       {onChangeProject && (
         <TaskProjectPickerPopover
           open={headerProjectPickerOpen}
-          anchorEl={headerProjectBtnRef.current ?? headerMoreBtnRef.current}
-          align="end"
+          anchorEl={headerProjectPickerAnchor.el ?? headerProjectBtnRef.current ?? headerMoreBtnRef.current}
+          align={headerProjectPickerAnchor.align}
           ariaLabel={tr("选择「{title}」所属项目", "Choose project for \"{title}\"", { title: matter.task.title })}
           sectionTitle={tr("移动到项目", "Move to project")}
           currentProjectId={matter.task.projectId ?? null}

@@ -277,6 +277,14 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   assert.match(xraySrc, /buildPluginDeskHeaderActionDescriptors\(\s*workspacePlugins\.headerActions/);
   assert.match(xraySrc, /if \(currentHeaderProj && onToggleProjectWiki\)/);
   assert.match(xraySrc, /<ProjectWikiHeaderButton/);
+  // Redundant Docs (N) button removed from topbar; project breadcrumb sits on the left and lifecycle actions sit above the composer
+  assert.doesNotMatch(xraySrc, /id:\s*"matter\.docs"/);
+  assert.match(xraySrc, /className="pp-header-project-crumb"/);
+  assert.match(xraySrc, /className="pp-composer-top-rail"/);
+  assert.match(xraySrc, /className="pp-composer-lifecycle-actions"/);
+  assert.match(xraySrc, /id:\s*"matter\.project"[\s\S]*?visibility:\s*"menu_only"/);
+  assert.match(xraySrc, /id:\s*"matter\.shelve"[\s\S]*?visibility:\s*"menu_only"/);
+  assert.match(xraySrc, /id:\s*"matter\.complete"[\s\S]*?visibility:\s*"menu_only"/);
 
   // Switching matterId never collapses an open sidebar
   const matterSwitchMatch = xraySrc.match(
