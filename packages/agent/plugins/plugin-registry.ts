@@ -2345,15 +2345,16 @@ export class KeylinePluginRegistry {
     const jobHandle = this.sidecarInstallJobs.get(slug);
     const source = connectorSidecar?.source ?? probe.source;
     const resolvedPath = connectorSidecar?.resolvedPath ?? probe.resolvedPath;
+    const pid = connectorSidecar?.pid ?? host?.getSidecarPid();
     return {
       slug,
       configured: true,
       command: spec.command,
       detached: Boolean(spec.detached),
       installed: connectorSidecar ? connectorSidecar.installed : probe.found,
-      running: Boolean(connectorSidecar?.running) || Boolean(host?.isRunning()),
+      running: Boolean(connectorSidecar?.running) || Boolean(pid) || (Boolean(spec.detached) && Boolean(host?.isRunning())),
       ...(source ? { source } : {}),
-      ...(connectorSidecar?.pid ? { pid: connectorSidecar.pid } : {}),
+      ...(pid ? { pid } : {}),
       ...(resolvedPath ? { resolvedPath } : {}),
       ...(host?.resolveSidecarSocketPath() ? { socketPath: host.resolveSidecarSocketPath() } : {}),
       canAutoInstall: Boolean(spec.install),

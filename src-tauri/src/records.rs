@@ -5,7 +5,7 @@ use std::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de::DeserializeOwned, Serialize};
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::launcher::pinned::is_pinned_label;

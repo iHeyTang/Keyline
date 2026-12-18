@@ -320,7 +320,12 @@ export class PluginProcessHost {
       });
       if (await probeHttpHealth(url)) return true;
     }
-    return Boolean(this.sidecarProc && !this.sidecarProc.killed && this.sidecarProc.exitCode === null);
+    return this.getSidecarPid() !== undefined;
+  }
+
+  getSidecarPid(): number | undefined {
+    const proc = this.sidecarProc;
+    return proc && !proc.killed && proc.exitCode === null && proc.signalCode === null ? proc.pid : undefined;
   }
 
   async ensureSidecarStarted(): Promise<{ started: boolean; alreadyRunning: boolean; socketPath?: string; resolvedPath?: string }> {
