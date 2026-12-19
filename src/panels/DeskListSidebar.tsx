@@ -188,7 +188,8 @@ export function DeskListSidebarToggle({
 }) {
   const { tr } = useI18n();
   const resolvedLabel = label ?? tr("列表", "list");
-  if (useWindowsWorkspaceLayout() === "single") {
+  const single = useWindowsWorkspaceLayout() === "single";
+  if (single) {
     return (
       <button type="button" className="pp-win-list-toggle" onClick={onToggle}
         aria-expanded={open} aria-label={open ? tr("返回详情", "Back to details") : tr("返回{label}", "Back to {label}", { label: resolvedLabel })}>
