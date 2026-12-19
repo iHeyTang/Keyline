@@ -3306,7 +3306,7 @@ function getSettingsGroups(locale: ResolvedLocale): readonly { title: string; it
         { id: "skills", label: t("技能", "Skills"), summary: t("启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。", "Enable built-in skills or import custom SKILL.md packages to extend partner capabilities.") },
         { id: "plugins", label: t("能力插件", "Plugins"), summary: t("按需安装与管理 .kplugin 能力插件（交互终端、Worktree 环境与端口隔离、外部连接器等）。", "Install and manage .kplugin capability plugins (interactive terminal, worktree environments & ports, external connectors, etc.).") },
         { id: "connections", label: t("外部连接", "Connections"), summary: t("在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。", "Manage third-party accounts and bot connections such as GitHub, Feishu, and WeChat across multiple instances.") },
-        { id: "browser", label: t("浏览器", "Browser"), summary: t("统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。", "Manage the embedded browser's search engine, bookmarks bar, top sites, Chrome import, and session data.") },
+        { id: "browser", label: t("内置浏览器", "Built-in Browser"), summary: t("统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。", "Manage the built-in browser's search engine, bookmarks bar, top sites, Chrome import, and session data.") },
       ],
     },
     {
@@ -3584,7 +3584,7 @@ export function SettingsView({
                 </Suspense>
               )}
               {activePage === "browser" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取浏览器设置…", "Loading Browser Settings…")}</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取内置浏览器设置…", "Loading Built-in Browser Settings…")}</p>}>
                   <BrowserSettings />
                 </Suspense>
               )}

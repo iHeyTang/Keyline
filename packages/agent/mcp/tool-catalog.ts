@@ -1276,7 +1276,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_open",
-        description: "Open in Keyline's task browser. Background by default. Set reveal:true to show a work product for the user to review or collaborate on. This reuses a matching tab without reloading. For Feishu/Lark docs when a Feishu connector exists, try `feishu_doc_read` first.",
+        description: "Open in Keyline's built-in browser. Background by default. Set reveal:true to show a work product for the user to review or collaborate on. This reuses a matching tab without reloading. For Feishu/Lark docs when a Feishu connector exists, try `feishu_doc_read` first.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1438,7 +1438,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_request_takeover",
-        description: "Pause web automation and invite the human to take over in the embedded browser (login/QR, captcha, payment, confirm_submit). Blocking: await directly without yield_time_ms or 1s polling; call `browser_snapshot` after handback.",
+        description: "Pause web automation and invite the human to take over in the built-in browser (login/QR, captcha, payment, confirm_submit). Blocking: await directly without yield_time_ms or 1s polling; call `browser_snapshot` after handback.",
         inputSchema: {
           type: "object",
           properties: {

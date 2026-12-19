@@ -1,0 +1,89 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { linkMenuPosition, resolveConversationPage } from "./browser-links.ts";
+import {
+  getLinkPreferences, linkHostname, preferredLinkBrowser, setDefaultLinkBrowser,
+  setSiteLinkBrowser, subscribeLinkPreferences,
+} from "../shared/browser-link-preferences.ts";
+
+test("link preferences default to built-in and persist exact hosts without saving URL paths or secrets", (t) => {
+  const old = globalThis.window;
+  let stored = "";
+  globalThis.window = Object.assign(new EventTarget(), { localStorage: {
+    getItem: () => stored, setItem: (k, data) => { stored = data; },
+  } });
+  t.after(() => { if (old) globalThis.window = old; else delete globalThis.window; });
+  const url = new URL("https://Canvas.Example.com:8443/scene?id=abc#node");
+  const other = new URL("https://example.com/");
+  let changes = 0;
+  const stop = subscribeLinkPreferences(() => changes++);
+  assert.equal(preferredLinkBrowser(url), "builtin");
+  assert.equal(setSiteLinkBrowser(url.href, "system"), true);
+  assert.equal(preferredLinkBrowser(new URL("http://canvas.example.com./different")), "system");
+  assert.equal(preferredLinkBrowser(other), "builtin");
+  assert.equal(preferredLinkBrowser(new URL("https://canvas.example.com.fake.test/")), "builtin");
+  assert.doesNotMatch(stored, /scene|abc|8443|node/);
+  assert.equal(setSiteLinkBrowser("canvas.example.com", "builtin"), true);
+  setDefaultLinkBrowser("system");
+  assert.equal(preferredLinkBrowser(url), "builtin");
+  assert.equal(preferredLinkBrowser(other), "system");
+  assert.equal(changes, 3);
+  stop();
+  setSiteLinkBrowser("canvas.example.com", null);
+  assert.equal(preferredLinkBrowser(url), "system");
+  assert.equal(changes, 3);
+  assert.deepEqual(Object.keys(getLinkPreferences().sites), []);
+  stored = '{"defaultBrowser":"bogus","sites":{"constructor":"builtin","bad!":"system","example.com":"oops"}}';
+  assert.equal(preferredLinkBrowser(other), "builtin");
+  assert.deepEqual(Object.keys(getLinkPreferences().sites), ["constructor"]);
+  stored = "{";
+  assert.equal(preferredLinkBrowser(url), "builtin");
+  globalThis.window.localStorage.setItem = () => { throw new Error("full"); };
+  assert.equal(setSiteLinkBrowser("example.org", "system"), false);
+});
+
+test("site input accepts hostnames, URLs, international domains and local development servers", () => {
+  assert.equal(linkHostname("  WWW.Example.org.  "), "www.example.org");
+  assert.equal(linkHostname("https://例子.测试/a?q=1"), "xn--fsqu00a.xn--0zwm56d");
+  assert.equal(linkHostname("localhost:8080"), "localhost");
+  assert.equal(linkHostname("http://[::1]:5173"), "[::1]");
+  for (const raw of ["", "file:///a", "javascript:alert(1)", "bad host", "*.site.test", "http://a:b@site.test",
+    "https://", "a..b", "/path", "__proto__", "https://a.test\\@b.test"]) {
+    assert.equal(linkHostname(raw), undefined, raw);
+  }
+});
+
+test("ordinary links, prior browser links and explicit references stay inside the active conversation and profile", () => {
+  const chat = { kind: "agent", channelId: "channel", agentId: "p" };
+  const task = { kind: "matter", taskId: "matter" };
+  const url = "https://canvas.example/a?project=42&space=1#node";
+  const tabs = [
+    { tabId: "i", url, owner: chat, profileId: "incognito" },
+    { tabId: "b", url, owner: { kind: "agent", rootTaskId: "matter" } },
+    { tabId: "a", url, owner: chat },
+  ];
+  const resolve = (link, scope = chat) => resolveConversationPage(link, scope, tabs);
+  assert.equal(resolve(url).tabId, "a");
+  assert.equal(resolve(url, task).tabId, "b");
+  assert.equal(resolve(url + "2").tabId, undefined);
+  assert.equal(resolve("keyline://browser/open?url=" + encodeURIComponent(url)).url.href, url);
+  assert.equal(resolve("keyline://browser/tab/i").tabId, "i");
+  assert.equal(resolve("keyline://browser/tab/b"), undefined);
+  assert.equal(resolve("keyline://browser/tab/b", task).url.href, url);
+  assert.equal(resolve(url + "a".repeat(3000)).url.href, url + "a".repeat(3000));
+  for (const text of ["file:///local", "javascript:alert(1)", "keyline://tool/x", "https://user@site.test", url + "\n", url + "a".repeat(8200)]) {
+    assert.equal(resolve(text), undefined);
+  }
+});
+
+test("the context menu fits beside a native web view near the divider and at the bottom of a window", () => {
+  const size = { width: 224, height: 188 };
+  const screen = { width: 1440, height: 800 };
+  const page = { left: 519, top: 110, bottom: 800 };
+  const point = { x: 515, y: 771 };
+  const pos = linkMenuPosition(point, size, screen, page);
+  assert.ok(pos.left >= 0 && pos.left + size.width < page.left);
+  assert.ok(pos.top >= 0 && pos.top + size.height < screen.height);
+  assert.deepEqual(linkMenuPosition({ x: 180, y: 300 }, size, screen, page), { left: 180, top: 300 });
+  assert.deepEqual(linkMenuPosition({ x: 515, y: 300 }, size, screen), { left: 515, top: 300 });
+});

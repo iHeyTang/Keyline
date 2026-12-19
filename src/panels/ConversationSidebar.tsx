@@ -415,6 +415,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 
   const asideRef = useRef<HTMLElement>(null);
   const dragStateRef = useRef<{
+    pointerId: number;
+    oldCursor: string;
+    oldUserSelect: string;
     startX: number;
     startWidth: number;
     currentWidth: number;
@@ -456,12 +459,15 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   }, [open, fullscreen, onToggleFullscreen, activeExtension]);
 
   const handleResizePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!onWidthChange || fullscreen) return;
+    if (!onWidthChange || fullscreen || e.button !== 0 || dragStateRef.current) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const currentWidth = Math.round(asideRef.current?.getBoundingClientRect().width ?? width ?? 360);
     const drawerEl = asideRef.current?.closest<HTMLElement>(".pp-ws-drawer") ?? null;
     dragStateRef.current = {
+      pointerId: e.pointerId,
+      oldCursor: document.body.style.cursor,
+      oldUserSelect: document.body.style.userSelect,
       startX: e.clientX,
       startWidth: currentWidth,
       currentWidth,
@@ -476,7 +482,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 
   const handleResizePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
-    if (!drag || !onWidthChange) return;
+    if (!drag || drag.pointerId !== e.pointerId || !onWidthChange) return;
     const delta = drag.startX - e.clientX;
     const fallbackMax = Math.max(minWidth, Math.round(window.innerWidth - CONVERSATION_STREAM_MIN_WIDTH));
     const ceiling = typeof maxWidth === "number" && Number.isFinite(maxWidth)
@@ -499,34 +505,36 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     }
   }, [maxWidth, minWidth, onWidthChange]);
 
-  const finishResizeDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+  const finishResizeDrag = useCallback((e?: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
-    if (!drag) return;
+    if (!drag || (e && drag.pointerId !== e.pointerId)) return;
+    if (e?.type === "pointerup") handleResizePointerMove(e);
     if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
-    const finalWidth = drag.currentWidth;
-    const drawerEl = drag.drawerEl;
     dragStateRef.current = null;
-    drawerEl?.style.removeProperty("--pp-ws-sidebar-width");
-    onWidthChange?.(finalWidth);
+    document.body.style.cursor = drag.oldCursor;
+    document.body.style.userSelect = drag.oldUserSelect;
+    drag.drawerEl?.style.removeProperty("--pp-ws-sidebar-width");
+    onWidthChange?.(drag.currentWidth);
     setDraggingResize(false);
     onResizingChange?.(false);
-    document.body.style.cursor = "";
-    document.body.style.userSelect = "";
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+    if (e?.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-  }, [onResizingChange, onWidthChange]);
+  }, [handleResizePointerMove, onResizingChange, onWidthChange]);
 
-  useEffect(() => () => {
-    const drag = dragStateRef.current;
-    if (drag) {
-      if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
-      drag.drawerEl?.style.removeProperty("--pp-ws-sidebar-width");
-      onResizingChange?.(false);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    }
-  }, [onResizingChange]);
+  // Width limits and callbacks may change mid-drag. Only finish on a real
+  // interruption, never because a parent supplied an updated callback.
+  const finishRef = useRef(finishResizeDrag);
+  finishRef.current = finishResizeDrag;
+  useEffect(() => {
+    if (!open || !canResize) return;
+    const stop = () => finishRef.current();
+    window.addEventListener("blur", stop);
+    return () => {
+      window.removeEventListener("blur", stop);
+      stop();
+    };
+  }, [open, canResize]);
 
   const extensionCtx = useMemo<ConversationSidebarExtensionContext>(() => ({
     open,
@@ -619,6 +627,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           onPointerMove={handleResizePointerMove}
           onPointerUp={finishResizeDrag}
           onPointerCancel={finishResizeDrag}
+          onLostPointerCapture={finishResizeDrag}
           onDoubleClick={() => onResetWidth?.()}
         />
       )}

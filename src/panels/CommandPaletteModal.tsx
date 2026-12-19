@@ -368,9 +368,9 @@ export function CommandPaletteModal({
       {
         id: "cmd:browser-settings",
         group: quickCommandsGroup,
-        title: tr("浏览器设置", "Browser Settings"),
+        title: tr("内置浏览器设置", "Built-in Browser Settings"),
         subtitle: tr("统一配置默认搜索引擎、书签栏、常用网站、Chrome 导入与会话数据", "Configure default search engine, bookmarks bar, frequent sites, Chrome import, and session data"),
-        keywords: ["browser", "chrome", "bookmark", "history", "search", "浏览器设置", "书签", "导入"],
+        keywords: ["browser", "chrome", "bookmark", "history", "search", "浏览器设置", "内置浏览器设置", "书签", "导入"],
         onSelect: () => onNavigate("settings", "browser"),
       },
       {

@@ -37,6 +37,7 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "./controls";
+import { BrowserLinkSettings } from "./BrowserLinkSettings";
 import "./browser-settings.css";
 
 export function BrowserSettings() {
@@ -165,10 +166,10 @@ export function BrowserSettings() {
     <section className="settings-page browser-settings-page" aria-labelledby="browser-settings-heading">
       <SettingsHeading
         id="browser-settings-heading"
-        title={tr("浏览器", "Browser")}
+        title={tr("内置浏览器", "Built-in Browser")}
         description={tr(
-          "统一管理任务对话与伙伴对话侧边栏中共享内置浏览器的偏好、书签、常用网站、Chrome 数据导入与会话记录。",
-          "Manage preferences, bookmarks, quick sites, Chrome data import, and session history for the shared built-in browser in Task and Partner sidebars.",
+          "管理链接打开方式、浏览偏好、书签、常用网站和会话记录。",
+          "Manage link preferences, browsing settings, bookmarks, quick sites, and session history.",
         )}
       />
 
@@ -177,6 +178,8 @@ export function BrowserSettings() {
           {error}
         </p>
       )}
+
+      <BrowserLinkSettings />
 
       <SettingsGroup
         title={tr("浏览与界面", "Browsing & Interface")}
@@ -213,10 +216,10 @@ export function BrowserSettings() {
           htmlFor="settings-browser-bookmarks-bar"
           description={library.bookmarks.length > 0
             ? tr(
-              "在侧边栏浏览器地址栏下方展示层级书签栏（当前共 {count} 个书签）。",
+              "在内置浏览器的地址栏下方显示书签栏（当前共 {count} 个书签）。",
               library.bookmarks.length === 1
-                ? "Show the nested bookmarks bar below the sidebar browser address bar ({count} bookmark)."
-                : "Show the nested bookmarks bar below the sidebar browser address bar ({count} bookmarks).",
+                ? "Show the nested bookmarks bar below the address bar in the built-in browser ({count} bookmark)."
+                : "Show the nested bookmarks bar below the address bar in the built-in browser ({count} bookmarks).",
               { count: library.bookmarks.length },
             )
             : tr(

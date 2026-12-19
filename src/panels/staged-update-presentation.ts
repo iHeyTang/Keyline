@@ -313,10 +313,10 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       ),
       explanation: staged.uiOnly
         ? tr(
-          "已开启空闲自动更新，当前 {count} 个内嵌浏览器会话结束后将自动切换界面。",
+          "已开启空闲自动更新，当前 {count} 个内置浏览器会话结束后将自动切换界面。",
           waitingCount === 1
-            ? "Auto-update when idle is armed. The UI will switch automatically once the 1 embedded browser session ends."
-            : "Auto-update when idle is armed. The UI will switch automatically once all {count} embedded browser sessions end.",
+            ? "Auto-update when idle is armed. The UI will switch automatically once the 1 built-in browser session ends."
+            : "Auto-update when idle is armed. The UI will switch automatically once all {count} built-in browser sessions end.",
           { count: waitingCount },
         )
         : tr(
@@ -354,14 +354,14 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       statusBadge: tr("网页会话中", "Browser Active"),
       detail: tr("浏览器会话中 · 暂不打断", "Browser session active · Deferred"),
       explanation: tr(
-        "当前有内嵌浏览器会话正在运行，已暂缓自动切换。可预约空闲后自动更新，或现在立即重启。",
-        "An embedded browser session is currently running, so automatic switching is paused. You can schedule an update when idle or restart now.",
+        "当前有内置浏览器会话正在运行，已暂缓自动切换。可预约空闲后自动更新，或现在立即重启。",
+        "A built-in browser session is currently running, so automatic switching is paused. You can schedule an update when idle or restart now.",
       ),
       footerHint: tr("新包已暂存本地", "Update staged locally"),
       activeItems,
       tooltip,
       applyLabel: tr("立即重启", "Restart Now"),
-      applyTooltip: tr("关闭内嵌浏览器会话并立即切换到新版本", "Closes embedded browser sessions and switches to the new version immediately"),
+      applyTooltip: tr("关闭内置浏览器会话并立即切换到新版本", "Closes built-in browser sessions and switches to the new version immediately"),
       drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: true,
       draining: false,

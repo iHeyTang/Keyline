@@ -195,7 +195,7 @@ export function formatRemoteApprovalPrompt(params: {
 
   lines.push("");
   if (approval.actionKind === "browser_takeover") {
-    lines.push(`在电脑受控浏览器完成操作后，直接回复「已完成」「继续」「批准」或序号「1」，也可回复「停止」终止（多条可加编号如「${shortCode} 已完成」）`);
+    lines.push(`在电脑端的 Keyline 内置浏览器完成操作后，直接回复「已完成」「继续」「批准」或序号「1」，也可回复「停止」终止（多条可加编号如「${shortCode} 已完成」）`);
   } else if (hasRecommended) {
     lines.push(`直接回复「推荐」「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 推荐 备注」`);
   } else {

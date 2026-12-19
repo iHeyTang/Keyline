@@ -4,6 +4,7 @@
    ============================================================================ */
 
 .pp-ws-sidebar {
+  --pp-ws-resize-width: 6px;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -45,10 +46,16 @@
   top: 0;
   bottom: 0;
   left: 0;
-  width: 6px;
+  width: var(--pp-ws-resize-width);
   z-index: 20;
   cursor: col-resize;
   touch-action: none;
+}
+
+/* The native page sits above the DOM. Its actual frame must start after the
+   divider hit area. Fullscreen views have no resize handle and keep all pixels. */
+.pp-ws-resize-handle ~ .pp-ws-browser-wrap .eb-viewport {
+  margin-left: var(--pp-ws-resize-width);
 }
 
 .pp-ws-resize-handle::after {

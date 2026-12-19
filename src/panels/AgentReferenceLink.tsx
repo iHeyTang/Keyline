@@ -29,7 +29,7 @@ function extractLinkLabelText(node: ReactNode): string {
 
 type ReferenceKind = AgentInternalLink["kind"];
 const HINT_TEXTS: Record<ReferenceKind, { zh: string; en: string }> = {
-  browser: { zh: "在侧栏浏览器中打开", en: "Open in sidebar browser" },
+  browser: { zh: "打开网页", en: "Open web page" },
   message: { zh: "跳到原消息", en: "Jump to original message" },
   artifact: { zh: "在侧边栏预览产物", en: "Preview artifact in sidebar" },
   record: { zh: "查看原记录", en: "View original record" },

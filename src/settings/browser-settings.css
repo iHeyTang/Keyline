@@ -74,6 +74,9 @@
   padding-top: 4px;
 }
 
+.browser-settings-link-add { padding: 10px 16px; }
+.browser-settings-link-rule .settings-row-label { overflow-wrap: anywhere; }
+
 .browser-settings-add-url {
   flex: 1 1 200px;
   min-width: 160px;

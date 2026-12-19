@@ -782,9 +782,9 @@ pub(crate) fn browser_viewport_sync(
             })
             .map_err(|e| {
                 if crate::i18n::is_en() {
-                    format!("Failed to sync embedded browser viewport: {e}")
+                    format!("Failed to sync built-in browser viewport: {e}")
                 } else {
-                    format!("同步内嵌浏览器视口失败：{e}")
+                    format!("同步内置浏览器视口失败：{e}")
                 }
             })?;
         Ok(())
