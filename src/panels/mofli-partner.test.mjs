@@ -10,6 +10,7 @@ import {
   applyMofliSkin,
   derivePartnerCompanionScene,
   exportMofliStudioJson,
+  isInkBody,
   parseMofliStudioJson,
   randomizePartnerMofli,
   resolvePartnerMofliConfig,
@@ -209,4 +210,11 @@ test("derivePartnerCompanionScene maps live AI states to Mofli choreography scen
   assert.notEqual(resolveSceneChoreography("thinking").stateIndex, resolveSceneChoreography("idle").stateIndex);
   assert.notEqual(resolveSceneChoreography("waiting").stateIndex, resolveSceneChoreography("idle").stateIndex);
   assert.notEqual(resolveSceneChoreography("failed").stateIndex, resolveSceneChoreography("idle").stateIndex);
+});
+
+test("only ink and similarly dark custom partners need a contrast edge", () => {
+  assert.equal(isInkBody("#20231f"), true);
+  assert.equal(isInkBody("#181A24"), true);
+  assert.equal(isInkBody("#8956ff"), false);
+  assert.equal(isInkBody("#f9f9f6"), false);
 });

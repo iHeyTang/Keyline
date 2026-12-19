@@ -288,28 +288,24 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
 }
 
-/* Dark mode: give monochrome ink pets a clean light studio medallion so silhouettes always stay crisp */
+/* Keep the live canvas transparent. Only near-black characters need
+   extra contrast against dark surfaces, along their own silhouette. */
 @media (prefers-color-scheme: dark) {
-  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar {
-    --pp-mofli-badge-bg: #ebebe7;
-    --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
-  }
-  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="dot"],
-  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="hero"],
-  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="stage"] {
-    background: radial-gradient(circle at 50% 48%, rgba(244, 244, 240, 0.94) 0%, rgba(235, 235, 230, 0.86) 62%, rgba(235, 235, 230, 0) 76%);
+  :root:not([data-keyline-appearance="light"]) .pp-mofli-avatar {
+    --pp-mofli-badge-bg: var(--pp-surface-control, var(--m-surface-subtle, #303033));
+    --pp-mofli-badge-border: var(--pp-hairline-strong, rgb(255 255 255 / 10%));
+    --pp-mofli-ink-edge: drop-shadow(0 0 1px rgb(255 255 255 / 55%));
   }
 }
 
-:root:is([data-window="agent-workspace"], [data-window="launcher"])[data-keyline-appearance="dark"] .pp-mofli-avatar {
-  --pp-mofli-badge-bg: #ebebe7;
-  --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
+:root[data-keyline-appearance="dark"] .pp-mofli-avatar {
+  --pp-mofli-badge-bg: var(--pp-surface-control, var(--m-surface-subtle, #303033));
+  --pp-mofli-badge-border: var(--pp-hairline-strong, rgb(255 255 255 / 10%));
+  --pp-mofli-ink-edge: drop-shadow(0 0 1px rgb(255 255 255 / 55%));
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="dot"],
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="hero"],
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="stage"] {
-  background: radial-gradient(circle at 50% 48%, rgba(244, 244, 240, 0.94) 0%, rgba(235, 235, 230, 0.86) 62%, rgba(235, 235, 230, 0) 76%);
+.pp-mofli-avatar[data-ink] > .pp-mofli-canvas {
+  filter: var(--pp-mofli-ink-edge, none);
 }
 
 /* --------------------------------------------------------------------------

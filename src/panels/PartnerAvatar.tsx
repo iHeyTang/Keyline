@@ -10,6 +10,7 @@ import {
 } from "./mofli-static-cache";
 import {
   getMofliRegistry,
+  isInkBody,
   mofliConfigKey,
   normalizeStaticMofliConfig,
   resolvePartnerMofliConfig,
@@ -206,7 +207,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
     pet.setChoreography(choreo.activity, choreo.mood, choreo.stateIndex, scene);
   }, [live, scene]);
 
-  if (!hasPartnerIdentity) {
+  if (!resolvedConfig) {
     return (
       <span
         className={`pp-conv-avatar ${className ?? ""}`.trim()}
@@ -226,6 +227,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
     <span
       className={`pp-mofli-avatar ${className ?? ""}`.trim()}
       data-size={size}
+      data-ink={isInkBody(resolvedConfig.skin.colors.body) || undefined}
       data-live={live || undefined}
       data-interactive={interactive || undefined}
       data-scene={live ? scene : undefined}

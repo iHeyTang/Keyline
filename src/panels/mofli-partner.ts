@@ -588,6 +588,11 @@ function hexLuminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+/** Ink and custom near-black bodies can blend into a dark workspace. */
+export function isInkBody(color: string): boolean {
+  return hexLuminance(color) < 0.24;
+}
+
 function finalizeConfig(next: MofliConfigValue): MofliConfigValue {
   next.pose = { state: 0, expression: -1 };
   const resolved = resolveMofliConfigWithRegistry(getMofliRegistry(), next).config as unknown as MofliConfigValue;

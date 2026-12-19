@@ -66,17 +66,11 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-window="desktop-pet"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="pet"] {
-    background: radial-gradient(circle at 50% 50%, rgba(246, 246, 242, 0.92) 0%, rgba(238, 238, 233, 0.78) 54%, rgba(238, 238, 233, 0) 72%);
-  }
   :root[data-window="desktop-pet"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="pet"]::after {
     background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.14) 48%, rgba(0, 0, 0, 0) 74%);
   }
 }
 
-:root[data-window="desktop-pet"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="pet"] {
-  background: radial-gradient(circle at 50% 50%, rgba(246, 246, 242, 0.92) 0%, rgba(238, 238, 233, 0.78) 54%, rgba(238, 238, 233, 0) 72%);
-}
 :root[data-window="desktop-pet"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="pet"]::after {
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.14) 48%, rgba(0, 0, 0, 0) 74%);
 }
