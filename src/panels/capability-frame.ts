@@ -9,11 +9,11 @@ export interface PanelConfig {
 type PanelRequest =
   | { op:"run"; actionId:string; input:Record<string,unknown> }
   | { op:"reference"; id:string; partId?:string }
-  | { op:"open"; id:string };
+  | { op:"open"; id:string; linkId?:string };
 
 export function parsePanelRequest(value: unknown, config: PanelConfig, issued: ReadonlySet<string>): PanelRequest | undefined {
   if (!value || typeof value !== "object") return;
-  const { op, actionId, input, id, partId } = value as Record<string,unknown>;
+  const { op, actionId, input, id, partId, linkId } = value as Record<string,unknown>;
   if (op === "run" && typeof actionId === "string" && config.actions.includes(actionId) &&
       input && typeof input === "object" && !Array.isArray(input)) {
     // Only JSON data crosses the bridge, never a plugin-supplied target, scope or request ID.
@@ -21,7 +21,10 @@ export function parsePanelRequest(value: unknown, config: PanelConfig, issued: R
     if (json.length <= 262144 && json.startsWith("{")) return { op, actionId, input:JSON.parse(json) };
   }
   if (typeof id !== "string" || !issued.has(id)) return;
-  if (op === "open") return { op, id };
+  if (op === "open") {
+    if (linkId === undefined) return { op, id };
+    if (typeof linkId === "string" && linkId.trim() && linkId.length <= 512) return { op, id, linkId };
+  }
   if (op === "reference" && config.canReference && (partId === undefined ||
       (typeof partId === "string" && !!partId.trim() && partId.length <= 1024))) return { op, id, partId };
 }
@@ -84,7 +87,7 @@ export function panelDocument(html: string, config: PanelConfig, theme: string) 
     ...config,
     run:(actionId,input={})=>call({op:"run",actionId,input}),
     reference:(id,partId)=>call({op:"reference",id,partId}),
-    open:id=>call({op:"open",id})
+    open:(id,linkId)=>call({op:"open",id,linkId})
   });
   parent.postMessage({type:"keyline-panel-init",nonce:"${nonce}"},"*",[port2]);
 })();</script>`;

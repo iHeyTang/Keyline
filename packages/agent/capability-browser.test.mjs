@@ -223,3 +223,17 @@ test("the live MCP catalog exposes receipt navigation and routes a granted plugi
   assert.equal(pages.get(opened.tabId).url, detailUrl);
   assert.equal(opened.sidebarLink, "keyline://browser/tab/" + opened.tabId);
 });
+
+test("website declarations reject credentialed, unrelated and non-HTTPS entry URLs or malformed field names", () => {
+  const parse = patch => parseCapabilities({
+    accounts:[{id:"work", title:"Work", mcpUrl:origin+"/mcp", mcpDiscovery:true}],
+    webApps:[{...site,...patch}],
+  },[]);
+  assert.equal(parse({urlKeys:["link"]}).webApps[0].homeUrl,homeUrl);
+  for (const patch of [
+    {homeUrl:"http://board.example"}, {homeUrl:"https://me@board.example"},
+    {homeUrl:"https://board.example.invalid"}, {homeUrl:homeUrl+"?access_token=test"},
+    {hosts:["example"]}, {hosts:["other.example"]}, {hosts:["*.board.example"]},
+    {urlKeys:["arbitrary.field"]}, {urlKeys:["__proto__"]}, {urlKeys:"url"}
+  ]) assert.throws(()=>parse(patch));
+});

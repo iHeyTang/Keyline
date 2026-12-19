@@ -525,6 +525,7 @@ export interface McpBridgeCallbacks {
   onGitHubWatchersChanged?: () => void;
   onGitHubWatcherPollNow?: (watcherId: string) => Promise<{ triggered: number; seeded: boolean; error?: string }>;
   browser?: ControlledBrowserManager;
+  openCapabilityPage?: (grant:McpRunGrant,receiptId:string,linkId:string|undefined,url:string) => Promise<{tabId:string;url:string}>;
   asyncCommands?: AsyncCommandManager;
   resolveWorkspaceEnv?: (runId: string) => Record<string, string> | undefined;
   onAsyncCommandChanged?: (channelId: string) => void;

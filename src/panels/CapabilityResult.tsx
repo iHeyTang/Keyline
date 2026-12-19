@@ -18,7 +18,7 @@ interface Props {
   onRefresh: () => void;
   onPick?: (choice: ResourceChoice) => void;
   onReference?: (partId?:string) => void;
-  onOpen: (artifact?:boolean) => void;
+  onOpen: (artifact?:boolean,linkId?:string) => void;
   onBack: () => void;
 }
 
@@ -131,8 +131,12 @@ export function CapabilityResult({
       {onPage && page && status === "success" && risk === "read" && action?.expose.includes("panel") && (
         <button type="button" onClick={() => onPage({ ...input, ...page })}>{tr("下一页", "Next page")}</button>
       )}
+      {status === "success" && result?.links?.map(link =>
+        <button type="button" key={link.id} className="kl-cap-item" onClick={() => onOpen(false,link.id)}>
+          <strong>{link.title} ↗</strong><small>{new URL(link.url).hostname}</small>
+        </button>)}
       {output.kind === "json" && (
-        <details open={!text && !items.length && !blocks.length}>
+        <details open={!text && !items.length && !blocks.length && !url && !result?.links?.length}>
           <summary>{tr("完整结果", "Full result")}</summary>
           <pre>{output.text}</pre>
         </details>
@@ -142,7 +146,7 @@ export function CapabilityResult({
         <p>{tr("打开后由你接管。请核对原站账号与项目，编辑完成后点「交还继续」，再核对最新内容。", "You take control when the page opens. Confirm the account and project, then choose Hand Back after editing and review the latest changes.")}</p>
       )}
       <div className="kl-cap-row">
-        {url && status === "success" && <button type="button" onClick={() => onOpen()}>{webApp?.title ?? tr("内置浏览器打开", "Open in browser")}</button>}
+        {url && status === "success" && <button type="button" onClick={() => onOpen()}>{webApp?.homeUrl ? tr("在浏览器打开 {name}","Open {name} in browser",{name:webApp.title}) : webApp?.title ?? tr("内置浏览器打开", "Open in browser")}</button>}
         {Boolean(artifact) && status === "success" && <button type="button" onClick={() => onOpen(true)}>
           {tr("在浏览器查看成果","View output in browser")}</button>}
         {onReference && risk === "read" && status === "success" && (

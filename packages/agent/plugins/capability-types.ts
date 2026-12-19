@@ -67,6 +67,21 @@ export interface CapabilityWebApp {
   title: string;
   account: string;
   origins: string[];
+  /** Optional shortcut and allowed tenant domains. Only declared MCP fields can produce web links. */
+  homeUrl?: string;
+  hosts?: string[];
+  urlKeys?: string[];
+}
+export interface CapabilitySite {
+  key: string;
+  title: string;
+  homeUrl: string;
+  accountLabel?: string;
+}
+export interface CapabilityWebLink {
+  id: string;
+  title: string;
+  url: string;
 }
 export interface CapabilitySkillDeclaration {
   id:string;
@@ -112,6 +127,7 @@ export interface CapabilityGrant {
 }
 export interface CapabilityResult {
   data: unknown;
+  links?: CapabilityWebLink[];
   change?: { fingerprint:string; summary:string };
   title?: string;
   url?: string;

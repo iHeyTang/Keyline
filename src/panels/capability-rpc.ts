@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type {
+import type { BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
+import type { CapabilitySite,
   CapabilityGrant, CapabilityInput, CapabilityReceipt, CapabilitySnapshot,
 } from "../../packages/agent/plugins/capability-types.ts";
 
@@ -40,7 +41,10 @@ export const capabilities = {
   refresh: (id: string) => call<CapabilityReceipt>("plugin_capability_refresh", { id }),
   auth: (slug: string, account: string, disconnect = false) =>
     call<{ url?: string }>("plugin_capability_auth", { slug, account, disconnect }),
-  open: (scope: ConversationScope, id: string, artifact=false) => call<{ tabId: string }>("plugin_capability_open", { ...scope, id, artifact }),
+  sites: (scope:ConversationScope) => call<CapabilitySite[]>("plugin_capability_list",{...scope,sitesOnly:true}),
+  openSite: (scope:ConversationScope,siteKey:string) => call<BrowserWorkspaceSnapshot>("plugin_capability_open",{...scope,siteKey}),
+  open: (scope: ConversationScope, id: string, artifact=false, linkId?:string) =>
+    call<{ tabId: string }>("plugin_capability_open", { ...scope, id, artifact, linkId }),
   reference: (scope: ConversationScope, id: string, partId?:string) =>
     call<{ title?: string; text: string; url?: string; resourceId?:string; version?:string; partId?:string }>("plugin_capability_reference", { ...scope, id, partId }),
   subscription: (target: Target, sourceId: string, op: "status" | "enable" | "disable" | "verify" | "sync") =>

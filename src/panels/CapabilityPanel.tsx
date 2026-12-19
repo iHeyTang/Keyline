@@ -1,3 +1,4 @@
+import { matchesWebApp } from "../../packages/agent/plugins/capability-web.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -353,8 +354,8 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
       setNotice(tr("已引用到草稿，请核对后再发送。", "Added to draft. Review before sending."));
     }
   };
-  const open = async (id: string, artifact=false) => {
-    const { tabId } = await capabilities.open(scope, id, artifact);
+  const open = async (id: string, artifact=false, linkId?:string) => {
+    const { tabId } = await capabilities.open(scope, id, artifact,linkId);
     if (mounted.current) props.onOpenTab?.(tabId);
   };
   const currentAction = receiptAction ?? action;
@@ -392,7 +393,7 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
             return saved;
           }}
           reference={agentId && props.onReference ? cite : undefined}
-          open={open} />
+          open={(id,linkId)=>open(id,false,linkId)} />
       )}
       {section === "grants" && agentId && (
         <CapabilityGrants {...{ identity, plugin, agentId, agentName, projectId, projectName }}
@@ -416,13 +417,12 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
       ))}
       {(section === "history" || section === "use") && (receipt ? (
         <CapabilityResult key={receipt.id} receipt={receipt} action={receiptAction} identity={identity}
-          webApp={plugin.webApps.find((app) => app.account === account && safeCapabilityUrl(receipt.result?.url)
-            && app.origins.includes(new URL(receipt.result!.url!).origin))}
+          webApp={plugin.webApps.find((app) => app.account === account && matchesWebApp(app,receipt.result?.url))}
           onBack={() => { setFocus(undefined); setNotice(""); }}
           onDecide={(approve,subject) => showReceipt(() => capabilities.decide(receipt.id, approve,subject))}
           onRefresh={() => showReceipt(() => capabilities.refresh(receipt.id))}
           onReference={agentId && props.onReference ? (partId) => run(() => cite(receipt.id,partId)) : undefined}
-          onOpen={(artifact) => run(() => open(receipt.id,artifact))}
+          onOpen={(artifact,linkId) => run(() => open(receipt.id,artifact,linkId))}
           onPage={(input) => showReceipt(() => capabilities.run(scope, target, receipt.actionId, input, crypto.randomUUID()))}
           onPick={custom ? undefined : (item) => {
             const next = choiceAction(actions, item) ?? action;
