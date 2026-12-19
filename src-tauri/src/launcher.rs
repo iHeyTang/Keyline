@@ -22,6 +22,8 @@ use crate::{agent, file_dialogs, qr_decode, records, shortcut};
 
 mod deep_links;
 mod geometry;
+#[cfg(any(windows, test))]
+mod windows_workspace;
 pub(crate) mod pinned;
 
 use deep_links::{dispatch_deep_link, PendingDeepLink};
@@ -1056,6 +1058,11 @@ fn refresh_tray_visuals(app: &AppHandle) {
         pending_inbox_count,
     );
 
+    #[cfg(windows)]
+    if let Some(window) = app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL) {
+        windows_workspace::taskbar_status(&window, active_count, urgent_count);
+    }
+
     if let Some(tray) = app.tray_by_id(shortcut::TRAY_ID) {
         #[cfg(target_os = "macos")]
         {
@@ -1172,10 +1179,19 @@ pub(crate) fn sync_coexistence_ui(app: &AppHandle, yielding: bool) {
 #[tauri::command]
 fn tray_update_status(
     app: AppHandle,
+    _window: WebviewWindow,
     active_count: usize,
     urgent_count: usize,
     pending_inbox_count: usize,
 ) {
+    // A background launch may only have a pet. Once the workspace exists
+    // it stays alive when hidden and owns both the tray and taskbar status.
+    #[cfg(windows)]
+    if _window.label() != AGENT_WORKSPACE_WINDOW_LABEL
+        && app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL).is_some()
+    {
+        return;
+    }
     {
         let state = app.state::<TrayLiveMenu>();
         let mut guard = state.0.lock().unwrap();
@@ -1330,7 +1346,7 @@ const DYNAMIC_ISLAND_MIN_EXPANDED_WIDTH: u32 = 420;
 const DYNAMIC_ISLAND_MAX_EXPANDED_WIDTH: u32 = 680;
 
 fn default_dynamic_island_show_on_startup() -> bool {
-    true
+    !cfg!(windows)
 }
 
 fn default_dynamic_island_hover_to_expand() -> bool {
@@ -1950,9 +1966,14 @@ async fn context_replace_selection(
     if window.label() != "context" {
         return Err(crate::i18n::tr("随境面板当前未打开。", "Context Panel is not currently open.").into());
     }
+    #[cfg(windows)]
+    let paste_target = window.state::<ContextPanel>().0.lock().unwrap()
+        .as_ref().and_then(|session| session.previous_focus);
     app.clipboard()
         .write_text(text)
         .map_err(|_| crate::i18n::tr("无法写入剪贴板。", "Could not write to clipboard.").to_owned())?;
+    #[cfg(windows)]
+    let clipboard_seq = platform::clipboard_sequence();
     let (send, mut result) = tauri::async_runtime::channel(1);
     let target = window.clone();
     window
@@ -1964,7 +1985,24 @@ async fn context_replace_selection(
         .recv()
         .await
         .ok_or_else(|| crate::i18n::tr("无法关闭随境面板。", "Could not close Context Panel.").to_owned())??;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(windows)]
+    {
+        let pasted = tauri::async_runtime::spawn_blocking(move || {
+            paste_target.is_some_and(|target| platform::paste_if_focused(target, clipboard_seq))
+        })
+        .await
+        .unwrap_or(false);
+        if !pasted && load_notification_settings(&app).enabled {
+            let body = if clipboard_seq != 0 && platform::clipboard_sequence() == clipboard_seq {
+                crate::i18n::tr("已复制结果，请回到原窗口手动粘贴。", "Result copied. Paste it manually in the original window.")
+            } else {
+                crate::i18n::tr("无法确认剪贴板内容，已停止自动粘贴。", "Could not verify the clipboard. Automatic paste was cancelled.")
+            };
+            platform::deliver_native_notification("context-paste", "Keyline", None, body, None);
+        }
+        Ok(pasted)
+    }
+    #[cfg(target_os = "macos")]
     {
         Ok(tauri::async_runtime::spawn_blocking(|| {
             std::thread::sleep(Duration::from_millis(90));
@@ -2926,12 +2964,13 @@ where
 fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
         .title(workspace_window_title(app))
-        .inner_size(1220.0, 820.0)
-        .min_inner_size(960.0, 720.0)
-        .center()
         .visible(false)
         .focused(false)
         .disable_drag_drop_handler();
+    #[cfg(windows)]
+    let builder = builder.inner_size(1220.0, 820.0).min_inner_size(480.0, 420.0);
+    #[cfg(not(windows))]
+    let builder = builder.inner_size(1220.0, 820.0).min_inner_size(960.0, 720.0).center();
     #[cfg(target_os = "macos")]
     {
         let window = builder
@@ -2950,6 +2989,8 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
     #[cfg(not(target_os = "macos"))]
     {
         let window = builder.build()?;
+        #[cfg(windows)]
+        windows_workspace::fit_window(&window, true)?;
         apply_native_theme_to_window(app, &window);
         Ok(window)
     }
@@ -2967,7 +3008,17 @@ pub(crate) fn show_agent_workspace_window(app: &AppHandle, target: Option<Value>
         *app.state::<AgentWorkspaceTarget>().0.lock().unwrap() = Some(payload.clone());
         let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "agent-workspace-open", payload);
     }
-    reveal_management_window(app, &window)
+    #[cfg(windows)]
+    if !window.is_visible()? && !window.is_minimized()? {
+        windows_workspace::fit_window(&window, false)?;
+    }
+    reveal_management_window(app, &window)?;
+    #[cfg(windows)]
+    {
+        platform::webview_browser::refresh_viewport(app);
+        refresh_tray_visuals(app);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -3485,6 +3536,7 @@ fn dynamic_island_open_launcher(app: AppHandle) {
     request_show(&app);
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DesktopPetPttPayload {
@@ -3492,6 +3544,7 @@ struct DesktopPetPttPayload {
     auto_send: bool,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn request_ptt_event(app: &AppHandle, phase: &'static str, auto_send: bool) {
     if phase == "start" {
         let _ = show_desktop_pet_window(app);
@@ -3899,7 +3952,12 @@ fn dismiss_settings(window: WebviewWindow) -> Result<(), String> {
         )
         .into());
     }
-    window.hide().map_err(|error| error.to_string())
+    window.hide().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    if window.label() == AGENT_WORKSPACE_WINDOW_LABEL {
+        platform::webview_browser::refresh_viewport(window.app_handle());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4243,7 +4301,24 @@ pub fn run() {
         eprintln!("{error}");
         std::process::exit(1);
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(
+        |app: &AppHandle, args, _cwd| {
+            // A login trigger must not bring a running workspace to the front.
+            if let Some(url) = args.iter().skip(1).find(|arg| arg.starts_with("keyline://")) {
+                dispatch_deep_link(app, url);
+            } else if should_show_workspace_on_launch(&args) {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = agent_workspace_open(handle, None).await {
+                        eprintln!("Could not restore Keyline on second launch: {error}");
+                    }
+                });
+            }
+        },
+    ));
+    builder
         .manage(Catalog::default())
         .manage(PreviousFocus::default())
         .manage(LauncherSuspended::default())
@@ -4686,8 +4761,21 @@ pub fn run() {
             } else {
                 format!("{app_label} · 待命中")
             };
-            TrayIconBuilder::with_id(shortcut::TRAY_ID)
-                .icon(icon)
+            let tray = TrayIconBuilder::with_id(shortcut::TRAY_ID);
+            #[cfg(windows)]
+            let tray = tray.show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+                if let TrayIconEvent::Click { button: MouseButton::Left,
+                    button_state: MouseButtonState::Up, .. } = event {
+                    let handle = tray.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = agent_workspace_open(handle, None).await {
+                            eprintln!("Could not restore Keyline workspace: {error}");
+                        }
+                    });
+                }
+            });
+            tray.icon(icon)
                 .icon_as_template(cfg!(target_os = "macos"))
                 .tooltip(initial_tooltip)
                 .menu(&menu)
@@ -4797,6 +4885,15 @@ pub fn run() {
             ) => {
                 api.prevent_close();
                 let _ = window.hide();
+                #[cfg(windows)]
+                if window.label() == AGENT_WORKSPACE_WINDOW_LABEL {
+                    platform::webview_browser::refresh_viewport(window.app_handle());
+                }
+            }
+            #[cfg(windows)]
+            (AGENT_WORKSPACE_WINDOW_LABEL, WindowEvent::Moved(_) | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(true)) => {
+                platform::webview_browser::refresh_viewport(window.app_handle());
             }
             (DESKTOP_PET_WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
@@ -5111,7 +5208,7 @@ mod tests {
     #[test]
     fn dynamic_island_settings_defaults_and_clamps() {
         let fresh = DynamicIslandSettings::default();
-        assert!(fresh.show_on_startup);
+        assert_eq!(fresh.show_on_startup, !cfg!(windows));
         assert!(fresh.hover_to_expand);
         assert!(fresh.alerts_enabled);
         assert!(!fresh.follow_cursor_display);

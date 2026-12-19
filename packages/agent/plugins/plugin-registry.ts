@@ -12,6 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { isPackageFile } from "./package-path.ts";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import {
@@ -2545,7 +2546,7 @@ export class KeylinePluginRegistry {
       ...(pid ? { pid } : {}),
       ...(resolvedPath ? { resolvedPath } : {}),
       ...(host?.resolveSidecarSocketPath() ? { socketPath: host.resolveSidecarSocketPath() } : {}),
-      canAutoInstall: Boolean(spec.install),
+      canAutoInstall: Boolean(spec.install && !(process.platform === "win32" && spec.install.manager === "homebrew")),
       ...(spec.install ? {
         installManager: spec.install.manager,
         installPackage: spec.install.packageName,
@@ -3328,7 +3329,7 @@ export class KeylinePluginRegistry {
 
     const pkgRoot = realpathSync(this.packageDirFor(slug));
     const entryFull = realpathSync(join(pkgRoot, panel.entry));
-    if (!entryFull.startsWith(pkgRoot + "/") && entryFull !== pkgRoot) {
+    if (!isPackageFile(pkgRoot, entryFull)) {
       throw new Error("WebView 入口路径越界。");
     }
     const entryDir = dirname(entryFull);
@@ -3340,7 +3341,7 @@ export class KeylinePluginRegistry {
       const target = resolve(entryDir, clean);
       if (!existsSync(target)) return null;
       const real = realpathSync(target);
-      if (!real.startsWith(pkgRoot + "/")) return null;
+      if (!isPackageFile(pkgRoot, real)) return null;
       return readFileSync(real, "utf8");
     };
 
@@ -3677,7 +3678,7 @@ export class KeylinePluginRegistry {
 
     const pkgRoot = realpathSync(this.packageDirFor(slug));
     const entryFull = realpathSync(join(pkgRoot, widget.expanded.entry));
-    if (!entryFull.startsWith(pkgRoot + "/") && entryFull !== pkgRoot) {
+    if (!isPackageFile(pkgRoot, entryFull)) {
       throw new Error("灵动岛 WebView 入口路径越界。");
     }
     const entryDir = dirname(entryFull);
@@ -3689,7 +3690,7 @@ export class KeylinePluginRegistry {
       const target = resolve(entryDir, clean);
       if (!existsSync(target)) return null;
       const real = realpathSync(target);
-      if (!real.startsWith(pkgRoot + "/")) return null;
+      if (!isPackageFile(pkgRoot, real)) return null;
       return readFileSync(real, "utf8");
     };
 
@@ -3737,7 +3738,7 @@ export class KeylinePluginRegistry {
       const stat = lstatSync(candidatePath);
       if (!stat.isFile() || stat.isSymbolicLink()) continue;
       const real = realpathSync(candidatePath);
-      if (!real.startsWith(pkgRoot + "/")) continue;
+      if (!isPackageFile(pkgRoot, real)) continue;
       const raw = readFileSync(real);
       const sliced = raw.byteLength > MAX_README_BYTES ? raw.subarray(0, MAX_README_BYTES) : raw;
       const markdown = sliced.toString("utf8").replace(/^\uFEFF/, "").trim();
@@ -3897,7 +3898,7 @@ export class KeylinePluginRegistry {
     }
     const pkgRoot = realpathSync(this.packageDirFor(pluginSlug));
     const entryFull = realpathSync(join(pkgRoot, spec.entry));
-    if (!entryFull.startsWith(pkgRoot + "/") && entryFull !== pkgRoot) {
+    if (!isPackageFile(pkgRoot, entryFull)) {
       throw new Error("小工具 WebView 入口路径越界。");
     }
     const entryDir = dirname(entryFull);
@@ -3909,7 +3910,7 @@ export class KeylinePluginRegistry {
       const target = resolve(entryDir, clean);
       if (!existsSync(target)) return null;
       const real = realpathSync(target);
-      if (!real.startsWith(pkgRoot + "/")) return null;
+      if (!isPackageFile(pkgRoot, real)) return null;
       return readFileSync(real, "utf8");
     };
 

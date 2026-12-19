@@ -1,6 +1,8 @@
+#[cfg(any(target_os = "macos", test))]
+use std::{fs, path::Path};
+#[cfg(target_os = "macos")]
 use std::{
-    fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     thread,
     time::Duration,
@@ -11,13 +13,22 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+#[cfg(target_os = "macos")]
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
+#[cfg(target_os = "macos")]
+use serde_json::json;
+#[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
-use tauri::{path::BaseDirectory, AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(target_os = "macos")]
+use tauri::{path::BaseDirectory, Manager};
+#[cfg(target_os = "macos")]
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
 const STAGED_UPDATE_FILENAME: &str = "staged-update.json";
+#[cfg(target_os = "macos")]
 const MAX_RETAINED_RUNTIME_VERSIONS: usize = 2;
 
 #[cfg(target_os = "macos")]
@@ -64,6 +75,7 @@ fi
 "#;
 
 #[derive(Clone, Debug)]
+#[cfg(target_os = "macos")]
 pub(crate) struct StagedRuntimePaths {
     pub runtime_hash: String,
     pub node_path: PathBuf,
@@ -72,6 +84,7 @@ pub(crate) struct StagedRuntimePaths {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg(target_os = "macos")]
 pub(crate) struct StagedUpdateManifest {
     pub update_id: String,
     pub staged_bundle_path: String,
@@ -92,6 +105,7 @@ pub(crate) struct StagedUpdateManifest {
     pub log_path: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -110,6 +124,7 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
 
 /// Computes the deterministic SHA-256 hash of the bundled Agent runtime JS files.
 /// Must stay byte-for-byte consistent with `computeRuntimeHash` in `scripts/dev-macos.mjs`.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String, String> {
     let runner_path = runtime_dir.join("agent-runner.mjs");
     let runner_bytes = fs::read(&runner_path).map_err(|e| {
@@ -377,6 +392,7 @@ pub(crate) fn stage_runtime_into_dir(
     })
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn stage_content_addressed_runtime(app: &AppHandle) -> Result<StagedRuntimePaths, String> {
     let runner_src = app
         .path()

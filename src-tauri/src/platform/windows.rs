@@ -36,7 +36,7 @@ pub use screenshot::{
     dismiss_screenshot_overlay, present_screenshot_overlay, screenshot_backdrop_base64,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct FocusAnchor {
     pub(crate) hwnd: isize,
     pub(crate) process_id: u32,
@@ -241,23 +241,43 @@ pub fn open_app(target: &Path) -> Result<(), String> {
     }
 }
 
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
+    unsafe {
+        let mut path = std::ptr::null_mut();
+        // KF_FLAG_DONT_VERIFY avoids synchronously probing unavailable network shares.
+        let hr = SHGetKnownFolderPath(id, 0x4000, std::ptr::null_mut(), &mut path);
+        if path.is_null() { return None; }
+        let result = (hr >= 0).then(|| {
+            let wide = windows::core::PCWSTR(path);
+            let units = wide.as_wide();
+            PathBuf::from(std::ffi::OsString::from_wide(units))
+        });
+        CoTaskMemFree(path.cast());
+        result
+    }
+}
+
 pub fn search_local_files(query: &str, limit: usize) -> Vec<super::LocalFileHit> {
     let trimmed = query.trim();
     if trimmed.is_empty() || limit == 0 {
         return Vec::new();
     }
-    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    let shallow_roots = [
-        home.join("Desktop"),
-        home.join("Documents"),
-        home.join("Downloads"),
-    ];
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads};
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    // Use the shell's actual folders (including OneDrive and enterprise redirects).
+    let shallow_roots: Vec<PathBuf> = [
+        (FOLDERID_Desktop, "Desktop"),
+        (FOLDERID_Documents, "Documents"),
+        (FOLDERID_Downloads, "Downloads"),
+    ].into_iter().filter_map(|(id, fallback)| {
+        known_folder(&id).or_else(|| home.as_ref().map(|p| p.join(fallback)))
+    }).collect();
     let mut candidates = Vec::new();
     let query_lower = trimmed.to_lowercase();
     super::scan_shallow_dirs(&shallow_roots, &query_lower, 2, 2500, &mut candidates);
-    super::rank_and_dedupe_file_hits(candidates, Some(&home), trimmed, limit)
+    super::rank_and_dedupe_file_hits(candidates, home.as_deref(), trimmed, limit)
 }
 
 pub fn reveal_path(target: &Path) -> Result<(), String> {
@@ -333,13 +353,23 @@ pub fn configure_dynamic_island_window(_window: &tauri::WebviewWindow) -> tauri:
 }
 
 pub fn set_dynamic_island_hit_rect(
-    _window: &tauri::WebviewWindow,
-    _x: f64,
-    _y: f64,
-    _w: f64,
-    _h: f64,
-    _expanded: bool,
+    window: &tauri::WebviewWindow, x: f64, y: f64, width: f64, height: f64, _expanded: bool,
 ) -> tauri::Result<()> {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
+    let scale = window.scale_factor()?;
+    let px = |v: f64| (v * scale).round() as i32;
+    let hwnd = window.hwnd()?.0;
+    // Clip the native window itself: a transparent WebView still receives clicks.
+    unsafe {
+        let region = CreateRectRgn(px(x), px(y), px(x + width), px(y + height));
+        if region.is_null() { return Err(std::io::Error::last_os_error().into()); }
+        if SetWindowRgn(hwnd, region, 1) == 0 {
+            let err = std::io::Error::last_os_error();
+            DeleteObject(region);
+            return Err(err.into());
+        }
+        // Windows owns the region following a successful SetWindowRgn.
+    }
     Ok(())
 }
 
@@ -415,11 +445,14 @@ pub fn sync_dynamic_island_pill(
 
 pub fn query_island_screen_metrics(
     app: &tauri::AppHandle,
-    _follow_cursor: bool,
+    follow_cursor: bool,
 ) -> super::IslandScreenMetrics {
-    if let Ok(Some(monitor)) = app.primary_monitor() {
+    let cursor = if follow_cursor {
+        app.cursor_position().ok().and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+    } else { None };
+    if let Some(monitor) = cursor.or_else(|| app.primary_monitor().ok().flatten()) {
         let scale = monitor.scale_factor();
-        let size = monitor.size();
+        let size = monitor.work_area().size;
         return super::IslandScreenMetrics {
             has_notch: false,
             notch_width: 0.0,
@@ -454,15 +487,19 @@ pub fn set_dynamic_island_frame_top_center(
         None
     }
     .or_else(|| window.primary_monitor().ok().flatten());
-    window.set_size(tauri::LogicalSize::new(width, height))?;
     if let Some(m) = monitor {
         let scale = m.scale_factor();
-        let pos = m.position();
-        let size = m.size();
+        let pos = m.work_area().position;
+        let size = m.work_area().size;
         let phys_w = (width * scale).round() as i32;
         let x = pos.x + ((size.width as i32 - phys_w) / 2);
         let y = pos.y + (top_offset * scale).round() as i32;
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        let origin = tauri::PhysicalPosition::new(x, y);
+        if window.outer_position()? != origin {
+            window.set_position(origin)?;
+        }
+        let target = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
+        if window.inner_size()? != target { window.set_size(target)?; }
         return Ok(super::IslandScreenMetrics {
             has_notch: false,
             notch_width: 0.0,
@@ -480,7 +517,22 @@ pub fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + '
     done(screenshot::sample_cursor_color_hex());
 }
 
-pub(crate) fn synthesize_paste() -> bool {
+pub(crate) fn clipboard_sequence() -> u32 {
+    unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+pub(crate) fn paste_if_focused(target: FocusAnchor, expected_sequence: u32) -> bool {
+    // Only paste into the original application window. If focus or clipboard
+    // ownership changed, leave the user in control of the next paste.
+    if expected_sequence == 0 { return false; }
+    for _ in 0..12 {
+        if clipboard_sequence() != expected_sequence { return false; }
+        match capture_focus() {
+            Some(current) if current == target => break,
+            Some(_) => return false,
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
     let make_key = |vk: u16, flags: u32| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -499,6 +551,9 @@ pub(crate) fn synthesize_paste() -> bool {
         make_key(VK_V, KEYEVENTF_KEYUP),
         make_key(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
+    if capture_focus() != Some(target) || clipboard_sequence() != expected_sequence {
+        return false;
+    }
     let sent = unsafe {
         SendInput(
             inputs.len() as u32,

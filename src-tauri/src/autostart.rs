@@ -99,11 +99,16 @@ mod native {
     use super::AutostartStatus;
 
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE_NAME: &str = "Keyline";
+    fn reg() -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("reg.exe");
+        command.creation_flags(0x08000000);
+        command
+    }
 
-    pub(super) fn status() -> AutostartStatus {
-        let enabled = Command::new("reg")
-            .args(["query", RUN_KEY, "/v", VALUE_NAME])
+    pub(super) fn status(value_name: &str) -> AutostartStatus {
+        let enabled = reg()
+            .args(["query", RUN_KEY, "/v", value_name])
             .output()
             .is_ok_and(|o| o.status.success());
         AutostartStatus {
@@ -114,7 +119,7 @@ mod native {
         }
     }
 
-    pub(super) fn set_enabled(enabled: bool) -> Result<AutostartStatus, String> {
+    pub(super) fn set_enabled(value_name: &str, enabled: bool) -> Result<AutostartStatus, String> {
         if enabled {
             let exe = std::env::current_exe().map_err(|e| {
                 if crate::i18n::is_en() {
@@ -123,9 +128,9 @@ mod native {
                     format!("无法定位应用路径：{e}")
                 }
             })?;
-            let quoted = format!("\"{}\"", exe.display());
-            let out = Command::new("reg")
-                .args(["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &quoted, "/f"])
+            let quoted = format!("\"{}\" --background", exe.display());
+            let out = reg()
+                .args(["add", RUN_KEY, "/v", value_name, "/t", "REG_SZ", "/d", &quoted, "/f"])
                 .output()
                 .map_err(|e| {
                     if crate::i18n::is_en() {
@@ -142,11 +147,15 @@ mod native {
                 .into());
             }
         } else {
-            let _ = Command::new("reg")
-                .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
+            let _ = reg()
+                .args(["delete", RUN_KEY, "/v", value_name, "/f"])
                 .output();
         }
-        Ok(status())
+        let updated = status(value_name);
+        if updated.enabled != enabled {
+            return Err(crate::i18n::tr("启动项状态未更新。", "The startup setting did not change.").into());
+        }
+        Ok(updated)
     }
 }
 
@@ -179,11 +188,17 @@ mod native {
 }
 
 #[tauri::command]
-pub(crate) fn autostart_status() -> AutostartStatus {
+pub(crate) fn autostart_status(_app: tauri::AppHandle) -> AutostartStatus {
+    #[cfg(windows)]
+    return native::status(crate::coexistence::app_display_name(&_app));
+    #[cfg(not(windows))]
     native::status()
 }
 
 #[tauri::command]
-pub(crate) fn set_autostart_enabled(enabled: bool) -> Result<AutostartStatus, String> {
+pub(crate) fn set_autostart_enabled(_app: tauri::AppHandle, enabled: bool) -> Result<AutostartStatus, String> {
+    #[cfg(windows)]
+    return native::set_enabled(crate::coexistence::app_display_name(&_app), enabled);
+    #[cfg(not(windows))]
     native::set_enabled(enabled)
 }

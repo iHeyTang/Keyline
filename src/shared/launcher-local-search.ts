@@ -133,14 +133,13 @@ const SYSTEM_LAUNCHER_ACTION_SPECS: readonly LauncherSystemActionSpec[] = [
       "snip",
     ],
     badge: { zh: "系统动作", en: "System" },
-    macOnly: true,
     iconKind: "screenshot",
   },
   {
     id: "toggle_appearance",
     title: { zh: "切换深浅色模式", en: "Toggle Appearance" },
     subtitle: { zh: "在深色与浅色系统外观间即时切换", en: "Switch instantly between dark and light mode" },
-    windowsSubtitle: { zh: "系统深色 / 浅色外观", en: "System dark / light appearance" },
+    macOnly: true,
     keywords: [
       "深浅色",
       "深浅色模式",

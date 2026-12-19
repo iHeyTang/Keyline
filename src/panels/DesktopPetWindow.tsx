@@ -2518,7 +2518,7 @@ export function DesktopPetWindow() {
                 petIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] });
               }}
             />
-            <Tooltip content={petVoice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
+            {petVoice.supported && <Tooltip content={petVoice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
@@ -2533,7 +2533,7 @@ export function DesktopPetWindow() {
                   <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
                 </svg>
               </button>
-            )} />
+            )} />}
             <Tooltip content={tr("派发后台任务 (Enter)", "Dispatch background task (Enter)")} placement="up" renderAnchor={(props) => (
               <button
                 {...props}

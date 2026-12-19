@@ -776,6 +776,23 @@ export function classifyMatterTimelineItem(
       };
     }
 
+    if (ev.metadata?.systemNotice === "async_command_unknown") {
+      const label = asTrimmedString(ev.metadata.asyncCommandLabel) || tr("后台命令", "Background command");
+      const id = asTrimmedString(ev.metadata.asyncCommandJobId) ?? "";
+      return {
+        kind: "system_notice",
+        icon: "alert",
+        tone: "warn",
+        label: tr("后台命令结果待核实（{label}）", "Check background command result ({label})", { label }),
+        detail: tr(
+          "重启后无法确认命令是否已结束。请先核对日志、进程和实际产物，避免重复执行。{id}",
+          "The command may still be running after restart. Check logs, processes and output before running it again. {id}",
+          { id },
+        ),
+        displayAt: ev.at,
+      };
+    }
+
     if (ev.metadata?.systemNotice === "finalizing" || (!ev.fromAgentId && ev.title.startsWith("进入最终汇总："))) {
       return {
         kind: "system_notice",

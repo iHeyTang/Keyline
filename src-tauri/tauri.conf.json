@@ -18,7 +18,7 @@
         "width": 640,
         "height": 110,
         "minWidth": 520,
-        "minHeight": 84,
+        "minHeight": 110,
         "decorations": false,
         "backgroundColor": "#171b22",
         "visible": false,

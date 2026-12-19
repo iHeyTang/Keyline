@@ -1,6 +1,7 @@
 import { tr } from "./i18n.ts";
 
 export type NativeNotificationDeliveryStatus =
+  | "submitted"
   | "delivered"
   | "delivered_to_pet"
   | "delivered_to_island"
@@ -31,6 +32,8 @@ export function formatNotificationTestReport(
     return { notice: tr("已发送测试通知", "Test notification sent") };
   }
   switch (report.status) {
+    case "submitted":
+      return { notice: report.detail || tr("已提交给 Windows，实际显示取决于系统通知和勿扰设置。", "Submitted to Windows. Notification and Do Not Disturb settings determine whether it appears.") };
     case "delivered":
       return { notice: tr("已送达系统通知", "Delivered to system notifications") };
     case "delivered_to_pet":

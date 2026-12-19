@@ -468,6 +468,19 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
   assert.equal(failoverPres.kind, "system_notice");
   assert.equal(failoverPres.label, "引擎已自动切换至「Claude Code」");
 
+  const unknown = classifyMatterTimelineItem({
+    id: "mail:unverified",
+    kind: "mail",
+    at: 2_500,
+    subKind: "status",
+    title: "后台命令结果待核实",
+    metadata: { systemNotice: "async_command_unknown", asyncCommandLabel: "构建", asyncCommandJobId: "acmd_123" },
+  }, ctx);
+  assert.equal(unknown.kind, "system_notice");
+  assert.equal(unknown.tone, "warn");
+  assert.match(unknown.label, /待核实.*构建/);
+  assert.match(unknown.detail, /避免重复执行.*acmd_123/);
+
   // B6: Finalizing status -> system_notice
   const finPres = classifyMatterTimelineItem({
     id: "mail:fin",

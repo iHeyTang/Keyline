@@ -70,3 +70,10 @@ test("formatNotificationTestReport flags permission denied and failures", () => 
   });
   assert.equal(failed.error, "提交系统通知超时。");
 });
+
+test("Windows submission and tray fallback do not claim confirmed delivery", () => {
+  const report = { status: "submitted", alertStyle: "banner", displayMirrored: false };
+  assert.match(formatNotificationTestReport(report).notice, /已提交给 Windows/);
+  const detail = "已回退到托盘提醒，请在工作台查看任务。";
+  assert.deepEqual(formatNotificationTestReport({ ...report, detail }), { notice: detail });
+});

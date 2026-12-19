@@ -1,4 +1,5 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawnRuntime, execRuntimeFile } from "./runtime-command.ts";
+import { type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { extendedEnv, resolveExecutable } from "./runtime-adapter.ts";
@@ -52,7 +53,7 @@ function runExecFile(
   timeoutMs: number,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
-    execFile(command, [...args], { timeout: timeoutMs, env: extendedEnv(), maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execRuntimeFile(command, [...args], { timeout: timeoutMs, env: extendedEnv(), maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
       const exitCode = error && typeof (error as { code?: unknown }).code === "number"
         ? (error as { code: number }).code
         : error ? 1 : 0;
@@ -167,6 +168,7 @@ export async function resolveCliPackageInstallPlan(
   }
 
   if (options.manager === "homebrew") {
+    if (process.platform === "win32") throw new Error("Windows 暂不支持通过 Homebrew 自动安装，请手动安装并指定路径。");
     const brew = resolveExecutable("brew");
     if (!brew) {
       throw new Error("未检测到 Homebrew，请先安装 brew 后重试。");
@@ -242,7 +244,7 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
     }
   };
 
-  child = spawn(plan.executable, plan.args, {
+  child = spawnRuntime(plan.executable, plan.args, {
     env: extendedEnv({
       CI: "1",
       NO_COLOR: "1",

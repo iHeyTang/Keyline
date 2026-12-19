@@ -1,26 +1,37 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::{path::Path, sync::Arc, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+#[cfg(any(target_os = "macos", test))]
+use std::collections::HashSet;
+#[cfg(target_os = "macos")]
 use serde_json::{json, Value};
+#[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager, Url};
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
+use tauri::{AppHandle, Manager, Url};
 
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_int, CStr, CString};
 
 const INDEX_VERSION: u32 = 1;
+#[cfg(target_os = "macos")]
 const FAILED_ORIGIN_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+#[cfg(any(target_os = "macos", test))]
 const MAX_ICON_BYTES: usize = 512 * 1024;
+#[cfg(target_os = "macos")]
 const MAX_HTML_BYTES: usize = 128 * 1024;
+#[cfg(target_os = "macos")]
 const MAX_CONCURRENT_FETCHES: usize = 4;
+#[cfg(target_os = "macos")]
 const MAX_NETWORK_ORIGINS_PER_WAVE: usize = 120;
 
 #[cfg(target_os = "macos")]
@@ -79,6 +90,7 @@ pub struct FaviconBatchPayload {
     pub pages: HashMap<String, String>,
 }
 
+#[cfg(target_os = "macos")]
 impl FaviconBatchPayload {
     fn is_empty(&self) -> bool {
         self.origins.is_empty() && self.pages.is_empty()
@@ -86,11 +98,15 @@ impl FaviconBatchPayload {
 }
 
 struct FaviconStore {
+    #[cfg(target_os = "macos")]
     root_dir: PathBuf,
     blobs_dir: PathBuf,
+    #[cfg(target_os = "macos")]
     index_path: PathBuf,
     index: FaviconIndex,
+    #[cfg(target_os = "macos")]
     chromium_checked_origins: HashSet<String>,
+    #[cfg(target_os = "macos")]
     in_flight_origins: HashSet<String>,
 }
 
@@ -98,6 +114,7 @@ static FAVICON_STORE: OnceLock<Mutex<FaviconStore>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static CHROMIUM_SCAN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+#[cfg(target_os = "macos")]
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -222,11 +239,15 @@ impl FaviconStore {
             });
 
         Self {
+            #[cfg(target_os = "macos")]
             root_dir,
             blobs_dir,
+            #[cfg(target_os = "macos")]
             index_path,
             index,
+            #[cfg(target_os = "macos")]
             chromium_checked_origins: HashSet::new(),
+            #[cfg(target_os = "macos")]
             in_flight_origins: HashSet::new(),
         }
     }
@@ -242,6 +263,7 @@ impl FaviconStore {
         self.blob_path(hash).is_file()
     }
 
+    #[cfg(target_os = "macos")]
     fn persist_index(&self) {
         let _ = fs::create_dir_all(&self.root_dir);
         if let Ok(serialized) = serde_json::to_string(&self.index) {
@@ -273,11 +295,13 @@ impl FaviconStore {
         Some((canonical, origin, None))
     }
 
+    #[cfg(target_os = "macos")]
     fn resolve_blob_path_for_url(&self, raw_url: &str) -> Option<PathBuf> {
         let (_, _, hash) = self.resolve_hash_for_url(raw_url)?;
         hash.map(|h| self.blob_path(&h))
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn store_normalized_png(
         &mut self,
         origin: &str,
@@ -367,6 +391,7 @@ impl FaviconStore {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn is_failed_recently(&self, origin: &str, now_ms: i64) -> bool {
         self.index
             .failed_origins
@@ -375,6 +400,7 @@ impl FaviconStore {
             .unwrap_or(false)
     }
 
+    #[cfg(target_os = "macos")]
     fn mark_origin_failed(&mut self, origin: &str, now_ms: i64) {
         if !self.index.origins.contains_key(origin) {
             self.index.failed_origins.insert(origin.to_owned(), now_ms);
@@ -382,6 +408,7 @@ impl FaviconStore {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn hex_prefix_24(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let take = bytes.len().min(12);
@@ -418,6 +445,7 @@ fn get_store(app: &AppHandle) -> Result<&'static Mutex<FaviconStore>, String> {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn emit_favicons_updated(app: &AppHandle, payload: &FaviconBatchPayload) {
     if payload.is_empty() {
         return;
@@ -453,14 +481,6 @@ pub(crate) fn normalize_favicon_to_png(raw_bytes: &[u8]) -> Option<Vec<u8>> {
     let bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) }.to_vec();
     unsafe { keyline_favicon_free_bytes(out_ptr) };
     Some(bytes)
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn normalize_favicon_to_png(raw_bytes: &[u8]) -> Option<Vec<u8>> {
-    if raw_bytes.len() >= 8 && &raw_bytes[..8] == b"\x89PNG\r\n\x1a\n" {
-        return Some(raw_bytes.to_vec());
-    }
-    None
 }
 
 #[cfg(target_os = "macos")]
@@ -544,6 +564,7 @@ fn http_get(
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -564,6 +585,7 @@ fn percent_decode_bytes(input: &str) -> Vec<u8> {
     out
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn decode_image_data_uri(uri: &str) -> Option<Vec<u8>> {
     let trimmed = uri.trim();
     let rest = trimmed
@@ -587,6 +609,7 @@ pub(crate) fn decode_image_data_uri(uri: &str) -> Option<Vec<u8>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) struct HtmlIconCandidate {
     pub url: String,
     pub is_touch: bool,
@@ -594,6 +617,7 @@ pub(crate) struct HtmlIconCandidate {
     pub size_score: u32,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn unescape_html_attr(raw: &str) -> String {
     raw.replace("&amp;", "&")
         .replace("&quot;", "\"")
@@ -602,6 +626,7 @@ fn unescape_html_attr(raw: &str) -> String {
         .replace("&gt;", ">")
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_html_tag_attrs(tag_body: &str) -> HashMap<String, String> {
     let mut attrs = HashMap::new();
     let bytes = tag_body.as_bytes();
@@ -669,6 +694,7 @@ fn parse_html_tag_attrs(tag_body: &str) -> HashMap<String, String> {
     attrs
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_sizes_score(raw: &str) -> u32 {
     let mut best = 0u32;
     for token in raw.split_whitespace() {
@@ -685,6 +711,7 @@ fn parse_sizes_score(raw: &str) -> u32 {
     best
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn size_bucket_rank(dim: u32) -> u8 {
     if (32..=64).contains(&dim) {
         4
@@ -699,6 +726,7 @@ fn size_bucket_rank(dim: u32) -> u8 {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn extract_html_icon_candidates(html: &str, page_url: &str) -> Vec<HtmlIconCandidate> {
     let head_slice = match html
         .to_ascii_lowercase()
@@ -1172,40 +1200,32 @@ fn ingest_chromium_query_result(
 }
 
 /// Ingests favicons from a specific Chrome/Chromium profile directory (called during Chrome import).
+#[cfg(target_os = "macos")]
 pub(crate) fn ingest_chromium_profile_favicons(
     app: &AppHandle,
     profile_path: &Path,
     urls: &[String],
 ) -> usize {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, profile_path, urls);
-        0
+    if urls.is_empty() {
+        return 0;
     }
-
-    #[cfg(target_os = "macos")]
-    {
-        if urls.is_empty() {
-            return 0;
-        }
-        let favicons_db = profile_path.join("Favicons");
-        if !favicons_db.is_file() {
-            return 0;
-        }
-        let Ok(store_mutex) = get_store(app) else {
-            return 0;
-        };
-        let targets = build_chromium_query_targets(urls);
-        if targets.is_empty() {
-            return 0;
-        }
-        let Ok(result) = read_chromium_favicons_from_db(&favicons_db, &targets) else {
-            return 0;
-        };
-        let (payload, matched) = ingest_chromium_query_result(store_mutex, &result);
-        emit_favicons_updated(app, &payload);
-        matched.len()
+    let favicons_db = profile_path.join("Favicons");
+    if !favicons_db.is_file() {
+        return 0;
     }
+    let Ok(store_mutex) = get_store(app) else {
+        return 0;
+    };
+    let targets = build_chromium_query_targets(urls);
+    if targets.is_empty() {
+        return 0;
+    }
+    let Ok(result) = read_chromium_favicons_from_db(&favicons_db, &targets) else {
+        return 0;
+    };
+    let (payload, matched) = ingest_chromium_query_result(store_mutex, &result);
+    emit_favicons_updated(app, &payload);
+    matched.len()
 }
 
 #[cfg(target_os = "macos")]
@@ -1531,6 +1551,7 @@ pub(crate) fn ingest_from_page_hints(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn enrich_menu_folder_recursive(
     node: &mut Value,
     store: &FaviconStore,
@@ -1560,6 +1581,7 @@ fn enrich_menu_folder_recursive(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn collect_menu_bookmark_urls_recursive(node: &Value, out: &mut Vec<String>) {
     if let Some(folders) = node.get("folders").and_then(Value::as_array) {
         for sub in folders {
@@ -1580,12 +1602,12 @@ fn collect_menu_bookmark_urls_recursive(node: &Value, out: &mut Vec<String>) {
 /// Enriches a bookmark folder tree with local disk `iconPath` entries for instant macOS NSMenu icons,
 /// runs an inline local Chromium Favicons DB check if any folder item hasn't been checked yet,
 /// and triggers background HTTP hydration for any remaining uncached URLs.
+#[cfg(target_os = "macos")]
 pub(crate) fn attach_menu_icon_paths(app: &AppHandle, folder: &mut Value) {
     let Ok(store_mutex) = get_store(app) else {
         return;
     };
 
-    #[cfg(target_os = "macos")]
     {
         let mut all_urls = Vec::new();
         collect_menu_bookmark_urls_recursive(folder, &mut all_urls);

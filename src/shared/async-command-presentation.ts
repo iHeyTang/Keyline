@@ -6,7 +6,7 @@ export interface AsyncCommandInspectSnapshot {
   label: string;
   command: string;
   cwd: string;
-  status: "running" | "completed" | "failed" | "timed_out" | "cancelled";
+  status: "running" | "completed" | "failed" | "timed_out" | "unknown" | "cancelled";
   startedAt: number;
   finishedAt?: number;
   durationMs: number;

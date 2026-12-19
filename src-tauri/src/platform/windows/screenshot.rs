@@ -14,16 +14,13 @@ use windows_sys::Win32::{
         Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         Ole::CF_DIB,
     },
-    UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW,
-    },
+    UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW},
 };
 
-use crate::platform::{
-    bgra_to_rgba_in_place, crop_rgba_to_png, encode_rgba_to_png, ScreenRect,
-};
+use crate::platform::{bgra_to_rgba_in_place, crop_rgba_to_png, encode_rgba_to_png, ScreenRect};
 
 struct CapturedScreenFrame {
+    overlay_hwnd: isize,
     width: u32,
     height: u32,
     scale: f64,
@@ -45,9 +42,11 @@ pub(crate) fn capture_screen_rect_rgba(
     height: u32,
 ) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
-        return Err(
-            crate::i18n::tr("截屏区域尺寸无效。", "Invalid screenshot region dimensions.").into(),
-        );
+        return Err(crate::i18n::tr(
+            "截屏区域尺寸无效。",
+            "Invalid screenshot region dimensions.",
+        )
+        .into());
     }
     unsafe {
         let screen_dc = GetDC(std::ptr::null_mut());
@@ -89,6 +88,8 @@ pub(crate) fn capture_screen_rect_rgba(
             y,
             SRCCOPY,
         );
+        // GetDIBits requires a bitmap that is no longer selected into a DC.
+        SelectObject(mem_dc, prev);
         let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader = BITMAPINFOHEADER {
@@ -119,12 +120,11 @@ pub(crate) fn capture_screen_rect_rgba(
             0
         };
 
-        SelectObject(mem_dc, prev);
         DeleteObject(bitmap);
         DeleteDC(mem_dc);
         ReleaseDC(std::ptr::null_mut(), screen_dc);
 
-        if blt_ok == 0 || scanlines == 0 {
+        if blt_ok == 0 || scanlines != height as i32 {
             return Err(crate::i18n::tr(
                 "Windows GDI 截屏读取像素失败。",
                 "Failed to read pixels from Windows GDI screenshot.",
@@ -136,29 +136,17 @@ pub(crate) fn capture_screen_rect_rgba(
     }
 }
 
-pub(crate) fn capture_window_rect_png(hwnd: HWND) -> Result<Vec<u8>, String> {
-    let mut rect = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    let ok = unsafe { GetWindowRect(hwnd, &mut rect) };
-    if ok == 0 {
-        return Err(crate::i18n::tr(
-            "无法获取目标窗口屏幕坐标。",
-            "Unable to get target window screen coordinates.",
-        )
-        .into());
-    }
-    let width = (rect.right - rect.left).max(0) as u32;
-    let height = (rect.bottom - rect.top).max(0) as u32;
-    let rgba = capture_screen_rect_rgba(rect.left, rect.top, width, height)?;
-    encode_rgba_to_png(&rgba, width, height)
-}
-
-fn copy_rgba_to_clipboard_dib(rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
-    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+fn copy_rgba_to_clipboard_dib(
+    owner: HWND,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    if owner.is_null()
+        || width == 0
+        || height == 0
+        || rgba.len() < (width as usize) * (height as usize) * 4
+    {
         return Err(
             crate::i18n::tr("剪贴板图像数据无效。", "Invalid clipboard image data.").into(),
         );
@@ -220,14 +208,31 @@ fn copy_rgba_to_clipboard_dib(rgba: &[u8], width: u32, height: u32) -> Result<()
         }
         GlobalUnlock(hmem);
 
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
+        // EmptyClipboard must transfer ownership to a real window. The crop runs
+        // off the UI thread, so a short retry is safe if another reader is active.
+        let opened = (0..4).any(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            OpenClipboard(owner) != 0
+        });
+        if !opened {
             GlobalFree(hmem);
-            return Err(
-                crate::i18n::tr("打开 Windows 剪贴板失败。", "Failed to open Windows clipboard.")
-                    .into(),
-            );
+            return Err(crate::i18n::tr(
+                "剪贴板暂时不可用，请重试。",
+                "Clipboard unavailable. Try again.",
+            )
+            .into());
         }
-        EmptyClipboard();
+        if EmptyClipboard() == 0 {
+            CloseClipboard();
+            GlobalFree(hmem);
+            return Err(crate::i18n::tr(
+                "无法清空剪贴板，请重试。",
+                "Could not clear the clipboard. Try again.",
+            )
+            .into());
+        }
         let placed = SetClipboardData(CF_DIB as u32, hmem);
         CloseClipboard();
         if placed.is_null() {
@@ -274,11 +279,8 @@ pub fn cursor_screen_rect() -> Option<ScreenRect> {
         let phys_w = (info.rcMonitor.right - info.rcMonitor.left).max(1) as f64;
         let phys_h = (info.rcMonitor.bottom - info.rcMonitor.top).max(1) as f64;
         Some(ScreenRect {
-            display_id: hmon as usize as u32,
             quartz_x: info.rcMonitor.left as f64,
             quartz_y: info.rcMonitor.top as f64,
-            cocoa_x: info.rcMonitor.left as f64,
-            cocoa_y: info.rcMonitor.top as f64,
             width: phys_w,
             height: phys_h,
             scale: 1.0,
@@ -303,6 +305,7 @@ pub fn capture_screenshot_display(rect: ScreenRect) -> bool {
     let backdrop_png_base64 = BASE64_STANDARD.encode(&png_bytes);
     if let Ok(mut guard) = frame_store().lock() {
         *guard = Some(CapturedScreenFrame {
+            overlay_hwnd: 0,
             width,
             height,
             scale: rect.scale.max(0.5),
@@ -327,12 +330,6 @@ pub fn present_screenshot_overlay(
     rect: ScreenRect,
 ) -> tauri::Result<bool> {
     let hwnd = window.hwnd()?.0;
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    if let Ok(mut guard) = frame_store().lock() {
-        if let Some(frame) = guard.as_mut() {
-            frame.scale = scale;
-        }
-    }
     let ok = unsafe {
         SetWindowPos(
             hwnd,
@@ -346,6 +343,14 @@ pub fn present_screenshot_overlay(
     };
     if ok == 0 {
         return Ok(false);
+    }
+    // The overlay may have moved from a monitor with a different DPI.
+    let scale = window.scale_factor()?.max(0.5);
+    if let Ok(mut guard) = frame_store().lock() {
+        if let Some(frame) = guard.as_mut() {
+            frame.overlay_hwnd = hwnd as isize;
+            frame.scale = scale;
+        }
     }
     let _ = window.show();
     let _ = window.set_focus();
@@ -386,8 +391,10 @@ pub fn crop_screenshot_png(
 
     let (cropped_rgba, cw, ch, png_bytes) =
         crop_rgba_to_png(&frame.rgba, frame.width, frame.height, px, py, pw, ph)?;
+    let owner = frame.overlay_hwnd as HWND;
+    drop(guard);
     if copy_to_clipboard {
-        let _ = copy_rgba_to_clipboard_dib(&cropped_rgba, cw, ch);
+        copy_rgba_to_clipboard_dib(owner, &cropped_rgba, cw, ch)?;
     }
     if need_bytes {
         Ok(png_bytes)
@@ -423,5 +430,28 @@ pub(crate) fn sample_cursor_color_hex() -> Result<Option<String>, String> {
         let g = ((colorref >> 8) & 0xFF) as u8;
         let b = ((colorref >> 16) & 0xFF) as u8;
         Ok(Some(format!("#{r:02X}{g:02X}{b:02X}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_clipboard_write_preserves_the_captured_frame() {
+        // Use an absent owner so the test never opens or clears the real clipboard.
+        *frame_store().lock().unwrap() = Some(CapturedScreenFrame {
+            overlay_hwnd: 0,
+            width: 1,
+            height: 1,
+            scale: 1.0,
+            rgba: vec![12, 34, 56, 255],
+            backdrop_png_base64: String::new(),
+        });
+        let result = crop_screenshot_png(0., 0., 1., 1., true, false);
+        let retry = crop_screenshot_png(0., 0., 1., 1., false, true);
+        frame_store().lock().unwrap().take();
+        assert!(result.is_err());
+        assert!(retry.unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

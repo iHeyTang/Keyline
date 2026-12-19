@@ -64,6 +64,8 @@ test("parseLoginLineSignals extracts OAuth URL, device code, and QR PNG path", (
 
   const qrSignal = parseLoginLineSignals("QR image saved to /tmp/doubao-qr.png");
   assert.equal(qrSignal.qrPath, "/tmp/doubao-qr.png");
+  const windowsPath = String.raw`C:\Users\张 三\AppData\Local\Temp\二维码.png`;
+  assert.equal(parseLoginLineSignals(`QR saved to "${windowsPath}"`).qrPath, windowsPath);
 });
 
 test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with caching and force refresh", async (t) => {
@@ -112,20 +114,22 @@ test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with cachi
   assert.equal(byId.get("rt:codex")?.updateAvailable, true);
   assert.equal(byId.get("rt:codex")?.latestVersion, "0.180.0");
   assert.equal(byId.get("rt:kimi")?.updateAvailable, false);
-  assert.equal(byId.get("rt:opencode")?.updateAvailable, true);
+  const useBrew = process.platform !== "win32";
+  assert.equal(byId.get("rt:opencode")?.updateAvailable, useBrew);
+  assert.equal(byId.get("rt:opencode")?.canAutoUpgrade, useBrew);
   assert.equal(byId.get("rt:dsh")?.canAutoUpgrade, false);
-  assert.equal(requestedUrls.length, 3);
+  assert.equal(requestedUrls.length, useBrew ? 3 : 2);
 
   // Cached second call makes zero extra HTTP requests
   await svc.checkUpdates(providers);
-  assert.equal(requestedUrls.length, 3);
+  assert.equal(requestedUrls.length, useBrew ? 3 : 2);
 
   // force: true refreshes remote version
   codexRemote = "0.181.0";
   const forced = await svc.checkUpdates(providers, { force: true, providerId: "rt:codex" });
   assert.equal(forced.length, 1);
   assert.equal(forced[0].latestVersion, "0.181.0");
-  assert.equal(requestedUrls.length, 4);
+  assert.equal(requestedUrls.length, useBrew ? 4 : 3);
 });
 
 test("RuntimeLifecycleService runs terminal-free login job, captures URL/deviceCode/QR PNG, and updates auth status", async (t) => {
@@ -138,21 +142,16 @@ test("RuntimeLifecycleService runs terminal-free login job, captures URL/deviceC
   );
   writeFileSync(qrPath, minimalPng);
 
-  const fakeCli = join(dir, "fake-doubao");
-  writeFileSync(
-    fakeCli,
-    `#!/bin/sh
-if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
-  echo '{"loggedIn":false}'
-  exit 1
-fi
-echo "Open https://auth.example.com/verify"
-echo "Enter code: ABCD-5678"
-echo "QR saved to ${qrPath}"
-sleep 0.1
-exit 0
-`,
-  );
+  const fakeCli = join(dir, "fake-doubao.mjs");
+  writeFileSync(fakeCli, `#!/usr/bin/env node
+if (process.argv[2] === "auth" && process.argv[3] === "status") {
+  console.log('{"loggedIn":false}');
+  process.exit(1);
+}
+console.log("Open https://auth.example.com/verify");
+console.log("Enter code: ABCD-5678");
+console.log("QR saved to " + ${JSON.stringify(qrPath)});
+`);
   chmodSync(fakeCli, 0o755);
 
   const svc = new RuntimeLifecycleService({
@@ -242,6 +241,11 @@ echo "Installed cursor-agent successfully"
   });
   t.after(() => svc.shutdown());
 
+  if (process.platform === "win32") {
+    await assert.rejects(svc.startInstallOrUpgrade("cursor"), /Windows/);
+    assert.equal(svc.listInstallJobs().length, 0);
+    return;
+  }
   const started = await svc.startInstallOrUpgrade("cursor");
   assert.equal(started.manager, "script");
   assert.equal(started.status, "running");

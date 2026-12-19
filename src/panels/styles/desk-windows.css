@@ -1,0 +1,238 @@
+/* Windows keeps the system caption and Snap controls. Only the content toolbar
+   belongs in the client area. The macOS traffic-light slot is not needed. */
+.pp-desk[data-windows-layout] {
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", var(--keyline-font-sans);
+}
+.pp-desk[data-windows-layout] .pp-shell-traffic-spacer,
+.pp-desk[data-windows-layout] .pp-sidebar-traffic-drag:not(:has(.pp-sidebar-dev-pill)),
+.pp-desk[data-windows-layout][data-onboarding-canvas] .pp-shell-header {
+  display: none;
+}
+.pp-desk[data-windows-layout] .pp-sidebar-traffic-drag {
+  height: 27px;
+  padding: 4px 12px 0;
+}
+.pp-desk[data-windows-layout] .pp-sidebar-nav {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.pp-desk[data-windows-layout] .pp-sidebar-projects {
+  min-height: 100px;
+}
+.pp-desk[data-windows-layout] .pp-onboard-scroll {
+  padding: 16px;
+}
+.pp-desk[data-windows-layout] .pp-onboard-card {
+  min-width: 0;
+}
+.pp-desk[data-windows-layout] .settings-row-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pp-desk[data-windows-layout] .pp-settings-scroll {
+  container-type: inline-size;
+}
+@container (width < 560px) {
+  .pp-desk[data-windows-layout] .settings-row:has(.settings-control-wide) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pp-desk[data-windows-layout] .settings-row:has(.settings-control-wide) .settings-row-control {
+    justify-content: flex-start;
+  }
+}
+
+/* Collapse the global rail first, keeping project navigation and account controls
+   in a dismissible flyout rather than squeezing every column. */
+.pp-desk:is([data-windows-layout="compact"], [data-windows-layout="single"]) {
+  grid-template-columns: minmax(0, 1fr);
+  --pp-chat-rail-width: 196px;
+}
+.pp-desk[data-windows-layout] .pp-sidebar[hidden] {
+  display: none;
+}
+.pp-desk[data-windows-layout] > .pp-sidebar[role="dialog"] {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 102;
+  margin: 0;
+  width: min(268px, 82%);
+  padding-top: 4px;
+  border-radius: 0 12px 12px 0;
+  background: var(--pp-sidebar-bg);
+  box-shadow: 6px 0 24px rgb(0 0 0 / 14%);
+}
+.pp-win-nav-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 101;
+  background: rgb(0 0 0 / 22%);
+}
+.pp-desk[data-windows-layout] .pp-shell-header:has(.pp-win-navigation) {
+  padding-left: 8px;
+  gap: 7px;
+}
+.pp-win-list-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 30px;
+  padding: 0 7px 0 3px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pp-win-list-toggle:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+.pp-desk[data-windows-layout] :is(.pp-win-list-toggle, .pp-win-navigation):focus-visible {
+  outline: 2px solid var(--keyline-accent);
+  outline-offset: 1px;
+}
+
+/* In a snapped window the list and detail are two views of the same grid cell.
+   Keep the hidden component mounted so drafts, selection and scroll survive. */
+.pp-desk[data-windows-layout="single"] :is(.pp-tasks-split-layout, .pp-settings-layout, .pp-chat-layout) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.pp-desk[data-windows-layout="single"] :is(.pp-list-rail-drawer, .pp-list-rail-pane) {
+  width: 100%;
+  min-width: 0;
+  border-right: 0;
+  transition: none;
+}
+.pp-desk[data-windows-layout="single"] .pp-chat-layout[data-config-open]:not([data-show-categories]) > .pp-partner-nav-pane,
+.pp-desk[data-windows-layout="single"] .pp-chat-layout[data-show-categories] > .pp-partner-stage,
+.pp-desk[data-windows-layout="single"] .pp-list-rail-resize-handle,
+.pp-desk[data-windows-layout="single"] .pp-list-rail-drawer:not([data-open]),
+.pp-desk[data-windows-layout="single"] .pp-list-rail-drawer[data-open] ~ *,
+.pp-desk[data-windows-layout="single"] .pp-settings-layout:not([data-show-categories]) > .pp-settings-rail,
+.pp-desk[data-windows-layout="single"] .pp-settings-layout[data-show-categories] > .pp-settings-stage {
+  display: none;
+}
+.pp-desk[data-windows-layout="single"]:has(.pp-list-rail-drawer[data-open]) .pp-shell-header-slot
+  :is(.pp-shell-header-actions, .pp-shell-pinned-actions, .pp-shell-title-group, .pp-shell-side-shell) {
+  display: none;
+}
+.pp-desk[data-windows-layout="single"] .pp-shell-main-head {
+  gap: 6px;
+}
+.pp-desk[data-windows-layout="single"] .pp-shell-drag-spacer {
+  min-width: 0;
+}
+.pp-desk[data-windows-layout="single"] .pp-settings-scroll {
+  padding: 18px 14px 24px;
+}
+.pp-desk[data-windows-layout="single"] .pp-settings-rail {
+  border: 0;
+}
+.pp-desk[data-windows-layout="single"] .pp-settings-nav-item {
+  min-height: 37px;
+}
+.pp-desk[data-windows-layout="single"] .pp-chat-main {
+  --agent-inline: 14px;
+}
+.pp-desk[data-windows-layout="single"] .pp-onboard-card {
+  padding: 18px;
+  gap: 12px;
+}
+.pp-desk[data-windows-layout="single"] .pp-onboard-presets {
+  flex-wrap: wrap;
+}
+
+.pp-desk[data-windows-layout="single"] .pp-partner-scroll {
+  padding-inline: 14px;
+}
+
+/* The right panel becomes a page with the existing close button. Inactive
+   drawers must not create implicit grid rows or receive keyboard focus. */
+.pp-desk[data-windows-layout] :is(.pp-list-rail-drawer, .pp-ws-drawer, .pp-shell-side-shell):not([data-open]) {
+  visibility: hidden;
+}
+.pp-desk[data-windows-layout="single"] :is(.pp-ws-drawer:not([data-open]), .pp-ws-resize-handle, [data-ws-fullscreen-btn], .pp-shell-main-head[data-side-open]) {
+  display: none;
+}
+.pp-desk[data-windows-layout="single"] .pp-ws-drawer[data-open] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  z-index: 25;
+  transition: none;
+}
+.pp-desk[data-windows-layout="single"] .pp-ws-drawer[data-open] > .pp-ws-sidebar {
+  min-width: 0;
+  border-left: 0;
+}
+.pp-desk[data-windows-layout="single"] .pp-shell-side-shell[data-open] {
+  flex: 1 1 0;
+  width: auto;
+  border-left-color: transparent;
+  padding: 0 46px 0 0;
+}
+
+.pp-desk[data-windows-layout="single"] :is(.pp-chat-main, .pp-task-thread-col):has(~ .pp-ws-drawer[data-open]) {
+  visibility: hidden;
+}
+
+/* While the inspector needs the available space, temporarily give it the task
+   list's space. The saved widths and open preference survive closing it. */
+.pp-desk[data-windows-layout] .pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pp-desk[data-windows-layout] .pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) > .pp-list-rail-drawer,
+.pp-desk[data-windows-layout]:has(.pp-tasks-split-layout[data-alternate-rails] .pp-ws-drawer[data-open]) .pp-list-rail-toggle {
+  display: none;
+}
+
+/* Keep the companion interactive without covering scrolled conversation text. */
+.pp-desk[data-windows-layout] .agent-conversation[data-floating-companion] .agent-history {
+  margin-top: 44px;
+}
+.pp-desk[data-windows-layout] .agent-conversation[data-floating-companion] .agent-history-inner {
+  padding-top: 8px;
+}
+.pp-desk[data-windows-layout] .pp-dot-companion-stage {
+  top: -14px;
+  left: 38px;
+}
+.pp-desk[data-windows-layout] .pp-dot-companion-hit {
+  transform: scale(.68);
+}
+.pp-desk[data-windows-layout] .pp-dot-companion-veil {
+  display: none;
+}
+.pp-desk[data-windows-layout] .pp-dot-companion-bubble {
+  left: calc(100% - 4px);
+  max-width: min(260px, 55vw);
+}
+
+@media (max-height: 490px) {
+  .pp-desk[data-windows-layout] .pp-sidebar-nav {
+    gap: 6px;
+  }
+  .pp-desk[data-windows-layout] .pp-sidebar-nav-primary .pp-nav-item {
+    height: 28px;
+  }
+  .pp-desk[data-windows-layout] .pp-sidebar-projects {
+    min-height: 62px;
+    padding-top: 4px;
+  }
+}
+.pp-desk[data-windows-layout="single"] .kl-market-tabs {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.pp-desk[data-windows-layout="single"] .kl-market-tab {
+  max-width: 100%;
+  padding-inline: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

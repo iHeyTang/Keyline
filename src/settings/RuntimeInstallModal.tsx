@@ -6,6 +6,7 @@ import type { RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.t
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { makeExtensionMonogramSvg } from "../shared/connector-extension-ui";
 import { useI18n } from "../shared/i18n";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import {
   hasActiveInstallTarget,
   installTargetDisplayName,
@@ -72,6 +73,7 @@ function renderInstallTargetIcon(
 
 export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect }: RuntimeInstallModalProps) {
   const { tr, isEn } = useI18n();
+  const windows = usePlatformCapabilities().platform === "windows";
   const snapshot = useSyncExternalStore(
     runtimeInstallManager.subscribe,
     runtimeInstallManager.getSnapshot,
@@ -735,7 +737,7 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
             <div className="rt-install-terminal">
               <div className="rt-install-terminal-head">
                 <span className="rt-install-terminal-cmd" title={displayedJob.commandLine}>
-                  $ {displayedJob.commandLine}
+                  {windows ? ">" : "$"} {displayedJob.commandLine}
                 </span>
                 {fullLogsText && (
                   <button

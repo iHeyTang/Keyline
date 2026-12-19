@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,8 @@ import {
   stripAnsi,
 } from "./async-command-manager.ts";
 import { AgentStore } from "./store.ts";
+import { DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 import { AgentEngine } from "./engine.ts";
 import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 
@@ -36,6 +38,9 @@ function parseMcpToolResult(rpcRes) {
   }
   return JSON.parse(text);
 }
+
+const isWindows = process.platform === "win32";
+const longCommand = isWindows ? "ping -n 31 127.0.0.1 >nul" : "sleep 30";
 
 function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 25) {
   return new Promise((resolve, reject) => {
@@ -73,7 +78,7 @@ test("AsyncCommandManager executes shell command, flushes disk log, strips ANSI,
   t.after(() => manager.close());
 
   const started = manager.start({
-    command: "printf '\\033[32mBUILD_PASSED\\033[0m\\nline-2\\n'",
+    command: isWindows ? "echo BUILD_PASSED& echo line-2" : "printf '\\033[32mBUILD_PASSED\\033[0m\\nline-2\\n'",
     label: "快速构建",
     cwd: dir,
     runId: "run-1",
@@ -87,7 +92,16 @@ test("AsyncCommandManager executes shell command, flushes disk log, strips ANSI,
   assert.equal(started.wakeOnComplete, true);
   assert.ok(started.jobId.startsWith("acmd_"));
 
+  const pendingPath = join(dir, "logs", "windows-pending-jobs.json");
+  if (isWindows) {
+    const pending = JSON.parse(readFileSync(pendingPath, "utf8")).jobs[0];
+    assert.equal(pending.jobId, started.jobId);
+    assert.equal(pending.pid, undefined);
+    assert.equal(pending.wakeNote, undefined);
+    assert.equal(pending.command, undefined);
+  }
   const done = await waitUntil(() => finished[0]);
+  assert.equal(existsSync(pendingPath), false);
   assert.equal(done.jobId, started.jobId);
   assert.equal(done.status, "completed");
   assert.equal(done.exitCode, 0);
@@ -127,7 +141,7 @@ test("AsyncCommandManager reports failures, enforces timeouts, suppresses wakeup
 
   // 1. Non-zero exit code -> failed + wakeup callback
   const failJob = manager.start({
-    command: "echo FAIL_REASON >&2; exit 7",
+    command: isWindows ? "echo FAIL_REASON 1>&2 & exit /b 7" : "echo FAIL_REASON >&2; exit 7",
     label: "失败测试",
     cwd: dir,
     runId: "run-fail",
@@ -142,7 +156,7 @@ test("AsyncCommandManager reports failures, enforces timeouts, suppresses wakeup
 
   // 2. Timeout terminates stubborn child and wakes agent with timed_out
   const timeoutJob = manager.start({
-    command: "sleep 30",
+    command: longCommand,
     label: "超时任务",
     cwd: dir,
     timeoutSec: 1,
@@ -156,7 +170,7 @@ test("AsyncCommandManager reports failures, enforces timeouts, suppresses wakeup
 
   // 3. Explicit cancel kills child and suppresses wakeup; also test per-scope concurrency cap
   const longA = manager.start({
-    command: "sleep 30",
+    command: longCommand,
     label: "长任务A",
     cwd: dir,
     runId: "run-cap",
@@ -164,7 +178,7 @@ test("AsyncCommandManager reports failures, enforces timeouts, suppresses wakeup
     agentId: "agent:dev",
   });
   const longB = manager.start({
-    command: "sleep 30",
+    command: longCommand,
     label: "长任务B",
     cwd: dir,
     runId: "run-cap",
@@ -173,7 +187,7 @@ test("AsyncCommandManager reports failures, enforces timeouts, suppresses wakeup
   });
   assert.throws(
     () => manager.start({
-      command: "sleep 30",
+      command: longCommand,
       label: "超限任务C",
       cwd: dir,
       runId: "run-cap",
@@ -310,7 +324,7 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   const startedPayload = parseMcpToolResult(await mcpRpc(matterIssued.url, matterIssued.token, "tools/call", {
     name: "async_command_start",
     arguments: {
-      command: "sleep 0.35 && echo DIST_BUNDLE_OK",
+      command: isWindows ? "ping -n 2 127.0.0.1 >nul && echo DIST_BUNDLE_OK" : "sleep 0.35 && echo DIST_BUNDLE_OK",
       label: "生产包构建",
       wakeNote: "确认产物无报错后收尾汇报",
     },
@@ -407,7 +421,7 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   });
   const longPayload = parseMcpToolResult(await mcpRpc(matter2Issued.url, matter2Issued.token, "tools/call", {
     name: "async_command_start",
-    arguments: { command: "sleep 30", label: "可终止构建" },
+    arguments: { command: longCommand, label: "可终止构建" },
   }));
   store.background.updateMatterMeta(matter2.id, { status: "completed", matterPhase: "running", disposition: "in_progress" }, Date.now());
 
@@ -443,7 +457,7 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   });
   const cancelRpcPayload = parseMcpToolResult(await mcpRpc(matter3Issued.url, matter3Issued.token, "tools/call", {
     name: "async_command_start",
-    arguments: { command: "sleep 30", label: "发布等待脚本" },
+    arguments: { command: longCommand, label: "发布等待脚本" },
   }));
   store.background.updateMatterMeta(matter3.id, { status: "completed", finishedAt: Date.now() }, Date.now());
   engine.orchestrator.onTaskRunFinished(matter3.id, "completed", "已挂载发布等待脚本");
@@ -459,4 +473,101 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   assert.match(afterCancelXray.matter.bossSummary, /已取消后台命令：发布等待脚本/);
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(store.listFollowupsForMatter(matter3.id, false).length, 0);
+});
+
+test("Windows restart retains only a scoped, read-only status without replay, cancellation or auto-wakeup", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-win-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const jobId = "acmd_012345abcd";
+  const job = {
+    jobId, label: "构建", cwd: dir, runId: "win-run", channelId: "ch", agentId: "agent",
+    rootTaskId: "matter", startedAt: Date.now(), timeoutSec: 300,
+    pid: 123456789, command: "unused", wakeOnComplete: true, logPath: "other.log",
+  };
+  const pending = join(dir, "windows-pending-jobs.json");
+  writeFileSync(pending, JSON.stringify({ jobs: [job, { ...job, jobId: "../bad" }] }));
+  writeFileSync(join(dir, jobId + ".log"), "构建进行中");
+  const finished = [];
+  const manager = new AsyncCommandManager({ logDir: dir, onJobFinished: j => finished.push(j) });
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const recovered = manager.reattachPersistedJobs();
+    assert.deepEqual(recovered, { reattachedRunning: 0, finalizedOnReattach: 0, jobIds: [], unknownJobIds: [jobId] });
+    assert.equal(existsSync(pending), false);
+    assert.equal(manager.listJobs().length, 1);
+    assert.equal(manager.listJobs({ rootTaskId: "matter" }).length, 1);
+    assert.equal(manager.listJobs({ channelId: "unrelated" }).length, 0);
+    assert.deepEqual(manager.listActiveSummaries(), []);
+    assert.deepEqual(manager.listActiveRunRefs(), []);
+    const snap = manager.getStatus(jobId);
+    assert.equal(snap.status, "unknown");
+    assert.equal(snap.pid, undefined);
+    assert.equal(snap.exitCode, undefined);
+    assert.equal(snap.finishedAt, undefined);
+    assert.equal(snap.command, "");
+    assert.equal(snap.wakeOnComplete, false);
+    assert.equal(snap.tailOutput, "构建进行中");
+    assert.match(snap.error, /避免重复执行/);
+    assert.match(buildAsyncCommandTriggerLabel(snap), /待核实/);
+    assert.match(buildAsyncCommandWakeupPrompt(snap), /避免重复执行/);
+    assert.equal(manager.cancel(jobId).ok, false);
+    assert.deepEqual(finished, []);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    manager.close();
+  }
+});
+
+test("A planned restart does not replay interrupted steps with unverified Windows commands", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-unknown-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const original = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "before" });
+  seedTestTeam(original.workspace);
+  const channelId = DEFAULT_SECRETARY_CHANNEL_ID;
+  const agentId = "agent:coder";
+  const matter = original.createBackgroundTask({
+    requestId: "matter-win", title: "构建", text: "构建", channelId,
+    assigneeAgentId: agentId, ownerAgentId: agentId, taskKind: "matter",
+  });
+  const step = original.begin({ requestId: "step-win", text: "构建", channelId, agentId }, "构建", matter.id);
+  const chat = original.begin({ requestId: "chat-win", text: "发布", channelId, agentId }, "发布");
+  const checkpoint = original.capturePlannedRestartCheckpoint({ reason: "update_restart", autoResume: true });
+  assert.equal(checkpoint.items.length, 2);
+  original.close();
+
+  const logDir = join(dir, "async-commands");
+  mkdirSync(logDir, { recursive: true });
+  const meta = { label: "构建", cwd: dir, channelId, agentId, startedAt: Date.now(), timeoutSec: 600 };
+  const jobId = "acmd_321fedcba0";
+  writeFileSync(join(logDir, "windows-pending-jobs.json"), JSON.stringify({ jobs: [
+    { ...meta, runId: step.id, jobId, taskId: matter.id, rootTaskId: matter.id },
+    { ...meta, runId: chat.id, jobId: "acmd_321fedcba1" },
+  ] }));
+  const store = new AgentStore(dir, { abnormalExitReason: "app_crash", launchSessionId: "after", previousSessionId: "before" });
+  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {}, undefined, { plannedResumeDelayMs: 0 });
+  t.after(() => { engine.close(); store.close(); });
+  const reattach = engine.asyncCommands.reattachPersistedJobs.bind(engine.asyncCommands);
+  engine.asyncCommands.reattachPersistedJobs = () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    try {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      return reattach();
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  };
+  const retried = [];
+  engine.send = (input) => retried.push(input);
+  store.retryBackgroundTask = (id) => retried.push(id);
+  await waitUntil(() => store.getPendingPlannedRestartCheckpoint() === null);
+  assert.deepEqual(retried, []);
+  assert.equal(engine.handle("async_command_status", { jobId }).status, "unknown");
+  assert.equal(engine.handle("async_command_cancel", { jobId }).ok, false);
+  assert.equal(engine.getRuntimeWorkStatus().runningAsyncCommands, 0);
+  const xray = store.getMatterXray(matter.id);
+  const notice = xray.timeline.find(ev => ev.metadata?.systemNotice === "async_command_unknown");
+  assert.match(notice?.body ?? "", /避免重复执行/);
+  assert.doesNotMatch(xray.matter.bossSummary ?? "", /已取消/);
+  assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
 });

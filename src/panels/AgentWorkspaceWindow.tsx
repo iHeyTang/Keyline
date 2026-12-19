@@ -205,6 +205,7 @@ import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts"
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
+import { useWindowsCategories, useWindowsNavigation } from "./windows-workspace";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
@@ -364,6 +365,7 @@ export function AgentWorkspaceWindow({
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
+  const winNav = useWindowsNavigation(section);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId>("runtimes");
   const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
   const [pendingConnectorConnectRequest, setPendingConnectorConnectRequest] = useState<{ platform: ConnectorPlatform; nonce: number } | null>(null);
@@ -684,6 +686,7 @@ export function AgentWorkspaceWindow({
     | { mode: "edit"; agentId: string }
     | { mode: "create"; initialDraft?: PartnerArchitectDraft; initialProviderId?: string }
   >(null);
+  const partnerCategories = useWindowsCategories(partnerConfigMode);
   const partnerConfigOpenRef = useRef(false);
   partnerConfigOpenRef.current = Boolean(partnerConfigMode);
 
@@ -820,6 +823,10 @@ export function AgentWorkspaceWindow({
   const [onboardingError, setOnboardingError] = useState("");
   const [onboardingDiscovering, setOnboardingDiscovering] = useState(false);
   const platformCaps = usePlatformCapabilities();
+  const { compact: winNavCompact, setExpanded: setWinNavExpanded } = winNav;
+  useEffect(() => {
+    if (winNavCompact && orgSwitcherOpen) setWinNavExpanded(true);
+  }, [orgSwitcherOpen, winNavCompact, setWinNavExpanded]);
 
   const chatPaneLayout = useMemo(
     () => solveSplitPaneWidths({
@@ -2051,16 +2058,27 @@ export function AgentWorkspaceWindow({
       }
     };
 
-    void invoke<DeepLinkCmd | null>("take_pending_deep_link")
-      .then((pending) => {
-        if (mounted && pending) void handleDeepLink(pending);
-      })
-      .catch(() => {});
-
-    const sub = listen<DeepLinkCmd>("keyline-deep-link", (event) => {
-      if (mounted && event.payload) void handleDeepLink(event.payload);
-    });
-    void sub.catch(() => {});
+    let draining = false;
+    let notified = false;
+    const drainDeepLinks = async () => {
+      notified = true;
+      if (draining || !mounted) return;
+      draining = true;
+      try {
+        while (mounted) {
+          notified = false;
+          const next = await invoke<DeepLinkCmd | null>("take_pending_deep_link");
+          if (next) await handleDeepLink(next);
+          else if (!notified) break;
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    const wake = () => { void drainDeepLinks().catch(() => {}); };
+    const sub = listen("keyline-deep-link", wake);
+    // Subscribe first to close the gap between cold start and an activation.
+    void sub.then(wake, wake);
     return () => {
       mounted = false;
       void sub.then((fn) => fn()).catch(() => {});
@@ -5681,7 +5699,7 @@ export function AgentWorkspaceWindow({
     [matters],
   );
 
-  // Sync macOS menu bar tray live indicator & deliver native OS notifications on state transitions
+  // The workspace owns the Windows tray status, including when the pet is hidden.
   const prevWorkspaceMattersRef = useRef<Map<string, TrackedMatterNotificationState>>(new Map());
   const workspaceMattersHydratedRef = useRef(false);
 
@@ -6052,12 +6070,13 @@ export function AgentWorkspaceWindow({
     >
     <div
       className="pp-desk"
+      data-windows-layout={winNav.layout}
       data-full-bleed={hideSidebar ? "true" : undefined}
       data-onboarding-canvas={isOnboardingCard ? "true" : undefined}
     >
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
-        <aside className="pp-sidebar" aria-label={tr("Keyline 主导航", "Keyline Main Navigation")}>
+        <aside className="pp-sidebar" {...winNav.sidebarProps} aria-label={tr("Keyline 主导航", "Keyline Main Navigation")}>
           <div className="pp-sidebar-traffic-drag" data-tauri-drag-region>
             {platformCaps.isDev && (
               <Tooltip
@@ -6501,8 +6520,24 @@ export function AgentWorkspaceWindow({
       )}
 
         {/* Right Content Column: Clean Opaque Canvas + Top Bar + Main Stage */}
-        <div className="pp-content-column">
+        {winNav.open && !hideSidebar && (
+          <div className="pp-win-nav-shade" aria-hidden="true" onClick={() => {
+            winNav.setExpanded(false);
+            requestAnimationFrame(() => winNav.trigger.current?.focus());
+          }} />
+        )}
+        <div className="pp-content-column" inert={(winNav.open && !hideSidebar) || undefined}>
           <header className="pp-shell-header" data-tauri-drag-region>
+            {winNav.compact && !hideSidebar && (
+              <button type="button" ref={winNav.trigger} className="pp-topbar-icon-btn pp-win-navigation"
+                aria-label={tr("打开主导航", "Open navigation")} aria-controls="windows-primary-nav"
+                aria-expanded={winNav.open} onClick={() => winNav.setExpanded(true)}>
+                <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                  strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+                  <path d="M2 3.5h12M2 8h12M2 12.5h12" />
+                </svg>
+              </button>
+            )}
             {hideSidebar && (
               <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
             )}
@@ -6920,6 +6955,10 @@ export function AgentWorkspaceWindow({
                     {tr("← 返回对话", "← Back to Chat")}
                   </Button>
                 )}
+                actions={partnerCategories.single ? (
+                  <DeskListSidebarToggle open={partnerCategories.open} onToggle={partnerCategories.toggle}
+                    label={tr("配置分类", "Categories")} />
+                ) : undefined}
                 title={partnerConfigMode.mode === "create"
                   ? tr("新建伙伴", "New Partner")
                   : tr("{name} · 配置", "{name} · Settings", { name: editingPartner?.name ?? tr("伙伴", "Partner") })}
@@ -7168,6 +7207,7 @@ export function AgentWorkspaceWindow({
               ref={chatLayoutRef}
               className="pp-chat-layout"
               data-config-open={isConfigOpen || undefined}
+              data-show-categories={(isConfigOpen && partnerCategories.open) || undefined}
               data-doc-open={(docSidebarOpen && !isConfigOpen) || undefined}
               data-ws-fullscreen={(docSidebarOpen && !isConfigOpen && workspaceSidebarFullscreen) || undefined}
               style={{ "--pp-ws-sidebar-width": `${chatPaneLayout.rightWidth}px` } as CSSProperties}
@@ -7176,6 +7216,7 @@ export function AgentWorkspaceWindow({
                 <PartnerSettingsView
                   key={partnerConfigMode.mode === "create" ? "create" : `edit:${editingPartner?.id ?? ""}`}
                   embedded
+                  onSectionSelected={partnerCategories.single ? partnerCategories.close : undefined}
                   organization={activeOrg ?? null}
                   agents={activeAgents}
                   providers={bundle?.providers ?? []}

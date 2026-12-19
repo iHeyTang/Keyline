@@ -40,6 +40,9 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      - name: Prepare the embedded Node executable for Tauri
+        run: npm run prepare:runtime
+
       - name: Typecheck & build frontend + agent sidecar
         run: npm run build
 

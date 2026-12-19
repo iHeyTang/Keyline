@@ -1019,6 +1019,16 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
   },
 ];
 
+/** Shared by the runtime service and settings so they offer the same install channels. */
+export function canAutoInstallRuntime(entry: RuntimeCatalogEntry, windows: boolean): boolean {
+  const spec = entry.packageSpec;
+  if (!spec) return false;
+  if (spec.manager === "npm" || spec.manager === "pypi") return true;
+  if (windows) return false;
+  return spec.manager === "homebrew"
+    || (spec.manager === "script" && Boolean(spec.scriptUrl?.startsWith("https://")));
+}
+
 export const RUNTIME_CATALOG_BY_PRESET: ReadonlyMap<string, RuntimeCatalogEntry> = new Map(
   RUNTIME_ENGINE_CATALOG.map((entry) => [entry.preset, entry]),
 );

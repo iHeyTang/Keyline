@@ -1,4 +1,5 @@
-import { execFile, execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnRuntime, runtimeCommand, windowsExecutable, execRuntimeFile } from "./runtime-command.ts";
+import { execFile, execFileSync, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -299,6 +300,12 @@ function readNvmBinDirs(): string[] {
 function searchPaths(): string[] {
   const sep = process.platform === "win32" ? ";" : ":";
   const fromEnv = (process.env.PATH ?? "").split(sep).filter(Boolean);
+  if (process.platform === "win32") {
+    const dirs = [...fromEnv, ...extraManagedBinDirs, ...USER_BIN_DIRS]
+      .map(dir => dir.trim().replace(/^"(.*)"$/, "$1"))
+      .filter(dir => isAbsolute(dir) && !dir.startsWith("/"));
+    return [...new Set(dirs)];
+  }
   return [...new Set([...fromEnv, ...readLoginShellPaths(), ...extraManagedBinDirs, ...USER_BIN_DIRS, ...readNvmBinDirs()])];
 }
 
@@ -318,7 +325,7 @@ export function buildEnhancedShellEnv(extra?: NodeJS.ProcessEnv): NodeJS.Process
 
 function isExecutable(filePath: string): boolean {
   try {
-    accessSync(filePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    accessSync(filePath, constants.X_OK);
     return true;
   } catch {
     return false;
@@ -348,37 +355,43 @@ export function extraPathsForCommand(command: string, preset?: RuntimePreset): r
 }
 
 export function resolveExecutable(command: string, extraPaths: readonly string[] = []): string | undefined {
-  const trimmed = command.trim();
+  const windows = process.platform === "win32";
+  const trimmed = windows ? command.trim().replace(/^"(.*)"$/, "$1") : command.trim();
   if (!trimmed) return undefined;
+  const find = (candidate: string) => windows ? windowsExecutable(candidate) : isExecutable(candidate) ? candidate : undefined;
   if (isAbsolute(trimmed) || trimmed.includes("/") || trimmed.includes("\\")) {
-    return isExecutable(trimmed) ? trimmed : undefined;
+    return find(trimmed);
   }
-  const exts = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
   for (const dir of searchPaths()) {
-    for (const ext of exts) {
-      const candidate = join(dir, trimmed + ext);
-      if (isExecutable(candidate)) return candidate;
-    }
+    const found = find(join(dir, trimmed));
+    if (found) return found;
   }
   for (const candidate of extraPaths) {
-    if (isExecutable(candidate)) return candidate;
+    const found = find(candidate);
+    if (found) return found;
   }
   return undefined;
 }
 
-export function runVersionProbe(executable: string, args = ["--version"]): Promise<string | undefined> {
+export function probeRuntimeCommand(executable: string, args = ["--version"]): Promise<{ launched: boolean; version?: string }> {
   return new Promise((resolve) => {
-    execFile(executable, args, { timeout: 3_000, env: extendedEnv() }, (error, stdout, stderr) => {
+    execRuntimeFile(executable, args, { timeout: 3_000, env: extendedEnv() }, (error, stdout, stderr) => {
       if (error) {
-        resolve(undefined);
+        // Some CLIs do not support --version. Distinguish a nonzero CLI exit
+        // from an OS launch failure, e.g. an invalid Windows executable.
+        resolve({ launched: typeof error.code === "number" && !error.killed });
         return;
       }
       const stdoutLine = stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
       const stderrLine = stderr.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^warning:/i.test(l));
       const line = stdoutLine ?? stderrLine;
-      resolve(line ? line.slice(0, 120) : undefined);
+      resolve({ launched: true, version: line?.slice(0, 120) });
     });
   });
+}
+
+export async function runVersionProbe(executable: string, args = ["--version"]): Promise<string | undefined> {
+  return (await probeRuntimeCommand(executable, args)).version;
 }
 
 export function extendedEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -674,7 +687,10 @@ export async function probeLocalProvider(provider: RuntimeProviderRecord): Promi
   if (!resolvedPath) {
     return { available: false, authState: "unknown", message: `在 PATH 中未找到 ${command}` };
   }
-  const version = await runVersionProbe(resolvedPath);
+  const { launched, version } = await probeRuntimeCommand(resolvedPath);
+  if (process.platform === "win32" && !launched) {
+    return { available: false, resolvedPath, authState: "unknown", message: "无法启动该引擎，请检查可执行文件及其依赖。" };
+  }
   return {
     available: true,
     resolvedPath,
@@ -715,7 +731,8 @@ export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInpu
       }
     }
     if (!resolvedPath) return null;
-    const version = await runVersionProbe(resolvedPath);
+    const { launched, version } = await probeRuntimeCommand(resolvedPath);
+    if (process.platform === "win32" && !launched) return null;
     const defaults = BUILTIN_CLI_PRESETS[item.preset];
     return {
       id: item.id,
@@ -811,7 +828,7 @@ export function probeCodexAppServerModels(
 
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(executable, ["app-server", "--listen", "stdio://"], {
+      child = spawnRuntime(executable, ["app-server", "--listen", "stdio://"], {
         env: extendedEnv(extraEnv),
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -899,7 +916,7 @@ function probeOpenCodeModels(
   extraEnv?: Record<string, string>,
 ): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
-    execFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv(extraEnv) }, (error, stdout) => {
+    execRuntimeFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv(extraEnv) }, (error, stdout) => {
       if (error || !stdout) {
         resolve([]);
         return;
@@ -923,7 +940,7 @@ const MODEL_ID_TOKEN_RE = /^[a-z0-9][a-z0-9._:/-]{1,127}$/i;
 
 export function probeAgyModels(executable: string, timeoutMs = 12_000): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
-    execFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv() }, (error, stdout) => {
+    execRuntimeFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv() }, (error, stdout) => {
       if (error || !stdout) {
         resolve([]);
         return;
@@ -2126,7 +2143,10 @@ export function detectCliInteractiveProtocol(
     return cliInteractiveProtocolCache.get(cacheKey) ?? null;
   }
 
-  const helpRes = spawnSync(executable, ["--help"], {
+  const plan = runtimeCommand(executable, ["--help"]);
+  const helpRes = spawnSync(plan.executable, plan.args, {
+    windowsHide: true,
+    windowsVerbatimArguments: plan.windowsVerbatimArguments,
     timeout: 2_500,
     encoding: "utf8",
     env: extendedEnv(),
@@ -2585,7 +2605,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
     if (!brokerHandle) {
-      child = spawn(sandboxWrapped.command, sandboxWrapped.args, {
+      child = spawnRuntime(sandboxWrapped.command, sandboxWrapped.args, {
         cwd: request.cwd,
         env: extendedEnv(envExtra),
         stdio: ["pipe", "pipe", "pipe"],
@@ -4000,7 +4020,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         alive: true,
       };
     } else {
-      const child = spawn(executable, launchArgs, {
+      const child = spawnRuntime(executable, launchArgs, {
         cwd,
         env,
         stdio: ["pipe", "pipe", "pipe"],

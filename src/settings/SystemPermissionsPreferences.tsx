@@ -240,14 +240,9 @@ export function SystemPermissionsPreferences() {
       ) : snapshot && !snapshot.supported ? (
         <SettingsGroup>
           <div className="perm-summary-card">
-            <span className="perm-summary-badge" data-ready="true" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m3.5 8.4 3 3 6-6.4" />
-              </svg>
-            </span>
             <div className="perm-summary-copy">
-              <div className="perm-summary-title">{tr("当前系统无需额外授权", "No Additional Permissions Required")}</div>
-              <div className="perm-summary-sub">{tr("Keyline 各项能力已在当前平台就绪。", "All Keyline capabilities are ready on this platform.")}</div>
+              <div className="perm-summary-title">{tr("由系统管理权限", "Permissions managed by the system")}</div>
+              <div className="perm-summary-sub">{tr("Keyline 无法读取此设备上的授权状态。请在系统设置中查看相关权限。", "Keyline cannot read permission status on this device. Check the relevant permissions in system settings.")}</div>
             </div>
           </div>
         </SettingsGroup>
