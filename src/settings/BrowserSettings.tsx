@@ -42,6 +42,7 @@ import "./browser-settings.css";
 
 export function BrowserSettings() {
   const { tr } = useI18n();
+  const canImportBrowser = navigator.platform.startsWith("Mac");
   const ime = useImeCompositionGuard();
   const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
   const [snapshot, setSnapshot] = useState<BrowserWorkspaceSnapshot | null>(null);
@@ -223,8 +224,8 @@ export function BrowserSettings() {
               { count: library.bookmarks.length },
             )
             : tr(
-              "收藏网页或从 Chrome 导入书签后，将在地址栏下方展示书签栏。",
-              "Bookmark a page or import bookmarks from Chrome to display the bookmarks bar below the address bar.",
+              "收藏网页后，将在地址栏下方展示书签栏。",
+              "Bookmark a page to display the bookmarks bar below the address bar.",
             )}
         >
           <SettingsSwitch
@@ -268,7 +269,7 @@ export function BrowserSettings() {
         </SettingsRow>
       </SettingsGroup>
 
-      <SettingsGroup title={tr("外部浏览器迁移", "Import from External Browsers")}>
+      {canImportBrowser && <SettingsGroup title={tr("外部浏览器迁移", "Import from External Browsers")}>
         <SettingsRow
           label={tr("从 Chrome / Arc / Edge / Brave 导入", "Import from Chrome / Arc / Edge / Brave")}
           description={tr(
@@ -289,7 +290,7 @@ export function BrowserSettings() {
             {tr("从 Chrome 导入…", "Import from Chrome…")}
           </Button>
         </SettingsRow>
-      </SettingsGroup>
+      </SettingsGroup>}
 
       <SettingsGroup
         title={tr("起始页常用网站", "Start Page Quick Sites")}

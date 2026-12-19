@@ -2407,7 +2407,7 @@ export function Launcher() {
         />
 
         <div className="dispatch-input-actions">
-          <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="down" renderAnchor={(props) => (
+          {voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
@@ -2424,7 +2424,7 @@ export function Launcher() {
                 <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
               </svg>
             </button>
-          )} />
+          )} />}
           <Tooltip
             content={isEmptyInput
               ? tr("回车打开指挥台", "Enter to open Workspace")

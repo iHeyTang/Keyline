@@ -156,7 +156,9 @@ test("matches built-in system actions across Chinese, English, and pinyin keywor
 
   // Non-macOS filters macOnly screenshot action cleanly
   const shotWin = rankLocalHits({ apps: [], files: [], query: "screenshot", isMac: false });
-  assert.equal(shotWin.hits.some((h) => h.kind === "system" && h.action.id === "open_screenshot"), false);
+  assert.equal(shotWin.hits.some((h) => h.kind === "system" && h.action.id === "open_screenshot"), true);
+  const appearanceWin = rankLocalHits({ apps: [], files: [], query: "dark", isMac: false });
+  assert.equal(appearanceWin.hits.some((h) => h.kind === "system" && h.action.id === "toggle_appearance"), false);
 
   const lock = rankLocalHits({ apps: SAMPLE_APPS, files: [], query: "suoping" });
   assert.equal(lock.hits[0]?.kind === "system" ? lock.hits[0].action.id : "", "lock_screen");
