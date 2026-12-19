@@ -152,7 +152,53 @@ function tableFixture(t, options={}) {
       if (method === "PUT" && !options.ignoreWrite) state = options.replaceState ?? body.fields.State;
       return {record:row};
     }
+    if (path.endsWith("/om_request")) return {items:[message("om_request")]};
+    if (path.endsWith("/om_request/reply")) return options.failReply
+      ? {code:230001,msg:"origin no longer available"} : {message_id:"om_confirmed"};
+    if (path.endsWith("/om_confirmed")) return {items:[message("om_confirmed",{parent_id:"om_request"})]};
     throw Error(path);
+  });
+}
+
+for (const failReply of [false,true]) {
+  test("select thread and view, verify one table write, then reply strictly to origin; failure=" + failReply, async t => {
+    const options = {failReply};
+    const f = tableFixture(t,options);
+    const {eventId} = makeOrigin(f);
+    const {run,approve,host,calls,scope} = f;
+    const list = await run("bot.topics",{query:"原始需求"});
+    assert.equal(list.result.data.items[0].input.eventId,eventId);
+    const source = await run("bot.thread",list.result.data.items[0].input);
+    assert.match(source.result.data.text,/原始需求/);
+    const schema = await run("bot.schema",{urlOrToken:ref});
+    const view = schema.result.data.items.find(item=>item.id===viewId);
+    const rows = await run("bot.rows",view.input);
+    const row = rows.result.data.items.find(item=>item.id===recordId);
+    const pending = await run("bot.update",{...row.input,fields:{State:"done"}},"panel","update-once");
+    assert.equal(pending.status,"pending");
+    assert.equal(calls.filter(c=>c.method==="PUT").length,0);
+    const updated = await approve(pending);
+    assert.equal(updated.status,"success");
+    assert.equal(updated.result.data.fields.State,"done");
+    const msg = {eventId,text:"已更新"};
+    const pendingReply = await run("bot.reply",msg,"panel","reply-original");
+    const sent = await approve(pendingReply);
+    assert.equal(sent.status,failReply?"unknown":"success");
+    if (failReply) {
+      assert.equal(sent.input.text,msg.text);
+      assert.equal(host.runtime.list(scope).receipts.find(r=>r.id===pending.id).status,"success");
+      await approve(pendingReply);
+      assert.equal(calls.filter(c=>c.path.endsWith("/reply")).length,1);
+      options.failReply = false;
+      const manual = await approve(await run("bot.reply",msg,"panel","new-after-manual-verification"));
+      assert.equal(manual.status,"success");
+    }
+    await approve(pending);
+    assert.equal(calls.filter(c=>c.method==="PUT").length,1);
+    const posts = calls.filter(c=>c.method==="POST"&&c.path.includes("/im/"));
+    assert.equal(posts.length,failReply?2:1);
+    assert.ok(posts.every(c=>c.path.endsWith("om_request/reply")&&c.body.reply_in_thread));
+    assert.equal(calls.filter(c=>c.path.endsWith("/om_confirmed")).length,1);
   });
 }
 
