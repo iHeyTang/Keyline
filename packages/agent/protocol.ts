@@ -2596,6 +2596,15 @@ export interface SignalProjectRouteRule {
 
 export type SignalAutonomyLevel = "L1_readonly" | "L2_isolated_work" | "L3_draft_delivery";
 
+/** Static authority selected by a local user. Only paramsTemplate is interpolated. */
+export interface SignalPluginBinding {
+  slug: string;
+  endpointId: string;
+  actionId: string;
+  agentId: string;
+  channelId: string;
+}
+
 export type SignalTargetConfig =
   | {
       kind: "run_micro_tool";
@@ -2635,6 +2644,13 @@ export type SignalTargetConfig =
       agentId?: string;
       promptTemplate?: string;
       stageForReview?: boolean;
+    }
+  | {
+      kind: "execute_action";
+      actionType: "plugin_action";
+      plugin: SignalPluginBinding;
+      paramsTemplate: Record<string, unknown>;
+      stageForReview: true;
     }
   | {
       kind: "execute_action";
