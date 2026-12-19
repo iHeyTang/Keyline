@@ -412,7 +412,7 @@ function makeSingleDocMeta(instructions: string): Pick<AgentSkill, "fileCount" |
   };
 }
 
-function parseSkill(markdown: unknown, source: AgentSkill["source"]): AgentSkill {
+export function parseSkill(markdown: unknown, source: AgentSkill["source"]): AgentSkill {
   if (typeof markdown !== "string" || Buffer.byteLength(markdown) > MAX_SKILL_BYTES || markdown.includes("\0")) {
     throw new Error("请选择不超过 64 KiB 的 UTF-8 文本技能文件。");
   }

@@ -38,11 +38,21 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
     Object.assign(parsed, { [key]: entries });
   }
   const { accounts, actions, resources, eventSources, webApps } = parsed;
-  requireCapability(accounts.length > 0 && (actions.length || eventSources.length), "v2 需要账号及动作或事件源");
+  requireCapability(accounts.length > 0 && (actions.length || eventSources.length || accounts.some(a => a.mcpDiscovery === true)),
+    "v2 需要账号及动作、动态 MCP 工具或事件源");
   for (const a of accounts) {
     requireCapability(Boolean(a.connectorId) !== Boolean(a.mcpUrl), "账号需绑定唯一的连接器或 MCP");
     if (a.connectorId) requireCapability(connectorIds.includes(a.connectorId), "账号关联的连接器不存在");
     if (a.mcpUrl) https(a.mcpUrl);
+    requireCapability(a.mcpDiscovery === undefined || typeof a.mcpDiscovery === "boolean", "MCP 工具发现标识无效");
+    if (a.mcpDiscovery) {
+      requireCapability(typeof a.mcpUrl === "string" && a.mcpUrl && a.connectorId === undefined && a.mcpPlan === undefined &&
+        !actions.some(action => action.account === a.id), "动态 MCP 账号必须独立声明服务地址，不可混用静态动作、计划或连接器");
+    }
+    if (a.mcpTimeoutSeconds !== undefined) {
+      requireCapability(a.mcpUrl && Number.isInteger(a.mcpTimeoutSeconds) && a.mcpTimeoutSeconds >= 1 && a.mcpTimeoutSeconds <= 1200,
+        "MCP 超时必须是 1 至 1200 秒的整数");
+    }
     if (a.mcpPlan) {
       requireCapability(a.mcpUrl && isRecord(a.mcpPlan), "MCP 计划缺少账号");
       validateMcpPlan(a.mcpPlan, webApps.filter(w => w.account === a.id).flatMap(w => w.origins));
@@ -107,6 +117,24 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
       requireCapability(validId(key) && field && ["string","integer","number","boolean","object","array"].includes(field.type) &&
         (!field.enum || Array.isArray(field.enum)), "不支持的动作字段：" + key);
     }
+  }
+  if (raw.skills !== undefined) {
+    requireCapability(Array.isArray(raw.skills) && raw.skills.length <= 128, "无效的 contributes.skills");
+    const seen = new Set<string>();
+    parsed.skills = raw.skills.map(skill => {
+      requireCapability(isRecord(skill) && validId(skill.id) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.id) &&
+        !seen.has(skill.id), "技能需要唯一的小写标识");
+      seen.add(skill.id);
+      const { id, path, title, actionIds } = skill;
+      requireCapability(typeof path === "string" && path === `skills/${id}/SKILL.md`, "技能入口必须为 skills/<id>/SKILL.md");
+      requireCapability(title === undefined || (typeof title === "string" && title.trim() && title.length <= 120 &&
+        !/[\u0000-\u001f\u007f]/u.test(title)), "技能显示名称无效");
+      requireCapability(actionIds === undefined || (Array.isArray(actionIds) && actionIds.length && actionIds.length <= 128 &&
+        new Set(actionIds).size === actionIds.length &&
+        actionIds.every(key => actions.some(a => a.id === key && a.expose.includes("agent")))),
+        "技能只能关联已开放给伙伴的动作");
+      return { id, path, ...(title ? { title: title.trim() } : {}), ...(actionIds ? { actionIds } : {}) };
+    });
   }
   return parsed;
 }
