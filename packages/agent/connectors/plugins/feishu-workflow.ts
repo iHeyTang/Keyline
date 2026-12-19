@@ -50,6 +50,10 @@ interface RecordHelpers {
   now: number;
 }
 
+export function feishuPollInterval(source: SignalFlowRule["source"]) {
+  return source.kind === "feishu_bitable" ? source.pollIntervalSec ?? 180 : null;
+}
+
 export function pollFeishuSource(flow: SignalFlowRule, deps: FeishuSignalDeps, helpers: RecordHelpers) {
   const src = flow.source;
   if (src.kind !== "feishu_bitable") return;

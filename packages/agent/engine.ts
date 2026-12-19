@@ -31,6 +31,7 @@ import {
 } from "./execution-trace.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
+import { normalizeQrOptions } from "./connectors/plugins/bundled-onboarding.ts";
 import { inspectBundledDrafts } from "./connectors/plugins/bundled-automation.ts";
 import { bundledMicroToolServices } from "./connectors/plugins/bundled-micro-tools.ts";
 import {
@@ -976,7 +977,7 @@ export class AgentEngine {
       ensureChannelRecord: (input) => {
         try {
           const existing = store.workspace.getChannel(input.id);
-          // Upgrade placeholder external titles (e.g. "[飞书] 群聊 oc_xxxx") or sync renamed group titles.
+          // Upgrade placeholder titles or sync renamed external groups.
           const nextTitle = input.title.trim();
           const nextIsPlaceholder = /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(nextTitle);
           if (nextTitle && !nextIsPlaceholder && existing.title !== nextTitle) {
@@ -1516,10 +1517,7 @@ export class AgentEngine {
           else delete meta.replyModeReason;
         }
       },
-      onConnectorQrBegin: async ({ platform, feishuRegion }) => this.qrOnboarding.begin({
-        platform,
-        feishuRegion: feishuRegion ?? "feishu",
-      }),
+      onConnectorQrBegin: async input => this.qrOnboarding.begin(input),
       onConnectorQrPoll: async ({ sessionId, agentId, label }) => {
         const agent = this.store.workspace.getAgent(agentId);
         return this.qrOnboarding.poll(
@@ -2365,7 +2363,7 @@ export class AgentEngine {
       const toolLines: string[] = [
         "【已绑定的工具与 MCP 能力】",
         "- Keyline MCP 通用规范：严禁操控 Keyline 桌面 UI 或直连 SQLite，工作台/伙伴/渠道/日程/工具管理一律走 Keyline MCP；阻塞型 Keyline 工具直接 await，禁止短 `yield_time_ms` 或 1s 轮询。",
-        "- 按需能力工具包（零重启解锁）：为保持上下文精简，低频后台能力（如自动化日程/监听、小工具开发打包、伙伴/外部MCP管理、连接器管理、技能安装、Apple 生态、以及未直挂时的浏览器/飞书/GitHub）收纳在 `keyline_toolset_help` 中；遇相关需求先调 `keyline_toolset_help({ toolset })` 查精简签名，再用 `keyline_toolset_read`（只读）或 `keyline_toolset_exec`（写/执行）当轮直接调用。",
+        "- 按需能力工具包（零重启解锁）：为保持上下文精简，低频后台能力（如自动化日程/监听、小工具开发打包、伙伴/外部MCP管理、连接器管理、技能安装、Apple 生态、以及未直接加载的浏览器和已授权插件）收纳在 `keyline_toolset_help` 中；遇相关需求先调 `keyline_toolset_help({ toolset })` 查精简签名，再用 `keyline_toolset_read`（只读）或 `keyline_toolset_exec`（写/执行）当轮直接调用。",
       ];
       if (hasCustomTools) {
         const allowAll = agent.extensionIds.includes("*");
@@ -3283,7 +3281,6 @@ export class AgentEngine {
           ? rawPlatform
           : null;
         if (!platform) throw new Error("当前平台不支持扫码快速接入。");
-        const feishuRegion = args.feishuRegion === "lark" ? "lark" : "feishu";
         const config = args.config && typeof args.config === "object" && !Array.isArray(args.config)
           ? (args.config as PlatformEndpointConfig)
           : undefined;
@@ -3292,7 +3289,7 @@ export class AgentEngine {
           : undefined;
         return this.qrOnboarding.begin({
           platform,
-          feishuRegion,
+          ...normalizeQrOptions(args),
           ...(config ? { config } : {}),
           ...(secrets ? { secrets } : {}),
         });
@@ -17776,7 +17773,7 @@ export class AgentEngine {
     }
     if (!task) return;
 
-    // 1. Scheduled task: change detection + optional Feishu/DingTalk push
+    // 1. Scheduled task: change detection + optional connector push
     if (task.scheduleId) {
       let schedule;
       try {

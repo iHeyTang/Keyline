@@ -284,7 +284,6 @@ interface OwnerDmDestination {
   metadata?: Record<string, unknown>;
 }
 
-const REMOTE_APPROVAL_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "wechat", "wecom", "dingtalk"]);
 const REMOTE_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000;
 
 function formatReplyModeApprovalTag(mode?: ConnectorReplyMode): string {
@@ -464,7 +463,6 @@ export class ConnectorManager {
   }
 
   supportsRemoteApproval(platform: ConnectorPlatform): boolean {
-    if (REMOTE_APPROVAL_PLATFORMS.has(platform)) return true;
     const meta = this.platformMeta.get(platform);
     if (meta?.supportsRemoteApproval !== undefined) return meta.supportsRemoteApproval;
     const plugin = this.plugins.get(platform);
@@ -4011,15 +4009,9 @@ export class ConnectorManager {
       throw new Error("当前会话未关联任何外部平台通道。");
     }
     const plugin = this.plugins.get(link.platform);
-    const supportsManualSend = link.platform === "feishu"
-      || link.platform === "dingtalk"
-      || link.platform === "wechat"
-      || link.platform === "wecom"
-      || Boolean(
-        plugin
-        && plugin.capabilities.role === "im_chat"
-        && (plugin.capabilities.outbound.canSendProactive || plugin.capabilities.outbound.canReply),
-      );
+    const role = plugin?.capabilities.role ?? this.getPlatformMeta(link.platform)?.role;
+    const supportsManualSend = plugin && role === "im_chat"
+      && (plugin.capabilities.outbound.canSendProactive || plugin.capabilities.outbound.canReply);
     if (!supportsManualSend) {
       throw new Error(`${platformDisplayName(link.platform)} 当前不支持手动回发聊天消息。`);
     }
@@ -4170,7 +4162,7 @@ export class ConnectorManager {
       const link = ev.channelLinkId ? linksById.get(ev.channelLinkId) : undefined;
       return {
         ...ev,
-        platform: (ep?.platform ?? link?.platform ?? "feishu") as ConnectorPlatform,
+        platform: ep?.platform ?? link?.platform,
         channelTitle: link?.externalTitle,
       };
     });

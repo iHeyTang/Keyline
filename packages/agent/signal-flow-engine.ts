@@ -4,7 +4,7 @@ import { extname, join, relative, resolve } from "node:path";
 import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
 import type { CapabilityReceipt } from "./plugins/capability-types.ts";
 import type { ConnectorEventObservation } from "./async-wakeup-manager.ts";
-import { pollBundledSource, type BundledSignalDeps } from "./connectors/plugins/bundled-workflows.ts";
+import { bundledPollInterval, pollBundledSource, type BundledSignalDeps } from "./connectors/plugins/bundled-workflows.ts";
 import type { GitHubCommentSummary, GitHubIssueSummary } from "./connectors/github-workspace.ts";
 import {
   boundText,
@@ -52,7 +52,7 @@ export function getNestedValue(root: Record<string, unknown>, path: string): unk
   const clean = path.trim();
   if (!clean) return undefined;
   if (clean in root) return root[clean];
-  // Convenience: if payload has `.fields` (e.g. Feishu Bitable), allow direct field name lookup
+  // Convenience: if payload has `.fields`, allow direct field name lookup
   const fieldsObj = root.fields && typeof root.fields === "object" && !Array.isArray(root.fields)
     ? (root.fields as Record<string, unknown>)
     : undefined;
@@ -571,7 +571,6 @@ export class SignalFlowEngine {
 
   private getPollIntervalSec(flow: SignalFlowRule): number | null {
     switch (flow.source.kind) {
-      case "feishu_bitable":
       case "micro_tool":
         return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 180);
       case "github_repo":
@@ -583,6 +582,10 @@ export class SignalFlowEngine {
       case "connector_event":
       case "webhook":
         return null;
+      default: {
+        const seconds = bundledPollInterval(flow.source);
+        return seconds === null ? null : Math.max(MIN_POLL_INTERVAL_SEC, seconds);
+      }
     }
   }
 

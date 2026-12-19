@@ -1,3 +1,4 @@
+import type { BundledQrInput } from "../connectors/plugins/bundled-onboarding.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -344,7 +345,7 @@ export interface McpBridgeCallbacks {
     mode: ConnectorReplyMode;
     reason?: string;
   }) => void;
-  onConnectorQrBegin?: (params: { platform: "feishu" | "dingtalk" | "wechat"; feishuRegion?: "feishu" | "lark" }) => Promise<unknown>;
+  onConnectorQrBegin?: (params: BundledQrInput) => Promise<unknown>;
   onConnectorQrPoll?: (params: { sessionId: string; agentId: string; label?: string }) => Promise<unknown>;
   onConnectorUpsert?: (input: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>;
   onConnectorTest?: (params: {

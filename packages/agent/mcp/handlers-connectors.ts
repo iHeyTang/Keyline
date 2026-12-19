@@ -1,3 +1,6 @@
+import {
+  allowedSecretKeys, connectorConfig, connectorLinkPlatform, defaultConnectorScope, externalAppId, parseQrInput, qrCardFields,
+} from "../connectors/plugins/bundled-onboarding.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -175,19 +178,16 @@ export async function handleConnectorsMcpTool(
         if (!ctx.callbacks.onConnectorQrBegin) {
           throw new Error("当前运行时未启用扫码接入回调。");
         }
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat"
-          ? args.platform
-          : null;
-        if (!platform) throw new Error("platform 仅支持 wechat、feishu 或 dingtalk。");
-        const feishuRegion = args.feishuRegion === "lark" ? "lark" : "feishu";
+        const qrInput = parseQrInput(args);
+        const { platform } = qrInput;
         const targetAgentId = typeof args.agentId === "string" && args.agentId.trim()
           ? args.agentId.trim()
           : grant.agentId;
         const targetAgent = ctx.store.workspace.getAgent(targetAgentId);
         const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
-        const raw = await ctx.callbacks.onConnectorQrBegin({ platform, feishuRegion }) as {
+        const raw = await ctx.callbacks.onConnectorQrBegin(qrInput) as {
           sessionId: string;
-          platform: "feishu" | "dingtalk" | "wechat";
+          platform: typeof platform;
           verificationUri: string;
           userCode?: string;
           intervalSeconds?: number;
@@ -197,9 +197,6 @@ export async function handleConnectorsMcpTool(
           ? raw.expiresInSeconds
           : 300;
         const expiresAt = Date.now() + expiresInSeconds * 1000;
-        const platformName = platform === "feishu"
-          ? (feishuRegion === "lark" ? "Lark" : "飞书")
-          : platformDisplayName(platform);
         const keylineCard: Record<string, unknown> = {
           type: "connector_qr",
           platform,
@@ -207,13 +204,9 @@ export async function handleConnectorsMcpTool(
           verificationUri: raw.verificationUri,
           agentId: targetAgent.id,
           agentName: targetAgent.name,
-          title: `扫码接入${platformName}`,
-          description: platform === "wechat"
-            ? `请使用手机微信扫描下方二维码并点击确认，授权后将自动绑定到「${targetAgent.name}」并启动连接。`
-            : `请使用手机${platformName}扫描下方二维码完成授权，Keyline 将自动创建机器人并绑定到「${targetAgent.name}」。`,
+          ...qrCardFields(qrInput, targetAgent.name),
           expiresAt,
           ...(raw.userCode ? { userCode: raw.userCode } : {}),
-          ...(platform === "feishu" ? { feishuRegion } : {}),
           ...(label ? { label } : {}),
         };
         const cardSnippet = `\`\`\`keyline-card\n${JSON.stringify(keylineCard)}\n\`\`\``;
@@ -280,14 +273,6 @@ export async function handleConnectorsMcpTool(
               }
             }
           } else {
-            const allowedSecretKeys: Array<keyof ConnectorSecretPayload> = [
-              "appId", "appSecret", "clientId", "clientSecret", "robotCode",
-              "botToken", "botId", "botSecret",
-              "webhookUrl", "webhookSecret",
-              "redditClientId", "redditClientSecret", "redditRefreshToken",
-              "slackBotToken", "slackAppToken", "telegramBotToken",
-              "emailPassword", "caldavPassword", "linearApiKey", "apiToken",
-            ];
             for (const key of allowedSecretKeys) {
               const val = rawSecrets[key];
               if (typeof val === "string" && val.trim()) {
@@ -299,9 +284,7 @@ export async function handleConnectorsMcpTool(
         const hasNewSecrets = Object.keys(cleanSecrets).length > 0;
 
         const derivedExternalAppId = (typeof args.externalAppId === "string" && args.externalAppId.trim())
-          || (platform === "wecom" ? cleanSecrets.botId : undefined)
-          || (platform === "feishu" ? cleanSecrets.appId : undefined)
-          || (platform === "dingtalk" ? cleanSecrets.clientId : undefined)
+          || externalAppId(platform, cleanSecrets)
           || existingEndpoint?.externalAppId
           || undefined;
 
@@ -311,30 +294,14 @@ export async function handleConnectorsMcpTool(
         const nextConfig: NonNullable<PartnerConnectorUpsertInput["config"]> = {
           ...(existingEndpoint?.config ?? {}),
           ...(isExternalConnectorPlatform(platform) ? extraConfig : {}),
-          ...(typeof args.domain === "string" && args.domain.trim() ? { domain: args.domain.trim() } : {}),
-          ...(typeof args.robotCode === "string" && args.robotCode.trim() ? { robotCode: args.robotCode.trim() } : {}),
-          ...(cleanSecrets.robotCode ? { robotCode: cleanSecrets.robotCode } : {}),
-          ...(cleanSecrets.webhookUrl ? { webhookUrl: cleanSecrets.webhookUrl } : {}),
-          ...(typeof args.webhookFormat === "string" && ["generic", "slack", "discord", "wecom"].includes(args.webhookFormat)
-            ? { webhookFormat: args.webhookFormat as "generic" | "slack" | "discord" | "wecom" }
-            : {}),
-          ...(typeof args.pollUrl === "string" && args.pollUrl.trim() ? { pollUrl: args.pollUrl.trim() } : {}),
-          ...(Array.isArray(args.subreddits) ? { subreddits: args.subreddits.map((s) => String(s).trim()).filter(Boolean) } : {}),
-          ...(Array.isArray(args.keywords) ? { keywords: args.keywords.map((s) => String(s).trim()).filter(Boolean) } : {}),
-          ...(typeof args.pollIntervalSec === "number" ? { pollIntervalSec: Math.max(30, Math.floor(args.pollIntervalSec)) } : {}),
+          ...connectorConfig(args, cleanSecrets),
         };
 
         const rawScope = args.scope && typeof args.scope === "object"
           ? (args.scope as Record<string, unknown>)
           : undefined;
-        const defaultScope: PartnerConnectorUpsertInput["scope"] = platform === "wechat"
-          ? { allowDm: true, dmPolicy: "owner_only", groupPolicy: "disabled", typingReaction: true }
-          : platform === "wecom" || platform === "feishu" || platform === "dingtalk"
-            ? { allowDm: true, dmPolicy: "owner_only", groupPolicy: "mention_only", typingReaction: true }
-            : { allowDm: true, dmPolicy: "owner_only", groupPolicy: "disabled" };
-
         const mergedScope = {
-          ...(existingBinding?.scope ?? defaultScope),
+          ...(existingBinding?.scope ?? defaultConnectorScope(platform)),
           ...(rawScope ?? {}),
         };
 
@@ -475,9 +442,7 @@ export async function handleConnectorsMcpTool(
         if (args.refresh !== false && ctx.callbacks.onConnectorSyncChats) {
           await ctx.callbacks.onConnectorSyncChats({ agentId }).catch(() => undefined);
         }
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "webhook" || (typeof args.platform === "string" && args.platform.startsWith("ext:"))
-          ? args.platform as ConnectorPlatform
-          : undefined;
+        const platform = connectorLinkPlatform(args.platform);
         const links = ctx.store.connectors.listChannelLinksForAgent(agentId, platform);
         const bindings = ctx.store.connectors.listBindingsForAgent(agentId);
         const limit = typeof args.limit === "number" ? Math.max(1, Math.min(30, Math.floor(args.limit))) : 15;

@@ -77,10 +77,14 @@ test("workspace backup restores skill preferences and migration state without gr
   const base = fixture(t);
   const {engine,agentId,store,grant,ep} = setup(t,join(base,"from"));
   await grant("bot.rows");
+  const other = store.connectors.upsertEndpoint({platform:"feishu",label:"test",externalAppId:"fixture-second"});
+  await engine.handle("plugin_capability_grant",{agentId,slug,endpointId:other.id,actionId:"bot.rows",enabled:true});
   await engine.handle("plugin_capability_skill",{slug,agentId,skillId:"lark-base",enabled:false});
   const {workspace,entries} = await collectWorkspaceBackupV2Entries(store);
   const prefs = workspace.pluginPreferences;
-  assert.equal(prefs.access.length,1);
+  assert.equal(prefs.access.length,2);
+  assert.equal(new Set(prefs.access.map(row=>row.accountKey)).size,2);
+  assert.equal(JSON.stringify(prefs).includes(other.id),false);
   assert.ok(prefs.disabled.some(s=>s.id==="lark-base"));
   assert.equal(JSON.stringify(prefs).includes(ep.id),false);
   assert.equal(JSON.stringify(prefs).includes("fixture-app"),false);
@@ -97,6 +101,11 @@ test("workspace backup restores skill preferences and migration state without gr
   await dest.engine.handle("plugin_capability_dismiss_reminders",{slug,agentId:restored.id});
   assert.deepEqual(runtime.pendingActions(slug,restored.id),[]);
   assert.equal(runtime.managesLegacy(slug,restored.id),true);
+  await dest.engine.handle("plugin_capability_grant",{
+    agentId:restored.id, slug, endpointId:dest.ep.id, actionId:"bot.rows", enabled:true,
+  });
+  const grants = runtime.list({agentId:restored.id,channelId:dest.channelId}).grants;
+  assert.deepEqual(grants.map(g=>g.endpointId),[dest.ep.id]);
 });
 
 test("signed packages pin their publisher across restart and reject tampering, changed keys and unsigned replacement",async t=>{

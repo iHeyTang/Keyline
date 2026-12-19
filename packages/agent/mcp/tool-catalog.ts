@@ -1,3 +1,6 @@
+import {
+  CONNECTOR_PLATFORMS, CONNECTOR_SECRETS_SCHEMA, connectorConfigProperties, qrDescription, qrProperties,
+} from "../connectors/plugins/bundled-onboarding.ts";
 import { activeLegacyProviders } from "../connectors/plugins/bundled-legacy.ts";
 import {
   MOFLI_VALID_EYES,
@@ -92,8 +95,6 @@ const DECISION_OPTIONS_SCHEMA = {
   },
 } as const;
 
-const CONNECTOR_PLATFORMS = ["feishu", "dingtalk", "wechat", "wecom", "webhook"] as const;
-
 const CONNECTOR_BINDING_PROPERTIES = {
   enabled: { type: "boolean" },
   modes: { type: "array", items: { type: "string", enum: ["interactive", "observe_and_digest", "draft_and_approve"] } },
@@ -131,26 +132,6 @@ const CONNECTOR_BINDING_PROPERTIES = {
     },
     additionalProperties: false,
   },
-} as const;
-
-const CONNECTOR_SECRETS_SCHEMA = {
-  type: "object",
-  properties: {
-    appId: { type: "string" },
-    appSecret: { type: "string" },
-    clientId: { type: "string" },
-    clientSecret: { type: "string" },
-    robotCode: { type: "string" },
-    botToken: { type: "string" },
-    botId: { type: "string" },
-    botSecret: { type: "string" },
-    webhookUrl: { type: "string" },
-    webhookSecret: { type: "string" },
-    redditClientId: { type: "string" },
-    redditClientSecret: { type: "string" },
-    redditRefreshToken: { type: "string" },
-  },
-  additionalProperties: false,
 } as const;
 
 export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext): ResolvedMcpCatalog {
@@ -610,7 +591,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       {
         name: "wakeup_watch_create",
         description:
-          "Attach a durable long-lived async wakeup watcher to THIS task/chat (persisted across restarts, 0-token detection). Use whenever progress waits on an external condition (approval, IM/email reply, CI/deploy, API state, file drop, webhook, or timed re-check) instead of ending the turn. Pick the best `kind`: `command_poll` (periodic CLI/script probe), `http_poll` (URL/JSON/CSS check), `tool_poll` (micro-tool), `connector_event` (real-time Feishu/WeCom/DingTalk/WeChat/Slack/Email message subscription, even without @bot), `file_event`, `webhook_signal` (local callback URL + CLI wake), `timer` (scheduled/periodic re-check), `matter_event`. Attach multiple complementary watches with the same `groupId` so the first match wins.",
+          "Attach a durable long-lived async wakeup watcher to THIS task/chat (persisted across restarts, 0-token detection). Use whenever progress waits on an external condition (approval, IM/email reply, CI/deploy, API state, file drop, webhook, or timed re-check) instead of ending the turn. Pick the best `kind`: `command_poll` (periodic CLI/script probe), `http_poll` (URL/JSON/CSS check), `tool_poll` (micro-tool), `connector_event` (real-time connector message subscription, even without @bot), `file_event`, `webhook_signal` (local callback URL + CLI wake), `timer` (scheduled/periodic re-check), `matter_event`. Attach multiple complementary watches with the same `groupId` so the first match wins.",
         inputSchema: {
           type: "object",
           properties: {
@@ -667,7 +648,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             },
             matchPattern: { type: "string", description: "Regex for regex_match/regex_not_match, or expected value for json_equals." },
             matchFlags: { type: "string" },
-            platform: { type: "string", description: "[connector_event] e.g. feishu, wecom, dingtalk, wechat, slack, email." },
+            platform: { type: "string", description: "[connector_event] Platform ID from the connector binding." },
             endpointId: { type: "string" },
             externalChatId: { type: "string", description: "[connector_event] External chat/group ID." },
             chatTitleContains: { type: "string", description: "[connector_event] Match group/chat title substring (e.g. '发布群')." },
@@ -2070,7 +2051,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "signal_flow_list",
-        description: "List composable Signal Flow rules (connecting external sources like Feishu Bitable, connector events, 0-Token micro-tools, GitHub, Web, Folder, Webhook to any target: micro-tool, Wiki/Memory, wake/create Matter, or staged action).",
+        description: "List composable Signal Flow rules (connecting external sources like connector events, 0-Token micro-tools, GitHub, Web, Folder, Webhook to any target: micro-tool, Wiki/Memory, wake/create Matter, or staged action).",
         inputSchema: {
           type: "object",
           properties: { enabledOnly: { type: "boolean" } },
@@ -2521,7 +2502,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "connector_list",
-        description: "List native external platform connectors (Feishu, DingTalk, WeChat, WeCom, Reddit, Webhook) with status and policies (secrets redacted).",
+        description: "List native external platform connectors with status and policies (secrets redacted).",
         inputSchema: {
           type: "object",
           properties: {
@@ -2587,13 +2568,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             endpointId: { type: "string" },
             label: { type: "string" },
             externalAppId: { type: "string" },
-            domain: { type: "string" },
-            robotCode: { type: "string" },
-            webhookFormat: { type: "string", enum: ["generic", "slack", "discord", "wecom"] },
-            pollUrl: { type: "string" },
-            subreddits: { type: "array", items: { type: "string" } },
-            keywords: { type: "array", items: { type: "string" } },
-            pollIntervalSec: { type: "integer" },
+            ...connectorConfigProperties,
             secrets: CONNECTOR_SECRETS_SCHEMA,
             ...CONNECTOR_BINDING_PROPERTIES,
           },
@@ -2620,14 +2595,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "connector_qr",
-        description: "Run QR onboarding for WeChat/Feishu/DingTalk: `action='begin'` creates a BRAND-NEW bot QR card (never call for Feishu doc OAuth on an existing bot — use `feishu_oauth`); `action='poll'` (space retries >=5-10s) saves & starts the binding.",
+        description: qrDescription,
         inputSchema: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["begin", "poll"] },
-            platform: { type: "string", enum: ["feishu", "dingtalk", "wechat"] },
+            ...qrProperties,
             agentId: { type: "string" },
-            feishuRegion: { type: "string", enum: ["feishu", "lark"] },
             label: { type: "string" },
             sessionId: { type: "string", description: "Required when action='poll'." },
           },
