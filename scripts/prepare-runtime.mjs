@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -118,6 +118,14 @@ const builtinSkillsDest = path.join(resources, "builtin-skills");
 rmSync(builtinSkillsDest, { recursive: true, force: true });
 if (existsSync(builtinSkillsSrc)) {
   cpSync(builtinSkillsSrc, builtinSkillsDest, { recursive: true, force: true });
+}
+// Provider guides belong to their plugin, never to the global built-in catalog.
+const providers = path.join("packages", "agent", "connectors", "plugins");
+const pluginSkills = path.join(resources, "plugin-skills");
+rmSync(pluginSkills, { recursive: true, force: true });
+for (const entry of readdirSync(providers, { withFileTypes: true })) {
+  if (!entry.isDirectory() || !entry.name.endsWith("-skills")) continue;
+  cpSync(path.join(providers, entry.name), path.join(pluginSkills, entry.name), { recursive: true });
 }
 // Clean up any stale curated-skills folder left over from older builds.
 rmSync(path.join(resources, "curated-skills"), { recursive: true, force: true });
