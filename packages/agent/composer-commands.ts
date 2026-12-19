@@ -351,6 +351,7 @@ export function composeComposerPrompt(input: {
   command?: Pick<ComposerSlashCommand, "id" | "label" | "title"> | null;
   skills?: readonly Pick<ComposerSkillItem, "id" | "name">[];
   contextRefs?: readonly ComposerContextRefInput[];
+  browserSources?: readonly (string | undefined)[];
 }): string {
   const body = input.text.trim();
   const headers: string[] = [];
@@ -388,6 +389,9 @@ export function composeComposerPrompt(input: {
   }
 
   const refLines: string[] = [];
+  for (const source of input.browserSources ?? []) {
+    if (source) refLines.push("[网页引用 · " + source + "]");
+  }
   for (const ref of input.contextRefs ?? []) {
     if (ref.kind === "doc") {
       const tag = ref.docKind === "plan" ? "参考计划" : "参考文档";

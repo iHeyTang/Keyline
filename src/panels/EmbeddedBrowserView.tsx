@@ -18,6 +18,8 @@ import type {
   BrowserElementPickerPollResult,
   BrowserPickedElement,
 } from "../../packages/agent/browser/types.ts";
+import { BrowserCapture, type BrowserCaptureSource } from "./BrowserCapture";
+import { browserScopeId, isConversationTab, quoteBrowserView } from "../shared/browser-collaboration";
 import { reviewQueueStore } from "../shared/review-queue";
 import "./review-queue.css";
 import {
@@ -272,6 +274,8 @@ export function EmbeddedBrowserView({
   const [error, setError] = useState("");
   const [domModalOpen, setDomModalOpen] = useState(false);
   const [designModeTabId, setDesignModeTabId] = useState<string | null>(null);
+  const [capture, setCapture] = useState<BrowserCaptureSource | null>(null);
+  const [capturing, setCapturing] = useState(false);
   const [pickedElement, setPickedElement] = useState<BrowserPickedElement | null>(null);
   const [pickedComment, setPickedComment] = useState("");
   const pickedInputRef = useRef<HTMLInputElement | null>(null);
@@ -554,14 +558,6 @@ export function EmbeddedBrowserView({
     [scope, allTabs],
   );
 
-  // If a specifically requested tab (e.g., takeover jump) lives outside current scope, reveal all tabs
-  useEffect(() => {
-    if (!preferredTabId) return;
-    if (allTabs.some((t) => t.tabId === preferredTabId) && !scopedTabs.some((t) => t.tabId === preferredTabId)) {
-      setSplitFilterActive(false);
-    }
-  }, [preferredTabId, allTabs, scopedTabs]);
-
   const visibleTabs = useMemo(
     () => (splitFilterActive ? scopedTabs : allTabs),
     [splitFilterActive, scopedTabs, allTabs],
@@ -653,15 +649,48 @@ export function EmbeddedBrowserView({
     [activeTab?.url, library.bookmarks],
   );
 
+  const displayedId = activeTab?.tabId;
+  const captureKey = JSON.stringify([scopeIdentity, displayedId, activeTab?.url]);
+  const lastKey = useRef(captureKey);
+  lastKey.current = captureKey;
+  useEffect(() => {
+    setCapture(null);
+    setPickedElement(null);
+    setDesignModeTabId(null);
+  }, [captureKey]);
+  const quote = (snippet: string, image?: File) => {
+    if (lastKey.current !== captureKey) return;
+    if (quoteBrowserView({ scopeId: browserScopeId(scope), snippet, image })) {
+      setCapture(null);
+      setError("");
+    } else {
+      setError(tr("无法加入当前对话，请检查输入框和附件数量。", "Check the composer and attachment limit, then try again."));
+    }
+  };
+
   // Native WKWebView viewport geometry sync
   const drawerOccludesWebView = Boolean(drawerTab && drawerUsesOverlay);
   const shouldShowNativeWebView = Boolean(
     activeTab
     && !isBlankBrowserUrl(activeTab.url)
     && !occluded
+    && !capture
     && !domModalOpen
     && !drawerOccludesWebView,
   );
+
+  const visiblePartnerTab = shouldShowNativeWebView && activeTab && activeTab.owner.kind === "agent"
+    && isConversationTab(activeTab, scope) ? activeTab.tabId : null;
+  useEffect(() => {
+    if (!visiblePartnerTab) return;
+    const report = (tabId: string | null) => {
+      void invoke("agent_workspace_rpc", { method: "browser_visible_tab", args: { tabId } }).catch(() => {});
+    };
+    const update = () => report(document.hidden ? null : visiblePartnerTab);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => { document.removeEventListener("visibilitychange", update); report(null); };
+  }, [visiblePartnerTab]);
 
   useEffect(() => {
     const owner = ownerTokenRef.current;
@@ -1409,6 +1438,29 @@ export function EmbeddedBrowserView({
               <button
                 type="button"
                 className="eb-omnibox-star"
+                title={tr("截图或框选后引用到对话", "Capture a view or region for the conversation")}
+                aria-label={tr("截图引用", "Quote screenshot")}
+                disabled={!shouldShowNativeWebView || capturing || Boolean(designModeTabId)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setCapturing(true);
+                  setError("");
+                  void invoke<{ base64: string }>("agent_workspace_rpc", {
+                    method: "browser_capture_view", args: { tabId: activeTab.tabId },
+                  }).then(({ base64 }) => {
+                    if (lastKey.current === captureKey) {
+                      setCapture({ tabId: activeTab.tabId, title: activeTab.title, url: activeTab.url, base64 });
+                    }
+                  }).catch((err) => setError(errorText(err))).finally(() => setCapturing(false));
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
+                  <path d="M1.5 5h3l1.4-2h4.2l1.4 2h3v8h-13Z" /><circle cx="8" cy="9" r="2.4" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="eb-omnibox-star"
                 title={tr("引用当前网页或选中内容到输入框", "Quote current page or selection to composer")}
                 aria-label={tr("引用当前网页到对话", "Quote current page to conversation")}
                 onMouseDown={(e) => e.preventDefault()}
@@ -1418,11 +1470,9 @@ export function EmbeddedBrowserView({
                     args: { tabId: activeTab.tabId },
                   }).then((ctx) => {
                     if (ctx?.markdownSnippet) {
-                      window.dispatchEvent(new CustomEvent("keyline:quote-browser-context", {
-                        detail: { snippet: ctx.markdownSnippet, title: ctx.title, url: ctx.url },
-                      }));
+                      quote(ctx.markdownSnippet);
                     }
-                  }).catch(() => {});
+                  }).catch((err) => setError(errorText(err)));
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
@@ -1745,6 +1795,10 @@ export function EmbeddedBrowserView({
       {/* Main Live Stage: Native WKWebView Viewport + Responsive Side/Overlay Drawer */}
       <div ref={stageRef} className="eb-stage">
         <div ref={viewportRef} className="eb-viewport">
+          {capture && capture.tabId === displayedId && (
+            <BrowserCapture source={capture} onCancel={() => { setCapture(null); setError(""); }}
+              onAccept={(file, description) => quote(description, file)} />
+          )}
           {(!activeTab || isBlankBrowserUrl(activeTab.url)) && (
             <EmbeddedBrowserStartPage
               compact={!isWideStage}

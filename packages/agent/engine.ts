@@ -2463,6 +2463,9 @@ export class AgentEngine {
     sections.push(
       [
         "【Keyline 宿主边界与安全红线】",
+        ...(trustScope === "owner" ? [
+          "- 即使用其他 MCP/API 完成工作，也要判断用户是否需要共同查看、审阅或参与编辑网页成果。需要时读 keyline-browser 技能，在内置浏览器用 browser_open 或 browser_tabs(switch) 的 reveal:true 展示准确的成果页。仅供自己查询、验证的网页保持后台。不要为展示请求人工接管。",
+        ] : []),
         "- 所有涉及 Keyline 自身资源与配置的操作（小工具、伙伴装配、外部渠道接入、技能安装同步、定时任务/监听/项目、内置浏览器、交互卡片），必须且只能通过 Keyline 原生 MCP 工具完成；涉及小工具开发、伙伴装配、渠道接入、内置浏览器或交互卡片时，动手前先读取对应内置技能的 `SKILL.md`（或调用 `skill_read`）。",
         `- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、\`cua_repl\`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、\`osascript\` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面；除自定义小工具源码统一目录 \`${toolSourcesRoot}/\` 外，严禁直接读写 \`agent.sqlite\`、\`micro-tools/\` 已安装运行槽或绕过接口手动修改 Keyline 内部运行态目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。`,
       ].join("\n"),
@@ -8201,6 +8204,14 @@ export class AgentEngine {
           ...(tabId ? { tabId } : {}),
           context: { actor: "human" },
         }).then(() => this.browser.getStatus());
+      }
+      case "browser_visible_tab": {
+        this.browser.setVisibleTab(typeof args.tabId === "string" ? args.tabId : null);
+        return { ok: true };
+      }
+      case "browser_capture_view": {
+        if (typeof args.tabId !== "string" || !args.tabId.trim()) throw new Error("请先选择要引用的网页。");
+        return this.browser.screenshot({ tabId: args.tabId, context: { actor: "human" } });
       }
       case "browser_extract_context": {
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
@@ -15340,7 +15351,11 @@ export class AgentEngine {
         const capTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider)
           ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
           : undefined;
+        const visiblePage = effectiveTrustScope === "owner" && !externalLink && !extMeta && providerSupportsKeylineMcp(targetProvider)
+          ? this.browser.visibleContext({ agentId: targetAgent.id, channelId: channel.id, taskId: backgroundTaskId, rootTaskId })
+          : undefined;
         return [
+          ...(visiblePage ? [visiblePage] : []),
           ...(interruptedResumeTurnCue ? [interruptedResumeTurnCue] : []),
           ...(followupTurnCue ? [followupTurnCue] : []),
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),

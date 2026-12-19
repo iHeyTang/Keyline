@@ -29,6 +29,7 @@ function extractLinkLabelText(node: ReactNode): string {
 
 type ReferenceKind = AgentInternalLink["kind"];
 const HINT_TEXTS: Record<ReferenceKind, { zh: string; en: string }> = {
+  browser: { zh: "在侧栏浏览器中打开", en: "Open in sidebar browser" },
   message: { zh: "跳到原消息", en: "Jump to original message" },
   artifact: { zh: "在侧边栏预览产物", en: "Preview artifact in sidebar" },
   record: { zh: "查看原记录", en: "View original record" },
@@ -45,6 +46,11 @@ const HINT_TEXTS: Record<ReferenceKind, { zh: string; en: string }> = {
 };
 
 function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
+  if (kind === "browser") return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M2 6h12M9 6v7"/>
+    </svg>
+  );
   if (kind === "artifact" || kind === "doc" || kind === "wiki") return <AgentFileGlyph size={16} />;
   if (kind === "task") return <AgentTopicGlyph create={false} />;
   if (kind === "task_new") return <AgentTopicGlyph create />;

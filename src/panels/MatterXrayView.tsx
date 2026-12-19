@@ -1231,6 +1231,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   });
 
   const taskBrowserExt = useConversationBrowserExtension({
+    enabled: !embedded && Boolean(matterId),
+    visible: taskSidebar.open && taskSidebar.activeExtensionId === "browser",
+    onPresent: () => taskSidebar.openExtension("browser"),
     scope: {
       kind: "matter",
       ...(matterId ? { taskId: matterId } : {}),
@@ -1929,6 +1932,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
+      browserSources: submission.attachments.map((item) => item.browserSource),
     });
     if (!composedText && submission.attachments.length === 0) return;
 
@@ -3878,6 +3882,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           ) : routingStripNode}
         <IsolatedAgentComposer
           className="pp-matter-composer"
+          browserScopeId={matterId ? "task:" + matterId : undefined}
           composer={composerRef}
           draftStore={instructionDraftStore}
           stateTone={composerStateTone}

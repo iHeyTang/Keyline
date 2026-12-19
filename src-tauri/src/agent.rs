@@ -769,6 +769,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "browser_tab_close"
         | "browser_tabs_close_scope"
         | "browser_tabs_close_all"
+        | "browser_capture_view"
         | "browser_extract_context"
         | "browser_element_picker_start"
         | "browser_element_picker_poll"
@@ -2510,6 +2511,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_tabs_close_all",
     "browser_takeover_begin",
     "browser_takeover_resume",
+    "browser_visible_tab",
+    "browser_capture_view",
     "browser_extract_context",
     "browser_element_picker_start",
     "browser_element_picker_poll",
