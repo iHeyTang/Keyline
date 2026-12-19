@@ -231,16 +231,6 @@ export class SignalFlowStore {
         updated_at INTEGER NOT NULL
       );
     `);
-    // Earlier plugin rules were global. Recover ownership from the original
-    // channel only, without changing rule IDs, history, or legacy global rules.
-    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").get()) {
-      this.db.exec(`
-        UPDATE signal_flow_rules AS f SET org_id = c.org_id
-        FROM channels AS c
-        WHERE f.org_id IS NULL AND f.id LIKE 'flow:plugin:%' AND c.org_id IS NOT NULL
-          AND c.id = json_extract(CASE WHEN json_valid(f.target_json) THEN f.target_json END, '$.plugin.channelId')
-      `);
-    }
   }
 
   private mapFlow(row: FlowRow): SignalFlowRule {

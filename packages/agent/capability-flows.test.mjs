@@ -238,12 +238,7 @@ test("subscription ownership comes from the host channel, preserves old IDs and 
   db.exec("UPDATE signal_flow_rules SET org_id = NULL");
   store.upsertFlow({title:"Unscoped", source:{kind:"webhook"}, target:{kind:"create_matter"}});
   assert.equal(store.listFlows({orgId:"b"}).length, 1);
-  db.exec("CREATE TABLE channels(id TEXT PRIMARY KEY, org_id TEXT)");
-  db.prepare("INSERT INTO channels VALUES (?,?)").run(target.channelId,"a");
-  store.initialize();
-  assert.equal(store.getFlow(id).orgId, "a");
-  assert.equal(store.listFlows({orgId:"a"}).length, 2);
-  assert.equal(store.listFlows({orgId:"b"}).length, 1);
+  assert.equal(store.listFlows({orgId:"a"}).length, 1);
 });
 
 test("MCP operations cannot list or change another organization's subscription by supplying its ID", async t => {
