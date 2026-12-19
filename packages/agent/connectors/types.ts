@@ -860,7 +860,14 @@ export interface ConnectorPluginContext {
   onCardAction?: (action: ConnectorCardActionEvent) => Promise<ConnectorCardActionResult | void>;
 }
 
+export interface ConnectorRemoteCards {
+  approval?(params: import("./remote-approval.ts").RemoteApprovalCardParams): Record<string, unknown>;
+  handoff?(params: import("./remote-task-control.ts").RemoteMatterHandoffCardParams): Record<string, unknown>;
+  isMessageId?(id: string): boolean;
+}
+
 export interface ConnectorPlugin {
+  readonly remoteCards?: ConnectorRemoteCards;
   readonly platform: ConnectorPlatform;
   readonly label: string;
   readonly capabilities: ConnectorCapabilities;

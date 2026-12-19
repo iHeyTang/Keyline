@@ -1,3 +1,5 @@
+import { buildFeishuApprovalCard } from "./feishu-approval-card.ts";
+import { buildFeishuMatterHandoffCard } from "./feishu-handoff-card.ts";
 import {
   decodePbbp2Frame,
   encodePbbp2Frame,
@@ -842,6 +844,11 @@ export async function downloadFeishuAttachment(
 }
 
 export const feishuPlugin: ConnectorPlugin = {
+  remoteCards: {
+    approval: buildFeishuApprovalCard,
+    handoff: buildFeishuMatterHandoffCard,
+    isMessageId: id => !id.startsWith("feishu-"),
+  },
   platform: "feishu",
   label: "飞书 / Lark",
   capabilities: {
