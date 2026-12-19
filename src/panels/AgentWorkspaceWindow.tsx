@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
@@ -154,6 +154,7 @@ import {
 } from "./ConversationSidebar";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import { CapabilityPanel } from "./CapabilityPanel";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { resolveToolInternalLinkDestination } from "./conversation-tool-routing";
 import { usePartnerTasksExtension } from "./PartnerTasksExtension";
@@ -1413,6 +1414,11 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setXrayMatterId(null);
     setSettingsPage("browser");
+    setSection("settings");
+  }, [setSection]);
+
+  const openCapabilitySettings = useCallback((page: "connections" | "plugins") => {
+    setSettingsPage(page);
     setSection("settings");
   }, [setSection]);
 
@@ -5556,8 +5562,29 @@ export function AgentWorkspaceWindow({
     partnerTasksExtension,
     ...(partnerMemoryExtension ? [partnerMemoryExtension] : []),
     partnerBrowserExt.extension,
+    ...(isTauri() && currentChannel && primaryAgent && !isExternalChannel(currentChannel) ? [{
+      id: "capabilities",
+      label: tr("应用", "Apps"),
+      renderContent: ({ open }) => open && (
+        <CapabilityPanel
+          key={JSON.stringify([currentChannel.id, primaryAgent.id])}
+          channelId={currentChannel.id}
+          agentId={primaryAgent.id}
+          agentName={primaryAgent.name}
+          onOpenSettings={openCapabilitySettings}
+          onOpenTab={(tabId) => openEmbeddedBrowserRef.current({ tabId, channelId: currentChannel.id, agentId: primaryAgent.id })}
+          onReference={(text) => {
+            const merged = mergePrefillIntoDraft(chatDraftStore.getSnapshot().text, text);
+            if (!merged) return;
+            updateDraft((prev) => ({ ...prev, requestId: prev.requestId || crypto.randomUUID(), text: merged.text }));
+            requestAnimationFrame(() => applyPrefillFocusToComposer(composerRef.current, merged.text.length));
+          }}
+        />
+      ),
+    } satisfies ConversationSidebarExtension] : []),
     ...(partnerToolsExt.extension ? [partnerToolsExt.extension] : []),
   ], [
+    currentChannel, primaryAgent, tr, openCapabilitySettings, chatDraftStore, updateDraft,
     partnerFilesExtension,
     partnerTasksExtension,
     partnerMemoryExtension,
@@ -5951,6 +5978,7 @@ export function AgentWorkspaceWindow({
         browserSnapshot={browserSnapshot}
         onBrowserSnapshotChange={setBrowserSnapshot}
         onOpenBrowserSettings={openBrowserSettings}
+        onOpenCapabilitySettings={openCapabilitySettings}
         preferredBrowserTabId={
           matterBrowserReveal?.matterId === matterId
             ? (matterBrowserReveal.tabId ?? preferredBrowserTabId)

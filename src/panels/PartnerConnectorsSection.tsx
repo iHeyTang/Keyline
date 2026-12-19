@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { CapabilityPanel } from "./CapabilityPanel";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
@@ -543,6 +544,7 @@ export function PartnerConnectorsSection({
   const outboundPolicyLabels = useMemo(() => getOutboundPolicyLabels(tr), [tr]);
 
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
+  const [accessOpen, setAccessOpen] = useState(false);
   const [allEndpoints, setAllEndpoints] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalogMeta, setPlatformCatalogMeta] = useState<ConnectorPlatformMeta[]>([]);
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
@@ -1379,6 +1381,15 @@ export function PartnerConnectorsSection({
 
   return (
     <div className="pp-conn-stack">
+      {agentId && isTauri() && (
+        <details className="pp-set-card kl-cap-settings" onToggle={(e) => setAccessOpen(e.currentTarget.open)}>
+          <summary>{tr("应用账号与操作授权", "Application accounts and action grants")}</summary>
+          {accessOpen && (
+            <CapabilityPanel key={agentId} grantsOnly agentId={agentId} agentName={agentName}
+              onOpenSettings={onOpenGlobalConnections} />
+          )}
+        </details>
+      )}
       {/* Software-level shared bridge bar */}
       <div className="pp-set-card">
         <div className="pp-set-row" style={{ alignItems: "center", justifyContent: "space-between", gap: 12 }}>

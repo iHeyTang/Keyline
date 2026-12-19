@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   memo, useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
@@ -88,6 +88,7 @@ import {
 } from "./ConversationSidebar";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import { CapabilityPanel } from "./CapabilityPanel";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { PluginWebviewHost } from "./PluginWebviewHost";
@@ -510,6 +511,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   browserSnapshot,
   onBrowserSnapshotChange,
   onOpenBrowserSettings,
+  onOpenCapabilitySettings,
   preferredBrowserTabId,
   browserRevealRequest,
   onConsumeBrowserReveal,
@@ -600,6 +602,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   browserSnapshot?: BrowserWorkspaceSnapshot | null;
   onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
   onOpenBrowserSettings?: () => void;
+  onOpenCapabilitySettings?: (page: "connections" | "plugins") => void;
   preferredBrowserTabId?: string | null;
   browserRevealRequest?: { tabId?: string; nonce: number } | null;
   onConsumeBrowserReveal?: () => void;
@@ -4471,6 +4474,29 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskOverviewExtension,
     taskFilesExtension,
     taskBrowserExt.extension,
+    ...(isTauri() ? [{
+      id: "capabilities",
+      label: tr("应用", "Apps"),
+      renderContent: ({ open }) => open && (
+        <CapabilityPanel
+          key={JSON.stringify([matter.task.id, matter.ownerAgentId, matterProjectId])}
+          taskId={matter.task.id}
+          channelId={matter.task.channelId}
+          projectId={matterProjectId ?? undefined}
+          projectName={matterProject?.name}
+          agentId={matter.ownerAgentId}
+          agentName={owner?.name ?? matter.ownerAgentId}
+          onOpenSettings={onOpenCapabilitySettings}
+          onOpenTab={() => taskSidebar.openExtension("browser")}
+          onReference={(text) => {
+            const merged = mergePrefillIntoDraft(instructionDraftStore.getSnapshot().text, text);
+            if (!merged) return;
+            setInstructionDraft((prev) => ({ ...prev, requestId: prev.requestId || crypto.randomUUID(), text: merged.text }));
+            requestAnimationFrame(() => applyPrefillFocusToComposer(composerRef.current, merged.text.length));
+          }}
+        />
+      ),
+    } satisfies ConversationSidebarExtension] : []),
     ...(taskToolsExt.extension ? [taskToolsExt.extension] : []),
     ...workspacePlugins.sidebarPanels.map((panel): ConversationSidebarExtension => ({
       id: `plugin:${panel.pluginSlug}:${panel.panelId}`,

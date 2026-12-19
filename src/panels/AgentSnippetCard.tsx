@@ -860,13 +860,17 @@ interface QrCardBeginResponse {
   };
 }
 
-function ConnectorQrCardView({
+export function ConnectorQrCardView({
   card,
   onOpenLink,
+  onAuthorized,
 }: {
   card: ConnectorQrSnippetCard;
   onOpenLink(href: string): void;
+  onAuthorized?: () => void;
 }) {
+  const onAuthorizedRef = useRef(onAuthorized);
+  onAuthorizedRef.current = onAuthorized;
   const { tr } = useI18n();
   const { agents } = useKeylineMarkdownWorkspace();
   const resolvedAgent = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
@@ -942,6 +946,7 @@ function ConnectorQrCardView({
           if (cancelled || pollRunRef.current !== runToken) return;
           if (res.status === "success") {
             setPhase("success");
+            onAuthorizedRef.current?.();
             setCustomStatusMessage(null);
             setRegenerateErrorKind(null);
             if (isFeishuUserOAuth) {
