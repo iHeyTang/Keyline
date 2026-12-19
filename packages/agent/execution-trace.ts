@@ -3,6 +3,10 @@ import type {
   Run, RuntimeQuotaWindow, RunUsage, ThinkingStep, ToolExecution,
 } from "./protocol.ts";
 
+// Presentation callers supply their locale-bound translator; agent consumers retain Chinese defaults.
+export type ExecutionTraceTranslator = (zh: string, en: string) => string;
+const defaultTraceTranslator: ExecutionTraceTranslator = (zh) => zh;
+
 export type ExecutionStepKind =
   | "thinking"
   | "command"
@@ -1539,7 +1543,11 @@ function visibleThinkingStep(step: ThinkingStep, internalLabels: ReadonlySet<str
   return [{ ...step, detail: note ? `${note}\n\n${preparation}` : preparation }];
 }
 
-export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number): ExecutionStep {
+export function classifyToolExecution(
+  tool: ToolExecution,
+  fallbackOrder: number,
+  tr: ExecutionTraceTranslator = defaultTraceTranslator,
+): ExecutionStep {
   const lower = tool.name.trim().toLowerCase();
   const parsedInput = asRecord(tryParseJson(tool.input));
   const parsedOutput = asRecord(tryParseJson(tool.output));
@@ -1756,9 +1764,9 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
   // 7. Generic / built-in / extension tools
   const displayName = tool.label?.trim() || tool.name;
   const title = tool.status === "running"
-    ? `正在调用 ${displayName}`
+    ? tr(`正在调用 ${displayName}`, `Calling ${displayName}`)
     : tool.status === "failed"
-      ? `${displayName} 失败`
+      ? tr(`${displayName} 失败`, `${displayName} failed`)
       : displayName;
   return {
     id: `tool-${tool.id}`,
@@ -1779,6 +1787,7 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
 export function parseCliLogsToTrace(
   logs: readonly CliLogRecord[],
   finalReplyText?: string,
+  tr: ExecutionTraceTranslator = defaultTraceTranslator,
 ): ParsedExecutionTrace {
   let sessionId: string | undefined;
   let model: string | undefined;
@@ -1801,7 +1810,7 @@ export function parseCliLogsToTrace(
     steps.push({
       id: `log-narration-${seq}`,
       kind: "thinking",
-      title: "思考过程",
+      title: tr("思考过程", "Thought process"),
       detail: text,
       status: "completed",
       order: seq,
@@ -1843,7 +1852,7 @@ export function parseCliLogsToTrace(
               steps.push({
                 id: `log-thinking-${key}-${seq}`,
                 kind: "thinking",
-                title: "思考过程",
+                title: tr("思考过程", "Thought process"),
                 detail: action.text,
                 status: action.final ? "completed" : "running",
                 order: seq,
@@ -1865,7 +1874,7 @@ export function parseCliLogsToTrace(
               order: seq,
             };
             const existingIdx = toolIndexById.get(action.id);
-            const classified = classifyToolExecution(toolExec, seq);
+            const classified = classifyToolExecution(toolExec, seq, tr);
             if (existingIdx !== undefined) {
               steps[existingIdx] = { ...steps[existingIdx]!, ...classified, order: steps[existingIdx]!.order };
             } else {
@@ -1900,7 +1909,7 @@ export function parseCliLogsToTrace(
               finishedAt: entry.createdAt,
               order: prevStep?.order ?? seq,
             };
-            const classified = classifyToolExecution(mergedTool, mergedTool.order ?? seq);
+            const classified = classifyToolExecution(mergedTool, mergedTool.order ?? seq, tr);
             if (existingIdx !== undefined) {
               steps[existingIdx] = classified;
             } else {
@@ -1963,8 +1972,9 @@ export function buildRunExecutionTrace(
   run: Run,
   cliLogs?: readonly CliLogRecord[],
   finalReplyText?: string,
-  options?: { disableLogStepFallback?: boolean; approvals?: readonly ApprovalRequest[] },
+  options?: { disableLogStepFallback?: boolean; approvals?: readonly ApprovalRequest[]; translate?: ExecutionTraceTranslator },
 ): ParsedExecutionTrace {
+  const tr = options?.translate ?? defaultTraceTranslator;
   const running = run.status === "running";
   const recordedTools = run.tools ?? [];
   const internalLabels = new Set([INTERNAL_OVERVIEW_TOOL, LEGACY_OVERVIEW_LABEL]);
@@ -1990,7 +2000,7 @@ export function buildRunExecutionTrace(
     runSteps.push({
       id: `thinking-${step.id}`,
       kind: "thinking",
-      title: isActive ? "正在思考" : "思考过程",
+      title: isActive ? tr("正在思考", "Thinking") : tr("思考过程", "Thought process"),
       detail,
       status: isActive ? "running" : "completed",
       order: step.order,
@@ -2000,13 +2010,13 @@ export function buildRunExecutionTrace(
   }
 
   visibleTools.forEach((tool, index) => {
-    runSteps.push(classifyToolExecution(tool, 10_000 + index));
+    runSteps.push(classifyToolExecution(tool, 10_000 + index, tr));
   });
 
   runSteps.sort((a, b) => a.order - b.order);
 
   const fromLogs = cliLogs && cliLogs.length > 0
-    ? parseCliLogsToTrace(cliLogs, finalReplyText)
+    ? parseCliLogsToTrace(cliLogs, finalReplyText, tr)
     : undefined;
 
   // Prefer structured run steps when available; fall back to parsed CLI logs for
@@ -2078,7 +2088,7 @@ export function buildRunExecutionTrace(
       {
         id: "live-thinking",
         kind: "thinking",
-        title: "正在思考",
+        title: tr("正在思考", "Thinking"),
         detail: liveDraft,
         status: "running",
         order: Number.MAX_SAFE_INTEGER,
@@ -2108,16 +2118,22 @@ export function formatCompactTokens(count: number): string {
   return String(Math.round(count));
 }
 
-export function formatElapsedDuration(seconds: number): string {
+export function formatElapsedDuration(
+  seconds: number,
+  tr: ExecutionTraceTranslator = defaultTraceTranslator,
+): string {
   const safe = Math.max(0, Math.floor(seconds));
-  if (safe < 60) return `${safe} 秒`;
+  if (safe < 60) return tr(`${safe} 秒`, `${safe}s`);
   const minutes = Math.floor(safe / 60);
   const rem = safe % 60;
-  return rem === 0 ? `${minutes} 分钟` : `${minutes} 分 ${rem} 秒`;
+  return rem === 0
+    ? tr(`${minutes} 分钟`, `${minutes}m`)
+    : tr(`${minutes} 分 ${rem} 秒`, `${minutes}m ${rem}s`);
 }
 
 export function formatRunElapsedDuration(
   run: Pick<Run, "status" | "createdAt" | "updatedAt">,
+  tr: ExecutionTraceTranslator = defaultTraceTranslator,
 ): string | undefined {
   if (run.status === "running" || run.status === "interrupted") return undefined;
   if (run.createdAt === undefined || run.updatedAt === undefined) return undefined;
@@ -2125,9 +2141,11 @@ export function formatRunElapsedDuration(
   if (!Number.isFinite(ms) || ms <= 0) return undefined;
   if (ms < 1000) {
     const tenths = Math.max(1, Math.round(ms / 100));
-    return tenths >= 10 ? "1 秒" : `${(tenths / 10).toFixed(1)} 秒`;
+    return tenths >= 10
+      ? tr("1 秒", "1s")
+      : tr(`${(tenths / 10).toFixed(1)} 秒`, `${(tenths / 10).toFixed(1)}s`);
   }
-  return formatElapsedDuration(Math.round(ms / 1000));
+  return formatElapsedDuration(Math.round(ms / 1000), tr);
 }
 
 export function hasMeaningfulExecutionSteps(
@@ -2141,8 +2159,9 @@ export function summarizeExecutionTrace(
   run: Pick<Run, "status" | "phase" | "createdAt" | "updatedAt">,
   trace: ParsedExecutionTrace,
   nowMs?: number,
-  options?: { includeDuration?: boolean },
+  options?: { includeDuration?: boolean; translate?: ExecutionTraceTranslator },
 ): string {
+  const tr = options?.translate ?? defaultTraceTranslator;
   const running = run.status === "running";
   const activeWorking = running && run.phase !== "answer";
   const includeDuration = options?.includeDuration ?? true;
@@ -2151,22 +2170,22 @@ export function summarizeExecutionTrace(
     ? Math.max(0, Math.floor((endMs - run.createdAt) / 1000))
     : undefined;
   const durationPart = includeDuration && seconds !== undefined && seconds > 0
-    ? formatElapsedDuration(seconds)
+    ? formatElapsedDuration(seconds, tr)
     : undefined;
 
   if (activeWorking) {
     const active = [...trace.steps].reverse().find((s) => s.status === "running");
-    let head = "思考中";
+    let head = tr("思考中", "Thinking");
     if (active) {
-      if (active.kind === "command") head = `正在运行 ${truncateText(active.title, 44)}`;
-      else if (active.kind === "file_change") head = `正在${active.title}`;
-      else if (active.kind === "file_read") head = `正在${active.title}`;
-      else if (active.kind === "image_view") head = `正在${active.title}`;
-      else if (active.kind === "web_search") head = active.title;
-      else if (active.kind === "thinking") head = "思考中";
+      if (active.kind === "command") head = tr(`正在运行 ${truncateText(active.title, 44)}`, `Running ${truncateText(active.title, 44)}`);
+      else if (active.kind === "file_change") head = tr(`正在${active.title}`, "Updating files");
+      else if (active.kind === "file_read") head = tr(`正在${active.title}`, "Reading files");
+      else if (active.kind === "image_view") head = tr(`正在${active.title}`, "Viewing image");
+      else if (active.kind === "web_search") head = tr(active.title, "Searching the web");
+      else if (active.kind === "thinking") head = tr("思考中", "Thinking");
       else head = active.title;
     }
-    return seconds !== undefined && seconds >= 2 ? `${head} · ${formatElapsedDuration(seconds)}` : `${head}…`;
+    return seconds !== undefined && seconds >= 2 ? `${head} · ${formatElapsedDuration(seconds, tr)}` : `${head}…`;
   }
 
   let thoughtCount = 0;
@@ -2205,32 +2224,33 @@ export function summarizeExecutionTrace(
   }
 
   const parts: string[] = [];
-  if (commandCount > 0) parts.push(`运行 ${commandCount} 条命令`);
-  if (fileChangeCount > 0) parts.push(`修改 ${fileChangeCount} 个文件`);
-  if (fileReadCount > 0) parts.push(`查阅 ${fileReadCount} 处文件`);
-  if (imageViewCount > 0) parts.push(`查看 ${imageViewCount} 张图片`);
-  if (webSearchCount > 0) parts.push(`搜索 ${webSearchCount} 次网页`);
-  if (otherToolCount > 0) parts.push(`调用 ${otherToolCount} 个工具`);
+  if (commandCount > 0) parts.push(tr(`运行 ${commandCount} 条命令`, `Ran ${commandCount} command${commandCount === 1 ? "" : "s"}`));
+  if (fileChangeCount > 0) parts.push(tr(`修改 ${fileChangeCount} 个文件`, `Changed ${fileChangeCount} file${fileChangeCount === 1 ? "" : "s"}`));
+  if (fileReadCount > 0) parts.push(tr(`查阅 ${fileReadCount} 处文件`, `Read ${fileReadCount} file${fileReadCount === 1 ? "" : "s"}`));
+  if (imageViewCount > 0) parts.push(tr(`查看 ${imageViewCount} 张图片`, `Viewed ${imageViewCount} image${imageViewCount === 1 ? "" : "s"}`));
+  if (webSearchCount > 0) parts.push(tr(`搜索 ${webSearchCount} 次网页`, `Searched the web ${webSearchCount} time${webSearchCount === 1 ? "" : "s"}`));
+  if (otherToolCount > 0) parts.push(tr(`调用 ${otherToolCount} 个工具`, `Used ${otherToolCount} tool${otherToolCount === 1 ? "" : "s"}`));
   if (approvedApprovalCount > 0 && rejectedApprovalCount > 0) {
     parts.push(
-      parts.length > 0
+      tr(parts.length > 0
         ? `含 ${approvedApprovalCount} 次授权、${rejectedApprovalCount} 次拒绝`
         : `${approvedApprovalCount} 次授权、${rejectedApprovalCount} 次拒绝`,
+      `${approvedApprovalCount} approved, ${rejectedApprovalCount} rejected`),
     );
   } else if (approvedApprovalCount > 0) {
-    parts.push(parts.length > 0 ? `含 ${approvedApprovalCount} 次授权` : `${approvedApprovalCount} 次权限确认`);
+    parts.push(tr(parts.length > 0 ? `含 ${approvedApprovalCount} 次授权` : `${approvedApprovalCount} 次权限确认`, `${approvedApprovalCount} approved`));
   } else if (rejectedApprovalCount > 0) {
-    parts.push(parts.length > 0 ? `含 ${rejectedApprovalCount} 次拒绝` : `已拒绝 ${rejectedApprovalCount} 次请求`);
+    parts.push(tr(parts.length > 0 ? `含 ${rejectedApprovalCount} 次拒绝` : `已拒绝 ${rejectedApprovalCount} 次请求`, `${rejectedApprovalCount} rejected`));
   } else if (expiredApprovalCount > 0) {
-    parts.push(parts.length > 0 ? `含 ${expiredApprovalCount} 次失效审批` : `${expiredApprovalCount} 次审批已失效`);
+    parts.push(tr(parts.length > 0 ? `含 ${expiredApprovalCount} 次失效审批` : `${expiredApprovalCount} 次审批已失效`, `${expiredApprovalCount} approval${expiredApprovalCount === 1 ? "" : "s"} expired`));
   }
 
   if (parts.length === 0 && thoughtCount > 0) {
-    if (!includeDuration) return "思考过程";
-    return durationPart ? `已思考 ${durationPart}` : "已思考";
+    if (!includeDuration) return tr("思考过程", "Thought process");
+    return durationPart ? tr(`已思考 ${durationPart}`, `Thought for ${durationPart}`) : tr("已思考", "Thought");
   }
   if (parts.length === 0) {
-    return durationPart ? `执行过程 · ${durationPart}` : "执行过程";
+    return durationPart ? tr(`执行过程 · ${durationPart}`, `Execution · ${durationPart}`) : tr("执行过程", "Execution");
   }
   if (durationPart) parts.push(durationPart);
   return parts.join(" · ");

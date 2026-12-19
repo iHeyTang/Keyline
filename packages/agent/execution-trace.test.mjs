@@ -7,6 +7,7 @@ import {
   buildRunExecutionTrace,
   classifyToolExecution,
   extractToolImages,
+  formatElapsedDuration,
   formatRunElapsedDuration,
   hasMeaningfulExecutionSteps,
   parseCliLogsToTrace,
@@ -309,6 +310,116 @@ test("Running turns never fabricate placeholder thinking text and settle cleanly
   assert.equal(formatRunElapsedDuration({ status: "completed", createdAt: 1_000, updatedAt: 76_000 }), "1 分 15 秒");
   assert.equal(formatRunElapsedDuration({ status: "running", createdAt: 1_000, updatedAt: 5_000 }), undefined);
   assert.equal(formatRunElapsedDuration({ status: "interrupted", createdAt: 1_000, updatedAt: 5_000 }), undefined);
+});
+
+test("execution durations use the supplied translator without changing Chinese defaults or run visibility", () => {
+  const en = (_zh, english) => english;
+  for (const [seconds, chinese, english] of [
+    [0, "0 秒", "0s"],
+    [3, "3 秒", "3s"],
+    [420, "7 分钟", "7m"],
+    [435, "7 分 15 秒", "7m 15s"],
+  ]) {
+    assert.equal(formatElapsedDuration(seconds), chinese);
+    assert.equal(formatElapsedDuration(seconds, en), english);
+  }
+  for (const [durationMs, expected] of [[420, "0.4s"], [990, "1s"], [4_200, "4s"], [420_000, "7m"], [75_000, "1m 15s"]]) {
+    assert.equal(formatRunElapsedDuration({ status: "completed", createdAt: 1_000, updatedAt: 1_000 + durationMs }, en), expected);
+  }
+  for (const status of ["running", "interrupted"]) {
+    assert.equal(formatRunElapsedDuration({ status, createdAt: 1_000, updatedAt: 5_000 }, en), undefined);
+  }
+});
+
+test("execution summaries translate thinking, tools, and elapsed time together", () => {
+  const en = (_zh, english) => english;
+  const run = { status: "running", phase: "thinking", createdAt: 1_000, updatedAt: 5_000 };
+  const trace = { steps: [], hasRawLogs: false, rawLogCount: 0, structuredFromLogs: false };
+  const options = { translate: en };
+  assert.equal(summarizeExecutionTrace(run, trace, 2_000, options), "Thinking…");
+  assert.equal(summarizeExecutionTrace(run, trace, 5_000, options), "Thinking · 4s");
+  const thinking = { ...trace, steps: [{ kind: "thinking", status: "running" }] };
+  assert.equal(summarizeExecutionTrace(run, thinking, 5_000, options), "Thinking · 4s");
+
+  const completed = { ...run, status: "completed" };
+  const tools = { ...trace, steps: [{ kind: "tool", status: "completed" }] };
+  assert.equal(summarizeExecutionTrace(completed, tools, 5_000, options), "Used 1 tool · 4s");
+  assert.equal(summarizeExecutionTrace(completed, tools, 5_000, { ...options, includeDuration: false }), "Used 1 tool");
+  // The same trace can render in either locale without modifying persisted execution data.
+  assert.equal(summarizeExecutionTrace(completed, tools, 5_000), "调用 1 个工具 · 4 秒");
+  const multipleTools = { ...tools, steps: [...tools.steps, { kind: "mcp", status: "completed" }, { kind: "plan", status: "completed" }] };
+  assert.equal(summarizeExecutionTrace(completed, multipleTools, 5_000, options), "Used 3 tools · 4s");
+
+  assert.equal(summarizeExecutionTrace(completed, thinking, 5_000, options), "Thought for 4s");
+  assert.equal(summarizeExecutionTrace(completed, thinking, 5_000, { ...options, includeDuration: false }), "Thought process");
+  assert.equal(summarizeExecutionTrace(completed, trace, 5_000, options), "Execution · 4s");
+});
+
+test("English execution summaries keep command, file, search, and approval counts distinct", () => {
+  const options = { translate: (_zh, english) => english, includeDuration: false };
+  const run = { status: "completed" };
+  const trace = { steps: [
+    { kind: "command" },
+    { kind: "file_change", files: [{ path: "a.ts" }, { path: "b.ts" }] },
+    { kind: "file_read" },
+    { kind: "image_view" },
+    { kind: "web_search" },
+    { kind: "approval", approvalStatus: "approved" },
+    { kind: "approval", approvalStatus: "rejected" },
+  ] };
+  assert.equal(summarizeExecutionTrace(run, trace, undefined, options),
+    "Ran 1 command · Changed 2 files · Read 1 file · Viewed 1 image · Searched the web 1 time · 1 approved, 1 rejected");
+  for (const [approvalStatus, expected] of [["approved", "1 approved"], ["rejected", "1 rejected"], ["expired", "1 approval expired"]]) {
+    assert.equal(summarizeExecutionTrace(run, { steps: [{ kind: "approval", approvalStatus }] }, undefined, options), expected);
+  }
+});
+
+test("native trace titles translate generic tool activity and thinking without changing tool content", () => {
+  const en = (_zh, english) => english;
+  const tool = {
+    id: "review-orders",
+    name: "review_orders",
+    label: "Reviewing customer orders",
+    status: "running",
+    input: "Customer orders for May",
+    output: "Three orders need review",
+    order: 2,
+  };
+  const run = {
+    id: "run-review",
+    status: "running",
+    phase: "tool",
+    createdAt: 1_000,
+    updatedAt: 1_500,
+    tools: [tool],
+    thinking: [{ id: 1, detail: "Review the provided figures.", order: 1, startedAt: 1_000, finishedAt: 1_100 }],
+    artifacts: [],
+  };
+  const trace = buildRunExecutionTrace(run, undefined, undefined, { translate: en });
+  assert.equal(trace.steps[0].title, "Thought process");
+  assert.equal(trace.steps[0].detail, "Review the provided figures.");
+  assert.equal(trace.steps[1].title, "Calling Reviewing customer orders");
+  assert.equal(trace.steps[1].input, tool.input);
+  assert.equal(trace.steps[1].output, tool.output);
+  assert.equal(summarizeExecutionTrace(run, trace, 2_000, { translate: en }), "Calling Reviewing customer orders…");
+  assert.equal(buildRunExecutionTrace(run).steps[1].title, "正在调用 Reviewing customer orders");
+  assert.equal(classifyToolExecution({ ...tool, status: "failed" }, 2, en).title, "Reviewing customer orders failed");
+
+  const liveThought = buildRunExecutionTrace({ ...run, tools: [], phase: "thinking", thinking: [], draftText: "Checking the source." }, undefined, undefined, { translate: en });
+  assert.equal(liveThought.steps[0].title, "Thinking");
+
+  const logs = [{
+    seq: 1,
+    stream: "stdout",
+    line: JSON.stringify({ type: "assistant", message: { content: [
+      { type: "thinking", thinking: "Review the provided figures." },
+      { type: "tool_use", id: "review-orders", name: "review_orders", input: { month: "May" } },
+    ] } }),
+  }];
+  const fallback = buildRunExecutionTrace({ ...run, tools: [], thinking: [] }, logs, undefined, { translate: en });
+  assert.equal(fallback.steps[0].title, "Thought process");
+  assert.match(fallback.steps[1].title, /^Calling review_orders/);
+  assert.equal(fallback.steps[0].detail, "Review the provided figures.");
 });
 
 test("CliProcessAdapter emits structured thinking, failed tool status, and usage, and AgentStore persists them cleanly", async () => {
