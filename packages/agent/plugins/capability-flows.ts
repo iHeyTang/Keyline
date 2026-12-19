@@ -4,7 +4,7 @@ import type { SignalFlowStore } from "../signal-flow-store.ts";
 import { isRecord, requireCapability as check } from "./capability-manifest.ts";
 
 const fixed = (s: unknown): s is string => typeof s === "string" && /^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,239}$/.test(s);
-const templateFields = /\{\{\s*(?:title|summary|url|payload\.(?:externalMessageId|externalChatId|text|timestamp))\s*\}\}/g;
+const templateFields = /\{\{\s*(?:title|summary|url|payload\.(?:externalMessageId|externalChatId|resourceId|text|timestamp))\s*\}\}/g;
 
 export function isPluginTarget(t: SignalTargetConfig): t is Extract<SignalTargetConfig, { actionType: "plugin_action" }> {
   return t?.kind === "execute_action" && t.actionType === "plugin_action";

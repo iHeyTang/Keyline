@@ -1734,7 +1734,8 @@ export class ConnectorManager {
             .find((l) => Boolean(l.externalTitle?.trim()))
             ?.externalTitle?.trim();
         await this.deps.onInboundEventObserved({
-          ...(event.sourceId ? { sourceId: event.sourceId, filters: event.filters } : {}),
+          ...(event.sourceId ? { sourceId: event.sourceId, filters: event.filters,
+            ...(event.resourceId ? {resourceId: event.resourceId} : {}) } : {}),
           ...(receipt?.flowDelivery ? { flowDelivery: receipt.flowDelivery } : {}),
           externalEventId: event.externalEventId,
           platform: event.platform,
