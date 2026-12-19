@@ -1,3 +1,5 @@
+import { buildFeishuApprovalCard } from "./feishu-approval-card.ts";
+import { buildFeishuMatterHandoffCard } from "./feishu-handoff-card.ts";
 import {
   decodePbbp2Frame,
   encodePbbp2Frame,
@@ -49,7 +51,9 @@ function normalizeDomain(domain?: string): string {
   return raw.replace(/\/+$/, "");
 }
 
-function getAppCredentials(ctx: ConnectorPluginContext): { appId: string; appSecret: string; domain: string } {
+type FeishuAuthContext = Pick<ConnectorPluginContext,"endpoint"|"secrets">;
+
+function getAppCredentials(ctx: FeishuAuthContext): { appId: string; appSecret: string; domain: string } {
   const appId = (ctx.secrets.appId || ctx.endpoint.externalAppId || "").trim();
   const appSecret = (ctx.secrets.appSecret || "").trim();
   const domain = normalizeDomain(ctx.endpoint.config.domain);
@@ -59,7 +63,7 @@ function getAppCredentials(ctx: ConnectorPluginContext): { appId: string; appSec
   return { appId, appSecret, domain };
 }
 
-function invalidateTenantAccessToken(ctx: ConnectorPluginContext): void {
+function invalidateTenantAccessToken(ctx: FeishuAuthContext): void {
   try {
     const { appId, domain } = getAppCredentials(ctx);
     tokenCache.delete(`${domain}::${appId}`);
@@ -68,7 +72,7 @@ function invalidateTenantAccessToken(ctx: ConnectorPluginContext): void {
   }
 }
 
-async function fetchTenantAccessToken(ctx: ConnectorPluginContext, forceRefresh = false): Promise<string> {
+async function fetchTenantAccessToken(ctx: FeishuAuthContext, forceRefresh = false): Promise<string> {
   const { appId, appSecret, domain } = getAppCredentials(ctx);
   const cacheKey = `${domain}::${appId}`;
   if (!forceRefresh) {
@@ -793,7 +797,58 @@ export function parseFeishuCardActionEvent(
   };
 }
 
+export async function downloadFeishuAttachment(
+  ctx: FeishuAuthContext,
+  attachment: InboundAttachment,
+  byteLimit = MAX_CONNECTOR_MEDIA_BYTES,
+): Promise<DownloadedAttachment | null> {
+  const mediaKey = attachment.externalMediaKey?.trim();
+  const messageId = attachment.messageId?.trim();
+  if (!mediaKey || !messageId) return null;
+  try {
+    const { domain } = getAppCredentials(ctx);
+    const resourceType = attachment.metadata?.resourceType === "image" || attachment.kind === "image"
+      ? "image"
+      : "file";
+    const resourceUrl = `${domain}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(mediaKey)}?type=${encodeURIComponent(resourceType)}`;
+    let token = await fetchTenantAccessToken(ctx);
+    let res = await fetch(resourceUrl, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok && (res.status === 400 || res.status === 401 || res.status === 403)) {
+      const errPayload = await res.clone().json().catch(() => null) as { code?: unknown } | null;
+      if (isRetryableFeishuAuthCode(errPayload?.code) || res.status === 401) {
+        invalidateTenantAccessToken(ctx);
+        token = await fetchTenantAccessToken(ctx, true);
+        res = await fetch(resourceUrl, {
+          headers: { authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+      }
+    }
+    if (!res.ok) return null;
+    const buf = await readBoundedResponseBuffer(res, byteLimit);
+    if (buf.byteLength === 0) return null;
+    const mime = detectMimeFromBuffer(buf, attachment.name, res.headers.get("content-type") ?? undefined, attachment.mime);
+    const name = defaultAttachmentName(attachment.kind, mime, attachment.name);
+    return {
+      name,
+      mime,
+      base64: buf.toString("base64"),
+      sizeBytes: buf.byteLength,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const feishuPlugin: ConnectorPlugin = {
+  remoteCards: {
+    approval: buildFeishuApprovalCard,
+    handoff: buildFeishuMatterHandoffCard,
+    isMessageId: id => !id.startsWith("feishu-"),
+  },
   platform: "feishu",
   label: "飞书 / Lark",
   capabilities: {
@@ -1319,49 +1374,8 @@ export const feishuPlugin: ConnectorPlugin = {
     }
   },
 
-  async downloadAttachment(
-    ctx: ConnectorPluginContext,
-    attachment: InboundAttachment,
-  ): Promise<DownloadedAttachment | null> {
-    const mediaKey = attachment.externalMediaKey?.trim();
-    const messageId = attachment.messageId?.trim();
-    if (!mediaKey || !messageId) return null;
-    try {
-      const { domain } = getAppCredentials(ctx);
-      const resourceType = attachment.metadata?.resourceType === "image" || attachment.kind === "image"
-        ? "image"
-        : "file";
-      const resourceUrl = `${domain}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(mediaKey)}?type=${encodeURIComponent(resourceType)}`;
-      let token = await fetchTenantAccessToken(ctx);
-      let res = await fetch(resourceUrl, {
-        headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok && (res.status === 400 || res.status === 401 || res.status === 403)) {
-        const errPayload = await res.clone().json().catch(() => null) as { code?: unknown } | null;
-        if (isRetryableFeishuAuthCode(errPayload?.code) || res.status === 401) {
-          invalidateTenantAccessToken(ctx);
-          token = await fetchTenantAccessToken(ctx, true);
-          res = await fetch(resourceUrl, {
-            headers: { authorization: `Bearer ${token}` },
-            signal: AbortSignal.timeout(20_000),
-          });
-        }
-      }
-      if (!res.ok) return null;
-      const buf = await readBoundedResponseBuffer(res, MAX_CONNECTOR_MEDIA_BYTES);
-      if (buf.byteLength === 0) return null;
-      const mime = detectMimeFromBuffer(buf, attachment.name, res.headers.get("content-type") ?? undefined, attachment.mime);
-      const name = defaultAttachmentName(attachment.kind, mime, attachment.name);
-      return {
-        name,
-        mime,
-        base64: buf.toString("base64"),
-        sizeBytes: buf.byteLength,
-      };
-    } catch {
-      return null;
-    }
+  downloadAttachment(ctx,attachment) {
+    return downloadFeishuAttachment(ctx,attachment);
   },
 
   async fetchMessage(ctx, externalMessageId, options) {

@@ -50,7 +50,8 @@ test("v1 upgrades retain the existing platform through a restart and downgrade",
   const unsafe = structuredClone(capability);
   delete unsafe.contributes.actions[0].risk;
   assert.throws(() => validateKeylinePluginManifest(unsafe),/风险/);
-  assert.throws(() => validateKeylinePluginManifest({...capability,schemaVersion:3}),/升级/);
+  assert.equal(validateKeylinePluginManifest({...capability,schemaVersion:3}).schemaVersion,3);
+  assert.throws(() => validateKeylinePluginManifest({...capability,schemaVersion:4}),/升级/);
   assert.equal(validateKeylinePluginManifest({...capability,schemaVersion:1}).contributes.actions,undefined);
 });
 

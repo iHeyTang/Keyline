@@ -8,7 +8,10 @@ import { computeSignalFingerprint, interpolateSignalParams } from "./signal-flow
 import type { SignalFlowStore } from "./signal-flow-store.ts";
 import type { StagedActionStore } from "./staged-action-store.ts";
 
-export interface StagedActionExecutorDeps {
+import { dispatchBundledAction, type BundledStagedDeps } from "./connectors/plugins/bundled-workflows.ts";
+
+export interface StagedActionExecutorDeps extends BundledStagedDeps {
+  managesProvider?: (slug:string, agentId:string) => boolean;
   store: StagedActionStore;
   signalStore?: SignalFlowStore;
   applyWorkspaceDraft: (params: { matterId: string; paths?: string[] }) => Promise<Record<string, unknown>>;
@@ -19,28 +22,6 @@ export interface StagedActionExecutorDeps {
     body?: string;
     baseBranch?: string;
   }) => Promise<{ branchName: string; prUrl: string; prNumber?: number; alreadyExisted?: boolean }>;
-  updateFeishuBitableRecord: (params: {
-    endpointId?: string;
-    agentId?: string;
-    urlOrToken: string;
-    tableId?: string;
-    recordId: string;
-    fields: Record<string, unknown>;
-  }) => Promise<{ ok: boolean; fields?: Record<string, unknown>; recordUrl?: string; error?: string }>;
-  createFeishuBitableRecord: (params: {
-    endpointId?: string;
-    agentId?: string;
-    urlOrToken: string;
-    tableId?: string;
-    fields: Record<string, unknown>;
-  }) => Promise<{ ok: boolean; recordId?: string; fields?: Record<string, unknown>; recordUrl?: string; error?: string }>;
-  createFeishuDocComment: (params: {
-    endpointId?: string;
-    agentId?: string;
-    urlOrToken: string;
-    fileType?: "doc" | "docx" | "sheet" | "file" | "slides";
-    content: string;
-  }) => Promise<{ ok: boolean; commentId?: string; error?: string }>;
   sendConnectorReply: (params: {
     endpointId?: string;
     bindingId?: string;
@@ -230,6 +211,8 @@ export class StagedActionExecutor {
     action: StagedActionRecord,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
+    const extension = dispatchBundledAction(action, params, this.deps, {asRecord, asString, computeSignalFingerprint});
+    if (extension) return extension;
     switch (action.actionType) {
       case "workspace_apply": {
         const matterId = asString(params.matterId) || action.matterId || "";
@@ -251,81 +234,6 @@ export class StagedActionExecutor {
           ...(asString(params.baseBranch) ? { baseBranch: asString(params.baseBranch) } : {}),
         });
         return { ...pr };
-      }
-
-      case "feishu_bitable_update": {
-        const urlOrToken = asString(params.urlOrToken) || asString(params.appToken);
-        const recordId = asString(params.recordId);
-        const fields = asRecord(params.fields);
-        if (!urlOrToken || !recordId || Object.keys(fields).length === 0) {
-          throw new Error("更新飞书表格需要 urlOrToken/appToken、recordId 和至少一个 fields 字段。");
-        }
-        const res = await this.deps.updateFeishuBitableRecord({
-          ...(asString(params.endpointId) ? { endpointId: asString(params.endpointId) } : {}),
-          ...(action.agentId ? { agentId: action.agentId } : {}),
-          urlOrToken,
-          ...(asString(params.tableId) ? { tableId: asString(params.tableId) } : {}),
-          recordId,
-          fields,
-        });
-        if (!res.ok) throw new Error(res.error || "更新飞书多维表格记录失败。");
-        // Self-echo suppression: record updated fields fingerprint in Entity State Ledger!
-        if (this.deps.signalStore && action.signalSourceId && action.signalEntityKey && res.fields) {
-          this.deps.signalStore.recordSelfWrite(
-            action.signalSourceId,
-            action.signalEntityKey,
-            computeSignalFingerprint(res.fields),
-          );
-        }
-        return {
-          ok: true,
-          recordId,
-          ...(res.fields ? { fields: res.fields } : {}),
-          ...(res.recordUrl ? { recordUrl: res.recordUrl } : {}),
-        };
-      }
-
-      case "feishu_bitable_create": {
-        const urlOrToken = asString(params.urlOrToken) || asString(params.appToken);
-        const fields = asRecord(params.fields);
-        if (!urlOrToken || Object.keys(fields).length === 0) {
-          throw new Error("新增飞书表格记录需要 urlOrToken/appToken 和 fields 字段。");
-        }
-        const res = await this.deps.createFeishuBitableRecord({
-          ...(asString(params.endpointId) ? { endpointId: asString(params.endpointId) } : {}),
-          ...(action.agentId ? { agentId: action.agentId } : {}),
-          urlOrToken,
-          ...(asString(params.tableId) ? { tableId: asString(params.tableId) } : {}),
-          fields,
-        });
-        if (!res.ok) throw new Error(res.error || "新增飞书多维表格记录失败。");
-        return {
-          ok: true,
-          ...(res.recordId ? { recordId: res.recordId } : {}),
-          ...(res.fields ? { fields: res.fields } : {}),
-          ...(res.recordUrl ? { recordUrl: res.recordUrl } : {}),
-        };
-      }
-
-      case "feishu_doc_comment": {
-        const urlOrToken = asString(params.urlOrToken);
-        const content = asString(params.content);
-        if (!urlOrToken || !content) {
-          throw new Error("飞书文档评论需要 urlOrToken 和 content。");
-        }
-        const rawFt = asString(params.fileType);
-        const fileType = (["doc", "docx", "sheet", "file", "slides"] as const).includes(rawFt as never)
-          ? (rawFt as "doc" | "docx" | "sheet" | "file" | "slides")
-          : undefined;
-        const res = await this.deps.createFeishuDocComment({
-          ...(asString(params.endpointId) ? { endpointId: asString(params.endpointId) } : {}),
-          ...(action.agentId ? { agentId: action.agentId } : {}),
-          urlOrToken,
-          ...(fileType ? { fileType } : {}),
-          content,
-        });
-        if (!res.ok) throw new Error(res.error || "发表飞书文档评论失败。");
-        return { ok: true, ...(res.commentId ? { commentId: res.commentId } : {}) };
       }
 
       case "connector_reply": {
@@ -397,6 +305,7 @@ export class StagedActionExecutor {
         });
         return { ok: true, output: ran.output, outputText: ran.outputText };
       }
+      default: throw new Error("此操作尚未接入当前执行器。");
     }
   }
 }

@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, 
 import { delimiter, dirname, extname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { redactSecretText } from "../micro-tool-runner.ts";
+import { resourceId as canonicalResourceId } from "../plugins/resource-id.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxNetworkPolicy, type WrappedSandboxSpawn } from "../os-sandbox.ts";
 import { extendedEnv, resolveExecutable } from "../runtime-adapter.ts";
 import type {
@@ -1185,11 +1186,13 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
         source.id === sourceId && source.delivery.includes("webhook")));
   }
 
-  get usesCapabilityAccounts() { return this.manifest.schemaVersion === 2; }
+  get usesCapabilityAccounts() { return this.manifest.schemaVersion >= 2; }
 
   async readWebhookEvent(ctx: ConnectorPluginContext, sourceId: string, resourceId: string, onUnavailable?:()=>void) {
     const source = this.eventSources().find(e => e.id === sourceId);
     if (!source?.delivery.includes("webhook")) throw new Error("未声明的事件来源。");
+    const resource = this.manifest.contributes.resources?.find(r => r.id === source.resource);
+    if (resource?.idFormat) resourceId = canonicalResourceId(resourceId, resource);
     // Older v2 packages expect the action's declared resource key on event.read.
     const legacyKey = !source.actionId && this.manifest.contributes.actions?.find(a =>
       a.resource === source.resource && a.risk === "read" && a.expose.includes("automation"))?.resourceKey;
@@ -1202,7 +1205,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     }
     const event = sanitizeInboundEvent(response?.event, this.platform, ctx.endpoint.id);
     if (!event || event.sourceKind !== "feed" || (event.sourceId && event.sourceId !== sourceId)
-        || (event.resourceId && event.resourceId !== resourceId)) throw new Error("业务事件的来源或对象不匹配。");
+        || (event.resourceId && canonicalResourceId(event.resourceId, resource) !== resourceId)) throw new Error("业务事件的来源或对象不匹配。");
     return { ...event, sourceId, resourceId };
   }
 
@@ -1355,7 +1358,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       cursors?: Record<string, string>;
     }>(ctx, "poll", {
       cursor: ctx.getCursor("poll_cursor"),
-      ...(this.manifest.schemaVersion === 2 ? { pageCursor: ctx.getCursor("poll_page") } : {}),
+      ...(this.manifest.schemaVersion >= 2 ? { pageCursor: ctx.getCursor("poll_page") } : {}),
     }, 30_000);
     if (res?.cursors && typeof res.cursors === "object") {
       for (const [k, v] of Object.entries(res.cursors)) {
@@ -1366,7 +1369,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     const events: NormalizedInboundEvent[] = [];
     for (const raw of rawEvents) {
       const sanitized = sanitizeInboundEvent(raw, this.platform, ctx.endpoint.id);
-      if (sanitized && sanitized.sourceKind === "feed" && this.manifest.schemaVersion === 2) {
+      if (sanitized && sanitized.sourceKind === "feed" && this.manifest.schemaVersion >= 2) {
         const eligible = this.eventSources().filter(e => e.delivery.includes("poll"));
         if (!sanitized.sourceId && eligible.length === 1) sanitized.sourceId = eligible[0].id;
         if ((sanitized.sourceId || eligible.length) && !eligible.some(e => e.id === sanitized.sourceId)) {
@@ -1374,7 +1377,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
         }
       }
       if (sanitized) events.push(sanitized);
-      else if (this.manifest.schemaVersion === 2) throw new Error("连接器返回无效的轮询事件，未推进游标。");
+      else if (this.manifest.schemaVersion >= 2) throw new Error("连接器返回无效的轮询事件，未推进游标。");
     }
     return events;
   }

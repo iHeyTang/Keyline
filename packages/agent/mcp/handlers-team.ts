@@ -1337,8 +1337,11 @@ export async function handleTeamMcpTool(
           monthlyBudgetUsd: latestAgent.monthlyBudgetUsd,
           sortOrder: latestAgent.sortOrder,
         });
-        grant.agent = persistedAgent;
         ctx.refreshRunGrantAgent(grant.runId, persistedAgent);
+        // Direct handler callers may not have an entry in the live token map.
+        grant.agent = grant.agent.executionSafetyMode === "readonly"
+          ? { ...persistedAgent, executionSafetyMode: "readonly" }
+          : persistedAgent;
         const autoUnlockSets = capabilityToUnlockedToolsets(capability);
         if (autoUnlockSets.length > 0) {
           grant.unlockedToolsets ??= new Set();

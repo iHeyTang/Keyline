@@ -2598,6 +2598,8 @@ export type SignalAutonomyLevel = "L1_readonly" | "L2_isolated_work" | "L3_draft
 
 /** Static authority selected by a local user. Only paramsTemplate is interpolated. */
 export interface SignalPluginBinding {
+  /** Absent keeps the existing read/receipt-only behavior. */
+  delivery?: "summary" | "matter";
   sourceId?: string;
   filters?: Record<string, string>;
   slug: string;
@@ -3253,6 +3255,9 @@ export interface DetachedBrokerRunState {
   timeoutMs: number;
   idleTimeoutMs?: number;
   mcpGrant?: BrokerMcpGrantSnapshot;
+  /** A files-only provider may have an owner skill mount without an MCP token. */
+  externalTrustScope?: ConnectorTrustScope;
+  pluginToolDigest?: string;
   adapterState: BrokerAdapterAttachState;
 }
 

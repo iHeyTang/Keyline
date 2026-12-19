@@ -232,6 +232,20 @@ function PluginAccounts(props: AppProps) {
         </button>
       )}
       {!plugin.identities.length && <p>{tr("请先连接账号，再选择操作。", "Connect an account to choose an action.")}</p>}
+      {props.grantsOnly && props.agentId && !!plugin.pendingActions?.length && (
+        <small>{tr("备份中的操作需要在本机核对账号并重新授权。", "Verify the account and grant restored actions again on this device.")} {plugin.pendingActions.map(id => plugin.actions.find(a=>a.id===id)?.title ?? id).join(" · ")}
+          <button type="button" onClick={()=>run(async()=>{await capabilities.dismissReminders(plugin.slug,props.agentId!);})}>
+            {tr("清除此插件的提醒","Dismiss reminders for this plugin")}
+          </button>
+        </small>
+      )}
+      {props.grantsOnly && props.agentId && plugin.replacesLegacyAccess !== undefined && (
+        <small>{plugin.replacesLegacyAccess
+          ? tr("此伙伴已按操作授权。撤销后不会恢复旧工具，需重新授权才能继续使用。",
+              "This partner uses per-action access. Revoking access will not re-enable legacy tools. Grant an action again to resume.")
+          : tr("首次授权后，此伙伴将只使用已授权的插件操作，原有账号和会话保留。",
+              "After the first grant, this partner will use only authorized plugin actions. Accounts and conversations are preserved.")}</small>
+      )}
       {props.grantsOnly && props.agentId && !!plugin.skillChoices?.length && (
         <details className="kl-cap-stack">
           <summary>{tr("配套技能 · {n}","Included skills · {n}",{n:plugin.skillChoices.length})}</summary>

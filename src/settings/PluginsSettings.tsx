@@ -1178,6 +1178,12 @@ export function PluginsSettings({
               </div>
 
               <p className="kplugin-review-desc">{importPreview.tagline}</p>
+              {importPreview.publisherFingerprint && (
+                <p className="kplugin-review-desc" style={{overflowWrap:"anywhere"}}>
+                  {tr("签名已验证。首次安装请向发布者核对公钥指纹。", "Valid signature. On first install, check the key fingerprint with the publisher.")}
+                  {" "}<code>{importPreview.publisherFingerprint}</code>
+                </p>
+              )}
               {!!importPreview.addedPermissions?.length && (
                 <p role="alert" className="kplugin-callout" data-tone="warning">
                   {tr("确认升级将新增以下权限", "Approving this upgrade adds the following permissions")}

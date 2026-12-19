@@ -215,7 +215,7 @@ export function deriveAutomationTaskSource(
   if (ghMatch?.[1]) {
     return { kind: "github_watcher", ruleId: ghMatch[1] };
   }
-  const sflowMatch = req.match(/^sflow:(flow:[^:]+|[^:]+):/);
+  const sflowMatch = req.match(/^sflow:(flow:plugin:[a-f0-9]{64}|flow:[^:]+|[^:]+):/);
   if (sflowMatch?.[1]) {
     return { kind: "signal_flow", ruleId: sflowMatch[1] };
   }

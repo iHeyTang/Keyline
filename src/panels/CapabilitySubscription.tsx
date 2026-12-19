@@ -114,11 +114,16 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [filters,setFilters] = useState<Record<string,string>>({});
+  const [delivery, setDelivery] = useState<"summary" | "matter">();
   const { slug, endpointId, agentId, channelId, actionId, sourceId } = target;
   useEffect(() => {
     let live = true;
+    setActive(undefined);
+    setError("");
+    setDelivery(undefined);
+    setFilters({});
     capabilities.flowStatus({ slug, endpointId, agentId, channelId, actionId, sourceId })
-      .then((r) => { if (live) { setActive(r.enabled); setFilters(r.filters ?? {}); } })
+      .then((r) => { if (live) { setActive(r.enabled); setFilters(r.filters ?? {}); setDelivery(r.delivery); } })
       .catch((e) => { if (live) setError(String(e)); });
     return () => { live = false; };
   }, [slug, endpointId, agentId, channelId, actionId, sourceId]);
@@ -129,7 +134,7 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
     setPending(true);
     try {
       const result = await capabilities.setFlow(target, !active, title,
-        Object.fromEntries(Object.entries(filters).filter(([,v]) => v.trim())));
+        Object.fromEntries(Object.entries(filters).filter(([,v]) => v.trim())), delivery);
       setActive(result.enabled);
     } catch (failure) {
       setError(String(failure));
@@ -142,6 +147,21 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
     <section className="kl-cap-block">
       <strong>{title}</strong>
       <p>{tr("允许「{name}」自动读取符合条件的变更。留空表示不限。", "Allow {name} to read matching changes. Leave filters empty for all.", {name})}</p>
+      {event.changeDigest && <>
+        <label className="kl-cap-field">
+          {tr("变更处理", "Handle changes")}
+          <select value={delivery ?? ""} disabled={pending || active !== false}
+            onChange={e => setDelivery(e.target.value === "matter" ? "matter" : e.target.value === "summary" ? "summary" : undefined)}>
+            <option value="">{tr("只读取并保留回执", "Read and record only")}</option>
+            <option value="summary">{tr("在本地对话显示变更摘要", "Show a summary in the local chat")}</option>
+            <option value="matter">{tr("创建或更新关联事项", "Create or update a linked matter")}</option>
+          </select>
+        </label>
+        {delivery === "matter" && <small>{tr(
+          "每个对象首次匹配时创建只读事项，后续内容变更续接未结束的事项。每次处理可能消耗模型额度。",
+          "Create a read-only matter on the first match and update it on content changes while active. Each run may use model quota."
+        )}</small>}
+      </>}
       {event.filters?.map(field => (
         <label key={field.key} className="kl-cap-field">{field.title}
           <input disabled={pending || active} maxLength={240} value={filters[field.key] ?? ""}

@@ -1,4 +1,5 @@
 import { formatBrowserReference, type BrowserReference } from "./browser/references.ts";
+import { matchComposerSkill } from "./skill-names.ts";
 import { agentNamePinyinKeys } from "./agent-mention.ts";
 
 export type ComposerTriggerChar = "/" | "@" | "$";
@@ -335,11 +336,7 @@ export function parseLeadingSlashInput(
     return { kind: "builtin", command: builtin, body };
   }
 
-  const skill = skills.find(
-    (item) =>
-      item.id.trim().toLowerCase() === token
-      || item.name.trim().toLowerCase() === token,
-  );
+  const skill = matchComposerSkill(skills, token);
   if (skill) {
     return { kind: "skill", skill, body };
   }

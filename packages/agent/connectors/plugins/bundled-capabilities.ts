@@ -10,6 +10,8 @@ import { legacyFeishuGuidance } from "./feishu-guidance.ts";
 // Only trusted bundled providers can retire their own previous built-in guides.
 export interface LegacyConnectorGuidance {
   skillIds: readonly string[];
+  writableDirs?(store: ConnectorStore): string[];
+  ownsServer?(server:{id:string;args?:readonly string[]}): boolean;
   prompt(store: ConnectorStore, agent: AgentProfile, trustScope: ConnectorTrustScope): string[];
   turnPrompt(store: ConnectorStore, agent: AgentProfile, text: string): string | undefined;
 }

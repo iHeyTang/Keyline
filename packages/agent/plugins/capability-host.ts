@@ -1,3 +1,4 @@
+import { attachPluginPreferences } from "./capability-preferences.ts";
 import { SkillMounts } from "./skill-mounts.ts";
 import { RemoteTools } from "./remote-tools.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -10,6 +11,7 @@ import type { KeylinePluginRegistry } from "./plugin-registry.ts";
 import type { KeylinePluginManifest } from "./types.ts";
 import type { CapabilityAccount, CapabilityDeclarations, CapabilityIdentity, CapabilityInput, CapabilityReceipt } from "./capability-types.ts";
 import { bundledCapabilityProviders } from "../connectors/plugins/bundled-capabilities.ts";
+import { resourceId } from "./resource-id.ts";
 import { mcpRecovery, mcpPreview } from "./capability-mcp-plan.ts";
 import { CapabilityRuntime, type CapabilityScope, type CapabilityBinding } from "./capability-runtime.ts";
 import { CapabilityMcp, type McpAccount } from "./capability-mcp.ts";
@@ -41,12 +43,13 @@ function mcpKey(a:McpAccount) {
 
 export class CapabilityHost {
   readonly runtime: CapabilityRuntime;
-  readonly mounts = new SkillMounts();
+  readonly mounts = new SkillMounts(this);
   private deps: Dependencies;
   private readonly identities = new Map<string,CapabilityIdentity>();
   private readonly views = new Map<string,{endpointId:string;url:string;scope:string;resource?:unknown}>();
   private cache?: CapabilityBinding[];
   private remote:RemoteTools;
+  private detachPreferences:()=>void;
 
   constructor(deps: Dependencies) {
     this.deps = deps;
@@ -60,6 +63,7 @@ export class CapabilityHost {
       },
       checkWrite:(r,subject) => this.checkWrite(r,subject), onChange:deps.onChange,
     });
+    this.detachPreferences = attachPluginPreferences(deps.store,this.runtime,()=>this.mounts.refresh());
     void this.rescan().catch(() => {});
   }
 
@@ -224,21 +228,24 @@ export class CapabilityHost {
 
   // Base compatibility on grants, independent of individual skill switches.
   // Turning off a guide must not restore the previous CLI instructions.
+  managesProvider(slug:string, agentId:string) {
+    return this.runtime.managesLegacy(slug, agentId);
+  }
+
   legacyContext(s?: CapabilityScope) {
-    const active = new Set(s ? this.listTools(s).map(t => t.pluginSlug) : []);
     const hidden = new Set<string>();
     const guides = bundledCapabilityProviders.flatMap(({ slug, legacy }) => {
       if (!legacy) return [];
-      if (!active.has(slug)) return [legacy];
+      if (!s?.agentId || !this.managesProvider(slug,s.agentId)) return [legacy];
       for (const id of legacy.skillIds) hidden.add(id);
       return [];
     });
     return { hidden, guides };
   }
 
-  listSkills(s:CapabilityScope, readOnly=false) {
+  listSkills(s:CapabilityScope, readOnly=false, draftProjectId?: string) {
     if (!s.agentId || !(s.channelId || s.taskId) || !this.safeScope(s)) return [];
-    const tools = this.runtime.tools(s).filter(t=>!readOnly || t.tool.riskLevel==="read");
+    const tools = this.availableTools(s,draftProjectId).filter(t=>!readOnly || t.tool.riskLevel==="read");
     return [...new Set(tools.map(t=>t.pluginSlug))].flatMap(slug=>{
       const granted = tools.filter(t=>t.pluginSlug===slug);
       return this.sources(slug).filter(skill=>this.runtime.skillEnabled(slug,skill.id,s.agentId!) &&
@@ -289,9 +296,27 @@ export class CapabilityHost {
     return [lines.join("\n")];
   }
 
+  private availableTools(s:CapabilityScope, draftProjectId?: string) {
+    return this.runtime.tools(s,draftProjectId).filter(t=> this.remote.available(t.target.endpointId,s));
+  }
+
+  // Allow enough time for the server to finish and the local bridge to return its response.
+  toolTimeoutSeconds(s: CapabilityScope) {
+    const endpoints = new Set(this.listTools(s).map(t=>t.target.endpointId));
+    let limit = 600;
+    for (const {plugin} of this.bindings()) {
+      for (const identity of plugin.identities) {
+        if (!endpoints.has(identity.endpointId)) continue;
+        const seconds = plugin.accounts.find(a=>a.id===identity.account)?.mcpTimeoutSeconds;
+        if (seconds) limit = Math.max(limit, seconds + 30);
+      }
+    }
+    return limit;
+  }
+
   listTools(s:CapabilityScope) {
     if (!this.safeScope(s)) return [];
-    const tools = this.runtime.tools(s);
+    const tools = this.availableTools(s);
     const added = new Set<string>();
     for (const item of [...tools]) {
       const {slug,endpointId,actionId} = item.target;
@@ -320,13 +345,13 @@ export class CapabilityHost {
   }
 
   // A bundled provider may adopt a legacy tool once the owner enables its
-  // managed write policy. Unmigrated main/v1 sessions keep their original API.
+  // first managed action. Unmigrated main/v1 sessions keep their original API.
   legacyAction(name:string,args:CapabilityInput,context:CapabilityInput) {
     const s = scope(context);
     if (!s.agentId) return;
     for (const binding of this.bindings()) {
       const slug = binding.plugin.slug;
-      if (!binding.legacyAction || !this.runtime.managesWrites(slug,s.agentId)) continue;
+      if (!binding.legacyAction || !this.managesProvider(slug,s.agentId)) continue;
       const mapped = binding.legacyAction(name,args);
       if (!mapped) continue;
       check((s.taskId || s.channelId) && this.safeScope(s),"请在原伙伴的本地会话中确认此操作");
@@ -350,6 +375,7 @@ export class CapabilityHost {
     check(action && plugin?.identities.some(i => i.account === action.account && i.connected && i.endpointId === endpointId) &&
       plugin.eventSources.filter(event => event.resource === action.resource &&
         (!target.sourceId || event.id === target.sourceId) && (!event.actionId || event.actionId === action.id) &&
+        (!target.delivery || (action.risk === "read" && event.changeDigest && event.actionId === action.id)) &&
         Object.keys(target.filters ?? {}).every(key => event.filters?.some(f => f.key === key))).length === 1,
       "缺少唯一匹配的业务事件声明");
     check(this.runtime.list({agentId,channelId}).grants.some(g => g.slug === slug && g.agentId === agentId &&
@@ -359,7 +385,9 @@ export class CapabilityHost {
   async automate(target:SignalPluginBinding,input:CapabilityInput,requestId:string,endpointId:string,platform:string) {
     check(endpointId === target.endpointId,"自动化不可跨账号执行");
     this.authorizeFlow(target,platform);
-    return this.runtime.invoke(target,input,requestId,{agentId:target.agentId,channelId:target.channelId},"automation");
+    const receipt = await this.runtime.invoke(target,input,requestId,{agentId:target.agentId,channelId:target.channelId},"automation");
+    if (target.delivery) this.authorizeFlow(target,platform);
+    return receipt;
   }
 
   async handle(method:string, args:CapabilityInput) {
@@ -371,7 +399,17 @@ export class CapabilityHost {
           const plugin = this.bindings().find(b => b.plugin.slug === args.slug)?.plugin;
           const source = plugin?.eventSources.find(e => e.id === args.sourceId && e.actionId === args.actionId);
           check(source?.paramsTemplate,"缺少插件声明的事件模板");
-          args = {...args, paramsTemplate:source.paramsTemplate};
+          const resource = plugin?.resources.find(r => r.id === source.resource);
+          const filters = isRecord(args.filters) ? { ...args.filters } : args.filters;
+          if (isRecord(filters)) {
+            for (const field of source.filters ?? []) {
+              const value = text(filters[field.key]);
+              if (value && field.idFormat) {
+                filters[field.key] = resourceId(value, {idFormat:field.idFormat, hosts:resource?.hosts});
+              }
+            }
+          }
+          args = {...args, filters, paramsTemplate:source.paramsTemplate};
         }
         return handleCapabilityFlow(this.deps.store.signalFlows,method,args,(target,platform) => this.authorizeFlow(target,platform));
       case "plugin_capability_list": {
@@ -379,6 +417,11 @@ export class CapabilityHost {
         const snapshot = this.runtime.list(s);
         snapshot.plugins = snapshot.plugins.map(plugin => {
           const sources = this.sources(plugin.slug);
+          const pendingActions = s.agentId ? this.runtime.pendingActions(plugin.slug,s.agentId) : [];
+          if (pendingActions.length) plugin = {...plugin,pendingActions};
+          if (s.agentId && bundledCapabilityProviders.some(p=>p.slug===plugin.slug && p.legacy)) {
+            plugin = {...plugin, replacesLegacyAccess:this.managesProvider(plugin.slug,s.agentId)};
+          }
           return !sources.length ? plugin : {...plugin,skillChoices:sources.map(({id,title,description,actionIds}) =>
             ({id,title,description,actionIds,enabled:!s.agentId || this.runtime.skillEnabled(plugin.slug,id,s.agentId)}))};
         });
@@ -395,12 +438,18 @@ export class CapabilityHost {
         }
         return snapshot;
       }
+      case "plugin_capability_dismiss_reminders": {
+        const slug = id(args.slug), agentId = id(args.agentId);
+        this.deps.store.workspace.getAgent(agentId);
+        this.runtime.dismissPendingActions(slug,agentId);
+        return {ok:true};
+      }
       case "plugin_capability_skill": {
         const slug = id(args.slug), agentId = id(args.agentId), skillId = id(args.skillId);
         this.deps.store.workspace.getAgent(agentId);
         check(typeof args.enabled === "boolean" && this.sources(slug).some(s=>s.id===skillId),"技能不存在或插件已停用");
         const result = this.runtime.setSkillEnabled(slug,skillId,agentId,args.enabled);
-        if (!args.enabled) this.mounts.refresh(this,agentId);
+        this.mounts.refresh(agentId);
         return result;
       }
       case "plugin_capability_grant": {
@@ -410,7 +459,7 @@ export class CapabilityHost {
           slug:id(args.slug),endpointId:id(args.endpointId),actionId:id(args.actionId),agentId,
           projectId:text(args.projectId),resourceId:text(args.resourceId),
         },args.enabled === true);
-        if (!args.enabled) this.mounts.refresh(this,agentId);
+        this.mounts.refresh(agentId);
         return result;
       }
       case "plugin_capability_invoke":
@@ -460,7 +509,7 @@ export class CapabilityHost {
         const prior = this.identities.get(mcpKey(account));
         if (prior) this.runtime.invalidate(slug,prior.endpointId);
         this.identities.delete(mcpKey(account));
-        this.mounts.refresh(this,undefined,slug);
+        this.mounts.refresh(undefined,slug);
         await this.deps.mcp.disconnect(account);
         return {};
       }
@@ -479,7 +528,7 @@ export class CapabilityHost {
     this.cache = undefined;
     this.runtime.invalidate(manifest.slug,undefined,purge);
     this.remote.clear(manifest.slug);
-    this.mounts.refresh(this,undefined,manifest.slug);
+    this.mounts.refresh(undefined,manifest.slug);
     for (const a of manifest.contributes.accounts ?? []) {
       if (!a.mcpUrl) continue;
       const account = mcpAccount(manifest.slug,a);
@@ -513,7 +562,7 @@ export class CapabilityHost {
         if (identity.parentEndpointId === endpointId) this.runtime.invalidate(plugin.slug,identity.endpointId);
       }
     }
-    this.mounts.refresh(this);
+    this.mounts.refresh();
   }
-  close() { this.runtime.close(); this.deps.mcp.close(); }
+  close() { this.detachPreferences(); this.runtime.close(); this.deps.mcp.close(); }
 }

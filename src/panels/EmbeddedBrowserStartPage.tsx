@@ -119,13 +119,6 @@ function SiteBrandGlyph({ site }: { site: QuickSiteItem }) {
           <path d="M10.4 16.3 19.8 11.2v4L10.4 20.8v-4.5Z" fill="#00a896" />
         </svg>
       );
-    case "notion":
-      return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="3.5" width="16" height="17" rx="3" stroke="currentColor" strokeWidth="1.75" />
-          <path d="M8.7 16V8.4h1.6l3.9 5.3V8.4h1.4V16h-1.5l-4-5.4V16H8.7Z" fill="currentColor" />
-        </svg>
-      );
     default: {
       const initial = (site.label.trim() || displayBrowserHost(site.url) || "W").slice(0, 1).toUpperCase();
       return <span className="eb-site-monogram" aria-hidden="true">{initial}</span>;

@@ -27,6 +27,7 @@ function fixture(t, handler) {
       body: init.body ? JSON.parse(init.body) : undefined };
     calls.push(call);
     const response = await handler(call);
+    if (response instanceof Response) return response;
     return Response.json(response.code !== undefined ? response : { code:0, data: response });
   };
   t.mock.method(globalThis, "fetch", fetchImpl);
@@ -146,7 +147,7 @@ function tableFixture(t, options={}) {
     if (path.endsWith("/fields")) return {items:[{field_id:"fld_A",field_name:"State"}]};
     const row = {record_id:recordId, fields:{State:state,other:"not requested"}};
     if (path.endsWith("/records/search")) {
-      return {items:options.emptyView ? [] : [row]};
+      return {items:options.emptyView ? [] : options.second ? [row,options.second] : [row]};
     }
     if (path.endsWith("/records/" + recordId)) {
       if (method === "PUT" && !options.ignoreWrite) state = options.replaceState ?? body.fields.State;
@@ -321,4 +322,57 @@ test("legacy table write keeps the old contract until managed, then requires one
   assert.equal(calls.filter(c=>c.method==="PUT").length,1);
   host.runtime.grant({slug:feishuSlug,agentId:scope.agentId,endpointId:ep.id,actionId:"bot.update",resourceId:ref},false);
   assert.throws(()=>legacy(),/账号/);
+});
+
+test("a row reference rechecks its authorized view and never includes adjacent rows", async t => {
+  const options = {second:{record_id:"rec_B",fields:{State:"unselected-canary"}}};
+  const {allow,run,host,scope,calls} = tableFixture(t,options);
+  await allow("bot.rows",ref);
+  const rows = await run("bot.rows",{urlOrToken:ref,tableId},"agent");
+  const [first,second] = rows.result.data.items;
+  assert.equal(first.canReference,true);
+  assert.match(second.description,/unselected-canary/);
+  const cite = partId => host.handle("plugin_capability_reference",{...scope,id:rows.id,partId});
+  const result = await cite(recordId);
+  assert.equal(calls.at(-1).body.view_id,viewId);
+  assert.equal(result.partId,recordId);
+  assert.equal(result.resourceId,recordId);
+  assert.equal(new URL(result.url).searchParams.get("record"),recordId);
+  assert.match(result.text,/private value/);
+  assert.doesNotMatch(JSON.stringify(result),/unselected-canary/);
+  await assert.rejects(cite("forged"),/不可用/);
+  options.emptyView = true;
+  await assert.rejects(cite(recordId),/不可用/);
+});
+
+test("text attachments need a separate grant and a fresh exact match in the original bot message", async t => {
+  let key = "media-token-not-for-panel";
+  let bytes = "原始需求正文";
+  const {run,allow,calls} = fixture(t, ({path}) => {
+    if (path.endsWith("/om_file")) return {items:[message("om_file",{
+      msg_type:"file",body:{content:JSON.stringify({file_key:key,file_name:"需求.md"})},
+    })]};
+    if (path.endsWith("/messages")) return {items:[]};
+    if (path.endsWith("/resources/" + key)) return new Response(bytes);
+    throw Error(path);
+  });
+  const id = "om_file";
+  await allow("bot.lookup",id);
+  const origin = await run("bot.lookup",{messageId:id},"agent");
+  const chosen = origin.result.data.items[0].input;
+  assert.doesNotMatch(JSON.stringify(origin),/media-token-not-for-panel/);
+  await assert.rejects(run("bot.attachment",chosen,"agent"));
+  await allow("bot.attachment",id);
+  await assert.rejects(run("bot.attachment",{...chosen,messageId:"om_other"},"agent"));
+  assert.equal(calls.filter(c=>c.path.includes("/resources/")).length,0);
+  const text = await run("bot.attachment",chosen,"agent");
+  assert.equal(text.result.data.text,"原始需求正文");
+  assert.doesNotMatch(JSON.stringify(text),/media-token-not-for-panel/);
+  bytes = "a".repeat(65537);
+  assert.notEqual((await run("bot.attachment",chosen,"agent")).status,"success");
+  bytes = new Uint8Array([0,1,2,3]);
+  assert.notEqual((await run("bot.attachment",chosen,"agent")).status,"success");
+  key = "swapped-key";
+  assert.notEqual((await run("bot.attachment",chosen,"agent")).status,"success");
+  assert.equal(calls.some(c=>c.path.includes("swapped-key")),false);
 });

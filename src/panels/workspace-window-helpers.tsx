@@ -290,7 +290,6 @@ export const SLACK_LOGO_DATA_URL = makeMonogramSvg("#4A154B", "S");
 export const TELEGRAM_LOGO_DATA_URL = makeMonogramSvg("#229ED9", "T");
 export const EMAIL_LOGO_DATA_URL = makeMonogramSvg("#2563EB", "@");
 export const CALDAV_LOGO_DATA_URL = makeMonogramSvg("#059669", "C");
-export const NOTION_LOGO_DATA_URL = makeMonogramSvg("#111827", "N");
 export const LINEAR_LOGO_DATA_URL = makeMonogramSvg("#5E6AD2", "L");
 
 export const CONNECTOR_PLATFORM_LOGO_URLS: Record<string, string> = {
@@ -310,8 +309,6 @@ export const CONNECTOR_PLATFORM_LOGO_URLS: Record<string, string> = {
   "ext:keyline-connector-email": EMAIL_LOGO_DATA_URL,
   "ext:caldav": CALDAV_LOGO_DATA_URL,
   "ext:keyline-connector-caldav": CALDAV_LOGO_DATA_URL,
-  "ext:notion": NOTION_LOGO_DATA_URL,
-  "ext:keyline-connector-notion": NOTION_LOGO_DATA_URL,
   "ext:linear": LINEAR_LOGO_DATA_URL,
   "ext:keyline-connector-linear": LINEAR_LOGO_DATA_URL,
   "ext:reddit": redditLogoUrl,

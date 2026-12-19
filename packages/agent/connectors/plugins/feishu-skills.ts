@@ -7,7 +7,7 @@ import type { PluginSkillSource } from "../../plugins/plugin-skills.ts";
 const skills = [
   { id: "lark-shared", title: "飞书身份与权限" },
   { id: "lark-im", title: "消息与原话题回复",
-    actionIds: ["bot.topics", "bot.lookup", "bot.thread", "bot.reply", "user.messages", "user.lookup"] },
+    actionIds: ["bot.topics", "bot.lookup", "bot.attachment", "bot.thread", "bot.reply", "user.messages", "user.lookup"] },
   { id: "lark-base", title: "多维表格与视图",
     actionIds: ["bot.schema", "bot.rows", "bot.update", "user.schema", "user.rows", "user.update"] },
   { id: "lark-doc", title: "云文档检索与阅读",

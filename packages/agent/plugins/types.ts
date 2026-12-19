@@ -426,7 +426,7 @@ export interface KeylinePluginContributes extends Partial<CapabilityDeclarations
 }
 
 export interface KeylinePluginManifest {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   kind: "plugin";
   slug: string;
   name: string;
@@ -490,6 +490,7 @@ export interface KeylinePluginImportPreview {
   totalBytes: number;
   hasChecksums: boolean;
   checksumVerified: boolean;
+  publisherFingerprint?: string;
   iconDataUrl?: string;
   isUpgrade: boolean;
   existingVersion?: string;
@@ -522,6 +523,7 @@ export interface KeylinePluginRecord {
   packageDir: string;
   dataDir: string;
   checksumVerified: boolean;
+  publisherFingerprint?: string;
   fileCount: number;
   totalBytes: number;
   iconDataUrl?: string;

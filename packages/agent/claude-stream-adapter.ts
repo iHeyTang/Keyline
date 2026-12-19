@@ -12,6 +12,7 @@ import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from 
 import {
   classifyDestructiveCommandRisk,
   classifyRuntimePermissionAction,
+  classifyPluginTool,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
   isSessionApprovalChoice,
@@ -375,7 +376,9 @@ export async function runClaudeStreamControl(
       ? reqObj.permission_suggestions
       : undefined;
     const described = describeClaudeToolRequest(engineLabel, toolName, toolInput);
-    const classified = classifyRuntimePermissionAction(
+    const pluginName = /^mcp__keyline__([a-zA-Z0-9_]+)$/.exec(toolName)?.[1];
+    const classified = classifyPluginTool(pluginName, safetyMode, request.resolvePluginToolRisk)
+      ?? classifyRuntimePermissionAction(
       `${toolName} ${described.title}`,
       described.kindHint,
       toolInput,

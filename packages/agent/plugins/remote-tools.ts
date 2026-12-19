@@ -28,6 +28,11 @@ export class RemoteTools {
   private client:CapabilityMcp;
   private directories = new Map<string,Directory>();
   private sessions = new Map<string,Live>();
+  // Discovery can fail for one run even when the account catalog is healthy.
+  private unavailable = new Map<string,string>();
+  available(endpoint:string, scope:CapabilityScope) {
+    return !this.unavailable.has(scopeKey(endpoint,scope));
+  }
   private scanning = new Map<string,Promise<void>>();
   constructor(client:CapabilityMcp) { this.client = client; }
 
@@ -49,6 +54,7 @@ export class RemoteTools {
   clear(slug:string) {
     for (const [key,s] of this.sessions) if (s.slug === slug) this.sessions.delete(key);
     for (const [id,s] of this.directories) if (s.slug === slug) this.directories.delete(id);
+    for (const [id,owner] of this.unavailable) if (owner===slug) this.unavailable.delete(id);
     this.scanning.clear();
   }
   async prepare(m:McpAccount,endpoint:string,scope:CapabilityScope) {
@@ -56,8 +62,11 @@ export class RemoteTools {
     const key = scopeKey(endpoint,scope);
     const discovery = await this.client.discover(m,key).catch(error=>{
       this.sessions.delete(key);
+      this.unavailable.set(key,m.pluginSlug);
+      if (this.unavailable.size > 1024) this.unavailable.delete(this.unavailable.keys().next().value!);
       throw error;
     });
+    this.unavailable.delete(key);
     this.update(m,endpoint,discovery);
     const previous = this.sessions.get(key);
     const sameSession = previous?.discovery.tools.some(tool=>discovery.tools.includes(tool));

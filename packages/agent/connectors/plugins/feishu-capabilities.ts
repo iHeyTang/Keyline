@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+import type { InboundAttachment } from "../types.ts";
+import { downloadFeishuAttachment } from "./feishu-plugin.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { ConnectorManager } from "../connector-manager.ts";
-import { parseFeishuResourceRef, simplifyBitableFieldValue } from "../feishu-workspace.ts";
+import { parseFeishuResourceRef, readFeishuRecordById, simplifyBitableFieldValue } from "./feishu-workspace.ts";
 import { personalMessageScopes, readPersonalMessages } from "./feishu-personal-messages.ts";
 import { feishuSkills } from "./feishu-skills.ts";
 import type { CapabilityBinding } from "../../plugins/capability-runtime.ts";
@@ -23,6 +26,8 @@ function add(account:string,id:string,title:string,resource:string,properties:Re
 
 add("bot","topics","本机已接收的话题","message",{query:field("群名、关键词或发言人"),pageToken:field("下一页标识")},[]);
 add("bot","lookup","从飞书读取消息和话题","message",{messageId:field("飞书消息链接或消息 ID")},["messageId"],"messageId");
+add("bot","attachment","读取原消息文本附件（最多 64 KiB）","message",
+  {messageId:field("飞书原消息链接或消息 ID"),attachmentId:field("原消息中的附件标识")},["messageId","attachmentId"],"messageId");
 add("bot","thread","查看原话题","message",{eventId:field("本地消息 ID")},["eventId"],"eventId");
 add("bot","reply","仅回复原话题","message",{eventId:field("本地消息 ID"),text:{...field("回复正文"),maxLength:3600}},["eventId","text"],"eventId","send");
 add("user","messages","搜索飞书消息","message",{query:{...field("搜索关键词"),maxLength:200},chatId:field("限制在指定会话 ID"),pageToken:field("下一页标识")},["query"],"chatId");
@@ -76,7 +81,7 @@ function linkedTarget(raw: string) {
 
 /** Compare explicit parameters with the granted link BEFORE resolving a token or querying a view. */
 function validateTarget(action: CapabilityAction, input: CapabilityInput) {
-  if (action.handler === "lookup") messageTarget(String(input.messageId));
+  if (action.handler === "lookup" || action.handler === "attachment") messageTarget(String(input.messageId));
   if (typeof input.urlOrToken !== "string") return;
   const linked = linkedTarget(input.urlOrToken);
   for (const id of ["tableId","viewId","recordId"] as const) {
@@ -86,6 +91,16 @@ function validateTarget(action: CapabilityAction, input: CapabilityInput) {
     check(!linked[id] || linked[id] === value, "指定的表、视图或记录与原链接冲突，请重新选择");
   }
   if (linked.recordId) check(["update","rows"].includes(action.handler), "请使用表格行操作读取指定记录，不能扩展至整表");
+}
+
+// No media key, direct download URL or user-provided filename is accepted as a locator.
+function textFiles(messageId:string, attachments?:InboundAttachment[]) {
+  return (attachments ?? []).flatMap(file => {
+    if (file.messageId !== messageId || file.kind !== "file" || !file.externalMediaKey ||
+        !file.name || !/\.(?:txt|md|csv|tsv|json|log)$/i.test(file.name)) return [];
+    const id = createHash("sha256").update(JSON.stringify([messageId,file.externalMediaKey,file.name])).digest("hex");
+    return [{file,id}];
+  });
 }
 
 function attachmentNames(attachments: unknown) {
@@ -170,7 +185,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
         seen.add(pageToken);
       }
     }
-    const row = await manager.readFeishuRecordById(t);
+    const row = await manager.runBundledConnector(t.endpointId,"feishu",ctx => readFeishuRecordById(ctx,t));
     assertOk(row);
     return row;
   }
@@ -248,6 +263,23 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           }));
           return {title:"本机已接收的消息",data:{items,nextPageToken:result.nextPageToken}};
         }
+        case "attachment": {
+          const target = messageTarget(String(input.messageId));
+          const {message} = await manager.readMessageViaEndpoint(endpointId,"feishu",target.id);
+          check(!target.chatId || message.externalChatId === target.chatId,"原消息与链接会话不一致");
+          const files = textFiles(target.id,message.attachments).filter(f=>f.id === input.attachmentId);
+          check(files.length === 1,"未能在原消息中确认所选文本附件，请重新读取");
+          const {file,id} = files[0]!;
+          beforeDispatch?.();
+          const data = await manager.runBundledConnector(endpointId,"feishu",
+            ctx => downloadFeishuAttachment(ctx,file,64 * 1024));
+          check(data,"未能读取附件，请确认权限和大小（最多 64 KiB）");
+          let text:string;
+          try { text = new TextDecoder("utf-8",{fatal:true}).decode(Buffer.from(data.base64,"base64")); }
+          catch { throw new Error("只支持 UTF-8 文本附件"); }
+          check(!/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(text),"只支持纯文本附件");
+          return {title:file.name,url:target.url,remoteId:id,data:{text,messageId:target.id}};
+        }
         case "lookup": {
           const target = messageTarget(String(input.messageId));
           const {message:origin,thread} = await manager.readMessageViaEndpoint(endpointId,"feishu",target.id,true);
@@ -257,8 +289,13 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           return {title:"飞书原消息",url:target.url || local?.sourceUrl,remoteId:target.id,data:{
             messageId:target.id,threadId:origin.externalThreadId,version:origin.timestamp,
             text:rows.map(row => summarize(row.senderName,row.text,row.attachments)).join("\n"),
-            items:local?.channelLinkId && local.payload.externalChatId === origin.externalChatId
-              ? [{id:local.id,title:"定位本机话题",input:{eventId:local.id}}] : [],
+            items:[
+              ...(local?.channelLinkId && local.payload.externalChatId === origin.externalChatId
+                ? [{id:local.id,title:"定位本机话题",input:{eventId:local.id}}] : []),
+              ...textFiles(target.id,origin.attachments).map(({id,file}) => ({
+                id,title:"读取文本附件 · " + file.name,input:{messageId:input.messageId,attachmentId:id},
+              })),
+            ],
           }};
         }
         case "thread": {
@@ -332,7 +369,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           const url = tableLink(t.urlOrToken,r.tableId,r.viewId);
           return {title:r.tableName || r.title,url,remoteId:r.viewId || r.tableId,
             data:{nextPageToken:r.nextPageToken,items:r.records.map(i => ({
-            id:i.recordId,title:i.recordId,description:JSON.stringify(i.fields),values:i.fields,version:i.lastModifiedTime,
+            id:i.recordId,title:i.recordId,description:JSON.stringify(i.fields),values:i.fields,version:i.lastModifiedTime,canReference:true,
             url:tableLink(url,r.tableId,r.viewId,i.recordId),
             input:{urlOrToken:url,tableId:r.tableId,recordId:i.recordId},
           }))}};
@@ -353,12 +390,12 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           // approved fields by the exact record ID, without returning other rows.
           const mismatch = "飞书已接收更新，但回读与审批内容不符。请先核对原记录，切勿重发。";
           let verified = false;
-          const row = await manager.readFeishuRecordById({
+          const row = await manager.runBundledConnector(t.endpointId,"feishu",ctx => readFeishuRecordById(ctx,{
             ...t, verifyReadback(fields) {
               check(Object.entries(t.fields).every(([key,expected]) => fieldMatches(expected,fields[key])),mismatch);
               verified = true;
             },
-          });
+          }));
           assertOk(row);
           check(verified && row.appToken === write.appToken && row.tableId === write.tableId &&
             row.recordId === write.recordId, mismatch);

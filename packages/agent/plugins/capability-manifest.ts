@@ -59,6 +59,7 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
     }
   }
   for (const r of resources) {
+    requireCapability(r.idFormat === undefined || r.idFormat === "uuid", "未识别的资源编号格式");
     requireCapability(accounts.some(a => a.id === r.account) &&
       (!r.hosts || (Array.isArray(r.hosts) && r.hosts.every(h => typeof h === "string" && /^[\w.-]+$/.test(h)))), "资源账号或站点无效");
     if (r.view) {
@@ -77,14 +78,15 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
   for (const event of eventSources) {
     requireCapability(resources.some(r => r.id === event.resource) && Array.isArray(event.delivery) &&
       event.delivery.length && event.delivery.every(d => ["poll","stream","webhook"].includes(d)), "事件源无效");
-    if (event.actionId || event.paramsTemplate || event.filters) {
+    requireCapability(event.changeDigest === undefined || typeof event.changeDigest === "boolean", "变更摘要声明无效");
+    if (event.actionId || event.paramsTemplate || event.filters || event.changeDigest) {
       const read = actions.find(a => a.id === event.actionId && a.resource === event.resource &&
         a.expose?.includes("automation") && a.risk === "read");
       requireCapability(read && isRecord(event.paramsTemplate) &&
         Object.entries(event.paramsTemplate).every(([k,v]) => Object.hasOwn(read.inputSchema.properties,k) &&
           typeof v === "string" && v.length <= 1024) &&
         (!event.filters || (Array.isArray(event.filters) && event.filters.length <= 20 &&
-          event.filters.every(f => validId(f.key) && typeof f.title === "string" && f.title.trim() && f.title.length <= 80))),
+          event.filters.every(f => validId(f.key) && (f.idFormat === undefined || f.idFormat === "uuid") && typeof f.title === "string" && f.title.trim() && f.title.length <= 80))),
         "事件模板必须对应同一资源的只读动作");
     }
   }

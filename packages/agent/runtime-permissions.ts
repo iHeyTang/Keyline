@@ -696,6 +696,23 @@ export function classifyKeylineNativeMcpPermission(
   return undefined;
 }
 
+export type PluginToolRiskResolver = (name: string) => "read" | "write" | undefined;
+
+// Only bridge-issued names from this run may bypass the CLI's command classifier.
+// Do not infer trust from words in a tool description or from the model's arguments.
+export function classifyPluginTool(
+  name: string | undefined,
+  safetyMode: ExecutionSafetyMode,
+  resolve?: PluginToolRiskResolver,
+): { decision: "allow" | "reject"; actionKind: ApprovalActionKind } | undefined {
+  if (!name || !resolve || !/^kl_[a-zA-Z0-9_]+_[a-f0-9]{16}$/.test(name)) return;
+  const risk = resolve(name);
+  if (!risk) return { decision: "reject", actionKind: "extension_write" };
+  // The capability host creates an approval receipt before any remote write.
+  return { decision: risk === "write" && safetyMode === "readonly" ? "reject" : "allow",
+    actionKind: "extension_write" };
+}
+
 export function classifyRuntimePermissionAction(
   title: string,
   kindRaw = "",

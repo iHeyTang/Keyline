@@ -259,8 +259,7 @@ export interface ConnectorSecretPayload {
   caldavUsername?: string;
   caldavPassword?: string;
   appPassword?: string;
-  // Notion / Linear
-  notionToken?: string;
+  // Linear
   linearApiKey?: string;
   apiToken?: string;
   // External connector extension secrets
@@ -314,8 +313,7 @@ export interface PlatformEndpointConfig {
   mailbox?: string;
   caldavUrl?: string;
   caldavUsername?: string;
-  // Notion / Linear
-  notionApiBase?: string;
+  // Linear
   linearApiUrl?: string;
   // External connector extension config fields
   [key: string]: unknown;
@@ -862,7 +860,14 @@ export interface ConnectorPluginContext {
   onCardAction?: (action: ConnectorCardActionEvent) => Promise<ConnectorCardActionResult | void>;
 }
 
+export interface ConnectorRemoteCards {
+  approval?(params: import("./remote-approval.ts").RemoteApprovalCardParams): Record<string, unknown>;
+  handoff?(params: import("./remote-task-control.ts").RemoteMatterHandoffCardParams): Record<string, unknown>;
+  isMessageId?(id: string): boolean;
+}
+
 export interface ConnectorPlugin {
+  readonly remoteCards?: ConnectorRemoteCards;
   readonly platform: ConnectorPlatform;
   readonly label: string;
   readonly capabilities: ConnectorCapabilities;

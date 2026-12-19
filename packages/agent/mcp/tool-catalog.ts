@@ -1,3 +1,4 @@
+import { activeLegacyProviders } from "../connectors/plugins/bundled-legacy.ts";
 import {
   MOFLI_VALID_EYES,
   MOFLI_VALID_HANDS,
@@ -61,7 +62,6 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "connector_qr",
   "connector_qr_begin",
   "connector_qr_poll",
-  "feishu_bridge_sync",
   "github_issue_comment",
   "github_issue_create",
   "keyline_save_micro_tool",
@@ -165,6 +165,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     ...(grant.unlockedToolsets ?? []),
   ]);
   const hot = grant.hotContext ?? {};
+  const legacy = activeLegacyProviders(ctx, grant);
 
   const exposed: McpToolDescriptor[] = [];
   const exposedNames = new Set<string>();
@@ -725,7 +726,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "action_stage",
-        description: "Stage an external or local write side-effect action (PR creation, Feishu Bitable record update/create, Feishu doc comment, connector reply, GitHub comment, project Wiki write, workspace apply, or micro-tool run) into the human review queue WITHOUT blocking your turn. The owner can review, edit, and approve-execute all staged actions in one click.",
+        description: "Stage an external or local write side-effect action (PR creation, connector reply, GitHub comment, project Wiki write, workspace apply, or micro-tool run) into the human review queue WITHOUT blocking your turn. The owner can review, edit, and approve-execute all staged actions in one click.",
         inputSchema: {
           type: "object",
           properties: {
@@ -734,9 +735,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               enum: [
                 "workspace_apply",
                 "git_create_pr",
-                "feishu_bitable_update",
-                "feishu_bitable_create",
-                "feishu_doc_comment",
+                ...legacy.flatMap(provider => provider.stagedActions),
                 "connector_reply",
                 "github_issue_comment",
                 "project_wiki_write",
@@ -1276,7 +1275,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_open",
-        description: "Open in Keyline's built-in browser. Background by default. Set reveal:true to show a work product for the user to review or collaborate on. This reuses a matching tab without reloading. For Feishu/Lark docs when a Feishu connector exists, try `feishu_doc_read` first.",
+        description: "Open in Keyline's built-in browser. Background by default. Set reveal:true to show a work product for the user to review or collaborate on. This reuses a matching tab without reloading. Prefer authorized plugin actions for supported resources. Do not bypass account or access restrictions.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1454,278 +1453,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     );
   }
 
-  // --- Toolset: feishu ---
-  const feishuEndpoints = ctx.store.connectors.listEndpoints("feishu");
-  const hasAnyFeishuConnector = feishuEndpoints.length > 0;
-  const agentHasFeishuBinding = ctx.store.connectors
-    .listPartnerConnectors(grant.agentId)
-    .some((r) => r.endpoint.platform === "feishu" && r.binding.enabled);
-
-  if (ctx.callbacks.onFeishuDocRead && hasAnyFeishuConnector && isOwner) {
-    const exposeFeishuHot = Boolean(hot.feishu || unlocked.has("feishu"));
-    const exposeFeishuAll = unlocked.has("feishu");
-
-    register(
-      {
-        name: "feishu_doc_read",
-        description: "Read a Feishu/Lark doc, Wiki, Sheet, or Bitable via OpenAPI (prefers owner User OAuth, then Bot). ALWAYS try this FIRST for feishu.cn/larksuite.com links before `browser_open`. Honors URL `?table=&view=` & auto-paginates Bitables; returns structured permission/OAuth guidance on 99991672/99991679/1770032.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            urlOrToken: { type: "string" },
-            kind: { type: "string", enum: ["auto", "docx", "doc", "wiki", "sheet", "bitable", "file", "folder"] },
-            endpointId: { type: "string" },
-            authMode: { type: "string", enum: ["auto", "user", "bot"] },
-            maxChars: { type: "integer" },
-            tableId: { type: "string" },
-            viewId: { type: "string" },
-            sheetId: { type: "string" },
-            range: { type: "string" },
-            pageSize: { type: "integer" },
-            maxRecords: { type: "integer" },
-            pageToken: { type: "string" },
-            fieldNames: { type: "array", items: { type: "string" } },
-            filter: { type: "object" },
-            sort: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: { field_name: { type: "string" }, desc: { type: "boolean" } },
-                required: ["field_name"],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ["urlOrToken"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuHot, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_doc_search",
-        description: "Search Feishu/Lark cloud docs, wikis, sheets, and bitables by keyword (owner User OAuth).",
-        inputSchema: {
-          type: "object",
-          properties: {
-            query: { type: "string" },
-            docsTypes: { type: "array", items: { type: "string" } },
-            count: { type: "integer" },
-            offset: { type: "integer" },
-            endpointId: { type: "string" },
-          },
-          required: ["query"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuHot, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_wiki_list",
-        description: "List Feishu/Lark Wiki spaces (omit `spaceId`) or child nodes inside a space.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            spaceId: { type: "string" },
-            parentNodeToken: { type: "string" },
-            pageSize: { type: "integer" },
-            endpointId: { type: "string" },
-            authMode: { type: "string", enum: ["auto", "user", "bot"] },
-          },
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuHot, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_drive_list",
-        description: "List files and folders in Feishu/Lark Drive.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            folderToken: { type: "string" },
-            pageSize: { type: "integer" },
-            endpointId: { type: "string" },
-            authMode: { type: "string", enum: ["auto", "user", "bot"] },
-          },
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuHot, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_bitable_inspect",
-        description: "Inspect a Feishu Bitable (or Wiki-embedded Bitable) URL/token to retrieve its tables, views, field names/types/options, and sample records.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            urlOrToken: { type: "string" },
-            tableId: { type: "string" },
-            viewId: { type: "string" },
-            sampleCount: { type: "integer" },
-            endpointId: { type: "string" },
-            authMode: { type: "string", enum: ["auto", "user", "bot"] },
-          },
-          required: ["urlOrToken"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuHot, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_bitable_update_record",
-        description: "Update fields of a Feishu Bitable record. Pass `stageForReview: true` (recommended for autonomous tasks) to stage the update in the owner's review queue instead of mutating Feishu immediately.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            urlOrToken: { type: "string" },
-            tableId: { type: "string" },
-            recordId: { type: "string" },
-            fields: { type: "object" },
-            endpointId: { type: "string" },
-            authMode: { type: "string", enum: ["auto", "user", "bot"] },
-            stageForReview: { type: "boolean" },
-            stageTitle: { type: "string" },
-          },
-          required: ["urlOrToken", "recordId", "fields"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuAll, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_bitable_create_record",
-        description: "Create a new record in a Feishu Bitable. Pass `stageForReview: true` to stage it for owner sign-off instead of writing immediately.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            urlOrToken: { type: "string" },
-            tableId: { type: "string" },
-            fields: { type: "object" },
-            endpointId: { type: "string" },
-            authMode: { type: "string", enum: ["auto", "user", "bot"] },
-            stageForReview: { type: "boolean" },
-            stageTitle: { type: "string" },
-          },
-          required: ["urlOrToken", "fields"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuAll, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_doc_comment",
-        description: "Post a whole-document comment on a Feishu cloud doc or Wiki page. Pass `stageForReview: true` to stage for human approval.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            urlOrToken: { type: "string" },
-            content: { type: "string" },
-            fileType: { type: "string", enum: ["doc", "docx", "sheet", "file", "slides"] },
-            endpointId: { type: "string" },
-            authMode: { type: "string", enum: ["auto", "user", "bot"] },
-            stageForReview: { type: "boolean" },
-          },
-          required: ["urlOrToken", "content"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuAll, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_workspace_status",
-        description: "Inspect existing Feishu connector(s), User OAuth status/scopes, and `lark-cli` / `lark-mcp` linkage (`cli.configuredForThisApp`, `cli.profileName`). Skip `feishu_bridge_sync` when already configured.",
-        inputSchema: {
-          type: "object",
-          properties: { endpointId: { type: "string" } },
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuAll, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_oauth",
-        description: "Run Feishu User OAuth 2.0 Device Flow on the EXISTING bot App ID (never creates a new bot): `action='begin'` returns a QR card; `action='poll'` (space retries >=5-10s) saves authorized user tokens.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            action: { type: "string", enum: ["begin", "poll"] },
-            endpointId: { type: "string" },
-            scopes: { type: "array", items: { type: "string" } },
-            includeDefaultDocScopes: { type: "boolean" },
-            sessionId: { type: "string", description: "Required when action='poll'." },
-          },
-          required: ["action"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuAll, toolset: "feishu" },
-    );
-
-    register(
-      {
-        name: "feishu_bridge_sync",
-        description: "Reuse existing Feishu connector credentials from Keychain to sync `~/.lark-cli/config.json` (`lark_cli`) and/or register `@larksuiteoapi/lark-mcp` (`lark_mcp`). Only call when `feishu_workspace_status` shows not yet configured.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            target: { type: "string", enum: ["lark_cli", "lark_mcp", "both"] },
-            endpointId: { type: "string" },
-            profileName: { type: "string" },
-            bindToAgentId: { type: "string" },
-          },
-          required: ["target"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeFeishuAll, toolset: "feishu" },
-    );
-  } else if (ctx.callbacks.onFeishuDocRead && agentHasFeishuBinding && !isOwner) {
-    // External colleague chats: always mount strictly bot-scoped read-only feishu_doc_read
-    register(
-      {
-        name: "feishu_doc_read",
-        description: "Read a Feishu/Lark doc, Wiki, Sheet, or Bitable explicitly shared with this bot (strictly Bot identity; never accesses owner's private docs).",
-        inputSchema: {
-          type: "object",
-          properties: {
-            urlOrToken: { type: "string" },
-            kind: { type: "string", enum: ["auto", "docx", "doc", "wiki", "sheet", "bitable"] },
-            maxChars: { type: "integer" },
-            tableId: { type: "string" },
-            viewId: { type: "string" },
-            sheetId: { type: "string" },
-            range: { type: "string" },
-            pageSize: { type: "integer" },
-            maxRecords: { type: "integer" },
-            pageToken: { type: "string" },
-            fieldNames: { type: "array", items: { type: "string" } },
-          },
-          required: ["urlOrToken"],
-          additionalProperties: false,
-        },
-      },
-      { expose: true },
-    );
-  }
+  for (const provider of legacy) provider.register(ctx, grant, unlocked, register);
 
   // --- Toolset: github ---
   if (ctx.callbacks.onGitHubStatus && isOwner) {

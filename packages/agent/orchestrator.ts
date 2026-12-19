@@ -840,6 +840,7 @@ export class TeamOrchestrator {
       titlePrefix?: string;
       requestId?: string;
       promptLead?: string;
+      executionSafetyMode?: "readonly";
       bossSummary?: string;
     },
   ) {
@@ -904,9 +905,12 @@ export class TeamOrchestrator {
     const followup = this.store.createBackgroundTask({
       ...(matter.orgId ? { orgId: matter.orgId } : {}),
       ...(matter.projectId ? { projectId: matter.projectId } : {}),
+      ...(options?.executionSafetyMode ? { executionSafetyMode: options.executionSafetyMode } : {}),
       requestId: options?.requestId?.trim() || `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
       title: `${titlePrefix}：${matter.title}`,
-      text: promptSections.join("\n\n"),
+      text: options?.executionSafetyMode === "readonly"
+        ? [options.promptLead, displayBody, previousConclusion, "仅在本事项中汇报，不要派单、写入、申请权限或对外发送。"].filter(Boolean).join("\n\n")
+        : promptSections.join("\n\n"),
       ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
       channelId,
       assigneeAgentId: ownerAgentId,
