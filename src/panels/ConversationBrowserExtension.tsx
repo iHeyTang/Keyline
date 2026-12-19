@@ -86,7 +86,7 @@ export function useConversationBrowserExtension({
   }, [snapshot?.tabs, normalizedScope]);
 
   const hasAwaitingTakeover = useMemo(
-    () => scopedTabs.some((tab) => tab.controlState === "awaiting_human"),
+    () => scopedTabs.some((tab) => tab.controlState === "awaiting_human" || (tab.controlState === "human" && !!tab.owner.runId)),
     [scopedTabs],
   );
 
@@ -95,7 +95,7 @@ export function useConversationBrowserExtension({
     label: tr("内置浏览器", "Built-in Browser"),
     badge: scopedTabs.length,
     statusDot: hasAwaitingTakeover
-      ? { tone: "warn", label: tr("有网页等待接管", "Page awaiting takeover") }
+      ? { tone: "warn", label: tr("有网页等待你处理", "Page needs your attention") }
       : undefined,
     renderHeaderActions: ({ usesExternalHeader }) => (
       onOpenSettings ? (

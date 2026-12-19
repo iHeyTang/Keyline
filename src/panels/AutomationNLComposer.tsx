@@ -8,8 +8,8 @@ import { useImeCompositionGuard } from "../shared/useImeGuard";
 
 const INSPIRATION_PILLS: readonly { zh: string; en: string }[] = [
   {
-    zh: "盯住飞书多维表格里状态为待排查的记录，自动建任务修复并回写待验证",
-    en: "Watch Feishu Bitable records marked To Investigate, auto-create a Task to fix them, and update status to Pending Verification",
+    zh: "盯住表格里状态为待排查的记录，自动建任务修复并回写待验证",
+    en: "Watch table records marked To Investigate, auto-create a Task to fix them, and update status to Pending Verification",
   },
   {
     zh: "工作日 9:00 汇总昨日重要动态",

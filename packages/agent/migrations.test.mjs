@@ -258,3 +258,35 @@ test("v14 webhook, cursor, pending event and verified identity survive v15 sourc
   assert.equal(store.connectors.inbox.pending(ep.id)[0].event_id,"first");
   assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(), []);
 });
+
+test("v16 recovers plugin rules from their channel, suspends orphans and preserves global rules", async t => {
+  const {handleCapabilityFlow} = await import("./plugins/capability-flows.ts");
+  const dir = makeTempDir(t);
+  const old = new AgentStore(dir);
+  const org = old.workspace.upsertOrganization({name:"Original workspace"});
+  old.workspace.setActiveOrganizationId(org.id);
+  const partner = old.workspace.upsertAgent({orgId:org.id,name:"Reader",description:"Read test pages"});
+  const channel = old.workspace.ensureAgentDirectChannel(partner);
+  const other = old.workspace.upsertOrganization({name:"Another workspace"});
+  old.workspace.setActiveOrganizationId(other.id);
+  const save = channelId => handleCapabilityFlow(old.signalFlows, "plugin_capability_flow_upsert", {
+    agentId:partner.id, channelId, endpointId:"ep:ext:sample:123", slug:"sample", actionId:"page.read",
+    enabled:true, paramsTemplate:{pageId:"{{payload.externalMessageId}}"},
+  }, () => {}, channel.orgId).id;
+  const valid = save(channel.id), orphan = save("channel:gone");
+  const global = old.signalFlows.upsertFlow({title:"Shared",source:{kind:"webhook"},target:{kind:"create_matter"}});
+  old.db.exec(`UPDATE signal_flow_rules SET org_id=NULL;
+    DELETE FROM schema_migrations WHERE version>15;
+    UPDATE schema_meta SET value='15' WHERE key='schema_version';
+    PRAGMA user_version=15;`);
+  old.close();
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+  assert.ok(store.migrationReport.appliedVersions.includes(16));
+  assert.ok(store.migrationReport.backupPath);
+  assert.equal(store.signalFlows.getFlow(valid).orgId,channel.orgId);
+  assert.equal(store.signalFlows.getFlow(valid).enabled,true);
+  assert.equal(store.signalFlows.getFlow(orphan).enabled,false);
+  assert.deepEqual(store.signalFlows.listFlows({orgId:"unrelated"}).map(r=>r.id),[global.id]);
+  assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(),[]);
+});

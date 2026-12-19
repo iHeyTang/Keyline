@@ -3368,6 +3368,11 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   };
 }
 
+function geminiMcpMetadata(toolCall: Record<string, unknown>) {
+  const meta = toolCall._meta as { "gemini-cli"?: { mcp?: { server_name?: string; tool_name?: string } } } | undefined;
+  return meta?.["gemini-cli"]?.mcp;
+}
+
 export function classifyAcpPermissionRequest(
   title: string,
   params: Record<string, unknown>,
@@ -3381,12 +3386,11 @@ export function classifyAcpPermissionRequest(
   const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
     ? rawInput as Record<string, unknown>
     : undefined;
-  if (/^(other|mcp|read|fetch|search|)$/.test(kindRaw)) {
-    const meta = toolCall._meta as { "gemini-cli"?: {mcp?: {server_name?: string; tool_name?: string}} } | undefined;
-    const mcp = meta?.["gemini-cli"]?.mcp;
+  const mcp = geminiMcpMetadata(toolCall);
+  if (/^(other|mcp|read|fetch|search|)$/.test(kindRaw) || (mcp && !extractShellCommandFromInput(rawInput))) {
     const server = mcp?.server_name ?? rawInputObj?.serverName ?? rawInputObj?.ServerName ?? rawInputObj?.server;
     const tool = mcp?.tool_name ?? rawInputObj?.toolName ?? rawInputObj?.ToolName ?? rawInputObj?.tool ?? rawInputObj?.name;
-    const qualified = /^mcp__keyline__([A-Za-z0-9_-]+)$/.exec(title.trim())?.[1];
+    const qualified = /^(?:Run\s+)?(?:mcp__keyline__|mcp_keyline_)([A-Za-z0-9_-]+)$/.exec(title.trim())?.[1];
     const named = server === "keyline" && typeof tool === "string" ? tool : undefined;
     if ((qualified && server && server !== "keyline") || (named && qualified && named !== qualified)) {
       return {decision:"reject",actionKind:"extension_write"};
@@ -3398,8 +3402,8 @@ export function classifyAcpPermissionRequest(
       const dynamic = classifyPluginTool(named ?? qualified, safetyMode, resolvePluginToolRisk);
       if (dynamic) return dynamic;
     }
-    if (mcp?.server_name === "keyline" && named && /^[a-zA-Z0-9_]+$/.test(named)) {
-      const native = classifyKeylineNativeMcpPermission(named, safetyMode);
+    if ((mcp?.server_name === "keyline" || kindRaw === "mcp") && named && /^[a-zA-Z0-9_]+$/.test(named)) {
+      const native = classifyKeylineNativeMcpPermission(`mcp__keyline__${named}`, safetyMode, rawInput);
       if (native) return native;
     }
   }
@@ -3407,6 +3411,7 @@ export function classifyAcpPermissionRequest(
     || (typeof rawInputObj?.cwd === "string" && rawInputObj.cwd.trim() ? rawInputObj.cwd.trim() : undefined)
     || (typeof rawInputObj?.Cwd === "string" && rawInputObj.Cwd.trim() ? rawInputObj.Cwd.trim() : undefined);
   return classifyRuntimePermissionAction(title, kindRaw, rawInput, safetyMode, {
+    foreignMcp: Boolean(mcp?.server_name && mcp.server_name !== "keyline"),
     editActionKind: "destructive_command",
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   });
@@ -3733,10 +3738,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           cwd,
           turn.request.resolvePluginToolRisk,
         );
+        const mcp = geminiMcpMetadata(toolCall);
+        const permissionTitle = mcp?.server_name === "keyline" && mcp.tool_name && /^[a-zA-Z0-9_]+$/.test(mcp.tool_name)
+          ? `mcp__keyline__${mcp.tool_name}` : rawTitle;
         const deferToAiReviewer = effectiveSafetyMode === "auto_approve"
           && turn.request.aiAutoReviewEnabled === true
           && Boolean(turn.request.onPermissionRequest)
-          && shouldDeferAutoApproveToAiReviewer(rawTitle, kindRaw, rawInput);
+          && shouldDeferAutoApproveToAiReviewer(permissionTitle, kindRaw, rawInput);
         const sessionKey = turn.sessionId() || "__default__";
         const engineLabel = turn.request.provider.name || "ACP";
         const inspection = inspectRuntimePermissionRequest({

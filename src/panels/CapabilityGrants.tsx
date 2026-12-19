@@ -30,6 +30,8 @@ export function CapabilityGrants({
   const [resource, setResource] = useState(initialResource ?? "");
   const mine = grants.filter((grant) => grant.agentId === agentId
     && grant.slug === plugin.slug && grant.endpointId === identity.endpointId);
+  const review = plugin.pendingGrants?.filter(g => g.agentId === agentId &&
+    g.slug === plugin.slug && g.endpointId === identity.endpointId);
   const target: CapabilityGrant | undefined = action && {
     slug: plugin.slug, endpointId: identity.endpointId, agentId, actionId: action.id,
     ...(scopeProject && projectId ? { projectId } : {}),
@@ -40,6 +42,27 @@ export function CapabilityGrants({
 
   return (
     <div className="kl-cap-stack">
+      {!!review?.length && (
+        <section className="kl-cap-block">
+          <strong>{tr("核对升级前的授权", "Review previous access")}</strong>
+          <p>{tr("请确认当前账号、操作和适用范围。确认后仅恢复所选一项。", "Verify the current account, action and scope. Only the selected grant will be restored.")}</p>
+          {review.map(g => {
+            const current = actions.find(a => a.id === g.actionId);
+            const available = current && identity.connected && (!g.resourceId || current.resourceKey);
+            return (
+              <div className="kl-cap-row" key={JSON.stringify([g.actionId,g.projectId,g.resourceId])}>
+                <div className="kl-cap-grow">
+                  {current ? current.title + " · " + capabilityRiskLabel(current.risk) : g.actionId}
+                  <p>{identity.title} · {g.projectId ?? tr("全部项目", "All projects")} · {g.resourceId ?? tr("全部资源", "All resources")}</p>
+                </div>
+                {available ? <button type="button" onClick={() => onChange(g,true)}>
+                  {tr("按原范围授权", "Grant previous scope")}
+                </button> : <small>{tr("当前不可用", "Unavailable")}</small>}
+              </div>
+            );
+          })}
+        </section>
+      )}
       <section className="kl-cap-block">
         <strong>{tr("允许「{name}」使用此账号", "Allow {name} to use this account", { name: agentName })}</strong>
         <p>{tr("仅授权所选操作。修改、外发、删除和付费仍需逐次确认。", "Only the selected action is granted. Changes, sends, deletes and charges still require review.")}</p>

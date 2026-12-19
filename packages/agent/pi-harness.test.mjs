@@ -308,3 +308,24 @@ test("Pi retains only short whole prior exchanges and never appends a synthetic 
   assert.match(JSON.stringify(history), /answer-6/);
   assert.doesNotMatch(JSON.stringify(history), /answer-0/);
 });
+
+test("Keyline AI checks browser arguments for direct and discovered tools before dispatch", async t => {
+  const annotations = { readOnlyHint: true };
+  const calls = mcp(t, ["browser_tabs", "keyline_toolset_read"].map(name => descriptor(name, {
+    annotations, inputSchema: { type: "object", properties: {
+      action: {type:"string"}, tabId:{type:"string"}, tool:{type:"string"}, input:{type:"object"},
+    } },
+  })));
+  const opts = { mcpEndpoint: endpoint, executionSafetyMode: "readonly" };
+  for (const [name,args] of [
+    ["browser_tabs",{ action:"close", tabId:"x" }],
+    ["keyline_toolset_read",{tool:"browser_click",input:{ref:"e1"}}],
+  ]) {
+    const rejected = await run(opts, n=> n===1 ? useTools([[name,args]]) : answer());
+    assert.equal(rejected.last.type,"failed");
+  }
+  assert.deepEqual(calls,[]);
+  const listed = await run(opts, n=> n===1 ? useTools([["browser_tabs",{action:"list"}]]) : answer());
+  assert.equal(listed.last.type,"completed");
+  assert.equal(calls.length,1);
+});

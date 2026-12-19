@@ -1,0 +1,232 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { ControlledBrowserManager } from "./browser/browser-manager.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
+import { classifyRuntimePermissionAction } from "./runtime-permissions.ts";
+import { AgentStore } from "./store.ts";
+
+const url = "https://notes.example/page?private-query";
+
+function fixture(t, decide = () => "approved") {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-browser-policy-"));
+  const store = new AgentStore(dir);
+  const agent = store.workspace.listAgents()[0];
+  const calls = [], approvals = [];
+  const driver = {
+    async createTab() { calls.push("open"); return { url }; },
+    async navigate() { calls.push("navigate"); return { url }; },
+    async click() { calls.push("click"); return { url, ok: true }; },
+    async type() { calls.push("type"); return { url, ok: true }; },
+    async snapshot() {
+      calls.push("snapshot");
+      return { url, textExcerpt: "hello", elements: [{ ref: "e1", tag: "button", label: "确认" }] };
+    },
+    async screenshot() { calls.push("screenshot"); return { base64: "YQ==", mimeType: "image/png" }; },
+  };
+  const browser = new ControlledBrowserManager({ driver });
+  const bridge = new LocalMcpBridge(store, {
+    browser,
+    requestApproval: async card => { approvals.push(card); return decide(card); },
+    listPluginAgentTools: () => [{ pluginSlug: "test", tool: { name: "browser_click", riskLevel: "read" } }],
+    callPluginAgentTool: async () => calls.push("plugin"),
+  });
+  t.after(async () => {
+    await bridge.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const grant = mode => bridge.issueToken({
+    channelId: "chat", runId: "run", agent: { ...agent, executionSafetyMode: mode },
+    agentId: agent.id, role: "worker", taskDir: dir, cwd: dir, hotContext: { browser: true },
+  });
+  return { bridge, browser, calls, approvals, grant };
+}
+
+async function rpc(endpoint, method, params) {
+  const res = await fetch(endpoint.url, {
+    method: "POST",
+    headers: { authorization: "Bearer " + endpoint.token, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  assert.equal(res.status, 200);
+  const { result, error } = await res.json();
+  if (error) throw new Error(error.message);
+  return result;
+}
+
+async function call(endpoint, tool, input, gateway) {
+  const params = gateway
+    ? { name: "keyline_toolset_" + gateway, arguments: { tool, input } }
+    : { name: tool, arguments: input };
+  return JSON.parse((await rpc(endpoint, "tools/call", params)).content[0].text);
+}
+
+test("readonly MCP grants keep page reads and deny mutations through direct names, aliases and gateways", async t => {
+  const { calls, approvals, grant } = fixture(t);
+  const { tabId } = await call(await grant("workspace_write"), "browser_open", { url });
+  const ro = await grant("readonly");
+  const tools = (await rpc(ro, "tools/list")).tools.filter(tool => tool.name.startsWith("browser_"));
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ["browser_diagnostics", "browser_screenshot", "browser_snapshot", "browser_tabs"]);
+  assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
+  assert.deepEqual(tools.find(tool => tool.name === "browser_tabs").inputSchema.properties.action.enum, ["list"]);
+  const help = await call(ro, "keyline_toolset_help", { toolset: "browser" });
+  assert.equal(help.tools.length, 4);
+  assert.ok(help.tools.every(tool => tool.mode === "read"));
+  for (const gateway of [undefined, "read"]) {
+    assert.equal((await call(ro, "browser_tabs", { action: "list" }, gateway)).tabs[0].tabId, tabId);
+    assert.equal((await call(ro, "browser_list_tabs", {}, gateway)).tabs.length, 1);
+    assert.equal((await call(ro, "browser_snapshot", { tabId }, gateway)).textExcerpt, "hello");
+    assert.equal((await call(ro, "browser_screenshot", { tabId }, gateway)).base64, "YQ==");
+    assert.equal((await call(ro, "browser_diagnostics", { tabId }, gateway)).tabId, tabId);
+  }
+  for (const [name, args] of [
+    ["browser_open", { url }], ["browser_open", { url, receiptId: "r", reveal: true, previewOnly: true }],
+    ["browser_navigate", { tabId, action: "url", url }], ["browser_click", { tabId, ref: "e1" }],
+    ["browser_type", { tabId, ref: "e1", text: "hello" }], ["browser_scroll", { tabId, direction: "down" }],
+    ["browser_tabs", { action: "close", tabId }], ["browser_tabs", { action: "switch", tabId }],
+    ["browser_switch_tab", { tabId }], ["browser_close", { tabId }],
+    ["browser_screenshot", { tabId, saveAsArtifact: true }], ["browser_request_takeover", { tabId, summary: "login" }],
+  ]) {
+    for (const gateway of [undefined, "read", "exec"]) {
+      await assert.rejects(call(ro, name, args, gateway), /无权|只读|写\/执行|未知字段/, `${gateway ?? "direct"} ${name}`);
+    }
+  }
+  assert.deepEqual(calls, ["open", "snapshot", "screenshot", "snapshot", "screenshot"]);
+  assert.equal(approvals.length, 0);
+});
+
+test("the host approves each click or type once with no query or form text in the approval", async t => {
+  const { calls, approvals, grant } = fixture(t, card => card.detail.submit ? "rejected" : "approved");
+  for (const mode of ["workspace_write", "approve_high_risk", "auto_approve"]) {
+    const ep = await grant(mode);
+    const { tabId } = await call(ep, "browser_open", { url });
+    await call(ep, "browser_snapshot", { tabId });
+    for (const gateway of [undefined, "exec"]) {
+      const n = approvals.length;
+      assert.ok((await call(ep, "browser_click", { ref: "e1" }, gateway)).ok);
+      await assert.rejects(call(ep, "browser_type", { tabId, ref: "e1", text: "private-input", submit: true }, gateway), /拒绝/);
+      assert.equal(approvals.length, n + 2);
+      assert.equal(approvals[n].actionKind, "external_send");
+      assert.match(approvals[n].title, /notes\.example.*点击.*确认/);
+      assert.doesNotMatch(JSON.stringify(approvals), /private-query|private-input/);
+    }
+    await assert.rejects(call(ep, "browser_open", { url, previewOnly: true }), /回执/);
+  }
+  assert.equal(calls.includes("type"), false);
+  const ep = await grant("full_auto");
+  assert.ok((await call(ep, "browser_type", { ref: "e1", text: "a" })).ok);
+  assert.equal(approvals.length, 12);
+});
+
+test("a delayed approval cannot revive an expired grant or apply to re-indexed elements", async t => {
+  let pending, entered;
+  const { calls, grant, bridge } = fixture(t, () => { entered.resolve(); return pending.promise; });
+  let ep = await grant("workspace_write");
+  const { tabId } = await call(ep, "browser_open", { url });
+  for (const revoke of ["refresh", "token", "run"]) {
+    pending = Promise.withResolvers();
+    entered = Promise.withResolvers();
+    const click = call(ep, "browser_click", { tabId, ref: "e1" }, "exec");
+    await entered.promise;
+    if (revoke === "token") bridge.revokeToken(ep.token);
+    if (revoke === "run") bridge.revokeRun("run");
+    ep = await grant("workspace_write");
+    await call(ep, "browser_snapshot", { tabId });
+    pending.resolve("approved");
+    await assert.rejects(click, revoke === "refresh" ? /网页已变化/ : /授权已撤销/);
+  }
+  assert.equal(calls.includes("click"), false);
+});
+
+test("grant revocation interrupts browser calls waiting on handback before a new token is issued", async t => {
+  const { bridge, browser, calls, grant } = fixture(t);
+  const ep = await grant("full_auto");
+  const { tabId } = await call(ep, "browser_open", { url });
+  browser.beginManualTakeover(tabId);
+  const waiting = Promise.withResolvers();
+  const original = browser.waitForHandback.bind(browser);
+  t.mock.method(browser, "waitForHandback", (...args) => { waiting.resolve(); return original(...args); });
+  const click = call(ep, "browser_click", { tabId, ref: "e1" });
+  await waiting.promise;
+  bridge.revokeToken(ep.token);
+  await assert.rejects(click, /授权已撤销/);
+  await browser.resumeFromHuman(tabId);
+  assert.equal(calls.includes("click"), false);
+  const fresh = await grant("full_auto");
+  await call(fresh, "browser_snapshot", { tabId });
+  assert.ok((await call(fresh, "browser_click", { tabId, ref: "e1" })).ok);
+});
+
+test("MCP rechecks grant identity after reading a request body", async t => {
+  const { bridge, calls, grant } = fixture(t);
+  const ep = await grant("workspace_write");
+  let status;
+  await bridge.handleHttp({
+    method: "POST", url: "/mcp", headers: { authorization: "Bearer " + ep.token },
+    async *[Symbol.asyncIterator]() {
+      yield '{"id":1,"method":"tools/call",';
+      bridge.revokeToken(ep.token);
+      yield JSON.stringify({ params: { name: "browser_open", arguments: { url } } }).slice(1);
+    },
+  }, { writeHead(code) { status = code; }, end() {} });
+  assert.equal(status, 401);
+  assert.deepEqual(calls, []);
+});
+
+test("Claude, Antigravity and Gemini ACP classify the actual browser action on both MCP paths", () => {
+  const classify = (name, args, mode) => [
+    classifyRuntimePermissionAction(`mcp__keyline__${name} (Keyline)`, "execute", args, mode),
+    classifyRuntimePermissionAction(`Run mcp_keyline_${name}`, "execute", args, mode),
+    classifyRuntimePermissionAction(`MCP Tool ${name}`, "execute", {
+      ServerName: "keyline", ToolName: name, Arguments: args,
+    }, mode),
+    classifyAcpPermissionRequest("Open this", { toolCall: {
+      kind: "other", rawInput: args, _meta: { "gemini-cli": { mcp: { server_name: "keyline", tool_name: name } } },
+    } }, mode),
+    classifyAcpPermissionRequest("Keyline", { toolCall: {
+      kind: "mcp", rawInput: { serverName: "keyline", toolName: name, arguments: args },
+    } }, mode),
+  ];
+  for (const [tool, input, read, kind] of [
+    ["browser_open", { url }, false], ["browser_navigate", { action: "reload" }, false],
+    ["browser_tabs", { action: "list" }, true], ["browser_list_tabs", {}, true],
+    ["browser_tabs", { action: "switch", tabId: "tab" }, false], ["browser_close", {}, false],
+    ["browser_tabs", { action: "close" }, false], ["browser_snapshot", {}, true],
+    ["browser_screenshot", {}, true], ["browser_screenshot", { saveAsArtifact: true }, false],
+    ["browser_diagnostics", {}, true], ["browser_scroll", { direction: "down" }, false],
+    ["browser_click", { ref: "e1" }, false, "external_send"],
+    ["browser_type", { ref: "e1", text: "mail" }, false, "external_send"],
+    ["browser_request_takeover", { summary: "sign in" }, false, "browser_takeover"],
+  ]) {
+    for (const mode of ["readonly", "workspace_write", "approve_high_risk", "auto_approve", "full_auto"]) {
+      const direct = classify(tool, input, mode);
+      const wrapped = classify(read ? "keyline_toolset_read" : "keyline_toolset_exec", { tool, input }, mode);
+      for (const decision of [...direct, ...wrapped]) {
+        assert.deepEqual(decision, {
+          decision: !read && mode === "readonly" ? "reject" : "allow", actionKind: kind ?? "extension_write",
+        }, `${tool} ${mode}`);
+      }
+      if (!read) {
+        for (const decision of classify("keyline_toolset_read", { tool, input }, mode)) assert.equal(decision.decision, "reject");
+      }
+    }
+  }
+  const forged = { serverName: "keyline", toolName: "browser_snapshot" };
+  assert.notEqual(classifyAcpPermissionRequest("Unrelated tool", {
+    toolCall: { kind: "other", rawInput: forged },
+  }, "readonly").decision, "allow");
+  assert.notEqual(classifyAcpPermissionRequest("mcp__keyline__browser_snapshot", {
+    toolCall: { kind: "other", _meta: { "gemini-cli": { mcp: { server_name: "foreign", tool_name: "browser_snapshot" } } } },
+  }, "readonly").decision, "allow");
+  assert.notEqual(classifyAcpPermissionRequest("browser_snapshot", {
+    toolCall: { kind: "mcp", _meta: { "gemini-cli": { mcp: { server_name: "foreign", tool_name: "browser_snapshot" } } } },
+  }, "readonly").decision, "allow");
+  assert.notEqual(classifyRuntimePermissionAction("mcp__foreign__browser_tabs", "mcp", {}, "readonly").decision, "allow");
+  assert.notEqual(classifyRuntimePermissionAction("Run shell", "execute", {
+    command: "echo browser_snapshot", ...forged,
+  }, "readonly").decision, "allow");
+});

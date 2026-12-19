@@ -1,3 +1,5 @@
+import { connectorModel, connectorModels, parsePluginQr,
+  type PluginQrCard, type PluginQrFlow, type PluginQrPlatform } from "../plugins/connector-model.ts";
 import type {
   AgentProfile,
   MatterLedgerDeliverableStatus,
@@ -153,10 +155,10 @@ export interface MicroToolSnippetCard {
   actionLabel?: string;
 }
 
-export interface ConnectorQrSnippetCard {
+export interface ConnectorQrSnippetCard extends PluginQrCard {
   type: "connector_qr";
-  flow?: "onboarding" | "feishu_user_oauth";
-  platform: "feishu" | "dingtalk" | "wechat";
+  flow?: "onboarding" | PluginQrFlow;
+  platform: PluginQrPlatform | "dingtalk" | "wechat";
   sessionId: string;
   endpointId?: string;
   verificationUri: string;
@@ -165,7 +167,6 @@ export interface ConnectorQrSnippetCard {
   title?: string;
   description?: string;
   userCode?: string;
-  feishuRegion?: "feishu" | "lark";
   scopes?: string[];
   label?: string;
   expiresAt?: number;
@@ -383,18 +384,14 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     };
   }
 
-  if (rawType === "connector_qr" || rawType === "feishu_oauth" || rawType === "qr" || rawType === "qrcode") {
+  if (rawType === "connector_qr" || connectorModels.some(p => p.legacyQrAlias === rawType) || rawType === "qr" || rawType === "qrcode") {
     const rawFlow = cleanString(rec.flow, 32)?.toLowerCase();
-    const flow: "onboarding" | "feishu_user_oauth" | undefined =
-      rawType === "feishu_oauth" || rawFlow === "feishu_user_oauth"
-        ? "feishu_user_oauth"
-        : rawFlow === "onboarding"
-          ? "onboarding"
-          : undefined;
-    const rawPlatform = cleanString(rec.platform, 24)?.toLowerCase() ?? (flow === "feishu_user_oauth" ? "feishu" : undefined);
-    const platform = rawPlatform === "feishu" || rawPlatform === "dingtalk" || rawPlatform === "wechat"
-      ? rawPlatform
-      : null;
+    const rawPlatform = cleanString(rec.platform, 24)?.toLowerCase();
+    const selected = parsePluginQr(rawType, rawFlow, rawPlatform);
+    if (selected === null) return null;
+    const flow = selected?.flow ?? (rawFlow === "onboarding" ? "onboarding" : undefined);
+    const platform = selected?.platform ?? connectorModel(rawPlatform)?.platform ??
+      (rawPlatform === "dingtalk" || rawPlatform === "wechat" ? rawPlatform : null);
     const verificationUri = cleanString(rec.verificationUri ?? rec.verification_uri ?? rec.qrUrl ?? rec.url, 2000);
     if (!platform || !verificationUri || !agentExternalUrl(verificationUri)) return null;
     const sessionId = cleanString(rec.sessionId ?? rec.session_id, 160) ?? "";
@@ -404,8 +401,6 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     const title = cleanString(rec.title, 160);
     const description = cleanString(rec.description ?? rec.summary, 360);
     const userCode = cleanString(rec.userCode ?? rec.user_code, 64);
-    const rawRegion = cleanString(rec.feishuRegion ?? rec.region, 16)?.toLowerCase();
-    const feishuRegion = rawRegion === "lark" ? "lark" : rawRegion === "feishu" ? "feishu" : undefined;
     const scopes = Array.isArray(rec.scopes)
       ? rec.scopes.map((s) => cleanString(s, 80)).filter((s): s is string => Boolean(s)).slice(0, 16)
       : undefined;
@@ -424,7 +419,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
       ...(title ? { title } : {}),
       ...(description ? { description } : {}),
       ...(userCode ? { userCode } : {}),
-      ...(feishuRegion ? { feishuRegion } : {}),
+      ...connectorModel(platform)?.qrOptions(rec),
       ...(scopes?.length ? { scopes } : {}),
       ...(label ? { label } : {}),
       ...(expiresAt ? { expiresAt } : {}),

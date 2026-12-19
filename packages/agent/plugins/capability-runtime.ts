@@ -19,6 +19,8 @@ export interface CapabilityBinding {
   /** Includes install generation + principal, not transient connection health. */
   principal: (endpointId: string) => string;
   recoveryPrincipal?: (endpointId: string) => string;
+  /** Trusted bundled providers can add an optional pageToken within an existing read grant. */
+  paginatedReads?: readonly string[];
   legacyAction?: (name:string,args:CapabilityInput) => {actionIds:string[]; endpointId?:string;input:CapabilityInput} | undefined;
   validateTarget?: (action: CapabilityAction, input:CapabilityInput) => void;
   preview?: (action: CapabilityAction, endpointId: string, input: CapabilityInput, scope:CapabilityScope) => Promise<unknown>;
@@ -41,8 +43,8 @@ interface RuntimeOptions {
 }
 type SavedGrant = CapabilityGrant & { revision: string };
 type SavedReceipt = CapabilityReceipt & { revision: string; request: string; recoveryKey?:string; ownerLookup?:boolean };
-type Handoff = { slug?:string; scope:string; endpointId:string; resource:string };
-type Journal = { version: 1; reauthorize?:PluginPreferences["access"]; disabledSkills?:{slug:string;id:string;agentId:string}[]; managedWrites?:string[]; handoffs?:Handoff[]; grants: SavedGrant[]; receipts: SavedReceipt[] };
+type Handoff = { slug?:string; agentId?:string; scope:string; endpointId:string; resource:string };
+type Journal = { version: 1; reauthorize?:PluginPreferences["access"]; review?:CapabilityGrant[]; disabledSkills?:{slug:string;id:string;agentId:string}[]; managedWrites?:string[]; handoffs?:Handoff[]; grants: SavedGrant[]; receipts: SavedReceipt[] };
 type Target = Pick<CapabilityGrant,"slug" | "endpointId" | "actionId">;
 const key = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const scopeOf = (r: CapabilityScope) => r.taskId ? "task:" + r.taskId : "channel:" + (r.channelId ?? "");
@@ -143,7 +145,13 @@ export class CapabilityRuntime {
     const action = binding?.plugin.actions.find(a => a.id === t.actionId);
     const account = binding?.plugin.identities.find(i => i.endpointId === t.endpointId && i.account === action?.account);
     check(binding && action && account?.connected, "应用或账号已停用，请先连接并确认身份");
-    const revision = key(binding.plugin.version, binding.principal(t.endpointId), action);
+    let grantAction = action;
+    if (action.risk === "read" && binding.paginatedReads?.includes(action.id) &&
+        action.resourceKey !== "pageToken" && !action.inputSchema.required?.includes("pageToken")) {
+      const { pageToken: _cursor, ...properties } = action.inputSchema.properties;
+      grantAction = {...action, inputSchema:{...action.inputSchema,properties}};
+    }
+    const revision = key(binding.plugin.version, binding.principal(t.endpointId), grantAction);
     return { binding, action, revision };
   }
 
@@ -231,11 +239,23 @@ export class CapabilityRuntime {
 
   dismissPendingActions(slug:string,agentId:string) {
     this.journal.reauthorize = this.journal.reauthorize?.filter(g=>g.slug!==slug || g.agentId!==agentId);
+    this.journal.review = this.journal.review?.filter(g=>g.slug!==slug || g.agentId!==agentId);
     this.save();
   }
 
+  upgradeImpact(slug:string) {
+    const grants = this.journal.grants.filter(g=>g.slug===slug);
+    const pending = this.journal.receipts.filter(r=>r.slug===slug && r.status==="pending").length;
+    if (grants.length || pending) return {grants:grants.length,partners:new Set(grants.map(g=>g.agentId)).size,pending};
+  }
+
+  pendingGrants(slug:string,agentId:string) {
+    return structuredClone((this.journal.review ?? []).filter(g=>g.slug===slug && g.agentId===agentId));
+  }
+
   pendingActions(slug:string,agentId:string) {
-    return [...new Set(this.journal.reauthorize?.filter(g=>g.slug===slug && g.agentId===agentId).map(g=>g.actionId))];
+    const pending = [...this.journal.reauthorize ?? [], ...this.journal.review ?? []];
+    return [...new Set(pending.filter(g=>g.slug===slug && g.agentId===agentId).map(g=>g.actionId))];
   }
 
   private activeGrant(g: SavedGrant) {
@@ -304,6 +324,7 @@ export class CapabilityRuntime {
     check(action.expose.includes("agent") || action.expose.includes("automation"),"动作未开放给伙伴");
     check(!g.resourceId || action.resourceKey, "该动作不支持按资源授权");
     this.journal.grants = this.journal.grants.filter(x => grantKey(x) !== grantKey(g));
+    this.journal.review = this.journal.review?.filter(x => grantKey(x) !== grantKey(g));
     if (enabled) {
       this.journal.grants.push({ ...g, revision });
       this.journal.reauthorize = this.journal.reauthorize?.filter(item => item.agentId !== g.agentId ||
@@ -335,11 +356,13 @@ export class CapabilityRuntime {
     const handoffs = this.journal.handoffs ??= [];
     const scope = scopeOf(s);
     const fingerprint = key(resource);
-    if (!handoffs.some(h => h.endpointId === endpointId && h.scope === scope && h.resource === fingerprint)) {
-      handoffs.push({slug,scope,endpointId,resource:fingerprint});
+    if (!handoffs.some(h => h.slug === slug && h.agentId === s.agentId &&
+        h.endpointId === endpointId && h.scope === scope && h.resource === fingerprint)) {
+      handoffs.push({slug,agentId:s.agentId,scope,endpointId,resource:fingerprint});
     }
     for (const r of this.journal.receipts) {
-      if (r.endpointId === endpointId && r.risk !== "read" && r.status === "pending" && scopeOf(r) === scope) {
+      if (r.slug === slug && r.agentId === s.agentId && r.endpointId === endpointId &&
+          r.risk !== "read" && r.status === "pending" && scopeOf(r) === scope) {
         r.requiresBrowserIdentity = true;
       }
     }
@@ -351,9 +374,16 @@ export class CapabilityRuntime {
     this.options.onChange?.();
   }
 
-  invalidate(slug?: string, endpointId?: string, purge = false) {
+  invalidate(slug?: string, endpointId?: string, purge = false, upgrade = false) {
     const matches = (x: {slug:string;endpointId:string}) => (!slug || x.slug === slug) && (!endpointId || x.endpointId === endpointId);
     let changed = this.journal.grants.some(matches) || this.journal.receipts.some(matches);
+    if (upgrade && !purge) {
+      // Keep only the original scopes for explicit local review. No authorization
+      // stamps are copied, and these selectors never enter a workspace backup.
+      const previous = this.journal.grants.filter(matches).map(({revision,...grant})=>grant);
+      const review = [...this.journal.review ?? [],...previous];
+      this.journal.review = [...new Map(review.map(g=>[grantKey(g),g])).values()];
+    }
     this.journal.grants = this.journal.grants.filter(g => !matches(g));
     for (const r of this.journal.receipts.filter(matches)) {
       if (r.status === "pending") r.status = "rejected";
@@ -365,6 +395,10 @@ export class CapabilityRuntime {
       r.revision = "";
     }
     if (purge) {
+      if (this.journal.review?.some(matches)) {
+        this.journal.review = this.journal.review.filter(g=>!matches(g));
+        changed = true;
+      }
       if (slug && !endpointId && this.journal.reauthorize?.some(x=>x.slug===slug)) {
         this.journal.reauthorize = this.journal.reauthorize.filter(x=>x.slug!==slug);
         changed = true;
@@ -417,8 +451,9 @@ export class CapabilityRuntime {
     this.verify(r);
     this.checkDependencies(r,action);
     r.recoveryKey = this.recoveryKey(r);
-    if (action.risk !== "read" && action.resourceKey && this.journal.handoffs?.some(h =>
-      h.scope === scopeOf(r) && h.endpointId === r.endpointId && h.resource === key(r.input[action.resourceKey!]))) {
+    if (action.risk !== "read" && action.resourceKey && binding.plugin.accounts?.some(a=>a.id===action.account && a.mcpPlan)
+        && this.journal.handoffs?.some(h => (!h.slug || h.slug===r.slug) && (!h.agentId || h.agentId===r.agentId) &&
+          h.scope === scopeOf(r) && h.endpointId === r.endpointId && h.resource === key(r.input[action.resourceKey!]))) {
       r.requiresBrowserIdentity = true;
     }
     if (r.status === "pending" && binding.preview) {

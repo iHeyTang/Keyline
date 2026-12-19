@@ -204,7 +204,7 @@ export class PiTools {
     // Only native descriptors have host annotations. Plugin authority comes from
     // the run's grant lookup, never from arguments or a trusted-looking name.
     const decision = tool.annotations
-      ? classifyKeylineNativeMcpPermission(name, mode)
+      ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
     if (decision?.decision === "reject") return this.block(DENIED);
     const read = tool.annotations ? tool.annotations.readOnlyHint : this.request.resolvePluginToolRisk?.(name) === "read";

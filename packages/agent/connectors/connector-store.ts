@@ -1088,7 +1088,7 @@ export class ConnectorStore {
 
   listEventsForThread(
     channelLinkId: string,
-    params: { threadId?: string; rootMessageId?: string; limit?: number },
+    params: { threadId?: string; rootMessageId?: string; limit?: number; before?: { createdAt: number; id: string } },
   ): ExternalEventRecord[] {
     const threadId = params.threadId?.trim();
     const rootMessageId = params.rootMessageId?.trim();
@@ -1108,11 +1108,14 @@ export class ConnectorStore {
       clauses.push("json_extract(payload_json, '$.parentMessageId') = ?");
       args.push(rootMessageId);
     }
+    const before = params.before;
+    if (before) args.push(before.createdAt, before.id);
     const rows = this.db.prepare(`
       SELECT * FROM external_events
       WHERE channel_link_id = ?
         AND (${clauses.join(" OR ")})
-      ORDER BY created_at DESC
+        ${before ? "AND (created_at, id) < (?, ?)" : ""}
+      ORDER BY created_at DESC, id DESC
       LIMIT ?
     `).all(...args, safeLimit) as Record<string, unknown>[];
     return rows.map((r) => this.rowToEvent(r)).reverse();

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { PluginUpgradeImpact } from "./PluginUpgradeImpact";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import {
@@ -803,6 +804,11 @@ export function TemplateRemixModal({
                   )}
 
                   {/* Warnings from package preflight */}
+                  {!installResult && Object.values(data.preview.pluginPreviews ?? {}).filter(p=>p.upgradeImpact).map(p=>(
+                    <div className="kl-pd-risk" key={p.slug}>
+                      <PluginUpgradeImpact preview={p} />
+                    </div>
+                  ))}
                   {data.preview.warnings.length > 0 && (
                     <div className="kl-pd-risk">
                       <div className="kl-pd-risk-title">{tr("校验提示", "Verification Warnings")}</div>

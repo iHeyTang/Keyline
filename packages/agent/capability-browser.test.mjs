@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
-import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
 import { parseCapabilities } from "./plugins/capability-manifest.ts";
 import { AgentStore } from "./store.ts";
 
@@ -73,8 +72,19 @@ function fixture(t, webApps = [site]) {
     const tool = engine.capabilities.listTools(s).find(item => item.target.endpointId === endpoints[account].id);
     return engine.capabilities.callTool(manifest.slug, tool.tool.name, {}, s);
   };
-  const mcp = (args, s = scope, name = "browser_open") => handleBrowserMcpTool(
-    engine.mcp.createToolContext(), { ...s, runId: "run", externalTrustScope: "owner" }, name, args);
+  const mcp = async (args, s = scope, name = "browser_open") => {
+    const grant = await engine.mcp.issueToken({
+      ...s, runId: "run", role: "leader", agent: store.workspace.getAgent(scope.agentId),
+      cwd: dir, taskDir: dir, externalTrustScope: "owner", unlockedToolsets: ["browser"],
+    });
+    const response = await fetch(grant.url, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + grant.token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const body = await response.json();
+    if (body.error) throw new Error(body.error.message);
+    return JSON.parse(body.result.content[0].text);
+  };
   return { scope, engine, store, endpoints, pages, reveals, external, target, call, sites, open, invoke, mcp };
 }
 
@@ -266,4 +276,44 @@ test("website declarations reject credentialed, unrelated and non-HTTPS entry UR
     {hosts:["example"]}, {hosts:["other.example"]}, {hosts:["*.board.example"]},
     {urlKeys:["arbitrary.field"]}, {urlKeys:["__proto__"]}, {urlKeys:"url"}
   ]) assert.throws(()=>parse(patch));
+});
+
+test("a historical result without an active agent opens a user-owned tab and never queues a handback", async t=>{
+  const {engine,call,invoke}=fixture(t);
+  const receipt=await invoke();
+  const opened=await call("open",{id:receipt.id});
+  const tab=engine.browser.getStatus().tabs.find(t=>t.tabId===opened.tabId);
+  assert.equal(tab.owner.kind,"user");
+  assert.equal(tab.controlState,"idle");
+  assert.equal((await call("open",{id:receipt.id})).tabId,opened.tabId);
+});
+
+test("explicit receipt previews stay read-only to the agent even when the UI is hidden", async t=>{
+  const {engine,mcp,invoke,call,reveals}=fixture(t);
+  const receipt=await invoke();
+  const args={receiptId:receipt.id,url,reveal:true,previewOnly:true};
+  const view=await mcp(args);
+  assert.equal(view.previewOnly,true);
+  assert.equal(reveals.at(-1).tabId,view.tabId);
+  assert.equal((await call("open",{id:receipt.id})).tabId,view.tabId);
+  const tab=engine.browser.getStatus().tabs.find(t=>t.tabId===view.tabId);
+  assert.equal(tab.owner.kind,"user");
+  assert.equal(tab.controlState,"idle");
+  await assert.rejects(mcp({tabId:view.tabId},undefined,"browser_snapshot"),/无权/);
+  await assert.rejects(mcp({...args,url:detailUrl}));
+  const collaboration=await mcp({...args,previewOnly:false});
+  assert.notEqual(collaboration.tabId,view.tabId);
+  assert.equal(engine.browser.getStatus().tabs.find(t=>t.tabId===collaboration.tabId).controlState,"human");
+});
+
+test("handback rechecks the originating capability grant before a queued browser read", async t=>{
+  const {engine,call,invoke,mcp,target,scope}=fixture(t);
+  const receipt=await invoke();
+  const {tabId}=await mcp({receiptId:receipt.id,url,reveal:true});
+  const context={...scope,runId:"run"};
+  const read=assert.rejects(engine.browser.snapshot({tabId,context}),/获准|授权|变更|无可引用结果/);
+  await call("grant",{...target(),enabled:false});
+  await engine.handle("browser_takeover_resume",{tabId});
+  await read;
+  await assert.rejects(mcp({tabId},scope,"browser_snapshot"),/获准|授权|变更|无可引用结果/);
 });

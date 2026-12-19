@@ -446,6 +446,7 @@ export interface KeylinePluginManifest {
 }
 
 export interface KeylinePluginImportPreview {
+  upgradeImpact?: { grants:number; partners:number; pending:number };
   addedPermissions?: KeylinePluginPermission[];
   changeKey?: string;
   format: "kplugin-zip-v1" | "directory";

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { downloadFeishuAttachment } from "./feishu-plugin.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { ConnectorManager } from "../connector-manager.ts";
-import { parseFeishuResourceRef, readFeishuRecordById, simplifyBitableFieldValue } from "./feishu-workspace.ts";
+import { isLarkDomain, parseFeishuResourceRef, readFeishuRecordById, simplifyBitableFieldValue } from "./feishu-workspace.ts";
 import { personalMessageScopes, readPersonalMessages } from "./feishu-personal-messages.ts";
 import { feishuSkills } from "./feishu-skills.ts";
 import { feishuPanel } from "./feishu-panel.ts";
@@ -29,7 +29,7 @@ add("bot","topics","本机已接收的话题","message",{query:field("群名、�
 add("bot","lookup","从飞书读取消息和话题","message",{messageId:field("飞书消息链接或消息 ID")},["messageId"],"messageId");
 add("bot","attachment","读取原消息文本附件（最多 64 KiB）","message",
   {messageId:field("飞书原消息链接或消息 ID"),attachmentId:field("原消息中的附件标识")},["messageId","attachmentId"],"messageId");
-add("bot","thread","查看原话题","message",{eventId:field("本地消息 ID")},["eventId"],"eventId");
+add("bot","thread","查看原话题","message",{eventId:field("本地消息 ID"),pageToken:field("更早消息的分页标识")},["eventId"],"eventId");
 add("bot","reply","仅回复原话题","message",{eventId:field("本地消息 ID"),text:{...field("回复正文"),maxLength:3600}},["eventId","text"],"eventId","send");
 add("user","messages","搜索飞书消息","message",{query:{...field("搜索关键词"),maxLength:200},chatId:field("限制在指定会话 ID"),pageToken:field("下一页标识")},["query"],"chatId");
 add("user","lookup","从飞书读取消息和话题","message",{messageId:field("飞书消息链接或消息 ID"),pageToken:field("下一页标识")},["messageId"],"messageId");
@@ -224,6 +224,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
   }
   return {
     skills: feishuSkills,
+    paginatedReads: ["bot.thread"],
     panelHtml: feishuPanel,
     validateTarget,
     legacyAction(name,args) {
@@ -244,6 +245,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
       accounts:auth.map(id => ({id,title:id === "bot" ? "机器人" : "个人",connectorId:"feishu"})),
       identities:bindings.map(({id,endpoint,kind}) => ({
         account:kind,endpointId:id,parentEndpointId:endpoint.id,
+        ...(isLarkDomain(endpoint.config.domain) ? {homeUrl:"https://www.larksuite.com/drive/home/"} : {}),
         title:[endpoint.label,kind === "bot" ? endpoint.externalActorName || "机器人" : "个人",
           endpoints.some(other => other.id !== endpoint.id && other.label === endpoint.label) && endpoint.externalAppId].filter(Boolean).join(" · "),
         connected:endpoint.enabled && Boolean(endpoint.externalAppId || endpoint.externalActorId) &&
@@ -263,6 +265,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
       actions,eventSources:[],
       webApps:auth.map(account=>({
         id:account+".drive",account,title:"飞书云文档",origins:hosts.map(domain=>"https://"+domain),
+        referenceResources:[account+".message"],
         hosts,homeUrl:"https://feishu.cn/drive/home/",
       })),
     },
@@ -344,10 +347,17 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
         }
         case "thread": {
           const {e,link,messageId,threadId} = message(endpointId,input);
+          const before = input.pageToken ? manager.store.findEventById(endpointId,String(input.pageToken)) : undefined;
+          check(!input.pageToken || (before && before.channelLinkId === link.id),"话题分页已失效，请刷新后重试");
+          // One extra row distinguishes the last page without a separate count.
           const rows = manager.store.listEventsForThread(link.id,{
-            threadId,rootMessageId:String(e.payload.rootMessageId ?? messageId),
+            threadId,rootMessageId:String(e.payload.rootMessageId ?? e.payload.parentMessageId ?? messageId),
+            limit:40,before,
           });
-          const visible = rows.some(row=>row.id===e.id) ? rows : [e,...rows];
+          const visible = rows.slice(-39);
+          const nextPageToken = rows.length > visible.length ? visible[0]?.id : undefined;
+          if (!before && !nextPageToken && !visible.some(row=>row.id===e.id)) visible.unshift(e);
+          check(visible.length,"该页已过期，请刷新原话题");
           const content = threadContent(visible.map(row=>({
             id:row.id,sender:row.senderName,time:row.createdAt,body:row.text,
             text:summarize(undefined,row.text,row.payload.attachments),
@@ -359,6 +369,8 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           }
           return {title:link.externalTitle,url:e.sourceUrl,remoteId:messageId,data:{
             ...content,sourceKind:e.sourceKind,
+            ...(nextPageToken ? {nextPageToken} : {}),
+            ...(before || nextPageToken ? {partial:true} : {}),
             messageId,threadId,version:rows.at(-1)?.createdAt ?? e.createdAt,
             items:[{id:e.id,title:"原消息",description:e.text,input:{eventId:e.id}},
               {id:messageId,title:"从飞书重新读取",input:{messageId}},

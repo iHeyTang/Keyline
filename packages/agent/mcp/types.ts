@@ -133,7 +133,7 @@ export type McpToolsetId =
   | "apple";
 
 export interface McpHotContextHints {
-  /** Hot-mount embedded browser tools directly in tools/list (e.g. non-Feishu/GitHub URL or open tab). */
+  /** Hot-mount embedded browser tools directly in tools/list for links or active tabs. */
   browser?: boolean;
   /** Hot-mount high-frequency Feishu doc/wiki/drive tools directly in tools/list. */
   feishu?: boolean;
@@ -525,7 +525,7 @@ export interface McpBridgeCallbacks {
   onGitHubWatchersChanged?: () => void;
   onGitHubWatcherPollNow?: (watcherId: string) => Promise<{ triggered: number; seeded: boolean; error?: string }>;
   browser?: ControlledBrowserManager;
-  openCapabilityPage?: (grant:McpRunGrant,receiptId:string,linkId:string|undefined,url:string) => Promise<{tabId:string;url:string}>;
+  openCapabilityPage?: (grant:McpRunGrant,receiptId:string,linkId:string|undefined,url:string,previewOnly?:boolean) => Promise<{tabId:string;url:string}>;
   asyncCommands?: AsyncCommandManager;
   resolveWorkspaceEnv?: (runId: string) => Record<string, string> | undefined;
   onAsyncCommandChanged?: (channelId: string) => void;
@@ -833,6 +833,7 @@ export function resolveBridgeScript(moduleUrl: string | URL = import.meta.url): 
 export interface McpToolContext {
   store: AgentStore;
   callbacks: McpBridgeCallbacks;
+  assertActiveGrant: (grant: McpRunGrant) => void;
   skillTemplateVars: () => Record<string, string>;
   syncPartnerSkills: (partner: AgentProfile) => ReturnType<typeof syncAgentRuntimeSkills>;
   refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;

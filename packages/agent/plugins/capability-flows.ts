@@ -73,7 +73,10 @@ export function handleCapabilityFlow(
   method: string,
   args: Record<string, unknown>,
   authorize: (target: SignalPluginBinding, sourcePlatform: string) => void,
+  // Supplied by the host from the bound local channel, never from caller input.
+  channelOrgId: string,
 ) {
+  check(!!channelOrgId, "未找到订阅所属组织。");
   const plugin = staticBinding(args);
   const { sourceId, filters: _filters, delivery: _delivery, ...base } = plugin;
   const key = (value: object) => "flow:plugin:" + createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -83,6 +86,7 @@ export function handleCapabilityFlow(
     (!previous.target.plugin.sourceId || previous.target.plugin.sourceId === sourceId);
   const id = reuse || !sourceId ? key(base) : key({ ...base, sourceId });
   const existing = store.getFlow(id);
+  check(!existing?.orgId || existing.orgId === channelOrgId, "订阅不属于当前组织。");
   check(!existing || isPluginTarget(existing.target), "规则标识已占用。");
   if (method === "plugin_capability_flow_status") return { enabled: existing?.enabled ?? false, id: existing?.id,
     filters: existing && isPluginTarget(existing.target) ? existing.target.plugin.filters : undefined,
@@ -95,7 +99,7 @@ export function handleCapabilityFlow(
   const platform = args.platform ?? "ext:" + plugin.slug;
   check(fixed(platform) && isRecord(args.paramsTemplate), "缺少业务来源或参数。");
   const flow: SignalFlowRuleInput = {
-    id, title: typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : plugin.actionId,
+    id, orgId: channelOrgId, title: typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : plugin.actionId,
     enabled: true,
     source: { kind: "connector_event", endpointId: plugin.endpointId, platform, sourceKinds: ["feed"] },
     target: { kind: "execute_action", actionType: "plugin_action", plugin, paramsTemplate: args.paramsTemplate, stageForReview: true },

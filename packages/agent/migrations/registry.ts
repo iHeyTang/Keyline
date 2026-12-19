@@ -215,4 +215,21 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       } else db.exec(SUBSCRIPTIONS_SQL);
     },
   },
+  {
+    version: 16,
+    name: "0016_bind_plugin_subscriptions_to_channel_organization",
+    mode: "transactional",
+    up({ db }) {
+      // Preserve IDs and event history. Never assign a rule to whichever
+      // organization happens to be selected at migration time.
+      db.exec(`
+        UPDATE signal_flow_rules AS f SET org_id = c.org_id
+        FROM channels AS c
+        WHERE f.org_id IS NULL AND f.id LIKE 'flow:plugin:%' AND c.org_id IS NOT NULL
+          AND c.id = json_extract(CASE WHEN json_valid(f.target_json) THEN f.target_json END, '$.plugin.channelId');
+        UPDATE signal_flow_rules SET enabled = 0
+        WHERE org_id IS NULL AND id LIKE 'flow:plugin:%' AND enabled <> 0;
+      `);
+    },
+  },
 ];

@@ -1,3 +1,4 @@
+import { automationSource, automationSources } from "../plugins/automation.ts";
 import type {
   AutomationRuleKind,
   AutomationTaskSource,
@@ -118,7 +119,7 @@ export function formatAutomationRuleKindLabel(kind: AutomationRuleKind): string 
 
 export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
   switch (kind) {
-    case "feishu_bitable": return tr("飞书多维表格", "Feishu Bitable");
+    default: return automationSource(kind)?.label() ?? kind;
     case "connector_event": return tr("外部渠道消息", "Channel Message");
     case "micro_tool": return tr("小工具轮询", "Micro-Tool Poll");
     case "github_repo": return tr("GitHub 仓库", "GitHub Repo");
@@ -293,20 +294,7 @@ export type UnifiedAutomationRule =
 
 function getBaseStarterScenarios(): AutomationStarterScenario[] {
   return [
-    {
-      id: "feishu-bitable-flow",
-      kind: "signal_flow",
-      badge: tr("连线流", "Signal Flow"),
-      title: tr("飞书表格自动接单并收尾回写", "Auto-handle Feishu Bitable rows & sync status"),
-      description: tr(
-        "定时增量检测飞书多维表格中待排查记录，去重立项修复并在你拍板后回写状态",
-        "Poll Feishu Bitable for rows pending investigation, deduplicate and create tasks, and write back status after your approval",
-      ),
-      prompt: tr(
-        "盯住飞书多维表格里状态为待排查的记录，自动建任务修复并在收尾时提 PR 并把状态改为待验证",
-        "Watch Feishu Bitable for rows marked pending investigation, automatically create tasks to fix them, open a PR when done, and update the status to pending verification",
-      ),
-    },
+    ...automationSources.map(source => source.starter()),
     {
       id: "morning-brief",
       kind: "schedule",

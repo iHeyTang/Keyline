@@ -33,17 +33,17 @@ export const legacyFeishuGuidance: LegacyConnectorGuidance = {
         sections.push([
           "【飞书原生联动与文档能力】",
           `- 已复用现有飞书机器人：${ep.label}${ep.externalAppId ? `（App ID: \`${ep.externalAppId}\`）` : ""}${ep.externalActorName ? ` · @${ep.externalActorName}` : ""} · 个人身份授权（User OAuth）：${oauthState.authorizedAt ? `已授权（${oauthState.scopes.join("、") || "文档只读"}）` : "尚未授权（当前仅机器人身份）"}。`,
-          "- 读取或搜索飞书 / Lark 云文档、知识库、电子表格、多维表格或云盘时，**必须优先调用 Keyline 原生工具 `feishu_doc_read` / `feishu_doc_search` / `feishu_wiki_list` / `feishu_drive_list`**，严禁未尝试飞书工具就直接用 `browser_open` 打开飞书文档。",
+          "- 用户要查看、打开飞书或 Lark 云文档、知识库、电子表格、多维表格时，使用内置浏览器 `browser_open` 展示原链接。检索、摘要与结构化数据读取优先用已授权的 `feishu_doc_read` / `feishu_doc_search` / `feishu_wiki_list` / `feishu_drive_list`。",
           "- 检索飞书群聊/私聊历史（`partner_search_channel_history`）或核查带 `[图片]` / `[文件]` 的反馈时，**禁止停留在占位符文本或直接说没拿到原图**；必须先检查返回结果中的 `attachments[].artifactId`（以及 `observedMessages`）和 `artifact_list` 中的当前会话/任务附件，并调用 `artifact_materialize(artifactId)` 落盘查看原件。",
           "- 遇到权限不足时严格走分级引导（**绝对禁止让用户新建机器人或重复调用 `connector_qr_begin`，也禁止遇 `230027` 直接放弃或让用户手工贴链接**）：\n"
             + "  1. 返回 `app_scope_missing`（飞书 `99991672` 或 IM `230027`）：原样输出返回的 `cardSnippet`，引导用户在**现有应用**确认应用身份权限并发布版本；若 `230027` 在 `lark-cli` 链路出现，先跑 `lark-cli auth scopes` 核实用户态是否已开 `im:message.group_msg:get_as_user`，已开则当轮直接发起个人授权改用 `--as user`；\n"
             + "  2. 返回 `user_oauth_required` / `user_scope_missing` 或 `doc_permission_denied` 且 `canStartUserOAuth: true`：直接调用 `feishu_oauth({ action: \"begin\" })` 复用现有 App ID 生成对话内扫码授权卡片并原样输出；\n"
-            + "  3. 仅当飞书资源类型不受 API 支持、或用户本人无权查看且用户明确同意时，才以内置浏览器作为兜底。",
+            + "  3. 用户可在内置浏览器登录并查看原页。不可利用浏览器绕过原站权限或自动代用户授权。",
           "- 当需要使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，先调用 `feishu_workspace_status` 检查现状（未直挂时经 `keyline_toolset_help({ toolset: \"feishu\" })` 查看并调用）：**若返回 `cli.configuredForThisApp: true`，直接按返回的 `cli.profileName`（及 `cli.path`）调用 `lark-cli`，严禁重复调用 `feishu_bridge_sync`**；仅在尚未配置时才调用 `feishu_bridge_sync` 复用现有机器人凭证，严禁执行 `lark-cli config init --new` 或引导新建机器人。",
         ].join("\n"));
       } else {
         sections.push(
-          `【飞书原生联动】已接入飞书连接器（${ep.label}${ep.externalAppId ? `，App ID: \`${ep.externalAppId}\`` : ""}），涉及飞书/Lark 文档、多维表格、群联络或 lark-cli/MCP 时优先使用原生工具 \`feishu_doc_read\` / \`feishu_doc_search\` / \`feishu_oauth_begin\` / \`feishu_bridge_sync\`（勿直接 \`browser_open\` 或新建机器人）；若 \`lark-cli\` 遇 \`need_user_authorization\` 或 bot 态 \`99991672\`/\`41050\`/\`230027\`，先查 \`lark-cli auth scopes\` 并在本轮直接发起授权引导，勿仅贴手工文案或让用户贴消息链接放弃。`,
+          `【飞书原生联动】已接入飞书连接器（${ep.label}${ep.externalAppId ? `，App ID: \`${ep.externalAppId}\`` : ""}），打开飞书/Lark 文档、多维表格时用内置浏览器展示原链接。检索、读取数据、群联络或 lark-cli/MCP 配置优先使用原生工具 \`feishu_doc_read\` / \`feishu_doc_search\` / \`feishu_oauth_begin\` / \`feishu_bridge_sync\`（复用现有机器人）；若 \`lark-cli\` 遇 \`need_user_authorization\` 或 bot 态 \`99991672\`/\`41050\`/\`230027\`，先查 \`lark-cli auth scopes\` 并在本轮直接发起授权引导，勿仅贴手工文案或让用户贴消息链接放弃。`,
         );
       }
     }

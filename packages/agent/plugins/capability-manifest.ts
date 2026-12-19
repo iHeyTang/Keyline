@@ -94,6 +94,20 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
       requireCapability(Array.isArray(app.urlKeys) && app.urlKeys.length <= 20 &&
         app.urlKeys.every(key => validId(key) && !key.includes(".")), "网页结果字段无效");
     }
+    if (app.referenceResources !== undefined) {
+      requireCapability(Array.isArray(app.referenceResources) && app.referenceResources.every(id =>
+        resources.some(r => r.id === id && r.account === app.account)), "网页参考资源与账号不匹配");
+    }
+    if (app.sessionTarget !== undefined) {
+      const target = app.sessionTarget;
+      const locator = (v:unknown) => validId(v) && !/secret|token|auth|api.?key|password/i.test(v);
+      requireCapability(accounts.some(a => a.id === app.account && a.mcpDiscovery) &&
+        webApps.filter(w => w.account === app.account && w.sessionTarget).length === 1 &&
+        isRecord(target) && locator(target.query) && Array.isArray(target.keys) && target.keys.length > 0 &&
+        target.keys.length <= 20 && target.keys.every(locator) && Array.isArray(target.selectors) &&
+        target.selectors.length > 0 && target.selectors.length <= 20 && target.selectors.every(validId),
+        "动态网页目标需声明唯一的查询参数、标识字段和选择工具");
+    }
   }
   for (const event of eventSources) {
     requireCapability(resources.some(r => r.id === event.resource) && Array.isArray(event.delivery) &&

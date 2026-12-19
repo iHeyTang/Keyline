@@ -48,7 +48,7 @@ function fixture(t, invoke = true, provider = {}) {
     createMatter: assert.fail, wakeMatter: assert.fail, ...provider.deps,
   });
   t.after(() => { engine.stop(); runtime.close(); db.close(); rmSync(dataDir, { recursive: true, force: true }); });
-  const save = (value, check = () => {}) => handleCapabilityFlow(store, "plugin_capability_flow_upsert", value, check);
+  const save = (value, check = () => {}) => handleCapabilityFlow(store, "plugin_capability_flow_upsert", value, check, "org-a");
   return { store, runtime, calls, engine, save };
 }
 
@@ -216,4 +216,49 @@ test("a disabled subscription or malformed readback cannot spawn tasks",async t=
   assert.equal(await engine.ingestConnectorEvent({...event,sourceId}),0);
   disabled=true;
   assert.equal(await engine.ingestConnectorEvent({...event,sourceId,externalEventId:"second"}),0);
+});
+
+test("subscription ownership comes from the host channel, preserves old IDs and keeps generic globals visible", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const store = new SignalFlowStore(db);
+  store.initialize();
+  const rpc = (orgId, enabled, authorize = () => {}) => handleCapabilityFlow(store, "plugin_capability_flow_upsert",
+    { ...args, enabled, orgId: "spoofed" }, authorize, orgId);
+  const { id } = rpc("a", true);
+  assert.equal(store.getFlow(id).orgId, "a");
+  assert.equal(store.listFlows({orgId:"a"}).length, 1);
+  assert.equal(store.listFlows({orgId:"b"}).length, 0);
+  assert.throws(() => store.assertPluginFlowScope(id, "b"), /组织/);
+  assert.throws(() => rpc("b", false), /组织/);
+  store.setFlowEnabled(id, false);
+  assert.throws(() => rpc("a", true, () => {throw Error("grant revoked");}), /revoked/);
+  assert.equal(store.getFlow(id).enabled, false);
+  assert.equal(rpc("a", true).id, id);
+  db.exec("UPDATE signal_flow_rules SET org_id = NULL");
+  store.upsertFlow({title:"Unscoped", source:{kind:"webhook"}, target:{kind:"create_matter"}});
+  assert.equal(store.listFlows({orgId:"b"}).length, 1);
+  assert.equal(store.listFlows({orgId:"a"}).length, 1);
+});
+
+test("MCP operations cannot list or change another organization's subscription by supplying its ID", async t => {
+  const { handleConnectorsMcpTool } = await import("./mcp/handlers-connectors.ts");
+  const { store, save } = fixture(t);
+  const { id } = save(args);
+  store.upsertEntityState({ flowId: id, sourceId: "source", entityKey: "entry", fingerprint: "initial" });
+  const run = (orgId, method, input = {}) => handleConnectorsMcpTool(
+    { store: { signalFlows: store }, callbacks: {} }, { agent: {orgId} }, method, { ...input, orgId: "org-a" });
+  for (const org of ["org-b", undefined]) {
+    assert.equal((await run(org, "signal_flow_list")).length, 0);
+    assert.equal((await run(org, "signal_flow_entities")).length, 0);
+    for (const action of ["delete", "disable", "enable", "poll_now"]) {
+      await assert.rejects(run(org, "signal_flow_manage", {id, action}), /组织/);
+    }
+    for (const action of ["ignore", "reset"]) {
+      await assert.rejects(run(org, "signal_flow_entities", {action, sourceId: "source", entityKey: "entry"}), /组织/);
+    }
+  }
+  assert.equal((await run("org-a", "signal_flow_list")).length, 1);
+  assert.equal((await run("org-a", "signal_flow_entities")).length, 1);
+  assert.equal((await run("org-a", "signal_flow_manage", {id, action: "disable"})).enabled, false);
 });

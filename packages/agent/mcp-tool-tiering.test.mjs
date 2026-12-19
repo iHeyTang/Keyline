@@ -445,7 +445,12 @@ test("Isomorphic canonical tools and legacy aliases normalize cleanly without br
 test("detectMcpHotContext promotes browser/feishu/github/project/skills only when relevant", () => {
   assert.deepEqual(detectMcpHotContext({ promptText: "帮我总结这段会议纪要" }), {});
   assert.deepEqual(detectMcpHotContext({ promptText: "打开 https://docs.example.com/guide 看下接口" }), { browser: true });
-  assert.deepEqual(detectMcpHotContext({ promptText: "读一下 https://acme.feishu.cn/docx/abc123" }), { feishu: true });
+  for (const host of ["feishu.cn", "larksuite.com", "larkoffice.com"]) {
+    assert.deepEqual(detectMcpHotContext({ promptText: `读一下 https://acme.${host}/docx/abc123` }), { feishu: true, browser: true });
+  }
+  assert.deepEqual(detectMcpHotContext({ promptText: "飞书多维表格" }), { feishu: true });
+  assert.deepEqual(detectMcpHotContext({ explicitSkillIds: ["feishu-liaison"] }), { feishu: true, unlockedToolsets: ["feishu"] });
+  assert.deepEqual(detectMcpHotContext({ promptText: "https://project.example/path?source=github.com" }), { browser: true });
   assert.deepEqual(detectMcpHotContext({ promptText: "查下 https://github.com/org/repo/pull/42 的 diff" }), { github: true });
   assert.deepEqual(
     detectMcpHotContext({ promptText: "继续", hasActiveBrowserTabs: true, hasProject: true, explicitSkillIds: ["keyline-micro-tools"] }),

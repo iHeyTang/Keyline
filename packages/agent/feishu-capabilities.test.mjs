@@ -507,3 +507,56 @@ test("text attachments need a separate grant and a fresh exact match in the orig
   assert.notEqual((await run("bot.attachment",chosen,"agent")).status,"success");
   assert.equal(calls.some(c=>c.path.includes("swapped-key")),false);
 });
+
+test("local IM thread includes all 21 messages; longer conversations paginate without overlap or omissions", async t=>{
+  const state=fixture(t,()=>{throw Error("unexpected network")});
+  const {eventId,add}=makeOrigin(state);
+  const ids=new Set([eventId]);
+  for(let n=2;n<=21;n++) ids.add(add("om_"+n,"消息 "+n,n).id);
+  const read=async pageToken=>{
+    const receipt=await state.run("bot.thread",{eventId,...(pageToken?{pageToken}:{})});
+    assert.equal(receipt.status,"success",receipt.error);
+    return receipt.result.data;
+  };
+  const first=await read();
+  assert.deepEqual(new Set(first.messages.map(m=>m.id)),ids);
+  assert.equal(first.nextPageToken,undefined);
+  for(let n=22;n<=100;n++) ids.add(add("om_"+n,"消息 "+n,50).id);
+  let page=await read();
+  const all=[];
+  while(true){
+    assert.ok(page.partial);
+    all.push(...page.messages.map(m=>m.id));
+    assert.ok(all.length<=100);
+    if(!page.nextPageToken) break;
+    page=await read(page.nextPageToken);
+  }
+  assert.equal(all.length,ids.size);
+  assert.deepEqual(new Set(all),ids);
+});
+
+test("Lark site entry follows the endpoint region without changing domestic workspaces",async t=>{
+  const {host,ep,store,scope}=fixture(t,()=>{throw Error("unexpected network")});
+  const sites=()=>host.handle("plugin_capability_list",{...scope,sitesOnly:true});
+  assert.ok((await sites()).some(s=>s.homeUrl==="https://feishu.cn/drive/home/"));
+  store.connectors.upsertEndpoint({platform:"feishu",label:"Lark",externalAppId:ep.externalAppId+"2",config:{domain:"https://open.larksuite.com"}});
+  const urls=(await sites()).map(s=>s.homeUrl);
+  assert.ok(urls.includes("https://feishu.cn/drive/home/"));
+  assert.ok(urls.includes("https://www.larksuite.com/drive/home/"));
+});
+
+test("optional paging keeps prior bot.thread read grants only for the original event", async t=>{
+  const state=fixture(t,()=>{throw Error("unexpected network")});
+  const {host,ep,allow,run,connectors}=state;
+  const {eventId,add}=makeOrigin(state);
+  const other=add("om_other","other",1);
+  const {plugin,principal}=feishuBinding(connectors);
+  const legacy=structuredClone(plugin.actions.find(a=>a.id==="bot.thread"));
+  delete legacy.inputSchema.properties.pageToken;
+  const {createHash}=await import("node:crypto");
+  const revision=createHash("sha256").update(JSON.stringify([plugin.version,principal(ep.id),legacy])).digest("hex");
+  await allow("bot.thread",eventId);
+  assert.equal(host.runtime.journal.grants.find(g=>g.actionId==="bot.thread").revision,revision);
+  assert.equal((await run("bot.thread",{eventId},"agent")).status,"success");
+  await assert.rejects(run("bot.thread",{eventId:other.id},"agent"),/获准|授权/);
+});
