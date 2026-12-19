@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,6 +46,12 @@ test("Feishu guides and sibling references survive bundling without the source c
   });
   const dest = join(dir, "plugin-skills", "feishu-skills");
   cpSync(new URL("./connectors/plugins/feishu-skills/", import.meta.url), dest, {recursive:true});
+  const restrictedCount = (...permissions) => execFileSync(process.execPath, [
+    "--permission", "--allow-fs-read=" + script, ...permissions, "--input-type=module", "-e",
+    `import { feishuSkills } from ${JSON.stringify(pathToFileURL(script).href)}; console.log(feishuSkills.length);`,
+  ], { encoding: "utf8" }).trim();
+  assert.equal(restrictedCount(), "0");
+  assert.equal(restrictedCount("--allow-fs-read=" + join(dir, "plugin-skills")), String(binding.skills.length));
   const {feishuSkills} = await import(pathToFileURL(script).href);
   assert.equal(feishuSkills.length, binding.skills.length);
   for (const original of binding.skills) {
