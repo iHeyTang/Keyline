@@ -2,6 +2,7 @@ import { MAX_BROWSER_SELECTION } from "./references.ts";
 import type {
   BrowserClickTarget,
   BrowserScrollDirection,
+  BrowserSnapshotOptions,
   BrowserTypeTarget,
 } from "./types.ts";
 
@@ -22,18 +23,58 @@ const INTERACTIVE_SELECTOR = [
   "[role='menuitem']",
   "[role='checkbox']",
   "[role='radio']",
+  "[role='option']",
+  "[role='treeitem']",
+  "summary",
+  "[tabindex]:not([tabindex='-1'])",
   "[role='switch']",
   "[contenteditable='']",
   "[contenteditable='true']",
 ].join(",");
 
-/**
- * Compact DOM snapshot + interactive element indexer shared by Chrome CDP and Keyline Built-in WebView.
- * Always returns a JSON string so both Runtime.evaluate and WKWebView evaluateJavaScript behave identically.
- */
-export function buildSnapshotScript(opts?: { maxElements?: number; maxTextChars?: number }): string {
-  const maxElements = Math.max(1, Math.min(200, Math.floor(opts?.maxElements ?? 80)));
-  const maxTextChars = Math.max(200, Math.min(20_000, Math.floor(opts?.maxTextChars ?? 4_000)));
+// Keep node identity and a small action fingerprint in the webview. React can
+// reuse a button for a different action, or replace it with a clone on rerender.
+const TARGET_IDENTITY = String.raw`
+    const fingerprint = el => JSON.stringify([
+      el.tagName, el.getAttribute("role"), el.getAttribute("type"), el.getAttribute("name"),
+      el.getAttribute("aria-label"), el.getAttribute("href"), el.form?.action,
+      el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)
+        ? "" : (el.innerText || el.textContent || "").trim().slice(0, 160)
+    ]);
+`;
+
+const RESOLVE_TARGET = String.raw`
+    ${TARGET_IDENTITY}
+    let el;
+    if (ref) {
+      const saved = window.__keylineIndex?.get(ref);
+      if (!saved || saved.node.isConnected === false || saved.url !== location.href ||
+          saved.fingerprint !== fingerprint(saved.node)) {
+        throw new Error("元素引用已过期，请调用 browser_snapshot 核对最新页面。");
+      }
+      el = saved.node;
+    } else if (selector) {
+      const matches = document.querySelectorAll(selector);
+      if (matches.length > 1) throw new Error("匹配多个元素，请使用唯一 selector 或最新的 ref。");
+      el = matches[0];
+    }
+    if (!el) throw new Error("目标不存在，请先调用 browser_snapshot。");
+    if (el.disabled || el.matches?.(":disabled") || el.closest?.("[inert],[hidden],[aria-disabled='true'],[aria-hidden='true']") ||
+        el.getAttribute("aria-disabled") === "true") {
+      throw new Error("目标目前不可操作，请先核对页面。");
+    }
+    const style = window.getComputedStyle?.(el);
+    const bounds = el.getBoundingClientRect();
+    if ((!bounds.width && !bounds.height) || style?.visibility === "hidden" || style?.opacity === "0") {
+      throw new Error("目标不可见，请先核对页面。");
+    }
+`;
+
+// Keep serialized replies small enough that a continuation cursor survives
+// the harness's byte cap, even for CJK text and escape-heavy table values.
+export function buildSnapshotScript(opts: BrowserSnapshotOptions = {}, readOnly = false, refBase?: number): string {
+  const maxElements = Math.max(1, Math.min(200, Math.floor(opts.maxElements ?? 32)));
+  const maxTextChars = Math.max(1, Math.min(20_000, Math.floor(opts.maxTextChars ?? (opts.mode === "text" ? 4000 : 1600))));
   const selectorJson = JSON.stringify(INTERACTIVE_SELECTOR);
   const bannerIdJson = JSON.stringify(KEYLINE_BANNER_ELEMENT_ID);
 
@@ -42,6 +83,17 @@ export function buildSnapshotScript(opts?: { maxElements?: number; maxTextChars?
     const MAX_ELEMENTS = ${maxElements};
     const MAX_TEXT = ${maxTextChars};
     const BANNER_ID = ${bannerIdJson};
+    const mode = ${JSON.stringify(opts.mode ?? "overview")};
+    const selector = ${JSON.stringify(opts.selector ?? "")};
+    const offset = ${JSON.stringify(Math.max(0, Math.floor(opts.offset ?? 0)))};
+    const readOnly = ${readOnly};
+    if (!readOnly) window.__keylineIndex = new Map();
+    const encoder = typeof TextEncoder !== "undefined" && new TextEncoder();
+    const size = input => {
+      const json = JSON.stringify(input);
+      return encoder ? encoder.encode(json).length : json.length * 3;
+    };
+    ${TARGET_IDENTITY}
     const clean = (s, maxLen) => {
       if (!s) return "";
       const norm = String(s).replace(/\\s+/g, " ").trim();
@@ -50,7 +102,7 @@ export function buildSnapshotScript(opts?: { maxElements?: number; maxTextChars?
     const isVisible = (el) => {
       if (!el || el.nodeType !== 1) return false;
       if (el.id === BANNER_ID || (el.closest && el.closest("#" + BANNER_ID))) return false;
-      if (el.hasAttribute("hidden")) return false;
+      if (el.hasAttribute("hidden") || el.closest?.("[aria-hidden='true'],[hidden]")) return false;
       const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
       if (style && (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0)) {
         return false;
@@ -61,6 +113,8 @@ export function buildSnapshotScript(opts?: { maxElements?: number; maxTextChars?
       return true;
     };
     const computeLabel = (el) => {
+      if (readOnly) return clean(el.getAttribute("aria-label") || el.getAttribute("alt") || el.title ||
+        (!el.closest("input,textarea,select,[contenteditable]") && el.innerText) || el.localName, 120);
       const ariaLabel = el.getAttribute("aria-label");
       if (ariaLabel && ariaLabel.trim()) return clean(ariaLabel, 120);
       const labelledBy = el.getAttribute("aria-labelledby");
@@ -98,79 +152,155 @@ export function buildSnapshotScript(opts?: { maxElements?: number; maxTextChars?
       return el.tagName.toLowerCase();
     };
 
-    const prevMarked = document.querySelectorAll("[data-kl-ref]");
-    for (let i = 0; i < prevMarked.length; i++) {
-      prevMarked[i].removeAttribute("data-kl-ref");
+    let root = document.body;
+    if (selector) {
+      const scopes = document.querySelectorAll(selector);
+      if (scopes.length !== 1 || !isVisible(scopes[0])) {
+        throw new Error("请选择唯一、可见的页面区域。");
+      }
+      root = scopes[0];
+      if (readOnly && root.closest("input,textarea,select,[contenteditable]")) {
+        throw new Error("引用不允许读取表单值。");
+      }
+    }
+    if (!root) throw new Error("页面尚未就绪，请稍后重试。");
+    const result = {
+      url: String(window.location ? window.location.href : ""),
+      title: clean(document.title, 240),
+      textExcerpt: "",
+      elements: [],
+    };
+    if (readOnly && selector) {
+      const { x, y, width, height } = root.getBoundingClientRect();
+      result.target = { cssSelector: selector, tagName: root.localName, rect: { x, y, width, height }, label: computeLabel(root) };
+    }
+    let budget = Math.max(2000, 8300 - size(result));
+    if (mode === "text" || mode === "overview") {
+      // Never fall back to textContent, which includes hidden and script text.
+      const text = String(root.innerText || "")
+        .replace(/\\r\\n/g, "\\n").replace(/[ \\t]+/g, " ").replace(/\\n{3,}/g, "\\n\\n").trim();
+      let end = Math.min(text.length, offset + MAX_TEXT);
+      const allowed = mode === "text" ? budget : Math.min(4100, Math.floor(budget / 2));
+      while (end > offset && size(text.slice(offset, end)) > allowed) {
+        end = offset + Math.floor((end - offset) * 0.85);
+      }
+      // Keep surrogate pairs together, including when the requested window is one character.
+      if (end < text.length && /[\\uDC00-\\uDFFF]/.test(text[end])) end += end - offset > 1 ? -1 : 1;
+      result.textExcerpt = text.slice(offset, end);
+      if (end < text.length) result.nextOffset = end;
+      if (mode === "text") return JSON.stringify(result);
+      budget -= size(result.textExcerpt);
+    }
+    if (mode === "table") {
+      const table = root.tagName === "TABLE" ? root :
+        Array.from(root.querySelectorAll("table")).find(isVisible);
+      if (!table) throw new Error("范围内没有可见的 HTML 表格，请使用 text 模式或指定表格的 selector。");
+      result.rows = [];
+      let index = 0;
+      for (const tr of table.rows) {
+        if (!isVisible(tr) || index++ < offset) continue;
+        const cells = Array.from(tr.cells).filter(isVisible);
+        const raw = cells.slice(0, 64).map(cell => String(cell.innerText || "").trim());
+        let maxChars = 500;
+        let row = raw.map(value => clean(value, maxChars));
+        if (!result.rows.length) {
+          while (maxChars > 2 && size(row) > budget) {
+            maxChars = Math.floor(maxChars / 2);
+            row = raw.map(value => clean(value, maxChars));
+          }
+        }
+        if (result.rows.length >= MAX_ELEMENTS || size(row) > budget) {
+          result.nextOffset = offset + result.rows.length;
+          break;
+        }
+        if (cells.length > 64 || raw.some(value => value.length > maxChars)) result.truncatedCells = true;
+        budget -= size(row) + 1;
+        result.rows.push(row);
+      }
+      return JSON.stringify(result);
     }
 
-    const nodes = document.querySelectorAll(${selectorJson});
-    const elements = [];
-    let counter = 0;
-    for (let i = 0; i < nodes.length && elements.length < MAX_ELEMENTS; i++) {
-      const el = nodes[i];
+    const query = mode === "links" ? "a[href]" : ${selectorJson};
+    const nodes = selector ? root.querySelectorAll(query) : document.querySelectorAll(query);
+    const elements = result.elements;
+    const index = new Map();
+    let counter = readOnly ? 0 : (${refBase ?? "null"} ?? Number(window.__keylineNextRef || 0));
+    let seen = 0;
+    const skip = mode === "overview" ? 0 : offset;
+    const cursor = mode === "overview" ? "nextElementOffset" : "nextOffset";
+    const includeRoot = selector && root.matches(query);
+    for (let i = includeRoot ? -1 : 0; i < nodes.length; i++) {
+      const el = i < 0 ? root : nodes[i];
       if (!isVisible(el)) continue;
-      counter += 1;
-      const ref = "e" + counter;
-      el.setAttribute("data-kl-ref", ref);
+      let href;
+      if (el.tagName === "A" && el.href && /^https?:/i.test(el.href)) {
+        try {
+          const url = new URL(el.href);
+          if (!url.username && !url.password && url.href.length <= 1024) href = url.href;
+        } catch {}
+      }
+      if (mode === "links" && !href) continue;
+      if (seen++ < skip) continue;
+      if (elements.length >= MAX_ELEMENTS) {
+        result[cursor] = skip + elements.length;
+        break;
+      }
+      const ref = readOnly ? "" : "e" + (++counter);
       const tag = el.tagName.toLowerCase();
       const role = el.getAttribute("role") || undefined;
       const type = (tag === "input" || tag === "button") ? ((el.getAttribute("type") || "").toLowerCase() || undefined) : undefined;
       let value;
-      if (tag === "input" || tag === "textarea" || tag === "select") {
-        if (type === "password") {
+      if (!readOnly && (tag === "input" || tag === "textarea" || tag === "select")) {
+        if (type === "password" || type === "file" || /password|one-time-code|cc-/i.test(el.autocomplete || "")) {
           value = el.value ? "••••" : "";
         } else if (type === "checkbox" || type === "radio") {
           value = el.checked ? "checked" : "unchecked";
         } else if (typeof el.value === "string" && el.value.length > 0) {
           value = clean(el.value, 120);
         }
-      } else if (el.isContentEditable) {
+      } else if (!readOnly && el.isContentEditable) {
         const editableText = clean(el.innerText || el.textContent || "", 120);
         if (editableText) value = editableText;
       }
-      const rawHref = tag === "a" ? el.getAttribute("href") : null;
-      const href = rawHref ? clean(rawHref, 200) : undefined;
-      const disabled = Boolean(el.disabled || el.getAttribute("aria-disabled") === "true");
+      const disabled = Boolean(el.disabled || el.matches?.(":disabled") || el.closest?.("[inert],[aria-disabled='true']"));
       const entry = { ref, tag, label: computeLabel(el) };
       if (role) entry.role = role;
       if (type) entry.type = type;
       if (value !== undefined) entry.value = value;
       if (href) entry.href = href;
       if (disabled) entry.disabled = true;
+      if (size(entry) > budget && elements.length) {
+        result[cursor] = skip + elements.length;
+        break;
+      }
+      if (!readOnly) index.set(ref, { node: el, url: location.href, fingerprint: fingerprint(el) });
+      budget -= size(entry) + 1;
       elements.push(entry);
     }
-
-    let rawBody = "";
-    if (document.body) {
-      const bannerEl = document.getElementById(BANNER_ID);
-      const prevDisplay = bannerEl ? bannerEl.style.display : null;
-      if (bannerEl) bannerEl.style.display = "none";
-      rawBody = document.body.innerText || document.body.textContent || "";
-      if (bannerEl && prevDisplay !== null) bannerEl.style.display = prevDisplay;
+    if (!readOnly) {
+      window.__keylineIndex = index;
+      window.__keylineNextRef = counter;
     }
-    const textExcerpt = rawBody
-      .replace(/\\r\\n/g, "\\n")
-      .replace(/[ \\t]+/g, " ")
-      .replace(/\\n{3,}/g, "\\n\\n")
-      .trim()
-      .slice(0, MAX_TEXT);
-
-    return JSON.stringify({
-      url: String(window.location ? window.location.href : ""),
-      title: String(document.title || ""),
-      textExcerpt,
-      elements,
-    });
+    return JSON.stringify(result);
   } catch (err) {
     return JSON.stringify({
       url: String(window.location ? window.location.href : ""),
       title: String(document.title || ""),
       textExcerpt: "",
       elements: [],
-      error: err && err.message ? String(err.message) : String(err),
+      error: String(err?.message || err).slice(0, 220),
     });
   }
 })()`;
+}
+
+export function buildVerifyTextScript(text: string) {
+  return String.raw`(() => {
+    if (!document.body) return JSON.stringify({found:null});
+    const normalize = value => String(value || "").replace(/\s+/g, " ").trim();
+    const expected = normalize(${JSON.stringify(text)});
+    return JSON.stringify({found: !!expected && normalize(document.body.innerText).includes(expected)});
+  })()`;
 }
 
 export function buildClickScript(target: BrowserClickTarget): string {
@@ -181,17 +311,7 @@ export function buildClickScript(target: BrowserClickTarget): string {
   try {
     const ref = ${refJson};
     const selector = ${selectorJson};
-    const el = ref
-      ? document.querySelector('[data-kl-ref="' + ref.replace(/"/g, '\\\\"') + '"]')
-      : (selector ? document.querySelector(selector) : null);
-    if (!el) {
-      return JSON.stringify({
-        ok: false,
-        url: String(location.href || ""),
-        title: String(document.title || ""),
-        error: ref ? ("找不到编号为 " + ref + " 的页面元素，请先调用 browser_snapshot 刷新页面索引。") : ("找不到匹配的页面元素：" + selector),
-      });
-    }
+    ${RESOLVE_TARGET}
     if (el.scrollIntoView) {
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     }
@@ -255,17 +375,8 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
     const shouldClear = ${clearFlag ? "true" : "false"};
     const shouldSubmit = ${submitFlag ? "true" : "false"};
 
-    const el = ref
-      ? document.querySelector('[data-kl-ref="' + ref.replace(/"/g, '\\\\"') + '"]')
-      : (selector ? document.querySelector(selector) : null);
-    if (!el) {
-      return JSON.stringify({
-        ok: false,
-        url: String(location.href || ""),
-        title: String(document.title || ""),
-        error: ref ? ("找不到编号为 " + ref + " 的输入元素，请先调用 browser_snapshot 刷新页面索引。") : ("找不到匹配的输入元素：" + selector),
-      });
-    }
+    ${RESOLVE_TARGET}
+    if (el.readOnly) throw new Error("目标为只读输入框。");
     if (el.scrollIntoView) {
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     }
@@ -274,16 +385,23 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
     }
 
     const tag = el.tagName.toLowerCase();
+    const current = () => String((el.isContentEditable ? el.textContent : el.value) || "");
+    const nextValue = shouldClear || tag === "select" ? text : current() + text;
     if (tag === "select") {
+      if (!Array.from(el.options).some(opt => !opt.disabled && opt.value === text)) {
+        throw new Error("选项不存在或已禁用。");
+      }
       el.value = text;
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
     } else if (tag === "input" || tag === "textarea") {
+      if (tag === "input" && /^(checkbox|radio|file|button|submit|reset|image|hidden)$/.test(el.type)) {
+        throw new Error("该类控件不支持文本输入。");
+      }
       const proto = tag === "textarea"
         ? window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype
         : window.HTMLInputElement && window.HTMLInputElement.prototype;
       const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
-      const nextValue = shouldClear ? text : (String(el.value || "") + text);
       if (descriptor && typeof descriptor.set === "function") {
         descriptor.set.call(el, nextValue);
       } else {
@@ -296,7 +414,7 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
       }
       el.dispatchEvent(new Event("change", { bubbles: true }));
     } else if (el.isContentEditable) {
-      el.textContent = shouldClear ? text : (String(el.textContent || "") + text);
+      el.textContent = nextValue;
       el.dispatchEvent(new Event("input", { bubbles: true }));
     } else {
       return JSON.stringify({
@@ -307,23 +425,36 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
       });
     }
 
+    if (el.isConnected === false || current() !== nextValue) {
+      return JSON.stringify({
+        ok: false,
+        valueMatched: false,
+        url: String(location.href || ""),
+        title: String(document.title || ""),
+        error: "未能确认输入内容，已停止自动提交，请核对页面。",
+      });
+    }
     if (shouldSubmit) {
       const keyOpts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
-      el.dispatchEvent(new KeyboardEvent("keydown", keyOpts));
-      el.dispatchEvent(new KeyboardEvent("keypress", keyOpts));
-      el.dispatchEvent(new KeyboardEvent("keyup", keyOpts));
-      const form = el.form || (el.closest ? el.closest("form") : null);
-      if (form) {
-        if (typeof form.requestSubmit === "function") {
-          try { form.requestSubmit(); } catch (_) { form.submit(); }
-        } else if (typeof form.submit === "function") {
-          form.submit();
-        }
+      const form = el.form || el.closest?.("form");
+      // Framework handlers may consume Enter or synchronously submit. Never
+      // bypass validation via form.submit() or intentionally submit twice.
+      let submitted = false;
+      const onSubmit = () => { submitted = true; };
+      form?.addEventListener("submit", onSubmit, true);
+      try {
+        const proceed = el.dispatchEvent(new KeyboardEvent("keydown", keyOpts)) &&
+          el.dispatchEvent(new KeyboardEvent("keypress", keyOpts));
+        el.dispatchEvent(new KeyboardEvent("keyup", keyOpts));
+        if (proceed && !submitted && el.isConnected && form) form.requestSubmit();
+      } finally {
+        form?.removeEventListener("submit", onSubmit, true);
       }
     }
 
     return JSON.stringify({
       ok: true,
+      valueMatched: true,
       url: String(location.href || ""),
       title: String(document.title || ""),
     });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserActionContext } from "./browser-manager.ts";
 import { type BrowserReference, MAX_BROWSER_SELECTION, parseBrowserReference, referenceLabel } from "./references.ts";
-import { assertSafeHttpUrl, type BrowserPageSnapshot, type EmbeddedBrowserDriver } from "./types.ts";
+import { assertSafeHttpUrl, type BrowserPageSnapshot, type BrowserSnapshotOptions, type EmbeddedBrowserDriver } from "./types.ts";
 
 type Tab = { tabId: string; url: string; title: string };
 type Entry = {
@@ -64,15 +64,27 @@ export class LiveBrowserReferences {
     return entry;
   }
 
-  async snapshot(driver: EmbeddedBrowserDriver, id: string, ctx?: BrowserActionContext, maxElements?: number) {
+  async snapshot(driver: EmbeddedBrowserDriver, id: string, ctx?: BrowserActionContext, opts: BrowserSnapshotOptions = {}) {
     const entry = this.resolve(id, ctx);
     const { tab, url, selection, selector } = entry;
     // A selection grants access to the quoted text, not the private page
     // title, document path or query parameters of the surrounding tab.
-    if (selection) return { tabId: id, url: new URL(url).origin, title: entry.ref.host, textExcerpt: selection, elements: [] };
+    if ((selection || selector) && opts.selector) throw new Error("不可更改已引用的选文或元素范围。");
+    if (selection) {
+      if (opts.mode && !["overview", "text"].includes(opts.mode)) throw new Error("选文引用仅支持读取选中文字。");
+      const offset = opts.offset ?? 0;
+      let end = offset + (opts.maxTextChars ?? MAX_BROWSER_SELECTION);
+      if (end < selection.length && /[\uDC00-\uDFFF]/.test(selection[end])) end += end - offset > 1 ? -1 : 1;
+      return {
+        tabId: id, url: new URL(url).origin, title: entry.ref.host, textExcerpt: selection.slice(offset, end), elements: [],
+        ...(end < selection.length ? { nextOffset: end } : {}),
+      };
+    }
     if (!driver.readReference) expired();
-    const result: BrowserPageSnapshot = await driver.readReference(tab.tabId, selector, maxElements);
-    if (this.resolve(id, ctx) !== entry || result.url !== url || (selector && !result.target)) expired();
+    const result: BrowserPageSnapshot = await driver.readReference(tab.tabId, selector, opts.maxElements, opts);
+    if (this.resolve(id, ctx) !== entry || result.url !== url) expired();
+    if (result.error) throw new Error(result.error);
+    if (selector && !result.target) expired();
     return { ...result, tabId: id };
   }
 
