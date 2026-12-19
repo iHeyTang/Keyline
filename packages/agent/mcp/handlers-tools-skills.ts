@@ -1233,8 +1233,11 @@ export async function handleToolsAndSkillsMcpTool(
           } : {}),
         }));
         const includeLocal = args.includeLocal === true;
+        const pluginSkills = (grant.externalTrustScope ?? "owner") === "owner"
+          ? ctx.callbacks.listPluginSkills?.(grant) ?? [] : [];
         return {
-          skills,
+          skills:[...skills,...pluginSkills.map(({instructions,packageDir,files,...s})=>
+            ({...s,boundToSelf:true,files:files.map(f=>f.relativePath)}))],
           ...(includeLocal ? {
             localSkills: discoverLocalFilesystemSkills().map((item) => ({
               id: item.id,
@@ -1253,7 +1256,9 @@ export async function handleToolsAndSkillsMcpTool(
       case "skill_read": {
         const id = String(args.id ?? "").trim();
         if (!id) throw new Error("请提供要读取的技能标识（id）。");
-        const skill = ctx.store.skills.get(id);
+        const skill = id.startsWith("plugin:") && (grant.externalTrustScope ?? "owner") === "owner"
+          ? ctx.callbacks.listPluginSkills?.(grant).find(s=>s.id===id)
+          : ctx.store.skills.get(id);
         if (!skill || !skill.enabled) {
           throw new Error(`技能「${id}」不存在或已停用。`);
         }
@@ -1263,7 +1268,8 @@ export async function handleToolsAndSkillsMcpTool(
         const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0
           ? args.offset
           : 0;
-        const file = ctx.store.skills.readPackageFile(id, filePath, offset);
+        const file = skill.source === "plugin" ? ctx.store.skills.readSourceFile(skill,filePath,offset)
+          : ctx.store.skills.readPackageFile(id, filePath, offset);
         const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
         const content = !file.isBinary && isOwner && skill.source === "builtin"
           ? renderSkillTemplateVars(file.content, ctx.skillTemplateVars())

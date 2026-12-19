@@ -28,6 +28,8 @@ export type FlowTarget = Target & { agentId: string; channelId: string; actionId
 type FlowStatus = { enabled: boolean; id?: string; filters?:Record<string,string> };
 
 export const capabilities = {
+  skill: (slug:string,skillId:string,agentId:string,enabled:boolean) =>
+    call("plugin_capability_skill",{slug,skillId,agentId,enabled}),
   list: (scope: ConversationScope & {includeLocalChannels?:boolean}) => call<CapabilitySnapshot>("plugin_capability_list", scope),
   grant: (grant: CapabilityGrant, enabled: boolean) =>
     call("plugin_capability_grant", { ...grant, enabled }),

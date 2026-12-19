@@ -11,14 +11,21 @@ import { isRecord, requireCapability as check, validateInput } from "./capabilit
 export interface CapabilityScope { taskId?: string; channelId?: string; agentId?: string; projectId?: string }
 export interface CapabilityBinding {
   plugin: CapabilityPlugin;
+  skills?: readonly (Omit<import("./plugin-skills.ts").PluginSkillSource,"directory"> & {directory?:string})[];
   /** Includes install generation + principal, not transient connection health. */
   principal: (endpointId: string) => string;
   recoveryPrincipal?: (endpointId: string) => string;
   legacyAction?: (name:string,args:CapabilityInput) => {actionIds:string[]; endpointId?:string;input:CapabilityInput} | undefined;
   validateTarget?: (action: CapabilityAction, input:CapabilityInput) => void;
-  preview?: (action: CapabilityAction, endpointId: string, input: CapabilityInput) => Promise<unknown>;
+  preview?: (action: CapabilityAction, endpointId: string, input: CapabilityInput, scope:CapabilityScope) => Promise<unknown>;
   recovery?: (action: CapabilityAction, input: CapabilityInput, id: string) => CapabilityInput | undefined;
-  run: (action: CapabilityAction, endpointId: string, input: CapabilityInput, requestId: string, beforeDispatch?: () => void, approvedPreview?:unknown) => Promise<unknown>;
+  run: (action: CapabilityAction, endpointId: string, input: CapabilityInput, requestId: string, beforeDispatch?: () => void, approvedPreview?:unknown, scope?:CapabilityScope) => Promise<unknown>;
+}
+function validateRequest(binding:CapabilityBinding,action:CapabilityAction,input:CapabilityInput) {
+  if (binding.plugin.accounts?.some(a=>a.id===action.account && a.mcpDiscovery)) {
+    // The up-to-date, potentially nested JSON schema is checked by the transport before dispatch.
+    check(isRecord(input) && Buffer.byteLength(JSON.stringify(input)) <= 256 * 1024, "MCP 工具参数无效或过大");
+  } else validateInput(action,input);
 }
 interface RuntimeOptions {
   dataDir: string;
@@ -30,7 +37,7 @@ interface RuntimeOptions {
 type SavedGrant = CapabilityGrant & { revision: string };
 type SavedReceipt = CapabilityReceipt & { revision: string; request: string; recoveryKey?:string; ownerLookup?:boolean };
 type Handoff = { slug?:string; scope:string; endpointId:string; resource:string };
-type Journal = { version: 1; managedWrites?:string[]; handoffs?:Handoff[]; grants: SavedGrant[]; receipts: SavedReceipt[] };
+type Journal = { version: 1; disabledSkills?:{slug:string;id:string;agentId:string}[]; managedWrites?:string[]; handoffs?:Handoff[]; grants: SavedGrant[]; receipts: SavedReceipt[] };
 type Target = Pick<CapabilityGrant,"slug" | "endpointId" | "actionId">;
 const key = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const scopeOf = (r: CapabilityScope) => r.taskId ? "task:" + r.taskId : "channel:" + (r.channelId ?? "");
@@ -208,6 +215,34 @@ export class CapabilityRuntime {
       receipts:receipts.sort((a,b) => active(b) - active(a) || b.updatedAt - a.updatedAt).slice(0,Math.max(100,receipts.filter(active).length)) };
   }
 
+  hasMcpGrant(agentId:string,prefix:string) {
+    return this.journal.grants.some(g=>g.agentId===agentId && g.endpointId.startsWith(prefix));
+  }
+
+  // Collect only the response to a write initiated by this partner and approved
+  // by the owner. Never expose the review snapshot, request body or a panel action.
+  remoteResult(id:string,scope:CapabilityScope,slug:string,endpointId:string) {
+    const r = this.get(id);
+    check(r.slug===slug && r.endpointId===endpointId && r.agentId===scope.agentId &&
+      r.taskId===scope.taskId && r.channelId===scope.channelId &&
+      (r.source==="agent" || r.source==="cli") && r.risk!=="read","请在原会话核对该操作");
+    const {binding,action} = this.verify(r,true);
+    check(binding.plugin.accounts.some(a=>a.id===action.account && a.mcpDiscovery),"仅限远程工具回执");
+    return {id:r.id,status:r.status,...(r.status==="success" && r.approvedAt ? {result:structuredClone(r.result)} : {})};
+  }
+
+  skillEnabled(slug:string,id:string,agentId:string) {
+    return !this.journal.disabledSkills?.some(x => x.slug === slug && x.id === id && x.agentId === agentId);
+  }
+
+  setSkillEnabled(slug:string,id:string,agentId:string,enabled:boolean) {
+    this.journal.disabledSkills = (this.journal.disabledSkills ?? []).filter(x =>
+      x.slug !== slug || x.id !== id || x.agentId !== agentId);
+    if (!enabled) this.journal.disabledSkills.push({slug,id,agentId});
+    this.save();
+    return {ok:true};
+  }
+
   managesWrites(slug:string, agentId:string) {
     return !!this.journal.managedWrites?.includes(key(slug,agentId));
   }
@@ -277,6 +312,10 @@ export class CapabilityRuntime {
       r.revision = "";
     }
     if (purge) {
+      if (slug && !endpointId && this.journal.disabledSkills?.some(x=>x.slug===slug)) {
+        this.journal.disabledSkills = this.journal.disabledSkills.filter(x=>x.slug!==slug);
+        changed = true;
+      }
       const retired = new Set(this.journal.receipts.filter(matches).map(r => r.endpointId));
       this.journal.receipts = this.journal.receipts.filter(r => !matches(r));
       const handoffs = this.journal.handoffs ?? [];
@@ -290,7 +329,7 @@ export class CapabilityRuntime {
     const {binding,action,revision} = this.resolve(t);
     check(action.expose.includes(source === "cli" ? "agent" : source), "该入口未获准执行此动作");
     check(typeof requestId === "string" && requestId.length > 0 && requestId.length <= 200,"缺少请求编号");
-    validateInput(action,input);
+    validateRequest(binding,action,input);
     const request = key(t.slug,t.endpointId,source,scope.agentId,scopeOf(scope),requestId);
     const existing = this.journal.receipts.find(r => r.request === request);
     if (existing) {
@@ -319,7 +358,7 @@ export class CapabilityRuntime {
       r.requiresBrowserIdentity = true;
     }
     if (r.status === "pending" && binding.preview) {
-      r.before = await binding.preview(action,r.endpointId,r.input);
+      r.before = await binding.preview(action,r.endpointId,r.input,r);
       this.verify(r);
       const race = this.journal.receipts.find(item => item.request === request);
       if (race) {
@@ -350,7 +389,7 @@ export class CapabilityRuntime {
     this.checkDependencies(r,action);
     this.options.checkWrite?.(r,browserSubject);
     if (binding.preview) {
-      const before = await binding.preview(action,r.endpointId,r.input);
+      const before = await binding.preview(action,r.endpointId,r.input,r);
       this.verify(r);
       if (r.status !== "pending") return receiptView(r);
       check(Date.now() < (r.expiresAt ?? 0) && key(before) === key(r.before), "目标数据已变更或审批已超时，请重新预览");
@@ -366,7 +405,7 @@ export class CapabilityRuntime {
     const op = refresh ? binding.plugin.actions.find(a => a.id === action.followUp && a.risk === "read" && a.account === action.account) : action;
     const input = refresh ? r.result?.nextInput : r.input;
     check(op && input,"当前任务没有可用的只读查询方式");
-    validateInput(op,input);
+    validateRequest(binding,op,input);
     if (refresh && r.source !== "panel" && !r.ownerLookup) {
       const query = this.resolve({...r,actionId:op.id});
       this.verify({...r,actionId:op.id,input,revision:query.revision});
@@ -388,7 +427,7 @@ export class CapabilityRuntime {
         }
       };
       guard();
-      const raw = await binding.run(op,r.endpointId,structuredClone(input),r.id,guard,r.before);
+      const raw = await binding.run(op,r.endpointId,structuredClone(input),r.id,guard,r.before,r);
       this.verify(r);
       const result = checkedResult(raw,binding.plugin,op);
       if (result.status === "running" && action.risk === "read" && !action.followUp) {
@@ -493,7 +532,8 @@ export class CapabilityRuntime {
       if (!scope.agentId || g.agentId !== scope.agentId || (g.projectId && g.projectId !== projectId) || !this.activeGrant(g)) continue;
       const { binding,action } = this.resolve(g);
       if (!action.expose.includes("agent")) continue;
-      const name = "kl_" + action.id.replace(/[^a-z0-9_]/gi,"_").slice(0,36) + "_" + key(g.slug,g.actionId,g.endpointId).slice(0,16);
+      const nameHint = action.remoteTool ? action.handler.slice(4) : action.id;
+      const name = "kl_" + nameHint.replace(/[^a-z0-9_]/gi,"_").slice(0,36) + "_" + key(g.slug,g.actionId,g.endpointId).slice(0,16);
       const account = binding.plugin.identities.find(i => i.endpointId === g.endpointId);
       tools.set(name,{pluginSlug:g.slug,pluginName:binding.plugin.name,target:{slug:g.slug,endpointId:g.endpointId,actionId:g.actionId},
         tool:{ name,description:[account?.title,action.title,action.description,action.risk !== "read" ? "需用户在原会话或事项批准，pending 不表示成功" : ""].filter(Boolean).join(" · "),

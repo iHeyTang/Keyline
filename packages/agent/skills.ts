@@ -1146,6 +1146,11 @@ export class SkillStore {
   readPackageFile(id: string, relativePath: string, offset = 0): SkillPackageFileContent {
     const skill = this.get(id);
     if (!skill) throw new Error("没有找到这个技能。");
+    return this.readSourceFile(skill,relativePath,offset);
+  }
+
+  readSourceFile(skill:Pick<AgentSkill,"id"|"name"|"instructions"|"description"|"packageDir">,
+    relativePath:string, offset=0):SkillPackageFileContent {
     const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
 
     if (!skill.packageDir || !existsSync(skill.packageDir)) {
