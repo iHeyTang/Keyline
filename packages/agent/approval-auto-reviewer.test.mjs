@@ -762,9 +762,13 @@ process.exit(0);
     if (req.provider.id === "rt:codex") {
       // Simulate Codex streaming half a JSON object, then aborting on attemptTimeoutMs
       emit({ type: "text_delta", text: '{"decision":"allow","riskLevel":"lo' });
-      await new Promise((resolve) => {
+      await new Promise((resolve, reject) => {
         if (req.signal.aborted) return resolve();
+        // The engine unrefs its attempt timer. Keep this mock alive like a real child
+        // process, with a bounded failure if the abort never arrives.
+        const deadline = setTimeout(() => reject(new Error("Expected the primary CLI attempt to abort")), 10_000);
         req.signal.addEventListener("abort", () => {
+          clearTimeout(deadline);
           emit({ type: "failed", error: "运行已停止。" });
           resolve();
         }, { once: true });
