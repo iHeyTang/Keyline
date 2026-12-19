@@ -31,6 +31,7 @@
  *   --json            Emit machine-readable JSON to stdout.
  */
 
+import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -525,16 +526,16 @@ export async function runKeylineCli(argv) {
   if (printOnly) {
     return { output: url, data: { url } };
   }
-  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const openArgs = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
+  const openArgs = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   const res = spawnSync(opener, openArgs, { stdio: "inherit" });
-  if ((res.status ?? 0) !== 0) {
+  if (res.error || res.status !== 0) {
     throw new Error(`无法拉起 Keyline 深度链接：${url}`);
   }
   return { output: url, data: { url } };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href)) {
   runKeylineCli(process.argv.slice(2))
     .then(({ output }) => {
       if (output) process.stdout.write(`${output}\n`);

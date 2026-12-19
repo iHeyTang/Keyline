@@ -3,6 +3,7 @@ import {
   type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
+import { useWindowsWorkspaceLayout } from "./windows-workspace";
 import { useI18n } from "../shared/i18n";
 import {
   isMobileWebViewport,
@@ -61,6 +62,10 @@ export function useDeskListSidebar({
   maxWidth?: number;
 }): DeskListSidebarState {
   const isMobileWeb = useMobileWebViewport();
+  const single = useWindowsWorkspaceLayout() === "single";
+  // A narrow list is a transient page. Never overwrite the saved desktop split.
+  const [listPage, setListPage] = useState(false);
+  useEffect(() => { if (!single) setListPage(false); }, [single]);
   const [open, setOpenState] = useState<boolean>(() => {
     if (isMobileWebViewport()) return false;
     return readPersistedRailOpen(openStorageKey, defaultOpen);
@@ -90,6 +95,7 @@ export function useDeskListSidebar({
   const [resizing, setResizing] = useState(false);
 
   const setOpen = useCallback((next: boolean) => {
+    if (single) return setListPage(next);
     setOpenState(next);
     if (isMobileWebViewport()) {
       if (next) {
@@ -98,9 +104,10 @@ export function useDeskListSidebar({
       return;
     }
     try { localStorage.setItem(openStorageKey, next ? "1" : "0"); } catch { /* ignore */ }
-  }, [openStorageKey]);
+  }, [openStorageKey, single]);
 
   const toggle = useCallback(() => {
+    if (single) return setListPage((prev) => !prev);
     setOpenState((prev) => {
       const next = !prev;
       if (isMobileWebViewport()) {
@@ -112,7 +119,7 @@ export function useDeskListSidebar({
       try { localStorage.setItem(openStorageKey, next ? "1" : "0"); } catch { /* ignore */ }
       return next;
     });
-  }, [openStorageKey]);
+  }, [openStorageKey, single]);
 
   useEffect(() => {
     if (!isMobileWeb) return;
@@ -143,7 +150,7 @@ export function useDeskListSidebar({
   }, [widthStorageKey]);
 
   return useMemo(() => ({
-    open,
+    open: single ? listPage : open,
     setOpen,
     toggle,
     width,
@@ -155,6 +162,8 @@ export function useDeskListSidebar({
     maxWidth,
     defaultWidth,
   }), [
+    single,
+    listPage,
     open,
     setOpen,
     toggle,
@@ -179,6 +188,19 @@ export function DeskListSidebarToggle({
 }) {
   const { tr } = useI18n();
   const resolvedLabel = label ?? tr("列表", "list");
+  const single = useWindowsWorkspaceLayout() === "single";
+  if (single) {
+    return (
+      <button type="button" className="pp-win-list-toggle" onClick={onToggle}
+        aria-expanded={open} aria-label={open ? tr("返回详情", "Back to details") : tr("返回{label}", "Back to {label}", { label: resolvedLabel })}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+          strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m9.5 3-5 5 5 5" />
+        </svg>
+        {open ? tr("返回", "Back") : resolvedLabel}
+      </button>
+    );
+  }
   const tip = open
     ? tr("收起{label}", "Collapse {label}", { label: resolvedLabel })
     : tr("展开{label}", "Expand {label}", { label: resolvedLabel });
@@ -190,7 +212,7 @@ export function DeskListSidebarToggle({
         <button
           {...props}
           type="button"
-          className="pp-topbar-icon-btn"
+          className="pp-topbar-icon-btn pp-list-rail-toggle"
           data-active={open || undefined}
           aria-pressed={open}
           aria-label={tip}
@@ -259,6 +281,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
 }) {
   const { tr } = useI18n();
   const isMobileWeb = useMobileWebViewport();
+  const single = useWindowsWorkspaceLayout() === "single";
   const drawerRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLElement>(null);
   const dragRef = useRef<{
@@ -319,13 +342,15 @@ export const DeskListSidebar = memo(function DeskListSidebar({
   }, []);
 
   useEffect(() => {
-    if (!isMobileWeb || !open || !onRequestClose) return;
+    if ((!isMobileWeb && !single) || !open || !onRequestClose) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onRequestClose();
+      if (event.key !== "Escape") return;
+      if (single && (event.isComposing || event.defaultPrevented || document.querySelector('[aria-modal="true"]'))) return;
+      onRequestClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMobileWeb, open, onRequestClose]);
+  }, [isMobileWeb, single, open, onRequestClose]);
 
   return (
     <>
@@ -350,6 +375,12 @@ export const DeskListSidebar = memo(function DeskListSidebar({
           className={className ? `pp-list-rail-pane ${className}` : "pp-list-rail-pane"}
           aria-label={ariaLabel}
           onClick={(event) => {
+            if (single && open && onRequestClose && (event.target as Element).closest(
+              ".pp-rail-item-btn, .pp-conv-row, .pp-partner-ext-row, .pp-rail-matter-btn",
+            )) {
+              onRequestClose();
+              return;
+            }
             if (!isMobileWeb || !open || !onRequestClose) return;
             const target = event.target as HTMLElement | null;
             if (shouldCloseMobileListRailOnClick(target)) {

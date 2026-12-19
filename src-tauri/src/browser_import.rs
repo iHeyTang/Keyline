@@ -1,12 +1,16 @@
+#[cfg(any(target_os = "macos", test))]
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
+#[cfg(any(target_os = "macos", test))]
 use tauri::Url;
 
 #[cfg(target_os = "macos")]
@@ -17,11 +21,14 @@ use crossbeam_channel::{bounded, RecvTimeoutError};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 /// Seconds between Chrome/Windows epoch (1601-01-01) and Unix epoch (1970-01-01).
+#[cfg(any(target_os = "macos", test))]
 const CHROME_EPOCH_OFFSET_SECS: i64 = 11_644_473_600;
 /// Cap absurdly far-future expiry timestamps (year 2100) for NSDate compatibility.
+#[cfg(any(target_os = "macos", test))]
 const MAX_COOKIE_UNIX_SECS: i64 = 4_102_444_800;
 
 #[derive(Debug, Clone, Copy)]
+#[cfg(target_os = "macos")]
 struct ChromiumBrowserSpec {
     id: &'static str,
     name: &'static str,
@@ -31,6 +38,7 @@ struct ChromiumBrowserSpec {
     priority: u8,
 }
 
+#[cfg(target_os = "macos")]
 const CHROMIUM_BROWSERS: &[ChromiumBrowserSpec] = &[
     ChromiumBrowserSpec {
         id: "google-chrome",
@@ -282,6 +290,7 @@ extern "C" fn cookie_import_trampoline(
     let _ = tx.try_send(outcome);
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn chrome_time_to_unix_ms(chrome_micros: i64) -> Option<i64> {
     if chrome_micros <= 0 {
         return None;
@@ -295,6 +304,7 @@ pub(crate) fn chrome_time_to_unix_ms(chrome_micros: i64) -> Option<i64> {
     unix_secs.checked_mul(1_000)?.checked_add(sub_ms)
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn chrome_cookie_expiry_to_unix_secs(chrome_micros: i64) -> Option<i64> {
     if chrome_micros <= 0 {
         return None;
@@ -307,6 +317,7 @@ pub(crate) fn chrome_cookie_expiry_to_unix_secs(chrome_micros: i64) -> Option<i6
     Some(unix_secs.min(MAX_COOKIE_UNIX_SECS))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn sanitize_http_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -324,6 +335,7 @@ fn sanitize_http_url(raw: &str) -> Option<String> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn normalize_domain(raw: &str) -> String {
     raw.trim()
         .trim_start_matches('.')
@@ -331,6 +343,7 @@ fn normalize_domain(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn extract_host_from_url(raw: &str) -> Option<String> {
     let parsed = Url::parse(raw.trim()).ok()?;
     parsed.host_str().map(normalize_domain).filter(|s| !s.is_empty())
@@ -338,6 +351,7 @@ pub(crate) fn extract_host_from_url(raw: &str) -> Option<String> {
 
 /// Returns true when a cookie's `host_key` applies to any target domain (either exact match
 /// or parent/subdomain relationship, e.g. `.github.com` <-> `gist.github.com`).
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn cookie_matches_domains(host_key: &str, allowed_domains: &HashSet<String>) -> bool {
     if allowed_domains.is_empty() {
         return false;
@@ -372,6 +386,7 @@ pub(crate) fn cookie_matches_domains(host_key: &str, allowed_domains: &HashSet<S
 }
 
 /// Strip Chrome 130+ (DB schema version >= 24) 32-byte `SHA256(host_key)` prefix when present.
+#[cfg(target_os = "macos")]
 pub(crate) fn strip_chrome_v24_host_prefix<'a>(
     plaintext: &'a [u8],
     host_key: &str,
@@ -401,6 +416,7 @@ pub(crate) fn strip_chrome_v24_host_prefix<'a>(
     None
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn bucket_label(bucket: &str) -> &'static str {
     match bucket {
         "bookmark_bar" => crate::i18n::tr("书签栏", "Bookmarks Bar"),
@@ -409,6 +425,7 @@ fn bucket_label(bucket: &str) -> &'static str {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn collect_bookmarks_from_node(
     node: &serde_json::Value,
     bucket: &str,
@@ -484,6 +501,7 @@ fn collect_bookmarks_from_node(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_chrome_bookmarks_json(raw: &str) -> Result<Vec<ChromeImportedBookmark>, String> {
     let parsed: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
         if crate::i18n::is_en() {
@@ -514,19 +532,23 @@ pub(crate) fn parse_chrome_bookmarks_json(raw: &str) -> Result<Vec<ChromeImporte
     Ok(out)
 }
 
+#[cfg(target_os = "macos")]
 fn app_support_root() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join("Library/Application Support"))
 }
 
+#[cfg(target_os = "macos")]
 fn find_browser_spec(browser_id: &str) -> Option<&'static ChromiumBrowserSpec> {
     CHROMIUM_BROWSERS.iter().find(|spec| spec.id == browser_id)
 }
 
+#[cfg(target_os = "macos")]
 fn browser_user_data_dir(spec: &ChromiumBrowserSpec) -> Option<PathBuf> {
     Some(app_support_root()?.join(spec.relative_app_support))
 }
 
+#[cfg(target_os = "macos")]
 fn validate_profile_dir_name(profile_dir: &str) -> Result<&str, String> {
     let trimmed = profile_dir.trim();
     if trimmed.is_empty()
@@ -543,6 +565,7 @@ fn validate_profile_dir_name(profile_dir: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn resolve_profile_cookie_path(profile_path: &Path) -> Option<PathBuf> {
     let direct = profile_path.join("Cookies");
     if direct.is_file() {
@@ -555,6 +578,7 @@ fn resolve_profile_cookie_path(profile_path: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn count_bookmarks_in_file(path: &Path) -> usize {
     let Ok(raw) = fs::read_to_string(path) else {
         return 0;
@@ -562,6 +586,7 @@ fn count_bookmarks_in_file(path: &Path) -> usize {
     parse_chrome_bookmarks_json(&raw).map(|v| v.len()).unwrap_or(0)
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn discover_profiles_in_dir(
     spec_id: &str,
     spec_name: &str,

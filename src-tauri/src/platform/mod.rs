@@ -39,10 +39,13 @@ pub struct LocalFileHit {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScreenRect {
+    #[cfg(target_os = "macos")]
     pub display_id: u32,
     pub quartz_x: f64,
     pub quartz_y: f64,
+    #[cfg(target_os = "macos")]
     pub cocoa_x: f64,
+    #[cfg(target_os = "macos")]
     pub cocoa_y: f64,
     pub width: f64,
     pub height: f64,
@@ -72,13 +75,19 @@ pub struct IslandScreenMetrics {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeNotificationDeliveryStatus {
+    #[cfg(windows)]
+    Submitted,
+    #[cfg(target_os = "macos")]
     Delivered,
     DeliveredToPet,
     DeliveredToIsland,
     DeliveredToBoth,
+    #[cfg(target_os = "macos")]
     BannersDisabled,
+    #[cfg(target_os = "macos")]
     DeliveredQuietly,
     Denied,
+    #[cfg(target_os = "macos")]
     Unsupported,
     Failed,
 }

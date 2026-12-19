@@ -50,6 +50,13 @@ function waitUntil(predicate, timeoutMs = 10_000, intervalMs = 25) {
   });
 }
 
+async function closeTestEngine(engine) {
+  // close() starts its own shutdown without awaiting it. Finish the RPC first
+  // so two shutdown requests never race for the same closing socket.
+  await engine.brokerClient?.shutdownAll();
+  engine.close();
+}
+
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -504,9 +511,7 @@ rl.on("line", (line) => {
   let engine1Closed = false;
   let store1Closed = false;
   t.after(async () => {
-    const bc = engine1.brokerClient;
-    if (!engine1Closed) { engine1Closed = true; engine1.close(); }
-    if (bc) await bc.shutdownAll().catch(() => {});
+    if (!engine1Closed) { engine1Closed = true; await closeTestEngine(engine1); }
     if (!store1Closed) { store1Closed = true; store1.close(); }
   });
 
@@ -578,9 +583,7 @@ rl.on("line", (line) => {
   let engine2Closed = false;
   let store2Closed = false;
   t.after(async () => {
-    const bc = engine2.brokerClient;
-    if (!engine2Closed) { engine2Closed = true; engine2.close(); }
-    if (bc) await bc.shutdownAll().catch(() => {});
+    if (!engine2Closed) { engine2Closed = true; await closeTestEngine(engine2); }
     if (!store2Closed) { store2Closed = true; store2.close(); }
   });
 
@@ -633,9 +636,7 @@ rl.on("line", (line) => {
     { enableRuntimeBroker: true, plannedResumeDelayMs: 20 },
   );
   t.after(async () => {
-    const bc = engine3.brokerClient;
-    engine3.close();
-    if (bc) await bc.shutdownAll().catch(() => {});
+    await closeTestEngine(engine3);
     store3.close();
   });
 
@@ -737,9 +738,7 @@ rl.on("line", (line) => {
     });
     let closed1 = false;
     t.after(async () => {
-      const bc = engine1.brokerClient;
-      if (!closed1) { closed1 = true; engine1.close(); store1.close(); }
-      if (bc) await bc.shutdownAll().catch(() => {});
+      if (!closed1) { closed1 = true; await closeTestEngine(engine1); store1.close(); }
     });
     engine1.handle("send", {
       requestId: "req-e2e-codex-1",
@@ -773,9 +772,7 @@ rl.on("line", (line) => {
       plannedResumeDelayMs: 20,
     });
     t.after(async () => {
-      const bc = engine2.brokerClient;
-      engine2.close();
-      if (bc) await bc.shutdownAll().catch(() => {});
+      await closeTestEngine(engine2);
       store2.close();
     });
 
@@ -863,9 +860,7 @@ rl.on("line", (line) => {
     });
     let closed1 = false;
     t.after(async () => {
-      const bc = engine1.brokerClient;
-      if (!closed1) { closed1 = true; engine1.close(); store1.close(); }
-      if (bc) await bc.shutdownAll().catch(() => {});
+      if (!closed1) { closed1 = true; await closeTestEngine(engine1); store1.close(); }
     });
     engine1.handle("send", {
       requestId: "req-e2e-claude-1",
@@ -899,9 +894,7 @@ rl.on("line", (line) => {
       plannedResumeDelayMs: 20,
     });
     t.after(async () => {
-      const bc = engine2.brokerClient;
-      engine2.close();
-      if (bc) await bc.shutdownAll().catch(() => {});
+      await closeTestEngine(engine2);
       store2.close();
     });
 
@@ -971,9 +964,7 @@ if (n === 1) {
     });
     let closed1 = false;
     t.after(async () => {
-      const bc = engine1.brokerClient;
-      if (!closed1) { closed1 = true; engine1.close(); store1.close(); }
-      if (bc) await bc.shutdownAll().catch(() => {});
+      if (!closed1) { closed1 = true; await closeTestEngine(engine1); store1.close(); }
     });
     engine1.handle("send", {
       requestId: "req-e2e-vanish-1",
@@ -1011,9 +1002,7 @@ if (n === 1) {
       { enableRuntimeBroker: true, plannedResumeDelayMs: 20 },
     );
     t.after(async () => {
-      const bc = engine2.brokerClient;
-      engine2.close();
-      if (bc) await bc.shutdownAll().catch(() => {});
+      await closeTestEngine(engine2);
       store2.close();
     });
 
@@ -1138,9 +1127,7 @@ rl.on("line", (line) => {
   });
   let closed1 = false;
   t.after(async () => {
-    const bc = engine1.brokerClient;
-    if (!closed1) { closed1 = true; engine1.close(); store1.close(); }
-    if (bc) await bc.shutdownAll().catch(() => {});
+    if (!closed1) { closed1 = true; await closeTestEngine(engine1); store1.close(); }
   });
 
   const matter = store1.createBackgroundTask({
@@ -1182,9 +1169,7 @@ rl.on("line", (line) => {
     { enableRuntimeBroker: true, plannedResumeDelayMs: 20 },
   );
   t.after(async () => {
-    const bc = engine2.brokerClient;
-    engine2.close();
-    if (bc) await bc.shutdownAll().catch(() => {});
+    await closeTestEngine(engine2);
     store2.close();
   });
 

@@ -39,6 +39,7 @@ import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { SystemPermissionsPreferences } from "../settings/SystemPermissionsPreferences";
+import { useWindowsCategories, useWindowsWorkspaceLayout } from "./windows-workspace";
 import { DeskHeader } from "./DeskHeader";
 import { ProjectWikiHeaderButton } from "./DeskHeaderActionBar";
 import { resolveStageContextProject } from "./desk-header-actions";
@@ -57,7 +58,7 @@ import {
   readTaskRailToolsMaxHeight,
   writeTaskRailToolsMaxHeight,
 } from "./task-rail-split-model";
-import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
@@ -874,6 +875,8 @@ export const TasksView = memo(function TasksView({
   const [searchQuery, setSearchQuery] = useState("");
   const [createAutoMenuOpen, setCreateAutoMenuOpen] = useState(false);
 
+  const windowsLayout = useWindowsWorkspaceLayout();
+  const single = windowsLayout === "single";
   const taskListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.taskRailOpen",
     defaultWidth: 268,
@@ -1463,6 +1466,7 @@ export const TasksView = memo(function TasksView({
   }, [effectiveMatterId, mattersById]);
 
   const handleSelectMatterItem = (matterId: string) => {
+    if (single) taskListRail.setOpen(false);
     setSelectedExternalItemId(null);
     setAutomationDetailMatterId(null);
     setInPlaceWikiProjectId(null);
@@ -1474,6 +1478,7 @@ export const TasksView = memo(function TasksView({
   };
 
   const handleSelectExternalItem = (itemId: string) => {
+    if (single) taskListRail.setOpen(false);
     setAutomationDetailMatterId(null);
     setInPlaceWikiProjectId(null);
     if (automationsActive) setAutomationsActive(false);
@@ -1985,7 +1990,12 @@ export const TasksView = memo(function TasksView({
         />
       )}
 
-      <div ref={tasksLayoutRef} className="pp-tasks-split-layout">
+      <div
+        ref={tasksLayoutRef}
+        className="pp-tasks-split-layout"
+        data-alternate-rails={(windowsLayout && !single && tasksLayoutWidth > 0
+          && tasksLayoutWidth < tasksPaneLayout.leftWidth + CONVERSATION_STREAM_MIN_WIDTH + 280) || undefined}
+      >
         <DeskListSidebar
           open={taskListRail.open}
           width={tasksPaneLayout.leftWidth}
@@ -3498,6 +3508,7 @@ export function SettingsView({
   onOpenMarketplace?: (kind?: string) => void;
 }) {
   const { locale, tr } = useI18n();
+  const categories = useWindowsCategories(page);
   const settingsGroups = useMemo(() => getSettingsGroups(locale), [locale]);
   const allSettingsItems = useMemo(() => settingsGroups.flatMap((group) => group.items), [settingsGroups]);
   const activePage: SettingsPageId = allSettingsItems.some((item) => item.id === page) ? page : "runtimes";
@@ -3507,13 +3518,17 @@ export function SettingsView({
     <div className="pp-view-shell">
       <DeskHeader
         title={tr("设置", "Settings")}
+        actions={categories.single ? (
+          <DeskListSidebarToggle open={categories.open} onToggle={categories.toggle}
+            label={tr("设置分类", "Categories")} />
+        ) : undefined}
         leading={onBack ? (
           <Button variant="text" size="small" onClick={onBack}>
             ← {backLabel || tr("返回", "Back")}
           </Button>
         ) : undefined}
       />
-      <div className="pp-settings-layout">
+      <div className="pp-settings-layout" data-show-categories={categories.open || undefined}>
         <aside className="pp-settings-rail" aria-label={tr("系统设置分类", "Settings categories")}>
           <nav className="pp-settings-rail-scroll">
             {settingsGroups.map((group) => (
@@ -3525,7 +3540,7 @@ export function SettingsView({
                     type="button"
                     className="pp-settings-nav-item"
                     aria-current={activePage === item.id ? "page" : undefined}
-                    onClick={() => onChangePage(item.id)}
+                    onClick={() => { categories.close(); onChangePage(item.id); }}
                   >
                     <SettingsNavIcon kind={item.id} />
                     <span>{item.label}</span>

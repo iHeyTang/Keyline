@@ -190,10 +190,11 @@ export class LocalExecutionBackend implements ExecutionBackendProvider {
 
   async getPtyAttachCommand(handleId: string, opts?: { cwd?: string }): Promise<ExecutionBackendPtyAttachSpec> {
     const handle = this.requireHandle(handleId);
-    const shell = process.env.SHELL || "/bin/zsh";
+    const windows = process.platform === "win32";
+    const shell = windows ? (process.env.ComSpec || "cmd.exe") : (process.env.SHELL || "/bin/zsh");
     return {
       command: shell,
-      args: ["-l"],
+      args: windows ? ["/d"] : ["-l"],
       cwd: opts?.cwd || handle.cwd,
       label: "本机 Shell",
     };

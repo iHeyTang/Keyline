@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnRuntime, windowsExecutable } from "../runtime-command.ts";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, extname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -48,7 +49,7 @@ const SAFE_COMMAND_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 export const FORBIDDEN_SIDECAR_COMMANDS = new Set([
   "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh",
-  "cmd", "cmd.exe", "powershell", "pwsh",
+  "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
   "sudo", "su", "doas", "osascript", "eval", "exec",
 ]);
 
@@ -224,17 +225,18 @@ export function resolveSidecarExecutable(
       return { found: false, command: trimmed, argsPrefix: [] };
     }
   }
-  if (!SAFE_COMMAND_NAME_RE.test(trimmed) || FORBIDDEN_SIDECAR_COMMANDS.has(trimmed.toLowerCase())) {
+  const base = trimmed.toLowerCase().replace(/\.(cmd|bat|exe)$/i, "");
+  if (!SAFE_COMMAND_NAME_RE.test(trimmed) || FORBIDDEN_SIDECAR_COMMANDS.has(base)) {
     throw new Error(`安全策略拒绝托管 Sidecar 命令：${trimmed}`);
   }
   // 1. Prefer Keyline-managed isolated sidecar tool installation under <dataDir>/sidecar-tools
   const managedBin = sidecarManagedBinDir(dataDir);
-  const exts = process.platform === "win32" ? [".cmd", ".exe", ".bat", ""] : [""];
-  for (const ext of exts) {
-    const candidate = join(managedBin, `${trimmed}${ext}`);
-    if (isExecutableFile(candidate)) {
-      return { found: true, command: candidate, argsPrefix: [], source: "managed", resolvedPath: candidate };
-    }
+  const stem = join(managedBin, trimmed);
+  const candidate = process.platform === "win32"
+    ? windowsExecutable(stem, isExecutableFile)
+    : isExecutableFile(stem) ? stem : undefined;
+  if (candidate) {
+    return { found: true, command: candidate, argsPrefix: [], source: "managed", resolvedPath: candidate };
   }
   // 2. Fallback to host login-shell PATH / standard developer bin directories
   const onHost = resolveExecutable(trimmed);
@@ -425,7 +427,7 @@ export class ManagedSidecarSupervisor {
       installed: probe.found,
       ...(probe.source ? { source: probe.source } : {}),
       ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
-      canAutoInstall: Boolean(this.spec.install),
+      canAutoInstall: Boolean(this.spec.install && !(process.platform === "win32" && this.spec.install.manager === "homebrew")),
       ...(this.spec.install ? {
         installManager: this.spec.install.manager,
         installPackage: this.spec.install.packageName,
@@ -534,7 +536,7 @@ export class ManagedSidecarSupervisor {
       networkPolicy: resolveNetworkPolicy(this.permissions),
     });
 
-    const child = spawn(sandbox.command, sandbox.args, {
+    const child = spawnRuntime(sandbox.command, sandbox.args, {
       cwd: this.dataDir,
       env,
       shell: false,
@@ -717,7 +719,7 @@ class StdioJsonRpcWorker {
     });
 
     this.sandbox = sandbox;
-    this.child = spawn(sandbox.command, sandbox.args, {
+    this.child = spawnRuntime(sandbox.command, sandbox.args, {
       cwd: options.packageDir,
       env,
       shell: false,
@@ -1659,7 +1661,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       installed: probe.found,
       ...(probe.source ? { source: probe.source } : {}),
       ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
-      canAutoInstall: Boolean(spec.install),
+      canAutoInstall: Boolean(spec.install && !(process.platform === "win32" && spec.install.manager === "homebrew")),
       ...(spec.install ? {
         installManager: spec.install.manager,
         installPackage: spec.install.packageName,

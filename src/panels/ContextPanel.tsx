@@ -1355,7 +1355,7 @@ export function ContextPanel() {
     }
     try {
       const pasted = await invoke<boolean>("context_replace_selection", { text: inlineRun.output });
-      if (!pasted) {
+      if (!pasted && isMac) {
         setInlineRun((prev) => (
           prev
             ? {

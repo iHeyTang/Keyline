@@ -686,7 +686,7 @@ export function SecurityAuditSettings() {
             onClick={() => setActiveTab("sandbox")}
           >
             <span className="sec-tab-btn-inner">
-              <span className={`sec-tab-dot ${sandbox?.enabled ? "is-ok" : "is-off"}`} aria-hidden="true" />
+              <span className={`sec-tab-dot ${sandbox?.supported && sandbox.enabled ? "is-ok" : "is-off"}`} aria-hidden="true" />
               <span>{tr("内核沙箱", "Kernel Sandbox")}</span>
             </span>
           </Button>
@@ -1091,7 +1091,18 @@ export function SecurityAuditSettings() {
       {activeTab === "sandbox" && !sandbox && (
         <p className="settings-note" role="status">{tr("正在读取内核沙箱策略…", "Loading kernel sandbox settings…")}</p>
       )}
-      {activeTab === "sandbox" && sandbox && (
+      {activeTab === "sandbox" && sandbox && !sandbox.supported && (
+        <SettingsGroup title={tr("子进程隔离", "Subprocess isolation")}>
+          <p className="settings-note" role="status">
+            {tr(
+              "Keyline 在 {platform} 上暂不提供内核沙箱。外部命令可能拥有当前用户的文件和网络访问权限。请在批准前核对命令和工作目录。",
+              "Keyline does not provide a kernel sandbox on {platform}. External commands may have your file and network access. Check the command and working directory before approving.",
+              { platform: sandbox.platform === "win32" ? "Windows" : sandbox.platform },
+            )}
+          </p>
+        </SettingsGroup>
+      )}
+      {activeTab === "sandbox" && sandbox?.supported && (
         <>
           <SettingsGroup>
             <div className="sec-hero-card">
@@ -1112,16 +1123,10 @@ export function SecurityAuditSettings() {
                     </span>
                   </div>
                   <div className="sec-hero-sub">
-                    {sandbox.supported
-                      ? tr(
-                        "通过 macOS sandbox-exec 在系统内核层隔离外部 CLI 与小工具子进程，兜底阻断凭据越界访问。",
-                        "Isolates external CLI and Micro-Tool subprocesses at the OS kernel level via macOS sandbox-exec.",
-                      )
-                      : tr(
-                        "当前平台（{platform}）未检测到 macOS Seatbelt，将自动回退至 Node --permission 与引擎级安全模式。",
-                        "macOS Seatbelt is unavailable on {platform}; falling back to Node --permission and engine security modes.",
-                        { platform: sandbox.platform },
-                      )}
+                    {tr(
+                      "通过 macOS sandbox-exec 在系统内核层隔离外部 CLI 与小工具子进程，兜底阻断凭据越界访问。",
+                      "Isolates external CLI and Micro-Tool subprocesses at the OS kernel level via macOS sandbox-exec.",
+                    )}
                   </div>
                 </div>
               </div>

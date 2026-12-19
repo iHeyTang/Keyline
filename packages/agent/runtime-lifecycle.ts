@@ -1,5 +1,6 @@
+import { spawnRuntime, windowsNodeCommand, execRuntimeFile } from "./runtime-command.ts";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,10 +29,11 @@ import {
   extendedEnv,
   extraPathsForCommand,
   resolveExecutable,
-  runVersionProbe,
+  probeRuntimeCommand,
   setExtraRuntimeBinDirs,
 } from "./runtime-adapter.ts";
 import {
+  canAutoInstallRuntime,
   RUNTIME_CATALOG_BY_PRESET,
   findRuntimeCatalogEntry,
   type RuntimeCatalogEntry,
@@ -154,7 +156,8 @@ export function parseLoginLineSignals(rawLine: string): {
     if (bareCode?.[1]) result.deviceCode = bareCode[1];
   }
 
-  const pngMatch = /((?:\/|[A-Za-z]:\\)[^\s"']+\.png)\b/i.exec(line);
+  const pngMatch = /([A-Za-z]:[\\/][^"'\r\n]*?\.png)\b/i.exec(line)
+    ?? /(\/[^\s"']+\.png)\b/i.exec(line);
   if (pngMatch?.[1]) {
     result.qrPath = pngMatch[1];
   }
@@ -177,7 +180,7 @@ function runExecFile(
   extraEnv?: Record<string, string>,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
-    execFile(command, [...args], { timeout: timeoutMs, env: extendedEnv(extraEnv), maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execRuntimeFile(command, [...args], { timeout: timeoutMs, env: extendedEnv(extraEnv), maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
       const exitCode = error && typeof (error as { code?: unknown }).code === "number"
         ? (error as { code: number }).code
         : error ? 1 : 0;
@@ -239,21 +242,6 @@ function checkIsolatedOAuthDirCreds(
       : "unauthenticated";
   }
   return "unknown";
-}
-
-function canCheckVersionEntry(entry?: RuntimeCatalogEntry): boolean {
-  if (!entry?.packageSpec) return false;
-  return entry.packageSpec.manager === "npm"
-    || entry.packageSpec.manager === "pypi"
-    || entry.packageSpec.manager === "homebrew";
-}
-
-function canAutoInstallEntry(entry?: RuntimeCatalogEntry): boolean {
-  if (!entry?.packageSpec) return false;
-  if (canCheckVersionEntry(entry)) return true;
-  return entry.packageSpec.manager === "script"
-    && Boolean(entry.packageSpec.scriptUrl?.startsWith("https://"))
-    && process.platform !== "win32";
 }
 
 function readQrPngAsDataUrl(filePath: string): string | undefined {
@@ -387,7 +375,8 @@ export class RuntimeLifecycleService {
       const entry = findRuntimeCatalogEntry(provider);
       const preset = entry?.preset ?? provider.preset ?? "custom";
       const installedVersion = extractSemver(provider.detectedVersion);
-      const canAutoUpgrade = canCheckVersionEntry(entry);
+      const canAutoUpgrade = Boolean(entry && entry.packageSpec?.manager !== "script"
+        && canAutoInstallRuntime(entry, process.platform === "win32"));
 
       if (!entry || !canAutoUpgrade) {
         return {
@@ -533,7 +522,10 @@ export class RuntimeLifecycleService {
     existing?: RuntimeProviderRecord,
   ): Promise<CliInstallPlan> {
     const spec = entry.packageSpec;
-    if (!spec || !canAutoInstallEntry(entry)) {
+    if (!spec || !canAutoInstallRuntime(entry, process.platform === "win32")) {
+      if (process.platform === "win32") {
+        throw new Error(`「${entry.shortName}」不支持在 Windows 上自动安装，请通过官方渠道安装后指定可执行文件路径。`);
+      }
       throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
     }
 
@@ -670,7 +662,10 @@ export class RuntimeLifecycleService {
           };
         }
 
-        const detectedVersion = await runVersionProbe(resolvedPath);
+        const { launched, version: detectedVersion } = await probeRuntimeCommand(resolvedPath);
+        if (process.platform === "win32" && !launched) {
+          return { ok: false, error: `安装后无法启动「${entry.shortName}」，请检查可执行文件及其依赖。` };
+        }
         const defaults = BUILTIN_CLI_PRESETS[entry.preset];
         const saved = this.onProviderUpsert({
           id: existing?.id ?? entry.id,
@@ -799,7 +794,7 @@ export class RuntimeLifecycleService {
       }
     };
 
-    const child = spawn(executable, args, {
+    const child = spawnRuntime(executable, args, {
       env: extendedEnv(loginExtraEnv),
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -898,6 +893,15 @@ export class RuntimeLifecycleService {
     const parts = entry.authSpec.terminalCommand.trim().split(/\s+/);
     const args = parts.slice(1);
     const envEntries = Object.entries(extraEnv);
+    if (process.platform === "win32") {
+      // Keep environment values out of the copyable PowerShell command.
+      const command = windowsNodeCommand(executable, args);
+      return {
+        ...command,
+        display: "& " + [command.executable, ...command.args].map(s => "'" + s.replaceAll("'", "''") + "'").join(" "),
+        ...(envEntries.length ? { env: extraEnv } : {}),
+      };
+    }
     const envPrefix = envEntries.length > 0
       ? `${envEntries.map(([k, v]) => `${k}=${shellQuotePosix(v)}`).join(" ")} `
       : "";

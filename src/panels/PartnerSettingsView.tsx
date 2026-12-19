@@ -622,6 +622,7 @@ export interface PartnerSettingsViewProps {
   matterCountByAgent: Record<string, number>;
   probingCli: boolean;
   embedded?: boolean;
+  onSectionSelected?: () => void;
   targetAgentId?: string;
   startInCreateMode?: boolean;
   initialArchitectDraft?: PartnerArchitectDraft | null;
@@ -649,6 +650,7 @@ export function PartnerSettingsView({
   matterCountByAgent,
   probingCli,
   embedded = false,
+  onSectionSelected,
   targetAgentId,
   startInCreateMode,
   initialArchitectDraft,
@@ -1772,6 +1774,7 @@ export function PartnerSettingsView({
                     onClick={() => {
                       if (ADVANCED_SECTION_IDS.has(item.id)) setAdvancedNavOpen(true);
                       handleSelectSection(item.id);
+                      onSectionSelected?.();
                     }}
                   >
                     <span className="pp-partner-nav-icon">{renderSettingSectionIcon(item.id)}</span>

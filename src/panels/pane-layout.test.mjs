@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths } from "./pane-layout.ts";
+import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, windowsWorkspaceLayout } from "./pane-layout.ts";
+
+test("Windows Snap switches between single-page, collapsed-navigation and wide layouts at CSS pixel boundaries", () => {
+  assert.deepEqual([480, 759, 760, 1049, 1050, 1220, 640].map(windowsWorkspaceLayout),
+    ["single", "single", "compact", "compact", "wide", "wide", "single"]);
+});
 
 test("protects center, left, and right minimum widths when both chat sidebars are open", () => {
   // Reproduces the screenshot scenario: ~870px chat container with wide saved left (320) & right (600) sidebars.

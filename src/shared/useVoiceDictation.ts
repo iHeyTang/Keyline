@@ -5,6 +5,7 @@ import {
   detectSystemPermissionFromMessage,
   type SystemPermissionKind,
 } from "./system-permissions";
+import { usePlatformCapabilities } from "./platform-capabilities";
 import { tr, useI18n } from "./i18n.ts";
 
 interface NativeVoiceEvent {
@@ -36,6 +37,9 @@ export function useVoiceDictation({
   locale?: string;
 }) {
   const { locale: appLocale } = useI18n();
+  const caps = usePlatformCapabilities();
+  const supported = isTauri() ? caps.voiceDictation : typeof window !== "undefined"
+    && ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
   const effectiveLocale = locale ?? appLocale;
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +62,7 @@ export function useVoiceDictation({
   }, []);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || !supported) return;
     let mounted = true;
     let unlisten: UnlistenFn | null = null;
     void listen<NativeVoiceEvent>("voice-dictation-event", ({ payload }) => {
@@ -92,7 +96,7 @@ export function useVoiceDictation({
         void invoke("voice_dictation_stop").catch(() => {});
       }
     };
-  }, [combineWithPrefix]);
+  }, [combineWithPrefix, supported]);
 
   const stop = useCallback(() => {
     activeSessionRef.current = false;
@@ -112,6 +116,7 @@ export function useVoiceDictation({
   }, []);
 
   const start = useCallback(async () => {
+    if (!supported) return;
     setError(null);
     setPermissionKind(null);
     basePrefixRef.current = getCurrentTextRef.current().trimEnd();
@@ -178,7 +183,7 @@ export function useVoiceDictation({
       setListening(false);
       setError(tr("无法启动浏览器语音输入。", "Unable to start browser voice dictation."));
     }
-  }, [combineWithPrefix, effectiveLocale]);
+  }, [combineWithPrefix, effectiveLocale, supported]);
 
   const toggle = useCallback(() => {
     if (listening) {
@@ -188,5 +193,5 @@ export function useVoiceDictation({
     }
   }, [listening, start, stop]);
 
-  return { listening, error, permissionKind, start, stop, toggle, clearError };
+  return { supported, listening, error, permissionKind, start, stop, toggle, clearError };
 }

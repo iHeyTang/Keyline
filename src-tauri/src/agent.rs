@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 #[cfg(not(unix))]
@@ -3571,6 +3571,7 @@ pub(crate) async fn agent_runtime_open_url(
     })?
 }
 
+#[cfg(target_os = "macos")]
 fn posix_shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -3600,7 +3601,9 @@ pub(crate) async fn agent_runtime_open_terminal_login(
         )
         .into());
     }
-    if args.len() > 8 || args.iter().any(|a| a.len() > 200 || a.chars().any(|c| c.is_control())) {
+    // npm shims may resolve to node.exe with an absolute JS entry in argv[0].
+    let max_arg_bytes = if cfg!(target_os = "windows") { 4096 } else { 200 };
+    if args.len() > 8 || args.iter().any(|a| a.len() > max_arg_bytes || a.chars().any(|c| c.is_control())) {
         return Err(crate::i18n::tr("无效的登录参数。", "Invalid login arguments.").into());
     }
     let mut validated_env: Vec<(String, String)> = Vec::new();
@@ -3647,7 +3650,7 @@ pub(crate) async fn agent_runtime_open_terminal_login(
         #[cfg(target_os = "macos")]
         {
             use std::os::unix::fs::PermissionsExt;
-            let nonce = SystemTime::now()
+            let nonce = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
@@ -3695,7 +3698,47 @@ pub(crate) async fn agent_runtime_open_terminal_login(
             }
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+
+            let ext = exe_path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !exe_path.is_absolute() || !matches!(ext.as_str(), "exe" | "cmd" | "bat") {
+                return Err(crate::i18n::tr(
+                    "请指定 Windows 可执行文件的完整路径。",
+                    "Select a Windows executable using its full path.",
+                ).to_owned());
+            }
+            // Rust invokes batch files via cmd. Only simple login arguments are
+            // allowed for this fallback. Standard npm shims use node.exe directly.
+            if ext != "exe" && std::iter::once(&exe_trimmed).chain(args.iter()).any(|value| {
+                value.contains(['"', '%', '!', '^', '&', '|', '<', '>'])
+            }) {
+                return Err(crate::i18n::tr(
+                    "此批处理文件无法安全启动，请指定 .exe 或 Node.js 入口。",
+                    "This batch file cannot be launched safely. Select an .exe or Node.js entry.",
+                ).to_owned());
+            }
+            // Pass arguments and environment as process data. In particular, do
+            // not write account credentials into a temporary script or argv.
+            let mut child = Command::new(&exe_path)
+                .args(args)
+                .envs(validated_env)
+                .creation_flags(CREATE_NEW_CONSOLE)
+                .spawn()
+                .map_err(|error| format!("{} ({error})", crate::i18n::tr(
+                    "无法启动登录终端。", "Unable to launch the sign-in terminal.",
+                )))?;
+            if let Ok(Some(status)) = child.try_wait() {
+                if !status.success() {
+                    return Err(crate::i18n::tr(
+                        "登录命令启动失败，请检查引擎路径。", "Sign-in failed to start. Check the runtime path.",
+                    ).to_owned());
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = (&exe_trimmed, &args, &validated_env);
             Err(crate::i18n::tr(
@@ -5286,6 +5329,7 @@ const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
 ];
 
 const LEGACY_HTML_PREVIEW_MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+#[cfg(target_os = "macos")]
 const LEGACY_HTML_PREVIEW_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 fn convert_legacy_doc_to_html_blocking(path: &std::path::Path, ext: &str) -> Result<String, String> {

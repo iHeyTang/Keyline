@@ -854,7 +854,7 @@ export function DynamicIslandWindow() {
           if (!mountedRef.current || !event.payload) return;
           const nextMetrics = event.payload;
           setMetrics((prev) => (
-            prev.hasNotch === nextMetrics.hasNotch
+            prev.scale === nextMetrics.scale && prev.hasNotch === nextMetrics.hasNotch
             && Math.abs(prev.notchWidth - nextMetrics.notchWidth) < 1
             && Math.abs(prev.notchHeight - nextMetrics.notchHeight) < 1
             && Math.abs(prev.menuBarHeight - nextMetrics.menuBarHeight) < 1
@@ -1321,7 +1321,7 @@ export function DynamicIslandWindow() {
   const applyStageMetrics = useCallback((nextMetrics?: IslandScreenMetrics | null) => {
     if (!mountedRef.current || !nextMetrics) return;
     setMetrics((prev) => (
-      prev.hasNotch === nextMetrics.hasNotch
+      prev.scale === nextMetrics.scale && prev.hasNotch === nextMetrics.hasNotch
       && Math.abs(prev.notchWidth - nextMetrics.notchWidth) < 1
       && Math.abs(prev.notchHeight - nextMetrics.notchHeight) < 1
       && Math.abs(prev.menuBarHeight - nextMetrics.menuBarHeight) < 1
@@ -1442,27 +1442,39 @@ export function DynamicIslandWindow() {
     stageGeom.peekShellWidth,
   ]);
 
-  // Fixed stage size sync: ONLY updates NSWindow when user changes expandedWidth or monitor changes (NEVER on expand/collapse!)
+  const syncStage = useCallback(() => invoke<IslandScreenMetrics>("dynamic_island_resize", {
+    width: stageGeom.expandedStageWidth,
+    height: stageGeom.expandedStageHeight,
+    topOffset: 0,
+  }).then(applyStageMetrics), [applyStageMetrics, stageGeom.expandedStageHeight, stageGeom.expandedStageWidth]);
+
   useEffect(() => {
     if (!isTauri()) return;
-    const sig = `${stageGeom.expandedStageWidth}:${stageGeom.expandedStageHeight}:${settings.followCursorDisplay ? 1 : 0}`;
+    const sig = [stageGeom.expandedStageWidth, stageGeom.expandedStageHeight, settings.followCursorDisplay].join(":");
     if (sig === lastStageSigRef.current) return;
     lastStageSigRef.current = sig;
-    void invoke<IslandScreenMetrics>("dynamic_island_resize", {
-      width: stageGeom.expandedStageWidth,
-      height: stageGeom.expandedStageHeight,
-      topOffset: 0,
-    })
-      .then((nextMetrics) => applyStageMetrics(nextMetrics))
-      .catch(() => {});
-  }, [applyStageMetrics, settings.followCursorDisplay, stageGeom.expandedStageHeight, stageGeom.expandedStageWidth]);
+    void syncStage().catch(() => { lastStageSigRef.current = ""; });
+  }, [settings.followCursorDisplay, stageGeom.expandedStageHeight, stageGeom.expandedStageWidth, syncStage]);
+
+  // Windows has no native hover monitor. Check the display only while the pill
+  // is visible and idle. Native placement skips unchanged positions and sizes.
+  useEffect(() => {
+    if (!isTauri() || !/^Win/i.test(navigator.platform) || !settings.followCursorDisplay || windowMode !== "collapsed") return;
+    let syncing = false;
+    const timer = window.setInterval(() => {
+      if (!visibleRef.current || hoveredRef.current || syncing) return;
+      syncing = true;
+      void syncStage().catch(() => {}).finally(() => { syncing = false; });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [settings.followCursorDisplay, syncStage, windowMode]);
 
   // Zero-cost native mouse hit-rect sync: keeps transparent surroundings 100% click-through at all times
   useEffect(() => {
     if (!isTauri()) return;
     const { x, y, width, height } = stageGeom.hitRect;
     const isExpandedActive = desiredMode === "expanded" || windowMode === "expanded";
-    const sig = `${Math.round(x)}:${Math.round(y)}:${Math.round(width)}:${Math.round(height)}:${isExpandedActive ? 1 : 0}`;
+    const sig = `${metrics.scale}:${Math.round(x)}:${Math.round(y)}:${Math.round(width)}:${Math.round(height)}:${isExpandedActive ? 1 : 0}`;
     if (sig === lastHitRectSigRef.current) return;
     lastHitRectSigRef.current = sig;
     void invoke("dynamic_island_set_hit_rect", {
@@ -1472,7 +1484,7 @@ export function DynamicIslandWindow() {
       height,
       expanded: isExpandedActive,
     }).catch(() => {});
-  }, [desiredMode, stageGeom.hitRect, windowMode]);
+  }, [desiredMode, metrics.scale, stageGeom.hitRect, windowMode]);
 
   const dismissAlert = useCallback((alert: IslandUnifiedAlert) => {
     if (alert.source === "system") {

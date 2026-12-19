@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::{collections::VecDeque, sync::Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -14,7 +14,7 @@ pub(crate) struct DeepLinkCommand {
 }
 
 #[derive(Default)]
-pub(crate) struct PendingDeepLink(pub(crate) Mutex<Option<DeepLinkCommand>>);
+pub(crate) struct PendingDeepLink(Mutex<VecDeque<DeepLinkCommand>>);
 
 pub(crate) fn parse_deep_link_url(raw: &str) -> Option<DeepLinkCommand> {
     let trimmed = raw.trim();
@@ -86,18 +86,68 @@ pub(crate) fn dispatch_deep_link(app: &AppHandle, raw: &str) {
     let Some(cmd) = parse_deep_link_url(raw) else {
         return;
     };
+    // The Windows protocol can be invoked by any site. Navigation and OAuth
+    // callbacks go through their own handlers; work requests need user intent.
+    #[cfg(windows)]
+    if matches!(cmd.action.as_str(), "task" | "run") {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let prompt = if cmd.action == "task" {
+            crate::i18n::tr("外部链接请求创建并执行任务。确认来源和内容后再继续。", "An external link wants to create and run a task. Check its source and contents before continuing.")
+        } else {
+            crate::i18n::tr("外部链接请求运行自动化。确认来源和参数后再继续。", "An external link wants to run an automation. Check its source and parameters before continuing.")
+        };
+        let details = cmd
+            .params
+            .iter()
+            .map(|(key, value)| format!("{} = {}", key.escape_debug(), value.escape_debug()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Never approve a request whose parameters cannot fit in the prompt.
+        if details.chars().count() > 2000 || details.is_empty() {
+            app.dialog()
+                .message(crate::i18n::tr(
+                    "无法完整预览请求，请在 Keyline 中手动发起。",
+                    "This request cannot be previewed in full. Start it in Keyline instead.",
+                ))
+                .show(|_| {});
+            return;
+        }
+        let handle = app.clone();
+        app.dialog()
+            .message(format!("{prompt}\n\n{details}"))
+            .title("Keyline")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .show(move |approved| {
+                if approved {
+                    enqueue(&handle, cmd);
+                }
+            });
+        return;
+    }
+    enqueue(app, cmd);
+}
+
+fn enqueue(app: &AppHandle, cmd: DeepLinkCommand) {
     if let Ok(mut pending) = app.state::<PendingDeepLink>().0.lock() {
-        *pending = Some(cmd.clone());
+        if pending.len() >= 32 {
+            return;
+        }
+        pending.push_back(cmd);
     }
     let handle = app.clone();
-    let payload = cmd;
     let _ = app.run_on_main_thread(move || {
         let _ = show_agent_workspace_window(&handle, None);
-        let _ = handle.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "keyline-deep-link", payload);
+        // Only wake the consumer. Both cold start and reactivation pop from
+        // the same queue so changing organization cannot replay a task.
+        let _ = handle.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "keyline-deep-link", ());
     });
 }
 
 #[tauri::command]
-pub(crate) fn take_pending_deep_link(app: AppHandle) -> Option<DeepLinkCommand> {
-    app.state::<PendingDeepLink>().0.lock().ok()?.take()
+pub(crate) fn take_pending_deep_link(window: tauri::WebviewWindow) -> Option<DeepLinkCommand> {
+    if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
+        return None;
+    }
+    window.state::<PendingDeepLink>().0.lock().ok()?.pop_front()
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { describeStagedUpdateBanner } from "../panels/staged-update-presentation.ts";
 import { fileURLToPath } from "node:url";
 import {
   buildAsyncCommandDockSummary,
@@ -65,4 +66,26 @@ test("ActiveAsyncCommandDock and Tauri RPC allowlist are wired across Matter, Di
   assert.match(wsSrc, /<ActiveAsyncCommandDock/);
   assert.match(rustSrc, /"async_command_status"/);
   assert.match(rustSrc, /"async_command_cancel"/);
+});
+
+test("Updates warn about unprotected Windows commands, while UI-only swaps and protected commands keep their original behavior", () => {
+  const command = { kind: "async_command", title: "构建", id: "acmd_123", brokerProtected: false };
+  const snapshot = {
+    stagedUpdate: { version: "0.4.0", uiOnly: false },
+    workStatus: {
+      busy: true, activeItems: [command], runningAsyncCommands: 1,
+      activeForegroundRuns: 0, activeBackgroundRuns: 0, activeZeroTokenTasks: 0, uiCoupledBusy: false,
+    },
+  };
+  const busy = describeStagedUpdateBanner(snapshot);
+  assert.equal(busy.visualState, "busy");
+  assert.match(busy.explanation, /空闲时更新.*避免重复执行/);
+  snapshot.workStatus.drainMode = true;
+  assert.match(describeStagedUpdateBanner(snapshot).applyTooltip, /避免重复执行/);
+  snapshot.workStatus.drainMode = false;
+  snapshot.stagedUpdate.uiOnly = true;
+  assert.equal(describeStagedUpdateBanner(snapshot).visualState, "ui_only");
+  snapshot.stagedUpdate.uiOnly = false;
+  command.brokerProtected = true;
+  assert.equal(describeStagedUpdateBanner(snapshot).visualState, "broker_safe");
 });
