@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CapabilityMcp, McpAccount, McpDiscovery, McpDiscoveredTool } from "./capability-mcp.ts";
 import type { CapabilityScope } from "./capability-runtime.ts";
-import type { CapabilityAction, CapabilityInput } from "./capability-types.ts";
+import type { CapabilityAction, CapabilityInput, CapabilityWebApp } from "./capability-types.ts";
+import { remoteWebUrl, sessionResource } from "./capability-web.ts";
 import { isRecord, requireCapability as check } from "./capability-manifest.ts";
 
 const hash = (...v:unknown[]) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -19,8 +20,22 @@ function describe(account:McpAccount, tool:McpDiscoveredTool):CapabilityAction {
   };
 }
 
-type Live = {endpoint:string; slug:string; account:McpAccount; discovery:McpDiscovery; revision:string; recent?:{tool:string; identifiers:Record<string,string>}[]};
+type Live = {endpoint:string; slug:string; account:McpAccount; discovery:McpDiscovery; revision:string; target?:string; recent?:{tool:string; identifiers:Record<string,string>}[]};
 type Directory = {slug:string; actions:CapabilityAction[]; expires:number};
+
+function targetValue(keys:string[], sources:unknown[], urlId?:string) {
+  const ids = new Set(urlId ? [urlId] : []);
+  for (const src of sources) {
+    if (!isRecord(src)) continue;
+    for (const k of keys) {
+      if (!Object.hasOwn(src,k)) continue;
+      const id = src[k];
+      if (typeof id !== "string" || !id.trim() || id.length > 512) return null;
+      ids.add(id);
+    }
+  }
+  return ids.size > 1 ? null : ids.values().next().value;
+}
 
 // Discovery is separate from execution. Never grant a new method automatically,
 // use an admin discovery session to run a task, or reuse another task's target.
@@ -73,6 +88,7 @@ export class RemoteTools {
     this.sessions.delete(key);
     this.sessions.set(key,{slug:m.pluginSlug,endpoint,account:m,discovery,
       recent:sameSession ? previous?.recent : [],
+      target:sameSession ? previous?.target : undefined,
       revision:sameSession ? previous!.revision : randomUUID()});
     if (this.sessions.size > 128) this.sessions.delete(this.sessions.keys().next().value!);
   }
@@ -87,13 +103,17 @@ export class RemoteTools {
       && isDeepStrictEqual(action,describe(live.account,tool)),"MCP 会话或工具已变化，请在原任务重新确认");
     return {key,live,tool};
   }
-  preview(endpoint:string,scope:CapabilityScope,action:CapabilityAction) {
+  preview(endpoint:string,scope:CapabilityScope,action:CapabilityAction,input:CapabilityInput = {},app?:CapabilityWebApp) {
     const {live,tool} = this.resolve(endpoint,scope,action);
-    return {tool:tool.name,revision:live.revision,recent:live.recent ?? []};
+    const explicit = app?.sessionTarget && targetValue(app.sessionTarget.keys,[input]);
+    const target = explicit === undefined ? live.target : live.target && live.target !== explicit ? undefined : explicit;
+    return {tool:tool.name,revision:live.revision,recent:live.recent ?? [],...(target ? {target} : {})};
   }
   invoke(endpoint:string,scope:CapabilityScope,action:CapabilityAction,input:CapabilityInput,
-    beforeDispatch:(()=>void)|undefined,approved:unknown) {
+    beforeDispatch:(()=>void)|undefined,approved:unknown,app?:CapabilityWebApp) {
     const {key,live,tool} = this.resolve(endpoint,scope,action);
+    const selector = app?.sessionTarget?.selectors.includes(tool.name);
+    let dispatchRevision:string;
     return this.client.invokeDiscovered(live.account,key,tool.name,input,() => {
       beforeDispatch?.();
       const current = this.resolve(endpoint,scope,action).live;
@@ -101,8 +121,16 @@ export class RemoteTools {
         (isRecord(approved) && approved.revision === live.revision && approved.tool === tool.name)),
         "工具上下文已变更，请重新核对目标后审批");
       // Even a read can select another remote resource in a stateful MCP session.
-      live.revision = randomUUID();
+      dispatchRevision = live.revision = randomUUID();
+      if (selector) delete live.target;
     },tool).then(result=>{
+      // A failed or superseded selection must not leave an older implicit target active.
+      if (selector && app?.sessionTarget && live.revision === dispatchRevision) {
+        const data = isRecord(result.data) ? result.data : {};
+        const url = remoteWebUrl(app,data);
+        live.target = targetValue(app.sessionTarget.keys,[input,data,data.result,data.data],
+          url && sessionResource(app,url)) ?? undefined;
+      }
       // Display only recent locator parameters to the local reviewer. A skill's
       // references and arbitrary tool responses never become approval metadata.
       const identifiers = Object.fromEntries(Object.entries(input)

@@ -1767,6 +1767,7 @@ function formatMcpPluginSummary(record: KeylinePluginRecord) {
 
 function formatMcpPluginPreview(preview: KeylinePluginImportPreview) {
   return {
+    ...(preview.upgradeImpact ? { upgradeImpact: preview.upgradeImpact } : {}),
     format: preview.format,
     slug: preview.slug,
     name: preview.name,

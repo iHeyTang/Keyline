@@ -1289,7 +1289,8 @@ function resolveLocalPluginPath(rawPath: string): string {
 }
 
 export interface KeylinePluginRegistryOptions {
-  onCapabilityRetired?: (manifest: KeylinePluginManifest, uninstall: boolean, purge?: boolean) => Promise<void>;
+  onCapabilityRetired?: (manifest: KeylinePluginManifest, uninstall: boolean, purge?: boolean, upgrade?: boolean) => Promise<void>;
+  capabilityUpgradeImpact?: (slug:string) => KeylinePluginImportPreview["upgradeImpact"];
   dataDir: string;
   connectorManager?: ConnectorManager;
   nodePath?: string;
@@ -1640,6 +1641,7 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
 
 export class KeylinePluginRegistry {
   private readonly onCapabilityRetired?: KeylinePluginRegistryOptions["onCapabilityRetired"];
+  private readonly capabilityUpgradeImpact?: KeylinePluginRegistryOptions["capabilityUpgradeImpact"];
   private readonly pluginsRoot: string;
   private readonly pluginDataRoot: string;
   private readonly registryPath: string;
@@ -1671,6 +1673,7 @@ export class KeylinePluginRegistry {
 
   constructor(options: KeylinePluginRegistryOptions) {
     this.onCapabilityRetired = options.onCapabilityRetired;
+    this.capabilityUpgradeImpact = options.capabilityUpgradeImpact;
     this.pluginsRoot = join(options.dataDir, KEYLINE_PLUGINS_DIR_NAME);
     this.pluginDataRoot = join(options.dataDir, KEYLINE_PLUGINS_DATA_DIR_NAME);
     this.registryPath = join(this.pluginsRoot, KEYLINE_PLUGIN_REGISTRY_FILE);
@@ -2265,11 +2268,13 @@ export class KeylinePluginRegistry {
     const parsed = this.readSourceEntries(source);
     const manifest = localizePluginManifest(parsed.manifest, this.currentLocale);
     const existing = this.readInstalledManifest(manifest.slug);
+    const upgradeImpact = existing && existing.schemaVersion >= 2 ? this.capabilityUpgradeImpact?.(manifest.slug) : undefined;
     const elevatedPermissions = manifest.runtime.permissions.filter((p) => ELEVATED_PERM_SET.has(p));
     const c = manifest.contributes;
     return {
       format: parsed.format,
       ...this.upgradeReview(existing ?? undefined,parsed.manifest),
+      ...(upgradeImpact ? {upgradeImpact} : {}),
       slug: manifest.slug,
       name: manifest.name,
       shortName: manifest.shortName?.trim() || manifest.name,
@@ -2427,7 +2432,7 @@ export class KeylinePluginRegistry {
 
       const record = this.getPlugin(manifest.slug);
       if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
-      if (previous && previous.schemaVersion >= 2) await this.onCapabilityRetired?.(previous,false);
+      if (previous && previous.schemaVersion >= 2) await this.onCapabilityRetired?.(previous,false,false,true);
       try { rmSync(backupDir,{recursive:true,force:true}); } catch { /* Keep backup on cleanup failure. */ }
       return record;
     } catch (err) {

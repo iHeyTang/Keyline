@@ -41,6 +41,8 @@ export function CapabilityResult({
   const recent = action?.remoteTool && receipt.before && typeof receipt.before==="object" &&
     "recent" in receipt.before && Array.isArray(receipt.before.recent) ? receipt.before.recent : [];
   const preview = action?.remoteTool ? (recent.length ? recent : undefined) : receipt.before;
+  const target = action?.remoteTool && receipt.before && typeof receipt.before==="object" &&
+    "target" in receipt.before && typeof receipt.before.target==="string" ? receipt.before.target : undefined;
   const expired = receipt.expiresAt !== undefined && receipt.expiresAt <= Date.now();
   return (
     <section className="kl-cap-block">
@@ -55,6 +57,7 @@ export function CapabilityResult({
         {!completedRead && receipt.agentId && " · " + receipt.agentId}</p>
       {pending ? (
         <>
+          {target && <p>{tr("待操作的资源", "Target resource")} · <code>{target}</code></p>}
           {preview !== undefined && (
             <>
               <small>{action?.remoteTool ? tr("当前会话最近使用的标识","Recent identifiers in this session") : tr("当前值", "Current value")}</small>

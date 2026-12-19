@@ -20,6 +20,22 @@ function record(value: unknown): value is Record<string,unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+export function remoteWebUrl(app:CapabilityWebApp, data:Record<string,unknown>) {
+  for (const key of app.urlKeys ?? []) {
+    for (const source of [data,data.data,data.result]) {
+      if (!record(source) || !Object.hasOwn(source,key)) continue;
+      const target = webUrl(source[key]);
+      if (target && matchesWebApp(app,target.href)) return target;
+    }
+  }
+}
+
+export function sessionResource(app:CapabilityWebApp, url:URL) {
+  if (!app.sessionTarget || !matchesWebApp(app,url.href)) return;
+  const ids = url.searchParams.getAll(app.sessionTarget.query);
+  if (ids.length === 1 && ids[0].trim() && ids[0].length <= 512) return ids[0];
+}
+
 // Never infer URLs from arbitrary text, query parameters, user-controlled properties, or an ID.
 export function resultNavigation(plugin: CapabilityPlugin, action: CapabilityAction, raw: Record<string,unknown>) {
   const apps = plugin.webApps.filter(a => a.account === action.account);
@@ -30,17 +46,9 @@ export function resultNavigation(plugin: CapabilityPlugin, action: CapabilityAct
   const data = raw.data;
   if (!record(data)) return navigation;
   if (action.remoteTool && !navigation.url) {
-    outer: for (const app of apps) {
-      for (const key of app.urlKeys ?? []) {
-        for (const source of [data,data.data,data.result]) {
-          if (!record(source) || !Object.hasOwn(source,key)) continue;
-          const target = webUrl(source[key]);
-          if (target && matchesWebApp(app,target.href)) {
-            navigation.url = target.href;
-            break outer;
-          }
-        }
-      }
+    for (const app of apps) {
+      const target = remoteWebUrl(app,data);
+      if (target) { navigation.url = target.href; break; }
     }
   }
   if (action.remoteTool || !apps.length) return navigation;
@@ -54,7 +62,8 @@ export function resultNavigation(plugin: CapabilityPlugin, action: CapabilityAct
     const target = webUrl(item.url);
     if (!target || target.href === navigation.url || !apps.some(app => matchesWebApp(app,target.href))) continue;
     const title = typeof item.title === "string" ? item.title.trim().slice(0,150) : "";
-    links.set(item.id,{id:item.id,title:title || target.host,url:target.href});
+    const resource = plugin.resources.find(r => r.id === item.resource && r.account === action.account);
+    links.set(item.id,{id:item.id,title:title || target.host,url:target.href,...(resource ? {resource:resource.id} : {})});
   }
   if (links.size) navigation.links = [...links.values()].slice(0,100);
   return navigation;

@@ -71,6 +71,10 @@ export interface CapabilityWebApp {
   homeUrl?: string;
   hosts?: string[];
   urlKeys?: string[];
+  /** Read-only references never establish the target of a later write. */
+  referenceResources?: string[];
+  /** Stateful discovery servers can bind writes to a resource selected by a previous call. */
+  sessionTarget?: { query: string; keys: string[]; selectors: string[] };
 }
 export interface CapabilitySite {
   key: string;
@@ -82,6 +86,7 @@ export interface CapabilityWebLink {
   id: string;
   title: string;
   url: string;
+  resource?: string;
 }
 export interface CapabilitySkillDeclaration {
   id:string;
@@ -99,6 +104,7 @@ export interface CapabilityDeclarations {
   webApps: CapabilityWebApp[];
 }
 export interface CapabilityIdentity {
+  homeUrl?: string;
   parentEndpointId?: string;
   authorization?: {kind:"qr"; platform:string; flow:string; method:string; endpointId:string; additionalScopes?:string[]; additionalLabel?:string};
   account: string;
@@ -111,6 +117,7 @@ export interface CapabilityIdentity {
 export interface CapabilityPlugin extends CapabilityDeclarations {
   replacesLegacyAccess?: boolean;
   pendingActions?: string[];
+  pendingGrants?: CapabilityGrant[];
   skillChoices?: { id:string; title:string; description:string; summary?:string; enabled:boolean; actionIds?:string[] }[];
   slug: string;
   name: string;

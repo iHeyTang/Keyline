@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { PluginUpgradeImpact } from "../panels/PluginUpgradeImpact";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   useCallback,
@@ -1193,7 +1194,7 @@ export function PluginsSettings({
 
               {importPreview.isUpgrade && (() => {
                 const importVerState = resolvePluginVersionState(importPreview.version, importPreview.existingVersion);
-                const calloutTone = importVerState === "local_newer" ? "warn" : "info";
+                const calloutTone = importVerState === "local_newer" || importPreview.upgradeImpact ? "warn" : "info";
                 const calloutTitle = importVerState === "upgrade"
                   ? tr("原地升级", "In-Place Upgrade")
                   : importVerState === "up_to_date"
@@ -1201,8 +1202,8 @@ export function PluginsSettings({
                     : tr("版本回退提醒", "Version Downgrade Notice");
                 const calloutCopy = importVerState === "upgrade"
                   ? tr(
-                      "将从 v{from} 升级到 v{to}。仅更新插件代码包，既有配置、钥匙串凭据与隔离数据目录将完整保留。",
-                      "Upgrading from v{from} to v{to}. Only the plugin code is updated; existing settings, Keychain credentials, and isolated data remain intact.",
+                      "将从 v{from} 升级到 v{to}。既有配置、钥匙串凭据与隔离数据目录将保留。",
+                      "Upgrading from v{from} to v{to}. Existing settings, Keychain credentials, and isolated data remain intact.",
                       { from: importPreview.existingVersion, to: importPreview.version },
                     )
                   : importVerState === "up_to_date"
@@ -1223,6 +1224,7 @@ export function PluginsSettings({
                       <span>{calloutTitle}</span>
                     </div>
                     <div className="kplugin-callout-copy">{calloutCopy}</div>
+                    <PluginUpgradeImpact preview={importPreview} />
                   </div>
                 );
               })()}

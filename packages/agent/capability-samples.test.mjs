@@ -93,8 +93,14 @@ async function launch(t, slug, mcp, dataDir) {
     await registry.importPlugin({archiveBuffer:archive});
   } else registry.loadInstalledPlugins();
   host = new CapabilityHost({store,connectors,registry,browser,mcp});
-  const agentId = store.workspace.listAgents()[0].id;
-  const channelId = store.workspace.listChannels()[0].id;
+  let agent = store.workspace.listAgents()[0];
+  if (fresh && slug === notion) {
+    const org = store.workspace.upsertOrganization({name:"Sample workspace"});
+    store.workspace.setActiveOrganizationId(org.id);
+    agent = store.workspace.upsertAgent({orgId:org.id,name:"Sample partner",description:"Review test pages"});
+  }
+  const agentId = agent.id;
+  const channelId = store.workspace.ensureAgentDirectChannel(agent).id;
   const scope = {agentId, channelId};
   const rpc = (method,args={}) => host.handle("plugin_capability_"+method,args);
   const list = async slug => (await rpc("list",scope)).plugins.find(p => p.slug === slug);
