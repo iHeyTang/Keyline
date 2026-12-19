@@ -123,11 +123,12 @@ export async function handleBrowserMcpTool(
         if (!url) throw new Error("请提供要打开的网页地址（url）。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const profileId = typeof args.profileId === "string" && args.profileId.trim() ? args.profileId.trim() : undefined;
-        return ctx.callbacks.browser.open({
+        const opened = await ctx.callbacks.browser.open({
           url,
           ...(tabId ? { tabId } : {}),
           ...(profileId ? { profileId } : {}),
           ...(args.newTab === true ? { newTab: true } : {}),
+          reveal: args.reveal === true,
           context: {
             runId: grant.runId,
             agentId: grant.agentId,
@@ -137,6 +138,7 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
+        return args.reveal === true ? { ...opened, sidebarLink: "keyline://browser/tab/" + opened.tabId } : opened;
       }
 
       case "browser_list_tabs": {
@@ -157,8 +159,9 @@ export async function handleBrowserMcpTool(
         if (!ctx.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
         const tabId = String(args.tabId ?? "").trim();
         if (!tabId) throw new Error("请提供要切换的页签 ID（tabId）。");
-        return ctx.callbacks.browser.switchTab({
+        const switched = await ctx.callbacks.browser.switchTab({
           tabId,
+          reveal: args.reveal === true,
           context: {
             runId: grant.runId,
             agentId: grant.agentId,
@@ -168,6 +171,7 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
+        return args.reveal === true ? { ...switched, sidebarLink: "keyline://browser/tab/" + tabId } : switched;
       }
 
       case "browser_snapshot": {

@@ -94,6 +94,7 @@ import {
   MatterReplyInteractionProvider,
   type InlineToolSidebarRequest,
 } from "./AgentSnippetCard";
+import { BrowserLinkMenu } from "./BrowserLinkMenu";
 import { agentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
@@ -177,6 +178,7 @@ import {
 } from "../shared/cloud-presentation";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
+import { isConversationTab } from "../shared/browser-collaboration";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
 import {
@@ -2466,6 +2468,7 @@ export function AgentWorkspaceWindow({
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
+      browserSources: submission.attachments.map((item) => item.browserSource),
     });
     if (!composedText && submission.attachments.length === 0) return;
 
@@ -2805,7 +2808,8 @@ export function AgentWorkspaceWindow({
       setPreferredBrowserTabId(targetTabId);
       void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: targetTabId })
         .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setPreferredBrowserTabId((id) => id === targetTabId ? null : id));
     }
     const target = resolveBrowserTabConversationTarget(opts ?? {}, browserSnapshot?.tabs ?? []);
     if (target?.kind === "matter") {
@@ -3005,6 +3009,37 @@ export function AgentWorkspaceWindow({
   openExternalLinkImplRef.current = (url: string) => {
     const internal = agentInternalLink(url);
     if (internal) {
+      if (internal.kind === "browser") {
+        const scope = activeTasksMatterId
+          ? { kind: "matter" as const, taskId: activeTasksMatterId }
+          : section === "chat" && currentChannel
+            ? { kind: "agent" as const, channelId: currentChannel.id, agentId: primaryAgent?.id }
+            : null;
+        if (!scope) {
+          setError(tr("请在对应对话中打开网页。", "Open the page from its conversation."));
+          return;
+        }
+        const existing = browserSnapshot?.tabs.find((tab) => isConversationTab(tab, scope)
+          && (internal.tabId ? tab.tabId === internal.tabId : tab.url === internal.url));
+        if (!existing && !internal.url) {
+          setError(tr("此页签已关闭或不属于当前对话。", "Tab closed or outside this conversation."));
+          return;
+        }
+        if (scope.kind === "matter") {
+          setMatterBrowserReveal({ matterId: scope.taskId, tabId: existing?.tabId, nonce: Date.now() });
+        } else {
+          setWorkspaceSidebarTab("browser");
+          setDocSidebarVisible(true);
+        }
+        const open = existing
+          ? workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: existing.tabId })
+          : workspaceRpc<{ snapshot: BrowserWorkspaceSnapshot }>("browser_tab_create", {
+              url: internal.url, ...(scope.kind === "matter" ? { taskId: scope.taskId, rootTaskId: scope.taskId }
+                : { channelId: scope.channelId, agentId: scope.agentId }),
+            }).then((result) => result.snapshot);
+        void open.then(setBrowserSnapshot).catch((failure) => setError(errorText(failure)));
+        return;
+      }
       if (internal.kind === "agent") {
         const targetAgent = resolveAgentRef(bundle?.agents ?? [], internal.id);
         if (!targetAgent) {
@@ -5357,7 +5392,8 @@ export function AgentWorkspaceWindow({
     const settledAt = lastRun?.status === "running" ? 0 : (lastRun?.updatedAt ?? 0);
     return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${settledAt}:${channelDocs.length}`;
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
-  const browserOccluded = commandPaletteOpen
+  const [browserLinkMenuOpen, setBrowserLinkMenuOpen] = useState(false);
+  const browserOccluded = browserLinkMenuOpen || commandPaletteOpen
     || guideModalTab !== null
     || orgSwitcherOpen
     || Boolean(modal)
@@ -5438,6 +5474,12 @@ export function AgentWorkspaceWindow({
   });
 
   const partnerBrowserExt = useConversationBrowserExtension({
+    enabled: section === "chat" && !partnerConfigMode && Boolean(currentChannel),
+    visible: partnerSidebarOpen && workspaceSidebarTab === "browser",
+    onPresent: () => {
+      setWorkspaceSidebarTab("browser");
+      setDocSidebarVisible(true);
+    },
     scope: {
       kind: "agent",
       channelId: currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID,
@@ -8074,6 +8116,7 @@ export function AgentWorkspaceWindow({
               <IsolatedAgentComposer
                 composer={composerRef}
                 draftStore={chatDraftStore}
+                browserScopeId={currentChannel ? "channel:" + currentChannel.id : undefined}
                 leadingAction={currentChannel && primaryAgent ? (
                   <ExecutionSafetyModePicker
                     partnerName={primaryAgent.name}
@@ -9324,6 +9367,17 @@ export function AgentWorkspaceWindow({
         );
       })()}
 
+      {(activeTasksMatterId || (section === "chat" && currentChannel && !partnerConfigMode)) && (
+        <BrowserLinkMenu
+          key={activeTasksMatterId ? "task:" + activeTasksMatterId : "channel:" + currentChannel?.id}
+          onOpenChange={setBrowserLinkMenuOpen}
+          onOpenLink={openExternalLink}
+          resolveTabUrl={(id) => browserSnapshot?.tabs.find((tab) => tab.tabId === id && isConversationTab(tab,
+            activeTasksMatterId ? { kind: "matter", taskId: activeTasksMatterId }
+              : { kind: "agent", channelId: currentChannel?.id, agentId: primaryAgent?.id },
+          ))?.url}
+        />
+      )}
       {commandPaletteOpen && (
         <CommandPaletteModal
           open

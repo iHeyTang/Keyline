@@ -12,6 +12,8 @@ const agentLink = /^keyline:\/\/(?:agent|partner)\/([^/?#\s]+)(?:\/(chat|config)
 const scheduleNewLink = /^keyline:\/\/schedule\/new(?:\?([^#\s]*))?$/u;
 
 export type AgentInternalLink =
+  | { kind: "browser"; tabId: string; url?: never }
+  | { kind: "browser"; url: string; tabId?: never }
   | { kind: "message"; id: string }
   | { kind: "artifact"; id: string }
   | { kind: "task"; id: string }
@@ -53,6 +55,19 @@ export type AgentInternalLink =
 export function agentInternalLink(href: string): AgentInternalLink | undefined {
   const trimmed = href.trim();
   if (!trimmed.startsWith("keyline://")) return undefined;
+
+  const tab = /^keyline:\/\/browser\/tab\/([a-zA-Z0-9_-]{1,96})$/u.exec(trimmed);
+  if (tab) return { kind: "browser", tabId: tab[1]! };
+  const browser = /^keyline:\/\/browser\/open\?url=([^&#\s]+)$/u.exec(trimmed);
+  if (browser) {
+    try {
+      const value = decodeURIComponent(browser[1]!);
+      if (value.length > 2048 || /[\u0000-\u001f\u007f]/u.test(value)) return;
+      const url = agentExternalUrl(value);
+      if (url && url.href.length <= 2048) return { kind: "browser", url: url.href };
+    } catch { /* Ignore malformed escapes. */ }
+    return;
+  }
 
   if (inboxLink.test(trimmed)) {
     return { kind: "inbox" };

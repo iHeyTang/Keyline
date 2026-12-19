@@ -7,6 +7,7 @@ export interface AgentDraftAttachment {
   type?: string;
   size?: number;
   file?: File;
+  browserSource?: string;
   contextId?: string;
   artifactId?: string;
 }

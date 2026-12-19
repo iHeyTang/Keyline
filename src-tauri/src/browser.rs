@@ -717,6 +717,12 @@ pub(crate) fn tab_close_all(app: &AppHandle) -> Result<Value, String> {
 }
 
 pub(crate) fn reveal_tab(app: &AppHandle, payload: Value) -> Result<Value, String> {
+    if payload.get("reason").and_then(Value::as_str) == Some("present") {
+        // A partner's optional preview must never summon the app or steal focus.
+        app.emit_to(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL, "browser-present-tab", payload)
+            .map_err(|e| e.to_string())?;
+        return Ok(json!({ "ok": true }));
+    }
     let handle = app.clone();
     let payload_for_main = payload.clone();
     let (tx, rx) = bounded::<Result<(), String>>(1);

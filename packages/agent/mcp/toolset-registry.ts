@@ -225,7 +225,7 @@ export function normalizeCanonicalToolInvocation(
     case "browser_tabs": {
       const action = String(args.action ?? "list").trim().toLowerCase();
       if (action === "list") return { handlerToolName: "browser_list_tabs", handlerArgs: {} };
-      if (action === "switch") return { handlerToolName: "browser_switch_tab", handlerArgs: { tabId: args.tabId } };
+      if (action === "switch") return { handlerToolName: "browser_switch_tab", handlerArgs: { tabId: args.tabId, ...(args.reveal === true ? { reveal: true } : {}) } };
       if (action === "close") {
         return {
           handlerToolName: "browser_close",
@@ -444,7 +444,7 @@ const GITHUB_URL_OR_INTENT_RE =
   /(?:github\.com\/[^\s]+|\bgithub\s+(?:issue|issues|pr|prs|pull\s+request|repo|repos|仓库|评论|工单)\b|github_(?:repo|issue|pr|connections|watcher))/i;
 const GENERIC_HTTP_URL_RE = /https?:\/\/[^\s<>"'`)]+/gi;
 const BROWSER_INTENT_RE =
-  /(?:内置浏览器|打开网页|浏览器打开|访问网页|网页截图|帮我登录|页面截图|browser_open|browser_snapshot|playwright)/i;
+  /(?:内置浏览器|内部浏览器|侧(?:边)?栏浏览器|侧栏打开|展示画布|查看画布|边做边看|当前网页|网页引用|打开网页|浏览器打开|访问网页|网页截图|帮我登录|页面截图|browser_open|browser_snapshot|playwright)/i;
 
 export interface DetectHotContextInput {
   promptText?: string;

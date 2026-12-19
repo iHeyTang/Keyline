@@ -15,6 +15,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
+import type { BrowserQuote } from "../shared/browser-collaboration";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
@@ -111,7 +112,7 @@ function ComposerAttachmentChip({
       <button
         type="button"
         className="agent-attachment-preview-trigger"
-        title={tr("点击预览 {name}", "Click to preview {name}", { name: attachment.name })}
+        title={attachment.browserSource ?? tr("点击预览 {name}", "Click to preview {name}", { name: attachment.name })}
         aria-label={tr("预览 {name}", "Preview {name}", { name: attachment.name })}
         onMouseDown={(event) => event.preventDefault()}
         onClick={onPreview}
@@ -303,6 +304,7 @@ export interface AgentComposerSubmitOptions {
 export const AgentComposer = memo(function AgentComposer({
   draft,
   onDraftChange,
+  browserScopeId,
   composer,
   label,
   placeholder,
@@ -341,6 +343,7 @@ export const AgentComposer = memo(function AgentComposer({
 }: {
   draft: AgentDraft;
   onDraftChange: DraftUpdate;
+  browserScopeId?: string;
   composer: RefObject<HTMLTextAreaElement | null>;
   label: string;
   placeholder: string;
@@ -562,22 +565,27 @@ export const AgentComposer = memo(function AgentComposer({
   // Listen for one-click "引用到对话" events emitted from the EmbeddedBrowserView toolbar
   useEffect(() => {
     const onQuoteBrowserContext = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ snippet?: string }>).detail;
+      const detail = (ev as CustomEvent<BrowserQuote>).detail;
       const snippet = detail?.snippet?.trim();
-      if (!snippet) return;
-      // Only insert into a mounted, visible composer
       const el = composer.current;
-      if (!el || el.offsetParent === null) return;
-      onDraftChange((current) => {
-        const prefix = current.text.trimEnd();
-        const nextText = prefix ? `${prefix}\n\n${snippet}\n` : `${snippet}\n`;
-        return { ...current, text: nextText, requestId: crypto.randomUUID() };
-      });
+      if (ev.defaultPrevented || !browserScopeId || detail?.scopeId !== browserScopeId
+        || !snippet || !el || el.offsetParent === null || pending || picking) return;
+      const file = detail.image;
+      if (file && draft.attachments.length >= MAX_ATTACHMENTS) {
+        setError(tr("每次最多添加 6 个附件。", "You can attach up to 6 files at a time."));
+        return;
+      }
+      ev.preventDefault();
+      setError("");
+      const attachments = file ? [{
+        id: crypto.randomUUID(), name: file.name, type: file.type, size: file.size, file, browserSource: snippet,
+      }] : [];
+      onDraftChange((current) => addAgentDraftInput(current, file ? "" : snippet + "\n", attachments));
       requestAnimationFrame(() => el.focus({ preventScroll: true }));
     };
     window.addEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
     return () => window.removeEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
-  }, [composer, onDraftChange]);
+  }, [composer, onDraftChange, browserScopeId, draft.attachments.length, pending, picking, tr]);
 
   // Load the live system clipboard and open browser tabs whenever `+` or `@` resource palette is open
   const shouldLoadExtResources = paletteMode === "plus" || paletteMode === "@";

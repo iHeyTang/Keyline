@@ -1276,7 +1276,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_open",
-        description: "Open a URL in Keyline's embedded multi-tab browser (isolated per task/agent). For Feishu/Lark docs when a Feishu connector exists, try `feishu_doc_read` first.",
+        description: "Open in Keyline's task browser. Background by default. Set reveal:true to show a work product for the user to review or collaborate on. This reuses a matching tab without reloading. For Feishu/Lark docs when a Feishu connector exists, try `feishu_doc_read` first.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1284,6 +1284,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             tabId: { type: "string" },
             profileId: { type: "string" },
             newTab: { type: "boolean" },
+            reveal: { type: "boolean" },
           },
           required: ["url"],
           additionalProperties: false,
@@ -1295,11 +1296,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_tabs",
-        description: "Manage your task/agent's browser tabs: `list`, `switch` (requires `tabId`), or `close` (optional `tabId`).",
+        description: "Manage your task/agent's browser tabs: `list`, `switch` (requires `tabId`, set reveal:true to show the user without reloading), or `close` (optional `tabId`).",
         inputSchema: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["list", "switch", "close"] },
+            reveal: { type: "boolean" },
             tabId: { type: "string" },
           },
           required: ["action"],

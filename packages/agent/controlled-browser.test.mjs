@@ -461,6 +461,54 @@ test("requestHumanTakeover reveals exact tab and integrates with TeamOrchestrato
   assert.equal(manager.getSnapshot().awaitingTakeoverCount, 0);
 });
 
+test("presenting a scoped work product keeps the current viewport, manual control and page state intact", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({
+    driver, hostCall: async () => ({}),
+    requestTakeoverApproval: async () => assert.fail("no approval for showing a page"),
+  });
+  const context = { agentId: "p1", channelId: "chat", taskId: "child", rootTaskId: "matter" };
+  const url = "https://studio.example/work?project=1&token=private#frame";
+  const human = await manager.open({ url, context: { actor: "human" } });
+  const work = await manager.open({ context, url });
+  const scratch = await manager.open({ context, url: "https://search.example", newTab: true });
+  assert.equal(driver.revealed.length, 0);
+  assert.equal(manager.visibleContext(context), undefined);
+  manager.setVisibleTab(human.tabId);
+  assert.equal(manager.visibleContext(context), undefined);
+  manager.setVisibleTab(work.tabId);
+  const hint = manager.visibleContext(context);
+  assert.ok(hint.includes(work.tabId));
+  assert.ok(hint.includes("studio.example"));
+  assert.doesNotMatch(hint, /private|project=|frame/);
+  assert.equal(manager.visibleContext({ ...context, rootTaskId: "other" }), undefined);
+  assert.equal(manager.visibleContext({ ...context, agentId: "p2" }), undefined);
+  const reused = await manager.open({ context, url, reveal: true });
+  assert.equal(reused.isNewTab, false);
+  assert.equal(reused.tabId, work.tabId);
+  assert.equal(driver.calls.some(([key]) => key === "navigate"), false);
+  assert.equal(driver.revealed[0].reason, "present");
+  assert.equal(driver.revealed[0].rootTaskId, "matter");
+  assert.equal(manager.getStatus().activeTabId, human.tabId);
+  assert.equal(manager.getStatus().awaitingTakeoverCount, 0);
+  const lookup = await manager.open({ context, url: "https://research.example/" });
+  assert.notEqual(lookup.tabId, work.tabId);
+  assert.equal(driver.revealed.length, 1);
+  assert.equal(driver.pages.get(work.tabId).url, url);
+  const next = await manager.open({ context, url: "https://studio.example/work?project=2", reveal: true });
+  assert.notEqual(work.tabId, next.tabId);
+  assert.notEqual(scratch.tabId, next.tabId);
+  const other = await manager.open({ context: { ...context, agentId: "p2" }, url, reveal: true });
+  assert.notEqual(other.tabId, work.tabId);
+  manager.beginManualTakeover(work.tabId);
+  await manager.switchTab({ context, tabId: work.tabId, reveal: true });
+  assert.equal(manager.getStatus().tabs.find(t => t.tabId === work.tabId).controlState, "human");
+  const shot = await manager.screenshot({ context: { actor: "human" }, tabId: work.tabId });
+  assert.equal(shot.tabId, work.tabId);
+  manager.setVisibleTab(null);
+  assert.equal(manager.visibleContext(context), undefined);
+});
+
 test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-grant isolation", async (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
@@ -546,6 +594,17 @@ test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-g
   })).content[0].text);
 
   assert.notEqual(opened1.tabId, opened2.tabId);
+  assert.equal(driver.revealed.length, 0);
+  assert.equal(openSchema.properties.reveal.type, "boolean");
+  const shown = await callMcp(grant1, "tools/call", {
+    name: "browser_open", arguments: { url: "https://task1.example.com", reveal: true },
+  });
+  assert.equal(JSON.parse(shown.content[0].text).sidebarLink, "keyline://browser/tab/" + opened1.tabId);
+  const switched = await callMcp(grant1, "tools/call", {
+    name: "browser_tabs", arguments: { action: "switch", tabId: opened1.tabId, reveal: true },
+  });
+  assert.equal(JSON.parse(switched.content[0].text).sidebarLink, "keyline://browser/tab/" + opened1.tabId);
+  assert.deepEqual(driver.revealed.map(r => r.tabId), [opened1.tabId, opened1.tabId]);
 
   const tabs1 = JSON.parse((await callMcp(grant1, "tools/call", {
     name: "browser_list_tabs",
