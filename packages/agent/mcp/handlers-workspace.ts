@@ -137,6 +137,8 @@ import {
   type McpToolContext,
 } from "./types.ts";
 
+import { handlePiWorkspace, workspaceTools } from "../pi-workspace.ts";
+
 export async function handleWorkspaceMcpTool(
   ctx: McpToolContext,
   grant: McpRunGrant,
@@ -144,6 +146,7 @@ export async function handleWorkspaceMcpTool(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const ws = ctx.store.workspace;
+  if (workspaceTools.some(tool => tool.name === name)) return handlePiWorkspace(ctx, grant, name, args);
   switch (name) {
       case "artifact_list": {
         if (typeof args.taskId === "string" && args.taskId.trim()) {

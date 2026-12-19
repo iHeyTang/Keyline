@@ -154,6 +154,7 @@ for (const base of packages) {
   const name = base.replace(/^node_modules\//, "").replace(/[^a-z0-9-]/g, "_");
   if (license) copyFileSync(path.join(base, license), path.join(licenses, name + ".txt"));
 }
+cpSync("node_modules/unpdf/dist/licenses", path.join(licenses, "unpdf"), { recursive: true });
 copyFileSync("runtime/licenses/pi.txt", path.join(licenses, "pi.txt"));
 const piTypeboxLicense = "node_modules/@earendil-works/pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE";
 if (existsSync(piTypeboxLicense)) {

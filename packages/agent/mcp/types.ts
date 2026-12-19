@@ -167,6 +167,8 @@ export interface McpRunGrant {
   relayContext?: RelayRuntimeContext;
   sameGroupPeers?: SameGroupPeerInfo[];
   rootHumanMessageId?: string;
+  /** Set by the host only for a local, owner-initiated Pi run. */
+  piAttachmentIds?: readonly string[];
   hotContext?: McpHotContextHints;
   unlockedToolsets?: Set<McpToolsetId>;
 }
@@ -596,6 +598,8 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "team_read_mail",
   "artifact_list",
   "artifact_read",
+  "view_image",
+  "read_document",
   "shared_workspace_list",
   "matter_doc_list",
   "matter_doc_read",

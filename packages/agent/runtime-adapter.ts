@@ -105,6 +105,8 @@ export interface RuntimeLaunchRequest {
   /** Rich fallback recovery context injected ONLY if `resumeSessionId` fails to resume and falls back to a fresh session. */
   resumeFallbackContext?: string;
   attachments: Artifact[];
+  /** Host-only continuation of verified outputs from a matching in-memory Pi session. */
+  includePiDeliveries?: (ids: readonly string[]) => void;
   inlineImages?: RuntimeInlineImage[];
   quickMode?: boolean;
   resumeSessionId?: string;

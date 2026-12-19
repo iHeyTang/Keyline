@@ -683,6 +683,12 @@ export function classifyKeylineNativeMcpPermission(
     if (browser) return browser;
   }
   const targetLower = inputTool ? `${titleLower} ${inputTool}` : titleLower;
+  if (inputTool && inputTool === named && !extractShellCommandFromInput(rawInput)
+      && ["create_document", "edit_document", "organize_files", "read_document", "analyze_data", "view_image"].includes(named)) {
+    const writes = named === "create_document" || named === "edit_document" || named === "organize_files"
+      || (named === "analyze_data" && mcpArguments(mcpArguments(rawInput).arguments).export !== undefined);
+    return { decision: writes && safetyMode === "readonly" ? "reject" : "allow", actionKind: "extension_write" };
+  }
   // Selecting reply delivery mode for the current external turn has no immediate external side effect
   // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
   if (targetLower.includes("external_group_set_reply_mode")) {

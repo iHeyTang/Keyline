@@ -9,11 +9,14 @@ import {
   type PauseableTimeout,
 } from "./runtime-permissions.ts";
 
+import { piBudget } from "./pi-policy.ts";
+import { unpackToolResult, type ToolResponse } from "./pi-tool-result.ts";
+
 const DISCOVER = "keyline_find_tools";
 const GATEWAY = new Set(["keyline_toolset_help", "keyline_toolset_read", "keyline_toolset_exec"]);
 const MAX_INITIAL_BYTES = 6_000;
 const MAX_RESULT_BYTES = 10_240;
-const MAX_TOOL_CALLS = 16;
+
 const DENIED = "该工具操作未获授权，已停止执行。";
 
 function redact(text: string, token?: string): string {
@@ -47,9 +50,21 @@ async function rpc<T>(endpoint: RuntimeMcpEndpoint, signal: AbortSignal, method:
 // Native descriptions are English. Pick common Chinese intents locally instead
 // of paying for a separate model request to identify a tool.
 const INTENTS = new Map<string, RegExp>([
+  ["edit_document", /修改|更改|修订|替换|改成|改为|改一下|编辑文档|edit_document|replace/],
+  ["create_document", /文档|工作簿|表格|纪要|简报|幻灯片|制作|汇报|报告|word|excel|ppt|docx|xlsx|pdf/],
+  ["analyze_data", /分析|汇总|排序|筛选|统计|分组|清洗|订单|csv|xlsx|json/],
+  ["read_document", /附件|读取|查看|核对|提取|文档|表格|报告|docx|pdf|pptx|xlsx|csv/],
+  ["organize_files", /打包|整理文件|整理附件|归类|压缩包|转换|zip/],
+  ["view_image", /截图|图片|看图|裁剪|识图|图像|放大/],
+  ["browser_open", /浏览器|网站|网页|https?:/],
+  ["browser_snapshot", /浏览器|网站|网页|https?:|页面|快照/],
+  ["browser_screenshot", /网页截图|浏览器截图|截屏|截图/],
+  ["browser_scroll", /滚动|下翻|上翻|下拉|翻页/],
+  ["browser_click", /点击|点选/],
+  ["browser_type", /填写|输入框|填表/],
   ["memory_search", /记忆|还记得|偏好|之前提到/],
   ["memory_write", /记住|记下来|忘掉/],
-  ["skill_read", /技能|\$[a-z]/],
+  ["skill_read", /浏览器|网页|技能|\$[a-z]/],
   ["keyline_list_tools", /小工具|微工具/],
   ["keyline_run_tool", /小工具|微工具/],
   ["team_list_agents", /伙伴|团队成员/],
@@ -89,6 +104,10 @@ export class PiTools {
   private readonly discovered = new Map<string, AgentTool>();
   private readonly repeats = new Map<string, number>();
   private calls = 0;
+  private readonly limit: number;
+  readonly deliveries = new Map<string, string>();
+  private readonly changedAt = new Map<string, number>();
+  private changes = 0;
   stopped?: string;
 
   private readonly request: RuntimeLaunchRequest;
@@ -97,6 +116,7 @@ export class PiTools {
 
   constructor(request: RuntimeLaunchRequest, signal: AbortSignal, timer: PauseableTimeout) {
     this.request = request;
+    this.limit = piBudget(request).tools;
     this.signal = signal;
     this.timer = timer;
   }
@@ -105,21 +125,30 @@ export class PiTools {
     const { mcpEndpoint, prompt, quickMode } = this.request;
     if (!mcpEndpoint || quickMode) return;
     const { tools } = await rpc<{ tools: McpToolDescriptor[] }>(mcpEndpoint, this.signal, "tools/list");
-    const query = (prompt + (this.request.attachments.length ? " 附件" : "")).toLowerCase();
+    const query = [prompt, ...this.request.attachments.map(a => a.name.split(".").pop())].join(" ").toLowerCase();
     for (const tool of tools) {
       if (tool.name === DISCOVER || !/^[a-zA-Z0-9_-]{1,64}$/.test(tool.name) || !tool.inputSchema) continue;
       this.catalog.set(tool.name, tool);
     }
     // Keep the native, permission-filtered gateway available. Add direct matches
     // without sending every plugin's full schema on every model request.
+    const focused = /_document|analyze_data|organize_files|文档|表格|汇总|统计|打包|转换|pdf|ppt|docx|xlsx|excel|word|csv|zip|识图|图片|图像/.test(query);
+    const tabular = this.request.attachments.some(a => /\.(xlsx|csv|tsv|json)$/i.test(a.name))
+      && /汇总|筛选|分组|统计|排序/.test(query) && !/ppt|docx|pdf|word|多表|图表/.test(query);
+    const canDeferGateway = focused && !/网页|浏览器|https?:|工具包/.test(query);
     const ranked = [...this.catalog.values()].map(tool => ({
-      tool, score: GATEWAY.has(tool.name) ? 1_000 : rank(tool, query),
+      tool, score: GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
     })).sort((a, b) => b.score - a.score);
     let remaining = MAX_INITIAL_BYTES;
     const deferred: string[] = [];
     for (const { tool, score } of ranked) {
       const size = Buffer.byteLength(JSON.stringify(tool));
-      if (!GATEWAY.has(tool.name) && (this.initial.length >= 7 || size > remaining || (score === 0 && ranked.length > 7))) {
+      // analyze_data can export a verified workbook itself. Defer the general
+      // writer and reader until the model explicitly asks for custom layout.
+      const defer = tabular && ["create_document", "read_document"].includes(tool.name)
+        && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations;
+      const full = this.initial.length >= 7 || (size > remaining && score < 50) || (score === 0 && ranked.length > 7);
+      if (defer || (GATEWAY.has(tool.name) ? canDeferGateway : full)) {
         deferred.push(tool.name);
         continue;
       }
@@ -128,6 +157,10 @@ export class PiTools {
     }
     if (deferred.length) this.initial.push(this.findTool(deferred));
     this.initial.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  hasNative(name: string) {
+    return !!this.catalog.get(name)?.annotations;
   }
 
   current() {
@@ -166,12 +199,30 @@ export class PiTools {
         const endpoint = this.request.mcpEndpoint!;
         let text: string;
         let failed: boolean;
+        let images: Awaited<ReturnType<typeof unpackToolResult>>["images"] = [];
         try {
-          const result = await rpc<{ content: { type: string; text?: string }[]; isError?: boolean }>(
-            endpoint, this.signal, "tools/call", { name: tool.name, arguments: args },
+          const call = (name: string, input: unknown) => rpc<ToolResponse>(
+            endpoint, this.signal, "tools/call", { name, arguments: input },
           );
-          text = result.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+          const result = await call(tool.name, args);
           failed = !!result.isError;
+          const actual = tool.annotations && /^keyline_toolset_(exec|read)$/.test(tool.name)
+            ? String((args as Record<string, unknown>).tool) : tool.name;
+          const canView = tool.annotations && this.catalog.get("view_image")?.annotations?.readOnlyHint;
+          ({ text, images } = await unpackToolResult(actual, result, canView ? id => call("view_image", { id }) : undefined));
+          if (!failed && tool.annotations) {
+            if (/^browser_(open|click|type|navigate|scroll|tabs)$/.test(actual)) {
+              const receipt = JSON.parse(text);
+              if (receipt?.ok === false) failed = true;
+              else this.changes++;
+              if (receipt?.verification && receipt.verification.textFound !== true)
+                text += "\n尚未确认结果，请重新读取快照。不要重复提交。";
+            }
+            if (["create_document", "edit_document", "organize_files", "analyze_data"].includes(actual)) {
+              const out = JSON.parse(text);
+              if (out.savedAndChecked && out.artifact?.id) this.deliveries.set(out.artifact.id, out.artifact.name);
+            }
+          }
         } catch (err) {
           this.signal.throwIfAborted();
           text = errorMessage(err, endpoint.token);
@@ -183,7 +234,9 @@ export class PiTools {
         }
         const safe = redact(text, endpoint.token);
         const clipped = boundText(safe, MAX_RESULT_BYTES);
-        return textResult(clipped === safe ? safe : clipped + "\n[内容已截短。如需更多，请缩小范围或分页读取。]", failed);
+        const output = textResult(clipped === safe ? safe : clipped + "\n[内容已截短。如需更多，请缩小范围或分页读取。]", failed);
+        output.content.push(...images);
+        return output;
       },
     };
   }
@@ -191,10 +244,20 @@ export class PiTools {
   async before(name: string, args: unknown) {
     this.signal.throwIfAborted();
     if (this.stopped) return this.block(this.stopped);
-    const key = signature(name, args);
+    const gateway = this.hasNative(name) && /^keyline_toolset_(read|exec)$/.test(name)
+      ? args as Record<string, unknown> : undefined;
+    const actual = gateway ? String(gateway.tool) : name;
+    const key = signature(actual, gateway ? gateway.input ?? {} : args);
+    const scroll = this.hasNative(name) && actual === "browser_scroll";
+    // A fresh snapshot after page interaction is not a polling loop.
+    const browserRead = this.hasNative(name) && (actual === "browser_snapshot" || actual === "browser_screenshot");
+    if (browserRead && this.changedAt.get(key) !== this.changes) {
+      this.repeats.delete(key);
+      this.changedAt.set(key, this.changes);
+    }
     const count = (this.repeats.get(key) ?? 0) + 1;
     this.repeats.set(key, count);
-    if (++this.calls > MAX_TOOL_CALLS || count > 2) {
+    if (++this.calls > this.limit || count > (scroll ? 8 : 2)) {
       return this.block("已停止重复或过多的工具调用，请缩小任务范围后继续。");
     }
     if (name === DISCOVER) return;
@@ -207,8 +270,9 @@ export class PiTools {
       ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
     if (decision?.decision === "reject") return this.block(DENIED);
-    const read = tool.annotations ? tool.annotations.readOnlyHint : this.request.resolvePluginToolRisk?.(name) === "read";
-    if (count > 1 && !read) return this.block("检测到相同的写入请求，已停止以避免重复执行。");
+    const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
+      && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
+    if (count > 1 && !read && !scroll) return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
     if (mode === "readonly" || !this.request.onPermissionRequest) return this.block(DENIED);
     this.timer.pause();
