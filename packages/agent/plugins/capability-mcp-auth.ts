@@ -249,12 +249,17 @@ export class McpAuthorization {
     if (!token.subject) await this.save(keyOf(a), signal, { ...token, subject });
   }
 
-  async disconnect(a: McpAccount) {
+  suspend(a: McpAccount) {
     const key = keyOf(a);
     this.pending.get(key)?.();
     this.controllers.get(key)?.abort();
     this.controllers.delete(key);
     this.errors.delete(key);
+  }
+
+  async disconnect(a: McpAccount) {
+    this.suspend(a);
+    const key = keyOf(a);
     const token = await this.load(key);
     await this.save(key, this.signal(a));
     if (token?.revocationEndpoint) {

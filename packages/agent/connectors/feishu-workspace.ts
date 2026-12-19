@@ -2303,6 +2303,34 @@ export async function inspectFeishuBitableSchema(
   };
 }
 
+/** Read a specific row, including rows beyond the first list page or outside a view. */
+export async function readFeishuRecordById(
+  ctx: FeishuWorkspaceContext,
+  input: FeishuBitableUpdateRecordOptions,
+): Promise<FeishuBitableWriteRecordResponse> {
+  const { appId } = getFeishuAppCredentials(ctx);
+  const resolved = await resolveFeishuBitableRef(ctx, {
+    urlOrToken: input.urlOrToken, tableId: input.tableId, authMode: input.authMode,
+    requiredScopes: ["bitable:app:readonly"],
+  });
+  if (!resolved.ok) return resolved;
+  const { appToken, tableId, url, identityUsed } = resolved;
+  const recordId = input.recordId.trim();
+  const res = await callFeishuOpenApi(ctx, {
+    method: "GET",
+    path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
+    authMode: identityUsed, requiredScopes: ["bitable:app:readonly"], actionLabel: "核对飞书多维表格记录",
+  });
+  if (!res.ok) return res;
+  const record = (res.data.data as {record?:{record_id?:string;fields?:Record<string,unknown>}})?.record;
+  if (!record?.fields || record.record_id !== recordId) throw new Error("飞书回读的记录不匹配。");
+  return {
+    ok:true, appId, endpointId:ctx.endpoint.id, identityUsed:res.identity, appToken, tableId, recordId,
+    fields:simplifyBitableFields(record.fields),
+    ...(url ? {recordUrl:buildFeishuBitableRecordUrl(url,tableId,recordId)} : {}),
+  };
+}
+
 export async function updateFeishuBitableRecord(
   ctx: FeishuWorkspaceContext,
   input: FeishuBitableUpdateRecordOptions,

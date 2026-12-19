@@ -4558,6 +4558,7 @@ export class ConnectorManager {
       });
       this.store.patchEndpointConfig(endpoint.id, {
         userOAuthAuthorizedAt: Date.now(),
+        userOAuthGrantId: randomUUID(),
         ...(tokens.scopes.length ? { userOAuthScopes: tokens.scopes } : {}),
       });
     });

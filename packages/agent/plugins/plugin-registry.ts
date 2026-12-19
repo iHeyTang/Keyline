@@ -56,6 +56,7 @@ import type { ApplyWorkspaceChangesResult, WorkspaceDiffSummary } from "../works
 import { LOCAL_EXECUTION_BACKEND_ID, LocalExecutionBackend } from "./local-execution-backend.ts";
 import { localizePluginManifest, normalizePluginLocale, sanitizePluginManifestI18n } from "./plugin-i18n.ts";
 import { PluginProcessHost } from "./plugin-process.ts";
+import { parseCapabilities } from "./capability-manifest.ts";
 import {
   KEYLINE_PLUGIN_BINDINGS_FILE,
   KEYLINE_PLUGIN_ELEVATED_PERMISSIONS,
@@ -639,20 +640,20 @@ function parseConnectorContributions(rawConnectors: unknown): PluginConnectorCon
 }
 
 /**
- * Validates a unified Keyline Plugin v1 manifest (`kind: "plugin"`).
+ * v1 remains a separate path: unknown fields must never silently grant permissions.
  */
 export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManifest {
   if (!isPlainObject(raw)) {
     throw new Error("manifest.json 必须是合法的 JSON 对象。");
   }
 
-  if (typeof raw.schemaVersion === "number" && raw.schemaVersion > 1) {
+  if (typeof raw.schemaVersion === "number" && raw.schemaVersion > 2) {
     throw new Error(
-      `该插件需要更新版本的 Keyline（插件格式 v${raw.schemaVersion}，当前最高支持 v1），请先升级 Keyline 后再安装。`,
+      `该插件需要更新版本的 Keyline（插件格式 v${raw.schemaVersion}，当前最高支持 v2），请先升级 Keyline 后再安装。`,
     );
   }
-  if (raw.schemaVersion !== 1) {
-    throw new Error("不支持的 Keyline Plugin schemaVersion（当前仅支持 1）。");
+  if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) {
+    throw new Error("不支持的 Keyline Plugin schemaVersion（当前支持 1 和 2）。");
   }
   if (raw.kind !== "plugin") {
     throw new Error("manifest.json 缺少 kind: \"plugin\"。");
@@ -732,6 +733,13 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
 
   if (Array.isArray(rawC.connectors) && rawC.connectors.length > 0) {
     contributes.connectors = parseConnectorContributions(rawC.connectors);
+  }
+  if (raw.schemaVersion === 2) {
+    if (slug === "builtin-feishu") throw new Error("不能覆盖内置账号提供方。");
+    const ids = (contributes.connectors ?? []).map(c => c.id ?? "default");
+    if (new Set(ids).size !== ids.length) throw new Error("连接器标识重复。");
+    if (!permissions.includes("net:all")) throw new Error("外部能力需要 net:all 权限。");
+    Object.assign(contributes, parseCapabilities(rawC, ids));
   }
 
   if (Array.isArray(rawC.workspaceHooks) && rawC.workspaceHooks.length > 0) {
@@ -974,6 +982,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
         description: typeof item.description === "string" ? item.description.trim().slice(0, 200) : "",
         entry: tEntry,
         ui,
+        scopeMode: item.scopeMode === "project_bound" ? "project_bound" : "global",
         ...(keywords && keywords.length > 0 ? { keywords } : {}),
         ...(triggers && triggers.length > 0 ? { triggers } : {}),
         ...(toolPermissions && toolPermissions.length > 0 ? { permissions: toolPermissions } : {}),
@@ -1096,7 +1105,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   });
 
   return {
-    schemaVersion: 1,
+    schemaVersion: raw.schemaVersion,
     kind: "plugin",
     slug,
     name,
@@ -1214,6 +1223,7 @@ export function packKeylinePluginDir(dirPath: string): {
 }
 
 interface PersistedPluginEntry {
+  primaryConnector?: string;
   slug: string;
   enabled: boolean;
   installedAt: number;
@@ -1256,6 +1266,7 @@ function resolveLocalPluginPath(rawPath: string): string {
 }
 
 export interface KeylinePluginRegistryOptions {
+  onCapabilityRetired?: (manifest: KeylinePluginManifest, uninstall: boolean) => Promise<void>;
   dataDir: string;
   connectorManager?: ConnectorManager;
   nodePath?: string;
@@ -1605,6 +1616,7 @@ function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
 }
 
 export class KeylinePluginRegistry {
+  private readonly onCapabilityRetired?: KeylinePluginRegistryOptions["onCapabilityRetired"];
   private readonly pluginsRoot: string;
   private readonly pluginDataRoot: string;
   private readonly registryPath: string;
@@ -1635,6 +1647,7 @@ export class KeylinePluginRegistry {
   };
 
   constructor(options: KeylinePluginRegistryOptions) {
+    this.onCapabilityRetired = options.onCapabilityRetired;
     this.pluginsRoot = join(options.dataDir, KEYLINE_PLUGINS_DIR_NAME);
     this.pluginDataRoot = join(options.dataDir, KEYLINE_PLUGINS_DATA_DIR_NAME);
     this.registryPath = join(this.pluginsRoot, KEYLINE_PLUGIN_REGISTRY_FILE);
@@ -1659,6 +1672,7 @@ export class KeylinePluginRegistry {
           if (SLUG_RE.test(slug) && isPlainObject(entry)) {
             this.state.set(slug, {
               slug,
+              ...(typeof entry.primaryConnector === "string" && SAFE_ID_RE.test(entry.primaryConnector) ? { primaryConnector: entry.primaryConnector } : {}),
               enabled: entry.enabled !== false,
               installedAt: typeof entry.installedAt === "number" ? entry.installedAt : Date.now(),
               updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
@@ -1895,7 +1909,7 @@ export class KeylinePluginRegistry {
     connector: PluginConnectorContribution,
     totalCount: number,
   ): ExternalConnectorPlatform {
-    if (totalCount > 1 && connector.id) {
+    if (totalCount > 1 && connector.id && this.state.get(slug)?.primaryConnector !== connector.id) {
       return `ext:${slug}:${connector.id}` as ExternalConnectorPlatform;
     }
     return `ext:${slug}` as ExternalConnectorPlatform;
@@ -1905,6 +1919,16 @@ export class KeylinePluginRegistry {
     const connectors = manifest.contributes.connectors ?? [];
     if (connectors.length === 0) return [];
     return connectors.map((c) => this.resolveConnectorPlatform(slug, c, connectors.length));
+  }
+
+  capabilityManifests() {
+    return [...this.manifests.entries()].flatMap(([slug, manifest]) => {
+      const entry = this.state.get(slug);
+      if (!entry?.enabled || manifest.schemaVersion !== 2 || (manifest.os && !manifest.os.includes(currentOsTag()))) return [];
+      const connectors = manifest.contributes.connectors ?? [];
+      const platforms = this.connectorPlatformsForManifest(slug, manifest);
+      return [{ manifest, generation: entry.updatedAt, platforms: new Map(connectors.map((c, i) => [c.id ?? "default", platforms[i]])) }];
+    });
   }
 
   private hasNonConnectorDaemonRuntime(manifest: KeylinePluginManifest): boolean {
@@ -2175,6 +2199,10 @@ export class KeylinePluginRegistry {
       riskLevel: manifest.riskLevel,
       ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
       contributionSummary: {
+        ...(manifest.schemaVersion === 2 ? {
+          accounts: c.accounts?.length ?? 0, resources: c.resources?.length ?? 0,
+          actions: c.actions?.length ?? 0, eventSources: c.eventSources?.length ?? 0, webApps: c.webApps?.length ?? 0,
+        } : {}),
         connectors: c.connectors?.length ?? 0,
         workspaceHooks: c.workspaceHooks?.length ?? 0,
         workspaceDiff: c.workspaceDiff?.length ?? 0,
@@ -2209,18 +2237,33 @@ export class KeylinePluginRegistry {
   async importPlugin(source: KeylinePluginImportSource): Promise<KeylinePluginRecord> {
     const parsed = this.readSourceEntries(source);
     const { manifest } = parsed;
-
-    const prevHost = this.hosts.get(manifest.slug);
-    if (prevHost) {
-      await prevHost.stop({ preserveDetachedSidecar: false });
-      this.hosts.delete(manifest.slug);
+    const previous = this.manifests.get(manifest.slug);
+    const oldConnectors = previous?.contributes.connectors ?? [];
+    const nextConnectors = manifest.contributes.connectors ?? [];
+    let primaryConnector = this.state.get(manifest.slug)?.primaryConnector;
+    if (oldConnectors.length === 1 && nextConnectors.length > 1) {
+      const priorId = oldConnectors[0].id;
+      const original = nextConnectors.find(c => !c.id) ?? nextConnectors.find(c => c.id === "default");
+      primaryConnector = priorId ?? (original ? original.id : nextConnectors[0].id);
+      if (priorId && !nextConnectors.some(c => c.id === priorId)) {
+        throw new Error("升级时须保留原连接器的标识，避免已有账号绑定到其他平台。");
+      }
     }
-    await this.unregisterPluginConnectors(manifest.slug);
+    if (nextConnectors.length > 1 &&
+        new Set(nextConnectors.map(c => !c.id || c.id === primaryConnector ? "" : c.id)).size !== nextConnectors.length) {
+      throw new Error("同一插件的连接器平台标识必须唯一。");
+    }
+    if (previous && (manifest.schemaVersion === 2 || previous.schemaVersion === 2) && previous.author !== manifest.author) {
+      throw new Error("插件发布者发生变化，请核实来源后重新安装。");
+    }
 
     mkdirSync(this.pluginsRoot, { recursive: true, mode: 0o700 });
     const pkgDir = this.packageDirFor(manifest.slug);
-    const stageDir = join(this.pluginsRoot, `.stage-${manifest.slug}-${Date.now()}`);
-    rmSync(stageDir, { recursive: true, force: true });
+    const stageDir = join(this.pluginsRoot, `.stage-${manifest.slug}-${randomUUID()}`);
+    const backupDir = stageDir + ".previous";
+    const existing = this.state.get(manifest.slug);
+    let detached = false;
+    let swapped = false;
     mkdirSync(stageDir, { recursive: true, mode: 0o700 });
 
     try {
@@ -2231,44 +2274,70 @@ export class KeylinePluginRegistry {
         const mode = entry.executable || entry.name === manifest.runtime.sidecar?.command ? 0o755 : 0o644;
         try { chmodSync(dest, mode); } catch { /* ignore */ }
       }
-      rmSync(pkgDir, { recursive: true, force: true });
+      // Finish writing the replacement before interrupting a working installed connector.
+      const prevHost = this.hosts.get(manifest.slug);
+      if (prevHost) {
+        await prevHost.stop({ preserveDetachedSidecar: false });
+        this.hosts.delete(manifest.slug);
+      }
+      await this.unregisterPluginConnectors(manifest.slug);
+      detached = true;
+      if (existsSync(pkgDir)) renameSync(pkgDir, backupDir);
       renameSync(stageDir, pkgDir);
+      swapped = true;
+      const now = Math.max(Date.now(), (existing?.updatedAt ?? 0) + 1);
+      const enabled = source.enable ?? existing?.enabled ?? true;
+      this.state.set(manifest.slug, {
+        slug: manifest.slug,
+        ...(primaryConnector ? { primaryConnector } : {}),
+        enabled,
+        installedAt: existing?.installedAt ?? now,
+        updatedAt: now,
+        checksumVerified: parsed.checksumVerified,
+        fileCount: parsed.entries.length,
+        totalBytes: parsed.totalBytes,
+      });
+      this.saveRegistryFile();
+
+      this.manifests.set(manifest.slug, manifest);
+      mkdirSync(this.dataDirFor(manifest.slug), { recursive: true, mode: 0o700 });
+      if (enabled) {
+        if (this.hasNonConnectorDaemonRuntime(manifest)) {
+          this.createHostForPlugin(manifest.slug, manifest);
+        }
+        if (manifest.contributes.connectors?.length) {
+          this.registerPluginConnectors(manifest.slug, manifest, { restartEndpoints: true });
+        }
+      }
+      if (manifest.contributes.islandWidgets?.length) {
+        this.notifyIslandSnapshotChanged(manifest.slug, undefined, "plugin_installed");
+      }
+
+      const record = this.getPlugin(manifest.slug);
+      if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
+      if (previous?.schemaVersion === 2) await this.onCapabilityRetired?.(previous,false);
+      try { rmSync(backupDir,{recursive:true,force:true}); } catch { /* Keep backup on cleanup failure. */ }
+      return record;
     } catch (err) {
-      rmSync(stageDir, { recursive: true, force: true });
+      rmSync(stageDir,{recursive:true,force:true});
+      if (detached) {
+        await this.unregisterPluginConnectors(manifest.slug);
+        await this.hosts.get(manifest.slug)?.stop({preserveDetachedSidecar:false});
+        this.hosts.delete(manifest.slug);
+        if (swapped) rmSync(pkgDir,{recursive:true,force:true});
+        if (existsSync(backupDir)) renameSync(backupDir,pkgDir);
+        if (existing) this.state.set(manifest.slug,existing);
+        else this.state.delete(manifest.slug);
+        if (previous) this.manifests.set(manifest.slug,previous);
+        else this.manifests.delete(manifest.slug);
+        if (existing?.enabled && previous) {
+          if (this.hasNonConnectorDaemonRuntime(previous)) this.createHostForPlugin(manifest.slug,previous);
+          this.registerPluginConnectors(manifest.slug,previous,{restartEndpoints:true});
+        }
+        this.saveRegistryFile();
+      }
       throw err;
     }
-
-    const now = Date.now();
-    const existing = this.state.get(manifest.slug);
-    const enabled = source.enable ?? existing?.enabled ?? true;
-    this.state.set(manifest.slug, {
-      slug: manifest.slug,
-      enabled,
-      installedAt: existing?.installedAt ?? now,
-      updatedAt: now,
-      checksumVerified: parsed.checksumVerified,
-      fileCount: parsed.entries.length,
-      totalBytes: parsed.totalBytes,
-    });
-    this.saveRegistryFile();
-
-    this.manifests.set(manifest.slug, manifest);
-    mkdirSync(this.dataDirFor(manifest.slug), { recursive: true, mode: 0o700 });
-    if (enabled) {
-      if (this.hasNonConnectorDaemonRuntime(manifest)) {
-        this.createHostForPlugin(manifest.slug, manifest);
-      }
-      if (manifest.contributes.connectors?.length) {
-        this.registerPluginConnectors(manifest.slug, manifest, { restartEndpoints: true });
-      }
-    }
-    if (manifest.contributes.islandWidgets?.length) {
-      this.notifyIslandSnapshotChanged(manifest.slug, undefined, "plugin_installed");
-    }
-
-    const record = this.getPlugin(manifest.slug);
-    if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
-    return record;
   }
 
   async togglePlugin(slug: string, enabled: boolean): Promise<KeylinePluginRecord> {
@@ -2280,6 +2349,7 @@ export class KeylinePluginRegistry {
     entry.enabled = enabled;
     entry.updatedAt = Date.now();
     this.saveRegistryFile();
+    if (!enabled && manifest.schemaVersion === 2) await this.onCapabilityRetired?.(manifest,false);
 
     if (enabled) {
       if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
@@ -2311,6 +2381,8 @@ export class KeylinePluginRegistry {
   }
 
   async uninstallPlugin(slug: string, options?: { purgeData?: boolean }): Promise<{ removed: boolean }> {
+    const manifest = this.manifests.get(slug);
+    if (manifest?.schemaVersion === 2) await this.onCapabilityRetired?.(manifest,true);
     this.disposeSidecarInstallJob(slug);
     const host = this.hosts.get(slug);
     if (host) {

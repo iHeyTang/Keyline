@@ -259,7 +259,9 @@ export class LocalMcpBridge {
     riskLevel: "read" | "write";
   }> {
     if ((grant.externalTrustScope ?? "owner") !== "owner") return [];
-    const listed = this.callbacks.listPluginAgentTools?.() ?? [];
+    const listed = this.callbacks.listPluginAgentTools?.({
+      agentId:grant.agentId, channelId:grant.channelId, taskId:grant.taskId,
+    }) ?? [];
     if (listed.length === 0) return [];
     const readonlyMode = grant.agent.executionSafetyMode === "readonly";
     const seen = new Set<string>(builtInNames);
